@@ -218,9 +218,9 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
  const failing=env(broken,{onQuery:text=>{if(text.includes('json_group_array'))throw new Error('D1_ERROR: boom');}});
  const r=await resolveFilmIdentity(failing,'tmdb_1');
  assert.deepEqual([r.verdict,r.reason,r.http],['unavailable','canonical_read_unavailable',503]);
- // A Film with no canonical_revision is an inconsistent store, never served.
+ // A Film with no canonical_revision row is at the implicit revision 0 (historical shape), not an inconsistent store.
  const norev=database();film(norev,'film:tmdb:2',[['tmdb','2']]);sqlite(norev,"DELETE FROM canonical_revision WHERE id='film:tmdb:2'");
- assert.deepEqual(await verdict(norev,'tmdb_2'),['unavailable','canonical_read_unavailable',503]);
+ assert.equal((await verdict(norev,'tmdb_2'))[0],'found');
 }
 
 // The coherent capture: every round is ONE statement over the whole key set, the answer comes only from a closed round, and the read-set holds
@@ -273,6 +273,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
   ['merge',f=>sqlite(f,"INSERT INTO film_redirect VALUES ('film:tmdb:30','film:o:1','"+AT+"')")],
   ['retirement',f=>retire(f,'film:tmdb:30','30','3000','l30')],
   ['revision',f=>bump(f,'film:tmdb:30')],
+  ['revision row vanishes',f=>{sqlite(f,"DELETE FROM canonical_revision WHERE id='film:tmdb:30'");}],
   ['competing claim',f=>claim(f,'film:o:1','letterboxd','l30',0)],
   ['new claim of the survivor',f=>claim(f,'film:tmdb:30','letterboxd','l30b')],
   ['vanished claim',f=>sqlite(f,"DELETE FROM film_external_id WHERE film_id='film:tmdb:30' AND scheme='letterboxd'")],
@@ -286,6 +287,15 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
   const out=await readFilmAggregateIdentity(env(file),'tmdb_30',{sections:async()=>{change(file);return {display:{status:'present'}};}});
   assert.equal(out.http,503,name);
   assert.deepEqual(out.body,{contract:'film-aggregate/v1',identity:{verdict:'unavailable',reason:'identity_moved',requested:{scheme:'tmdb_movie',value:'30'}}},name+': no section');
+ }
+ // A historical Film without a revision row: found, and the row appearing between resolution and the last section read moves the fence.
+ {
+  const hist=database();
+  film(hist,'film:tmdb:30',[['tmdb','30']]);sqlite(hist,"DELETE FROM canonical_revision WHERE id='film:tmdb:30'");
+  const ok=await readFilmAggregateIdentity(env(hist),'tmdb_30',{sections:async()=>({display:{status:'present'}})});
+  assert.equal(ok.http,200);
+  const moved=await readFilmAggregateIdentity(env(hist),'tmdb_30',{sections:async()=>{sqlite(hist,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:30',1,'"+AT+"')");return {display:{status:'present'}};}});
+  assert.equal(moved.http,503);assert.equal(moved.body.identity.reason,'identity_moved');
  }
  // An unrelated write elsewhere does not move the fence.
  const file=database();

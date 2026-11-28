@@ -20,6 +20,8 @@ The maintained contract of the unified Film read of [ADR 0216](../../adr/0216-ca
 
 `{contract: "film-aggregate/v1", identity, display, watchlist, availability, personal, predictions, history}` with HTTP `200` for the identity verdicts `found` and `redirected`. Every other verdict (`400 invalid`, `404 absent`, `409 conflict|unverified|cycle`, `410 retired`, `503 unavailable`) returns `contract` and `identity` only, with no section. `503 identity_moved` (the final identity fence moved or could not run) also returns no section.
 
+A Film with no `canonical_revision` row is at the implicit revision 0, as every canonical writer reads it (`COALESCE(...,0)`; the first bump inserts the row). It is served normally, not as `503 canonical_read_unavailable`; the absence is part of the fenced read-set, so the row appearing during a read moves the identity fence (`identity_moved`). Found by the AIR-648 production acceptance on a historical Film.
+
 Every section has a `status` (`present`, `absent`, `unknown`, `unavailable`, `partial`, `conflict`; `limited` only for `history`), its `source`, and its `token`. An unreadable token is `token: null, tokenStatus: "unavailable"` with the section `unavailable`.
 
 | Section | Reads (authorized aliases only) | Token | Negative is stated only when |
