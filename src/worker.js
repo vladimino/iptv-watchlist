@@ -1260,19 +1260,19 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
   throw watchlistError('watchlist_unavailable',{temporary:out.reason==='unavailable'});
  }
  const stored=new Set((legacy?.films||[]).map(film=>String(film.id)));
- const placeholders=new Set((legacy?.films||[]).filter(film=>film&&film.tmdbId==null&&!(Array.isArray(film.shows)&&film.shows.length)).map(film=>String(film.id)));
+ const placeholders=new Set((legacy?.films||[]).filter(film=>WatchlistComposition.isPlaceholder(film)).map(film=>String(film.id)));
  const added=out.snapshot.films.filter(film=>!stored.has(film.lid)||placeholders.has(film.lid)).map(film=>film.lid);
- const identity=new Map();
+ const identity=new Map(),enrichment=new Map();
  if(added.length){
   try{
    const read=await catalogMetadataRead(env,added);
    if(read.gate?.mode==='d1'){
-    for(const lid of added){const record=read.records?.[lid];if(record?.tmdbId!=null&&record.identityBlocked!==true)identity.set(lid,record.tmdbId);}
+    for(const lid of added){const record=read.records?.[lid];if(record?.tmdbId!=null&&record.identityBlocked!==true){identity.set(lid,record.tmdbId);enrichment.set(lid,record);}}
     await catalogMetadataFinish(env,read.gate);
    }
-  }catch{identity.clear();}
+  }catch{identity.clear();enrichment.clear();}
  }
- const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity}).doc;
+ const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity,enrichmentByLid:enrichment}).doc;
  await watchlistStill(env,{gate});
  return doc;
 }

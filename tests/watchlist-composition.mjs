@@ -100,7 +100,12 @@ const generation=(ids,extra={})=>({watchlist:{updatedAt:'2026-11-21T05:00:00.000
  assert.deepEqual([out.doc.films[0].id,out.doc.films[0].tmdbId,out.doc.films[0].shows.length,'scheduleKnown' in out.doc.films[0]],['lb1',1001,1,false]);
  assert.deepEqual(out.joined,['lb1']);
  const noShow=composeWatchlist({snapshot:snapshot([member(1)]),generation:{watchlist:gen.watchlist,programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['lb1',1001]])});
- assert.equal(noShow.doc.films[0].tmdbId,1001);assert.equal(noShow.doc.films[0].scheduleKnown,false,'unknown availability is not an empty fact');
+ assert.deepEqual([noShow.joined,noShow.unknown],[[],['lb1']],'a no-show upgrade is unknown, not joined');assert.equal(noShow.doc.films[0].tmdbId,1001);assert.equal(noShow.doc.films[0].scheduleKnown,false,'unknown availability is not an empty fact');
+ const rich=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen,identityByLid:new Map([['lb1',1001]]),enrichmentByLid:new Map([['lb1',{tmdbId:1001,title:'Canon',synopsis:'S',poster:'/p.jpg',genres:['Drama'],shows:[show(9)],scheduleKnown:true}]])});
+ assert.deepEqual([rich.doc.films[0].synopsis,rich.doc.films[0].poster,rich.doc.films[0].genres,rich.doc.films[0].title,rich.doc.films[0].id],['S','/p.jpg',['Drama'],'Film 1','lb1'],'canonical metadata enriches, own id and title win');
+ assert.equal(rich.doc.films[0].shows[0].start,5,'availability comes only from the stored show rows, never from the metadata record');
+ const invalid=composeWatchlist({snapshot:snapshot([member(1)]),generation:{watchlist:{updatedAt:'x',films:[{...placeholder,shows:[{channel:'x'}]}]},programme:gen.programme},identityByLid:new Map([['lb1',1001]])});
+ assert.equal(invalid.doc.films[0].tmdbId,1001,'a non-empty invalid show row does not suppress the upgrade');
  const unverified=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen});
  assert.deepEqual(unverified.doc.films[0],placeholder,'without a trusted identity the placeholder is returned unchanged');
  const collision=composeWatchlist({snapshot:snapshot([member(1),member(2)]),generation:{watchlist:{updatedAt:'x',films:[placeholder,stored(2,{tmdbId:1001})]},programme:gen.programme},identityByLid:new Map([['lb1',1001]])});

@@ -28,15 +28,17 @@ class Bucket extends MemoryBucket{
 const MIRROR=key=>key==='programme.json'||key==='watchlist.json'||/^epg\/(generations\/[^/]+\/(programme|watchlist)|published-generation)\.json$/.test(key);
 // One database per case: Film/Person open, a second published generation whose programme carries a Discovery-assigned catalog row with a stored confirmed show for TMDB 90,
 // a Watchlist snapshot [w1, new1], and (optionally) a canonical Film that owns TMDB 90 and the Letterboxd id `new1`.
-async function arrange({canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
+async function arrange({placeholder=false,canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(scenario.dbFile,file);
  const db=d1Standin(file);db.sql(OPEN);
  // AIR-558: the view index (read by GET /api/catalog/available) is derived from D1, so the ratings domain the scenario template drops is installed again here, open.
  {const lines=fs.readFileSync('migrations/0010_ratings_authority.sql','utf8').split('\n');db.sql([...lines.slice(53,84),...lines.slice(92,95)].join('\n'));}db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open'");
  const bucket=new Bucket();
  for(const [key,item] of scenario.snapshot)if(!MIRROR(key))bucket.objects.set(key,{text:item.text,customMetadata:{}});
- const programme={runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],catalogFilms:[{id:'tmdb_90',tmdbId:'90',shows:[SHOW]}],stats:{}};
- const published=await PublishedEpg.publishGeneration({DB:db,BUCKET:bucket},{programmeRunId:RUN2,phase:'published',expectedProgrammeRunId:'22222222-2222-4222-8222-222222222222',programme,watchlist:{updatedAt:PAST,films:[w1]}},{now:NOW});
+ const sealedNew={id:'new1',title:'New Film',year:2021,url:'https://letterboxd.com/film/new1/',shows:[],scheduleKnown:false};
+ const sealedFilms=placeholder?[w1,sealedNew]:[w1];
+ const programme={runId:RUN2,updatedAt:PAST,watchlistCount:sealedFilms.length,films:sealedFilms,catalogFilms:[{id:'tmdb_90',tmdbId:'90',shows:[SHOW]}],stats:{}};
+ const published=await PublishedEpg.publishGeneration({DB:db,BUCKET:bucket},{programmeRunId:RUN2,phase:'published',expectedProgrammeRunId:'22222222-2222-4222-8222-222222222222',programme,watchlist:{updatedAt:PAST,films:sealedFilms}},{now:NOW});
  assert.ok(published.pointed,'the second generation is published');
  if(canonical){
   db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:90',1,'"+PAST+"')");
@@ -76,6 +78,34 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const w=await call('/api/watchlist',await arrange());
  assert.equal(w.status,200);assert.deepEqual(w.body.films.map(film=>film.id),['w1','new1']);assert.equal(w.body.films[1].shows.length,1);
  assert.equal(w.body.snapshot.version,1);assert.equal(w.body.snapshot.stale,false);
+}
+
+// ===== 1b. AIR-697 Outbreak: a sealed placeholder in BOTH the programme and the watchlist, the canonical claim arriving after publication =====
+{
+ const made=await arrange({placeholder:true});
+{made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,'/poster.jpg','https://letterboxd.com/film/new1/','[]','{}','"+PAST+"')");}
+ const before=fs.readFileSync(made.file);
+ for(const route of ['/api/programme','/api/watchlist']){
+  const r=await call(route,made);
+  assert.equal(r.status,200,route+' '+JSON.stringify(r.body).slice(0,300));
+  assert.deepEqual(r.body.films.map(film=>film.id),['w1','new1'],route+': membership and order, no duplicate');
+  const up=r.body.films[1];
+  assert.equal(String(up.tmdbId),'90',route+': the proof-gated identity survives');
+  assert.equal(up.shows.length,1,route+': the joined show survives');assert.equal(up.shows[0].channel,'Ch 1');
+  assert.equal(up.scheduleKnown,undefined,route+': a known schedule');
+  assert.equal(up.poster,'/poster.jpg',route+': canonical metadata enriches the member');
+  assert.equal(up.title,'New Film',route+': the member keeps its own id and title');
+  assert.equal(r.body.films[0].tmdbId,'42',route+': an existing non-placeholder member is untouched');
+  assert.deepEqual(r.writes,[],route+' writes nothing');assert.deepEqual(r.bucket.writes,[]);
+ }
+ assert.deepEqual(fs.readFileSync(made.file),before,'the database file is byte-identical after both reads');
+ const prog=await call('/api/programme',made);
+ assert.equal(prog.body.films[1].availableUntil,new Date(SHOW.start+72*3600000).toISOString());
+ for(const canonical of ['blocked',null]){
+  const r=await call('/api/programme',await arrange({placeholder:true,canonical}));
+  assert.equal(r.body.films[1].tmdbId,undefined,String(canonical)+': no proof, no upgrade');
+  assert.deepEqual(r.body.films[1].shows,[]);assert.equal(r.body.films[1].scheduleKnown,false);
+ }
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====

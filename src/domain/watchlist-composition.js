@@ -14,11 +14,17 @@
 const isObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const confirmedShows=film=>Array.isArray(film?.shows)?film.shows.filter(show=>isObject(show)&&Number.isFinite(Number(show.start))&&Number.isFinite(Number(show.end))):[];
 
+// A sealed record with no TMDB id and no confirmed show row: the shape a member has when the sealed generation had no proof for it.
+export const isPlaceholder=film=>isObject(film)&&film.tmdbId==null&&confirmedShows(film).length===0;
+
 // snapshot: {version,snapshotId,lastSuccessAt,stale,ageMs,films:[{lid,title,year,url}]}.
 // generation: {watchlist: doc|null (the pinned generation's `watchlist` part), programme: doc|null (films and catalogFilms with stored shows)}.
 // identityByLid: Map|object lid -> verified tmdbId (string|number), only for ids the caller verified.
 // -> {doc:{updatedAt,films,snapshot,removed}, joined:[lid], unknown:[lid]}
-export function composeWatchlist({snapshot,generation={},identityByLid={}}){
+// enrichmentByLid: Map|object lid -> the canonical catalog record the verified identity came from; an upgraded placeholder takes its non-availability fields (its own id, title and url win).
+export function composeWatchlist({snapshot,generation={},identityByLid={},enrichmentByLid={}}){
+ const enrichment=lid=>enrichmentByLid instanceof Map?enrichmentByLid.get(lid):enrichmentByLid?.[lid];
+ const AVAILABILITY=['shows','availableUntil','showsProgrammeRunId','epgLastAiring','hotEnteredAt','scheduleKnown'];
  const lookup=lid=>identityByLid instanceof Map?identityByLid.get(lid):identityByLid?.[lid];
  const stored=new Map((generation.watchlist?.films||[]).filter(film=>film&&film.id!=null).map(film=>[String(film.id),film]));
  // Stored shows by TMDB id: the programme films and, as the second source, the catalog (Discovery-assigned) entries.
@@ -40,12 +46,15 @@ export function composeWatchlist({snapshot,generation={},identityByLid={}}){
   const known=stored.get(member.lid);
   const tmdbId=trusted(member.lid);
   // A sealed record that carried no TMDB identity and no confirmed show is a placeholder: a later verified claim (sole owner of the id) upgrades it at read time, keeping its own id, title and url.
-  if(known&&(known.tmdbId!=null||confirmedShows(known).length||!tmdbId))return known;
+  if(known&&(!isPlaceholder(known)||!tmdbId))return known;
   if(known){
    const shows=showsByTmdb.get(tmdbId);
-   joined.push(member.lid);
-   const {scheduleKnown:_unknown,...rest}=known;
-   return {...rest,tmdbId:Number.isSafeInteger(Number(tmdbId))?Number(tmdbId):tmdbId,shows:shows?shows.map(show=>({...show})):[],...(shows?{}:{scheduleKnown:false})};
+   const record=enrichment(member.lid),rich={};
+   if(isObject(record))for(const [key,value] of Object.entries(record))if(!AVAILABILITY.includes(key)&&value!==undefined)rich[key]=value;
+   const {scheduleKnown:_unknown,shows:_empty,...own}=known;
+   const upgraded={...rich,...own,tmdbId:Number.isSafeInteger(Number(tmdbId))?Number(tmdbId):tmdbId,shows:shows?shows.map(show=>({...show})):[],...(shows?{}:{scheduleKnown:false})};
+   if(shows)joined.push(member.lid);else unknown.push(member.lid);
+   return upgraded;
   }
   const shows=tmdbId?showsByTmdb.get(tmdbId):null;
   const base={id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url};
