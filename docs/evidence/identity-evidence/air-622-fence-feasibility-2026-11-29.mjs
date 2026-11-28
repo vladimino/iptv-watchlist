@@ -21,9 +21,10 @@ CREATE TABLE witness(
  kind TEXT NOT NULL CHECK(kind IN('history','claim')),c1 TEXT NOT NULL,c2 TEXT NOT NULL,c3 TEXT NOT NULL,c4 TEXT NOT NULL,
  writer TEXT NOT NULL,control_generation INTEGER NOT NULL,mode TEXT NOT NULL CHECK(mode IN('evidence','exempt')),k1 TEXT,k2 TEXT,
  unconsumed INTEGER NOT NULL DEFAULT 1 CHECK(unconsumed=1) REFERENCES guard(id) DEFERRABLE INITIALLY DEFERRED,
+ CHECK((mode='evidence' AND k1 IS NOT NULL) OR (mode='exempt' AND k1 IS NULL AND k2 IS NULL)),CHECK(k2 IS NULL OR k1 IS NOT NULL),
  PRIMARY KEY(kind,c1,c2,c3,c4));
 CREATE TABLE hist(observation_key TEXT NOT NULL,revision INTEGER NOT NULL,writer TEXT NOT NULL,payload_json TEXT NOT NULL,PRIMARY KEY(observation_key,revision));
-CREATE TABLE fei(film_id TEXT NOT NULL,scheme TEXT NOT NULL,value TEXT NOT NULL,provenance_json TEXT,PRIMARY KEY(film_id,scheme,value));
+CREATE TABLE fei(film_id TEXT NOT NULL,scheme TEXT NOT NULL,value TEXT NOT NULL,trusted INTEGER NOT NULL,conflicting INTEGER NOT NULL,provenance_json TEXT,PRIMARY KEY(film_id,scheme,value));
 CREATE TABLE receipt(request_id TEXT PRIMARY KEY,state TEXT NOT NULL);
 CREATE TABLE chg(writer TEXT NOT NULL,kind TEXT NOT NULL);
 CREATE TABLE pin(name TEXT PRIMARY KEY,sql TEXT NOT NULL);
@@ -39,7 +40,7 @@ BEGIN
  DELETE FROM witness WHERE kind='history' AND c1=NEW.observation_key AND c2=CAST(NEW.revision AS TEXT) AND c3=NEW.writer AND c4=NEW.payload_json;
 END;
 CREATE TRIGGER fei_fence BEFORE INSERT ON fei
-WHEN NEW.scheme='letterboxd' AND json_extract(NEW.provenance_json,'$.source')='ratings_alias_bridge'
+WHEN NEW.scheme='letterboxd' AND NEW.trusted=1 AND NEW.conflicting=0 AND json_extract(NEW.provenance_json,'$.source')='ratings_alias_bridge' AND json_extract(NEW.provenance_json,'$.adr')='0184'
  AND EXISTS(SELECT 1 FROM ctl WHERE writer='claim_alias_bridge' AND state IN('pending','on'))
 BEGIN
  SELECT RAISE(ABORT,'fence_no_witness') WHERE NOT EXISTS(
@@ -73,11 +74,21 @@ run('owner step, E2c on, no witness',H('o7',1,'owner_assign','{}'),'ABORT');
 run('owner step, E2c on, two keys present',`INSERT INTO ev VALUES('KA');INSERT INTO ev VALUES('KB');`+W('history','o8','1','owner_assign','{}','discovery_owner',2,'evidence',"'KA'","'KB'")+H('o8',1,'owner_assign','{}'),'COMMIT');
 run('owner step, second key missing',W('history','o10','1','owner_assign','{}','discovery_owner',2,'evidence',"'KA'","'MISSING'")+H('o10',1,'owner_assign','{}'),'ABORT');
 const PROV=t=>`'{"source":"ratings_alias_bridge","tmdb":"${t}","adr":"0184"}'`;
-run('old claim batch (scheme letterboxd, bridge provenance), no witness',`INSERT INTO fei VALUES('film:1','letterboxd','lid1',${PROV('603')});`,'ABORT');
-run('compatible rooted claim',`INSERT INTO ev VALUES('KC');`+W('claim','film:1','lid1','603','','claim_alias_bridge',1,'evidence',"'KC'")+`INSERT INTO fei VALUES('film:1','letterboxd','lid1',${PROV('603')});`,'COMMIT',()=>assert.equal(count('witness'),0));
-run('compatible rootless claim (exempt)',W('claim','film:2','lid2','604','','claim_alias_bridge',1,'exempt')+`INSERT INTO fei VALUES('film:2','letterboxd','lid2',${PROV('604')});`,'COMMIT');
-run('claim witness for another film cannot authorize',W('claim','film:3','lid3','605','','claim_alias_bridge',1,'exempt')+`INSERT INTO fei VALUES('film:4','letterboxd','lid3',${PROV('605')});`,'ABORT');
-run('other canonical external-id writer (other source): not gated',`INSERT INTO fei VALUES('film:5','tmdb','5',${"'{\"source\":\"other\"}'"});`,'COMMIT');
+// the real claim shape: `src/canonical-mutations.js` writes the external id as an UPSERT with trusted 1 and conflicting 0
+const UPS=(film,lid,t)=>`INSERT INTO fei(film_id,scheme,value,trusted,conflicting,provenance_json) VALUES('${film}','letterboxd','${lid}',1,0,${PROV(t)}) ON CONFLICT(film_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json;`;
+run('old claim batch (scheme letterboxd, bridge provenance), no witness',`${UPS('film:1','lid1','603')}`,'ABORT');
+run('compatible rooted claim',`INSERT INTO ev VALUES('KC');`+W('claim','film:1','lid1','603','','claim_alias_bridge',1,'evidence',"'KC'")+`${UPS('film:1','lid1','603')}`,'COMMIT',()=>assert.equal(count('witness'),0));
+run('compatible rootless claim (exempt)',W('claim','film:2','lid2','604','','claim_alias_bridge',1,'exempt')+`${UPS('film:2','lid2','604')}`,'COMMIT');
+run('claim witness for another film cannot authorize',W('claim','film:3','lid3','605','','claim_alias_bridge',1,'exempt')+`${UPS('film:4','lid3','605')}`,'ABORT');
+run('same-key conflict: an old claim UPSERT over the existing bridged row still needs a witness',UPS('film:1','lid1','603'),'ABORT');
+run('seed: a bridged LID claimed compatibly on film:6',W('claim','film:6','lid6','606','','claim_alias_bridge',1,'exempt')+UPS('film:6','lid6','606'),'COMMIT');
+run('merge transfer of that bridged LID to film:7 with E2b pending (trusted 0 copy, delete source, restore trust)',`INSERT INTO fei(film_id,scheme,value,trusted,conflicting,provenance_json) SELECT 'film:7',scheme,value,0,conflicting,provenance_json FROM fei WHERE film_id='film:6' ON CONFLICT(film_id,scheme,value) DO NOTHING;DELETE FROM fei WHERE film_id='film:6';UPDATE fei SET trusted=1 WHERE film_id='film:7' AND scheme='letterboxd' AND value='lid6' AND conflicting=0;`,'COMMIT',()=>assert.equal(val("SELECT trusted FROM fei WHERE film_id='film:7' AND value='lid6'"),1));
+run('merge transfer onto a Film that already holds the same key (DO NOTHING)',`INSERT INTO fei(film_id,scheme,value,trusted,conflicting,provenance_json) SELECT 'film:7',scheme,value,0,conflicting,provenance_json FROM fei WHERE film_id='film:7' ON CONFLICT(film_id,scheme,value) DO NOTHING;`,'COMMIT');
+run('a claim insert shape with trusted 0 is not a claim (merge copy classification)',`INSERT INTO fei VALUES('film:8','letterboxd','lid8',0,0,${PROV('608')});`,'COMMIT');
+run('witness shape: evidence mode with both keys NULL is rejected by the table',W('history','o11','1','resolver_chunk','{}','discovery_decision',1,'evidence')+H('o11',1,'resolver_chunk','{}'),'ABORT');
+run('witness shape: exempt mode carrying a key is rejected by the table',W('history','o12','1','resolver_chunk','{}','discovery_decision',1,'exempt',"'KA'")+H('o12',1,'resolver_chunk','{}'),'ABORT');
+run('witness shape: second key without the first is rejected by the table',W('history','o13','1','owner_assign','{}','discovery_owner',2,'evidence','NULL',"'KB'")+H('o13',1,'owner_assign','{}'),'ABORT');
+run('other canonical external-id writer (other source): not gated',`INSERT INTO fei VALUES('film:5','tmdb','5',1,0,${"'{\"source\":\"other\"}'"});`,'COMMIT');
 run('receipt-only settlement: not gated',`INSERT INTO receipt VALUES('r1','pending');UPDATE receipt SET state='applied' WHERE request_id='r1';`,'COMMIT');
 run('activation with the pinned trigger definitions',`INSERT INTO chg VALUES('discovery_decision','activate');`,'COMMIT');
 must(`DROP TRIGGER fei_fence;CREATE TRIGGER fei_fence BEFORE INSERT ON fei BEGIN SELECT 1; END;`);

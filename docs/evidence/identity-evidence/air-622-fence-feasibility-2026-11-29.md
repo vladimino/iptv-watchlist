@@ -6,7 +6,7 @@
 
 - A **witness** table whose `unconsumed` column carries `CHECK(unconsumed=1)` and `REFERENCES guard(id) DEFERRABLE INITIALLY DEFERRED`, with `guard` kept empty. A witness row therefore violates a foreign key at all times, and SQLite checks a deferred violation **at COMMIT**: any transaction that ends with a witness row fails and rolls back. (Suggested by the independent review of #1118; the first draft's final Worker assertion was not a database invariant.)
 - The boundary trigger raises unless a witness with the exact effect tuple exists, then **deletes it inside the trigger**. The effect is an exact column tuple (`c1..c4`, no delimiter-joined string and no hash function): for a history insert `(observation_key, revision, writer, payload_json)`; for a claim `(film_id, value, json tmdb of provenance_json, '')`.
-- Boundaries: `hist` insert routed by the `writer` column with each control writer consulted independently; `fei` (the `film_external_id` shape) insert with `scheme='letterboxd'` and `provenance_json.source='ratings_alias_bridge'`; a gate trigger on the change table that raises unless the pinned trigger definitions (exact `sqlite_master.sql` text) exist.
+- Boundaries: `hist` insert routed by the `writer` column with each control writer consulted independently; `fei` (the `film_external_id` shape) insert with `scheme='letterboxd'`, `trusted=1`, `conflicting=0`, `provenance_json.source='ratings_alias_bridge'` and `adr='0184'` (the real claim is an `ON CONFLICT DO UPDATE` upsert, tested in that shape); a gate trigger on the change table that raises unless the pinned trigger definitions (exact `sqlite_master.sql` text) exist.
 
 ## Observed (the script prints exactly these)
 
@@ -20,6 +20,9 @@
 | COMMIT | owner step with E2c `off` and policy writer (not gated) |
 | ABORT / COMMIT | owner step with E2c `on`: no witness aborts; two keys present commits; a missing second key aborts |
 | ABORT | old claim batch (scheme `letterboxd`, bridge provenance) with no witness; a claim witness for another film |
+| ABORT | the real claim upsert over an existing bridged key without a witness |
+| COMMIT | merge transfer of a previously bridged LID (`trusted=0` copy, delete source, restore trust) and a copy onto a Film already holding the key (the regression of the second review); a `trusted=0` insert is not a claim |
+| ABORT (CHECK) | witness shape violations: evidence mode with no key, exempt mode with a key, second key without the first |
 | COMMIT | compatible rooted and rootless claims; another external-id writer (other provenance source); receipt-only settlement `pending` to `applied` (not gated) |
 | COMMIT / ABORT | activation row with the pinned trigger definitions commits; after a same-name trigger with another body, or removal, it aborts |
 
