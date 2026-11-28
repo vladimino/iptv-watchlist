@@ -186,8 +186,8 @@ export async function applyLetterboxdClaim(env,{event,lid,tmdb,now,extraGuards=[
  const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
  const plan=await planLetterboxdClaim(env,{lid,tmdb});
  if(plan.verdict!=='pass')return {state:'refused',...plan};
- if(plan.already)return {state:'already',...plan};
  if(expectedFilmId!==undefined&&plan.filmId!==expectedFilmId){const {guards:_ignored,...shown}=plan;return {state:'refused',...shown,verdict:'conflict',reason:'target_moved'};}
+ if(plan.already)return {state:'already',...plan};
  if(!Array.isArray(extraGuards)||extraGuards.length>5)throw failed('film_person_invalid');
  const rooted=rootOf(root);
  const input=claimInput(plan,clock(),extraGuards,rooted,env);

@@ -225,6 +225,91 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  }
 }
 
+// ---- 5d. the real races: a competing receipt, a moved owner, an over-cap list, receipt history overflow ----------------------------------------------------
+{
+ const {DEFAULT_CAPS}=await import('../scripts/letterboxd-claim-cohort-preflight.mjs');
+ // A receipt row of a prior attempt, taken from a real refused pair (as in 5b), is the template for the competitors.
+ const template=(()=>{const file=world();let hit=false;
+  const env=envOf(file,{onBatch:async statements=>{if(!hit&&claiming(statements)){hit=true;sqlite(file,ADMISSION(1,'NEWLID','c'.repeat(64)));}}});
+  return {file,env};})();
+ const pinsOfTemplate=(await dryRun(template.env,PAIRS)).expect;
+ await applyHistorical(template.env,PAIRS,{expected:pinArgs(pinsOfTemplate),confirmGo:true,requestId:'hist-request-5d'});
+ const row=rows(template.file,"SELECT * FROM canonical_write_receipt WHERE origin='letterboxd_claim'")[0];
+ assert.ok(row,'the template receipt exists');
+ const insertRow=(file,patch)=>{const item={...row,...patch};sqlite(file,'INSERT INTO canonical_write_receipt ('+Object.keys(item).join(',')+') VALUES ('+Object.values(item).map(value=>value===null?'NULL':typeof value==='number'?value:q(value)).join(',')+')');};
+ const snapshot=file=>JSON.stringify(rows(file,'SELECT * FROM canonical_write_receipt ORDER BY request_id'));
+ // (1) the SAME id, due and unsettled, appears after the inspect and before the reservation: never replayed, settled or retried; no further claim or receipt.
+ {
+  const file=world();let hit=false;
+  const env=envOf(file,{onBatch:async statements=>{if(!hit&&reserving(statements)){hit=true;insertRow(file,{target_id:FID(1),state:'pending',next_attempt_at:'2026-01-01T00:00:00.000Z',request_id:row.request_id});}}});
+  const pins=(await dryRun(env,PAIRS)).expect;
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5d'});
+  assert.equal(hit,true);
+  assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0,'no claim');
+  assert.equal(receipts(file).length,1,'no further receipt');assert.equal(receipts(file)[0].state,'pending','the competing receipt did not transition (no replay, no settlement)');
+ }
+ // (2) a DIFFERENT id, unresolved, on the same Film just before the reservation: the reservation's atomic guard refuses; the competitor is untouched.
+ {
+  const file=world();let hit=false;
+  const env=envOf(file,{onBatch:async statements=>{if(!hit&&reserving(statements)){hit=true;insertRow(file,{target_id:FID(1),state:'pending',request_id:'competitor-'+'a'.repeat(40)});}}});
+  const pins=(await dryRun(env,PAIRS)).expect;
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5e'});
+  assert.equal(hit,true);
+  assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0);
+  assert.deepEqual(receipts(file).map(item=>[item.request_id.startsWith('competitor-'),item.state]),[[true,'pending']],'only the competitor exists, untouched: no new receipt, no claim');
+ }
+ // (3) the owner of the movie changes just before the reservation: the captured-target guard refuses; no claim, no receipt.
+ {
+  const file=world();let hit=false;
+  const env=envOf(file,{onBatch:async statements=>{if(!hit&&reserving(statements)){hit=true;sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:other',2,'tmdb:99','X','"+U+"');UPDATE film_external_id SET film_id='film:other' WHERE scheme='tmdb' AND value='1'");}}});
+  const pins=(await dryRun(env,PAIRS)).expect;
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5f'});
+  assert.equal(hit,true);assert.notEqual(out.outcome,'complete');
+  assert.deepEqual([trusted(file).length,receipts(file).length],[0,0]);
+ }
+ // (4) the owner changes between the capture and the fresh planner: the captured Film is not the planned Film, refused before any reservation (also when the pair would otherwise be `already`).
+ {
+  const file=world();let flipped=false,live=false;
+  const env=envOf(file,{onBatch:async()=>{},onQuery:async text=>{
+   if(live&&!flipped&&/film_redirect WHERE from_id='film:tmdb:1'/.test(text)){flipped=true;sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:other',2,'tmdb:99','X','"+U+"');UPDATE film_external_id SET film_id='film:other' WHERE scheme='tmdb' AND value='1'");}
+  }});
+  const pins=(await dryRun(env,PAIRS)).expect;
+  live=true;
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5g'});
+  assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0,'no claim');
+ }
+ // (5) a list over the cap is an error, never a truncated read-set: cap rows pass the read, cap+1 stops (real writer and target readback).
+ for(const [extra,stops] of [[DEFAULT_CAPS.list-3,false],[DEFAULT_CAPS.list-2,false],[DEFAULT_CAPS.list-1,true],[DEFAULT_CAPS.list+5,true]]){
+  const file=world();
+  for(let k=0;k<extra;k++)sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(1)+"','imdb','tt"+k+"',0,0,NULL)");
+  const env=envOf(file);
+  const dry=await dryRun(env,PAIRS);
+  const pins=dry.expect;
+  if(!pins){assert.equal(stops,true,'the capture itself refused an over-cap list');continue;}
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5h'});
+  if(stops){assert.notEqual(out.outcome,'complete',extra+' ids');assert.equal(trusted(file).length>0&&out.outcome==='complete',false);}
+  else assert.equal(out.outcome,'complete','within the cap a complete run is possible: '+JSON.stringify([out.outcome,out.failureCodes,extra]));
+ }
+ // (6) the receipt history of a target overflows: refused before any write.
+ {
+  const file=world();
+  for(let k=0;k<25;k++){const id='history-'+String(k).padStart(2,'0')+'-'+'b'.repeat(30);insertRow(file,{target_id:FID(1),state:'pending',request_id:id});sqlite(file,"UPDATE canonical_write_receipt SET state='applied',applied_revision=1,error_class=NULL,next_attempt_at=NULL,settled_at='"+U+"' WHERE request_id="+q(id));}
+  const env=envOf(file);
+  const dry=await dryRun(env,PAIRS);
+  const out=dry.expect?await applyHistorical(env,PAIRS,{expected:pinArgs(dry.expect),confirmGo:true,requestId:'hist-request-5i'}):{outcome:'refused'};
+  assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0,'receipt history overflow: no write');
+ }
+ // (7) document growth BETWEEN the capture and the live planner: the atomic statement rejects the grown body before it is materialized.
+ {
+  const {LINK_DOCUMENT_MAX_BYTES}=await import('../src/film-aggregate.js');
+  const file=world();let grown=false,live=false;
+  const env=envOf(file,{onQuery:async text=>{if(live&&!grown&&/FROM ratings_document/.test(text)){grown=true;sqlite(file,"UPDATE ratings_document SET body=body||replace(hex(zeroblob("+(LINK_DOCUMENT_MAX_BYTES+10)+")),'00','a') WHERE key='letterboxd/facts/links.json'");}}});
+  const pins=(await dryRun(env,PAIRS)).expect;live=true;
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5j'});
+  assert.equal(grown,true);assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0);
+ }
+}
+
 // ---- 6. the readback is strict and fails closed --------------------------------------------------------------------------------------------------------
 {
  // The final phase starts at the first query of the per-pair verification (its claim read ends with LIMIT 3).
@@ -369,6 +454,8 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   assert.equal(lost,true);
   assert.notEqual(out.outcome,'complete');
   assert.ok(out.counts.unknown+out.counts.deferred+out.counts.failed+out.counts.refused>=1,'the pair of the lost reply is not proved: '+JSON.stringify(out.counts));
+  assert.equal(out.claimsVerifiedWritten,null,'a lost reply: the write count is unknown, never zero');assert.equal(out.readback.status,'incomplete');assert.notEqual(out.outcome,'complete');
+  assert.ok(out.reads.writes.batches>=1&&out.reads.statements>0,'reads and writes are accounted separately');
   assert.equal(out.counts.notAttempted,LIDS.length-1,'the rest is not attempted');
   assert.equal(ctx.writeState!=='none',true,'the tracked write state says a write was attempted');
   // The claim of that pair may have committed (the reply was lost): the next run is refused and sends no write; the state is read back, never repeated.

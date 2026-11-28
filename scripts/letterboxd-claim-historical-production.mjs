@@ -65,10 +65,14 @@ const controlled=value=>typeof value==='string'&&/^[a-z0-9_:.-]{1,80}$/.test(val
 export const READ_ROWS_MAX=DEFAULT_CAPS.list;
 export const readLimits=pairs=>({statements:1000+250*pairs,rows:20000+1000*pairs,bytes:4*1024*1024+pairs*3*(LINK_DOCUMENT_MAX_BYTES+FACT_RECORD_MAX_BYTES)});
 export function newReadBudget(pairs){
- const limits=readLimits(pairs),used={statements:0,rows:0,bytes:0};
+ const limits=readLimits(pairs),used={statements:0,rows:0,bytes:0},writes={batches:0,statements:0};
  const take=(name,amount)=>{used[name]+=amount;if(used[name]>limits[name])throw new ReadStop('read_budget_exhausted');};
- return {limits,used,statement:amount=>take('statements',amount),rows:amount=>take('rows',amount),bytes:amount=>take('bytes',amount),report:()=>({statements:used.statements,rows:used.rows,bytes:used.bytes,limits})};
+ // Reserve-before-read: a read may only START when the ledger can still hold its worst case rows (the bound it is given); the actual returned rows and exact UTF-8 bytes are charged after it.
+ const reserve=rowsBound=>{if(used.statements+1>limits.statements||used.rows+rowsBound>limits.rows||used.bytes>=limits.bytes)throw new ReadStop('read_budget_exhausted');};
+ return {limits,used,writes,reserve,statement:amount=>take('statements',amount),rows:amount=>take('rows',amount),bytes:amount=>take('bytes',amount),write:count=>{writes.batches++;writes.statements+=count;},
+  report:()=>({statements:used.statements,rows:used.rows,bytes:used.bytes,limits,writes:{...writes},note:'returned rows and UTF-8 bytes of read statements; not D1 rows_read, not REST requests'})};
 }
+const utf8=value=>Buffer.byteLength(JSON.stringify(value),'utf8');
 const BOUND=Symbol.for('iptv.historical.bounded');
 const PART_SQL='SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part';
 const LIMIT_TAIL=/\blimit\s+(?:\?|\d+)\s*;?\s*$/i;
@@ -77,13 +81,14 @@ async function readDocumentParts(inner,budget,key){
  const link=key===LINKS_KEY;
  if(!link&&!FACT_KEY.test(String(key)))throw new ReadStop('read_unbounded_document_key');
  const maxParts=link?LINK_DOCUMENT_MAX_PARTS:FACT_RECORD_MAX_PARTS,maxBytes=link?LINK_DOCUMENT_MAX_BYTES:FACT_RECORD_MAX_BYTES;
+ budget.reserve(maxParts);
  const rows=(await inner.prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify([key]),maxParts,maxBytes).all()).results;
  if(!Array.isArray(rows))throw new ReadStop('read_malformed');
+ budget.rows(rows.length);budget.bytes(utf8(rows));
  if(!rows.length)return [];
  const head=rows[0];
  if(Number(head.parts)>maxParts||Number(head.bytes)>maxBytes)throw new ReadStop('read_over_cap');
  if(Number(head.etags)!==1||rows.length!==Number(head.parts)||rows.some((item,index)=>item.part==null||Number(item.part)!==index||item.body==null))throw new ReadStop('read_malformed');
- budget.rows(rows.length);budget.bytes(JSON.stringify(rows).length);
  return rows.map(item=>({part:Number(item.part),body:item.body,etag:item.etag}));
 }
 export function boundedBinding(inner,budget){
@@ -92,21 +97,25 @@ export function boundedBinding(inner,budget){
   budget.statement(1);
   if(sql===PART_SQL)return readDocumentParts(inner,budget,params[0]);
   const cap=READ_ROWS_MAX+1;
+  const injected=sql!==BOUNDED_DOCUMENTS_SQL&&!LIMIT_TAIL.test(sql);
+  const bound=mode==='first'?1:cap;
+  budget.reserve(sql===BOUNDED_DOCUMENTS_SQL?1:bound);
   let text=sql,bind=params;
-  if(sql!==BOUNDED_DOCUMENTS_SQL&&!LIMIT_TAIL.test(sql)){text=sql.replace(/;?\s*$/,'')+' LIMIT ?';bind=[...params,mode==='first'?1:cap];}
+  if(injected){text=sql.replace(/;?\s*$/,'')+' LIMIT ?';bind=[...params,bound];}
   const rows=(await inner.prepare(text).bind(...bind).all()).results;
   if(!Array.isArray(rows))throw new ReadStop('read_malformed');
-  if(mode==='all'&&sql!==BOUNDED_DOCUMENTS_SQL&&rows.length>cap)throw new ReadStop('read_over_cap');
-  budget.rows(rows.length);budget.bytes(JSON.stringify(rows).length);
+  budget.rows(rows.length);budget.bytes(utf8(rows));
+  // The injected cap+1 probe: MORE THAN the list cap means the list is incomplete, never a whole read-set.
+  if(injected&&mode==='all'&&rows.length>READ_ROWS_MAX)throw new ReadStop('read_over_cap');
   return rows;
  };
  return {
   [BOUND]:true,budget,
-  batch:async statements=>{budget.statement(statements.length);return inner.batch(statements);},
+  batch:async statements=>{budget.write(statements.length);return inner.batch(statements);},
   prepare(sql){
    const text=String(sql),isRead=/^\s*(?:with|select)\b/i.test(text);
    return {bind(...params){
-    if(!isRead){const bound=inner.prepare(text).bind(...params);return {text:bound.text,first:()=>bound.first(),all:()=>bound.all(),run:()=>{budget.statement(1);return bound.run();}};}
+    if(!isRead){const bound=inner.prepare(text).bind(...params);return {text:bound.text,first:()=>bound.first(),all:()=>bound.all(),run:()=>{budget.write(1);return bound.run();}};}
     return {
      get text(){return inner.prepare(text).bind(...params).text;},
      async first(){return (await read(text,params,'first'))[0]??null;},
@@ -330,7 +339,7 @@ export async function applyHistorical(rawEnv,pairs,{expected={},confirmGo=false,
  const identities=[];
  for(const [index,pair] of pairs.entries())identities.push(await receiptIdentity({pair,filmId:filmIds[index],event}));
  const counts={written:0,already:0,refused:0,unknown:0,deferred:0,failed:0,notAttempted:0};
- const states=[];let stopped=null;
+ const states=[],failureCodes=[];let stopped=null;
  for(const [index,pair] of pairs.entries()){
   if(stopped){counts.notAttempted++;states.push('not_attempted');continue;}
   try{
@@ -341,7 +350,7 @@ export async function applyHistorical(rawEnv,pairs,{expected={},confirmGo=false,
    const state=['written','already','refused','unknown'].includes(result.state)?result.state:'deferred';
    counts[state]++;states.push(state);
    if(state!=='written'&&state!=='already')stopped='previous_pair_not_proved';
-  }catch(error){counts.failed++;states.push('failed');stopped='previous_pair_failed';}
+  }catch(error){counts.failed++;states.push('failed');failureCodes.push(controlled(error?.code||error?.reason));stopped='previous_pair_failed';}
  }
  // The STRICT readback. Every pair this run proved is verified; the markers are fenced AFTER all reads; any unreadable proof makes the outcome `unverified`.
  let readback='complete';
@@ -356,6 +365,9 @@ export async function applyHistorical(rawEnv,pairs,{expected={},confirmGo=false,
  let markersHold=false;
  try{markersHold=await holds();}catch{readback='incomplete';}
  const proved=counts.written+counts.already;
+ // A pair that was attempted but not proved (a lost reply, a failure, an unknown or deferred answer) may still have committed: its claim is unknown, never counted as zero.
+ const attemptedUnproved=states.filter(state=>['failed','unknown','deferred','refused'].includes(state)).length;
+ if(states.some(state=>['failed','unknown','deferred'].includes(state)))readback='incomplete';
  // A vacuous pass is no pass: at least one pair must have been proved, every proved pair must have been verified, and every check of every verified pair must hold.
  const allChecks=proved>0&&verified.length===proved&&verified.every(item=>Object.values(item.checks).every(value=>value===null||value===true));
  let collateral=null;
@@ -367,8 +379,9 @@ export async function applyHistorical(rawEnv,pairs,{expected={},confirmGo=false,
  const complete=readback==='complete'&&proved===pairs.length&&allChecks&&markersHold&&collateral?.exact===true;
  // `partial`: the run stopped before every pair was proved. `unverified`: every pair was proved by the writer, but the readback is not fully clean (an unreadable read, a failed check, a moved marker, an inexact effect).
  const outcome=complete?'complete':proved===pairs.length?'unverified':'partial';
- const claimsVerifiedWritten=readback==='complete'?verified.filter(item=>states[item.index]==='written'&&item.checks.claim===true&&item.checks.receipt===true).length:null;
- return {mode:'apply',outcome,writerReportedWritten:counts.written,claimsVerifiedWritten,receipts:{created:collateral?.receiptsCreated??null},requestId,digest:first.expect.digest,counts,
+ const verifiedLowerBound=verified.filter(item=>states[item.index]==='written'&&item.checks.claim===true&&item.checks.receipt===true).length;
+ const claimsVerifiedWritten=readback==='complete'?verifiedLowerBound:null;
+ return {mode:'apply',outcome,writerReportedWritten:counts.written,claimsVerifiedWritten,claimsVerifiedLowerBound:verifiedLowerBound,attemptedUnproved,failureCodes,receipts:{created:collateral?.receiptsCreated??null},requestId,digest:first.expect.digest,counts,
   readback:{status:readback,verified:verified.length,expected:proved,checks:verified.length&&proved>0?{claim:verified.every(item=>item.checks.claim),receipt:verified.every(item=>item.checks.receipt!==false),reader:verified.every(item=>item.checks.reader),reproof:verified.every(item=>item.checks.reproof)}:null,markersHold,collateral},
   reads:budget.report(),markers:frozen};
 }
