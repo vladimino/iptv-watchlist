@@ -16,9 +16,9 @@
 
 | Case | Observable |
 | --- | --- |
-| No airing in the horizon | no observation of the title in the pinned run |
+| No airing in the horizon | positive evidence that the programme and the observation set are complete, readable and current, with no matching confirmed airing and no unresolved potentially matching observation (aliases and identity included). A title that is merely absent proves nothing; without that coverage the state is unknown |
 | Unassigned broadcast | an observation exists, no `verified` decision |
-| Verified but unassigned slot | a `verified` decision with this TMDB id, no `basis='discovery'` row (replay not yet run, or `film_absent` before the Film existed) |
+| Verified but unassigned slot | a `verified` decision with this TMDB id and no valid assignment at the relevant slot coordinates (`channel_id`, `start_ms`), counting sealed rows as well as `basis='discovery'` rows (replay not yet run, or `film_absent`) |
 | Stale or unreadable programme | the completed read fails or the pin is behind |
 
 ## Next step (evidence only, nothing implemented)
