@@ -1905,6 +1905,9 @@ export const FILES={
  "letterboxd-sync-bundle.mjs": {
   "suite": "core"
  },
+ "letterboxd-sync-bundle-open-authority.mjs": {
+  "suite": "core"
+ },
  "letterboxd-sync-ratings.mjs": {
   "suite": "core"
  },
