@@ -460,8 +460,9 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
     // A hard stop (an identity code, or a terminal, fail_closed or exhausted class) is critical: it alerts at once and an earlier recoverable stop of the
     // same issue escalates. A recoverable stop is an ordinary degraded issue. Both keep `status` (blocked / failed) and the stop reason as diagnosis.
     const hard = IDENTITY_STOP.test(stoppedBy) || ['terminal', 'fail_closed', 'exhausted'].includes(chain?.recoveryClass || 'fail_closed');
+    const gated = stoppedBy === 'producer_identity_unresolved' && chain?.ownerState === 'stopped' && chain?.recoveryClass === 'fail_closed';
     const keep = carried && !progressedSince(open, facts.progressAt) ? [carried] : [];
-    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, generation: facts.label ?? null})})], {stoppedBy});
+    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (gated ? '; it resumes automatically only after the identity is resolved (proof-gated, bounded)' : hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, proofGated: gated ? true : null, generation: facts.label ?? null})})], {stoppedBy});
   }
   const since = time(facts.sinceAt), age = since === null ? null : Math.max(0, now - since);
   if (age === null || age > THRESHOLDS.producerNoProgressMs) {

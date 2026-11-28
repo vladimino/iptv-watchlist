@@ -332,7 +332,7 @@ export function membershipOperator(deps){
 }
 // The two read ports of the operator, as plain bounded reads (one row each), so the Worker and the tests use the same SQL. A chain is NON-TERMINAL while it can still write: pending, active, released, or
 // stopped with an automatically recoverable class (the hourly reconcile would reopen it once the hold is lifted). `held` is the Producer's static delivery hold, passed in by the Worker.
-export const PRODUCER_OPEN_CHAINS_SQL="SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority'))";
+export const PRODUCER_OPEN_CHAINS_SQL="SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')) OR (owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='producer_identity_unresolved' AND recovery_attempts<5 AND owner_epoch<64)";
 export function operatorReads({held}){
  const first=async(env,sql)=>(await env.DB.prepare(sql).bind().first())??null;
  return {

@@ -333,3 +333,13 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
  assert.ok(posts(calls).some(item=>item.body.key==='canonical_producer_no_progress'&&item.body.kind==='recovery'),'proven progress recovers the stall even with a stop verdict');
 }
 console.log('monitor canonical_producer stream: ok');
+
+// AIR-698: the proof-gated identity stop says it resumes after the identity is resolved; other hard stops keep the old text. Severity is unchanged.
+{
+ const {evaluateCanonicalProducer}=await import('../src/domain/monitor-policy.js');
+ const message=item=>evaluateCanonicalProducer({label:'p:1',chain:{ownerState:'stopped',stoppedBy:item,recoveryClass:'fail_closed'},run:null,sinceAt:'2026-11-28T10:00:00.000Z',progressAt:null},Date.parse('2026-11-28T12:00:00.000Z')).issues.find(i=>i.key==='canonical_producer_failed');
+ const gated=message('producer_identity_unresolved'),other=message('producer_identity_ambiguous');
+ assert.match(gated.message,/resumes automatically only after the identity is resolved/);
+ assert.equal(gated.metrics.proofGated,true);assert.equal(gated.critical,true);
+ assert.match(other.message,/will not resume/);assert.equal(other.metrics.proofGated,undefined);
+}

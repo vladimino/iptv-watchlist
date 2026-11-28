@@ -410,7 +410,9 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
    if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
     // AIR-698: bounded read-only probe of the same (P,g); only a fully resolved snapshot restarts the chain. Any other answer is a wait with no write.
-    const probe=await acquireSealedSnapshot(env,P,{previousIds:[]}).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
+    // Only the sync-owned membership contract (ADR 0203) is proven here: the probe reads no legacy `watchlist_film` set, so any other or unreadable mode is a wait, never a proof.
+    const sync=await readMembershipMode(env).then(mode=>mode==='sync',()=>false);
+    const probe=sync?await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'})):{ok:false,code:'producer_membership_not_sync'};
     if(probe.ok&&Number(probe.generation)===g){
      const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});await start(t);}
