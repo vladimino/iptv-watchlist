@@ -1323,6 +1323,9 @@ export const FILES={
  "identity-evidence-family-b-dry-run.mjs": {
   "suite": "core"
  },
+ "identity-evidence-family-b-import-runner.mjs": {
+  "suite": "core"
+ },
  "identity-work-inventory.mjs": {
   "suite": "core"
  },
