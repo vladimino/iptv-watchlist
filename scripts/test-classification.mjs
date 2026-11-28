@@ -1311,6 +1311,9 @@ export const FILES={
  "identity-evidence-claim-history.mjs": {
   "suite": "core"
  },
+ "identity-evidence-writer-production.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-writer.mjs": {
   "suite": "core"
  },
