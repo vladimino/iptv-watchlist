@@ -28,6 +28,8 @@ const worker={
   if(path==='/d1-batch')await env.DB.batch([env.DB.prepare('CREATE TABLE audit_b (a)').bind(),env.DB.prepare('INSERT INTO audit_b (a) VALUES (?)').bind(1)]);
   if(path==='/d1-unnamed')await env.DB.prepare('PRAGMA user_version = 7').run();
   if(path==='/d1-read')await env.DB.prepare('SELECT * FROM schema_contract').all();
+  if(path==='/r2-read-caught'){try{await env.BUCKET.get('k-get');}catch{}try{await env.BUCKET.head('k-head');}catch{}try{await env.BUCKET.list({prefix:'p/'});}catch{}}
+  if(path==='/fetch-caught'){try{await fetch('https://example.test/c');}catch{}}
   if(path==='/fetch-get')await fetch('https://example.test/a?x=1');
   if(path==='/fetch-post')await fetch('https://example.test/a',{method:'POST',body:'{}'});
   if(path==='/background')execution.waitUntil(Promise.resolve());
@@ -48,6 +50,15 @@ const d1Effects=['d1:CREATE audit_t','d1:INSERT INTO audit_t','d1:UPDATE audit_t
 assert.deepEqual(await run('/d1'),d1Effects);
 assert.deepEqual(await run('/d1-batch'),['d1:CREATE audit_b','d1:INSERT INTO audit_b']);
 assert.deepEqual(await run('/d1-unnamed'),['d1:UNCLASSIFIED PRAGMA user_version = 7']);
+// AIR-648: an ATTEMPT to read R2 (get, head, list) is seen even when the Worker catches it, and a read is not a write.
+{
+ const result=await probe.run(scenario,'/r2-read-caught');
+ assert.deepEqual(result.r2Reads,['get:k-get','head:k-head','list:p/']);assert.deepEqual(effectsOf(result),[]);
+ const none=await probe.run(scenario,'/');assert.deepEqual(none.r2Reads,[]);
+ // The fetch recorder is in the Worker's own realm: a caught outbound request is seen too; the Access signing-keys read is counted apart, never a domain request.
+ assert.deepEqual(effectsOf(await probe.run(scenario,'/fetch-caught')),['fetch:GET https://example.test/c']);
+ const counted=await probe.run(scenario,'/d1-read');assert.equal(counted.queries,1,'every D1 statement is counted, a SELECT included');
+}
 assert.deepEqual(await run('/fetch-get'),['fetch:GET https://example.test/a']);
 assert.deepEqual(await run('/fetch-post'),['fetch:POST+body https://example.test/a']);
 assert.deepEqual(await run('/background'),['background:1']);
