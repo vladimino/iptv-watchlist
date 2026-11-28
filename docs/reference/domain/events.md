@@ -12,6 +12,7 @@ The activity list reads objects under `events/items/`. The key is `events/items/
 | `enrichment` | A prediction run's start, progress, stop or completion. A new `batch_v2` run writes only the terminal completion or stop ([ADR 0146](../../adr/0146-batch-v2-single-terminal-prediction-event.md)) | Queue progress of the retired v5 runner (historical Events); one packet result for a new batch v2 run |
 | `catalog_posters` | One weekly poster retry report, `deferred` or `final` ([below](#catalog-poster-weekly-report-catalog_posters)) | A compact weekly card: films checked, posters found, films still without a poster, and a retry time when deferred |
 | `taste_profile` | One committed move of the taste-profile current pointer | Version transition, a short category and selective or global scope |
+| `catalog_enrichment` | One terminal run of the Catalog Enrichment Producer (`catalog_enrichment_tick` outbox, [catalog-enrichment](catalog-enrichment.md#observability)): `outcome` `finished`/`stopped`, `stop`, `counts`, `bySource`, optional `provenance` (AIR-700) | A compact run card: units processed, films in this run, errors, deferrals and duration; stop reason, SQL counters, per-source and provenance counts in collapsed details |
 | `canonical_producer` | One outcome row of the Canonical Producer, delivered by the hourly reconcile: a completed pass `P:g`, a recorded stop, an in-flight pass a newer publication superseded, or a held automatic recovery ([below](#canonical-producer-outcome-report-canonical_producer)) | «Обогащение каталога»: units in the plan, processed, applied, no-op, kept, failed, remaining, and a closed technical group with the stop code, the recovery and the chain counts |
 
 ## Taste-profile publication
@@ -134,7 +135,7 @@ The events screen (`/events`) shows the one feed of `GET /api/events` in its mai
 | «Прогнозы» | `enrichment` (one terminal packet Event for a batch v2 run; start, progress, stop and completion of the retired v5 runner in historical Events; and the skipped start attempts, `presentation=batch_v2_skipped` with `reason` `already_running` or `catalog_held`) |
 | «Модель вкуса» | `taste_profile` (a profile publication, not a prediction run) |
 | «Постеры» | `catalog_posters` (the weekly catalog poster report) |
-| «Обогащение каталога» | `canonical_producer` (one Canonical Producer pass or stop, AIR-594) |
+| «Обогащение каталога» | `canonical_producer` (one Canonical Producer pass or stop, AIR-594) and `catalog_enrichment` (one Catalog Enrichment run, AIR-700); the URL value stays `type=canonical_producer` |
 
 The choice is the `type` query parameter of the events URL, next to the `return` target of the programme page; the default needs no parameter, an unknown value means «Все события», and a deep link, a reload and Back or Forward restore the pressed button. Changing the choice replaces the current history entry.
 
@@ -154,7 +155,7 @@ The events screen and the compact feed show one result marker per event: icon, r
 
 **Layout.** One renderer (`eventHTML` + `eventStatusBadgeHTML`) puts the date and the marker in one header, `<div class="event-head"><time datetime>…</time><span class="event-status …">`, followed by the event title on its own line. In the compact feed the header is stacked (date, marker below it). On `/events` it is one row: date on the left, marker flush right; on a narrow screen the marker wraps below the date, still flush right, with no overlap, clipping or horizontal scroll.
 
-**Audit of every supported `type`** (the ten types of the Worker: `epg`, `watchlist`, `started`, `unstarted`, `taste_profile`, `ratings`, `discovery`, `enrichment`, `catalog_posters`, `canonical_producer` (AIR-594); `batch_v2_skipped` is a `presentation` of `enrichment`, not a type). Producers checked: `src/worker.js` (`epgEvent`, `watchlistEvent`, started/unstarted), `src/enrichment.js` (taste profile, run, terminal and skipped events), `src/discovery-workflow.js` (hour, `report_failed`, legacy run), `src/letterboxd-ratings.js`, `src/catalog-poster-weekly.js`, `src/canonical-producer-events.js`.
+**Audit of every supported `type`** (the eleven types of the Worker: `epg`, `watchlist`, `started`, `unstarted`, `taste_profile`, `ratings`, `discovery`, `enrichment`, `catalog_posters`, `canonical_producer` (AIR-594), `catalog_enrichment` (AIR-700); `batch_v2_skipped` is a `presentation` of `enrichment`, not a type). Producers checked: `src/worker.js` (`epgEvent`, `watchlistEvent`, started/unstarted), `src/enrichment.js` (taste profile, run, terminal and skipped events), `src/discovery-workflow.js` (hour, `report_failed`, legacy run), `src/letterboxd-ratings.js`, `src/catalog-poster-weekly.js`, `src/canonical-producer-events.js`.
 
 | Type, subtype and evidence | Result |
 | --- | --- |
@@ -248,3 +249,18 @@ Each scheduled Letterboxd Sync run would leave exactly two Events, including no-
 ## Prediction event outbox in D1 (ADR 0194; D1 authority since 24 Nov 2026)
 
 Delivery of the batch_v2 terminal Event and of the neutral skipped Events to the journal is recorded in `prediction_event_outbox` since the marker `prediction_aux_authority` became `d1` on 24 Nov 2026 (R2 records and the index before that). Meaning is unchanged: one terminal Event per run; a skipped request is keyed by its request id with the first `at` and a deterministic journal key; delivery is at least once to the keyed journal and acknowledged only after the write is proven; drain is 20 records per authorized start, three journal attempts each, oldest first with the latest run's records first, quarantine at the 8th failed attempt. A settled record's payload is compacted 14 days after settlement and is never rebuilt or re-enqueued; its identity, original time and journal key stay. At most 256 skipped records may be active pending; a replay of an existing identity is always idempotent.
+
+## Catalog Enrichment run report (`catalog_enrichment`, AIR-700)
+
+One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter).
+
+| Stored | Badge |
+|---|---|
+| `finished`, `stop` `handover` / `idle` / `parked`, `counts.errors` and `counts.failedStatements` both present as valid zeros | Success (a handover is not the end of the whole queue; `idle` with zero units is normal absence of work) |
+| the same, any known positive `counts.errors` or `counts.failedStatements` | Warning (`failedStatements` are SQL failures and are shown on their own line, never as failed films) |
+| `stopped`, `stop` `yield` / `generation_moved` / `lease_lost` / `lease_held` | Interrupted |
+| `stopped`, `stop` `paused` / `not_active` (a control transition, not a failure) | Warning |
+| `stopped`, `stop` `error_backoff` / `error` (the loop threw before a result) | Error |
+| `finished` with a missing, null, negative, non-integer counter and no known positive counter; unknown `stop`; unknown `outcome`; no `counts` or non-object `counts` | none: nothing is confirmed |
+
+`units` are committed units; `films` counts film processing steps of this run (one per step report), not distinct Films. An unknown count is shown as «неизвестно», never as 0, and `films` of one run is not summed into a chain total. **Unknown types:** the client draws only the known types; an event of any other `type` is skipped in every view and never counts as a visible match for the type search (never a date-only card), so «Все события» means every known event. Nothing is deleted from the journal.
