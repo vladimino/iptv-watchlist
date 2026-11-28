@@ -8,7 +8,7 @@ import {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery} from './canonical
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,
  CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,
- fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,
+ fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,PROOF_GATED_OPEN_SQL,proofGatedRecoverable,
 } from './canonical-producer-fence.js';
 
 const {assertSql,FENCE}=fenced;
@@ -193,11 +193,11 @@ export async function recoverChain(env,{chain,generation,at,nowMs}={}){
 // AIR-698. A chain stopped `producer_identity_unresolved` (fail_closed) for the SAME published (P,g) may restart once the caller proved, with a fresh read-only sealed snapshot of exactly that
 // generation, that the identity blocker is gone. The restart is the ordinary fenced successor (`restart`: marker fence, authority pin, revision CAS, new epoch, epoch cap); it consumes one
 // recovery attempt of the existing cap and never resets a counter, so a blocker that keeps coming back ends `held` like any other recovery.
-export const IDENTITY_RECOVERY_CODE='producer_identity_unresolved';
+export const IDENTITY_RECOVERY_CODE=PROOF_GATED_CODE;
 export async function recoverIdentityChain(env,{chain,generation,at,nowMs}={}){
  if(chain.owner_state!=='stopped'||chain.stopped_by!==IDENTITY_RECOVERY_CODE||chain.recovery_class!=='fail_closed')return {state:'skip',chain};
  if(Number(chain.input_generation)!==generation)return {state:'skip',chain};
- if(chain.recovery_attempts>=CHAIN_RECOVERY_ATTEMPT_CAP||chain.owner_epoch+1>CHAIN_EPOCH_CAP)return {state:'held',chain};
+ if(!proofGatedRecoverable(chain,generation))return {state:'held',chain};
  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count'});
 }
 
@@ -321,9 +321,9 @@ export async function recordHeldOutcome(env,{chain,at}={}){
 // watchlist-membership.js uses the same predicate; tests/producer-chain-operator.mjs checks they agree).
 export const PRODUCER_CHAIN_OPERATOR_MODES=Object.freeze(['status','supersede']);
 export const PRODUCER_CHAIN_OPERATOR_LIMIT=10;
-export const PRODUCER_OPEN_CHAIN_PREDICATE="(owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')) OR (owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='producer_identity_unresolved' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP+"))";
+export const PRODUCER_OPEN_CHAIN_PREDICATE="(owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')) OR "+PROOF_GATED_OPEN_SQL+")";
 const PROGRAMME_RUN_ID=/^[A-Za-z0-9_.:-]{1,160}$/;
-const isOpenChain=chain=>['pending','active','released'].includes(chain?.owner_state)||(chain?.owner_state==='stopped'&&['transient','receipt','authority'].includes(chain?.recovery_class))||(chain?.owner_state==='stopped'&&chain.recovery_class==='fail_closed'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&Number(chain.recovery_attempts)<CHAIN_RECOVERY_ATTEMPT_CAP&&Number(chain.owner_epoch)<CHAIN_EPOCH_CAP);
+const isOpenChain=chain=>['pending','active','released'].includes(chain?.owner_state)||(chain?.owner_state==='stopped'&&['transient','receipt','authority'].includes(chain?.recovery_class))||proofGatedRecoverable(chain);
 // Why one chain may not be superseded now, or null. `published` is the {programmeRunId} of the published EPG authority.
 function chainBlocker(chain,published,nowMs){
  if(!isOpenChain(chain))return chain?.owner_state==='superseded'?'already_superseded':'chain_not_open';

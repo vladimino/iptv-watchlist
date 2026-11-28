@@ -646,6 +646,23 @@ for(const [label,setup,expected] of [
  sqlite(file,"UPDATE canonical_producer_chain SET revision=revision+1");
  await assert.rejects(Chain.recoverIdentityChain(env,{chain:stale,generation:10,at:AT,nowMs:base}),error=>error.code==='producer_cas_lost');
  assert.deepEqual(state(),['stopped',1,0]);
+ // The published pin moves between the probe and the restart batch (reconcile boundary): the authority pin of the restart fails the batch, nothing is created.
+ {
+  let moved=false;
+  const raceEnv={...env,DB:d1Standin(file,{onBatch:async statements=>{if(!moved&&statements.some(item=>/SET owner_epoch=\d+,owner_instance/.test(item.text))){moved=true;sqlite(file,"UPDATE published_epg_authority SET generation=11 WHERE id=1");}}})};
+  const out=await tick(5,raceEnv);
+  assert.equal(moved,true);assert.equal(out.ran,false);
+  assert.deepEqual(state(),['stopped',1,0]);assert.equal(created.length,0);
+  sqlite(file,"UPDATE published_epg_authority SET generation=10 WHERE id=1");
+ }
+ // A capped chain is a returned held BEFORE any probe (a broken proof read is never reached), and no create.
+ {
+  assert.equal(sqlite(file,"UPDATE canonical_producer_chain SET recovery_attempts="+Fence.CHAIN_RECOVERY_ATTEMPT_CAP+",revision=revision+1").status,0);
+  const out=await tick(5,broken);
+  assert.equal(out.identityCapped,1);assert.equal(out.identityWait,undefined);assert.equal(created.length,0);
+  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='held'")),1,'the stop row was eligible, so the persisted held outcome exists once');
+  assert.equal(sqlite(file,"UPDATE canonical_producer_chain SET recovery_attempts=0,revision=revision+1").status,0);
+ }
  const out=await tick(5);
  assert.equal(out.identity,1);
  assert.deepEqual(state(),['pending',2,1]);
@@ -657,6 +674,9 @@ for(const [label,setup,expected] of [
  assert.equal(done.state,'complete');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
  assert.equal(one(file,"SELECT pass_state FROM canonical_producer_run WHERE origin='epg'"),'passed');
+ assert.equal(one(file,"SELECT source_generation||'|'||applied_generation FROM canonical_producer_run WHERE origin='epg' AND pass_state='passed'"),P+':10|'+P+':10','the recovered pass is claimed for exactly P:g');
+ assert.equal((await Store.epgRunForGeneration(env,{sourceGeneration:P+':10'})).pass_state,'passed','canonical freshness answers the recovered generation');
+ assert.ok(Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg'"))>0&&Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg' AND state<>'applied'"))===0,'every receipt of the recovered pass is applied');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='passed'")),1);
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='stopped'")),1,'the earlier stop row is untouched');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM film")),3,'no duplicate Film');

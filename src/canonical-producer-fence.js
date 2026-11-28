@@ -11,6 +11,15 @@ export const CHAIN_QUIET_MS=60*60000;
 export const CHAIN_RECOVERY_ATTEMPT_CAP=5;
 export const CHAIN_RECOVERY_WINDOW_MS=24*3600000;
 export const CHAIN_PROGRESS_RELAUNCH_CAP=8;
+// AIR-698 (ADR 0226): the ONE definition of the proof-gated restart bound, shared by the reconcile, the operator and switch-gate predicates and the Monitor facts.
+export const PROOF_GATED_CODE='producer_identity_unresolved';
+export const PROOF_GATED_OPEN_SQL="(owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP+")";
+// `chain` is a stored row (snake_case); `generation` is the published input generation when the caller knows it (omit it only for the generation-independent open predicate).
+export function proofGatedRecoverable(chain,generation){
+ if(chain?.owner_state!=='stopped'||chain.stopped_by!==PROOF_GATED_CODE||chain.recovery_class!=='fail_closed')return false;
+ if(!(Number(chain.recovery_attempts)<CHAIN_RECOVERY_ATTEMPT_CAP)||!(Number(chain.owner_epoch)<CHAIN_EPOCH_CAP))return false;
+ return generation===undefined||Number(chain.input_generation)===Number(generation);
+}
 export const CHAIN_SUBREQUEST_LIMIT=10000;
 export const CHAIN_HEADROOM=0.5;
 export const CHAIN_FLOOR_D1_CALLS=40;

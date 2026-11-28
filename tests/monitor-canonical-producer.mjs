@@ -334,12 +334,26 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
 }
 console.log('monitor canonical_producer stream: ok');
 
-// AIR-698: the proof-gated identity stop says it resumes after the identity is resolved; other hard stops keep the old text. Severity is unchanged.
+// AIR-698: the proof-gated identity stop says it resumes after the identity is resolved ONLY while the shared bound holds (attempts, epoch, exact generation); the same row is judged by the Producer's own
+// predicate, the open-chain predicates and the rendered Telegram text. Severity is unchanged.
 {
- const {evaluateCanonicalProducer}=await import('../src/domain/monitor-policy.js');
- const message=item=>evaluateCanonicalProducer({label:'p:1',chain:{ownerState:'stopped',stoppedBy:item,recoveryClass:'fail_closed'},run:null,sinceAt:'2026-11-28T10:00:00.000Z',progressAt:null},Date.parse('2026-11-28T12:00:00.000Z')).issues.find(i=>i.key==='canonical_producer_failed');
- const gated=message('producer_identity_unresolved'),other=message('producer_identity_ambiguous');
- assert.match(gated.message,/resumes automatically only after the identity is resolved/);
- assert.equal(gated.metrics.proofGated,true);assert.equal(gated.critical,true);
- assert.match(other.message,/will not resume/);assert.equal(other.metrics.proofGated,undefined);
+ const {evaluateCanonicalProducer,canonicalProducerFacts}=await import('../src/domain/monitor-policy.js');
+ const {telegramText}=await import('../src/domain/monitor-message.js');
+ const {proofGatedRecoverable,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_EPOCH_CAP}=await import('../src/canonical-producer-fence.js');
+ const now=Date.parse('2026-11-28T12:00:00.000Z');
+ const row=extra=>({owner_state:'stopped',stopped_by:'producer_identity_unresolved',recovery_class:'fail_closed',input_generation:10,recovery_attempts:0,owner_epoch:1,...extra});
+ const verdict=(chain,generation=10)=>{
+  const facts=canonicalProducerFacts({read:{ready:true,label:'p:'+generation,generation,publishedAt:'2026-11-28T10:00:00.000Z',chain,run:null,proofGated:proofGatedRecoverable(chain,generation)},previous:null,now});
+  return evaluateCanonicalProducer(facts,now).issues.find(i=>i.key==='canonical_producer_failed');
+ };
+ const text=issue=>telegramText({kind:'alert',key:issue.key,stream:'canonical_producer',severity:issue.severity,critical:issue.critical,firstSeenAt:'2026-11-28T10:00:00.000Z',observedAt:'2026-11-28T12:00:00.000Z',queuedAt:'2026-11-28T12:00:00.000Z',metrics:issue.metrics,id:issue.key+'|alert|x'});
+ const ok=verdict(row());
+ assert.equal(ok.metrics.proofGated,true);assert.equal(ok.critical,true);
+ assert.match(text(ok),/Возобновится автоматически только после разрешения identity/);
+ for(const [label,chain,generation] of [['attempt cap',row({recovery_attempts:CHAIN_RECOVERY_ATTEMPT_CAP}),10],['epoch cap',row({owner_epoch:CHAIN_EPOCH_CAP}),10],['stale generation',row({input_generation:9}),10],['other code',row({stopped_by:'producer_identity_ambiguous'}),10]]){
+  const issue=verdict(chain,generation);
+  assert.equal(issue.metrics.proofGated,undefined,label);
+  assert.equal(issue.critical,true,label+': severity unchanged');
+  assert.match(text(issue),/Автоматически не возобновится/,label);
+ }
 }
