@@ -49,7 +49,7 @@ export const PLAN=Object.freeze([
  {id:'schema_objects',requests:1,rows:()=>SCHEMA_ROWS},
  {id:'authority_markers',requests:7,rows:()=>SMALL_ROWS},            // six authority rows and the published generation row (a missing table spends none: the envelope is a ceiling)
  {id:'watchlist_pointer',requests:1,rows:()=>SMALL_ROWS},
- {id:'watchlist_snapshot',requests:3,rows:()=>COUNT_ROWS+1},         // the member count of the current snapshot and the existence of an unresolved admission and of an unresolved handoff among its members (each LIMIT-bounded)
+ {id:'watchlist_members',requests:1,rows:()=>COUNT_ROWS+1},           // the member count of the current snapshot, cap + 1 rows at most (the only Watchlist work beyond the pointer)
  {id:'film_marker',requests:FILM_MARKER_REQUESTS,rows:()=>SCHEMA_ROWS},
  {id:'active_profile',requests:1,rows:()=>SMALL_ROWS},
  {id:'counts',requests:COUNT_TABLES.length,rows:()=>COUNT_ROWS+1},
@@ -228,21 +228,22 @@ async function readMarkers(read,present){
  return out;
 }
 
-// The Watchlist current pointer, with its real (safe) numbers and a digest of the snapshot identity, and the three facts the runtime reads to state or withhold a membership: the member count of the
-// CURRENT snapshot (completeness: it must equal the pointer's film count), and whether any member of that snapshot is an unresolved admission or an unresolved handoff. Effects not drained to the version
-// are LAG in the runtime (reported, never a correction and never a gate on a negative); they are reported here as a number, not as a verdict.
+// The Watchlist current pointer, with its real (safe) numbers and a digest of the snapshot identity, and the ONE bounded fact the runtime reads to state a membership at all: the member count of the CURRENT
+// snapshot (completeness: it must equal the pointer's film count). The count is a cap + 1 slice, so a count above the cap is truncated and proves nothing about equality: it is `unknown` (null), unless
+// the pointer's film count itself is within the cap, in which case the truncated count already exceeds it and the snapshot is provably incomplete. The predicates of a NEGATIVE (an unresolved admission or
+// handoff among the snapshot's members) need a join over the members: they are NOT measured by this preflight (it must not become a Watchlist audit) and are deferred to the scoped activation smoke; the
+// runtime contract for them is documented. Effects not drained to the version are LAG in the runtime (reported as a number, never a gate on a membership or a negative).
 async function readWatchlist(read,present){
  if(!present.has('watchlist_current'))return null;
  const rows=atMost(await read('SELECT version,snapshot_id,film_count,effects_drained_version FROM watchlist_current WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
  if(!rows.length)return {row:false};
  const version=nat(rows[0].version),snapshot=rows[0].snapshot_id===null?null:text(rows[0].snapshot_id),filmCount=natOrNull(rows[0].film_count),drainedVersion=natOrNull(rows[0].effects_drained_version);
- const out={row:true,version,filmCount,drainedVersion,lag:drainedVersion===null?null:version-drainedVersion,snapshotDigest:snapshot===null?null:digest(snapshot),members:null,completeSnapshot:false,unresolvedAdmission:null,unresolvedHandoff:null};
- if(snapshot===null)return out;
- const members=nat(singleton(await read('SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_member WHERE snapshot_id=? LIMIT ?)',[snapshot,COUNT_ROWS+1],COUNT_ROWS+1)).n);
- out.members=members>COUNT_ROWS?null:members;
- out.completeSnapshot=version>0&&filmCount!==null&&members===filmCount;
- if(present.has('watchlist_admission_pending'))out.unresolvedAdmission=atMost(await read("SELECT 1 AS n FROM watchlist_member m INNER JOIN watchlist_admission_pending p ON p.lid=m.lid WHERE m.snapshot_id=? AND p.state NOT IN ('resolved','superseded') LIMIT 1",[snapshot],COUNT_ROWS+1),1).length===1;
- if(present.has('watchlist_membership_handoff'))out.unresolvedHandoff=atMost(await read("SELECT 1 AS n FROM watchlist_member m INNER JOIN watchlist_membership_handoff h ON h.lid=m.lid WHERE m.snapshot_id=? AND h.state<>'settled' LIMIT 1",[snapshot],COUNT_ROWS+1),1).length===1;
+ const out={row:true,version,filmCount,drainedVersion,lag:drainedVersion===null?null:version-drainedVersion,snapshotDigest:snapshot===null?null:digest(snapshot),members:null,membersOverCap:false,completeSnapshot:false};
+ if(snapshot===null||!present.has('watchlist_member'))return out;
+ const counted=nat(singleton(await read('SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_member WHERE snapshot_id=? LIMIT ?)',[snapshot,COUNT_ROWS+1],COUNT_ROWS+1)).n);
+ if(counted>COUNT_ROWS+1)throw malformed();
+ if(counted<=COUNT_ROWS){out.members=counted;out.completeSnapshot=version>0&&filmCount!==null&&counted===filmCount;}
+ else{out.membersOverCap=true;out.completeSnapshot=version>0&&filmCount!==null&&filmCount<=COUNT_ROWS?false:null;}
  return out;
 }
 
@@ -252,7 +253,7 @@ export async function capture(read,{rows=DEFAULT_ROWS}={}){
  const contract=atMost(await read('SELECT id,version FROM schema_contract LIMIT 3',[],SMALL_ROWS),3);
  out.schema={rows:contract.length,version:contract.length===1&&nat(contract[0].id)===1?nat(contract[0].version):null};
  // The objects: both required indexes, the 0039/0041/0042 objects and every table read below, in ONE sqlite_master statement.
- const names=[...REQUIRED_INDEXES.map(item=>item.name),...MIGRATION_OBJECTS.map(item=>item.name),...SECTION_TABLES_READ,'canonical_write_receipt','published_epg_generation','prediction_profile','ratings_document','watchlist_member','watchlist_admission_pending','watchlist_membership_handoff',...COUNT_TABLES.map(item=>item.table)];
+ const names=[...REQUIRED_INDEXES.map(item=>item.name),...MIGRATION_OBJECTS.map(item=>item.name),...SECTION_TABLES_READ,'canonical_write_receipt','published_epg_generation','prediction_profile','ratings_document','watchlist_member',...COUNT_TABLES.map(item=>item.table)];
  const unique=[...new Set(names)];
  const objects=atMost(await read('SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name IN ('+unique.map(()=>'?').join(',')+')',unique,SCHEMA_ROWS),unique.length+8).map(row=>({type:text(row.type),name:text(row.name),tbl_name:text(row.tbl_name),sql:row.sql===null?null:text(row.sql)}));
  const find=(type,name)=>objects.find(item=>item.type===type&&item.name===name);
@@ -351,12 +352,13 @@ export function evaluate(first,second,{expectVersion}){
   else if(prediction.values.writes!=='open')observations.push('readiness_unproven:prediction_marker_held');
  }
  // Watchlist: a membership is stated only for a source at d1 with writes open (see the marker), a COMPLETE current snapshot (members equal the pointer's film count, version above 0) and, for a negative,
- // no unresolved listed ids (an unresolved admission or handoff among the snapshot's members). Effects not drained to the version are lag, reported, never a gate on a negative.
+ // no unresolved listed ids: that predicate is NOT measured by the preflight (a join over the members; deferred to the scoped activation smoke). Effects not drained to the version are lag, reported, never a gate.
  const watchlist=first.watchlist;
  if(watchlist===null||watchlist.row===false)observations.push('section_unavailable:watchlist:pointer_missing');
  else{
-  if(!watchlist.completeSnapshot)observations.push('watchlist_membership_unproven:snapshot_incomplete');
-  else if(watchlist.unresolvedAdmission===true||watchlist.unresolvedHandoff===true)observations.push('watchlist_negative_unproven:unresolved_listed_ids');
+  // `false` is a measured incompleteness; `null` is NOT measured (the count was truncated at its cap): never reported as complete and never as a proved incompleteness.
+  if(watchlist.completeSnapshot===false)observations.push('watchlist_membership_unproven:snapshot_incomplete');
+  else if(watchlist.completeSnapshot===null)observations.push('watchlist_membership_unmeasured:member_count_over_cap');
   if(watchlist.lag!==null&&watchlist.lag>0)observations.push('watchlist_projection_lag');
  }
  // Availability: the section serves with the marker at d1/open and a programme run (see the marker). The generation ROW is not read by the section: its absence is a consistency fact for the owner.
@@ -390,6 +392,7 @@ export function sanitize(result,{transport=null,ledger=null}={}){
    'a link index over its cap is reported as over cap only: the statement saw a cap + 1 prefix, so no byte or etag total of the whole document is claimed',
    'no EXPLAIN QUERY PLAN over the read-only transport: the scoped plans are asserted offline on the real schema and the live definition of the two indexes is read back exactly',
    'the row counts are a NEW baseline for the activation window, not proof that the migration window preserved anything: the AIR-603 evidence records before and after only for film, film_metadata, film_external_id and canonical_write_receipt',
+   'the unresolved-ids predicate of a Watchlist negative (an unresolved admission or handoff among the snapshot\'s members) is not measured here: it needs a join over the members and is deferred to the scoped activation smoke; a member count above its cap is reported as not measured, never as complete',
    'the 0039, 0041 and 0042 objects are read back by presence; their exact text was verified by the window operator against the pinned reference',
    'authorizes nothing: not an apply, an activation, a route, a flag, a Task or a live call of the aggregate',
   ],

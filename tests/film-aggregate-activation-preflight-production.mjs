@@ -89,6 +89,18 @@ const isG1Links=sql=>sql.includes('FROM ratings_document WHERE key=');
 const isCount=sql=>sql.startsWith('SELECT COUNT(*) AS n FROM (SELECT 1 FROM');
 const only=(predicate,rewrite)=>(sql,payload,index)=>predicate(sql,index)?rewrite(payload,sql):payload;
 
+// A complete Watchlist snapshot (staging, members, snapshot row, the current pointer), for the section and the plan tests.
+let snapshots=0;
+const snapshot=(file,lids,{drained=true,filmCount=lids.length}={})=>{
+ const version=Number(JSON.parse(sqliteSync(['-json',file],{input:'SELECT version FROM watchlist_current WHERE id=1;',encoding:'utf8'}).stdout)[0].version)+1;
+ const id='snap-'+version+'-'+(snapshots++),sum='b'.repeat(64);
+ sqlite(file,`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES (${q(id)},${q(id)},${filmCount},${q(sum)},${q(AT)});`
+  +lids.map((lid,i)=>`INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,year,url) VALUES (${q(id)},${i},${q(lid)},'T',2000,'https://letterboxd.com/film/x/');`).join('')
+  +`INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES (${q(id)},${version},'scan',${q(AT)},${q(AT)},${filmCount},${q(sum)},${version-1});`
+  +`UPDATE watchlist_current SET version=${version},snapshot_id=${q(id)},list_sha256=${q(sum)},film_count=${filmCount},last_success_at=${q(AT)},effects_drained_version=${drained?version:'effects_drained_version'},revision=revision+1,updated_at=${q(AT)} WHERE id=1;`);
+ return id;
+};
+
 // ---- 1. arguments: no argument is ever echoed -------------------------------------------------------------------------------------------------------------------------
 assert.throws(()=>parseArgs(argv()),/--expect-version/,'the schema version the GO names is required');
 assert.throws(()=>parseArgs(argv('--expect-version','42')),/43 to/,'below the 0043 chain is refused');
@@ -531,9 +543,10 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  const rows=60,args=['--expect-version',String(HEAD),'--rows',String(rows)];
  // The scoped query shape on the real schema: the preflight's own statements, planned. The size slice and the link measure are primary-key searches, the markers are primary-key lookups, and the
  // only table scans are the LIMIT-bounded counts (and the schema table, which has no key).
- const file=world();put(file,'letterboxd/facts/films/a.json',10);
+ const file=world();put(file,'letterboxd/facts/films/a.json',10);snapshot(file,['l1','l2']);
  const e=rest(file);
  await run({argv:argv(...args),env,fetchImpl:e.fetchImpl,log:()=>{}});
+ assert.ok(e.posts.some(sql=>sql.includes('FROM watchlist_member WHERE')),'the world has a snapshot, so the Watchlist statements are really planned');
  const shapes=new Map();for(const sql of e.posts)shapes.set(sql.replace(/'[^']*'/g,"'?'").replace(/\b\d+\b/g,'N'),sql);
  assert.ok(shapes.size>=20,'every statement shape was planned: '+shapes.size);
  const plans=[...shapes.values()].map(sql=>{const r=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+sql,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);return {sql,plan:String(r.stdout).split('\n').map(line=>line.replace(/^[\s|`-]+/,'').trim()).filter(Boolean)};});
@@ -541,11 +554,13 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  assert.ok(range.plan.some(line=>/^SEARCH ratings_document USING (INDEX sqlite_autoindex_ratings_document_1|PRIMARY KEY) \(key>\? AND key<\?\)/.test(line)),'the size slice is a primary-key range search\n'+range.plan.join('\n'));
  assert.ok(!range.plan.some(line=>/^SCAN ratings_document/.test(line)),'the size slice never scans the table');
  assert.ok(links.plan.some(line=>/^SEARCH ratings_document USING (INDEX sqlite_autoindex_ratings_document_1|PRIMARY KEY) \(key=\?\)/.test(line)),'the link measure is a primary-key search\n'+links.plan.join('\n'));
+ const memberCount=plans.find(item=>item.sql.includes('FROM watchlist_member WHERE'));
+ assert.ok(memberCount.plan.some(line=>/^SEARCH watchlist_member USING (COVERING )?(INDEX sqlite_autoindex_watchlist_member_\d+|PRIMARY KEY) \(snapshot_id=\?\)/.test(line)),'the member count is a key-prefix search on the snapshot id\n'+memberCount.plan.join('\n'));
  for(const item of plans){
   // schema_contract is a one-row table read under LIMIT 3 (its plan is a scan of at most three rows); sqlite_master has no key; everything else must be a search.
   const scans=item.plan.filter(line=>/^SCAN /.test(line)&&!/^SCAN (?:(?:sqlite_master|schema_contract|CONSTANT ROW|b|g|j)\b|\(subquery-\d+\))/.test(line)&&!/json_each/.test(line));
   if(isCount(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')),'a count is bounded by a LIMIT subquery: '+item.sql);continue;}
-  if(item.sql.includes('FROM watchlist_member')&&/COUNT\(\*\)/.test(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')));continue;}
+  if(item.sql.includes('FROM watchlist_member WHERE')&&/COUNT\(\*\)/.test(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')));continue;}
   assert.deepEqual(scans,[],'no unbounded table scan in '+item.sql.slice(0,120)+'\n'+item.plan.join('\n'));
  }
  // A REALISTIC accounting model: rows_read is the rows the statement VISITED (the cap + 1 slice, the LIMIT-bounded counts), not the rows it returned.
@@ -566,23 +581,14 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
 
 // ---- 18. section semantics: exactly the runtime rules of the aggregate, with the real pointer numbers and identity digests ---------------------------------------------------------------------
 {
- let snapshots=0;
- const snapshot=(file,lids,{drained=true}={})=>{
-  const version=Number(JSON.parse(sqliteSync(['-json',file],{input:'SELECT version FROM watchlist_current WHERE id=1;',encoding:'utf8'}).stdout)[0].version)+1;
-  const id='snap-'+version+'-'+(snapshots++),sum='b'.repeat(64);
-  sqlite(file,`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES (${q(id)},${q(id)},${lids.length},${q(sum)},${q(AT)});`
-   +lids.map((lid,i)=>`INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,year,url) VALUES (${q(id)},${i},${q(lid)},'T',2000,'https://letterboxd.com/film/x/');`).join('')
-   +`INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES (${q(id)},${version},'scan',${q(AT)},${q(AT)},${lids.length},${q(sum)},${version-1});`
-   +`UPDATE watchlist_current SET version=${version},snapshot_id=${q(id)},list_sha256=${q(sum)},film_count=${lids.length},last_success_at=${q(AT)},effects_drained_version=${drained?version:'effects_drained_version'},revision=revision+1,updated_at=${q(AT)} WHERE id=1;`);
-  return id;
- };
  const has=(report,item)=>report.observations.includes(item);
  // A complete, drained snapshot with no unresolved ids: no Watchlist observation at all.
  {
   const f=world();snapshot(f,['l1','l2']);
   const r=await reportOf(f);
   assert.deepEqual(r.observations.filter(item=>/watchlist/.test(item)),[]);
-  assert.deepEqual([r.watchlist.version,r.watchlist.filmCount,r.watchlist.members,r.watchlist.completeSnapshot,r.watchlist.lag,r.watchlist.unresolvedAdmission,r.watchlist.unresolvedHandoff],[1,2,2,true,0,false,false],'the real safe numbers are retained');
+  assert.deepEqual([r.watchlist.version,r.watchlist.filmCount,r.watchlist.members,r.watchlist.membersOverCap,r.watchlist.completeSnapshot,r.watchlist.lag],[1,2,2,false,true,0],'the real safe numbers are retained');
+  assert.ok(!('unresolvedAdmission' in r.watchlist)&&!('unresolvedHandoff' in r.watchlist),'the unresolved-ids predicates are not measured by the preflight');
   assert.match(r.watchlist.snapshotDigest,/^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify(r).includes('snap-1-0')&&!JSON.stringify(r).includes('"l1"'),'no snapshot id and no lid in the report');
  }
@@ -594,17 +600,36 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
   assert.ok(!r.observations.some(item=>/membership_unproven|negative_unproven/.test(item)),'lag does not withhold a membership');
   assert.equal(r.decision,'pass');
  }
- // An unresolved admission or handoff among the snapshot's members withholds a NEGATIVE; resolved, superseded and settled ones do not.
- for(const [table,column,state,unresolved] of [['watchlist_admission_pending','state','pending',true],['watchlist_admission_pending','state','terminal',true],['watchlist_admission_pending','state','resolved',false],['watchlist_admission_pending','state','superseded',false],['watchlist_membership_handoff','state','pending',true],['watchlist_membership_handoff','state','terminal',true],['watchlist_membership_handoff','state','settled',false]]){
+ // The preflight measures the bounded member count ONLY: it never joins the members against the admission or handoff tables (that is deferred to the scoped activation smoke), even when such rows exist.
+ {
   const f=world();snapshot(f,['l1']);
-  sqlite(f,table==='watchlist_admission_pending'
-   ?`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('l1','s',1,${q(state)},0,${q(AT)})`
-   :`INSERT INTO watchlist_membership_handoff (lid,first_version,state,attempts,updated_at) VALUES ('l1',1,${q(state)},0,${q(AT)})`);
-  const r=await reportOf(f);
-  assert.equal(has(r,'watchlist_negative_unproven:unresolved_listed_ids'),unresolved,table+' '+state);
+  sqlite(f,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('l1','s',1,'pending',0,${q(AT)});INSERT INTO watchlist_membership_handoff (lid,first_version,state,attempts,updated_at) VALUES ('l1',1,'pending',0,${q(AT)})`);
+  const e=rest(f);
+  const r=await run({argv:argv('--expect-version',String(HEAD)),env,fetchImpl:e.fetchImpl,log:()=>{}});
+  assert.ok(!e.posts.some(sql=>/watchlist_admission_pending|watchlist_membership_handoff/.test(sql)),'no statement touches the admission or handoff tables');
+  assert.ok(!r.observations.some(item=>/negative|unresolved/.test(item)),'a negative is neither proved nor withheld by the preflight');
+  assert.ok(r.limitations.some(item=>/not measured here/.test(item)&&/activation smoke/.test(item)),'the deferral is stated');
+  assert.equal(e.posts.filter(sql=>sql.includes('FROM watchlist_member WHERE')).length,2,'one bounded member count per capture');
  }
- // A pending id that is NOT a member of the current snapshot does not count (the runtime joins the snapshot's members).
- {const f=world();snapshot(f,['l1']);sqlite(f,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other','s',1,'pending',0,${q(AT)})`);assert.ok(!has(await reportOf(f),'watchlist_negative_unproven:unresolved_listed_ids'));}
+ // The member count is a cap + 1 slice: over the cap it is TRUNCATED and proves nothing about equality.
+ {
+  const countOf=sql=>sql.startsWith('SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_member WHERE');
+  const answerN=value=>only(countOf,payload=>({...payload,result:[{...payload.result[0],results:[{n:value}]}]}));
+  // film_count within the cap while the truncated count is cap + 1: more members than the pointer says, provably incomplete.
+  {const f=world();snapshot(f,['l1','l2']);const r=await reportOf(f,{tweak:answerN(COUNT_ROWS+1)});assert.deepEqual([r.watchlist.membersOverCap,r.watchlist.members,r.watchlist.completeSnapshot],[true,null,false]);assert.ok(has(r,'watchlist_membership_unproven:snapshot_incomplete'));}
+  // film_count itself above the cap and the truncated count equal to cap + 1: UNMEASURED, never complete and never a proved incompleteness.
+  {const f=world();snapshot(f,['l1'],{filmCount:COUNT_ROWS+1});
+   const r=await reportOf(f,{tweak:answerN(COUNT_ROWS+1)});
+   assert.deepEqual([r.watchlist.membersOverCap,r.watchlist.members,r.watchlist.completeSnapshot,r.watchlist.filmCount],[true,null,null,COUNT_ROWS+1],'a truncated count equal to film_count is not completeness');
+   assert.ok(has(r,'watchlist_membership_unmeasured:member_count_over_cap'));assert.ok(!has(r,'watchlist_membership_unproven:snapshot_incomplete'));
+   assert.equal(r.decision,'pass');assert.equal(r.needsOwnerDecision,true);}
+  // Exactly at the cap with film_count equal: a real, whole count.
+  {const f=world();snapshot(f,['l1'],{filmCount:COUNT_ROWS});const r=await reportOf(f,{tweak:answerN(COUNT_ROWS)});assert.deepEqual([r.watchlist.membersOverCap,r.watchlist.members,r.watchlist.completeSnapshot],[false,COUNT_ROWS,true]);}
+  // More rows than the LIMIT allows cannot be a real answer.
+  {const f=world();snapshot(f,['l1']);await failsWith(f,{tweak:answerN(COUNT_ROWS+2)},'malformed_response');}
+  // No snapshot at all: incomplete, with no member count requested.
+  {const e=rest(world());await run({argv:argv('--expect-version',String(HEAD)),env,fetchImpl:e.fetchImpl,log:()=>{}});assert.ok(!e.posts.some(sql=>sql.includes('FROM watchlist_member WHERE')),'no snapshot, no member count');}
+ }
  // An incomplete snapshot (the members are not the pointer's film count) or version 0: the runtime states no membership.
  {
   const f=world();snapshot(f,['l1','l2']);sqlite(f,"DELETE FROM watchlist_member WHERE lid='l2'");
