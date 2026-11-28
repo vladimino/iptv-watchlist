@@ -68,3 +68,19 @@ Run from `main` `a8ac188` after the delivery of the dormant operator ([PR #1085]
 | Run B | count 3, digest `133a6a65f00bb1a3e2a0d01a158de8133df042088fd338d0e9d6484eac876b9c`; 50 read attempts, 51 requests, 2,308 rows read by D1, 0 written |
 
 **What this is and is not.** A dry run is eligibility evidence for the exact lists at this moment, not a GO and not an apply. The pins above are valid only while the Ratings generation and the other markers do not move: every natural Ratings write (the 15:30 UTC slot among them) moves the Ratings generation, so an apply needs a fresh dry run in its own window and the owner's separate L3 GO on exactly those seven pins and the plan. The operator's reported byte limit is a worst-case envelope (serialized worst case per row and document), not a measure of the data read. The pair lists are private; nothing here names a lid, movie or Film.
+
+## Apply of the two packages (28 Nov 2026 15:44-15:52 UTC)
+
+Under the owner's L3 GO on two exact packages (staged plan with holdpoints; the Controller's technical acceptance of the plan precedes it), after the natural Ratings Sync slot of 15:30 UTC had closed (15:32 UTC) and before the next one (21:30 UTC). Operator: `main` `96d0cf7`, `scripts/letterboxd-claim-historical-production.mjs` blob `aa3ca9d11e876041e98e70592823a206760fb5b2`, the approved one. The packages are the private lists A (12 pairs) and B (3 pairs); no identifier appears here.
+
+| Step | Result |
+| --- | --- |
+| Before-image | a private scoped before-image of all 15 Films was taken before the first write (15 of 15 with exactly one owner, 0 existing `letterboxd` claims) |
+| Fresh proof A | dry run `eligible`; pins Film/Person 2, Ratings 4781, schema 55, owner-review 1 / `open`, count 12, digest `1373621e6009cd04a450b89968345d0e712806245c12f4473e95ed7b3345f22d`, all equal to the approved ones |
+| Apply A | request id `air653-hist-a-20261128`; `complete`; 12 written, 12 verified by the operator's strict readback (claim, applied receipt, reader, reproof), 12 receipts created, markers held, per-target effects exact; write state `committed`; 1,729 requests, 176,992 rows read, 552 rows written (index writes included) |
+| Independent check after A | a separate scoped read (not the operator): 12 new trusted `letterboxd` claims, 12 `applied` receipts of origin `letterboxd_claim`, Film revision plus one each, aliases, projection rows, Started marks and Film rows unchanged; the 3 Films of B untouched |
+| Fresh proof B | dry run `eligible`, the same pins, count 3, digest `133a6a65f00bb1a3e2a0d01a158de8133df042088fd338d0e9d6484eac876b9c` |
+| Apply B | request id `air653-hist-b-20261128`; `complete`; 3 written, 3 verified, 3 receipts; `committed`; 474 requests, 46,691 rows read, 138 rows written |
+| Final check | the same scoped read over all 15 Films: exactly one new claim, one applied receipt and one revision step per Film, nothing else changed; a repeated dry run says `already_current` for 12 of 12 and 3 of 3; the Ratings generation did not move during the work |
+
+No retry, re-pin, rollback, flag, Scheduled Task, lease or schedule change happened. Compensation, if ever needed, is case-specific under ADR 0192 on the owner's separate decision, from the private before-image; a code revert changes no data. What this does not establish: the downstream use of the claims (the prediction-key reconstruction and the bridge evidence rows) is another card; the claims carry no page-check root, as the runbook states.
