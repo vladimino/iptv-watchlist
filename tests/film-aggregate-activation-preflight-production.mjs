@@ -127,11 +127,12 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  assert.equal(dump(file),before,'the database is byte-identical');
  assert.ok(endpoint.posts.length>0&&endpoint.posts.every(sql=>/^\s*(select|with)\b/i.test(sql)),'every statement on the wire is a read');
  const bound=envelope(DEFAULT_ROWS);
- assert.equal(report.work.envelope.maxRequests,bound.maxRequests);
- assert.ok(report.work.used.requests<=bound.maxRequests&&report.work.used.rowsRead<=bound.maxRowsRead,'inside the envelope');
- assert.equal(report.work.used.requests,endpoint.posts.length,'the ledger counts exactly the requests sent');
- assert.equal(report.work.used.requests%2,0,'two identical captures');
- assert.ok(report.work.used.requests/2<=PLAN.reduce((sum,item)=>sum+item.requests,0),'a capture never exceeds its plan');
+ assert.equal(report.work.envelope.selectRequests,bound.maxRequests);assert.equal(report.work.envelope.describeRequests,1);assert.equal(report.work.envelope.totalRequests,bound.maxRequests+1,'the select requests plus the describe GET');
+ assert.ok(report.work.used.selectRequests<=bound.maxRequests&&report.work.used.actualRowsRead<=bound.maxRowsRead,'inside the envelope');
+ assert.equal(report.work.used.totalRequests,endpoint.posts.length+1,'every request on the wire is counted: the selects plus the describe GET');
+ assert.equal(report.work.used.selectRequests,endpoint.posts.length,'the ledger counts exactly the select requests sent');
+ assert.equal(report.work.used.selectRequests%2,0,'two identical captures');
+ assert.ok(report.work.used.selectRequests/2<=PLAN.reduce((sum,item)=>sum+item.requests,0),'a capture never exceeds its plan');
  const printed=logged[0];
  assert.ok(!/film:|letterboxd\/facts|tmdb_\d|"l\d|run-1|enrichment\/|"p4"/.test(printed),'nothing taken from the database in the report');
  assert.ok(!printed.includes('dummy-not-a-credential')&&!printed.includes(PRODUCTION_DATABASE_ID),'no credential and no database id in the report');
@@ -182,8 +183,8 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  for(const [pattern,rewrite] of [
   ['FROM ratings_domain_authority WHERE id=1 LIMIT 2',row=>({...row,mode:'x'})],['FROM ratings_domain_authority WHERE id=1 LIMIT 2',row=>({...row,generation:null})],['FROM ratings_domain_authority WHERE id=1 LIMIT 2',row=>({...row,generation:'1'})],
   ['FROM prediction_domain_authority WHERE id=1 LIMIT 2',row=>({...row,writes:'maybe'})],['FROM prediction_domain_authority WHERE id=1 LIMIT 2',row=>({...row,profile_generation:-1})],
-  ['FROM published_epg_authority WHERE id=1 LIMIT 2',row=>({...row,has_run:2})],['FROM watchlist_authority WHERE id=1 LIMIT 2',row=>({...row,mode:'d1x'})],['FROM watchlist_membership_authority WHERE id=1 LIMIT 2',row=>({...row,baseline_version:'1'})],
-  ['FROM watchlist_current WHERE id=1 LIMIT 2',row=>({...row,has_snapshot:3})],
+  ['FROM published_epg_authority WHERE id=1 LIMIT 2',row=>({...row,programme_run_id:5})],['FROM published_epg_authority WHERE id=1 LIMIT 2',row=>({...row,programme_run_id:''})],['FROM watchlist_authority WHERE id=1 LIMIT 2',row=>({...row,mode:'d1x'})],['FROM watchlist_membership_authority WHERE id=1 LIMIT 2',row=>({...row,baseline_version:'1'})],
+  ['FROM watchlist_current WHERE id=1 LIMIT 2',row=>({...row,version:'0'})],['FROM watchlist_current WHERE id=1 LIMIT 2',row=>({...row,effects_drained_version:-1})],['FROM watchlist_current WHERE id=1 LIMIT 2',row=>({...row,film_count:1.5})],
  ])
   await failsWith(file,{tweak:only(sql=>sql.includes(pattern),payload=>({...payload,result:[{...payload.result[0],results:payload.result[0].results.map(rewrite)}]}))},'malformed_response');
  // The schema contract: a string version is malformed; zero or two rows are VALID answers that block (a finding, not a failure).
@@ -263,9 +264,12 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
   [f=>sqlite(f,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1"),'section_degraded:predictions:marker_not_served'],
   [f=>sqlite(f,"UPDATE owner_review_authority SET mode='r2' WHERE id=1"),'section_degraded:display_title:marker_not_served'],
   [f=>sqlite(f,"UPDATE published_epg_authority SET cutover='held' WHERE id=1"),'section_degraded:availability:marker_not_served'],
-  [f=>sqlite(f,"UPDATE watchlist_authority SET mode='epg' WHERE id=1"),'section_degraded:watchlist:marker_not_served'],
-  [f=>sqlite(f,"DELETE FROM published_epg_generation"),'section_degraded:availability:published_generation_not_present'],
-  [()=>{},'section_degraded:watchlist:snapshot_or_drain_not_current'], // the base world has no published Watchlist snapshot yet (version 0)
+  [f=>sqlite(f,"UPDATE watchlist_authority SET mode='epg' WHERE id=1"),'section_degraded:watchlist:source_epg_mode'],
+  [f=>sqlite(f,"UPDATE watchlist_authority SET writes='held' WHERE id=1"),'section_degraded:watchlist:source_held'],
+  [f=>sqlite(f,"DELETE FROM published_epg_generation"),'consistency:published_generation_row_absent_not_read_by_the_section'],
+  [()=>{},'watchlist_membership_unproven:snapshot_incomplete'], // the base world has no published Watchlist snapshot yet (version 0)
+  [f=>sqlite(f,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1"),'readiness_unproven:prediction_marker_held'],
+  [f=>sqlite(f,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1"),'readiness_unproven:prediction_not_authoritative'],
  ]){
   const f=world();
   try{mutate(f);}catch(error){if(!/CHECK|constraint|transition|FOREIGN|trigger/i.test(String(error.message)))throw error;continue;}
@@ -317,7 +321,7 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
   const e=rest(f,{hook:sql=>{if(isG1Range(sql)&&!grown){grown=true;sqlite(f,Array.from({length:rows+20},(_,i)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/facts/films/g${String(i).padStart(3,'0')}.json',0,'x','e',${q(AT)});`).join(''));}}});
   const report=await run({argv:argv(...args),env,fetchImpl:e.fetchImpl,log:()=>{}});
   assert.equal(report.g1.overCap,true);assert.equal(report.decision,'stop');assert.ok(!('records' in report.g1));
-  assert.ok(report.work.used.rowsRead<=report.work.envelope.maxRowsRead,'inside the envelope');
+  assert.ok(report.work.used.actualRowsRead<=report.work.envelope.reservedRowsCeiling,'inside the envelope');
  }
  // GROWTH BETWEEN THE TWO CAPTURES moves the state; a marker that moves AROUND the measure is its own blocker.
  {
@@ -336,7 +340,7 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
   const out=await reportOf(f);
   const g=out.g1;
   assert.deepEqual([g.measured,g.records,g.maxParts,g.maxBytes,g.overParts,g.overBytes,g.mixedEtags,g.totalBytes],[true,3,G1.recordParts,G1.recordBytes,0,0,0,100+G1.recordBytes+PART+1]);
-  assert.deepEqual(out.observations.filter(item=>!item.startsWith('section_')),[]);assert.equal(out.decision,'pass');
+  assert.deepEqual(out.observations.filter(item=>/fact_records|link_index|mixed/.test(item)),[]);assert.equal(out.decision,'pass');
   put(f,'letterboxd/facts/films/d.json',G1.recordBytes+1);
   const over=await reportOf(f);
   assert.deepEqual([over.g1.overParts,over.g1.overBytes,over.g1.maxParts,over.g1.maxBytes],[1,1,G1.recordParts+1,G1.recordBytes+1]);
@@ -433,14 +437,214 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  assert.equal(evaluate(a,JSON.parse(JSON.stringify(a)),{expectVersion:HEAD}).decision,'pass');
  const moved=JSON.parse(JSON.stringify(a));moved.counts[0].count=(moved.counts[0].count??0)+1;
  assert.deepEqual(evaluate(a,moved,{expectVersion:HEAD}).blockers,['state_moved_between_captures']);
- // A current Watchlist pointer (a snapshot, effects drained to the version) is no observation; the degraded one is; a missing row is an unavailable section.
- for(const [pointer,expected] of [[{row:true,hasSnapshot:true,drained:true},null],[{row:true,hasSnapshot:true,drained:false},'section_degraded:watchlist:snapshot_or_drain_not_current'],[{row:true,hasSnapshot:false,drained:true},'section_degraded:watchlist:snapshot_or_drain_not_current'],[{row:false},'section_unavailable:watchlist:pointer_missing'],[null,'section_unavailable:watchlist:pointer_missing']]){
-  const shaped={...JSON.parse(JSON.stringify(a)),watchlistPointer:pointer};
-  const out=evaluate(shaped,JSON.parse(JSON.stringify(shaped)),{expectVersion:HEAD});
-  assert.equal(out.observations.filter(item=>item.startsWith('section_')&&item.includes(':watchlist:')&&!item.includes('marker')).join(),expected??'',JSON.stringify(pointer));
- }
  const result=await preflight(read,{expectVersion:HEAD});
  assert.equal(result.decision,'pass');
  assert.equal(sanitize(result).work.used,null,'without a ledger the report states no work used');
+}
+
+// ---- 14. the Film/Person marker: raw rows are validated at the operator's binding, before the aggregate's own reader (which coerces) sees them -------------------------------------------------
+{
+ const file=world();
+ const isMarker=sql=>sql.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority');
+ const isInventory=sql=>sql.startsWith("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority'");
+ const isVersion=sql=>sql==='SELECT version FROM schema_contract WHERE id=1;'||sql.startsWith('SELECT version FROM schema_contract WHERE id=1');
+ const good={marker_rows:1,mode:'d1',cutover:'open',generation:2,fence_rows:1,fence_ok:1,baseline_rows:1,baseline_state:'verified',baseline_reference:'t'};
+ const answer=(predicate,rows)=>only(predicate,payload=>({...payload,result:[{...payload.result[0],results:rows}]}));
+ // The reviewer's scenario: a generation that is null, false or a numeric string with otherwise valid fields must NOT become an open marker with a coerced generation.
+ for(const generation of [null,false,true,'2','','2.5',-1,Number.MAX_SAFE_INTEGER+2])
+  await failsWith(file,{tweak:answer(isMarker,[{...good,generation}])},'malformed_response');
+ // Extra singleton rows are not silently discarded; an empty answer is not a singleton either.
+ await failsWith(file,{tweak:answer(isMarker,[good,good])},'malformed_response');
+ await failsWith(file,{tweak:answer(isMarker,[])},'malformed_response');
+ // The count fields, the fence and the baseline: closed types, exact cardinality, consistency between a count and its fields.
+ for(const mutation of [
+  {marker_rows:'1'},{marker_rows:2},{marker_rows:-1},{marker_rows:null},{marker_rows:0},                 // 0 rows with non-null fields is inconsistent
+  {fence_rows:'1'},{fence_rows:2},{fence_rows:0},{fence_ok:'x'},{fence_ok:null},{fence_ok:-1},{fence_ok:1.5},{fence_ok:true},
+  {baseline_rows:2},{baseline_rows:'1'},{baseline_rows:0},{baseline_state:'weird'},{baseline_state:null},{baseline_reference:5},{baseline_reference:''},
+  {mode:'x'},{mode:null},{mode:1},{cutover:'x'},{cutover:null},{cutover:false},
+ ])await failsWith(file,{tweak:answer(isMarker,[{...good,...mutation}])},'malformed_response');
+ // The table inventory and the schema version of the marker reader: unknown or duplicate names, a string or negative version, two rows.
+ await failsWith(file,{tweak:answer(isInventory,[{name:'film_person_authority'},{name:'film_person_authority'}])},'malformed_response');
+ await failsWith(file,{tweak:answer(isInventory,[{name:'unknown_table'}])},'malformed_response');
+ await failsWith(file,{tweak:answer(isInventory,[{name:7}])},'malformed_response');
+ await failsWith(file,{tweak:answer(isVersion,[{version:'54'}])},'malformed_response');
+ await failsWith(file,{tweak:answer(isVersion,[{version:-1}])},'malformed_response');
+ await failsWith(file,{tweak:answer(isVersion,[{version:54},{version:54}])},'malformed_response');
+ // A GENUINE missing authority row (a valid answer: zero rows, null fields) is not a failure: the aggregate's reader refuses it and the operator reports a route blocker.
+ for(const row of [{...good,marker_rows:0,mode:null,cutover:null,generation:null},{...good,fence_rows:0,fence_ok:null},{...good,baseline_rows:0,baseline_state:null,baseline_reference:null}]){
+  const r=await reportOf(file,{tweak:answer(isMarker,[row])});
+  assert.equal(r.decision,'stop');assert.ok(r.blockers.includes('film_person_marker_not_open'),JSON.stringify(row));
+ }
+ // The valid row, passed through the validation, still reads as open at its real generation.
+ const ok=await reportOf(file);
+ assert.deepEqual([ok.film.state,ok.film.generation],['open',2]);
+}
+
+// ---- 15. typed G1 summaries must be consistent: missing proof is not an empty range ---------------------------------------------------------------------------------------------------------
+{
+ const file=world();put(file,'letterboxd/facts/films/a.json',100);
+ const rows=60,args=['--expect-version',String(HEAD),'--rows',String(rows)];
+ const base={part_rows:1,records:1,max_parts:1,max_bytes:100,over_parts:0,over_bytes:0,mixed_etags:0,total_bytes:100};
+ const rewrite=(predicate,row)=>only(predicate,payload=>({...payload,result:[{...payload.result[0],results:[row]}]}));
+ await reportOf(file,{tweak:rewrite(isG1Range,base)},args); // the consistent summary is accepted
+ for(const mutation of [
+  {part_rows:5,records:0,max_parts:0,max_bytes:0,total_bytes:0},          // parts without records
+  {records:0},                                                              // a part row and no record
+  {part_rows:0},                                                            // records without part rows
+  {records:2},                                                              // more records than part rows
+  {part_rows:rows+2,records:1,max_parts:rows+2},                            // more part rows than the slice can hold (cap + 1)
+  {max_parts:0},{max_parts:2},                                              // a maximum that cannot describe the slice
+  {part_rows:3,records:1,max_parts:2},                                      // part rows above records * max parts
+  {max_bytes:101},{total_bytes:99},                                         // a maximum above the total
+  {over_parts:2},{over_bytes:2},{mixed_etags:2},                            // more flagged records than records
+  {part_rows:0,records:0,max_parts:1,max_bytes:0,over_parts:0,over_bytes:0,mixed_etags:0,total_bytes:0},                       // an empty slice with a non-zero figure
+  {part_rows:0,records:0,max_parts:0,max_bytes:0,over_parts:0,over_bytes:0,mixed_etags:0,total_bytes:7},
+ ])await failsWith(file,{tweak:rewrite(isG1Range,{...base,...mutation})},'malformed_response',args);
+ // The link summary: parts without bytes or etags, more etags than parts, a prefix above cap + 1.
+ const link={parts:2,bytes:20,etags:1};
+ await reportOf(file,{tweak:rewrite(isG1Links,link)},args);
+ for(const mutation of [{parts:0,bytes:5,etags:0},{parts:0,bytes:0,etags:1},{parts:2,etags:3},{parts:2,etags:0},{parts:G1.linksParts+2,bytes:1,etags:1}])
+  await failsWith(file,{tweak:rewrite(isG1Links,{...link,...mutation})},'malformed_response',args);
+ // Parts whose bodies are empty are legitimate (parts without bytes); a summary that is consistent but empty is an empty range (a real result), not a failure.
+ await reportOf(file,{tweak:rewrite(isG1Links,{parts:3,bytes:0,etags:1})},args);
+ const empty=await reportOf(file,{tweak:rewrite(isG1Range,{part_rows:0,records:0,max_parts:0,max_bytes:0,over_parts:0,over_bytes:0,mixed_etags:0,total_bytes:0})},args);
+ assert.deepEqual([empty.g1.measured,empty.g1.records],[true,0]);
+}
+
+// ---- 16. the link index: over the cap only a cap + 1 prefix was seen, so no whole-document total is claimed ----------------------------------------------------------------------------------
+{
+ const exact=world();
+ sqlite(exact,'DELETE FROM ratings_document;'+Array.from({length:G1.linksParts},(_,part)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(LINKS_KEY)},${part},'x','e',${q(AT)});`).join(''));
+ const at=await reportOf(exact);
+ assert.deepEqual([at.g1.links.overCap,at.g1.links.parts,at.g1.links.bytes,at.g1.links.etags],[false,G1.linksParts,G1.linksParts,1],'exactly the cap is whole-document evidence');
+ sqlite(exact,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(LINKS_KEY)},${G1.linksParts},'x','e',${q(AT)})`);
+ for(let i=0;i<5;i++)sqlite(exact,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(LINKS_KEY)},${G1.linksParts+1+i},'x','e${i}',${q(AT)})`);
+ const over=await reportOf(exact);
+ assert.deepEqual(over.g1.links,{present:true,overCap:true},'over the cap: over cap only, no bytes, no etags, no parts');
+ assert.ok(over.observations.includes('link_index_over_the_g1_cap'));
+ assert.equal(over.decision,'pass');
+ assert.ok(over.limitations.some(item=>/cap \+ 1 prefix/.test(item)));
+}
+
+// ---- 17. realistic accounting: the statement shapes offline, and cap + 1 / over-reservation rows_read through the real operator ------------------------------------------------------------
+{
+ const rows=60,args=['--expect-version',String(HEAD),'--rows',String(rows)];
+ // The scoped query shape on the real schema: the preflight's own statements, planned. The size slice and the link measure are primary-key searches, the markers are primary-key lookups, and the
+ // only table scans are the LIMIT-bounded counts (and the schema table, which has no key).
+ const file=world();put(file,'letterboxd/facts/films/a.json',10);
+ const e=rest(file);
+ await run({argv:argv(...args),env,fetchImpl:e.fetchImpl,log:()=>{}});
+ const shapes=new Map();for(const sql of e.posts)shapes.set(sql.replace(/'[^']*'/g,"'?'").replace(/\b\d+\b/g,'N'),sql);
+ assert.ok(shapes.size>=20,'every statement shape was planned: '+shapes.size);
+ const plans=[...shapes.values()].map(sql=>{const r=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+sql,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);return {sql,plan:String(r.stdout).split('\n').map(line=>line.replace(/^[\s|`-]+/,'').trim()).filter(Boolean)};});
+ const range=plans.find(item=>isG1Range(item.sql)),links=plans.find(item=>isG1Links(item.sql));
+ assert.ok(range.plan.some(line=>/^SEARCH ratings_document USING (INDEX sqlite_autoindex_ratings_document_1|PRIMARY KEY) \(key>\? AND key<\?\)/.test(line)),'the size slice is a primary-key range search\n'+range.plan.join('\n'));
+ assert.ok(!range.plan.some(line=>/^SCAN ratings_document/.test(line)),'the size slice never scans the table');
+ assert.ok(links.plan.some(line=>/^SEARCH ratings_document USING (INDEX sqlite_autoindex_ratings_document_1|PRIMARY KEY) \(key=\?\)/.test(line)),'the link measure is a primary-key search\n'+links.plan.join('\n'));
+ for(const item of plans){
+  // schema_contract is a one-row table read under LIMIT 3 (its plan is a scan of at most three rows); sqlite_master has no key; everything else must be a search.
+  const scans=item.plan.filter(line=>/^SCAN /.test(line)&&!/^SCAN (?:(?:sqlite_master|schema_contract|CONSTANT ROW|b|g|j)\b|\(subquery-\d+\))/.test(line)&&!/json_each/.test(line));
+  if(isCount(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')),'a count is bounded by a LIMIT subquery: '+item.sql);continue;}
+  if(item.sql.includes('FROM watchlist_member')&&/COUNT\(\*\)/.test(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')));continue;}
+  assert.deepEqual(scans,[],'no unbounded table scan in '+item.sql.slice(0,120)+'\n'+item.plan.join('\n'));
+ }
+ // A REALISTIC accounting model: rows_read is the rows the statement VISITED (the cap + 1 slice, the LIMIT-bounded counts), not the rows it returned.
+ const visited=(sql,list)=>isG1Range(sql)?Math.min(rows+1,1000)+5:isCount(sql)?COUNT_ROWS+1:list.length+1;
+ const realistic=await reportOf(file,{rowsRead:visited},args);
+ assert.equal(realistic.decision,'pass');
+ assert.ok(realistic.work.used.actualRowsRead>realistic.g1.partRows,'the actual accounting counts visited rows, not returned ones');
+ assert.ok(realistic.work.used.actualRowsRead<=realistic.work.envelope.reservedRowsCeiling);
+ // Over the cap: the slice reads cap + 1 rows and is settled against its reservation, which it fits; one more visited row than it may read is an excessive scan and stops the run.
+ const big=world();sqlite(big,Array.from({length:rows+30},(_,i)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/facts/films/b${String(i).padStart(3,'0')}.json',0,'x','e',${q(AT)});`).join(''));
+ const over=await reportOf(big,{rowsRead:(sql,list)=>isG1Range(sql)?rows+1:visited(sql,list)},args);
+ assert.deepEqual([over.g1.overCap,over.decision],[true,'stop']);
+ await failsWith(big,{rowsRead:(sql,list)=>isG1Range(sql)?2*(rows+1)+SMALL_ROWS+1:visited(sql,list)},'work_envelope_exceeded',args);
+ await failsWith(big,{rowsRead:(sql,list)=>isG1Range(sql)?3*(rows+1):visited(sql,list)},'work_envelope_exceeded',args);
+ // The ceiling is a RESERVATION of declared estimates: a response that reports more than what was reserved stops the run AFTER the response (detected, not prevented), and that is what the report says.
+ assert.ok(realistic.limitations.some(item=>/detected \(the run stops\), not prevented/.test(item)));
+}
+
+// ---- 18. section semantics: exactly the runtime rules of the aggregate, with the real pointer numbers and identity digests ---------------------------------------------------------------------
+{
+ let snapshots=0;
+ const snapshot=(file,lids,{drained=true}={})=>{
+  const version=Number(JSON.parse(sqliteSync(['-json',file],{input:'SELECT version FROM watchlist_current WHERE id=1;',encoding:'utf8'}).stdout)[0].version)+1;
+  const id='snap-'+version+'-'+(snapshots++),sum='b'.repeat(64);
+  sqlite(file,`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES (${q(id)},${q(id)},${lids.length},${q(sum)},${q(AT)});`
+   +lids.map((lid,i)=>`INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,year,url) VALUES (${q(id)},${i},${q(lid)},'T',2000,'https://letterboxd.com/film/x/');`).join('')
+   +`INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES (${q(id)},${version},'scan',${q(AT)},${q(AT)},${lids.length},${q(sum)},${version-1});`
+   +`UPDATE watchlist_current SET version=${version},snapshot_id=${q(id)},list_sha256=${q(sum)},film_count=${lids.length},last_success_at=${q(AT)},effects_drained_version=${drained?version:'effects_drained_version'},revision=revision+1,updated_at=${q(AT)} WHERE id=1;`);
+  return id;
+ };
+ const has=(report,item)=>report.observations.includes(item);
+ // A complete, drained snapshot with no unresolved ids: no Watchlist observation at all.
+ {
+  const f=world();snapshot(f,['l1','l2']);
+  const r=await reportOf(f);
+  assert.deepEqual(r.observations.filter(item=>/watchlist/.test(item)),[]);
+  assert.deepEqual([r.watchlist.version,r.watchlist.filmCount,r.watchlist.members,r.watchlist.completeSnapshot,r.watchlist.lag,r.watchlist.unresolvedAdmission,r.watchlist.unresolvedHandoff],[1,2,2,true,0,false,false],'the real safe numbers are retained');
+  assert.match(r.watchlist.snapshotDigest,/^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(r).includes('snap-1-0')&&!JSON.stringify(r).includes('"l1"'),'no snapshot id and no lid in the report');
+ }
+ // Effects not drained are LAG: reported as a number and an observation, NEVER a gate on a membership or a negative (the runtime states a negative from a complete snapshot with no unresolved ids).
+ {
+  const f=world();snapshot(f,['l1'],{drained:false});
+  const r=await reportOf(f);
+  assert.equal(r.watchlist.lag,1);assert.ok(has(r,'watchlist_projection_lag'));
+  assert.ok(!r.observations.some(item=>/membership_unproven|negative_unproven/.test(item)),'lag does not withhold a membership');
+  assert.equal(r.decision,'pass');
+ }
+ // An unresolved admission or handoff among the snapshot's members withholds a NEGATIVE; resolved, superseded and settled ones do not.
+ for(const [table,column,state,unresolved] of [['watchlist_admission_pending','state','pending',true],['watchlist_admission_pending','state','terminal',true],['watchlist_admission_pending','state','resolved',false],['watchlist_admission_pending','state','superseded',false],['watchlist_membership_handoff','state','pending',true],['watchlist_membership_handoff','state','terminal',true],['watchlist_membership_handoff','state','settled',false]]){
+  const f=world();snapshot(f,['l1']);
+  sqlite(f,table==='watchlist_admission_pending'
+   ?`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('l1','s',1,${q(state)},0,${q(AT)})`
+   :`INSERT INTO watchlist_membership_handoff (lid,first_version,state,attempts,updated_at) VALUES ('l1',1,${q(state)},0,${q(AT)})`);
+  const r=await reportOf(f);
+  assert.equal(has(r,'watchlist_negative_unproven:unresolved_listed_ids'),unresolved,table+' '+state);
+ }
+ // A pending id that is NOT a member of the current snapshot does not count (the runtime joins the snapshot's members).
+ {const f=world();snapshot(f,['l1']);sqlite(f,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other','s',1,'pending',0,${q(AT)})`);assert.ok(!has(await reportOf(f),'watchlist_negative_unproven:unresolved_listed_ids'));}
+ // An incomplete snapshot (the members are not the pointer's film count) or version 0: the runtime states no membership.
+ {
+  const f=world();snapshot(f,['l1','l2']);sqlite(f,"DELETE FROM watchlist_member WHERE lid='l2'");
+  const r=await reportOf(f);assert.ok(has(r,'watchlist_membership_unproven:snapshot_incomplete'));assert.equal(r.watchlist.completeSnapshot,false);assert.deepEqual([r.watchlist.filmCount,r.watchlist.members],[2,1]);
+  assert.ok(has(await reportOf(world()),'watchlist_membership_unproven:snapshot_incomplete'),'version 0 with no snapshot');
+ }
+ // The source rules: epg mode and a held source each have the runtime's typed reason, and the projection authority is reported as a value.
+ {
+  const e=world();sqlite(e,"UPDATE watchlist_authority SET mode='epg' WHERE id=1");assert.ok(has(await reportOf(e),'section_degraded:watchlist:source_epg_mode'));
+  const h=world();sqlite(h,"UPDATE watchlist_authority SET writes='held' WHERE id=1");const r=await reportOf(h);assert.ok(has(r,'section_degraded:watchlist:source_held'));assert.ok(!has(r,'section_degraded:watchlist:marker_not_served'));
+ }
+ // The identity of the pointer and of the published run is part of the COMPARED capture (as digests): a different snapshot or run between the two captures is movement; the report prints neither.
+ {
+  const f=world();snapshot(f,['l1']);
+  let seen=0;
+  const moved=await reportOf(f,{hook:sql=>{if(sql.startsWith('SELECT version,snapshot_id,film_count,effects_drained_version FROM watchlist_current')&&++seen===2)snapshot(f,['l1']);}});
+  assert.ok(moved.blockers.includes('state_moved_between_captures'));
+  const g=world();let reads=0;
+  const run2=await reportOf(g,{hook:sql=>{if(sql.startsWith('SELECT mode,cutover,generation,programme_run_id FROM published_epg_authority')&&++reads===2)sqlite(g,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-2','published','${AT}','${'b'.repeat(64)}','${AT}');UPDATE published_epg_authority SET programme_run_id='run-2',generation=generation+1 WHERE id=1;`);}});
+  assert.ok(run2.blockers.includes('state_moved_between_captures'),'a different programme run between the captures is movement');
+  const printed=JSON.stringify(await reportOf(world()));
+  assert.ok(!printed.includes('run-1'),'the programme run id is never printed');
+  const availability=(await reportOf(world())).markers.find(item=>item.table==='published_epg_authority');
+  assert.match(availability.values.runDigest,/^[0-9a-f]{64}$/);assert.equal(availability.values.generation,1);
+ }
+ // Availability: the runtime serves with the marker at d1/open and a programme run id; it does not read the generation table.
+ {
+  const n=world();sqlite(n,"UPDATE published_epg_authority SET programme_run_id=NULL WHERE id=1");
+  const r=await reportOf(n);
+  assert.ok(has(r,'section_degraded:availability:no_published_generation'));
+  const g=world();sqlite(g,'DELETE FROM published_epg_generation');
+  const gr=await reportOf(g);
+  assert.ok(has(gr,'consistency:published_generation_row_absent_not_read_by_the_section'));assert.ok(!gr.observations.some(item=>item.startsWith('section_degraded:availability')),'the section does not degrade on the generation row');
+ }
+ // A held prediction authority still serves `predictions` (mode and generation) but not the readiness evidence: a readiness-specific observation, no silent pass.
+ {
+  const f=world();sqlite(f,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+  const r=await reportOf(f);
+  assert.ok(has(r,'readiness_unproven:prediction_marker_held'));assert.ok(!r.observations.some(item=>item.startsWith('section_degraded:predictions')),'the predictions section itself is served');
+  assert.equal(r.needsOwnerDecision,true);
+ }
 }
 console.log('film-aggregate-activation-preflight-production: strict REST reads (a malformed or unaccounted answer is a failure), typed values, section vs route findings, the bounded one-statement size-only G1 measure with its fence, the work ledger and envelope, the double capture and the sanitized report passed');

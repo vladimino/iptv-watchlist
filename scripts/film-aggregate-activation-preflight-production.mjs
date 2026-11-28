@@ -47,7 +47,9 @@ export const COUNT_TABLES=Object.freeze([
 export const PLAN=Object.freeze([
  {id:'schema_contract',requests:1,rows:()=>SMALL_ROWS},
  {id:'schema_objects',requests:1,rows:()=>SCHEMA_ROWS},
- {id:'authority_markers',requests:8,rows:()=>SMALL_ROWS},            // six authority rows, the Watchlist pointer and the published generation (a missing table spends none: the envelope is a ceiling)
+ {id:'authority_markers',requests:7,rows:()=>SMALL_ROWS},            // six authority rows and the published generation row (a missing table spends none: the envelope is a ceiling)
+ {id:'watchlist_pointer',requests:1,rows:()=>SMALL_ROWS},
+ {id:'watchlist_snapshot',requests:3,rows:()=>COUNT_ROWS+1},         // the member count of the current snapshot and the existence of an unresolved admission and of an unresolved handoff among its members (each LIMIT-bounded)
  {id:'film_marker',requests:FILM_MARKER_REQUESTS,rows:()=>SCHEMA_ROWS},
  {id:'active_profile',requests:1,rows:()=>SMALL_ROWS},
  {id:'counts',requests:COUNT_TABLES.length,rows:()=>COUNT_ROWS+1},
@@ -138,10 +140,47 @@ export function strictReader({target,fetchImpl,databaseId=PRODUCTION_DATABASE_ID
  };
 }
 
-// A binding for the aggregate's own marker reader (readMarker): every statement goes through the strict read path with its own reservation.
+// A binding for the aggregate's own Film/Person marker reader (readMarker, unchanged). That reader coerces raw fields with Number and takes the first row of a singleton, so the RAW rows are validated
+// here, at this operator's narrow boundary, before the reader sees them: exact cardinality, closed enumerations, non-negative safe integers, and the consistency between a row count and its fields. Only
+// the three statements the reader asks are allowed (anything else is a malformed run). A genuinely missing authority row (marker_rows 0 with null fields) is passed through: the reader then refuses and
+// the operator reports a route blocker. A malformed answer is a controlled failure of the run.
+const FILM_INVENTORY=/^SELECT name FROM sqlite_master WHERE type='table' AND name IN \('film_person_authority','film_person_cas','film_person_baseline','canonical_revision'\)$/;
+const FILM_VERSION='SELECT version FROM schema_contract WHERE id=1';
+const FILM_MARKER=/^SELECT \(SELECT COUNT\(\*\) FROM film_person_authority WHERE id=1\) AS marker_rows,/;
+const nullable=(value,check)=>value===null?null:check(value);
+export function validateFilmMarkerRows(sql,rows){
+ const trimmed=sql.trim();
+ if(FILM_INVENTORY.test(trimmed)){
+  const names=['film_person_authority','film_person_cas','film_person_baseline','canonical_revision'];
+  if(!Array.isArray(rows)||rows.length>names.length)throw malformed();
+  const seen=new Set();
+  for(const row of rows){const name=oneOf(row?.name,names);if(seen.has(name))throw malformed();seen.add(name);}
+  return rows;
+ }
+ if(trimmed===FILM_VERSION){
+  atMost(rows,1);
+  if(rows.length)nat(rows[0].version);
+  return rows;
+ }
+ if(FILM_MARKER.test(trimmed)){
+  const row=singleton(rows);
+  const markerRows=nat(row.marker_rows),fenceRows=nat(row.fence_rows),baselineRows=nat(row.baseline_rows);
+  if(markerRows>1||fenceRows>1||baselineRows>1)throw malformed();
+  const mode=nullable(row.mode,value=>oneOf(value,['r2','prepared','d1'])),cutover=nullable(row.cutover,value=>oneOf(value,['open','held'])),generation=nullable(row.generation,nat);
+  if((markerRows===0)!==(mode===null&&cutover===null&&generation===null))throw malformed();
+  if(markerRows===1&&(mode===null||cutover===null||generation===null))throw malformed();
+  const fenceOk=nullable(row.fence_ok,nat);
+  if((fenceRows===0)!==(fenceOk===null))throw malformed();
+  const baselineState=nullable(row.baseline_state,value=>oneOf(value,['empty','loading','verified']));
+  nullable(row.baseline_reference,text);
+  if((baselineRows===0)!==(baselineState===null))throw malformed();
+  return rows;
+ }
+ throw malformed(); // not a statement the marker reader asks
+}
 const markerBinding=read=>({DB:{prepare(sql){return {bind(...params){return {
- async all(){return {results:await read(sql,params,SCHEMA_ROWS)};},
- async first(){const rows=await read(sql,params,SCHEMA_ROWS);return rows[0]??null;},
+ async all(){return {results:validateFilmMarkerRows(sql,await read(sql,params,SCHEMA_ROWS))};},
+ async first(){const rows=validateFilmMarkerRows(sql,await read(sql,params,SCHEMA_ROWS));return rows[0]??null;},
 };}};}}});
 
 // The exact definition of an index from sqlite_master: `CREATE INDEX [IF NOT EXISTS] <name> ON <table> (<column>)` and nothing else (no UNIQUE, no WHERE, no second column, no expression).
@@ -164,13 +203,16 @@ export function profileFacts(row){
 }
 
 // ---- one capture ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// `degraded(values)` is the runtime rule of the section that reads the marker (src/film-aggregate.js), returning its typed reason or null when the section is served. Nothing here invents a rule.
 const MARKER_SPECS=Object.freeze([
- {table:'ratings_domain_authority',section:'personal',columns:'mode,cutover,generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),cutover:oneOf(r.cutover,['open','held']),generation:nat(r.generation)}),served:v=>v.mode==='d1'&&v.cutover==='open'},
- {table:'prediction_domain_authority',section:'predictions',columns:'mode,writes,generation,profile_generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation),profileGeneration:nat(r.profile_generation)}),served:v=>v.mode==='d1'},
- {table:'owner_review_authority',section:'display_title',columns:'mode,writes,generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation)}),served:v=>v.mode==='d1'},
- {table:'published_epg_authority',section:'availability',columns:'mode,cutover,generation,programme_run_id IS NOT NULL AS has_run',parse:r=>({mode:oneOf(r.mode,['r2','d1']),cutover:oneOf(r.cutover,['open','held']),generation:nat(r.generation),hasRun:flag01(r.has_run)}),served:v=>v.mode==='d1'&&v.cutover==='open'&&v.hasRun},
- {table:'watchlist_authority',section:'watchlist',columns:'mode,writes,generation',parse:r=>({mode:oneOf(r.mode,['epg','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation)}),served:v=>v.mode==='d1'},
- {table:'watchlist_membership_authority',section:'watchlist_projection',columns:'mode,generation,baseline_version',parse:r=>({mode:oneOf(r.mode,['producer','sync']),generation:nat(r.generation),baselineVersion:natOrNull(r.baseline_version)}),served:()=>true},
+ {table:'ratings_domain_authority',section:'personal',columns:'mode,cutover,generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),cutover:oneOf(r.cutover,['open','held']),generation:nat(r.generation)}),degraded:v=>v.mode!=='d1'||v.cutover!=='open'?'marker_not_served':null},
+ {table:'prediction_domain_authority',section:'predictions',columns:'mode,writes,generation,profile_generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation),profileGeneration:nat(r.profile_generation)}),degraded:v=>v.mode!=='d1'?'marker_not_served':null},
+ {table:'owner_review_authority',section:'display_title',columns:'mode,writes,generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation)}),degraded:v=>v.mode!=='d1'?'marker_not_served':null},
+ // The published EPG section needs the marker at d1/open and a programme run id; it does not read the generation table (that is a separate consistency fact below). The run id never leaves this function: only its digest.
+ {table:'published_epg_authority',section:'availability',columns:'mode,cutover,generation,programme_run_id',parse:r=>({mode:oneOf(r.mode,['r2','d1']),cutover:oneOf(r.cutover,['open','held']),generation:nat(r.generation),runDigest:r.programme_run_id===null?null:digest(text(r.programme_run_id))}),degraded:v=>v.mode!=='d1'||v.cutover!=='open'?'marker_not_served':v.runDigest===null?'no_published_generation':null},
+ // The Watchlist membership needs source d1 and writes open: epg mode is `source_epg_mode`, a held source is `source_held` (an unknown membership, never a negative).
+ {table:'watchlist_authority',section:'watchlist',columns:'mode,writes,generation',parse:r=>({mode:oneOf(r.mode,['epg','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation)}),degraded:v=>v.mode!=='d1'?'source_epg_mode':v.writes!=='open'?'source_held':null},
+ {table:'watchlist_membership_authority',section:'watchlist_projection',columns:'mode,generation,baseline_version',parse:r=>({mode:oneOf(r.mode,['producer','sync']),generation:nat(r.generation),baselineVersion:natOrNull(r.baseline_version)}),degraded:()=>null},
 ]);
 
 async function readMarkers(read,present){
@@ -180,8 +222,27 @@ async function readMarkers(read,present){
   const rows=atMost(await read('SELECT '+spec.columns+' FROM '+spec.table+' WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
   if(!rows.length){out.push({table:spec.table,section:spec.section,present:true,row:false,served:false});continue;}
   const values=spec.parse(rows[0]);
-  out.push({table:spec.table,section:spec.section,present:true,row:true,values,served:spec.served(values)});
+  const reason=spec.degraded(values);
+  out.push({table:spec.table,section:spec.section,present:true,row:true,values,served:reason===null,reason});
  }
+ return out;
+}
+
+// The Watchlist current pointer, with its real (safe) numbers and a digest of the snapshot identity, and the three facts the runtime reads to state or withhold a membership: the member count of the
+// CURRENT snapshot (completeness: it must equal the pointer's film count), and whether any member of that snapshot is an unresolved admission or an unresolved handoff. Effects not drained to the version
+// are LAG in the runtime (reported, never a correction and never a gate on a negative); they are reported here as a number, not as a verdict.
+async function readWatchlist(read,present){
+ if(!present.has('watchlist_current'))return null;
+ const rows=atMost(await read('SELECT version,snapshot_id,film_count,effects_drained_version FROM watchlist_current WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
+ if(!rows.length)return {row:false};
+ const version=nat(rows[0].version),snapshot=rows[0].snapshot_id===null?null:text(rows[0].snapshot_id),filmCount=natOrNull(rows[0].film_count),drainedVersion=natOrNull(rows[0].effects_drained_version);
+ const out={row:true,version,filmCount,drainedVersion,lag:drainedVersion===null?null:version-drainedVersion,snapshotDigest:snapshot===null?null:digest(snapshot),members:null,completeSnapshot:false,unresolvedAdmission:null,unresolvedHandoff:null};
+ if(snapshot===null)return out;
+ const members=nat(singleton(await read('SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_member WHERE snapshot_id=? LIMIT ?)',[snapshot,COUNT_ROWS+1],COUNT_ROWS+1)).n);
+ out.members=members>COUNT_ROWS?null:members;
+ out.completeSnapshot=version>0&&filmCount!==null&&members===filmCount;
+ if(present.has('watchlist_admission_pending'))out.unresolvedAdmission=atMost(await read("SELECT 1 AS n FROM watchlist_member m INNER JOIN watchlist_admission_pending p ON p.lid=m.lid WHERE m.snapshot_id=? AND p.state NOT IN ('resolved','superseded') LIMIT 1",[snapshot],COUNT_ROWS+1),1).length===1;
+ if(present.has('watchlist_membership_handoff'))out.unresolvedHandoff=atMost(await read("SELECT 1 AS n FROM watchlist_member m INNER JOIN watchlist_membership_handoff h ON h.lid=m.lid WHERE m.snapshot_id=? AND h.state<>'settled' LIMIT 1",[snapshot],COUNT_ROWS+1),1).length===1;
  return out;
 }
 
@@ -191,7 +252,7 @@ export async function capture(read,{rows=DEFAULT_ROWS}={}){
  const contract=atMost(await read('SELECT id,version FROM schema_contract LIMIT 3',[],SMALL_ROWS),3);
  out.schema={rows:contract.length,version:contract.length===1&&nat(contract[0].id)===1?nat(contract[0].version):null};
  // The objects: both required indexes, the 0039/0041/0042 objects and every table read below, in ONE sqlite_master statement.
- const names=[...REQUIRED_INDEXES.map(item=>item.name),...MIGRATION_OBJECTS.map(item=>item.name),...SECTION_TABLES_READ,'canonical_write_receipt','published_epg_generation','prediction_profile','ratings_document',...COUNT_TABLES.map(item=>item.table)];
+ const names=[...REQUIRED_INDEXES.map(item=>item.name),...MIGRATION_OBJECTS.map(item=>item.name),...SECTION_TABLES_READ,'canonical_write_receipt','published_epg_generation','prediction_profile','ratings_document','watchlist_member','watchlist_admission_pending','watchlist_membership_handoff',...COUNT_TABLES.map(item=>item.table)];
  const unique=[...new Set(names)];
  const objects=atMost(await read('SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name IN ('+unique.map(()=>'?').join(',')+')',unique,SCHEMA_ROWS),unique.length+8).map(row=>({type:text(row.type),name:text(row.name),tbl_name:text(row.tbl_name),sql:row.sql===null?null:text(row.sql)}));
  const find=(type,name)=>objects.find(item=>item.type===type&&item.name===name);
@@ -202,15 +263,11 @@ export async function capture(read,{rows=DEFAULT_ROWS}={}){
  const present=new Set(objects.filter(item=>item.type==='table').map(item=>item.name));
  // The authority markers of the sections (section-level facts, not route-level ones).
  out.markers=await readMarkers(read,present);
- out.watchlistPointer=null;out.publishedGeneration=null;
- if(present.has('watchlist_current')){
-  const rowsRead=atMost(await read('SELECT version,snapshot_id IS NOT NULL AS has_snapshot,effects_drained_version FROM watchlist_current WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
-  out.watchlistPointer=rowsRead.length?{row:true,hasSnapshot:flag01(rowsRead[0].has_snapshot),drained:natOrNull(rowsRead[0].effects_drained_version)===nat(rowsRead[0].version)}:{row:false};
- }
- if(present.has('published_epg_generation')&&present.has('published_epg_authority')){
-  // The pinned programme run is resolved inside the statement: no run id ever reaches this process.
-  out.publishedGeneration={published:atMost(await read("SELECT 1 AS n FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1) AND phase='published' LIMIT 1",[],SMALL_ROWS),1).length===1};
- }
+ out.watchlist=await readWatchlist(read,present);
+ // The published generation ROW is a consistency fact: the availability section reads the authority's programme run id and the show rows of that run, not this table. Resolved inside the statement.
+ out.publishedGenerationRow=null;
+ if(present.has('published_epg_generation')&&present.has('published_epg_authority'))
+  out.publishedGenerationRow=atMost(await read("SELECT 1 AS n FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1) AND phase='published' LIMIT 1",[],SMALL_ROWS),1).length===1;
  // The Film/Person marker through the aggregate's own reader: only `open` serves identity (route-level).
  try{const marker=await readMarker(markerBinding(read));out.film={state:text(marker.state),generation:nat(marker.generation)};}
  catch(error){const cause=error instanceof ControlledError?error:error?.cause instanceof ControlledError?error.cause:null;if(cause)throw cause;out.film={state:'unavailable',generation:null};}
@@ -227,16 +284,23 @@ export async function capture(read,{rows=DEFAULT_ROWS}={}){
   const n=nat(row.n);
   out.counts.push({table:spec.table,inWindowEvidence:spec.inWindowEvidence,present:true,count:n>COUNT_ROWS?null:n,overCap:n>COUNT_ROWS});
  }
- // The size-only G1 evidence: SQL-side measurement, no body returned, ONE statement per measure.
+// The size-only G1 evidence: SQL-side measurement, no body returned, ONE statement per measure. The typed figures must also be CONSISTENT with each other and with the slice that was selected: a summary
+// that cannot describe any real slice (parts without records, records above the parts, a maximum above its total, more flagged records than records) is a malformed answer, not an empty range.
  out.g1={measured:false};
  if(present.has('ratings_document')){
   const links=singleton(await read('SELECT COUNT(*) AS parts,COALESCE(SUM(n),0) AS bytes,COUNT(DISTINCT etag) AS etags FROM (SELECT length(CAST(body AS BLOB)) AS n,etag FROM ratings_document WHERE key=? ORDER BY part LIMIT ?)',[LINKS_KEY,G1.linksParts+1],G1.linksParts+1));
-  out.g1.links={parts:nat(links.parts),bytes:nat(links.bytes),etags:nat(links.etags)};
+  const linkParts=nat(links.parts),linkBytes=nat(links.bytes),linkEtags=nat(links.etags);
+  if(linkParts>G1.linksParts+1||linkEtags>linkParts||(linkParts===0)!==(linkBytes===0&&linkEtags===0)||(linkParts>0&&linkEtags<1))throw malformed();
+  // Over the cap the statement saw only the cap + 1 prefix: its bytes and etags describe that prefix, never the whole document, so they are not reported at all.
+  out.g1.links=linkParts>G1.linksParts?{present:true,overCap:true}:{present:linkParts>0,overCap:false,parts:linkParts,bytes:linkBytes,etags:linkEtags};
   const slice=singleton(await read('WITH b AS (SELECT key,etag,length(CAST(body AS BLOB)) AS n FROM ratings_document WHERE key>=? AND key<? ORDER BY key LIMIT ?), g AS (SELECT key,COUNT(*) AS parts,SUM(n) AS bytes,COUNT(DISTINCT etag) AS etags FROM b GROUP BY key) SELECT (SELECT COUNT(*) FROM b) AS part_rows,COUNT(*) AS records,COALESCE(MAX(parts),0) AS max_parts,COALESCE(MAX(bytes),0) AS max_bytes,COALESCE(SUM(parts>?),0) AS over_parts,COALESCE(SUM(bytes>?),0) AS over_bytes,COALESCE(SUM(etags>1),0) AS mixed_etags,COALESCE(SUM(bytes),0) AS total_bytes FROM g',[RECORD_FROM,RECORD_TO,rows+1,G1.recordParts,G1.recordBytes],2*(rows+1)+SMALL_ROWS));
-  const partRows=nat(slice.part_rows);
-  out.g1.partRows=partRows>rows?null:partRows;
-  out.g1.overCap=partRows>rows;
-  if(partRows<=rows)Object.assign(out.g1,{measured:true,records:nat(slice.records),maxParts:nat(slice.max_parts),maxBytes:nat(slice.max_bytes),overParts:nat(slice.over_parts),overBytes:nat(slice.over_bytes),mixedEtags:nat(slice.mixed_etags),totalBytes:nat(slice.total_bytes)});
+  const f={partRows:nat(slice.part_rows),records:nat(slice.records),maxParts:nat(slice.max_parts),maxBytes:nat(slice.max_bytes),overParts:nat(slice.over_parts),overBytes:nat(slice.over_bytes),mixedEtags:nat(slice.mixed_etags),totalBytes:nat(slice.total_bytes)};
+  const empty=f.partRows===0;
+  if(f.partRows>rows+1||f.records>f.partRows||(empty!==(f.records===0))||(empty&&(f.maxParts||f.maxBytes||f.overParts||f.overBytes||f.mixedEtags||f.totalBytes)))throw malformed();
+  if(!empty&&(f.maxParts<1||f.maxParts>f.partRows||f.partRows>f.records*f.maxParts||f.maxBytes>f.totalBytes||f.overParts>f.records||f.overBytes>f.records||f.mixedEtags>f.records))throw malformed();
+  out.g1.overCap=f.partRows>rows;
+  out.g1.partRows=out.g1.overCap?null:f.partRows;
+  if(!out.g1.overCap)Object.assign(out.g1,{measured:true,records:f.records,maxParts:f.maxParts,maxBytes:f.maxBytes,overParts:f.overParts,overBytes:f.overBytes,mixedEtags:f.mixedEtags,totalBytes:f.totalBytes});
  }else out.g1.absentTable=true;
  // The marker fence around the measure: the ratings marker read again after it must equal the one read before it.
  if(present.has('ratings_domain_authority')){
@@ -267,23 +331,39 @@ export function evaluate(first,second,{expectVersion}){
    if(g1.mixedEtags>0)observations.push('fact_records_with_mixed_etags');
    if(g1.overParts>0||g1.overBytes>0)observations.push('fact_records_over_the_g1_cap');
   }
-  if(g1.links.parts===0)observations.push('link_index_absent');
+  if(!g1.links.present)observations.push('link_index_absent');
+  else if(g1.links.overCap)observations.push('link_index_over_the_g1_cap');
   else{
-   if(g1.links.parts>G1.linksParts||g1.links.bytes>G1.linksBytes)observations.push('link_index_over_the_g1_cap');
+   if(g1.links.bytes>G1.linksBytes)observations.push('link_index_over_the_g1_cap');
    if(g1.links.etags!==1)observations.push('link_index_not_one_etag');
   }
  }
+// SECTION-LEVEL facts, each by the runtime rule of the section that reads it (src/film-aggregate.js). Nothing here invents a rule or a gate.
  for(const marker of first.markers){
   if(!marker.present)observations.push('section_unavailable:'+marker.section+':marker_table_missing');
   else if(!marker.row)observations.push('section_unavailable:'+marker.section+':marker_row_missing');
-  else if(!marker.served)observations.push('section_degraded:'+marker.section+':marker_not_served');
+  else if(!marker.served)observations.push('section_degraded:'+marker.section+':'+marker.reason);
  }
- if(first.watchlistPointer===null||first.watchlistPointer.row===false)observations.push('section_unavailable:watchlist:pointer_missing');
- else if(!first.watchlistPointer.hasSnapshot||!first.watchlistPointer.drained)observations.push('section_degraded:watchlist:snapshot_or_drain_not_current');
- if(first.publishedGeneration===null||first.publishedGeneration.published!==true)observations.push('section_degraded:availability:published_generation_not_present');
+ // Readiness: a held prediction authority still serves `predictions` (the section reads mode and generation) but NOT the readiness evidence (the reader also requires writes open): P1 unknown.
+ const prediction=first.markers.find(item=>item.table==='prediction_domain_authority');
+ if(prediction?.row){
+  if(prediction.values.mode!=='d1')observations.push('readiness_unproven:prediction_not_authoritative');
+  else if(prediction.values.writes!=='open')observations.push('readiness_unproven:prediction_marker_held');
+ }
+ // Watchlist: a membership is stated only for a source at d1 with writes open (see the marker), a COMPLETE current snapshot (members equal the pointer's film count, version above 0) and, for a negative,
+ // no unresolved listed ids (an unresolved admission or handoff among the snapshot's members). Effects not drained to the version are lag, reported, never a gate on a negative.
+ const watchlist=first.watchlist;
+ if(watchlist===null||watchlist.row===false)observations.push('section_unavailable:watchlist:pointer_missing');
+ else{
+  if(!watchlist.completeSnapshot)observations.push('watchlist_membership_unproven:snapshot_incomplete');
+  else if(watchlist.unresolvedAdmission===true||watchlist.unresolvedHandoff===true)observations.push('watchlist_negative_unproven:unresolved_listed_ids');
+  if(watchlist.lag!==null&&watchlist.lag>0)observations.push('watchlist_projection_lag');
+ }
+ // Availability: the section serves with the marker at d1/open and a programme run (see the marker). The generation ROW is not read by the section: its absence is a consistency fact for the owner.
+ if(first.publishedGenerationRow===false)observations.push('consistency:published_generation_row_absent_not_read_by_the_section');
  if(first.profile.active!==1)observations.push('readiness_unproven:active_profile_not_single');
  else if(first.profile.lineageReadable!==true)observations.push('readiness_unproven:active_profile_lineage_unreadable');
- return {decision:blockers.length?'stop':'pass',blockers,observations,needsOwnerDecision:observations.some(item=>/over_the_g1_cap|mixed_etags|section_/.test(item))};
+ return {decision:blockers.length?'stop':'pass',blockers,observations,needsOwnerDecision:observations.some(item=>/over_the_g1_cap|mixed_etags|^section_|^watchlist_|^readiness_|^consistency:/.test(item))};
 }
 
 export async function preflight(read,{expectVersion,rows=DEFAULT_ROWS}){
@@ -299,10 +379,15 @@ export function sanitize(result,{transport=null,ledger=null}={}){
   decision:result.decision,blockers:[...result.blockers],observations:[...result.observations],needsOwnerDecision:result.needsOwnerDecision,expectVersion:result.expectVersion,
   schema:f.schema,indexes:f.indexes,objects:f.objects,film:f.film,
   markers:f.markers.map(item=>({table:item.table,section:item.section,present:item.present,row:item.row??null,served:item.served,values:item.values??null})),
-  watchlistPointer:f.watchlistPointer,publishedGeneration:f.publishedGeneration,profile:f.profile,counts:f.counts,g1:{caps:G1,...f.g1},
-  work:{envelope:{maxRequests:bound.maxRequests,maxRowsRead:bound.maxRowsRead,captures:bound.captures,perCapture:bound.perCapture},used:ledger?{requests:ledger.requests,rowsRead:ledger.rowsRead}:null,transport},
+  watchlist:f.watchlist,publishedGenerationRow:f.publishedGenerationRow,profile:f.profile,counts:f.counts,g1:{caps:G1,...f.g1},
+  // Reserved INPUT work (the declared per-statement estimates, enforced before each request against the run ceiling) is reported apart from the ACTUAL D1 accounting (`rows_read` as the endpoint reports it,
+  // settled after each response). Settlement detects an excessive scan and stops the run; it cannot prevent one: what bounds a scan is the SQL itself (the primary-key range, the LIMIT).
+  work:{envelope:{selectRequests:bound.maxRequests,describeRequests:1,totalRequests:bound.maxRequests+1,reservedRowsCeiling:bound.maxRowsRead,captures:bound.captures,perCapture:bound.perCapture},
+   used:ledger?{selectRequests:ledger.requests,describeRequests:1,totalRequests:transport?transport.requests:null,actualRowsRead:ledger.rowsRead}:null,transport},
   limitations:[
    'two equal captures are observed equality, not an atomic proof that nothing moved; the size-only G1 measure is one statement (one snapshot) and the ratings marker is read before and after it',
+   'the rows_read ceiling is a reservation of declared per-statement estimates; the endpoint\'s own accounting is settled after each response, so an excessive scan is detected (the run stops), not prevented: the SQL bounds (key range, LIMIT) are what bound a scan',
+   'a link index over its cap is reported as over cap only: the statement saw a cap + 1 prefix, so no byte or etag total of the whole document is claimed',
    'no EXPLAIN QUERY PLAN over the read-only transport: the scoped plans are asserted offline on the real schema and the live definition of the two indexes is read back exactly',
    'the row counts are a NEW baseline for the activation window, not proof that the migration window preserved anything: the AIR-603 evidence records before and after only for film, film_metadata, film_external_id and canonical_write_receipt',
    'the 0039, 0041 and 0042 objects are read back by presence; their exact text was verified by the window operator against the pinned reference',
