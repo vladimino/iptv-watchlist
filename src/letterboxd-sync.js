@@ -200,7 +200,11 @@ export function aggregateAdmission(initial, steps, stop, final) {
   if (final !== undefined) { pending = final ? known(final.pending) : null; for (const key of ADMISSION_GAUGES) counts[key] = final ? known(final[key]) : null; }
   else { pending = known(last?.pending); for (const key of ADMISSION_GAUGES) counts[key] = known(lastCounts?.[key]); }
   const readback = final === undefined ? 'last_step' : final ? 'ledger' : 'unreadable';
-  return {resolved, pending, terminal, error, counts, steps: steps.length, ...(stop ? {stop} : {}), readback, observation: readback === 'unreadable' || partial || pending === null ? 'partial' : 'complete'};
+  // `drained` is the loop's own exit reason ("a step saw nothing left"); the slot reports the FINAL queue state. So `drained` is kept only when that state agrees: an unknown final pending total is `pending_unknown`,
+  // a positive one is `pending_remaining`. Every other reason (transport, an error code, no progress, the cap, the deadline) is a fact about the loop and is preserved as it was.
+  const finalStop = stop === 'drained' ? (pending === null ? 'pending_unknown' : pending > 0 ? 'pending_remaining' : 'drained') : stop;
+  const gaugeUnknown = [...ADMISSION_GAUGES].some(key => counts[key] === null || counts[key] === undefined);
+  return {resolved, pending, terminal, error, counts, steps: steps.length, ...(finalStop ? {stop: finalStop} : {}), readback, observation: readback === 'unreadable' || partial || pending === null || gaugeUnknown ? 'partial' : 'complete'};
 }
 // AIR-697 (review of PR #1101): the continuation starts only from the actual outcome of the admission step that already ran: never after an error or a transport stop (the shared cooldown may be off or observing, so
 // the next due batch would meet the same upstream at once), and only when that step durably moved rows or, as a bounded explicit recovery, when the facts were missing at admission time (the early facts step failed)

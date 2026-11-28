@@ -156,6 +156,7 @@ const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM let
   assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.terminal, sum.admission.steps, sum.admission.stop], [5, 0, 0, 1, 'drained'], 'five resolved in total (three in the first step, two in the continuation), nothing left, and why it stopped');
   assert.deepEqual([sum.admission.counts.checked, sum.admission.counts.moved, sum.admission.counts.resolved, sum.admission.counts.transport], [5, 5, 5, 0], 'the counters are summed over both steps, not the first step\'s');
   assert.deepEqual([sum.admission.readback, sum.admission.observation], ['ledger', 'complete'], 'pending and the gauges are the final authoritative read of the ledger');
+  assert.deepEqual(JSON.parse(JSON.stringify(sum.admission)), {resolved: 5, pending: 0, terminal: 0, error: null, counts: {moved: 5, checked: 5, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 5, overdue: 0, overdueUnknown: 0, rowChanged: 0}, steps: 1, stop: 'drained', readback: 'ledger', observation: 'complete'}, 'the exact persisted aggregate of the real five-id slot');
   assert.deepEqual(sum.facts, {drained: true});
   const event = JSON.parse(rows("SELECT payload_json AS p FROM letterboxd_slot_event WHERE slot_key='" + multi.started.slot + "' AND type='watchlist'")[0].p);
   assert.ok(!('admission' in event) && !('facts' in event), 'the Event payload is unchanged');
