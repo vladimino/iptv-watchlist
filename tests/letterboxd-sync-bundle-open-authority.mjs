@@ -1,0 +1,193 @@
+// AIR-697 second slice. The BUNDLED Worker (dist/server/index.js, built here) runs whole Letterboxd Sync slots on the full migration chain with the authorities OPEN as in production: Film/Person d1/open,
+// Letterboxd admission d1, Watchlist d1, Ratings d1. The identity resolver, the canonical writer, the receipts and the membership reconciliation are the real ones; only the network is a deterministic
+// fixture (Letterboxd pages and the TMDB movie API). Offline: no network, no Cloudflare, nothing applied to production.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import {spawnSync} from 'node:child_process';
+import {webcrypto} from 'node:crypto';
+import {sqliteSync} from './sqlite-session.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {makeBucket} from './ratings-harness.mjs';
+
+const T = s => Date.parse(s);
+const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
+process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
+const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8', maxBuffer: 1 << 26});
+assert.equal(built.status, 0, built.stderr);
+const source = fs.readFileSync('dist/server/index.js', 'utf8');
+
+const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
+const OPEN = [
+  "UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",
+  "UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;",
+  "UPDATE metadata_cache_authority SET mode='d1' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;",
+  VERIFY + "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;",
+  "UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1;",
+  "UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-28T13:30:00Z' WHERE id=1;"
+].join('\n');
+const file = path.join(root, 'db.sqlite');
+{ const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + chain + '\n' + OPEN}); assert.equal(r.status, 0, r.stderr); }
+const db = d1Standin(file);
+
+// ---- deterministic Letterboxd and TMDB fixtures -------------------------------------------------------------------------------
+let list = [];
+const films = new Map();      // lid -> {slug, title, year, tmdb}
+const tmdbMovies = new Map(); // tmdb id -> movie body
+const addFilm = (lid, slug, tmdb, title, year) => { films.set(lid, {slug, title, year, tmdb}); tmdbMovies.set(String(tmdb), {id: Number(tmdb), title, original_title: title, release_date: year + '-05-01'}); };
+const poster = lid => { const f = films.get(lid); return `<div data-component-class="LazyPoster" data-item-name="${f.title} (${f.year})" data-item-link="/film/${f.slug}/" data-postered-identifier='{"lid":"${lid}"}'></div>`; };
+const watchlistPage = n => { const per = 3, items = list.slice((n - 1) * per, n * per), last = n * per >= list.length; return `<span class="js-watchlist-count">${list.length}</span>${items.map(poster).join('')}${last ? '' : `<a class="next" href="/demo-user/watchlist/page/${n + 1}/">Next</a>`}`; };
+const filmPage = (lid, f) => `<html><head><link rel="canonical" href="https://letterboxd.com/film/${f.slug}/"><link rel="shortlink" href="https://boxd.it/${lid}"><meta property="og:title" content="${f.title} (${f.year})"><script type="application/ld+json">${JSON.stringify({name: f.title, releasedEvent: [{startDate: String(f.year)}]})}</script></head><body data-tmdb-type="movie" data-tmdb-id="${f.tmdb}"></body></html>`;
+const fetched = [];
+let tmdbDown = false;
+const fakeFetch = async (url) => {
+  url = String(url); fetched.push(url);
+  let m;
+  if ((m = /\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(url))) return new Response(watchlistPage(Number(m[1] || 1)), {status: 200});
+  if ((m = /^https:\/\/boxd\.it\/([A-Za-z0-9]+)$/.exec(url))) { const f = films.get(m[1]); return f ? new Response('', {status: 301, headers: {location: 'https://letterboxd.com/film/' + f.slug + '/'}}) : new Response('', {status: 404}); }
+  if ((m = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]+)\/$/.exec(url))) { const hit = [...films].find(([, f]) => f.slug === m[1]); return hit ? new Response(filmPage(hit[0], hit[1]), {status: 200}) : new Response('', {status: 404}); }
+  if ((m = /api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url)) && tmdbDown) return new Response('unavailable', {status: 503});
+  if ((m = /api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url))) return tmdbMovies.has(m[1]) ? new Response(JSON.stringify(tmdbMovies.get(m[1])), {status: 200}) : new Response('{}', {status: 404});
+  if (/\/demo-user\/diary\//.test(url)) return new Response('<html></html>', {status: 200});
+  return new Response('not found', {status: 404});
+};
+
+const bucket = makeBucket();
+const env = {DB: db, BUCKET: bucket, LETTERBOXD_USERNAME: 'demo-user', EPG_XML_URL: 'https://epg.test/x.xml', METADATA_CACHE_DB_OPTIONAL: 'standin', TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
+const wf = {instances: new Map(), created: [], async create({id, params}) { if (this.instances.has(id)) throw new Error('already exists'); this.instances.set(id, {status: 'running', params}); this.created.push(id); }, async get(id) { if (!this.instances.has(id)) throw new Error('not found'); return {status: async () => ({status: this.instances.get(id).status})}; }};
+env.LETTERBOXD_WORKFLOW = wf;
+let clock = T('2026-11-28T10:00:00Z');
+const ClockDate = class extends Date { constructor(...args) { super(...(args.length ? args : [clock])); } static now() { return clock; } };
+const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, Date: ClockDate, Intl, Map, Set, JSON, Math, TextEncoder, TextDecoder, Uint8Array, atob, btoa, encodeURIComponent, decodeURIComponent, structuredClone, crypto: webcrypto, setTimeout, clearTimeout, console: {log() {}, error: (...a) => process.stderr.write(a.join(' ') + '\n'), warn() {}}, ASSETS: {}, fetch: fakeFetch});
+vm.runInContext(source.replace(/export \{[^}]+\};/g, '').replace('export default', 'globalThis.worker=').replace('export const DiscoveryContinuation', 'const DiscoveryContinuation'), context);
+const run = code => vm.runInContext(code, context);
+context.__env = env;
+
+const ports = run('letterboxdPorts')(env);
+const LetterboxdSync = run('LetterboxdSync');
+await run("LetterboxdRatings.writeDocument(__env,'enrichment/removal-rating-lookups.json',null,{schemaVersion:2,films:{},droppedRefs:0,migratedAt:'2026-10-31T00:00:00.000Z'})");
+await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}})");
+const step = {async do(name, fn) { return fn(); }, async sleepUntil() {}};
+
+// The executor is switched to `cloudflare` the way production does it: close admission, then complete on the live handover proof.
+await LetterboxdSync.switchMode(env, {action: 'close_admission', target: 'cloudflare'}, ports, clock);
+{ const mode = await LetterboxdSync.readMode(env); const done = await LetterboxdSync.switchMode(env, {action: 'complete', expectEpoch: mode.epoch, expectRevision: mode.revision}, ports, clock); assert.equal(done.completed, true, JSON.stringify(done)); }
+
+// The receipt activation baseline is recorded by the same code the owner operation runs (no receipt may exist before it).
+await run("CanonicalReceipts.recordBaseline(__env)");
+
+async function slot(now) {
+  clock = now;
+  const started = await LetterboxdSync.ensure(env, {now});
+  const result = await LetterboxdSync.run(env, {slotKey: started.slot, series: 0, epoch: 1}, step, {now: () => clock, ports});
+  return {started, result};
+}
+const rows = sql => db.sql(sql);
+
+// ---- B. a really new film: no Film, no fact record before the scan --------------------------------------------------------------
+addFilm('WnpI', 'bad-day-2026', '1515392', 'Bad Day', 2026);
+list = ['WnpI'];
+assert.equal(rows("SELECT COUNT(*) AS n FROM film")[0].n, 0, 'precondition: the catalog holds no Film');
+const filmCount = () => rows('SELECT COUNT(*) AS n FROM film')[0].n;
+const sourceFetches = () => fetched.filter(u => !/watchlist|diary/.test(u)).length;
+const receipts = () => rows("SELECT operation,state,COUNT(*) AS n FROM canonical_write_receipt GROUP BY operation,state ORDER BY operation");
+const ledger = () => rows("SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid");
+
+// B. Bad Day-type: the first slot that lists the id resolves it in the SAME slot (before AIR-697 the row stayed pending with attempts 0, no source request and no Film until the next slot).
+const first = await slot(T('2026-11-28T14:30:00Z'));
+assert.equal(first.result.reason, 'complete');
+assert.deepEqual(ledger(), [{lid: 'WnpI', state: 'resolved', attempts: 0}], 'resolved in the same slot, by the real identity check');
+assert.equal(filmCount(), 1, 'exactly one Film is created');
+assert.deepEqual(rows("SELECT id,canonical_identity FROM film"), [{id: 'film:tmdb:1515392', canonical_identity: 'tmdb:1515392'}]);
+assert.deepEqual(rows("SELECT scheme,value,trusted,conflicting FROM film_external_id ORDER BY scheme"), [{scheme: 'letterboxd', value: 'WnpI', trusted: 1, conflicting: 0}, {scheme: 'tmdb', value: '1515392', trusted: 1, conflicting: 0}], 'a proof-gated trusted pair, never a title or year match');
+assert.deepEqual(JSON.parse(JSON.stringify(receipts())), [{operation: 'film_admission', state: 'applied', n: 1}, {operation: 'film_external_ids', state: 'applied', n: 1}, {operation: 'film_retention', state: 'applied', n: 1}], 'one applied receipt per operation');
+const evidence = rows("SELECT subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method FROM film_identity_evidence");
+assert.deepEqual(evidence, [{subject_kind: 'letterboxd_lid', subject_value: 'WnpI', relation: 'same_work', object_kind: 'tmdb_movie', object_value: '1515392', polarity: 'asserts', route: 'watchlist_admission', method: 'page_check'}], 'the page-check evidence of the proof is recorded');
+assert.deepEqual(rows("SELECT film_id FROM watchlist_film"), [{film_id: 'film:tmdb:1515392'}], 'the Film is a Watchlist member (membership sync)');
+assert.deepEqual(rows("SELECT kind,subject,state FROM enrichment_signal"), [{kind: 'anchor_changed', subject: 'film:tmdb:1515392', state: 'pending'}], 'the causal enrichment signal of the new Film is armed in the same slot');
+assert.equal(sourceFetches(), 3, 'one short-link, one Letterboxd film page and one TMDB movie request');
+
+// B2. Replay: the same list in a later slot is a no change. No second Film, no second receipt, no new source request.
+const receiptsBefore = JSON.stringify(receipts()), fetchesBefore = sourceFetches();
+const replay = await slot(T('2026-11-28T20:30:00Z'));
+assert.equal(replay.result.reason, 'complete');
+assert.equal(filmCount(), 1);assert.equal(JSON.stringify(receipts()), receiptsBefore);assert.equal(sourceFetches(), fetchesBefore);
+
+// C. More than one admission step in one slot: five new ids. One step resolves three ids; before AIR-697 the other two waited for the next six-hour slot with no attempt. The continuation resolves all of them in the SAME slot.
+for (const [lid, slug, tmdb] of [['A1', 'm-one', '9001'], ['A2', 'm-two', '9002'], ['A3', 'm-three', '9003'], ['A4', 'm-four', '9004'], ['A5', 'm-five', '9005']]) addFilm(lid, slug, tmdb, 'M ' + slug, 2025);
+list = ['WnpI', 'A1', 'A2', 'A3', 'A4', 'A5'];
+const fetchesBeforeFive = sourceFetches();
+const multi = await slot(T('2026-11-29T02:30:00Z'));
+assert.equal(multi.result.reason, 'complete');
+assert.deepEqual(ledger().map(r => r.state), ['resolved', 'resolved', 'resolved', 'resolved', 'resolved', 'resolved'], 'every new id is resolved in the slot that listed it');
+assert.equal(filmCount(), 6, 'each new id has exactly one Film');
+assert.equal(sourceFetches() - fetchesBeforeFive, 15, 'three source requests per new id, nothing re-fetched');
+assert.equal(rows("SELECT COUNT(*) AS n FROM watchlist_film")[0].n, 6, 'all six Films are Watchlist members');
+assert.equal(rows("SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_admission' AND state='applied'")[0].n, 6);
+
+// A. Outbreak/Hope-type: the Film ALREADY exists (an existing trusted TMDB identity, created by another route), and the Watchlist gets a NEW Letterboxd id that the TMDB page proves to be the same movie. The new id is linked
+// to that very Film (proof-gated), no second Film is created and the Film keeps its identity and revision history.
+await run("CanonicalMutations.mutateFilm(__env,{id:'film:tmdb:6950',expectedRevision:0,at:'2026-11-01T00:00:00.000Z',film:{contractVersion:1,canonicalIdentity:'tmdb:6950',originalTitle:'Outbreak',externalIds:[{scheme:'tmdb',value:'6950',trusted:true}],aliases:[]}})");
+const existing = () => JSON.parse(JSON.stringify(rows("SELECT id,canonical_identity FROM film WHERE id='film:tmdb:6950'")));
+assert.deepEqual(existing(), [{id: 'film:tmdb:6950', canonical_identity: 'tmdb:6950'}], 'precondition: the Film exists before the Watchlist lists the new id');
+assert.equal(rows("SELECT COUNT(*) AS n FROM film_external_id WHERE film_id='film:tmdb:6950' AND scheme='letterboxd'")[0].n, 0, 'precondition: the new Letterboxd id is not linked to it');
+const revisionBefore = rows("SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:6950'")[0].revision;
+const filmsBeforeA = filmCount();
+addFilm('21io', 'outbreak-1995', '6950', 'Outbreak', 1995);
+list = ['WnpI', 'A1', 'A2', 'A3', 'A4', 'A5', '21io'];
+const outbreak = await slot(T('2026-11-29T08:30:00Z'));
+assert.equal(outbreak.result.reason, 'complete');
+assert.equal(filmCount(), filmsBeforeA, 'no second Film: the new id joined the existing one');
+assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE lid='21io'"), [{lid: '21io', state: 'resolved'}]);
+assert.deepEqual(rows("SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE value='21io'"), [{film_id: 'film:tmdb:6950', scheme: 'letterboxd', value: '21io', trusted: 1, conflicting: 0}], 'the new id is a trusted claim of the SAME Film');
+assert.equal(rows("SELECT COUNT(*) AS n FROM film WHERE id LIKE 'film:%1995%' OR id='film:lb:21io' OR id='film:lid:21io'")[0].n, 0, 'no bare lid-only card was created');
+assert.ok(rows("SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:6950'")[0].revision > revisionBefore, 'the Film moved forward (revision history kept)');
+assert.deepEqual(rows("SELECT film_id FROM watchlist_film WHERE film_id='film:tmdb:6950'"), [{film_id: 'film:tmdb:6950'}], 'the existing Film is now a Watchlist member');
+assert.deepEqual(rows("SELECT subject_value,object_value,route FROM film_identity_evidence WHERE subject_value='21io'"), [{subject_value: '21io', object_value: '6950', route: 'watchlist_admission'}], 'the proof evidence names the existing movie');
+
+
+// The persisted slot summary (ADR 0207 decision 4b) is the AGGREGATE of every admission step of the run, plus the early facts diagnostic; the Event payload keeps its contract.
+const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM letterboxd_slot WHERE slot_key='" + key + "'")[0].s);
+{
+  const sum = summaryOf(multi.started.slot);
+  assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.terminal, sum.admission.steps, sum.admission.stop], [5, 0, 0, 1, 'drained'], 'five resolved in total (three in the first step, two in the continuation), nothing left, and why it stopped');
+  assert.deepEqual([sum.admission.counts.checked, sum.admission.counts.moved, sum.admission.counts.resolved, sum.admission.counts.transport], [5, 5, 5, 0], 'the counters are summed over both steps, not the first step\'s');
+  assert.deepEqual([sum.admission.readback, sum.admission.observation], ['ledger', 'complete'], 'pending and the gauges are the final authoritative read of the ledger');
+  assert.deepEqual(JSON.parse(JSON.stringify(sum.admission)), {resolved: 5, pending: 0, terminal: 0, error: null, counts: {moved: 5, checked: 5, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 5, overdue: 0, overdueUnknown: 0, rowChanged: 0}, steps: 1, stop: 'drained', readback: 'ledger', observation: 'complete'}, 'the exact persisted aggregate of the real five-id slot');
+  assert.deepEqual(sum.facts, {drained: true});
+  const event = JSON.parse(rows("SELECT payload_json AS p FROM letterboxd_slot_event WHERE slot_key='" + multi.started.slot + "' AND type='watchlist'")[0].p);
+  assert.ok(!('admission' in event) && !('facts' in event), 'the Event payload is unchanged');
+}
+
+// D. A real upstream outage. The TMDB API answers 503 for the first check: a transport stop. The continuation must NOT start from it (the shared cooldown may be off or observing, so the next due batch would meet the same
+// upstream at once); the slot says so, keeps what it did not observe as pending and the rows wait with their typed reason. The slot still finishes and the snapshot stays committed.
+tmdbDown = true;
+for (const [lid, slug, tmdb] of [['T1', 't-one', '7001'], ['T2', 't-two', '7002'], ['T3', 't-three', '7003'], ['T4', 't-four', '7004']]) addFilm(lid, slug, tmdb, 'T ' + slug, 2023);
+list = [...list, 'T1', 'T2', 'T3', 'T4'];
+const filmsBeforeD = filmCount(), fetchesBeforeD = sourceFetches();
+const outage = await slot(T('2026-11-29T14:30:00Z'));
+assert.equal(outage.result.reason, 'complete');
+assert.equal(rows("SELECT watchlist_outcome AS w FROM letterboxd_slot WHERE slot_key='" + outage.started.slot + "'")[0].w, 'committed', 'the scan outcome is preserved');
+{
+  const sum = summaryOf(outage.started.slot);
+  assert.deepEqual([sum.admission.stop, sum.admission.steps, sum.admission.resolved, sum.admission.pending, sum.admission.counts.transport], ['transport', 0, 0, 4, 1], 'a transport stop of the first step: no continuation, nothing resolved, four rows still pending');
+}
+assert.equal(sourceFetches() - fetchesBeforeD, 3, 'the upstream was asked once (short link, film page, TMDB), not again by a continuation');
+assert.equal(filmCount(), filmsBeforeD, 'no Film was created from an unverifiable id');
+assert.deepEqual(rows("SELECT lid,state,attempts,last_reason FROM watchlist_admission_pending WHERE lid LIKE 'T%' ORDER BY lid"), [{lid: 'T1', state: 'pending', attempts: 0, last_reason: 'upstream_5xx'}, {lid: 'T2', state: 'pending', attempts: 0, last_reason: 'deferred'}, {lid: 'T3', state: 'pending', attempts: 0, last_reason: 'deferred'}, {lid: 'T4', state: 'pending', attempts: 0, last_reason: null}], 'a transport stop does not use up an attempt; nothing is lost');
+// The safe recovery is the next natural slot once the upstream answers again: all four rows resolve, once each.
+tmdbDown = false;
+const recovery = await slot(T('2026-11-29T20:30:00Z'));
+assert.equal(recovery.result.reason, 'complete');
+assert.deepEqual(rows("SELECT state,COUNT(*) AS n FROM watchlist_admission_pending WHERE lid LIKE 'T%' GROUP BY state"), [{state: 'resolved', n: 4}]);
+assert.equal(filmCount(), filmsBeforeD + 4, 'one Film per recovered id, no duplicate');
+{
+  const sum = summaryOf(recovery.started.slot);
+  assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.stop], [4, 0, 'drained']);
+}
+
+
+console.log('letterboxd-sync-bundle-open-authority ok');

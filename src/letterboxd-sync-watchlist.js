@@ -70,6 +70,28 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       if (!repository || typeof repository.drainEffects !== 'function') return {drained: false, code: 'repository_absent'};
       return repository.drainEffects(ctx, {now: ctx.now()});
     },
+    // AIR-697: ONE more bounded admission step of the SAME run (the Workflow repeats it as durable steps, see `run` there), so a backlog larger than one step is not left to the next six-hour slot. It is the same
+    // admission step as in `run` (at most three ids, oldest first, the same identity check, fences and retry contract), followed by the same bounded membership reconcile. It reads and writes nothing of Letterboxd's
+    // watchlist and never changes a slot outcome. It returns the WHOLE step result (counts, resolved, terminal and the pending total as read after the step) so the slot keeps an honest aggregate (ADR 0207 4b).
+    // `more` is true only on DURABLE progress (a resolved or terminal row, or a row whose settlement was confirmed: `counts.moved`) with rows remaining, and never after a transport stop, a cooldown or an error:
+    // a check that was merely attempted (`counts.checked`) while the same rows stay due proves nothing and ends it with `no_progress`.
+    async continueAdmission(ctx) {
+      if (!repository || typeof repository.admitNew !== 'function') return {more: false, reason: 'repository_absent', resolved: 0, terminal: 0, pending: null, counts: null};
+      const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
+      if (typeof repository.reconcileMembership === 'function') await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => null);
+      const counts = out?.counts && typeof out.counts === 'object' ? out.counts : null;
+      const resolved = Number(out?.resolved) || 0, terminal = Number(out?.terminal) || 0;
+      const pending = Number.isFinite(out?.pending) ? out.pending : null;
+      const durable = resolved + terminal + (Number(counts?.moved) || 0) > 0;
+      // An unknown pending total is an explicit typed stop: it is never read as "drained", whatever progress the step made.
+      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === null ? 'pending_unknown' : pending === 0 ? 'drained' : !durable ? 'no_progress' : null;
+      return {more: reason === null, ...(reason ? {reason} : {}), resolved, terminal, pending, counts};
+    },
+    // The final authoritative read of the ledger (the pending total and the overdue gauges after every settlement), or null when it is unreadable. Read only.
+    async admissionStatus(ctx) {
+      if (!repository || typeof repository.admissionStatus !== 'function') return null;
+      return repository.admissionStatus(ctx, {now: ctx.now()}).catch(() => null);
+    },
     async run(ctx) {
       const at = () => new Date(ctx.now()).toISOString();
       const ready = repository && typeof repository.ready === 'function' ? await repository.ready(ctx).catch(() => ({ready: false})) : {ready: false};
@@ -106,7 +128,9 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       }
       const outcome = committed.outcome === 'committed' ? 'committed' : 'no_change';
       return {done: true, outcome, at: at(), snapshotVersion: committed.version ?? null, lastSuccessAt: committed.lastSuccessAt ?? at(), total: committed.total ?? scanned.total, baseline: committed.baseline === true,
-        added, removed, addedCount: (committed.added || []).length, removedCount: (committed.removed || []).length, admission};
+        added, removed, addedCount: (committed.added || []).length, removedCount: (committed.removed || []).length, admission,
+        // AIR-697: the early facts step is diagnosable and never makes a committed snapshot a failure: `drained` false with its code means the ids without facts were deferred by admission and `afterRecorded` retries.
+        facts: facts ? {drained: facts.drained === true, ...(facts.code ? {code: String(facts.code).slice(0, 60)} : {})} : null};
     }
   };
 }

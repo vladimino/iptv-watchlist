@@ -140,10 +140,10 @@ async function activate(e,ports=GOOD,now=T('2026-11-21T09:39:00Z')){
 }
 
 // 5. A whole run: both Events from the slot outbox, independent outcomes, no third Event, create-only keys.
-async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-11-21T09:40:00Z'),b=bucket()}){
+async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-11-21T09:40:00Z'),b=bucket(),hooks={}}){
  const f=fresh(),wf=workflow(),e=env({db:f.db,wf,bucket:b});await activate(e);
  const started=await Sync.ensure(e,{now});
- const result=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},step(),{now:()=>now+60000,ports:{ratings,watchlist,reconcile}});
+ const result=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},step(),{now:()=>now+60000,ports:{ratings,watchlist,reconcile},...hooks});
  return {e,f,result,b,started};
 }
 {
@@ -188,6 +188,117 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
 {
  const order=[];const mk=name=>({run:async()=>{order.push(name);return {done:true,outcome:name==='reconcile'?'done':name==='ratings'?'finished':'no_change'};}});
  await wholeRun({ratings:mk('ratings'),watchlist:mk('watchlist'),reconcile:mk('reconcile')});assert.deepEqual(order,['ratings','watchlist','reconcile']);
+}
+// 5c3. AIR-697 (review of PR #1101): the admission continuation. It starts only from the ACTUAL outcome of the step that already ran, continues only on durable progress, ends with a typed reason, and the slot keeps ONE
+// aggregate of every admission step (counters summed, `pending` read after the last step and unknown when unread) plus the early facts diagnostic. The Event payload is unchanged.
+{
+ const order=[];
+ const adm=(over={})=>({resolved:3,pending:6,terminal:0,counts:{moved:3,checked:3,overdue:0,resolved:3},...over});
+ const wl=(outcome,steps,{admission=adm(),facts=null,effects={drained:true}}={})=>({run:async()=>{order.push('watchlist');return {done:true,outcome,admission,facts,snapshotVersion:5,total:9};},afterRecorded:async()=>{order.push('effects');return effects;},
+  continueAdmission:async()=>{order.push('admission');const next=steps.shift();if(next instanceof Error)throw next;return next||{more:false,reason:'drained',resolved:0,terminal:0,pending:0,counts:{}};}});
+ const mkp=name=>({run:async()=>{order.push(name);return {done:true,outcome:name==='reconcile'?'done':'finished'};}});
+ const summaryOf=r=>JSON.parse(r.f.db.sql("SELECT watchlist_summary AS s FROM letterboxd_slot")[0].s);
+ const done=extra=>({resolved:0,terminal:0,pending:0,counts:{},...extra});
+ // three steps with progress, then a drained one: counters are SUMMED across the in-phase step and every continuation step, pending is the value after the LAST step
+ let r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true,resolved:3,pending:3,counts:{moved:3,checked:3,overdue:2,resolved:3}}),done({more:true,resolved:2,pending:1,counts:{moved:2,checked:2,overdue:2,resolved:2,transport:0}}),done({more:false,reason:'drained',resolved:1,pending:0,counts:{moved:1,checked:1,overdue:1,resolved:1}})]),reconcile:mkp('reconcile')});
+ assert.deepEqual(order,['ratings','watchlist','effects','admission','admission','admission','reconcile'],'between the effects and phase 3, until a step reports no more');
+ let sum=summaryOf(r).admission;
+ assert.deepEqual([sum.resolved,sum.pending,sum.terminal,sum.steps,sum.stop,sum.error],[9,0,0,3,'drained',null],'resolved is the sum of all steps; pending is the final read, not a sum');
+ assert.deepEqual([sum.counts.moved,sum.counts.checked,sum.counts.resolved,sum.counts.overdue],[9,9,9,1],'counters are summed, the gauge `overdue` is the last read value');
+ // the Event payload keeps its contract (no admission, no facts)
+ const ev=JSON.parse(r.f.db.sql("SELECT payload_json AS p FROM letterboxd_slot_event WHERE type='watchlist'")[0].p);assert.ok(!('admission' in ev)&&!('facts' in ev));
+ // the early facts diagnostic is persisted with its code and never turns the outcome into a failure
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[],{facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});
+ assert.deepEqual(summaryOf(r).facts,{drained:false,code:'effect_failed'});assert.equal(r.result.status,'finished');
+ // an unobserved value stays unknown: a failing step leaves `pending` null, records the code and ends the continuation (never reported as drained)
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true,resolved:3,pending:3,counts:{moved:3}}),new Error('d1')]),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.equal(r.result.reason,'complete');assert.deepEqual([sum.pending,sum.stop,sum.steps,sum.resolved],[null,'admission_failed',2,6]);assert.ok(order.includes('reconcile'));
+ // a transport stop inside the continuation is kept and ends it
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:false,reason:'transport',resolved:1,pending:5,counts:{moved:1,transport:2,checked:3}}),done({more:true})]),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.deepEqual([sum.stop,sum.counts.transport,sum.pending,order.filter(x=>x==='admission').length],['transport',2,5,1]);
+ // the step cap and the deadline are recorded as the reason, never as drained
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:{...wl('committed',[]),continueAdmission:async()=>{order.push('admission');return done({more:true,resolved:1,pending:99,counts:{moved:1}});}},reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.equal(order.filter(x=>x==='admission').length,Sync.LIMITS.stepCap);assert.deepEqual([sum.stop,sum.steps,sum.pending],['step_cap',Sync.LIMITS.stepCap,99]);assert.equal(order.at(-1),'reconcile');
+ // the gate: no continuation after an error or a transport stop of the step that already ran (the shared cooldown may be off or observing), nothing durable, or nothing left; the stop reason is kept
+ for(const [name,admission,reason] of [['error',adm({error:'identity_check_failed',resolved:0,counts:{moved:0}}),'identity_check_failed'],['transport',adm({counts:{moved:2,transport:1}}),'transport'],['nothing durable',adm({resolved:0,counts:{moved:0,checked:3}}),'no_progress'],['drained',adm({pending:0}),'drained'],['no admission step',null,'admission_absent']]){
+  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true})],{admission}),reconcile:mkp('reconcile')});
+  assert.ok(!order.includes('admission'),name+': no continuation');assert.equal(summaryOf(r).admission?.stop,reason,name+': the stop reason is persisted');
+ }
+ // legitimate backoff progress (rows settled as pending with their retry time, nothing resolved yet) continues
+ order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:false,reason:'drained'})],{admission:adm({resolved:0,counts:{moved:3,checked:3}})}),reconcile:mkp('reconcile')});assert.ok(order.includes('admission'));
+ // bounded recovery: the facts were missing at admission time, nothing moved, and the effects drain has now succeeded: one more step is allowed; if the effects did not drain it is not
+ order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:false,reason:'drained'})],{admission:adm({resolved:0,counts:{moved:0,notNow:3}}),facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});assert.ok(order.includes('admission'),'facts recovery');
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true})],{admission:adm({resolved:0,counts:{moved:0,notNow:3}}),facts:{drained:false,code:'effect_failed'},effects:{drained:false}}),reconcile:mkp('reconcile')});assert.ok(!order.includes('admission'));assert.equal(summaryOf(r).admission.stop,'no_progress');
+ // a no_change scan drains a standing backlog (the no-change recovery); a failed, disabled or incomplete scan does not
+ order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl('no_change',[done({more:false,reason:'drained'})]),reconcile:mkp('reconcile')});assert.ok(order.includes('admission'));
+ for(const outcome of ['incomplete','unavailable','rate_limited','error','disabled']){order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl(outcome,[done({more:true})]),reconcile:mkp('reconcile')});assert.ok(!order.includes('admission'),outcome+': no continuation');}
+ // a port without the method (an older adapter) behaves exactly as before and writes no stop
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:{run:async()=>{order.push('watchlist');return {done:true,outcome:'committed',admission:adm()};}},reconcile:mkp('reconcile')});assert.deepEqual(order,['ratings','watchlist','reconcile']);assert.ok(!('stop' in summaryOf(r).admission));
+ // the pure helpers
+ assert.deepEqual(Sync.aggregateAdmission(null,[],null),null);
+ assert.deepEqual(Sync.continuationGate(adm(),null,null),{go:true});
+}
+// 5c4. AIR-697 (review of PR #1101, second round): the final state is an AUTHORITATIVE read of the ledger, and an unknown value is typed and never read as drained. Everything below goes through the real close path.
+{
+ const order=[];
+ const mkp=name=>({run:async()=>{order.push(name);return {done:true,outcome:name==='reconcile'?'done':'finished'};}});
+ const adm=(over={})=>({resolved:3,pending:6,terminal:0,counts:{moved:3,checked:3,overdue:2,overdueUnknown:1,resolved:3},...over});
+ const step3=(over={})=>({more:true,resolved:3,terminal:0,pending:3,counts:{moved:3,checked:3},cost:{d1:700,r2:0,requests:12},...over});
+ const wl=(steps,{admission=adm(),status,cost={d1:1000,r2:0,requests:6}}={})=>({run:async()=>{order.push('watchlist');return {done:true,outcome:'committed',admission,facts:null,cost,snapshotVersion:5,total:9};},afterRecorded:async()=>({drained:true}),
+  continueAdmission:async()=>{order.push('admission');return steps.shift()||{more:false,reason:'drained',resolved:0,terminal:0,pending:0,counts:{},cost:{d1:50,r2:0,requests:0}};},
+  ...(status===undefined?{}:{admissionStatus:async()=>{order.push('status');return typeof status==='function'?status():status;}})});
+ const summaryOf=r=>JSON.parse(r.f.db.sql("SELECT watchlist_summary AS s FROM letterboxd_slot")[0].s);
+ const closed=r=>r.f.db.sql("SELECT status,closed_at FROM letterboxd_slot")[0];
+ const events=r=>r.f.db.sql("SELECT COUNT(*) AS n FROM letterboxd_slot_event")[0].n;
+ // (1) the authoritative final read replaces what the steps read BEFORE they settled their rows: the last overdue row was resolved, so a drained slot reports neither pending nor overdue work
+ let r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({pending:0,more:false,reason:'drained',counts:{moved:3,checked:3,overdue:1,overdueUnknown:1}})],{status:{pending:0,overdue:0,overdueUnknown:0}}),reconcile:mkp('reconcile')});
+ let sum=summaryOf(r).admission;
+ assert.deepEqual([sum.pending,sum.counts.overdue,sum.counts.overdueUnknown,sum.readback,sum.observation],[0,0,0,'ledger','complete'],'the final ledger read, not the pre-settlement value of the last step');
+ assert.equal(sum.resolved,6);assert.equal(sum.counts.checked,6,'the event counters stay the known sums');
+ assert.deepEqual(sum,{resolved:6,pending:0,terminal:0,error:null,counts:{moved:6,checked:6,overdue:0,overdueUnknown:0,resolved:3},steps:1,stop:'drained',readback:'ledger',observation:'complete'},'the exact persisted summary of a really drained slot');
+ // (2) the final read failed: pending and gauges are UNKNOWN (null), never a previous value; the known counters are kept as partial counts and the observation says so; the scan outcome is preserved
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({pending:0,more:false,reason:'drained',counts:{moved:3,checked:3,overdue:1}})],{status:null}),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;
+ assert.deepEqual([sum.pending,sum.counts.overdue,sum.counts.overdueUnknown,sum.readback,sum.observation],[null,null,null,'unreadable','partial']);
+ assert.equal(sum.counts.checked,6,'known partial counters are kept');assert.equal(r.f.db.sql("SELECT watchlist_outcome AS w FROM letterboxd_slot")[0].w,'committed');assert.equal(closed(r).status,'finished');
+ assert.deepEqual(sum,{resolved:6,pending:null,terminal:0,error:null,counts:{moved:6,checked:6,overdue:null,overdueUnknown:null,resolved:3},steps:1,stop:'pending_unknown',readback:'unreadable',observation:'partial'},'the loop saw nothing left but the final queue state is unknown: the stop is pending_unknown, never drained');
+ // (3) a final read that throws is the same unknown, never an exception
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({pending:0,more:false,reason:'drained'})],{status:()=>{throw new Error('d1');}}),reconcile:mkp('reconcile')});
+
+ assert.deepEqual([summaryOf(r).admission.readback,summaryOf(r).admission.pending,summaryOf(r).admission.stop],['unreadable',null,'pending_unknown']);assert.equal(closed(r).status,'finished');
+ // (3b) the loop saw nothing left, but the final authoritative read finds rows: the stop is typed non-drained; with no continuation at all (the gate said `drained`) the same rule applies
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({pending:0,more:false,reason:'drained'})],{status:{pending:2,overdue:0,overdueUnknown:0}}),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.deepEqual([sum.pending,sum.stop,sum.readback,sum.observation],[2,'pending_remaining','ledger','complete']);
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([],{admission:adm({pending:0}),status:{pending:1,overdue:0,overdueUnknown:0}}),reconcile:mkp('reconcile')});
+ assert.equal(summaryOf(r).admission.stop,'pending_remaining','the gate drained, the final read disagrees');
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([],{admission:adm({pending:0}),status:null}),reconcile:mkp('reconcile')});
+ assert.equal(summaryOf(r).admission.stop,'pending_unknown');
+ // reasons that are facts about the loop are preserved whatever the final read says
+ for(const [name,steps,admission,status,expected] of [
+  ['a transport stop',[step3({more:false,reason:'transport',pending:5,counts:{moved:1,transport:2}})],adm(),null,'transport'],
+  ['a step error code',[{more:false,reason:'identity_check_failed',resolved:0,terminal:0,pending:null,counts:null}],adm(),{pending:4,overdue:0,overdueUnknown:0},'identity_check_failed'],
+  ['no progress',[{more:false,reason:'no_progress',resolved:0,terminal:0,pending:4,counts:{moved:0}}],adm(),{pending:4,overdue:0,overdueUnknown:0},'no_progress'],
+  ['the gate: transport',[],adm({counts:{moved:2,transport:1}}),null,'transport'],
+  ['the gate: an error',[],adm({error:'ledger_unreadable'}),{pending:3,overdue:0,overdueUnknown:0},'ledger_unreadable']]){
+  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl(steps,{admission,status}),reconcile:mkp('reconcile')});
+  assert.equal(summaryOf(r).admission.stop,expected,name+': the reason is preserved');assert.equal(closed(r).status,'finished',name);
+ }
+ // an authoritative gauge that is null makes the observation partial, whatever else is known
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({pending:0,more:false,reason:'drained'})],{status:{pending:0,overdue:null,overdueUnknown:0}}),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.deepEqual([sum.counts.overdue,sum.counts.overdueUnknown,sum.stop,sum.observation],[null,0,'drained','partial'],'a null gauge is unknown and the observation says partial');
+ // (4) without a final read (an older port) the values are what the LAST step read: gauges the last step did not report are unknown, not carried over from the first step
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({pending:2,counts:{moved:3,checked:3}}),{more:false,reason:'drained',resolved:0,terminal:0,pending:0,counts:{moved:0}}]),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.deepEqual([sum.pending,sum.counts.overdue,sum.counts.overdueUnknown,sum.readback],[0,null,null,'last_step'],'a gauge missing from the last step is unknown, not the first step\'s 2');
+ // a step whose counts are missing is a partial observation
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([{more:false,reason:'admission_failed',resolved:0,terminal:0,pending:null,counts:null,cost:{d1:5,r2:0,requests:0}}],{status:{pending:3,overdue:0,overdueUnknown:0}}),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.deepEqual([sum.observation,sum.stop,sum.error],['partial','admission_failed','admission_failed']);
+ // (5) an unknown pending total with durable progress is an explicit typed stop, never `drained`
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3({more:false,reason:'pending_unknown',pending:null})],{status:{pending:4,overdue:0,overdueUnknown:0}}),reconcile:mkp('reconcile')});
+ sum=summaryOf(r).admission;assert.equal(sum.stop,'pending_unknown');
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([{more:false,resolved:1,terminal:0,pending:2,counts:{moved:1}}]),reconcile:mkp('reconcile')});
+ assert.equal(summaryOf(r).admission.stop,'unclassified','a step that neither continues nor says why is not drained');
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl([step3()],{admission:adm({pending:null,error:null})}),reconcile:mkp('reconcile')});
+ assert.ok(!order.includes('admission'));assert.equal(summaryOf(r).admission.stop,'pending_unknown','an unknown pending total of the first step is not a reason to go on');
 }
 // 5c2. Review: the effects of the snapshot a run just promoted are applied BETWEEN the scan and the reconciliation, only after a commit, and a failing hook never fails the slot.
 {

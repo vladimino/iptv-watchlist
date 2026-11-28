@@ -45,6 +45,43 @@ function repo(over={}){
  await run(r3,site({films:ids(4)}));
  assert.ok(!r3.log.includes('facts'));
 }
+// 1c. AIR-697 (review of PR #1101): continueAdmission is one more bounded admission step (the same step, limit 3) plus the membership reconcile, and returns the WHOLE step result. `more` only on DURABLE progress
+// (resolved, terminal or a confirmed settlement: `counts.moved`) with rows remaining. A check that was merely attempted (`counts.checked`) proves nothing; a transport stop, an error or nothing left end it with a typed reason.
+{
+ const ctx={env:{},now:()=>T('2026-11-21T10:40:00Z')};
+ const log=[];
+ const step=async out=>{const r=repo({admitNew:async(c,arg)=>{log.push(['admit',arg.limit]);return out;},reconcileMembership:async()=>{log.push('reconcile');}});return W.watchlistPhase({repository:r,fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx);};
+ const c=(over={})=>({checked:3,moved:3,transport:0,...over});
+ const a=await step({resolved:3,pending:2,terminal:0,counts:c()});
+ assert.deepEqual([a.more,a.resolved,a.terminal,a.pending,a.counts.moved,a.reason],[true,3,0,2,3,undefined],'durable progress with rows remaining continues, and the whole result is returned');
+ assert.deepEqual(log,[['admit',3],'reconcile'],'the same admission step, then the same bounded membership reconcile');
+ assert.deepEqual([(await step({resolved:2,pending:0,counts:c({moved:2})})).more,(await step({resolved:2,pending:0,counts:c({moved:2})})).reason],[false,'drained'],'nothing remains');
+ const idle=await step({resolved:0,pending:4,terminal:0,counts:c({checked:3,moved:0})});
+ assert.deepEqual([idle.more,idle.reason],[false,'no_progress'],'checks were attempted but no row moved: the same rows stay due, so it ends instead of spinning');
+ const backoff=await step({resolved:0,pending:5,terminal:0,counts:c({checked:3,moved:3})});
+ assert.equal(backoff.more,true,'rows settled with their attempt and retry time are real queue movement: it continues');
+ const tr=await step({resolved:1,pending:5,counts:c({transport:1})});
+ assert.deepEqual([tr.more,tr.reason,tr.resolved,tr.pending],[false,'transport',1,5],'a transport stop or cooldown ends it with its typed reason even after some progress');
+ const failed=await step({resolved:0,pending:null,error:'identity_check_failed'});
+ assert.deepEqual([failed.more,failed.reason,failed.pending],[false,'identity_check_failed',null],'an error ends it and leaves the pending total unknown');
+ assert.equal((await step({resolved:0,pending:null,error:true})).reason,'admission_failed');
+ // an unknown pending total is an explicit typed stop, whatever progress the step made (never `drained`, never a bare `more: false`)
+ const unk=await step({resolved:2,pending:null,terminal:0,counts:c({moved:2})});
+ assert.deepEqual([unk.more,unk.reason,unk.pending,unk.resolved],[false,'pending_unknown',null,2]);
+ // the final authoritative read is passed through; unreadable is null
+ const withStatus=W.watchlistPhase({repository:repo({admissionStatus:async()=>({pending:0,overdue:0,overdueUnknown:0})}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'});
+ assert.deepEqual(await withStatus.admissionStatus(ctx),{pending:0,overdue:0,overdueUnknown:0});
+ assert.equal(await W.watchlistPhase({repository:repo({admissionStatus:async()=>{throw new Error('d1');}}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).admissionStatus(ctx),null);
+ assert.equal(await W.watchlistPhase({repository:repo(),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).admissionStatus(ctx),null,'no repository projection: unknown');
+ // a throwing admission step is a typed stop, never an exception; an absent step is a typed stop too
+ const thrown=await W.watchlistPhase({repository:repo({admitNew:async()=>{throw new Error('d1');}}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx);
+ assert.deepEqual([thrown.more,thrown.reason,thrown.pending],[false,'admission_failed',null]);
+ assert.deepEqual(await W.watchlistPhase({repository:{ready:async()=>({ready:true})},fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx),{more:false,reason:'repository_absent',resolved:0,terminal:0,pending:null,counts:null});
+ // the facts step of the run is diagnosable and never turns a committed snapshot into a failure
+ const ok=await run(repo(),site({films:ids(3)}));assert.deepEqual(ok.facts,{drained:true});
+ const held=await run(repo({drainEffects:async(c2,arg)=>arg&&arg.only?{drained:false,code:'effect_failed'}:{drained:true}}),site({films:ids(3)}));
+ assert.equal(held.outcome,'committed');assert.deepEqual(held.facts,{drained:false,code:'effect_failed'});
+}
 // 1b. AIR-571 D2: in drain mode the effects are applied but no scan starts: nothing is fetched, nothing is committed, no attempt is recorded, and the outcome is an honest `disabled` / `draining`.
 {
  const s=site({films:ids(7)}),r=repo();
