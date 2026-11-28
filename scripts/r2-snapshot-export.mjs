@@ -77,7 +77,7 @@ export function signRequest({method,url,headers={},payloadHash=EMPTY_SHA256,cred
 }
 
 // A client that can only read. Any other method is refused before a request exists.
-export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,sleep=defaultSleep,now=()=>new Date(),timeoutMs=600000}){
+export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,sleep=defaultSleep,now=()=>new Date(),timeoutMs=600000,strictListing=false}){
  const calls={list:0,head:0,get:0};
  async function send(method,key,query,extraHeaders={}){
   if(!READ_METHODS.has(method))throw new ExportError('configuration','Exporter sends read commands only');
@@ -100,7 +100,7 @@ export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,slee
  }
  return {
   calls,
-  async list(cursor,prefix=null){calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':String(PAGE_SIZE),...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text());return page;},
+  async list(cursor,prefix=null){calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':String(PAGE_SIZE),...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text(),{strict:strictListing,expect:{name:credentials.bucket,prefix:prefix||'',cursor:cursor||null}});return page;},
   async head(key,{ifMatch}={}){calls.head++;const response=await send('HEAD',key,null,ifMatch?{'If-Match':quoteEtag(ifMatch)}:{});if(!response)return null;await response.body?.cancel();return headMetadata(key,response);},
   async get(key,{ifMatch}={}){calls.get++;const response=await send('GET',key,null,ifMatch?{'If-Match':quoteEtag(ifMatch)}:{});if(!response)return null;return {...headMetadata(key,response),body:response.body};},
  };
@@ -119,15 +119,110 @@ function headMetadata(key,response){
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
 function decodeXml(text){return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-z]+);/g,(match,code)=>code[0]==='#'?String.fromCodePoint(code[1]==='x'?parseInt(code.slice(2),16):parseInt(code.slice(1),10)):entities[code]??match);}
 function element(block,name){const match=block.match(new RegExp('<'+name+'>([\\s\\S]*?)</'+name+'>'));return match?decodeXml(match[1]):null;}
-export function parseListing(xml){
+// The STRICT listing parser (the production dry-run acquisition, AIR-622): a narrow, fail-closed parser for the ListObjectsV2 response shape. It tokenizes and VALIDATES the whole document
+// (one root, balanced tags, no comment, CDATA, DOCTYPE or processing instruction inside, no unknown element), builds the tree and reads only real elements: a tag-shaped text inside a comment or a
+// mismatched tag never counts. Anything outside the supported shape is refused rather than interpreted; the legacy `parseListing` path is untouched.
+const LISTING_ROOT_LEAVES=new Set(['Name','Prefix','MaxKeys','Delimiter','EncodingType','ContinuationToken','StartAfter']);
+const ENTRY_OPTIONAL=new Set(['StorageClass','ChecksumAlgorithm','ChecksumType']);
+const refuseListing=reason=>{throw new ExportError('protocol','Listing page is not a well-formed ListObjectsV2 document ('+reason+')');};
+function xmlTree(xml){
+ let text=xml;
+ if(text.startsWith('﻿'))text=text.slice(1);
+ const declaration=text.match(/^<\?xml\s+version="1\.[0-9]"(?:\s+encoding="[A-Za-z0-9_-]+")?(?:\s+standalone="(?:yes|no)")?\s*\?>/);
+ if(declaration)text=text.slice(declaration[0].length);
+ if(/<!|<\?/.test(text))refuseListing('unsupported construct');
+ const root={name:null,children:[],text:'',attributes:null};const stack=[root];
+ let position=0;
+ const token=/<(\/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z][A-Za-z0-9:]*="[^"<&]*")*)\s*(\/?)>/y;
+ while(position<text.length){
+  const open=text.indexOf('<',position);
+  const between=text.slice(position,open<0?text.length:open);
+  if(/[>]/.test(between)||/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(between))refuseListing('malformed text');
+  const top=stack[stack.length-1];
+  if(open<0){if(between.trim())refuseListing('text outside the root');break;}
+  if(between.trim()&&top===root)refuseListing('text outside the root');
+  if(between.trim()&&top.children.length)refuseListing('mixed content');
+  top.text+=between;
+  token.lastIndex=open;
+  const match=token.exec(text);
+  if(!match)refuseListing('malformed tag');
+  position=token.lastIndex;
+  const [,closing,name,attributes,selfClosing]=match;
+  if(closing){
+   if(selfClosing||attributes.trim()||stack.length<2||top.name!==name)refuseListing('unbalanced tag');
+   // A container node (one with child elements) carries no text, wherever it appears: before, between or after its children.
+   if(top.children.length&&top.text.trim())refuseListing('text inside a container element');
+   stack.pop();continue;
+  }
+  const node={name,children:[],text:'',attributes:attributes.trim()||null};
+  if(top===root&&root.children.length)refuseListing('more than one root');
+  if(top!==root&&node.attributes)refuseListing('unexpected attribute');
+  top.children.push(node);
+  if(selfClosing)continue;
+  stack.push(node);
+ }
+ if(stack.length!==1||root.children.length!==1)refuseListing('unclosed or missing root');
+ return root.children[0];
+}
+function leafText(node){if(node.children.length)refuseListing('unexpected nesting');return decodeXml(node.text);}
+function parseListingStrict(xml,expect=null){
+ if(typeof xml!=='string')refuseListing('not text');
+ const rootNode=xmlTree(xml);
+ if(rootNode.name!=='ListBucketResult'||(rootNode.attributes&&!/^xmlns="[^"]*"$/.test(rootNode.attributes)))refuseListing('root');
+ const single=new Map(),entries=[];
+ for(const child of rootNode.children){
+  if(child.name==='Contents'){entries.push(child);continue;}
+  const known=child.name==='IsTruncated'||child.name==='KeyCount'||child.name==='NextContinuationToken'||LISTING_ROOT_LEAVES.has(child.name);
+  if(!known)refuseListing('unknown element');
+  if(single.has(child.name))refuseListing('repeated '+child.name);
+  single.set(child.name,leafText(child));
+ }
+ const truncatedText=single.get('IsTruncated');
+ if(truncatedText!=='true'&&truncatedText!=='false')refuseListing('IsTruncated');
+ const truncated=truncatedText==='true';
+ const count=single.get('KeyCount');
+ if(!/^\d+$/.test(count||'')||Number(count)!==entries.length)refuseListing('KeyCount');
+ // A token element exists exactly on a truncated page and is then non-empty: an empty or present token on a final page is refused (absence is required, not an empty string).
+ const nextCursor=single.has('NextContinuationToken')?single.get('NextContinuationToken'):null;
+ if(truncated!==single.has('NextContinuationToken')||(truncated&&!nextCursor))refuseListing('continuation token');
+ // What the page echoes must be what was requested: an empty listing of another bucket, prefix or cursor is no evidence for this request.
+ if(expect){
+  if(single.has('Name')&&single.get('Name')!==expect.name)refuseListing('echoed bucket');
+  if(single.has('Prefix')&&single.get('Prefix')!==expect.prefix)refuseListing('echoed prefix');
+  if(single.has('ContinuationToken')&&single.get('ContinuationToken')!==(expect.cursor||''))refuseListing('echoed cursor');
+  if(single.has('Delimiter')&&single.get('Delimiter')!=='')refuseListing('echoed delimiter');
+ }
+ const objects=[];
+ for(const entry of entries){
+  const fields=new Map();
+  for(const child of entry.children){
+   if(child.name==='Owner'){if(fields.has('Owner'))refuseListing('repeated Owner');fields.set('Owner','');for(const inner of child.children){if(inner.name!=='ID'&&inner.name!=='DisplayName')refuseListing('unknown Owner element');leafText(inner);}continue;}
+   const known=child.name==='Key'||child.name==='Size'||child.name==='ETag'||child.name==='LastModified'||ENTRY_OPTIONAL.has(child.name);
+   if(!known)refuseListing('unknown entry element');
+   if(fields.has(child.name))refuseListing('repeated '+child.name);
+   fields.set(child.name,leafText(child));
+  }
+  const key=fields.get('Key'),size=fields.get('Size'),etag=unquoteEtag(fields.get('ETag')),lastModified=fields.get('LastModified');
+  if(!key||!/^\d+$/.test(size||'')||!Number.isSafeInteger(Number(size))||!etag||!Number.isFinite(Date.parse(lastModified||'')))refuseListing('entry metadata');
+  objects.push({key,size:Number(size),etag,lastModified});
+ }
+ return {objects,truncated,nextCursor:truncated?nextCursor:null};
+}
+export function parseListing(xml,{strict=false,expect=null}={}){
  if(typeof xml!=='string'||!/<ListBucketResult[\s>]/.test(xml))throw new ExportError('protocol','Listing response is not a bucket listing');
+ if(strict)return parseListingStrict(xml,expect);
  const truncatedText=element(xml,'IsTruncated');
  if(truncatedText!=='true'&&truncatedText!=='false')throw new ExportError('protocol','Listing page lacks IsTruncated');
  const truncated=truncatedText==='true';
  const nextCursor=element(xml,'NextContinuationToken');
  if(truncated&&!nextCursor)throw new ExportError('protocol','Truncated listing page lacks a continuation token');
  const objects=[];
- for(const block of xml.match(/<Contents>[\s\S]*?<\/Contents>/g)||[]){
+ const blocks=xml.match(/<Contents>[\s\S]*?<\/Contents>/g)||[];
+ // A truncated or malformed Contents element is never silently dropped: every opening tag must close, and a claimed KeyCount must equal what was parsed.
+ if((xml.match(/<Contents>/g)||[]).length!==blocks.length)throw new ExportError('protocol','Listing page has an incomplete Contents element');
+ const claimed=element(xml,'KeyCount');
+ if(claimed!==null&&(!/^\d+$/.test(claimed)||Number(claimed)!==blocks.length))throw new ExportError('protocol','Listing KeyCount does not match its entries');
+ for(const block of blocks){
   const key=element(block,'Key'),size=Number(element(block,'Size')),etag=unquoteEtag(element(block,'ETag')),lastModified=element(block,'LastModified');
   if(!key||!Number.isSafeInteger(size)||size<0||!etag)throw new ExportError('protocol','Invalid listing metadata');
   objects.push({key,size,etag,lastModified});
@@ -138,10 +233,12 @@ export function parseListing(xml){
 async function atomicJson(filename,value){const temporary=filename+'.'+randomUUID()+'.tmp';await writeFile(temporary,JSON.stringify(value,null,2)+'\n',{mode:0o600});await rename(temporary,filename);}
 async function jsonIfPresent(filename){try{return JSON.parse(await readFile(filename,'utf8'));}catch(error){if(error.code==='ENOENT')return null;throw error;}}
 async function hashFile(filename){const hash=createHash('sha256');let size=0;for await(const chunk of createReadStream(filename)){hash.update(chunk);size+=chunk.length;}return {sha256:hash.digest('hex'),size};}
-function collectPages(records){
- const objects=[],keys=new Set();let expectedCursor=null,complete=false;
+export function collectPages(records){
+ const objects=[],keys=new Set(),cursors=new Set();let expectedCursor=null,complete=false;
  for(const record of records){
   if(record.requestCursor!==expectedCursor||complete)throw new ExportError('listing','Broken listing cursor chain');
+  // A continuation token that recurs anywhere in the chain (not only adjacently) is a loop.
+  if(record.requestCursor!==null){if(cursors.has(record.requestCursor))throw new ExportError('listing','Repeated listing cursor');cursors.add(record.requestCursor);}
   for(const object of record.page.objects){if(keys.has(object.key))throw new ExportError('listing','Duplicate key in listing');keys.add(object.key);objects.push(object);}
   if(record.page.truncated){if(record.page.nextCursor===expectedCursor)throw new ExportError('listing','Repeated listing cursor');expectedCursor=record.page.nextCursor;}
   else{complete=true;expectedCursor=null;}

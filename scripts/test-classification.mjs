@@ -234,6 +234,9 @@ export const FILES={
  "letterboxd-admission-closed.mjs": {
   "suite": "core"
  },
+ "letterboxd-admission-cutover-operator.mjs": {
+  "suite": "core"
+ },
  "letterboxd-admission-documents.mjs": {
   "suite": "core"
  },
@@ -1309,6 +1312,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-family-b.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-family-b-dry-run.mjs": {
   "suite": "core"
  },
  "identity-work-inventory.mjs": {
