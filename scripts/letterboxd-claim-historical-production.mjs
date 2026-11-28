@@ -65,23 +65,56 @@ const controlled=value=>typeof value==='string'&&/^[a-z0-9_:.-]{1,80}$/.test(val
 export const READ_ROWS_MAX=DEFAULT_CAPS.list;
 export const readLimits=pairs=>({statements:1000+250*pairs,rows:20000+1000*pairs,bytes:4*1024*1024+pairs*3*(LINK_DOCUMENT_MAX_BYTES+FACT_RECORD_MAX_BYTES)});
 export function newReadBudget(pairs){
- const limits=readLimits(pairs),used={statements:0,rows:0,bytes:0},writes={batches:0,statements:0};
+ const limits=readLimits(pairs),used={statements:0,rows:0,bytes:0},writes={batches:0,statements:0},attempts={reads:0};
  const take=(name,amount)=>{used[name]+=amount;if(used[name]>limits[name])throw new ReadStop('read_budget_exhausted');};
- // Reserve-before-read: a read may only START when the ledger can still hold its worst case rows (the bound it is given); the actual returned rows and exact UTF-8 bytes are charged after it.
- const reserve=rowsBound=>{if(used.statements+1>limits.statements||used.rows+rowsBound>limits.rows||used.bytes>=limits.bytes)throw new ReadStop('read_budget_exhausted');};
- return {limits,used,writes,reserve,statement:amount=>take('statements',amount),rows:amount=>take('rows',amount),bytes:amount=>take('bytes',amount),write:count=>{writes.batches++;writes.statements+=count;},
-  report:()=>({statements:used.statements,rows:used.rows,bytes:used.bytes,limits,writes:{...writes},note:'returned rows and UTF-8 bytes of read statements; not D1 rows_read, not REST requests'})};
+ // Reserve-before-read: a read may only START when the ledger can still hold its WORST CASE rows AND bytes (the bound it is given, not a guess). It then charges one statement; the actual returned rows and
+ // exact UTF-8 bytes are charged after it. Attempts are counted before the request leaves, so a failed or refused read is still visible.
+ const reserve=(rowsBound,bytesBound)=>{attempts.reads++;if(used.statements+1>limits.statements||used.rows+rowsBound>limits.rows||used.bytes+bytesBound>limits.bytes)throw new ReadStop('read_budget_exhausted');used.statements++;};
+ return {limits,used,writes,attempts,reserve,rows:amount=>take('rows',amount),bytes:amount=>take('bytes',amount),write:count=>{writes.batches++;writes.statements+=count;},
+  report:()=>({statements:used.statements,rows:used.rows,bytes:used.bytes,limits,attempts:{...attempts},writes:{...writes},note:'read attempts and the returned rows and UTF-8 bytes of read statements; not D1 rows_read, not REST requests'})};
 }
 const utf8=value=>Buffer.byteLength(JSON.stringify(value),'utf8');
 const BOUND=Symbol.for('iptv.historical.bounded');
 const PART_SQL='SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part';
-const LIMIT_TAIL=/\blimit\s+(?:\?|\d+)\s*;?\s*$/i;
+const LIMIT_TAIL=/\blimit\s+(\?|\d+)\s*;?\s*$/i;
+// OPERATOR ENVELOPES (not product caps): one text value of a row, and the bytes reserved per returned row. Every non-document read is rewritten SQL-side so that no text column can return more than
+// TEXT_VALUE_MAX+1 characters: a longer value is refused (`read_over_cap`) after at most that many characters per column were materialized, not after an arbitrary one.
+export const TEXT_VALUE_MAX=4096;
+export const ROW_BYTES_RESERVE=1024;
+// Audits the SELECT list of a statement: a simple column is projected through `substr` (text values only; numbers and NULL keep their type), a constant, COUNT or EXISTS returns no text of its own, and
+// anything else (an expression, a subselect, a JSON aggregate) is not audited and is refused, so a new statement of the writer path can never silently bypass the byte bound.
+function auditSelect(sql){
+ const head=/^\s*SELECT\s+(DISTINCT\s+)?/i.exec(sql);
+ if(!head)return null;
+ // The list ends at the FIRST `FROM` outside parentheses.
+ let depth=0,end=-1;
+ for(let at=head[0].length;at<sql.length;at++){const ch=sql[at];if(ch==='(')depth++;else if(ch===')')depth--;else if(depth===0&&/\s/.test(ch)&&/^\s+FROM\s/i.test(sql.slice(at,at+7)+' ')){end=at;break;}}
+ // A statement without an outer FROM (a row of scalar subselects) has the whole rest as its list.
+ const noFrom=end<0;
+ if(noFrom)end=sql.replace(/;?\s*$/,'').length;
+ const match=[null,head[1],sql.slice(head[0].length,end),noFrom?null:sql.slice(end).replace(/^\s+FROM\s+/i,'')];
+ const items=[];depth=0;let current='';
+ for(const ch of match[2]){if(ch==='(')depth++;if(ch===')')depth--;if(ch===','&&depth===0){items.push(current.trim());current='';}else current+=ch;}
+ items.push(current.trim());
+ const columns=[];
+ for(const item of items){
+  const column=/^([A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)?)(?:\s+AS\s+([A-Za-z_]\w*))?$/i.exec(item);
+  if(column){const name=column[2]||column[1].split('.').pop();columns.push(`CASE WHEN typeof(${column[1]})='text' THEN substr(${column[1]},1,${TEXT_VALUE_MAX+1}) ELSE ${column[1]} END AS ${name}`);continue;}
+  // A scalar subselect of ONE column (or COUNT) under a simple predicate returns at most one value: its column is projected the same way inside the subselect.
+  const scalar=/^\(\s*SELECT\s+(COUNT\s*\(\*\)|[A-Za-z_]\w*)\s+(FROM\s+\w+(?:\s+WHERE\s+[^()]*)?)\)(?:\s+AS\s+([A-Za-z_]\w*))?$/i.exec(item);
+  if(scalar){const inner=/^COUNT/i.test(scalar[1])?scalar[1]:`CASE WHEN typeof(${scalar[1]})='text' THEN substr(${scalar[1]},1,${TEXT_VALUE_MAX+1}) ELSE ${scalar[1]} END`;columns.push(`(SELECT ${inner} ${scalar[2]})${scalar[3]?' AS '+scalar[3]:''}`);continue;}
+  if(/^(?:\d+|COUNT\s*\([^()]*\)|(?:NOT\s+)?EXISTS\s*\([\s\S]*\))(?:\s+AS\s+[A-Za-z_]\w*)?$/i.test(item)){columns.push(item);continue;}
+  return null;
+ }
+ return `SELECT ${match[1]||''}${columns.join(', ')}${match[3]===null?'':' FROM '+match[3]}`;
+}
+const overText=rows=>rows.some(row=>Object.values(row).some(value=>typeof value==='string'&&value.length>TEXT_VALUE_MAX));
 // The planner's document read, replaced by the accepted atomic statement (see BOUNDED_DOCUMENTS_SQL): over the caps the statement itself returns no body, so nothing oversized is ever materialized.
 async function readDocumentParts(inner,budget,key){
  const link=key===LINKS_KEY;
  if(!link&&!FACT_KEY.test(String(key)))throw new ReadStop('read_unbounded_document_key');
  const maxParts=link?LINK_DOCUMENT_MAX_PARTS:FACT_RECORD_MAX_PARTS,maxBytes=link?LINK_DOCUMENT_MAX_BYTES:FACT_RECORD_MAX_BYTES;
- budget.reserve(maxParts);
+ budget.reserve(maxParts,maxBytes);
  const rows=(await inner.prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify([key]),maxParts,maxBytes).all()).results;
  if(!Array.isArray(rows))throw new ReadStop('read_malformed');
  budget.rows(rows.length);budget.bytes(utf8(rows));
@@ -91,25 +124,47 @@ async function readDocumentParts(inner,budget,key){
  if(Number(head.etags)!==1||rows.length!==Number(head.parts)||rows.some((item,index)=>item.part==null||Number(item.part)!==index||item.body==null))throw new ReadStop('read_malformed');
  return rows.map(item=>({part:Number(item.part),body:item.body,etag:item.etag}));
 }
-export function boundedBinding(inner,budget){
- if(inner&&inner[BOUND])return inner;
+// `passThrough` is the view the ACCEPTED bounded capture reads through: its statements keep their own explicit per-query caps and overflow semantics (it already enforces them against its own shared
+// budget); here they are only accounted (attempts, statements, rows, bytes) and checked against the shared ledger, never rewritten.
+export function boundedBinding(inner,budget,{passThrough=false}={}){
+ if(inner&&inner[BOUND]&&!passThrough)return inner;
  const read=async(sql,params,mode)=>{
-  budget.statement(1);
-  if(sql===PART_SQL)return readDocumentParts(inner,budget,params[0]);
-  const cap=READ_ROWS_MAX+1;
-  const injected=sql!==BOUNDED_DOCUMENTS_SQL&&!LIMIT_TAIL.test(sql);
-  const bound=mode==='first'?1:cap;
-  budget.reserve(sql===BOUNDED_DOCUMENTS_SQL?1:bound);
-  let text=sql,bind=params;
-  if(injected){text=sql.replace(/;?\s*$/,'')+' LIMIT ?';bind=[...params,bound];}
+  if(sql===PART_SQL&&!passThrough)return readDocumentParts(inner,budget,params[0]);
+  if(sql===BOUNDED_DOCUMENTS_SQL){
+   const keys=JSON.parse(params[0]).length;
+   budget.reserve(keys*Number(params[1]),keys*Number(params[2]));
+   const rows=(await inner.prepare(sql).bind(...params).all()).results;
+   if(!Array.isArray(rows))throw new ReadStop('read_malformed');
+   budget.rows(rows.length);budget.bytes(utf8(rows));
+   return rows;
+  }
+  if(passThrough){
+   budget.reserve(1,ROW_BYTES_RESERVE);
+   const rows=(await inner.prepare(sql).bind(...params).all()).results;
+   if(!Array.isArray(rows))throw new ReadStop('read_malformed');
+   budget.rows(rows.length);budget.bytes(utf8(rows));
+   return rows;
+  }
+  const tail=LIMIT_TAIL.exec(sql);
+  // An explicit LIMIT is its proven bound (a literal, or the last bound parameter); an unbounded list gets `LIMIT cap+1` and MORE THAN the cap is an error, never a truncated read-set.
+  const explicit=tail?(tail[1]==='?'?Number(params[params.length-1]):Number(tail[1])):null;
+  const injected=!tail;
+  const rowBound=mode==='first'?1:(explicit!=null&&Number.isFinite(explicit)?explicit:READ_ROWS_MAX+1);
+  // The one audited multi-table statement (the catalog reader's title read, a single Film by primary key): its three text columns are projected through `substr` the same way.
+  const TITLE_READ=/^SELECT f\.canonical_identity AS canonical_identity,f\.original_title AS original_title,m\.year AS year,\(SELECT d\.value FROM film_dimension d WHERE [\s\S]*\) AS title FROM film f LEFT JOIN film_metadata m ON m\.film_id=f\.id WHERE f\.id=\?$/;
+  const audited=TITLE_READ.test(sql)?sql.replace('f.canonical_identity AS','substr(f.canonical_identity,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('f.original_title AS','substr(f.original_title,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('(SELECT d.value FROM','(SELECT substr(d.value,1,'+(TEXT_VALUE_MAX+1)+') FROM'):auditSelect(sql);
+  if(!audited){budget.reserve(0,0);throw new ReadStop('read_unaudited_statement');}
+  budget.reserve(rowBound,rowBound*ROW_BYTES_RESERVE);
+  let text=audited,bind=params;
+  if(injected){text=audited.replace(/;?\s*$/,'')+' LIMIT ?';bind=[...params,rowBound];}
   const rows=(await inner.prepare(text).bind(...bind).all()).results;
   if(!Array.isArray(rows))throw new ReadStop('read_malformed');
   budget.rows(rows.length);budget.bytes(utf8(rows));
-  // The injected cap+1 probe: MORE THAN the list cap means the list is incomplete, never a whole read-set.
   if(injected&&mode==='all'&&rows.length>READ_ROWS_MAX)throw new ReadStop('read_over_cap');
+  if(overText(rows))throw new ReadStop('read_over_cap');
   return rows;
  };
- return {
+ const view={
   [BOUND]:true,budget,
   batch:async statements=>{budget.write(statements.length);return inner.batch(statements);},
   prepare(sql){
@@ -125,6 +180,8 @@ export function boundedBinding(inner,budget){
    }};
   },
  };
+ view.capture=()=>boundedBinding(inner,budget,{passThrough:true});
+ return view;
 }
 // Wraps the caller's env once (idempotent): everything below reads through it and is charged to ONE budget.
 export function withBounds(env,pairs){
@@ -231,7 +288,7 @@ export async function inspect(rawEnv,pairs){
  if(!markers.schema||!markers.ownerReview||markers.ownerReview.mode!=='d1'||!['open','held'].includes(markers.ownerReview.writes)){bump('authority_unreadable');return done('unsafe');}
  // The bounded capture on exactly the given pairs (the all-archives witness; both required indexes verified by their definitions inside it; one shared budget; a second pass that fences movement).
  let capture;
- try{capture=await preflight(env,{scope:ALL_ARCHIVES,subjects:pairs,caps:{...DEFAULT_CAPS}});}
+ try{capture=await preflight({...env,DB:db.capture()},{scope:ALL_ARCHIVES,subjects:pairs,caps:{...DEFAULT_CAPS}});}
  catch(error){bump(controlled(error?.code||'capture_failed'));return done('unknown');}
  out.work=capture.work;
  if(capture.decision!=='complete'){bump(controlled(capture.reason||'capture_not_complete'));if(Array.isArray(capture.missing))for(const name of capture.missing)bump('required_index_missing:'+controlled(name));return done('unknown');}
@@ -436,9 +493,11 @@ export async function main({argv=process.argv,env=process.env,fetchImpl=globalTh
   const out=options.apply?await applyHistorical(target,pairs,options):await dryRun(target,pairs);
   if(options.apply)out.writeState=writeStateOf(ctx);
   print(JSON.stringify(out,null,1));
+  // Uncertainty DOMINATES the exit decision: a latched unknown write state is never a success and never "nothing written".
+  if(options.apply&&writeStateOf(ctx)==='unknown')return EXIT.unknown;
   if(out.mode!=='apply'||out.outcome==='complete')return EXIT.ok;
   if(out.outcome==='refused')return EXIT.notWritten;
-  return out.outcome==='unverified'||writeStateOf(ctx)==='unknown'?EXIT.unknown:EXIT.partial;
+  return out.outcome==='unverified'?EXIT.unknown:EXIT.partial;
  }catch(error){
   const state=writeStateOf(ctx);
   print(JSON.stringify({error:controlled(error?.reason||error?.code),writeState:state,next:state==='none'?null:'run dry_run to read back; never repeat apply'}));

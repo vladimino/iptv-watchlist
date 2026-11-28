@@ -267,16 +267,18 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   assert.equal(hit,true);assert.notEqual(out.outcome,'complete');
   assert.deepEqual([trusted(file).length,receipts(file).length],[0,0]);
  }
- // (4) the owner changes between the capture and the fresh planner: the captured Film is not the planned Film, refused before any reservation (also when the pair would otherwise be `already`).
+ // (4) the owner changes between the capture and the fresh planner: armed only after the inspect's last read (the prior-receipt list), the flip happens at the FIRST live planner read of the writer.
  {
-  const file=world();let flipped=false,live=false;
-  const env=envOf(file,{onBatch:async()=>{},onQuery:async text=>{
-   if(live&&!flipped&&/film_redirect WHERE from_id='film:tmdb:1'/.test(text)){flipped=true;sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:other',2,'tmdb:99','X','"+U+"');UPDATE film_external_id SET film_id='film:other' WHERE scheme='tmdb' AND value='1'");}
+  const file=world();let armed=false,afterInspect=false,flipped=false;
+  const env=envOf(file,{onQuery:async text=>{
+   if(armed&&/FROM canonical_write_receipt WHERE target_kind='film' AND target_id IN/.test(text))afterInspect=true;
+   if(afterInspect&&!flipped&&/film_redirect WHERE from_id='film:tmdb:1'/.test(text)){flipped=true;sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:other',2,'tmdb:99','X','"+U+"');UPDATE film_external_id SET film_id='film:other' WHERE scheme='tmdb' AND value='1'");}
   }});
   const pins=(await dryRun(env,PAIRS)).expect;
-  live=true;
+  armed=true;
   const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5g'});
-  assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0,'no claim');
+  assert.equal(afterInspect,true,'the inspect finished');assert.equal(flipped,true,'the owner moved at the write-time planner read');
+  assert.notEqual(out.outcome,'complete');assert.deepEqual([trusted(file).length,receipts(file).length],[0,0],'no claim and no receipt: the captured Film is not the planned Film');
  }
  // (5) a list over the cap is an error, never a truncated read-set: cap rows pass the read, cap+1 stops (real writer and target readback).
  for(const [extra,stops] of [[DEFAULT_CAPS.list-3,false],[DEFAULT_CAPS.list-2,false],[DEFAULT_CAPS.list-1,true],[DEFAULT_CAPS.list+5,true]]){
@@ -287,7 +289,7 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   const pins=dry.expect;
   if(!pins){assert.equal(stops,true,'the capture itself refused an over-cap list');continue;}
   const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5h'});
-  if(stops){assert.notEqual(out.outcome,'complete',extra+' ids');assert.equal(trusted(file).length>0&&out.outcome==='complete',false);}
+  if(stops){assert.notEqual(out.outcome,'complete',extra+' ids');if(extra>=DEFAULT_CAPS.list)assert.deepEqual([trusted(file).length,receipts(file).length],[0,0],extra+' ids: the overflow is found before any reservation');else assert.equal(out.outcome,'unverified',extra+' ids: written, then the readback overflowed');}
   else assert.equal(out.outcome,'complete','within the cap a complete run is possible: '+JSON.stringify([out.outcome,out.failureCodes,extra]));
  }
  // (6) the receipt history of a target overflows: refused before any write.
@@ -299,14 +301,53 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   const out=dry.expect?await applyHistorical(env,PAIRS,{expected:pinArgs(dry.expect),confirmGo:true,requestId:'hist-request-5i'}):{outcome:'refused'};
   assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0,'receipt history overflow: no write');
  }
- // (7) document growth BETWEEN the capture and the live planner: the atomic statement rejects the grown body before it is materialized.
+ // (7) document growth BETWEEN the capture and the live planner (armed after the inspect's last read): the atomic statement rejects the grown body before it is materialized.
  {
   const {LINK_DOCUMENT_MAX_BYTES}=await import('../src/film-aggregate.js');
-  const file=world();let grown=false,live=false;
-  const env=envOf(file,{onQuery:async text=>{if(live&&!grown&&/FROM ratings_document/.test(text)){grown=true;sqlite(file,"UPDATE ratings_document SET body=body||replace(hex(zeroblob("+(LINK_DOCUMENT_MAX_BYTES+10)+")),'00','a') WHERE key='letterboxd/facts/links.json'");}}});
-  const pins=(await dryRun(env,PAIRS)).expect;live=true;
+  const file=world();let armed=false,afterInspect=false,grown=false;
+  const env=envOf(file,{onQuery:async text=>{
+   if(armed&&/FROM canonical_write_receipt WHERE target_kind='film' AND target_id IN/.test(text))afterInspect=true;
+   if(afterInspect&&!grown&&/FROM ratings_document/.test(text)){grown=true;sqlite(file,"UPDATE ratings_document SET body=body||replace(hex(zeroblob("+(LINK_DOCUMENT_MAX_BYTES+10)+")),'00','a') WHERE key='letterboxd/facts/links.json'");}
+  }});
+  const pins=(await dryRun(env,PAIRS)).expect;armed=true;
   const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5j'});
-  assert.equal(grown,true);assert.notEqual(out.outcome,'complete');assert.equal(trusted(file).length,0);
+  assert.equal(grown,true,'the document grew at the write-time planner read');assert.notEqual(out.outcome,'complete');assert.deepEqual([trusted(file).length,receipts(file).length],[0,0]);
+ }
+ // (8) an oversized NON-document value (unconstrained TEXT) is refused SQL-side: at most TEXT_VALUE_MAX+1 characters of it are ever returned.
+ {
+  const file=world();
+  sqlite(file,"UPDATE film SET original_title=replace(hex(zeroblob(6000)),'00','b') WHERE id='"+FID(1)+"'");
+  const out=await applyHistorical(envOf(file),PAIRS,{expected:pinArgs((await dryRun(envOf(file),PAIRS)).expect||{}),confirmGo:true,requestId:'hist-request-5k'});
+  assert.notEqual(out.outcome,'complete');assert.deepEqual([trusted(file).length,receipts(file).length],[0,0],'refused before any write');
+  const seen=[];
+  const bound=boundedBinding(d1Standin(file,{onQuery:async text=>{seen.push(text);}}),newReadBudget(4));
+  await assert.rejects(bound.prepare('SELECT original_title FROM film WHERE id=?').bind(FID(1)).all(),error=>error.code==='read_over_cap');
+  assert.ok(seen.some(text=>/substr\(original_title,1,4097\)/.test(text)),'the projection is in the statement that was sent');
+  await assert.rejects(bound.prepare('SELECT original_title||original_title AS x FROM film WHERE id=?').bind(FID(1)).all(),error=>error.code==='read_unaudited_statement','an expression is not audited and never sent');
+ }
+ // (9) a document larger than the REMAINING shared budget is never requested; a multi-key document read reserves keys x parts and keys x bytes.
+ {
+  const {LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES}=await import('../src/film-aggregate.js');
+  const {BOUNDED_DOCUMENTS_SQL}=await import('../scripts/letterboxd-claim-cohort-preflight.mjs');
+  const file=world();let sent=0;
+  const inner=d1Standin(file,{onQuery:async()=>{sent++;}});
+  const budget=newReadBudget(4);budget.used.bytes=budget.limits.bytes-1;
+  await assert.rejects(boundedBinding(inner,budget).prepare('SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part').bind('letterboxd/facts/links.json').all(),error=>error.code==='read_budget_exhausted');
+  assert.equal(sent,0,'nothing was sent: the reserve failed before the read');
+  const fresh=newReadBudget(4);fresh.limits.bytes=2*LINK_DOCUMENT_MAX_BYTES-1;fresh.limits.rows=2*LINK_DOCUMENT_MAX_PARTS-1;
+  await assert.rejects(boundedBinding(inner,fresh).prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify(['a','b']),LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES).all(),error=>error.code==='read_budget_exhausted','two keys reserve twice');
+  assert.equal(sent,0);
+ }
+ // (10) a list that overflows only DURING the final readback: the claims were written, the outcome is never complete.
+ {
+  const file=world();let finalSeen=false,grown=false;
+  const env=envOf(file,{onQuery:async text=>{
+   if(!finalSeen&&/FROM film_external_id WHERE scheme='letterboxd' AND value='H00\d' LIMIT 3/.test(text))finalSeen=true;
+   if(finalSeen&&!grown){grown=true;for(let k=0;k<70;k++)sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(1)+"','imdb','zz"+k+"',0,0,NULL)");}
+  }});
+  const pins=(await dryRun(envOf(file),PAIRS)).expect;
+  const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5l'});
+  assert.equal(grown,true);assert.equal(out.writerReportedWritten,4);assert.notEqual(out.outcome,'complete');assert.equal(out.readback.status,'incomplete');
  }
 }
 
@@ -371,7 +412,7 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  const absent=world();sqlite(absent,"DELETE FROM ratings_document WHERE key='letterboxd/facts/links.json'");
  assert.equal((await readLinks(absent)).results.length,0,'an absent document reads empty (the planner then refuses)');
  await assert.rejects(bounded(world()).prepare('SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part').bind('other/key').all(),error=>error instanceof ReadStop,'unbounded key refused');
- const tiny=boundedBinding(d1Standin(world()),{statement(){throw new ReadStop('read_budget_exhausted');},rows(){},bytes(){}});
+ const tiny=boundedBinding(d1Standin(world()),{reserve(){throw new ReadStop('read_budget_exhausted');},rows(){},bytes(){},write(){}});
  await assert.rejects(tiny.prepare('SELECT 1 AS x').bind().all(),error=>error.code==='read_budget_exhausted','shared budget exhaustion stops');
  // A document that grew past the caps after the dry run is refused by the apply before any write (the bounded capture inside the derivation reads it with the same caps).
  const grown=world();const pins=(await dryRun(envOf(grown),PAIRS)).expect;
@@ -394,7 +435,7 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
 {
  const {createD1Adapter}=await import('../scripts/d1-backfill.mjs');
  const {productionTarget,trackProductionWrites}=await import('../scripts/published-epg-production.mjs');
- const rest=(file,{onRequest=null}={})=>{
+ const rest=async(file,{onRequest=null}={})=>{
   const wire=[];
   const fetchImpl=async(url,init={})=>{
    const body=init.body?JSON.parse(init.body):null;
@@ -414,14 +455,14 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
    return new Response(JSON.stringify({success:true,result:statements.map(()=>({success:true,results:[],meta:{}}))}),{status:200});
   };
   const ctx={writeState:'none'};
-  const adapter=trackProductionWrites(createD1Adapter({target:productionTarget({D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'dummy-not-a-credential'}),databaseId:PRODUCTION_DATABASE_ID,fetchImpl,retries:0}),ctx);
+  const adapter=await trackWrites(createD1Adapter({target:productionTarget({D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'dummy-not-a-credential'}),databaseId:PRODUCTION_DATABASE_ID,fetchImpl,retries:0}),ctx);
   return {wire,ctx,adapter};
  };
  const writes=wire=>wire.filter(item=>item.method==='POST'&&!/^\s*(SELECT|WITH)\b/i.test(item.text.trim()));
  // A complete run through the real adapter and the strict binding.
  {
   const file=world();
-  const {wire,adapter}=rest(file);
+  const {wire,adapter}=await rest(file);
   const env={DB:await strictBinding(adapter)};
   const pins=(await dryRun(env,PAIRS)).expect;
   assert.equal(pins.count,4);
@@ -433,7 +474,7 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  // A malformed answer (no result array) to a read is an error, never an empty table: unknown, and no write request is sent.
  for(const [name,match] of [['the witness read',/film_rated_admission/],['the link-index document read',/ratings_document/],['the receipt read',/canonical_write_receipt/],['the retirement read',/tmdb_retirement_decision/],['a marker read',/film_person_authority|ratings_domain_authority|owner_review_authority/]]){
   const file=world(),before=dump(file);
-  const {wire,adapter}=rest(file,{onRequest:async body=>{const text=body.sql||(body.batch||[]).map(item=>item.sql).join(' ');return match.test(text)?'malformed':null;}});
+  const {wire,adapter}=await rest(file,{onRequest:async body=>{const text=body.sql||(body.batch||[]).map(item=>item.sql).join(' ');return match.test(text)?'malformed':null;}});
   const env={DB:await strictBinding(adapter)};
   const out=await dryRun(env,PAIRS);
   assert.notEqual(out.decision,'eligible',name+': a malformed answer is never a negative proof');
@@ -447,13 +488,14 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  // A lost reply on the claim batch: the run stops, the state is unknown, and the next run is refused with no further write.
  {
   const file=world();let lost=false;
-  const {wire,ctx,adapter}=rest(file,{onRequest:async body=>{const text=(body.batch||[{sql:body.sql}]).map(item=>item.sql).join(' ');if(!lost&&/INSERT INTO film_external_id/.test(text)){lost=true;return 'lose_reply';}return null;}});
+  const {wire,ctx,adapter}=await rest(file,{onRequest:async body=>{const text=(body.batch||[{sql:body.sql}]).map(item=>item.sql).join(' ');if(!lost&&/INSERT INTO film_external_id/.test(text)){lost=true;return 'lose_reply';}return null;}});
   const env={DB:await strictBinding(adapter)};
   const pins=(await dryRun(env,PAIRS)).expect;
   const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-7c'});
   assert.equal(lost,true);
   assert.notEqual(out.outcome,'complete');
   assert.ok(out.counts.unknown+out.counts.deferred+out.counts.failed+out.counts.refused>=1,'the pair of the lost reply is not proved: '+JSON.stringify(out.counts));
+  assert.equal(writeStateOf(ctx),'unknown','the production wrapper latches the unknown state across the later settlement writes');
   assert.equal(out.claimsVerifiedWritten,null,'a lost reply: the write count is unknown, never zero');assert.equal(out.readback.status,'incomplete');assert.notEqual(out.outcome,'complete');
   assert.ok(out.reads.writes.batches>=1&&out.reads.statements>0,'reads and writes are accounted separately');
   assert.equal(out.counts.notAttempted,LIDS.length-1,'the rest is not attempted');
@@ -476,6 +518,11 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  const dry=JSON.parse(printed.at(-1));assert.deepEqual([dry.mode,dry.decision],['dry_run','eligible']);assert.ok(NO_NAMES(printed.at(-1)));
  assert.equal(await run('--allowlist',allow,'--apply','--confirm-go'),EXIT.notWritten,'apply without a request id and pins is refused, nothing written');
  assert.equal(trusted(file).length,0);
+ // A latched unknown write state dominates the exit decision, even for a refused apply (nothing proved) and for a complete one.
+ for(const [name,args] of [['refused',['--allowlist',allow,'--apply','--confirm-go']]]){
+  const code=await main({argv:['node','script',...args],env:{},fetchImpl:null,print:()=>{},openBinding:async()=>({binding:d1Standin(file),ctx:{writeState:'none',everUncertain:true}}),readFile:readAllowlistFile});
+  assert.equal(code,EXIT.unknown,name+': uncertainty dominates');
+ }
  assert.equal(await run(),EXIT.input);assert.equal(JSON.parse(printed.at(-1)).error,'allowlist_required');
  assert.equal(await run('--allowlist',allow,'--nope'),EXIT.input);assert.equal(JSON.parse(printed.at(-1)).error,'unknown_option');
  assert.equal(await run('--allowlist',path.join(root,'missing.json')),EXIT.input);
