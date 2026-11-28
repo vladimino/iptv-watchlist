@@ -1,43 +1,78 @@
 #!/usr/bin/env node
 // AIR-648: the READ-ONLY, bounded pre-activation preflight of the internal FilmAggregateV1 route (the schema/index gate, the marker readbacks and the size-only G1 evidence of the card).
-// It reads production D1 through the same read-only transport as the AIR-653 operator (only one SELECT / WITH ... SELECT goes over the wire, an answer that reports a write stops the
-// run), captures twice and compares the two captures (a fence against movement), and prints counts, states, booleans, reasons and digests only: never a Film id, lid, movie id, fact
-// key, rating or document body. It writes nothing to D1 or R2, calls no aggregate route, sets no flag, Task or lease, and authorizes NOTHING: `pass` is evidence for the owner's activation
-// GO, not the GO. A later GO must restate the facts it relies on; the live state is read here, never remembered from a document.
+// It authorizes NOTHING: `pass` is evidence for the owner's activation GO, not the GO. It writes nothing to D1 or R2, calls no aggregate route, sets no flag, Task or lease.
 //
 //   node scripts/film-aggregate-activation-preflight-production.mjs --expect-version <n> [--rows <n>]
 //
-// Credentials: D1_BACKFILL_ACCOUNT_ID and D1_BACKFILL_API_TOKEN (behind a proxy NODE_USE_ENV_PROXY=1). The target is pinned to the production account and database and its identity
-// (uuid and name) is read back before the first statement.
+// Credentials: D1_BACKFILL_ACCOUNT_ID and D1_BACKFILL_API_TOKEN (behind a proxy NODE_USE_ENV_PROXY=1). The target is pinned to the production account and database and its identity (uuid and
+// name) is read back before the first statement.
+//
+// How a measurement can (and cannot) become evidence
+//   - Strict reads: every statement is ONE request whose answer must be exactly one successful statement result with a result array and real accounting (`rows_read` a non-negative
+//     integer, `rows_written` exactly 0). A missing, extra, malformed or unaccounted result is a controlled FAILURE of the run (exit 2), never an empty table and never a negative. Singleton
+//     reads have exact cardinality; every number is a non-negative safe integer; enumerations are closed. Nothing is coerced (no null, false or blank becomes 0 or absent).
+//   - Bounded work, enforced at the read: every statement is reserved against a ledger BEFORE it is sent (a request count and a rows_read ceiling, the ENVELOPE below), is LIMITed in SQL to its
+//     cap + 1, and its reported `rows_read` is settled against its reservation afterwards (over it, the run stops). The ENVELOPE is a ceiling for one run, it is NOT a product cap and NOT the
+//     40-statement runtime request budget of the route.
+//   - The size-only G1 measure is ONE statement over a bounded cap + 1 slice of the primary-key range, so the part count, the per-record sizes and the verdict are one snapshot; a range
+//     that does not fit the cap is `over_cap` and is never measured partially. The ratings marker is read before and after it (a fence), and the whole capture is repeated and compared.
+//     Two equal captures are observed equality, not an atomic proof that nothing moved; the report says so.
+//   - The report holds counts, states, booleans, reasons and digests only: never a Film id, lid, movie id, fact key, rating, document body, or any text taken from the database or the command line.
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {createD1Adapter} from './d1-backfill.mjs';
-import {createPublishedBinding,productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
-import {readOnlyTransport,controlled,describeError,UsageError,ControlledError} from './letterboxd-claim-cohort-preflight-production.mjs';
+import {createD1Adapter,renderSql} from './d1-backfill.mjs';
+import {productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
+import {readOnlyTransport,describeError,UsageError,ControlledError} from './letterboxd-claim-cohort-preflight-production.mjs';
 import {readMarker} from '../src/film-person-authority.js';
+import {LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_PART_BYTES,LINK_DOCUMENT_MAX_BYTES,FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES} from '../src/film-aggregate.js';
 
-// The work of one run is bounded by the number of ratings_document part rows the G1 measure may read (a primary-key range count is taken first; over the cap the run stops before it measures).
-export const CAP_CEILINGS=Object.freeze({rows:2000000});
-export const DEFAULT_ROWS=400000;
-// The accepted G1 bounds (ADR 0216 decision 6b, docs/reference/api/film-aggregate.md): a fact record is read only up to 8 parts of 60 000 bytes (480 000), the link index up to 40 parts (2.4 MB).
-export const PART_BYTES=60000;
-export const G1=Object.freeze({recordParts:8,recordBytes:8*PART_BYTES,linksParts:40,linksBytes:40*PART_BYTES});
+// The accepted G1 bounds, imported from the aggregate (never copied): a fact record is read only up to FACT_RECORD_MAX_PARTS parts (FACT_RECORD_MAX_BYTES), the link index up to LINK_DOCUMENT_MAX_PARTS.
+export const G1=Object.freeze({recordParts:FACT_RECORD_MAX_PARTS,recordBytes:FACT_RECORD_MAX_BYTES,linksParts:LINK_DOCUMENT_MAX_PARTS,linksBytes:LINK_DOCUMENT_MAX_BYTES,partBytes:LINK_DOCUMENT_PART_BYTES});
 export const LINKS_KEY='letterboxd/facts/links.json';
-const RECORD_FROM='letterboxd/facts/films/',RECORD_TO='letterboxd/facts/films0'; // the key range of every fact record (the primary key of ratings_document, '/' + 1 = '0')
-// The two indexes the aggregate statements need (decision 7): the exact, non-unique, non-partial definitions of migrations 0040 and 0043.
+const RECORD_FROM='letterboxd/facts/films/',RECORD_TO='letterboxd/facts/films0'; // the key range of every fact record ('/' + 1 = '0', over the primary key of ratings_document)
+
+// ---- the work envelope of one run (a ceiling, reserved before each statement) -----------------------------------------------------------------------------------------------------------
+export const CAP_CEILINGS=Object.freeze({rows:1000000});
+export const DEFAULT_ROWS=200000;       // part rows of the whole fact-record range the G1 measure may read (cap; one more proves an overflow)
+export const COUNT_ROWS=100000;         // per table, for the bounded row counts (cap; one more proves `over_cap`)
+export const SMALL_ROWS=50;             // a statement by primary key or a singleton
+export const SCHEMA_ROWS=2000;          // a statement that reads sqlite_master (one row per schema object)
+export const FILM_MARKER_REQUESTS=3;    // readMarker: the table inventory, the schema version, the marker statement (asserted in the tests)
+export const COUNT_TABLES=Object.freeze([
+ {table:'film',inWindowEvidence:true},{table:'film_metadata',inWindowEvidence:true},{table:'film_external_id',inWindowEvidence:true},{table:'canonical_write_receipt',inWindowEvidence:true},
+ {table:'tmdb_retirement_decision',inWindowEvidence:false},{table:'film_redirect',inWindowEvidence:false},
+]);
+// One capture, statement by statement (the same list the capture executes; the envelope is derived from it, the tests assert that no capture exceeds it).
+export const PLAN=Object.freeze([
+ {id:'schema_contract',requests:1,rows:()=>SMALL_ROWS},
+ {id:'schema_objects',requests:1,rows:()=>SCHEMA_ROWS},
+ {id:'authority_markers',requests:8,rows:()=>SMALL_ROWS},            // six authority rows, the Watchlist pointer and the published generation (a missing table spends none: the envelope is a ceiling)
+ {id:'film_marker',requests:FILM_MARKER_REQUESTS,rows:()=>SCHEMA_ROWS},
+ {id:'active_profile',requests:1,rows:()=>SMALL_ROWS},
+ {id:'counts',requests:COUNT_TABLES.length,rows:()=>COUNT_ROWS+1},
+ {id:'g1_links',requests:1,rows:()=>G1.linksParts+1},
+ {id:'g1_records',requests:1,rows:rows=>2*(rows+1)+SMALL_ROWS},      // the bounded slice is read once and aggregated twice
+ {id:'g1_marker_fence',requests:1,rows:()=>SMALL_ROWS},
+]);
+export const CAPTURES=2;
+export function envelope(rows=DEFAULT_ROWS){
+ const perCapture=PLAN.reduce((sum,item)=>({requests:sum.requests+item.requests,rowsRead:sum.rowsRead+item.requests*item.rows(rows)}),{requests:0,rowsRead:0});
+ return {captures:CAPTURES,perCapture,maxRequests:CAPTURES*perCapture.requests,maxRowsRead:CAPTURES*perCapture.rowsRead};
+}
+
+// The migration objects the aggregate relies on (by name; their exact text is verified by the window operator against the pinned reference, this readback is presence, plus the exact definition of the two indexes).
 export const REQUIRED_INDEXES=Object.freeze([
  {name:'tmdb_retirement_decision_movie',table:'tmdb_retirement_decision',column:'movie_id',migration:'0040'},
  {name:'film_redirect_by_target',table:'film_redirect',column:'to_film_id',migration:'0043'},
 ]);
-// The authority markers the sections read (value columns only; no etag, no run id).
-export const MARKERS=Object.freeze([
- {table:'ratings_domain_authority',columns:['mode','cutover','generation'],servable:row=>row.mode==='d1'&&row.cutover==='open'},
- {table:'prediction_domain_authority',columns:['mode','writes','generation','profile_generation'],servable:row=>row.mode==='d1'&&row.writes==='open'},
- {table:'owner_review_authority',columns:['mode','writes','generation'],servable:row=>row.mode==='d1'&&(row.writes==='open'||row.writes==='held')},
- {table:'published_epg_authority',columns:['mode','cutover','generation'],servable:row=>row.mode==='d1'&&row.cutover==='open'},
- {table:'watchlist_authority',columns:['mode','writes','generation'],servable:row=>row.mode==='d1'},
+export const MIGRATION_OBJECTS=Object.freeze([
+ {type:'index',name:'canonical_write_receipt_operation_unresolved',migration:'0039'},{type:'index',name:'canonical_write_receipt_operation_history',migration:'0039'},
+ {type:'trigger',name:'canonical_write_receipt_operation_key_immutable',migration:'0039'},
+ {type:'table',name:'film_identity_evidence',migration:'0041'},
+ {type:'table',name:'identity_evidence_writer',migration:'0042'},{type:'table',name:'identity_evidence_writer_change',migration:'0042'},{type:'index',name:'identity_evidence_writer_change_writer',migration:'0042'},
 ]);
-const COUNTS=['tmdb_retirement_decision','film_redirect','film','film_external_id','owner_review_entry'];
+const SECTION_TABLES_READ=Object.freeze(['ratings_domain_authority','prediction_domain_authority','owner_review_authority','published_epg_authority','watchlist_authority','watchlist_membership_authority','watchlist_current']);
 
 export function parseArgs(argv){
  const out={expectVersion:null,rows:DEFAULT_ROWS};
@@ -45,109 +80,250 @@ export function parseArgs(argv){
   const flag=argv[i],value=argv[i+1];
   if(flag==='--expect-version'){const n=Number(value);if(!Number.isInteger(n)||n<43||n>10000)throw new UsageError('usage: --expect-version must be an integer from 43 to 10000');out.expectVersion=n;i++;}
   else if(flag==='--rows'){const n=Number(value);if(!Number.isInteger(n)||n<1||n>CAP_CEILINGS.rows)throw new UsageError('usage: --rows must be an integer from 1 to '+CAP_CEILINGS.rows);out.rows=n;i++;}
-  else throw new UsageError('usage: unknown option '+flag);
+  else throw new UsageError('usage: an option is not recognized'); // never echoes the argument
  }
  if(out.expectVersion===null)throw new UsageError('usage: --expect-version <n> is required (the schema version the GO names; the live state is compared to it, never assumed)');
  return out;
 }
 
+// ---- strict typing: nothing is coerced -------------------------------------------------------------------------------------------------------------------------------------------------------
+const malformed=()=>new ControlledError('malformed_response');
+const nat=value=>{if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)throw malformed();return value;};
+const natOrNull=value=>value===null?null:nat(value);
+const oneOf=(value,list)=>{if(typeof value!=='string'||!list.includes(value))throw malformed();return value;};
+const text=value=>{if(typeof value!=='string'||!value)throw malformed();return value;};
+const flag01=value=>{if(value!==0&&value!==1)throw malformed();return value===1;};
+const singleton=rows=>{if(!Array.isArray(rows)||rows.length!==1||rows[0]===null||typeof rows[0]!=='object')throw malformed();return rows[0];};
+const atMost=(rows,count)=>{if(!Array.isArray(rows)||rows.length>count)throw malformed();return rows;};
+const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const canonical=value=>JSON.stringify(value,(key,item)=>plain(item)?Object.fromEntries(Object.keys(item).sort().map(name=>[name,item[name]])):item);
+const digest=value=>crypto.createHash('sha256').update(canonical(value)).digest('hex');
+
+// ---- the work ledger: reserve before the request, settle against the reported rows_read ----------------------------------------------------------------------------------
+export function createLedger({maxRequests,maxRowsRead}){
+ let requests=0,rowsRead=0,reservation=0;
+ return {
+  get requests(){return requests;},get rowsRead(){return rowsRead;},maxRequests,maxRowsRead,
+  reserve(rows){
+   if(requests+1>maxRequests||rowsRead+rows>maxRowsRead)throw new ControlledError('work_envelope_refused'); // refused BEFORE the request
+   requests++;reservation=rows;
+  },
+  settle(actual){
+   rowsRead+=actual;
+   if(actual>reservation)throw new ControlledError('work_envelope_exceeded');
+  },
+ };
+}
+
+// The strict read path of the REST query endpoint: ONE statement, ONE successful result with a result array and real accounting. Anything else is a controlled failure.
+export function strictReader({target,fetchImpl,databaseId=PRODUCTION_DATABASE_ID,ledger}){
+ const url=target.endpoint+'/accounts/'+target.accountId+'/d1/database/'+databaseId+'/query';
+ const headers={Authorization:'Bearer '+target.apiToken,'Content-Type':'application/json'};
+ return async function read(sql,params,reserveRows){
+  ledger.reserve(reserveRows);
+  const body=JSON.stringify({sql:renderSql(sql,params||[])+';'});
+  let response;
+  try{response=await fetchImpl(url,{method:'POST',headers,body,redirect:'error',signal:AbortSignal.timeout(120000)});}
+  catch(error){if(error instanceof ControlledError)throw error;throw new ControlledError('transport_failed');}
+  if(response.status===401||response.status===403)throw new ControlledError('authorization_refused');
+  if(!response.ok)throw new ControlledError('request_failed');
+  let payload=null;try{payload=await response.json();}catch{throw malformed();}
+  if(payload===null||typeof payload!=='object'||payload.success!==true||!Array.isArray(payload.result)||payload.result.length!==1)throw malformed();
+  const item=payload.result[0];
+  if(item===null||typeof item!=='object'||item.success!==true||!Array.isArray(item.results))throw malformed();
+  const meta=item.meta;
+  if(meta===null||typeof meta!=='object'||!Number.isSafeInteger(meta.rows_read)||meta.rows_read<0||meta.rows_written!==0)throw malformed(); // missing accounting is never negative evidence
+  ledger.settle(meta.rows_read);
+  return item.results;
+ };
+}
+
+// A binding for the aggregate's own marker reader (readMarker): every statement goes through the strict read path with its own reservation.
+const markerBinding=read=>({DB:{prepare(sql){return {bind(...params){return {
+ async all(){return {results:await read(sql,params,SCHEMA_ROWS)};},
+ async first(){const rows=await read(sql,params,SCHEMA_ROWS);return rows[0]??null;},
+};}};}}});
+
 // The exact definition of an index from sqlite_master: `CREATE INDEX [IF NOT EXISTS] <name> ON <table> (<column>)` and nothing else (no UNIQUE, no WHERE, no second column, no expression).
 export function indexExact(spec,row){
  if(!row||row.tbl_name!==spec.table||typeof row.sql!=='string')return false;
- const text=row.sql.replace(/\s+/g,' ').trim().replace(/;$/,'');
- return new RegExp('^CREATE INDEX (IF NOT EXISTS )?"?'+spec.name+'"? ON "?'+spec.table+'"? ?\\("?'+spec.column+'"?\\)$','i').test(text);
+ const definition=row.sql.replace(/\s+/g,' ').trim().replace(/;$/,'');
+ return new RegExp('^CREATE INDEX (IF NOT EXISTS )?"?'+spec.name+'"? ON "?'+spec.table+'"? ?\\("?'+spec.column+'"?\\)$','i').test(definition);
+}
+// The active profile, as the readiness evidence needs it (src/film-readiness-reader.js profileOf): version, hash and a lineage that is legacy (NULL or JSON null) or an array of plain objects.
+export function profileFacts(row){
+ const version=nat(row.version),hash=text(row.profile_hash);
+ let lineage;
+ if(row.lineage_json===null)lineage=null;
+ else{
+  const raw=text(row.lineage_json);
+  try{lineage=JSON.parse(raw);}catch{return {version,lineageReadable:false,digest:digest({version,hash,lineage:'unreadable'})};}
+ }
+ const readable=lineage===null||(Array.isArray(lineage)&&lineage.every(plain));
+ return {version,lineageReadable:readable,digest:digest({version,hash,lineage:readable?lineage:'malformed'})};
 }
 
-const all=async(DB,sql,params=[])=>(await DB.prepare(sql).bind(...params).all()).results||[];
-const number=value=>{const n=Number(value);return Number.isFinite(n)?n:null;};
+// ---- one capture ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+const MARKER_SPECS=Object.freeze([
+ {table:'ratings_domain_authority',section:'personal',columns:'mode,cutover,generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),cutover:oneOf(r.cutover,['open','held']),generation:nat(r.generation)}),served:v=>v.mode==='d1'&&v.cutover==='open'},
+ {table:'prediction_domain_authority',section:'predictions',columns:'mode,writes,generation,profile_generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation),profileGeneration:nat(r.profile_generation)}),served:v=>v.mode==='d1'},
+ {table:'owner_review_authority',section:'display_title',columns:'mode,writes,generation',parse:r=>({mode:oneOf(r.mode,['r2','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation)}),served:v=>v.mode==='d1'},
+ {table:'published_epg_authority',section:'availability',columns:'mode,cutover,generation,programme_run_id IS NOT NULL AS has_run',parse:r=>({mode:oneOf(r.mode,['r2','d1']),cutover:oneOf(r.cutover,['open','held']),generation:nat(r.generation),hasRun:flag01(r.has_run)}),served:v=>v.mode==='d1'&&v.cutover==='open'&&v.hasRun},
+ {table:'watchlist_authority',section:'watchlist',columns:'mode,writes,generation',parse:r=>({mode:oneOf(r.mode,['epg','d1']),writes:oneOf(r.writes,['open','held']),generation:nat(r.generation)}),served:v=>v.mode==='d1'},
+ {table:'watchlist_membership_authority',section:'watchlist_projection',columns:'mode,generation,baseline_version',parse:r=>({mode:oneOf(r.mode,['producer','sync']),generation:nat(r.generation),baselineVersion:natOrNull(r.baseline_version)}),served:()=>true},
+]);
 
-// One capture: reads only, fixed statements (the only interpolated names are constants of this file). Returns plain facts.
-export async function capture(DB,{rows=DEFAULT_ROWS}={}){
- const out={};
- const schema=await all(DB,'SELECT id,version FROM schema_contract');
- out.schema={rows:schema.length,version:schema.length===1&&Number(schema[0].id)===1?number(schema[0].version):null};
- const marks=await all(DB,'SELECT name,tbl_name,sql FROM sqlite_master WHERE type=\'index\' AND name IN (?,?)',REQUIRED_INDEXES.map(item=>item.name));
- out.indexes=REQUIRED_INDEXES.map(spec=>{const row=marks.find(item=>item.name===spec.name);return {name:spec.name,migration:spec.migration,present:!!row,exact:indexExact(spec,row)};});
- const tables=new Set((await all(DB,'SELECT name FROM sqlite_master WHERE type=\'table\'')).map(item=>item.name));
- out.markers=[];
- for(const spec of MARKERS){
-  if(!tables.has(spec.table)){out.markers.push({table:spec.table,present:false,servable:false});continue;}
-  const found=await all(DB,'SELECT '+spec.columns.join(',')+' FROM '+spec.table+' WHERE id=1');
-  const row=found.length===1?found[0]:null;
-  out.markers.push({table:spec.table,present:true,rows:found.length,values:row?Object.fromEntries(spec.columns.map(column=>[column,row[column]])):null,servable:!!row&&spec.servable(row)});
+async function readMarkers(read,present){
+ const out=[];
+ for(const spec of MARKER_SPECS){
+  if(!present.has(spec.table)){out.push({table:spec.table,section:spec.section,present:false,served:false});continue;}
+  const rows=atMost(await read('SELECT '+spec.columns+' FROM '+spec.table+' WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
+  if(!rows.length){out.push({table:spec.table,section:spec.section,present:true,row:false,served:false});continue;}
+  const values=spec.parse(rows[0]);
+  out.push({table:spec.table,section:spec.section,present:true,row:true,values,served:spec.served(values)});
  }
- // The Film/Person marker through the aggregate's own reader: only `open` serves identity.
- try{const marker=await readMarker({DB});out.film={state:marker.state,generation:number(marker.generation)};}
- catch(error){out.film={state:'unavailable',generation:null,reason:controlled(error?.code)};}
- const profiles=tables.has('prediction_profile')?await all(DB,'SELECT version,json_valid(lineage_json) AS lineage_valid,lineage_json IS NULL AS lineage_null FROM prediction_profile WHERE active=1'):[];
- out.profile={active:profiles.length,version:profiles.length===1?number(profiles[0].version):null,lineageReadable:profiles.length===1?(Number(profiles[0].lineage_null)===1||Number(profiles[0].lineage_valid)===1):null};
- out.counts={};
- for(const table of COUNTS)out.counts[table]=tables.has(table)?number((await all(DB,'SELECT COUNT(*) AS n FROM '+table))[0]?.n):null;
- // Size-only G1 evidence over the owned ratings documents: parts, bytes and distinct etags per key, aggregated in SQL (the Worker-side reader caps the same figures). The part rows are
- // counted over the primary-key range first; over the cap the measure is not run.
- if(tables.has('ratings_document')){
-  const parts=number((await all(DB,'SELECT COUNT(*) AS n FROM ratings_document WHERE key>=? AND key<?',[RECORD_FROM,RECORD_TO]))[0]?.n);
-  out.g1={recordPartRows:parts,measured:false,links:null};
-  const links=await all(DB,'SELECT COUNT(*) AS parts,COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes,COUNT(DISTINCT etag) AS etags FROM ratings_document WHERE key=?',[LINKS_KEY]);
-  out.g1.links={present:number(links[0]?.parts)>0,parts:number(links[0]?.parts),bytes:number(links[0]?.bytes),etags:number(links[0]?.etags)};
-  if(parts!==null&&parts<=rows){
-   const m=(await all(DB,'SELECT COUNT(*) AS records,COALESCE(MAX(parts),0) AS max_parts,COALESCE(MAX(bytes),0) AS max_bytes,COALESCE(SUM(parts>?),0) AS over_parts,COALESCE(SUM(bytes>?),0) AS over_bytes,COALESCE(SUM(etags>1),0) AS mixed_etags,COALESCE(SUM(bytes),0) AS total_bytes FROM (SELECT key,COUNT(*) AS parts,SUM(length(CAST(body AS BLOB))) AS bytes,COUNT(DISTINCT etag) AS etags FROM ratings_document WHERE key>=? AND key<? GROUP BY key)',[G1.recordParts,G1.recordBytes,RECORD_FROM,RECORD_TO]))[0]||{};
-   out.g1={...out.g1,measured:true,records:number(m.records),maxParts:number(m.max_parts),maxBytes:number(m.max_bytes),overParts:number(m.over_parts),overBytes:number(m.over_bytes),mixedEtags:number(m.mixed_etags),totalBytes:number(m.total_bytes)};
-  }
- }else out.g1={recordPartRows:null,measured:false,links:null};
  return out;
 }
 
-// Pure. The facts against the gate. `blockers` stop the activation preparation; `observations` are evidence for the owner (an over-cap record is `discovery_cap` coverage, never a safety
-// fault, so it is an observation that needs the owner's decision, not a blocker). Nothing here is a GO.
+export async function capture(read,{rows=DEFAULT_ROWS}={}){
+ const out={};
+ // schema_contract: zero, one or more rows are all VALID answers (cardinality is a finding), a malformed row is a failure.
+ const contract=atMost(await read('SELECT id,version FROM schema_contract LIMIT 3',[],SMALL_ROWS),3);
+ out.schema={rows:contract.length,version:contract.length===1&&nat(contract[0].id)===1?nat(contract[0].version):null};
+ // The objects: both required indexes, the 0039/0041/0042 objects and every table read below, in ONE sqlite_master statement.
+ const names=[...REQUIRED_INDEXES.map(item=>item.name),...MIGRATION_OBJECTS.map(item=>item.name),...SECTION_TABLES_READ,'canonical_write_receipt','published_epg_generation','prediction_profile','ratings_document',...COUNT_TABLES.map(item=>item.table)];
+ const unique=[...new Set(names)];
+ const objects=atMost(await read('SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name IN ('+unique.map(()=>'?').join(',')+')',unique,SCHEMA_ROWS),unique.length+8).map(row=>({type:text(row.type),name:text(row.name),tbl_name:text(row.tbl_name),sql:row.sql===null?null:text(row.sql)}));
+ const find=(type,name)=>objects.find(item=>item.type===type&&item.name===name);
+ out.indexes=REQUIRED_INDEXES.map(spec=>{const row=find('index',spec.name);return {name:spec.name,migration:spec.migration,present:!!row,exact:indexExact(spec,row)};});
+ out.objects=MIGRATION_OBJECTS.map(spec=>({name:spec.name,migration:spec.migration,present:!!find(spec.type,spec.name)}));
+ const receipt=find('table','canonical_write_receipt');
+ out.objects.push({name:'canonical_write_receipt.operation_key',migration:'0039',present:!!receipt&&typeof receipt.sql==='string'&&/\boperation_key\b/.test(receipt.sql)});
+ const present=new Set(objects.filter(item=>item.type==='table').map(item=>item.name));
+ // The authority markers of the sections (section-level facts, not route-level ones).
+ out.markers=await readMarkers(read,present);
+ out.watchlistPointer=null;out.publishedGeneration=null;
+ if(present.has('watchlist_current')){
+  const rowsRead=atMost(await read('SELECT version,snapshot_id IS NOT NULL AS has_snapshot,effects_drained_version FROM watchlist_current WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
+  out.watchlistPointer=rowsRead.length?{row:true,hasSnapshot:flag01(rowsRead[0].has_snapshot),drained:natOrNull(rowsRead[0].effects_drained_version)===nat(rowsRead[0].version)}:{row:false};
+ }
+ if(present.has('published_epg_generation')&&present.has('published_epg_authority')){
+  // The pinned programme run is resolved inside the statement: no run id ever reaches this process.
+  out.publishedGeneration={published:atMost(await read("SELECT 1 AS n FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1) AND phase='published' LIMIT 1",[],SMALL_ROWS),1).length===1};
+ }
+ // The Film/Person marker through the aggregate's own reader: only `open` serves identity (route-level).
+ try{const marker=await readMarker(markerBinding(read));out.film={state:text(marker.state),generation:nat(marker.generation)};}
+ catch(error){const cause=error instanceof ControlledError?error:error?.cause instanceof ControlledError?error.cause:null;if(cause)throw cause;out.film={state:'unavailable',generation:null};}
+ // The active prediction profile and its lineage (readiness evidence); the digest of the actual profile and lineage joins the capture comparison.
+ if(present.has('prediction_profile')){
+  const profiles=atMost(await read('SELECT version,profile_hash,lineage_json FROM prediction_profile WHERE active=1 LIMIT 2',[],SMALL_ROWS),2);
+  out.profile=profiles.length===1?{active:1,...profileFacts(profiles[0])}:{active:profiles.length,version:null,lineageReadable:null,digest:null};
+ }else out.profile={active:0,version:null,lineageReadable:null,digest:null};
+ // Bounded row counts: a count is exact up to COUNT_ROWS, `over_cap` beyond it (never an unbounded scan).
+ out.counts=[];
+ for(const spec of COUNT_TABLES){
+  if(!present.has(spec.table)){out.counts.push({table:spec.table,inWindowEvidence:spec.inWindowEvidence,present:false});continue;}
+  const row=singleton(await read('SELECT COUNT(*) AS n FROM (SELECT 1 FROM '+spec.table+' LIMIT ?)',[COUNT_ROWS+1],COUNT_ROWS+1));
+  const n=nat(row.n);
+  out.counts.push({table:spec.table,inWindowEvidence:spec.inWindowEvidence,present:true,count:n>COUNT_ROWS?null:n,overCap:n>COUNT_ROWS});
+ }
+ // The size-only G1 evidence: SQL-side measurement, no body returned, ONE statement per measure.
+ out.g1={measured:false};
+ if(present.has('ratings_document')){
+  const links=singleton(await read('SELECT COUNT(*) AS parts,COALESCE(SUM(n),0) AS bytes,COUNT(DISTINCT etag) AS etags FROM (SELECT length(CAST(body AS BLOB)) AS n,etag FROM ratings_document WHERE key=? ORDER BY part LIMIT ?)',[LINKS_KEY,G1.linksParts+1],G1.linksParts+1));
+  out.g1.links={parts:nat(links.parts),bytes:nat(links.bytes),etags:nat(links.etags)};
+  const slice=singleton(await read('WITH b AS (SELECT key,etag,length(CAST(body AS BLOB)) AS n FROM ratings_document WHERE key>=? AND key<? ORDER BY key LIMIT ?), g AS (SELECT key,COUNT(*) AS parts,SUM(n) AS bytes,COUNT(DISTINCT etag) AS etags FROM b GROUP BY key) SELECT (SELECT COUNT(*) FROM b) AS part_rows,COUNT(*) AS records,COALESCE(MAX(parts),0) AS max_parts,COALESCE(MAX(bytes),0) AS max_bytes,COALESCE(SUM(parts>?),0) AS over_parts,COALESCE(SUM(bytes>?),0) AS over_bytes,COALESCE(SUM(etags>1),0) AS mixed_etags,COALESCE(SUM(bytes),0) AS total_bytes FROM g',[RECORD_FROM,RECORD_TO,rows+1,G1.recordParts,G1.recordBytes],2*(rows+1)+SMALL_ROWS));
+  const partRows=nat(slice.part_rows);
+  out.g1.partRows=partRows>rows?null:partRows;
+  out.g1.overCap=partRows>rows;
+  if(partRows<=rows)Object.assign(out.g1,{measured:true,records:nat(slice.records),maxParts:nat(slice.max_parts),maxBytes:nat(slice.max_bytes),overParts:nat(slice.over_parts),overBytes:nat(slice.over_bytes),mixedEtags:nat(slice.mixed_etags),totalBytes:nat(slice.total_bytes)});
+ }else out.g1.absentTable=true;
+ // The marker fence around the measure: the ratings marker read again after it must equal the one read before it.
+ if(present.has('ratings_domain_authority')){
+  const after=atMost(await read('SELECT mode,cutover,generation FROM ratings_domain_authority WHERE id=1 LIMIT 2',[],SMALL_ROWS),1);
+  const before=out.markers.find(item=>item.table==='ratings_domain_authority');
+  out.g1.markerStable=after.length===1&&before.row===true&&canonical({mode:oneOf(after[0].mode,['r2','d1']),cutover:oneOf(after[0].cutover,['open','held']),generation:nat(after[0].generation)})===canonical(before.values);
+ }else out.g1.markerStable=false;
+ return out;
+}
+
+// Pure. `blockers` are ROUTE-LEVEL: the route cannot be certified (schema, indexes, migration objects, the Film/Person marker, an unmeasurable or moved G1 evidence, a state that moved). `observations` are
+// SECTION-LEVEL or evidence-for-the-owner facts: a section whose authority is not served answers `unavailable` or `unknown` inside a 200 answer (never a route refusal), and an over-cap record is
+// `discovery_cap` coverage. Nothing here is a GO.
 export function evaluate(first,second,{expectVersion}){
  const blockers=[],observations=[];
- if(JSON.stringify(first)!==JSON.stringify(second))blockers.push('state_moved_between_captures');
- if(first.schema.version===null)blockers.push('schema_contract_unreadable');
+ if(canonical(first)!==canonical(second))blockers.push('state_moved_between_captures');
+ if(first.schema.version===null)blockers.push('schema_contract_not_one_row');
  else if(first.schema.version!==expectVersion)blockers.push('schema_version_not_expected');
  for(const index of first.indexes){if(!index.present)blockers.push('index_missing:'+index.name);else if(!index.exact)blockers.push('index_not_exact:'+index.name);}
- for(const marker of first.markers){if(!marker.present)blockers.push('marker_table_missing:'+marker.table);else if(!marker.servable)blockers.push('marker_not_servable:'+marker.table);}
+ for(const object of first.objects)if(!object.present)blockers.push('migration_object_missing:'+object.name);
  if(first.film.state!=='open')blockers.push('film_person_marker_not_open');
- if(first.profile.active!==1)blockers.push('active_profile_not_single');
- else if(first.profile.lineageReadable!==true)blockers.push('active_profile_lineage_unreadable');
  const g1=first.g1;
- if(!g1||g1.recordPartRows===null)blockers.push('g1_documents_unavailable');
+ if(g1.absentTable)blockers.push('g1_documents_unavailable');
  else{
-  if(!g1.measured)blockers.push('g1_measure_over_row_cap');
-  else{
+  if(g1.overCap||!g1.measured)blockers.push('g1_measure_over_row_cap');
+  if(g1.markerStable!==true)blockers.push('ratings_marker_moved_during_measure');
+  if(g1.measured){
    if(g1.mixedEtags>0)observations.push('fact_records_with_mixed_etags');
    if(g1.overParts>0||g1.overBytes>0)observations.push('fact_records_over_the_g1_cap');
   }
-  if(g1.links?.present&&(g1.links.parts>G1.linksParts||g1.links.bytes>G1.linksBytes))observations.push('link_index_over_the_g1_cap');
-  if(!g1.links?.present)observations.push('link_index_absent');
-  else if(g1.links.etags!==1)observations.push('link_index_not_one_etag');
+  if(g1.links.parts===0)observations.push('link_index_absent');
+  else{
+   if(g1.links.parts>G1.linksParts||g1.links.bytes>G1.linksBytes)observations.push('link_index_over_the_g1_cap');
+   if(g1.links.etags!==1)observations.push('link_index_not_one_etag');
+  }
  }
- return {decision:blockers.length?'stop':'pass',blockers,observations,needsOwnerDecision:observations.some(item=>/over_the_g1_cap|mixed_etags/.test(item))};
+ for(const marker of first.markers){
+  if(!marker.present)observations.push('section_unavailable:'+marker.section+':marker_table_missing');
+  else if(!marker.row)observations.push('section_unavailable:'+marker.section+':marker_row_missing');
+  else if(!marker.served)observations.push('section_degraded:'+marker.section+':marker_not_served');
+ }
+ if(first.watchlistPointer===null||first.watchlistPointer.row===false)observations.push('section_unavailable:watchlist:pointer_missing');
+ else if(!first.watchlistPointer.hasSnapshot||!first.watchlistPointer.drained)observations.push('section_degraded:watchlist:snapshot_or_drain_not_current');
+ if(first.publishedGeneration===null||first.publishedGeneration.published!==true)observations.push('section_degraded:availability:published_generation_not_present');
+ if(first.profile.active!==1)observations.push('readiness_unproven:active_profile_not_single');
+ else if(first.profile.lineageReadable!==true)observations.push('readiness_unproven:active_profile_lineage_unreadable');
+ return {decision:blockers.length?'stop':'pass',blockers,observations,needsOwnerDecision:observations.some(item=>/over_the_g1_cap|mixed_etags|section_/.test(item))};
 }
 
-export async function preflight(DB,{expectVersion,rows=DEFAULT_ROWS}){
- const first=await capture(DB,{rows}),second=await capture(DB,{rows});
- return {...evaluate(first,second,{expectVersion}),expectVersion,facts:first};
+export async function preflight(read,{expectVersion,rows=DEFAULT_ROWS}){
+ const first=await capture(read,{rows}),second=await capture(read,{rows});
+ return {...evaluate(first,second,{expectVersion}),expectVersion,rows,facts:first};
 }
 
-// The printed report: the sanitized facts and the verdict. Nothing here names a row.
-export function sanitize(result,{transport=null}={}){
+// The printed report: the sanitized facts, the verdict, the work done against its envelope. Nothing here is text taken from the database or the command line.
+export function sanitize(result,{transport=null,ledger=null}={}){
  const f=result.facts;
+ const bound=envelope(result.rows);
  return {
-  decision:result.decision,blockers:result.blockers.map(controlled),observations:result.observations.map(controlled),needsOwnerDecision:result.needsOwnerDecision,expectVersion:result.expectVersion,
-  schema:f.schema,indexes:f.indexes,film:f.film,markers:f.markers,profile:f.profile,counts:f.counts,g1:{caps:G1,...f.g1},transport,
-  limitations:['no EXPLAIN QUERY PLAN over the read-only transport: the scoped plans are asserted offline on the real schema (tests/film-aggregate.mjs) and the live index definition is read back exactly above','authorizes nothing: not an apply, an activation, a route, a flag, a Task or a live call of the aggregate'],
+  decision:result.decision,blockers:[...result.blockers],observations:[...result.observations],needsOwnerDecision:result.needsOwnerDecision,expectVersion:result.expectVersion,
+  schema:f.schema,indexes:f.indexes,objects:f.objects,film:f.film,
+  markers:f.markers.map(item=>({table:item.table,section:item.section,present:item.present,row:item.row??null,served:item.served,values:item.values??null})),
+  watchlistPointer:f.watchlistPointer,publishedGeneration:f.publishedGeneration,profile:f.profile,counts:f.counts,g1:{caps:G1,...f.g1},
+  work:{envelope:{maxRequests:bound.maxRequests,maxRowsRead:bound.maxRowsRead,captures:bound.captures,perCapture:bound.perCapture},used:ledger?{requests:ledger.requests,rowsRead:ledger.rowsRead}:null,transport},
+  limitations:[
+   'two equal captures are observed equality, not an atomic proof that nothing moved; the size-only G1 measure is one statement (one snapshot) and the ratings marker is read before and after it',
+   'no EXPLAIN QUERY PLAN over the read-only transport: the scoped plans are asserted offline on the real schema and the live definition of the two indexes is read back exactly',
+   'the row counts are a NEW baseline for the activation window, not proof that the migration window preserved anything: the AIR-603 evidence records before and after only for film, film_metadata, film_external_id and canonical_write_receipt',
+   'the 0039, 0041 and 0042 objects are read back by presence; their exact text was verified by the window operator against the pinned reference',
+   'authorizes nothing: not an apply, an activation, a route, a flag, a Task or a live call of the aggregate',
+  ],
  };
 }
 
 export async function run({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,log=console.log,preflightImpl=preflight}={}){
  const args=parseArgs(argv);
  const transport={requests:0,rowsRead:0,rowsWritten:0};
- const adapter=createD1Adapter({target:productionTarget(env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl:readOnlyTransport(fetchImpl,transport),retries:0});
+ const guarded=readOnlyTransport(fetchImpl,transport);
+ const target=productionTarget(env);
+ const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:guarded,retries:0});
  const described=await adapter.describe();
  if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new ControlledError('target_identity_mismatch');
- const result=await preflightImpl(createPublishedBinding(adapter),{expectVersion:args.expectVersion,rows:args.rows});
- const report=sanitize(result,{transport});
+ const bound=envelope(args.rows);
+ const ledger=createLedger({maxRequests:bound.maxRequests,maxRowsRead:bound.maxRowsRead});
+ const read=strictReader({target,fetchImpl:guarded,ledger});
+ const result=await preflightImpl(read,{expectVersion:args.expectVersion,rows:args.rows});
+ const report=sanitize(result,{transport,ledger});
  log(JSON.stringify(report,null,1));
  return report;
 }

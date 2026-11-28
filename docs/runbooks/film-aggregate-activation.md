@@ -2,64 +2,126 @@
 
 Applies to [AIR-648](https://trello.com/c/zh0cfDWK). This page is a **plan and a checklist**. It authorizes nothing: not an apply, an activation, a route, a flag, a Scheduled Task, a live call of the aggregate, or an Access change ([authorization L0-L3](../process/authorization-and-escalation.md)). The route contract is [FilmAggregateV1](../reference/api/film-aggregate.md); the decision is [ADR 0216](../adr/0216-canonical-film-lifecycle-and-unified-read-contract.md); the readiness derivation is [ADR 0218](../adr/0218-film-lifecycle-dimensions-revision.md). **Present state is read live, never from this page or from a dated evidence page.**
 
-## What is delivered, and what activation changes
+## Scope: one activation, the full AIR-648 scope
 
-Delivered dormant (scoped into the Worker bundle by `scopedFilmAggregate()`, unrouted, called by nothing): the Worker-compatible SHA-256, the typed resolver, the aggregate sections with the owner-evidence gate, the multi-alias history, the readiness derivation and the prediction-evidence reader (`predictionReader`). Activation is the first change that lets anything call them. It is **one code change plus its owner GO**, and nothing else:
+AIR-648 activates the aggregate **together with stage 5 readiness** (`readFilmReadiness` / `deriveReadiness`, ADR 0218), served from the prediction domain's own verdict and trusted registry token, inside the same request budget. There is no aggregate-only activation and no route without a trusted reader: the trusted reader binding below is a **mandatory predecessor** (a reviewed offline change), not an option. The activation itself is then one read-only route registration plus its owner GO.
 
-- register `handleFilmAggregateRequest` (`GET` and `HEAD` of `/api/internal/film-aggregate`, one typed `id`) in the Worker router behind the existing Access protection of the whole Worker; no public permalink, strict bridge, writer permission or data authority changes;
-- no new flag by default (a permanent flag needs an explicit disposition and an entry in the [feature flag contract](../reference/feature-flags.md));
-- if the readiness is served, its trusted `predictionReader` (the registry digest and the prediction domain's own verdict rule) is bound in the same change; this page does not decide that binding, see the decisions below.
+Delivered dormant today (scoped into the Worker bundle by `scopedFilmAggregate()`, unrouted, called by nothing): the Worker-compatible SHA-256, the typed resolver, the aggregate sections with the owner-evidence gate, the multi-alias history, the readiness derivation, the prediction-evidence reader (`beginPredictionEvidence` / `finishPredictionEvidence`, taking a `predictionReader`) and the composition `readFilmReadiness(env, input, {predictionReader})`. **The dormant handler `handleFilmAggregateRequest` calls `readFilmAggregate`, not the readiness wrapper**, so the predecessor must also change the entrypoint.
+
+### Mandatory predecessor: the trusted `predictionReader` and the entrypoint (offline, reviewed, no route)
+
+What the reader needs, and where it comes from in the Worker (`src/enrichment.js`, a plain script of the Worker scope, not importable offline):
+
+| Needed by `predictionReader` | Source | Notes |
+| --- | --- | --- |
+| `registryToken()` | `fingerprintRegistryDigests().registry` (the digest of the code constant `FINGERPRINT_TRANSITIONS`, computed once per isolate) | a code constant: equal at both captures unless a deploy lands between them, which the A/B comparison then refuses |
+| `verdictOf({pointer, fingerprint, genres, profile})` | the pure `predictionTransitionCompatibility(prediction, fingerprint, {genres}, profile, FINGERPRINT_TRANSITIONS, fingerprintTarget(), modes, transitionOptions)` with `modes = {fingerprint: PREDICTION_FINGERPRINT_MODE, prompt: PREDICTION_FINGERPRINT_MODE, profile: PREDICTION_PROFILE_MODE}` and `transitionOptions = fingerprintEvaluatorOptions(digest)`, the digest lookup being the registry digests plus the profile lineage digests of the profile the reader captured | the same rule `predictionFreshness(env, profile).work` composes; **`predictionFreshness` itself is not used**, because it also reads the recovery overlay (`predictionRecoveryOverlay(env)`, D1 statements outside the budget) |
+
+Decisions that the predecessor's review makes explicit (no new owner architecture decision, no ADR change): (1) the verdict is the compatibility verdict only; the owner-confirmed recovery overlay that the queue consumers apply is **not** part of readiness, and if it were wanted its statements would have to be paid from the same budget (they are not free); (2) the profile the verdict judges is the profile the capture read (version, hash, lineage), never a second read; (3) the digest function is the Worker's own, so `declarationSha256` approvals verify as they do for the queue.
+
+The entrypoint: the handler calls `readFilmReadiness(env, id, {predictionReader})` and serves the unchanged aggregate body plus the readiness object as a sibling of the sections, on this internal route only (a public consumer never sees it, and no stored dimension changes). The [reference](../reference/api/film-aggregate.md) is amended in the same change. The predecessor's tests run the **real built bundle** with the real `enrichment.js` scope, not stand-ins for the registry and the verdict, and prove: P3 to P6 against the offline verdicts, a move between the two captures, a deploy-time registry change, the budget (40 shared, 2 for the evidence) and no write.
+
+## Authorization packs (two, separate)
+
+1. **Read GO for the preflight** (this page's gates G1 to G3): names the statements (the operator's plan), the row ceiling (`--rows`), the credentials path, how the report is recorded and where it is kept. It is an L0-style read-only observation, but it is a production read and is named by the owner or in an owner message. It authorizes nothing else, and a `pass` does not authorize the activation.
+2. **Activation GO**: names the exact commit, the deployed version, the route and Access path (below), the smoke cases, the statement-count method, the stop conditions and the rollback; it restates the facts it relies on.
 
 ## Gates before the activation GO (each read live, on the day)
 
 | # | Gate | How it is proved | A failure |
 | --- | --- | --- | --- |
-| G0 | `main`, the deployed Worker version and the migration head agree | Git blob and head of `migrations/`; the deployment record of the delivery of the code to be activated ([deployment runbook](deployment.md)) | stop; the GO names the exact commit |
-| G1 | The schema chain is applied and the two indexes the statements need exist, **exactly** | the read-only preflight below: `schema_contract` is one row at the version the GO names, `tmdb_retirement_decision_movie ON tmdb_retirement_decision (movie_id)` (0040) and `film_redirect_by_target ON film_redirect (to_film_id)` (0043) read back non-unique, non-partial, one column | stop; an apply is a separate operation with its own GO under the [window runbook](d1-migration-window-v38-v54.md), never part of the activation |
-| G2 | The authority markers the sections serve | the same preflight: Film/Person `open`; ratings `d1`/`open`; prediction `d1` with writes `open`; owner review `d1` (`open` or `held`); published EPG `d1`/`open`; Watchlist `d1`; one active prediction profile with a readable lineage | stop; a marker change is its own domain's owner operation |
-| G3 | The size-only G1 evidence of the fact records | the same preflight: records, maximum parts and bytes, records over **8 parts / 480 000 bytes**, records with more than one etag, the link index against **40 parts / 2.4 MB** | an over-cap record is read as `discovery_cap` (coverage `incomplete`, never a wrong answer); it is an observation for the owner (see decisions), not a blocker |
-| G4 | Unchanged before and after the migration window | the counts in the preflight (`tmdb_retirement_decision`, `film_redirect`, `film`, `film_external_id`, `owner_review_entry`) read against the before and after counts of the window evidence ([AIR-603 apply](../evidence/d1-migration/air-603-window-apply-2026-11-28.md)); a movement after the window is explained, not assumed | stop until explained; the window evidence is reused, nothing is re-applied |
-| G5 | No retirement depends on the activation (AIR-666 stage 5 switch) | the scoped stage-5 switch evidence documented for AIR-666 before any production retirement | AIR-666 does not proceed |
+| G0 | `main`, the deployed Worker version and the commit the GO names agree | Git blob of the activation change; the deployment record ([deployment runbook](deployment.md)); the schema version the **GO names** is what the live contract is compared to, **not** the repository's migration head (later dormant migrations may be unapplied; they are neither required nor forbidden here) | stop |
+| G1 | The migration chain the aggregate needs is applied | the preflight below, **by object, not by the version integer alone**: `schema_contract` one row at the named version; and the objects of the chain in the table below, with the exact definition of the two indexes | stop; an apply is its own operation and GO under the [window runbook](d1-migration-window-v38-v54.md), never part of the activation |
+| G2 | What each section serves, and what degrades | the preflight's markers and pointers, read against the table below | route-level items stop; section-level items are observations the owner accepts in the GO |
+| G3 | The size-only G1 evidence of the fact records | the preflight: records, maximum parts and bytes, records over **8 parts / 480 000 bytes**, records with more than one etag, the link index against **40 parts / 2.4 MB**, measured in SQL in one statement over a bounded slice | an over-cap record reads as `discovery_cap` (coverage `incomplete`, never a wrong answer): an observation for the owner; a range the measure cannot cover within the ceiling is a blocker (raise `--rows` within its ceiling or reconsider) |
+| G4 | The migration window preserved what the evidence says it preserved | see "What the window evidence does and does not cover" | explained before the GO; today's counts never replace a missing before/after |
+| G5 | No retirement depends on the activation (AIR-666 stage 5 switch) | the stage 5 switch evidence documented for AIR-666 before any production retirement | AIR-666 does not proceed |
 
-### The read-only preflight (L0 observation; the run itself is named in the GO or in an owner message)
+### G1: the chain, by object (the exact text of every file was verified by the window operator against the pinned reference; the activation reads back presence, plus the exact two indexes)
+
+| Migration | What the aggregate or its evidence relies on | Readback |
+| --- | --- | --- |
+| 0039 | the receipt `operation_key` column, the partial unique index `canonical_write_receipt_operation_unresolved`, the lookup index `canonical_write_receipt_operation_history` and the trigger `canonical_write_receipt_operation_key_immutable` | presence by name (the column from the table definition) |
+| 0040 | `tmdb_retirement_decision_movie ON tmdb_retirement_decision (movie_id)`: the identity resolver reads retirements by movie id | **exact** definition: non-unique, non-partial, one column |
+| 0041 | the table `film_identity_evidence` | presence |
+| 0042 | the tables `identity_evidence_writer` and `identity_evidence_writer_change`, the unique index `identity_evidence_writer_change_writer` | presence |
+| 0043 | `film_redirect_by_target ON film_redirect (to_film_id)`: the display section's owner ancestry walks redirects backwards | **exact** definition |
+
+The reuse of evidence is explicit: the chain's apply, its per-file readbacks and the preserved tables are the [AIR-603 window evidence](../evidence/d1-migration/air-603-window-apply-2026-11-28.md) (and the ECM evidence of [AIR-638](https://trello.com/c/JyQ3UkbR) for 0042). The preflight does not re-prove them; it proves the **current** objects the aggregate depends on exist now. `EXPLAIN QUERY PLAN` of the scoped statements is not available over the preflight's read-only transport; see "The plans" below.
+
+### G2: markers, pointers and what a section does without them (never a route refusal)
+
+A route-level refusal is only the identity gate (`400`, `404`, `409`, `410`, `503 unavailable|identity_moved`) and `405`. Everything below degrades **one section inside a `200` answer** (`unavailable` or `unknown`, never a negative, `held` included) and is reported by the preflight as an observation; the Film/Person marker is the only marker that is a route blocker.
+
+| State read | Served when | Otherwise |
+| --- | --- | --- |
+| Film/Person marker (the aggregate's own `readMarker`) | `open` | **route blocker**: identity is `unavailable` for every request |
+| ratings marker | `d1` and `open` | `personal` and the ratings coverage are `unavailable`; the storage-id sections cannot state a negative |
+| prediction marker | `d1`; for the readiness evidence also writes `open` | `predictions` is `unavailable`; a held marker makes `predictionReady` P1 `unknown` |
+| owner-review marker | `d1`, writes `open` or `held`, every consumed row at the marker generation | the display title is `unknown` with a typed reason; a lower tier is never reported without proof |
+| published EPG marker and the published generation | `d1`, `open`, a programme run and its `published` generation row | `availability` is `unavailable` or `unknown` |
+| Watchlist source marker, the Watchlist projection authority, the current pointer | source `d1`; projection mode and generation recorded; a current snapshot whose effects are drained to its version | `watchlist` is `unknown`; a negative membership is stated only with a complete, drained snapshot |
+| the active prediction profile | exactly one, with a legacy (`NULL`) or array-of-objects lineage | readiness evidence is not certified: P3, P5 and P6 stay `unknown` |
+
+### The read-only preflight (a production read; named by the Read GO)
 
 ```bash
 node scripts/film-aggregate-activation-preflight-production.mjs --expect-version <the version the GO names> [--rows <cap>]
 ```
 
-Credentials are the owner's `D1_BACKFILL_ACCOUNT_ID` and `D1_BACKFILL_API_TOKEN` ([credentials skill](../../.claude/skills/iptv-credentials/SKILL.md)), behind a proxy with `NODE_USE_ENV_PROXY=1`; the target is pinned to the production account and database and its identity is read back before the first statement. Only one `SELECT` or `WITH ... SELECT` goes over the wire (a different statement, a batch, or an answer that reports a write stops the run). It captures twice and compares the captures, so a state that moves during the run stops it. The printed report holds counts, states, booleans, reasons and digests only: never a Film id, lid, movie id, fact key, rating or document body. The G1 measure counts the part rows over the primary-key range first and is not run over `--rows` (default 400 000, ceiling 2 000 000). Exit code 0 is `pass`, 1 is `stop` (with typed blockers), 2 is a controlled failure.
+Credentials are the owner's `D1_BACKFILL_ACCOUNT_ID` and `D1_BACKFILL_API_TOKEN` ([credentials skill](../../.claude/skills/iptv-credentials/SKILL.md)), behind a proxy with `NODE_USE_ENV_PROXY=1`. The target is pinned to the production account and database and its identity is read back before the first statement.
 
-Not available over this transport: `EXPLAIN QUERY PLAN`. The plans of every aggregate and readiness statement are asserted offline on the real schema (`tests/film-aggregate.mjs`), and the live index definition is read back exactly instead. Where a separately authorized read path allows it, the plan of `SELECT from_id FROM film_redirect WHERE to_film_id IN (SELECT value FROM json_each('["film:x"]'))` may be added to the evidence (`SEARCH film_redirect USING COVERING INDEX film_redirect_by_target`).
+- **Strict reads.** Each statement is one request whose answer must be exactly one successful statement result with a result array and real accounting (`rows_read` a non-negative integer, `rows_written` exactly 0). A missing, extra, malformed or unaccounted answer, a missing singleton row, a number that is not a non-negative safe integer or an unknown enumeration is a **controlled failure of the run (exit 2)**, never an empty table, never a zero and never a pass. A valid answer that says "empty" (an empty record range) is a real result.
+- **Bounded work, enforced at the read.** Every statement is reserved against a ledger before it is sent, is `LIMIT`ed in SQL to its cap + 1, and its reported `rows_read` is settled against its reservation afterwards. The **per-run envelope** is derived from the plan and printed in the report: **2 captures of 23 requests (46 requests at most)**; rows read at most the sum of the reservations (about 2.0 million at the default `--rows 200000`: the fact-record slice and six bounded counts of up to 100 000 rows dominate; a real run is far below it). It is a ceiling for one run of the operator, **not a product cap and not the 40-statement runtime budget of the route**; observed `requests` and `rows_read` are recorded against it. Raising `--rows` (ceiling 1 000 000) is a decision the Read GO states.
+- **The G1 measure.** One statement over a bounded cap + 1 slice of the fact-record key range, so the part count, the per-record sizes and the verdict are one snapshot; the sizes are computed in SQL and no key, body or etag is returned. A slice that does not fit the cap is `over_cap` and is never reported partially. The ratings marker is read before and after the measure.
+- **Two captures** are taken and compared (the digest of the actual profile and lineage included). Equal captures are **observed equality, not an atomic proof** that nothing moved; the report says so.
+- **The report** holds counts, states, booleans, reasons and digests only: never a Film id, lid, movie id, fact key, rating, document body, or any text taken from the database or the command line. Exit code 0 is `pass`, 1 is `stop` (typed route-level blockers), 2 is a controlled failure.
 
-The result is recorded as a dated evidence page under `docs/evidence/d1-migration/` (UTC), with the exact commit, the version, the report and the limitations. A `pass` is evidence for the GO, not the GO.
+### What the window evidence does and does not cover (G4)
+
+The [AIR-603 record](../evidence/d1-migration/air-603-window-apply-2026-11-28.md) states the chain, the per-file commits and readbacks, and unchanged counts for `film`, `film_metadata`, `film_external_id` and `canonical_write_receipt` (the three retired tables at 0 rows are separate). **It records no before/after count for `tmdb_retirement_decision`, `film_redirect` or `owner_review_entry`.** The preflight reports counts for all six tables, but only those four are marked as covered by window evidence; for the rest the report states a **new baseline for the activation window, not proof of preservation across the migration window**, and the GO records that limitation explicitly. Today's counts cannot substitute for a missing before or after.
+
+### The plans (EXPLAIN is a separately authorized observation)
+
+The preflight cannot run `EXPLAIN QUERY PLAN` (its transport refuses anything that is not a single `SELECT`). The plans of every aggregate and readiness statement are asserted offline on the real schema. Where the owner separately approves a narrowly scoped, read-only `EXPLAIN QUERY PLAN` path (a `SELECT`-only query, not a write), the two plans that matter in production are: the redirect walk `SELECT from_id FROM film_redirect WHERE to_film_id IN (SELECT value FROM json_each('["film:x"]'))` (expected `SEARCH film_redirect USING COVERING INDEX film_redirect_by_target`) and the retirement read `SELECT seq FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each('["1"]'))` (expected a `SEARCH` by `tmdb_retirement_decision_movie`). That path is its own approved addition to the operator and is named in the Read GO if wanted; until then the live exact index definitions are the evidence.
 
 ## Bounds the activation inherits (no new cap, no new ceiling)
 
-- **Statements:** one request is at most **40** D1 statements shared by the identity reads, the reserved final fence and every section; the readiness evidence takes exactly **2** of them (reserved before the sections, the second capture after every section read). A section that cannot be paid is `unavailable` / `budget_exceeded`; the identity fence still runs.
-- **Rows and bytes:** every list a statement returns is capped inside the statement (cap + 1 proves an overflow); ratings documents are measured and returned in one snapshot only within 40 parts / 2.4 MB (link index) and 8 parts / 480 000 bytes (a fact record).
-- **Aliases:** at most 8 per scheme; more is never certified.
-- **Cost of one request:** the number of statements is the measurement to record at the smoke; wall time per request is observed and recorded, not a threshold (a threshold needs a demonstrated problem and owner approval, [AGENTS.md](../../AGENTS.md)).
-- **Error semantics:** `200` found or redirected; `400 invalid`; `404 absent`; `409 conflict|unverified|cycle`; `410 retired`; `503 unavailable|identity_moved`; `405` for other methods. Every non-`200` carries `contract` and `identity` only. Nothing is written, nothing is repaired, no R2, no network.
+- **Statements:** one request is at most **40** D1 statements shared by the identity reads, the reserved final fence, every section and the readiness evidence (exactly **2** of them, reserved before the sections, the second capture after every section read). A section that cannot be paid is `unavailable` / `budget_exceeded`; the identity fence still runs. This runtime budget is a different quantity from the operator's per-run envelope above.
+- **Rows and bytes:** every list a statement returns is capped inside the statement; ratings documents are measured and returned in one snapshot only within 40 parts / 2.4 MB (link index) and 8 parts / 480 000 bytes (a fact record).
+- **Aliases:** at most 8 per scheme; with more, nothing past the cap is read and the readiness evidence is never certified.
+- **Latency:** observed and recorded at the smoke, not a threshold (a threshold needs a demonstrated problem and owner approval, [AGENTS.md](../../AGENTS.md)).
 
-## Decisions the owner takes before the GO (recommendations in brackets)
+### Error semantics (the actual handler)
 
-1. **Consumers and Access.** Which caller may use the route (owner-only through the existing Worker Access, or an MCP read tool later). [Owner-only through the existing Access; no new consumer in the activation change; each consumer migration is its own card and acceptance (AIR-649, AIR-651, AIR-657).]
-2. **Readiness in the first activation.** Whether the readiness (with `predictionReader`) is served now or the aggregate alone. [Aggregate alone first; readiness when the trusted verdict and registry binding is delivered and reviewed as its own change, because that binding touches the prediction domain's Worker scope.]
-3. **Over-cap fact records (G3).** Whether records over 480 000 bytes stay `discovery_cap` (coverage `incomplete`) or the cap is raised with evidence. [Keep the accepted cap; raise only for a demonstrated need.]
-4. **Flag disposition.** None, or a named temporary flag with its removal condition. [None: the route is read-only and rolls back by code.]
-5. **Quiet window.** Whether the activation deploy needs one. [No: it adds a read-only route and writes nothing, so no Scheduled Task or writer needs to pause; the GO states it.]
+`GET` or `HEAD` with exactly one `id`: `200` for `found` and `redirected` (all sections, plus the readiness object once the predecessor lands); `400 invalid`, `404 absent`, `409 conflict|unverified|cycle`, `410 retired`, `503 unavailable|identity_moved` carry `contract` and `identity` only. **Several or no `id`:** `400` with `{contract, identity: {verdict: "invalid", reason: "not_a_typed_id"}}` (identity-only). **Any other method:** `405` with `allow: GET, HEAD` and the body `{"error":"method_not_allowed"}` (an **error body, not identity-only**; nothing is read). `cache-control: no-store` on every answer.
+
+## Access, consumers and the unauthorized-rejection checks
+
+- **Path.** The route lives in the Worker `iptv`, behind the Worker-wide Cloudflare Access policy (owner only). The Worker verifies a signed Access JWT itself **only on `/mcp`**; the other routes rely on the Access policy at the edge. No Access, secret or route-permission change is part of the activation.
+- **Consumer.** The owner, through an authorized Access session (the approved read path of the [Access read skill](../../.claude/skills/cloudflare-access-read/SKILL.md)); a later MCP read tool, whose Worker-side JWT check would apply, is its own consumer card. No public consumer and no consumer migration here (AIR-649, AIR-651, AIR-657, each with its own acceptance).
+- **Rejection checks (after the deploy, with the activation GO):** a request with no Access credential, one with an expired or wrongly scoped credential, and a plain request to the route from outside the owner session are each **refused at the edge** (login redirect or `401`/`403`) with no route body and no Worker response of the aggregate. The check is recorded as status classes only.
+- **Open for the owner:** whether the internal route should also verify the Access JWT in the Worker (as `/mcp` does) rather than rely on the edge policy alone. [Recommended: yes, as defense in depth, delivered with the predecessor and reviewed there; the edge policy stays the primary control.]
+
+## The GET audit (the activation must register the route)
+
+The live bundle's GET/HEAD audit **does not currently register this route** ([read side effects](../reference/api/read-side-effects.md): the handler is not routed, so the bundle audit does not see it; `tests/film-aggregate.mjs` audits the handler directly). The activation change **adds the route to the bundle audit baseline** (`tests/get-write-audit.mjs`, ADR 0107) and to the read side effects reference **before** the GO, with no effect; the registered GET and HEAD audit is part of the evidence, together with the duplicate-id and non-`GET` behavior above. A new read route must pass that audit; it never writes or repairs.
 
 ## The smoke after the activation deploy (separate owner GO, read-only)
 
-Scoped and named by the GO: a small set of Films the owner names, covering a `found` by `tmdb_<n>`, a `found` by lid, a `redirected` Film, an unknown id (`404`), a malformed id (`400`) and one non-`GET` method (`405`). For each: the HTTP status, the verdict, each section's `status` and `token` presence, the statement count, and that the response equals the offline reading of the same Film (the parity of bodies and tokens the dormant tests assert). Then the marker and identity fence readback (the Film/Person marker and generation unchanged), and the **GET audit**: no write, no repair, no R2 and no flag or Task change, with `tests/get-write-audit.mjs` and the [read side effects baseline](../reference/api/read-side-effects.md) already covering the route. The observations go into dated evidence (UTC), never into logs or GitHub with a production payload.
+- **Cases (named by the GO):** a `found` by `tmdb_<n>`, a `found` by lid, a `redirected` Film, an unknown id (`404`), a malformed id (`400`), a duplicate `id` (`400`) and a non-`GET` method (`405`), plus the rejection checks above.
+- **Recorded per case:** the HTTP status, the verdict, each section's `status` and whether its `token` is present, the readiness rule reached, and the statement count. **No response body is exported, stored, or pasted** anywhere; only statuses, booleans and sha256 digests of the canonical section JSON are recorded.
+- **Statement count method (named in the GO):** the code refuses a request above 40 statements, so telemetry **confirms**, it does not enforce. The default method is the Worker's own invocation record for the smoke requests, read-only ([observability read skill](../../.claude/skills/cloudflare-observability-read/SKILL.md)); if the D1 count per invocation is not exposed there, the GO names the bounded alternative. The offline suites assert the count on the stand-in.
+- **Scoped parity:** parity is of **invariants, not of exported bodies**: a repeated request with nothing moving returns the same statuses and the same section tokens; the readiness booleans agree with the existing read-only readers the owner names for the same Films; the Film/Person marker and generation read back unchanged. The comparison goes through the Access-protected channel and is recorded as agree or disagree plus digests.
+- **GET audit and fence readback:** the registered audit passes; the Film/Person marker and identity fence read back; no flag, Task, lease or schedule changed.
 
 ## Stop conditions
 
-Stop and do not continue, write nothing, and ask the owner, if any of these holds: a gate above fails; the preflight reports `state_moved_between_captures`; the deployed version is not the commit the GO names; the smoke shows a section that is not `unavailable` where a marker is not served, any non-`SELECT` statement, an R2 or network touch, or a statement count above 40; an Access or flag change appears necessary.
+Stop, write nothing, and ask the owner if any of these holds: a gate fails; the preflight exits 1 or 2 or reports `state_moved_between_captures` or `ratings_marker_moved_during_measure`; the deployed version is not the commit the GO names; a rejection check does not refuse; the smoke shows any non-`SELECT` statement, an R2 or network touch, a statement count above 40, a body exported, or a section answering a negative where its authority is not served; an Access or flag change appears necessary.
 
 ## Rollback
 
-Code only: revert the activation change and deploy, which returns the route to the previous dormant state (unrouted). It does **not** revert R2 or D1 data, authority markers, Cloudflare Access configuration, secrets or Task schedules, none of which the activation touches. There is no data to undo: the route writes nothing.
+Code only: revert the activation change and deploy, which returns the route to the previous dormant state (unrouted, no readiness served). It does **not** revert R2 or D1 data, authority markers, Cloudflare Access configuration, secrets or Task schedules, none of which the activation touches. There is no data to undo: the route writes nothing. The AIR-666 stage 5 switch evidence is recorded before any production retirement, and AIR-666 is not started on a rolled-back activation.
 
 ## Out of scope here
 
