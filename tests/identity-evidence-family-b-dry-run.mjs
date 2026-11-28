@@ -230,9 +230,31 @@ const mode=file=>fs.statSync(file).mode&0o777;
  const bodies=[
   ['root not closed',wrap('<IsTruncated>false</IsTruncated>','')],['no KeyCount',wrap('<IsTruncated>false</IsTruncated>')],['no closing root, with KeyCount','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>'],
   ['self-closing entry',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents/>')],['nested entry',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents><Contents><Key>'+R2_ACTION_PREFIX+'a</Key></Contents></Contents>')],
-  ['absent Size',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount>'+entry('a','')) ],['two IsTruncated',wrap('<IsTruncated>false</IsTruncated><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>')],
+  ['absent Size',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount>'+entry('a','')) ],['comment hides the elements','<ListBucketResult><!--<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>--></ListBucketResult>'],
+  ['mismatched tag','<ListBucketResult><Unknown><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['unknown element','<ListBucketResult><Unknown>x</Unknown><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['CDATA','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><Name><![CDATA[x]]></Name></ListBucketResult>'],
+  ['doctype','<!DOCTYPE x><ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['text outside the root','junk<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['two roots','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult><ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['wrong closing tag','<ListBucketResult><IsTruncated>false</KeyCount><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['bare ampersand','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><Name>a & b</Name></ListBucketResult>'],
+  ['entry with an unknown child',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents><Key>'+R2_ACTION_PREFIX+'a</Key><Size>1</Size><ETag>&quot;x&quot;</ETag><LastModified>2026-11-01T00:00:00.000Z</LastModified><Evil>1</Evil></Contents>')],
+  ['mixed text at the start of the root','<ListBucketResult>unexpected text<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['mixed text between root children','<ListBucketResult><IsTruncated>false</IsTruncated>unexpected text<KeyCount>0</KeyCount></ListBucketResult>'],
+  ['mixed text at the end of the root','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>unexpected text</ListBucketResult>'],
+  ['mixed text before the first child of Contents',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents>text<Key>'+R2_ACTION_PREFIX+'a</Key><Size>1</Size><ETag>&quot;x&quot;</ETag><LastModified>2026-11-01T00:00:00.000Z</LastModified></Contents>')],
+  ['mixed text in Owner',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents><Key>'+R2_ACTION_PREFIX+'a</Key><Size>1</Size><ETag>&quot;x&quot;</ETag><LastModified>2026-11-01T00:00:00.000Z</LastModified><Owner>text<ID>1</ID></Owner></Contents>')],
+  ['empty token element on a final page','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><NextContinuationToken/></ListBucketResult>'],
+  ['empty token on a truncated page','<ListBucketResult><IsTruncated>true</IsTruncated><KeyCount>0</KeyCount><NextContinuationToken></NextContinuationToken></ListBucketResult>'],
+  ['empty listing of another prefix','<ListBucketResult><Name>iptv</Name><Prefix>other/prefix/</Prefix><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['empty listing of another bucket','<ListBucketResult><Name>other-bucket</Name><Prefix>'+R2_ACTION_PREFIX+'</Prefix><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['echoed cursor that was not requested','<ListBucketResult><ContinuationToken>not-requested</ContinuationToken><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>'],
+  ['two IsTruncated',wrap('<IsTruncated>false</IsTruncated><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>')],
   ['token on a final page',wrap('<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><NextContinuationToken>t</NextContinuationToken>')],['truncated without token',wrap('<IsTruncated>true</IsTruncated><KeyCount>0</KeyCount>')],
  ];
+ assert.equal(bodies.length,29,'the whole table of malformed listings is present');
+ for(const name of ['comment hides the elements','mismatched tag','mixed text at the start of the root','mixed text before the first child of Contents','empty token element on a final page','empty listing of another prefix'])assert.ok(bodies.some(([label])=>label===name),name);
  for(const [name,body] of bodies){
   // Through the production run, with eligible D1 history: the malformed listing is refused and NO artifact (not even a capture) is produced.
   const f=database();seed(f);const prefix=outputs();

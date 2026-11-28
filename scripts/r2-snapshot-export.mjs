@@ -100,7 +100,7 @@ export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,slee
  }
  return {
   calls,
-  async list(cursor,prefix=null){calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':String(PAGE_SIZE),...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text(),{strict:strictListing});return page;},
+  async list(cursor,prefix=null){calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':String(PAGE_SIZE),...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text(),{strict:strictListing,expect:{name:credentials.bucket,prefix:prefix||'',cursor:cursor||null}});return page;},
   async head(key,{ifMatch}={}){calls.head++;const response=await send('HEAD',key,null,ifMatch?{'If-Match':quoteEtag(ifMatch)}:{});if(!response)return null;await response.body?.cancel();return headMetadata(key,response);},
   async get(key,{ifMatch}={}){calls.get++;const response=await send('GET',key,null,ifMatch?{'If-Match':quoteEtag(ifMatch)}:{});if(!response)return null;return {...headMetadata(key,response),body:response.body};},
  };
@@ -150,6 +150,8 @@ function xmlTree(xml){
   const [,closing,name,attributes,selfClosing]=match;
   if(closing){
    if(selfClosing||attributes.trim()||stack.length<2||top.name!==name)refuseListing('unbalanced tag');
+   // A container node (one with child elements) carries no text, wherever it appears: before, between or after its children.
+   if(top.children.length&&top.text.trim())refuseListing('text inside a container element');
    stack.pop();continue;
   }
   const node={name,children:[],text:'',attributes:attributes.trim()||null};
@@ -163,7 +165,7 @@ function xmlTree(xml){
  return root.children[0];
 }
 function leafText(node){if(node.children.length)refuseListing('unexpected nesting');return decodeXml(node.text);}
-function parseListingStrict(xml){
+function parseListingStrict(xml,expect=null){
  if(typeof xml!=='string')refuseListing('not text');
  const rootNode=xmlTree(xml);
  if(rootNode.name!=='ListBucketResult'||(rootNode.attributes&&!/^xmlns="[^"]*"$/.test(rootNode.attributes)))refuseListing('root');
@@ -180,8 +182,16 @@ function parseListingStrict(xml){
  const truncated=truncatedText==='true';
  const count=single.get('KeyCount');
  if(!/^\d+$/.test(count||'')||Number(count)!==entries.length)refuseListing('KeyCount');
+ // A token element exists exactly on a truncated page and is then non-empty: an empty or present token on a final page is refused (absence is required, not an empty string).
  const nextCursor=single.has('NextContinuationToken')?single.get('NextContinuationToken'):null;
- if(truncated!==(nextCursor!==null&&nextCursor!==''))refuseListing('continuation token');
+ if(truncated!==single.has('NextContinuationToken')||(truncated&&!nextCursor))refuseListing('continuation token');
+ // What the page echoes must be what was requested: an empty listing of another bucket, prefix or cursor is no evidence for this request.
+ if(expect){
+  if(single.has('Name')&&single.get('Name')!==expect.name)refuseListing('echoed bucket');
+  if(single.has('Prefix')&&single.get('Prefix')!==expect.prefix)refuseListing('echoed prefix');
+  if(single.has('ContinuationToken')&&single.get('ContinuationToken')!==(expect.cursor||''))refuseListing('echoed cursor');
+  if(single.has('Delimiter')&&single.get('Delimiter')!=='')refuseListing('echoed delimiter');
+ }
  const objects=[];
  for(const entry of entries){
   const fields=new Map();
@@ -198,9 +208,9 @@ function parseListingStrict(xml){
  }
  return {objects,truncated,nextCursor:truncated?nextCursor:null};
 }
-export function parseListing(xml,{strict=false}={}){
+export function parseListing(xml,{strict=false,expect=null}={}){
  if(typeof xml!=='string'||!/<ListBucketResult[\s>]/.test(xml))throw new ExportError('protocol','Listing response is not a bucket listing');
- if(strict)return parseListingStrict(xml);
+ if(strict)return parseListingStrict(xml,expect);
  const truncatedText=element(xml,'IsTruncated');
  if(truncatedText!=='true'&&truncatedText!=='false')throw new ExportError('protocol','Listing page lacks IsTruncated');
  const truncated=truncatedText==='true';
