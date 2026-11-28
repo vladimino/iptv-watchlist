@@ -38,6 +38,11 @@ export const FAMILY='b';
 // The writers of `discovery_decision_history` that are not an automated decision path: the owner writers (their rows are b4, never b1/b2) and the writers that state no identity (b6).
 export const OWNER_WRITERS=Object.freeze(['owner','discovery_identity_correct','discovery_identity_revoke']);
 export const NON_IDENTITY_WRITERS=Object.freeze(['catalog_policy_exclude','discovery_reconsider']);
+// The writers of an automated decision payload (b1 / b2 / b3 / b6, mapped per payload): `resolver_chunk` is the live resolver; `import` is the historical copy of the R2-era decisions into D1
+// (observed on the production dry run of 28 Nov 2026: every such row is revision 1 of its observation, generation 1, written in one short window on 4 Nov 2026, with the payload's own
+// `checkedAt` far earlier than that copy time). The copy time is therefore NOT the decision time: the mapping reads `checkedAt` from the payload, never `written_at`. A writer in none of these sets
+// is still mapped per payload (never silently dropped) and is reported under `unknownWriters`.
+export const DECISION_WRITERS=Object.freeze(['resolver_chunk','import']);
 export const R2_ACTION_PREFIX='admin/actions/discovery_identity_correct/v1/';
 const KIND_EFFECT=Object.freeze({identity_assign:'assign',identity_reject:'reject',identity_revoke:'revoke'});
 // Used ONLY inside the live planners, which refuse a missing time or order; it never reaches a staged row (every row's time and order are overwritten by the known value or null).
@@ -251,7 +256,7 @@ export async function reconstructFamilyB({cohortAt,sources={},acceptR2Residual=f
   if(member==='unprovable'){bump(disp.history,'cohort_unprovable');unresolved.cohortUnprovable++;continue;}
   if(member==='late'){bump(disp.history,'late');late.history.push({observationKey:row.observation_key,revision:Number(row.revision),writtenAt:row.written_at,writer:row.writer});continue;}
   const status=plain(payload)?payload.status??'none':'unreadable';
-  if(!NON_IDENTITY_WRITERS.includes(row.writer)&&row.writer!=='resolver_chunk')bump(unknownWriters,String(row.writer));
+  if(!NON_IDENTITY_WRITERS.includes(row.writer)&&!DECISION_WRITERS.includes(row.writer))bump(unknownWriters,String(row.writer));
   const mapped=NON_IDENTITY_WRITERS.includes(row.writer)?{none:'non_identity_writer'}:mapDecision(row.observation_key,payload);
   bump(writerStatus,row.writer+'|'+status);
   if(!mapped.input){
@@ -485,7 +490,13 @@ export async function dryRunFamilyB({runId,cohortAt,sources,acceptR2Residual=fal
   return {manifest:null,digest:null,report:{disposition:'acquisition_not_coherent',reason:coverage.acquisition.d1.reason||'not_established'},coverage};
  }
  const plan=await planManifest({runId,family:FAMILY,cohortAt,records});
- const manifest={conflicts:plan.report.conflicts.length,excluded:plan.report.excluded.length,duplicates:plan.report.duplicates.length};
- const out={...coverage,manifest,complete:coverage.complete&&manifest.conflicts===0&&manifest.excluded===0};
+ // A manifest exclusion blocks `complete` unless it is a REDUNDANT record: a record whose every row is covered by a retained record's key of the same identity (ADR 0215 decision 7 allows identical
+ // duplicate inputs and keeps a disagreement a conflict). The planner states `redundant` and the row keys it covers; they are re-checked here, per row, against the keys of the manifest actually
+ // produced, so a count that merely matches proves nothing. Any other exclusion (too large, a conflict, a residual not accepted, no rows) stays blocking.
+ const retained=new Set((plan.manifest?.chunks||[]).flatMap(chunk=>chunk.rows.map(row=>row.key)));
+ const redundantExcluded=item=>item.reason==='no_rows_after_keys'&&item.redundant===true&&Array.isArray(item.coveredKeys)&&item.coveredKeys.length>0&&item.coveredKeys.length===item.rows&&item.coveredKeys.every(key=>retained.has(key));
+ const redundant=plan.report.excluded.filter(redundantExcluded).length;
+ const manifest={conflicts:plan.report.conflicts.length,excluded:plan.report.excluded.length,redundantExcluded:redundant,blockingExcluded:plan.report.excluded.length-redundant,duplicates:plan.report.duplicates.length};
+ const out={...coverage,manifest,complete:coverage.complete&&manifest.conflicts===0&&manifest.blockingExcluded===0};
  return {...plan,coverage:out};
 }

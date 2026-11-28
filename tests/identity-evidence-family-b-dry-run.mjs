@@ -50,7 +50,7 @@ assert.throws(()=>parseArgs(argv('--out','x','--run-id')),/--run-id/,'a missing 
  let bad;try{parseArgs(argv('--out','x','--run-id','sentinel value'));}catch(caught){bad=caught;}
  assert.ok(!bad.message.includes('sentinel'));
 }
-assert.deepEqual(parseArgs(argv('--out','/tmp/x')),{out:'/tmp/x',runId:null,acceptR2Residual:false},'the R2 residual is never accepted by default');
+assert.deepEqual(parseArgs(argv('--out','/tmp/x')),{out:'/tmp/x',runId:null,acceptR2Residual:false,replay:null},'the R2 residual is never accepted by default');
 assert.equal(parseArgs(argv('--out','/tmp/x','--accept-r2-residual','--run-id','r1')).acceptR2Residual,true);
 
 // ---- 2. a fake world: D1 REST over sqlite, R2 S3 over memory ----
@@ -304,5 +304,37 @@ const mode=file=>fs.statSync(file).mode&0o777;
  assert.ok('unknown_writer' in result.report.coverage.unknownWriters||Object.keys(result.report.coverage.counts.b6.historyByWriterAndStatus).some(key=>key.startsWith('unknown_writer')));
  const capture=fs.readFileSync(result.prefix+'.capture.json','utf8');
  assert.ok(capture.includes('sentinel-writer-text')&&capture.includes('sentinel-status-text'),'the exact values stay in the private capture');
+}
+// ---- 9. the offline replay of a frozen capture ----
+{
+ // A capture from a live (fake) run with two identical history revisions: a REDUNDANT exclusion that no longer blocks, and an unknown status in the payload.
+ const f=database();seed(f);history(f,'film other|1999','resolver_chunk',{status:'verified',identitySource:'tmdb_detail',tmdbId:100,checkedAt:'2026-11-01T00:00:00.000Z'},2);
+ history(f,'film statuses|2003','import',{status:'no_confident_match',checkedAt:'2026-11-01T00:00:00.000Z'});
+ const live=await exec({file:f},ENV,['--accept-r2-residual']);
+ assert.equal(live.report.decision,'manifest_candidate','a pure-duplicate exclusion is covered: a candidate');
+ assert.equal(live.report.plan.excluded,1);assert.equal(live.report.plan.redundantExcluded,1);assert.equal(live.report.plan.blockingExcluded,0);
+ assert.deepEqual(Object.keys(live.report.coverage.unknownWriters),[],'the historical import writer is a classified decision writer');
+ assert.ok(Object.keys(live.report.coverage.counts.b6.historyByWriterAndStatus).includes('import|no_confident_match'),'the observed status is a closed label');
+ const capturePath=live.prefix+'.capture.json';const before=fs.readFileSync(capturePath);
+ // Replay offline: no environment, no fetch; the capture is read, never written; the result equals the live one.
+ const out=outputs();const logged=[];
+ const replayed=await run({argv:argv('--out',out,'--replay',capturePath,'--accept-r2-residual'),env:{},fetchImpl:async()=>{throw new Error('the replay must not use the network');},log:text=>logged.push(text)});
+ assert.equal(replayed.mode,'replay');assert.equal(replayed.network,false);assert.equal(replayed.decision,'manifest_candidate');
+ assert.equal(replayed.coverage.sizes.historyRows,live.report.coverage.sizes.historyRows);
+ assert.ok(before.equals(fs.readFileSync(capturePath)),'the original capture is preserved byte for byte');
+ const artifact=JSON.parse(fs.readFileSync(out+'.manifest.json','utf8'));assert.equal(artifact.digest,replayed.digest);assert.equal(mode(out+'.manifest.json'),0o600);
+ assert.ok(!fs.existsSync(out+'.capture.json'),'a replay writes no capture');
+ // A replay without the residual acceptance of an R2 record, or from a capture with a blocking exclusion, is no_import with no manifest file.
+ const refusedOut=outputs();
+ const tampered=JSON.parse(before.toString('utf8'));tampered.sources.acquisition={...tampered.sources.acquisition,coherent:false,reason:'generation_moved'};
+ const tamperedPath=path.join(root,'tampered.capture.json');fs.writeFileSync(tamperedPath,JSON.stringify(tampered),{mode:0o600});
+ const incoherent=await run({argv:argv('--out',refusedOut,'--replay',tamperedPath),env:{},fetchImpl:async()=>{throw new Error('network');},log:()=>{}});
+ assert.equal(incoherent.decision,'no_import');assert.equal(incoherent.digest,null);assert.ok(!fs.existsSync(refusedOut+'.manifest.json'));
+ // Unreadable or malformed captures, and a capture inside the repository, are refused.
+ await assert.rejects(()=>run({argv:argv('--out',outputs(),'--replay',path.join(root,'missing.json')),env:{},log:()=>{}}),/not readable/);
+ fs.writeFileSync(path.join(root,'bad.json'),'{"sources":{}}');
+ await assert.rejects(()=>run({argv:argv('--out',outputs(),'--replay',path.join(root,'bad.json')),env:{},log:()=>{}}),error=>error.code==='capture_malformed');
+ await assert.rejects(()=>run({argv:argv('--out',outputs(),'--replay','docs/README.md'),env:{},log:()=>{}}),/outside the repository/);
+ assert.throws(()=>parseArgs(argv('--out','x','--replay')),/--replay/);
 }
 console.log('identity evidence family (b) dry-run operator tests passed');

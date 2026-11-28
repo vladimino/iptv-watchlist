@@ -129,14 +129,36 @@ const key=async input=>evidenceKeyOf(normalizeEvidence({origin:'live',...input})
  assert.equal(dup.report.duplicates.length,1);
  assert.equal(dup.report.duplicates[0].owner,dup.manifest.chunks[0].sources[0].token);
  assert.ok(dup.report.excluded.some(item=>item.reason==='no_rows_after_keys'));
+ {
+  // The planner states the exclusion is redundant, with the keys it covers: every row of the excluded record is owned by a retained record, identical identity.
+  const gone=dup.report.excluded.find(item=>item.reason==='no_rows_after_keys');
+  assert.equal(gone.redundant,true);assert.equal(gone.rows,1);assert.deepEqual(gone.coveredKeys,[dup.manifest.chunks[0].rows[0].key]);
+ }
  // The same source twice with the same descriptor is ONE record: its rows merge, and an identical mapping is a reported duplicate (never a silent drop).
  const twice=await plan([record(1),record(1)]);
  assert.deepEqual(twice.report.counts,{chunks:1,sources:1,rows:1});
  assert.equal(twice.report.duplicates.length,1);assert.deepEqual(twice.report.excluded,[]);
+ {
+  // Mixed rows: a record with one row covered by an earlier record and one row of its own stays in the manifest with that one row (it is not excluded at all).
+  const mixed=await plan([record(1),{source:source(2),rows:[{evidence:evidence(1)},{evidence:evidence(2)}]}]);
+  assert.deepEqual(mixed.report.counts,{chunks:1,sources:2,rows:2});assert.equal(mixed.report.duplicates.length,1);assert.deepEqual(mixed.report.excluded,[]);
+  // A record whose rows are ALL covered is excluded as redundant, with every covered key listed and the row count stated.
+  const covered=await plan([record(1),record(2),{source:source(3),rows:[{evidence:evidence(1)},{evidence:evidence(2)}]}]);
+  const gone3=covered.report.excluded.find(item=>item.reason==='no_rows_after_keys');
+  assert.equal(gone3.redundant,true);assert.equal(gone3.rows,2);assert.equal(gone3.coveredKeys.length,2);
+  const keys=new Set(covered.manifest.chunks.flatMap(chunk=>chunk.rows.map(row=>row.key)));assert.ok(gone3.coveredKeys.every(key=>keys.has(key)),'each covered key is a key of the manifest');
+  // A record with one covered row and one row whose key is in conflict (dropped) has the SAME reason but is NOT redundant: the conflict stays reported.
+  const ownerRow=order=>({subject:{kind:'discovery_observation',value:OBS(9)},relation:'candidate_for',object:{kind:'tmdb_movie',value:'109'},polarity:'asserts',route:'owner_action',method:'owner_statement',sourceRoot:'intent-9',observedAt:SEEN,sourceOrder:order});
+  const mixedConflict=await plan([record(1),{source:source(9,1),rows:[{evidence:ownerRow(1)}]},{source:source(9,2),rows:[{evidence:ownerRow(2)}]},{source:source(3),rows:[{evidence:evidence(1)},{evidence:ownerRow(1)}]}]);
+  assert.equal(mixedConflict.report.conflicts.length,1);
+  const notRedundant=mixedConflict.report.excluded.filter(item=>item.reason==='no_rows_after_keys');
+  assert.ok(notRedundant.length>=1&&notRedundant.every(item=>item.redundant===false),'a record with a conflicting row is never redundant: '+JSON.stringify(notRedundant.map(i=>i.redundant)));
+ }
  // Duplicate inputs that disagree on `source_order` are a reported conflict and the key is left out (ADR 0215 decision 7, step 3).
  const owner=order=>({subject:{kind:'discovery_observation',value:OBS(9)},relation:'candidate_for',object:{kind:'tmdb_movie',value:'109'},polarity:'asserts',route:'owner_action',method:'owner_statement',sourceRoot:'intent-9',observedAt:SEEN,sourceOrder:order});
  const conflict=await plan([{source:source(9,1),rows:[{evidence:owner(1)}]},{source:source(9,2),rows:[{evidence:owner(2)}]},record(1)]);
  assert.equal(conflict.report.conflicts.length,1);
+ assert.ok(conflict.report.excluded.every(item=>item.redundant!==true),'a conflicting (dropped) key is never a covered duplicate');
  assert.deepEqual(conflict.report.counts,{chunks:1,sources:1,rows:1},'both disagreeing inputs are left out');
  // Agreeing inputs (same order) are duplicates, not a conflict.
  const agree=await plan([{source:source(9,1),rows:[{evidence:owner(2)}]},{source:source(9,2),rows:[{evidence:owner(2)}]}]);
