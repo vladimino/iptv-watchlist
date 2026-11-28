@@ -673,12 +673,15 @@ export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT
 }
 
 // The internal GET route of AIR-648, NOT registered in the Worker (dormant). GET and HEAD only; the typed id is the `id` query parameter. Pure read (ADR 0107).
-export async function handleFilmAggregateRequest(request,env){
+// `options.read` replaces the read (AIR-648: the route handler that serves the readiness injects readFilmReadiness); it returns {http, body} and optionally `readiness`, which a 200 answer carries as a sibling of the sections.
+export async function handleFilmAggregateRequest(request,env,{read=readFilmAggregate}={}){
  const url=new URL(request.url);
  if(url.pathname!==FILM_AGGREGATE_ROUTE)return null;
  const headers={'content-type':'application/json; charset=utf-8','cache-control':'no-store'};
  if(request.method!=='GET'&&request.method!=='HEAD')return new Response(JSON.stringify({error:'method_not_allowed'}),{status:405,headers:{...headers,allow:'GET, HEAD'}});
  const id=url.searchParams.getAll('id');
- const result=id.length===1?await readFilmAggregate(env,id[0]):{http:400,body:{contract:FILM_AGGREGATE_CONTRACT,identity:{verdict:'invalid',reason:'not_a_typed_id',requested:null}}};
- return new Response(request.method==='HEAD'?null:JSON.stringify(result.body),{status:result.http,headers});
+ const result=id.length===1?await read(env,id[0]):{http:400,body:{contract:FILM_AGGREGATE_CONTRACT,identity:{verdict:'invalid',reason:'not_a_typed_id',requested:null}}};
+ // Only a 200 carries the readiness; every other answer is identity-only.
+ const body=result.http===200&&result.readiness!==undefined?{...result.body,readiness:result.readiness}:result.body;
+ return new Response(request.method==='HEAD'?null:JSON.stringify(body),{status:result.http,headers});
 }
