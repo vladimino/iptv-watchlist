@@ -70,9 +70,25 @@ const json=result=>JSON.parse(result.body);
  const moved=await withOwner(world,'GET',ROUTE+'?id=film:old:5');clean(moved,'GET film:old:5');
  assert.deepEqual([moved.status,json(moved).identity.verdict],[200,'redirected']);
  assert.ok(json(moved).readiness,'a redirected answer carries the readiness too');
+ // Historical Films with no canonical_revision row (implicit revision 0) are served exactly like the revised control (tmdb_5 above): GET and HEAD, found, every section, readiness.
+ for(const id of ['tmdb_50','l50','film:old:51','tmdb_51']){
+  const historical=await withOwner(world,'GET',ROUTE+'?id='+id);clean(historical,'GET historical '+id);
+  assert.equal(historical.status,200,id);
+  const answer=json(historical);
+  assert.equal(answer.contract,'film-aggregate/v1');
+  assert.equal(answer.identity.verdict,id==='film:old:51'?'redirected':'found',id);
+  for(const section of ['display','watchlist','availability','personal','predictions','history'])assert.ok(answer[section],id+': section '+section);
+  assert.ok(answer.readiness&&typeof answer.readiness==='object',id+': readiness');
+  assert.ok(historical.queries>0&&historical.queries<=BUDGET,id+': '+historical.queries+' statements');
+  assert.equal(JSON.stringify(Object.keys(answer).sort()),JSON.stringify(Object.keys(body).sort()),id+': the same shape as the revised control');
+  const headHistorical=await withOwner(world,'HEAD',ROUTE+'?id='+id);clean(headHistorical,'HEAD historical '+id);
+  assert.deepEqual([headHistorical.status,headHistorical.body],[200,''],'HEAD '+id);
+  assert.equal(headHistorical.headers['content-type'],'application/json; charset=utf-8');
+ }
  // Typed refusals: contract and identity only (no sections, no readiness).
  const refusals=[
   [ROUTE+'?id=tmdb_404',404,'absent'],[ROUTE+'?id=tmdb_7',409,'conflict'],[ROUTE+'?id=tmdb_9',409,'unverified'],[ROUTE+'?id=tmdb_8',410,'retired'],
+  [ROUTE+'?id=tmdb_70',409,'conflict'],[ROUTE+'?id=tmdb_90',409,'unverified'],
   [ROUTE+'?id=not%20a%20lid!',400,'invalid'],[ROUTE,400,'invalid'],[ROUTE+'?id=tmdb_5&id=l5',400,'invalid'],
  ];
  for(const [route,status,verdict] of refusals){
