@@ -215,7 +215,8 @@ export function Probe(bundle){
  globalThis.fetch=async(input,init)=>{
   const url=String(input instanceof Request?input.url:input),method=(input instanceof Request?input.method:init?.method)||'GET';
   // The Access signing keys are the one outbound read of the Worker-side JWT check (auth only, no domain data): counted apart (`authFetches`), never a domain effect.
-  if(url===TEAM+'/cdn-cgi/access/certs'){if(current)current.authFetches++;return Response.json(certs);}
+  // Only a plain GET without a body to exactly this URL is the verifier's read; any other method or a body to the same URL is a domain-visible request and falls through to the recorder (AIR-648 review).
+  if(url===TEAM+'/cdn-cgi/access/certs'&&method==='GET'&&!(init?.body||input?.body)){if(current)current.authFetches++;return Response.json(certs);}
   if(current)current.fetches.push((init?.body||input?.body?method+'+body':method)+' '+url.replace(/\?.*$/,''));
   if(url.startsWith('https://api.themoviedb.org/3/movie/11'))return new Response('{"id":11}');
   return new Response('unexpected',{status:599});

@@ -126,6 +126,7 @@ for(const [label,claims,,status,code] of bad){
   assert.equal(result.queries,0,label+' '+method+': a refused credential ran D1 statements');
   assert.deepEqual(result.r2Reads,[],label+' '+method+': a refused credential read R2');
   if(method!=='HEAD')assert.deepEqual(json(result),{error:code},label+' '+method);
+  else assert.equal(result.body,'','an auth refusal of HEAD has no body (no-store kept)');
  }
 }
 // A garbage or truncated assertion, and an assertion longer than the verifier accepts.
@@ -137,6 +138,7 @@ for(const value of ['not.a.jwt','a.b','x'.repeat(9000)]){
 for(const [label,env] of [['no audience',{...ENV,ADMIN_ACCESS_AUD:undefined}],['no owner',{...ENV,ADMIN_OWNER_EMAIL:undefined}],['blank owner',{...ENV,ADMIN_OWNER_EMAIL:'  '}]]){
  const result=await withOwner(world,'GET',ROUTE+'?id=tmdb_5',{env});
  clean(result,label);assert.equal(result.status,503);assert.deepEqual(json(result),{error:'owner_authorization_not_configured'});
+ const head=await withOwner(world,'HEAD',ROUTE+'?id=tmdb_5',{env});clean(head,label+' HEAD');assert.deepEqual([head.status,head.body],[503,'']);
  assert.deepEqual([result.queries,result.authFetches],[0,0],label+': nothing is read, not even the signing keys');
 }
 // No team domain: the verifier is not configured (503), still no storage.

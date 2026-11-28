@@ -2833,7 +2833,7 @@ async function observeUserRead(request,response){
 // only outbound read of this check is the Access signing-keys fetch of the verifier (auth only, never domain data). A refusal answers before the handler, so it reads no D1 and no R2; the handler
 // (`FilmAggregateRoute.handleFilmAggregateRoute`) is GET/HEAD only with one typed id, answers 405 to any other method before reading, and sets no-store on every answer.
 async function filmAggregateInternalRoute(request,env){
- const refuse=(status,error)=>new Response(JSON.stringify({error}),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
+ const refuse=(status,error)=>new Response(request.method==='HEAD'?null:JSON.stringify({error}),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
  const owner=typeof env.ADMIN_OWNER_EMAIL==='string'?env.ADMIN_OWNER_EMAIL.trim().toLowerCase():'';
  if(!owner||typeof env.ADMIN_ACCESS_AUD!=='string'||!env.ADMIN_ACCESS_AUD.trim())return refuse(503,'owner_authorization_not_configured');
  const access=await mcpVerifyAccess(request,env,{audience:env.ADMIN_ACCESS_AUD});
