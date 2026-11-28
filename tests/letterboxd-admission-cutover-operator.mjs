@@ -477,6 +477,43 @@ const flip=(f,bucket,over={},opts={})=>run(f,pins('flip',P({generation:1,admissi
  const snapshot=await inventory(endless);assert.equal(snapshot.truncated,true);assert.equal(planImport(snapshot).blocked[0].reason,'inventory_truncated');assert.ok(pageNo>=MAX_LIST_PAGES);
 }
 
+// ===== 8b. the PRODUCTION binding end to end: the real REST adapter over a mocked transport that answers from sqlite (28 Nov 2026: the first production import stopped on `db.prepare(sql).all()`) =====
+{
+ // a D1 REST stand-in: POST /query with {sql} (a read) or {batch:[{sql}]} (reads or ONE transaction), answering like D1 (a failing statement is HTTP 400 with the message)
+ const restOver=file=>async(url,options={})=>{
+  const respond=(status,body)=>({ok:status<400,status,json:async()=>body});
+  if(options.method==='GET')return respond(200,{success:true,result:{uuid:'db',name:'iptv'}});
+  const body=JSON.parse(options.body);
+  const run=(text,json)=>sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+  const rowsOf=text=>{const r=run(text,true);if(r.status!==0)throw new Error(r.stderr.trim());const o=r.stdout.trim();return o?JSON.parse(o):[];};
+  try{
+   if(typeof body.sql==='string'){const text=body.sql.trim();if(/^select\b/i.test(text)&&!text.slice(0,-1).includes(';'))return respond(200,{success:true,result:[{success:true,results:rowsOf(text),meta:{rows_written:0}}]});const r=run('BEGIN;\n'+text+'\nCOMMIT;');if(r.status!==0)throw new Error(r.stderr.trim());return respond(200,{success:true,result:[{success:true}]});}
+   const items=body.batch.map(item=>item.sql);
+   if(items.every(text=>/^\s*select\b/i.test(text)))return respond(200,{success:true,result:items.map(text=>({success:true,results:rowsOf(text),meta:{rows_written:0}}))});
+   const r=run('BEGIN;\n'+items.join('\n')+'\nCOMMIT;');if(r.status!==0)throw new Error(r.stderr.trim());
+   return respond(200,{success:true,result:items.map(()=>({success:true}))});
+  }catch(error){return respond(400,{success:false,errors:[{message:String(error.message)}]});}
+ };
+ const via=file=>{const adapter=createD1Adapter({target:{endpoint:'https://api.example.test/client/v4',accountId:'8d9331889a693d328ef306692adf9d24',apiToken:'t'},databaseId:'db',retries:0,fetchImpl:restOver(file)});return Op.productionBinding(adapter);};
+ const prod=(file,argv,bucket)=>Op.runLetterboxdAdmissionCutover({argv:['node','op',...argv],deps:{binding:via(file),bucket},now:NOW});
+ // the whole path through the production binding: close, import (post-check parity), read-only parity go, flip, and the strict reads on every step
+ const f=fresh();
+ const c=await prod(f,pins('close',P({admission:ADMISSION_PIN})),b0);assert.equal(c.exit,0,JSON.stringify(c.result));assert.equal(marker(f).mode,'closed');
+ const i=await prod(f,pins('import',P({generation:1,admission:ADMISSION_PIN,manifest:MANIFEST})),b0);assert.equal(i.exit,0,'the import post-check (verifyParity) runs on the production binding: '+JSON.stringify(i.result));assert.equal(i.result.parity,'equal');assert.equal(i.result.manifestExact,true);
+ const p=await prod(f,['--target','iptv','--parity'],b0);assert.equal(p.exit,0,JSON.stringify(p.result));assert.equal(p.result.go,true);assert.equal(p.result.dataParityGo,true);assert.equal(p.result.readiness.go,true);
+ const fl=await prod(f,pins('flip',P({generation:1,admission:ADMISSION_PIN,manifest:MANIFEST})),b0);assert.equal(fl.exit,0,JSON.stringify(fl.result));assert.equal(marker(f).mode,'d1');assert.deepEqual(fl.result.verified,{manifestExact:true,parityEqual:true,admissionObjectUnchanged:true,registryUnchanged:true});
+ // the direct forms keep the STRICT contract: a malformed answer is an error, never an empty result
+ const adapter=createD1Adapter({target:{endpoint:'https://api.example.test/client/v4',accountId:'8d9331889a693d328ef306692adf9d24',apiToken:'t'},databaseId:'db',retries:0,fetchImpl:async()=>({ok:true,status:200,json:async()=>({success:true,result:[{success:true}]})})});
+ await assert.rejects(()=>Op.productionBinding(adapter).prepare('SELECT 1').all(),/result rows array|no result/i);
+ await assert.rejects(()=>Op.productionBinding(adapter).prepare('SELECT 1').first(),/result rows array|no result/i);
+ // the empty-cohort import of 28 Nov 2026 (no moved document, only the manifest) through the same binding
+ const empty=makeBucket({[ADMISSIONS]:r2Admissions(),'letterboxd/imports/registry.json':'{}'});
+ const emptyPlan=(await run(fresh(),['--target','iptv','--status'],empty)).result;assert.equal(emptyPlan.r2.documents,0);
+ const g=fresh();assert.equal((await prod(g,pins('close',P({admission:emptyPlan.freeze.pin})),empty)).exit,0);
+ const e=await prod(g,pins('import',P({generation:1,admission:emptyPlan.freeze.pin,manifest:emptyPlan.r2.manifestSha256})),empty);assert.equal(e.exit,0,JSON.stringify(e.result));assert.equal(e.result.imported,0);assert.equal(e.result.manifest,'written');
+ assert.equal(rows(g,"SELECT COUNT(DISTINCT key) AS n FROM ratings_document WHERE key LIKE 'letterboxd/imports/%'")[0].n,1,'only the empty manifest');
+}
+
 // ===== 9. the bytes pin covers the modules that run; the operator is not part of the Worker =====
 {
  assert.equal(Op.bytesDigest().files,15);assert.match(BYTES,/^[0-9a-f]{64}$/);
