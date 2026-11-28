@@ -91,4 +91,21 @@ const generation=(ids,extra={})=>({watchlist:{updatedAt:'2026-11-21T05:00:00.000
  const out=composeWatchlist({snapshot:snapshot([member(1)],{stale:true}),generation:generation([1])});
  assert.equal(out.doc.snapshot.stale,true);
 }
+// AIR-697 Outbreak case: a sealed placeholder (no TMDB id, no show) is upgraded at read time by a trusted sole-owner identity; id, title, url and membership are kept, the show joins, no duplicate.
+{
+ const placeholder={id:'lb1',title:'Film 1',url:'https://letterboxd.com/film/f1/',shows:[],scheduleKnown:false};
+ const gen={watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[{id:'tmdb_1001',tmdbId:1001,shows:[show(5)]}]}};
+ const out=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen,identityByLid:new Map([['lb1',1001]])});
+ assert.equal(out.doc.films.length,1);
+ assert.deepEqual([out.doc.films[0].id,out.doc.films[0].tmdbId,out.doc.films[0].shows.length,'scheduleKnown' in out.doc.films[0]],['lb1',1001,1,false]);
+ assert.deepEqual(out.joined,['lb1']);
+ const noShow=composeWatchlist({snapshot:snapshot([member(1)]),generation:{watchlist:gen.watchlist,programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['lb1',1001]])});
+ assert.equal(noShow.doc.films[0].tmdbId,1001);assert.equal(noShow.doc.films[0].scheduleKnown,false,'unknown availability is not an empty fact');
+ const unverified=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen});
+ assert.deepEqual(unverified.doc.films[0],placeholder,'without a trusted identity the placeholder is returned unchanged');
+ const collision=composeWatchlist({snapshot:snapshot([member(1),member(2)]),generation:{watchlist:{updatedAt:'x',films:[placeholder,stored(2,{tmdbId:1001})]},programme:gen.programme},identityByLid:new Map([['lb1',1001]])});
+ assert.deepEqual(collision.doc.films[0],placeholder,'a collision never upgrades');
+ const own=composeWatchlist({snapshot:snapshot([member(1)]),generation:generation([1]),identityByLid:new Map([['lb1',9999]])});
+ assert.equal(own.doc.films[0].tmdbId,1001,'a stored identity is never overridden');
+}
 console.log('watchlist-composition: ok');

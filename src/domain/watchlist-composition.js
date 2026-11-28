@@ -38,8 +38,15 @@ export function composeWatchlist({snapshot,generation={},identityByLid={}}){
  const joined=[],unknown=[];
  const films=members.map(member=>{
   const known=stored.get(member.lid);
-  if(known)return known;
   const tmdbId=trusted(member.lid);
+  // A sealed record that carried no TMDB identity and no confirmed show is a placeholder: a later verified claim (sole owner of the id) upgrades it at read time, keeping its own id, title and url.
+  if(known&&(known.tmdbId!=null||confirmedShows(known).length||!tmdbId))return known;
+  if(known){
+   const shows=showsByTmdb.get(tmdbId);
+   joined.push(member.lid);
+   const {scheduleKnown:_unknown,...rest}=known;
+   return {...rest,tmdbId:Number.isSafeInteger(Number(tmdbId))?Number(tmdbId):tmdbId,shows:shows?shows.map(show=>({...show})):[],...(shows?{}:{scheduleKnown:false})};
+  }
   const shows=tmdbId?showsByTmdb.get(tmdbId):null;
   const base={id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url};
   if(shows){joined.push(member.lid);return {...base,tmdbId:Number.isSafeInteger(Number(tmdbId))?Number(tmdbId):tmdbId,shows:shows.map(show=>({...show}))};}

@@ -1260,7 +1260,8 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
   throw watchlistError('watchlist_unavailable',{temporary:out.reason==='unavailable'});
  }
  const stored=new Set((legacy?.films||[]).map(film=>String(film.id)));
- const added=out.snapshot.films.filter(film=>!stored.has(film.lid)).map(film=>film.lid);
+ const placeholders=new Set((legacy?.films||[]).filter(film=>film&&film.tmdbId==null&&!(Array.isArray(film.shows)&&film.shows.length)).map(film=>String(film.id)));
+ const added=out.snapshot.films.filter(film=>!stored.has(film.lid)||placeholders.has(film.lid)).map(film=>film.lid);
  const identity=new Map();
  if(added.length){
   try{
