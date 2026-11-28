@@ -678,6 +678,16 @@ export async function run(env, payload, step, hooks = {}) {
   if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && watchlist.outcome === 'committed') {
     await step.do(nameOf('effects'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
   }
+  // AIR-697: the admission ledger continues in the SAME run, as bounded durable steps, while a step makes progress and rows remain. One admission step resolves at most three ids; without this a backlog (a mixed bulk, a
+  // slot with more than three new films) would wait for the next six-hour slot. It is bounded by the existing step cap and the slot deadline, ends on the first step without progress (rows not yet due, a transport stop,
+  // a cooldown, a closed authority: the typed reason is kept on the step result), never changes an Event outcome and never delays the close past the deadline. An unreadable result ends it; the next slot retries.
+  if (isPort(ports.watchlist) && typeof ports.watchlist.continueAdmission === 'function' && ['committed', 'no_change'].includes(watchlist.outcome)) {
+    for (let i = 0; i < LIMITS.stepCap; i++) {
+      if (ctx.now() >= ctx.deadline) break;
+      const more = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed'}))).catch(() => ({more: false}));
+      if (more?.more !== true) break;
+    }
+  }
   // Phase 3. Operational only: it never changes an Event outcome and never creates a third Event.
   const reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
   // The AIR-361 contract is complete only when the run ended, which phase 3 does; either phase may hand it over.

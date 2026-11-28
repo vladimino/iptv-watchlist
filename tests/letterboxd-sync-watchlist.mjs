@@ -45,6 +45,27 @@ function repo(over={}){
  await run(r3,site({films:ids(4)}));
  assert.ok(!r3.log.includes('facts'));
 }
+// 1c. AIR-697: continueAdmission is one more bounded admission step (the same step, limit 3) plus the membership reconcile; `more` only on progress with rows remaining; a typed reason ends it.
+{
+ const phase=over=>W.watchlistPhase({repository:repo(over),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'});
+ const ctx={env:{},now:()=>T('2026-11-21T10:40:00Z')};
+ const log=[];
+ const step=async out=>{const r=repo({admitNew:async(c,arg)=>{log.push(['admit',arg.limit]);return out;},reconcileMembership:async()=>{log.push('reconcile');}});return W.watchlistPhase({repository:r,fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx);};
+ assert.deepEqual(await step({resolved:3,pending:2,terminal:0,counts:{checked:3}}),{more:true,resolved:3,pending:2});
+ assert.deepEqual(log,[['admit',3],'reconcile'],'the same admission step, then the same bounded membership reconcile');
+ assert.equal((await step({resolved:2,pending:0,counts:{checked:2}})).more,false,'nothing remains');
+ assert.equal((await step({resolved:0,pending:4,counts:{checked:0}})).more,false,'no progress (rows not yet due): the continuation ends instead of spinning');
+ assert.deepEqual(await step({resolved:1,pending:5,counts:{checked:2,transport:1}}),{more:false,resolved:1,pending:5,reason:'transport'},'a transport stop or cooldown ends it with its typed reason');
+ assert.deepEqual(await step({resolved:0,pending:null,error:'identity_check_failed'}),{more:false,resolved:0,pending:null,reason:'identity_check_failed'});
+ assert.equal((await step({resolved:0,pending:null,error:true})).reason,'admission_failed');
+ // a throwing admission step is a typed stop, never an exception; an absent step is a typed stop too
+ assert.equal((await phase({admitNew:async()=>{throw new Error('d1');}}).continueAdmission(ctx)).more,false);
+ assert.deepEqual(await W.watchlistPhase({repository:{ready:async()=>({ready:true})},fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx),{more:false,reason:'repository_absent'});
+ // the facts step of the run is diagnosable and never turns a committed snapshot into a failure
+ const ok=await run(repo(),site({films:ids(3)}));assert.deepEqual(ok.facts,{drained:true});
+ const held=await run(repo({drainEffects:async(c,arg)=>arg&&arg.only?{drained:false,code:'effect_failed'}:{drained:true}}),site({films:ids(3)}));
+ assert.equal(held.outcome,'committed');assert.deepEqual(held.facts,{drained:false,code:'effect_failed'});
+}
 // 1b. AIR-571 D2: in drain mode the effects are applied but no scan starts: nothing is fetched, nothing is committed, no attempt is recorded, and the outcome is an honest `disabled` / `draining`.
 {
  const s=site({films:ids(7)}),r=repo();

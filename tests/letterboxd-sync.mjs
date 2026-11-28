@@ -189,6 +189,29 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const order=[];const mk=name=>({run:async()=>{order.push(name);return {done:true,outcome:name==='reconcile'?'done':name==='ratings'?'finished':'no_change'};}});
  await wholeRun({ratings:mk('ratings'),watchlist:mk('watchlist'),reconcile:mk('reconcile')});assert.deepEqual(order,['ratings','watchlist','reconcile']);
 }
+// 5c3. AIR-697: the admission ledger continues in the SAME run as bounded durable steps: after the effects step and before phase 3, only after a scan that committed or changed nothing, while a step reports
+// progress, and it ends on the first step that does not. A failing step never fails the slot and the close is never delayed.
+{
+ const order=[];
+ const wl=(outcome,steps,extra={})=>({run:async()=>{order.push('watchlist');return {done:true,outcome};},afterRecorded:async()=>{order.push('effects');return {drained:true};},
+  continueAdmission:async()=>{order.push('admission');const next=steps.shift();if(next instanceof Error)throw next;return next||{more:false};},...extra});
+ const mkp=name=>({run:async()=>{order.push(name);return {done:true,outcome:name==='reconcile'?'done':'finished'};}});
+ // three steps with progress, the fourth has nothing left: four calls, then phase 3
+ await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[{more:true},{more:true},{more:true},{more:false,resolved:0}]),reconcile:mkp('reconcile')});
+ assert.deepEqual(order,['ratings','watchlist','effects','admission','admission','admission','admission','reconcile'],'between the effects and phase 3, until a step reports no more');
+ // no_change also drains a standing backlog (the no-change recovery); a failed, disabled or incomplete scan does not
+ order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:{run:async()=>{order.push('watchlist');return {done:true,outcome:'no_change'};},continueAdmission:async()=>{order.push('admission');return {more:false};}},reconcile:mkp('reconcile')});
+ assert.deepEqual(order,['ratings','watchlist','admission','reconcile']);
+ for(const outcome of ['incomplete','unavailable','rate_limited','error','disabled']){order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl(outcome,[{more:true}]),reconcile:mkp('reconcile')});assert.ok(!order.includes('admission'),outcome+': no continuation');}
+ // a throwing or unreadable step ends the continuation, never the slot
+ order.length=0;const thrown=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[new Error('d1')]),reconcile:mkp('reconcile')});
+ assert.equal(thrown.result.reason,'complete');assert.deepEqual(order.filter(x=>x==='admission'),['admission'],'one failing step ends it');assert.ok(order.includes('reconcile'));
+ // the step cap bounds a step that always claims progress
+ order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:{run:async()=>{order.push('watchlist');return {done:true,outcome:'committed'};},continueAdmission:async()=>{order.push('admission');return {more:true};}},reconcile:mkp('reconcile')});
+ assert.equal(order.filter(x=>x==='admission').length,Sync.LIMITS.stepCap,'bounded by the existing step cap');assert.equal(order.at(-1),'reconcile');
+ // a port without the method (an older adapter) behaves exactly as before
+ order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:{run:async()=>{order.push('watchlist');return {done:true,outcome:'committed'};}},reconcile:mkp('reconcile')});assert.deepEqual(order,['ratings','watchlist','reconcile']);
+}
 // 5c2. Review: the effects of the snapshot a run just promoted are applied BETWEEN the scan and the reconciliation, only after a commit, and a failing hook never fails the slot.
 {
  const order=[];
