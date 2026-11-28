@@ -9,7 +9,7 @@ Scope: owner-authorised L0 pass (read-only) on the card [AIR-591](https://trello
 | `prediction_aux_authority` | one row: `mode=d1`, `generation=2`, `activated_at=2026-11-24T08:22:18.521Z` (unchanged since the cutover) |
 | `prediction_event_outbox` by state | `delivered` 933; no `pending`, no `quarantined` row |
 | `prediction_batch_stage` | 0 rows (no held item left behind) |
-| Log events matching `prediction_aux` (24 Nov 09:08 UTC to 28 Nov 21:20 UTC, 6-hour windows, limit 500, none capped) | 0 |
+| Log events matching `prediction_aux`, window 24 Nov 09:08 UTC to 28 Nov 21:20 UTC only | 0 |
 
 ## Natural runs on D1
 
@@ -25,7 +25,23 @@ The four Tasks were re-enabled on 24 Nov 09:07 UTC (10:07 Madrid). `prediction_r
 
 Telemetry agrees: from 24 to 27 Nov the `prediction_step_timing` lines carry only `batch_start` and `batch_manifest`, with no `batch_hold`, `batch_submit` or `batch_complete`. The first run with the full sequence (hold, heartbeat, submit, complete) starts at 18:58 UTC on 28 Nov; seven runs with `batch_complete` follow up to 20:58 UTC, one of which (`d240a875`, 20:41) is `partial`/`api_error` with a `batch_complete` only. Per-run steps of the six complete runs: 1-2 `batch_hold`, 1-2 `batch_submit`, 2-6 `batch_heartbeat`, 1 `batch_complete`; each run lasts about 4-8 minutes.
 
-Not shown by this pass: why 24-27 Nov never reached research (the AIR-588 scope and fix are its own record), per-film counts of processed, created and updated, and the quality of the predictions.
+### Committed results of those runs (SELECT-only aggregates)
+
+Source: the `counts` and `stopReason` of each `prediction_run` document with `completedAt >= 2026-11-28T18:00:00` and `status` in (`complete`, `partial`), and `prediction_pointer` rows. Cohort: the seven runs above (one batch each, manifest of 2 or 5 films); no film id is recorded.
+
+| Run (first 8) | Status / stop | Manifest | created | recalculated | failed | pending |
+| --- | --- | --- | --- | --- | --- | --- |
+| `a5787b97` | complete / `manifest_spent` | 2 | 2 | 0 | 0 | 0 |
+| `ddf01683` | complete / `manifest_spent` | 5 | 5 | 0 | 0 | 0 |
+| `5354fd9c` | complete / `manifest_spent` | 2 | 0 | 0 | 2 | 0 |
+| `6faa552c` | complete / `manifest_spent` | 5 | 5 | 0 | 0 | 0 |
+| `d240a875` | partial / `api_error` | 5 | 0 | 0 | 0 | 7,736 (queue remainder) |
+| `6661f72a` | complete / `manifest_spent` | 5 | 5 | 0 | 0 | 0 |
+| `5908baa8` | complete / `manifest_spent` | 5 | 5 | 0 | 0 | 0 |
+
+Sum of `created` is 22 and equals the 22 `prediction_pointer` rows with `updated_at` from 2026-11-28T18:58:00Z (first 19:02:52Z, last 21:04:45Z); there are 0 pointer rows between 24 Nov 09:08 UTC and 18:58 UTC on 28 Nov. A `complete` status can carry item failures: `5354fd9c` is `complete` with 2 failed of 2 and committed nothing. So the observed state is: 22 predictions created in 6 runs with a count that agrees with the pointer table; 1 run with only failures; 1 `partial`/`api_error` run with no result.
+
+Not shown by this pass, and open: that each created pointer is a durable, correct commit of the submitted result (content digest against the submitted body), recalculated and already-current counts on a comparable cohort, recovery, source and manifest reproducibility, exactly-once of the Events, the cause of the failures and of the `api_error`, and prediction quality. The per-run count agreement is an aggregate consistency check, not proof of those.
 
 ## Step timing on D1 (wall ms, p50 / p95, per UTC day)
 
@@ -49,17 +65,30 @@ What the numbers allow, and what they do not:
 - `batch_submit` (33.6 s) and `batch_complete` (29.3 s) p50 on 28 Nov rest on n 10 and n 7 and one afternoon; they are lower than the 23 Nov values, with the same confounders. They are not an acceptance sample.
 - Not measured: films per hour, shares of complete / interrupted / skipped on a comparable cohort, storage cost per successful prediction, D1 rows and bytes per step, and `prepare`/`accept-to-ready` against the claim TTL. The first clean cohort exists only since 18:58 UTC today.
 
-## Reader parity
+## Reader parity: read-only plan
 
-Events and Results reader parity is **not** checked in this pass: it needs an Access-protected read of routes that are not proven side-effect free (`GET /api/events`), and the read-side-effect baseline is not changed by this record. What this pass does show is availability on the D1 branch: 933 outbox rows delivered, none pending or quarantined, and the stage empty. That is not semantic parity with the Events journal.
+Contracts checked on current `main`: [read side effects](../../reference/api/read-side-effects.md) lists `GET /api/events` and `GET /api/enrichment/{runs, status, history, view, ...}` among the 28 audited exact GET routes that write nothing (ADR 0107, `tests/get-write-audit.mjs`); [events](../../reference/domain/events.md) says `GET /api/events` returns one journal page and writes nothing; the route at `src/worker.js` reads `eventPage(env, cursor)` only. So reader safety is not the obstacle; the only constraint is Cloudflare Access, which needs the owner's one-time sign-in of the session ([cloudflare-access-read skill](../../../.claude/skills/cloudflare-access-read/SKILL.md)). This pass did not sign in and therefore did not read these routes.
+
+Executable plan once the session is signed in (GET only, no cursor beyond paging):
+
+1. `GET /api/events`, pages newest first back to 24 Nov 09:07 UTC. Compare against D1 `prediction_event_outbox` rows (`delivered`, 933 at this readback): every delivered row's `journalKey` has exactly one item in the journal, no item for a `superseded` or absent row, and no duplicate terminal Event per run.
+2. `GET /api/enrichment/runs` and `GET /api/enrichment/status`: for the seven runs above the published `created`, `failed` and `pending` equal the document counts in the table, and the last run matches `enrichment_status`.
+3. `GET /api/enrichment/view`: the 22 created films appear with the pointer's `predicted_rating`; no read of the frozen R2 families is needed for this.
+4. Record the result in a dated evidence file with the query predicates; any difference stays an open finding, not a fix inside the read.
+
+## Reproducibility
+
+- Telemetry: `POST /accounts/{id}/workers/observability/telemetry/query`, `view: events`, `dry: true`, filter `$metadata.service eq iptv`, needle `prediction_step_timing` (3-hour windows, limit 2000, none capped; 1,241 lines, 118 run ids) and `prediction_aux` (6-hour windows, limit 500, none capped), timeframe 2026-11-24T09:08:00Z to 2026-11-28T21:20:00Z. Percentile is the sorted value at `floor(p * n)`. Per-day groups use the UTC day of the event timestamp.
+- D1: SELECT statements on `prediction_aux_authority`, `prediction_event_outbox` (group by `state`), `prediction_batch_stage`, `prediction_run` (`document_json` fields named above) and `prediction_pointer`.
 
 ## Acceptance criteria after this pass
 
 | Criterion | Status |
 | --- | --- |
 | Marker `d1`, generation 2, no pending or quarantined outbox rows, no `prediction_aux_*` log event since 24 Nov | Observed (this page) |
-| Natural production runs on D1 with durable commit | Started: 6 `complete` runs since 18:58 UTC on 28 Nov; earlier days only `interrupted` |
-| Events exactly-once semantics and Results/Events parity | Open (needs a verified read-only route and an approved read) |
+| Natural production runs on D1 reaching completion | Observed: 6 `complete` runs since 18:58 UTC on 28 Nov (one with only failures), 1 `partial`; earlier days only `interrupted` |
+| Durable prediction commit | Partly observed: 22 created equals 22 pointer rows; content digest, recalculated/already-current, recovery, source/manifest reproducibility, exactly-once and quality not demonstrated |
+| Events exactly-once semantics and Results/Events parity | Open: the routes are audited read-only; waits only for the owner's Access sign-in, plan above |
 | Performance comparison against the R2 baseline | Open: comparable cohort has about 2 hours; confounders listed above |
 | Legacy aux R2 retirement PR | Not started: waits for the owner's acceptance of functional and performance acceptance |
 | R2 read-only credential revocation, disposition of the private captures and frozen R2 objects | Open, owner actions, unchanged |
