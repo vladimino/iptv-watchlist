@@ -35,6 +35,16 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   assert.match(out, /Предупреждение/);
 }
 {
+  const out = html(make({counts: {units: 5, failedStatements: 4}}));
+  assert.doesNotMatch(out, /ошибок обогащения нет/, 'absence is asserted only for a confirmed zero');
+  assert.match(out, /число ошибок обогащения неизвестно/);
+  assert.match(out, /Предупреждение/);
+  assert.match(html(make({counts: {}})), /^(?:(?!Успех)[\s\S])*$/, 'empty counts: no success');
+  assert.match(html(make({outcome: 'stopped', stop: 'error', counts: {units: 1}})), /Ошибка[\s\S]*запуск завершился ошибкой/);
+  assert.match(html(make({outcome: 'stopped', stop: 'not_active', counts: {}})), /Предупреждение[\s\S]*управление неактивно/);
+  assert.match(html(make()), /Обработок фильма в запуске[\s\S]*не обязательно разные фильмы/);
+}
+{
   const out = html(make({counts: {units: 5}}));
   assert.match(out, /<dt>Ошибки<\/dt><dd>неизвестно<\/dd>/, 'unknown is not zero');
   assert.doesNotMatch(out, /<dt>Ошибки<\/dt><dd>0<\/dd>/);

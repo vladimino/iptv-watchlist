@@ -256,11 +256,11 @@ One event per terminal run row, stored as written by `tickEvent`. The client dra
 
 | Stored | Badge |
 |---|---|
-| `finished`, `stop` `handover` / `idle` / `parked`, `counts.errors` and `counts.failedStatements` both 0 | Success (a handover is not the end of the whole queue; `idle` with zero units is normal absence of work) |
-| the same, `counts.errors > 0` or `counts.failedStatements > 0` | Warning (`failedStatements` are SQL failures and are shown on their own line, never as failed films) |
+| `finished`, `stop` `handover` / `idle` / `parked`, `counts.errors` and `counts.failedStatements` both present as valid zeros | Success (a handover is not the end of the whole queue; `idle` with zero units is normal absence of work) |
+| the same, any known positive `counts.errors` or `counts.failedStatements` | Warning (`failedStatements` are SQL failures and are shown on their own line, never as failed films) |
 | `stopped`, `stop` `yield` / `generation_moved` / `lease_lost` / `lease_held` | Interrupted |
-| `stopped`, `stop` `paused` | Warning |
-| `stopped`, `stop` `error_backoff` | Error |
-| unknown `stop`, unknown `outcome` or no `counts` | none: nothing is confirmed |
+| `stopped`, `stop` `paused` / `not_active` (a control transition, not a failure) | Warning |
+| `stopped`, `stop` `error_backoff` / `error` (the loop threw before a result) | Error |
+| `finished` with a missing, null, negative, non-integer counter and no known positive counter; unknown `stop`; unknown `outcome`; no `counts` or non-object `counts` | none: nothing is confirmed |
 
-An unknown count is shown as «неизвестно», never as 0, and `films` of one run is not summed into a chain total. **Unknown types:** the client draws only the known types; an event of any other `type` is skipped in every view (never a date-only card), so «Все события» means every known event. Nothing is deleted from the journal.
+`units` are committed units; `films` counts film processing steps of this run (one per step report), not distinct Films. An unknown count is shown as «неизвестно», never as 0, and `films` of one run is not summed into a chain total. **Unknown types:** the client draws only the known types; an event of any other `type` is skipped in every view and never counts as a visible match for the type search (never a date-only card), so «Все события» means every known event. Nothing is deleted from the journal.

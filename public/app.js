@@ -662,16 +662,18 @@ function eventPresentationStatus(event){
   // AIR-700: one Catalog Enrichment run. `finished` is a normal end (handover, idle, parked), `stopped` carries its reason. `failedStatements` are SQL failures, never failed films;
   // only the enrichment `errors` counter says a unit failed. Anything else (unknown stop, no counts) confirms nothing.
   case 'catalog_enrichment':{
-   const counts=event.counts&&typeof event.counts==='object'?event.counts:null,int=v=>Number.isInteger(v)&&v>=0;
+   const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:null,int=v=>Number.isInteger(v)&&v>=0;
    if(!counts)return null;
    if(event.outcome==='finished'){
     if(!['handover','idle','parked'].includes(event.stop))return null;
-    return int(counts.errors)&&counts.errors>0?'warning':int(counts.failedStatements)&&counts.failedStatements>0?'warning':'success';
+    // A known positive counter always warns; success needs BOTH counters present as valid zeros.
+    if((int(counts.errors)&&counts.errors>0)||(int(counts.failedStatements)&&counts.failedStatements>0))return 'warning';
+    return int(counts.errors)&&int(counts.failedStatements)?'success':null;
    }
    if(event.outcome==='stopped'){
     if(['yield','generation_moved','lease_lost','lease_held'].includes(event.stop))return 'interrupted';
-    if(event.stop==='error_backoff')return 'error';
-    if(event.stop==='paused')return 'warning';
+    if(event.stop==='error'||event.stop==='error_backoff')return 'error';
+    if(event.stop==='paused'||event.stop==='not_active')return 'warning';
     return null;
    }
    return null;
@@ -688,7 +690,7 @@ function eventMatchesResult(event,id){
  if(!EVENT_RESULT_FILTERS.some(item=>item.id===id)||id==='all')return true;
  return eventPresentationStatus(event)===id;
 }
-function eventMatchesFilters(event,typeId,resultId){return eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
+function eventMatchesFilters(event,typeId,resultId){return KNOWN_EVENT_TYPES.has(event&&event.type)&&eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
 function eventStatusBadgeHTML(event){
  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status];
  return badge?`<span class="event-status event-status-${status}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span>${badge.label}</span>`:'';
@@ -2881,17 +2883,17 @@ function epgPolicyDetails(event){
 const PRODUCER_RECOVERY_CLASSES=['transient','receipt','authority','terminal','fail_closed','exhausted'];
 function catalogEnrichmentEventHTML(event){
  const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
- const stops={handover:'пакет обработан, работа продолжится следующим запуском',idle:'работы нет',parked:'остальное отложено до срока повтора',yield:'уступил публикации программы',paused:'приостановлено управлением',generation_moved:'вышла новая программа',lease_lost:'потеряна аренда запуска',lease_held:'запуск уже выполняется',error_backoff:'остановлен после повторных ошибок'};
+ const stops={error:'запуск прервался исключением',not_active:'управление неактивно или переключилось',handover:'пакет обработан, работа продолжится следующим запуском',idle:'работы нет',parked:'остальное отложено до срока повтора',yield:'уступил публикации программы',paused:'приостановлено управлением',generation_moved:'вышла новая программа',lease_lost:'потеряна аренда запуска',lease_held:'запуск уже выполняется',error_backoff:'остановлен после повторных ошибок'};
  const stop=typeof event.stop==='string'&&/^[a-z][a-z_0-9]{0,39}$/.test(event.stop)?event.stop:null;
  const failed=int(counts.errors)&&counts.errors>0,sql=int(counts.failedStatements)&&counts.failedStatements>0;
  const title=event.outcome==='finished'?(stop==='idle'?'Обогащение метаданных: работы нет':stop==='parked'?'Обогащение метаданных: остальное отложено':stop==='handover'?'Обогащение метаданных: обработан пакет':'Обогащение метаданных: отчёт запуска')
-  :event.outcome==='stopped'?(stop==='error_backoff'?'Обогащение метаданных: остановлено из-за ошибок':stop==='yield'?'Обогащение метаданных: уступило публикации программы':stop==='paused'?'Обогащение метаданных: приостановлено':'Обогащение метаданных: запуск остановлен')
+  :event.outcome==='stopped'?(stop==='error_backoff'?'Обогащение метаданных: остановлено из-за ошибок':stop==='yield'?'Обогащение метаданных: уступило публикации программы':stop==='error'?'Обогащение метаданных: запуск завершился ошибкой':stop==='paused'?'Обогащение метаданных: приостановлено':stop==='not_active'?'Обогащение метаданных: управление неактивно':'Обогащение метаданных: запуск остановлен')
   :'Обогащение метаданных: отчёт запуска';
- const rows=[['Обработано единиц',num(counts.units)],['Фильмов в запуске',num(counts.films)],['Ошибки',num(counts.errors)],['Отложено',num(counts.deferred)]];
+ const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма в запуске',num(counts.films)],['Ошибки',num(counts.errors)],['Отложено',num(counts.deferred)]];
  if(int(event.durationMs)){const seconds=Math.round(event.durationMs/1000);rows.push(['Длительность',seconds>=60?`${Math.floor(seconds/60)} мин ${seconds%60} с`:`${seconds} с`]);}
  const notes=[];
- notes.push(`<p class="event-note">Фильмы считаются в рамках одного запуска и не складываются в итог цепочки${stop==='handover'?'; передача не означает, что вся очередь обработана':''}.</p>`);
- if(sql)notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}. Это не число фильмов с ошибкой${failed?'':'; ошибок обогащения нет'}.</p>`);
+ notes.push(`<p class="event-note">«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки${stop==='handover'?'; передача не означает, что вся очередь обработана':''}.</p>`);
+ if(sql)notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}. Это не число фильмов с ошибкой${failed?'':counts.errors===0?'; ошибок обогащения нет':'; число ошибок обогащения неизвестно'}.</p>`);
  const tech=[];
  tech.push(`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`);
  tech.push(`<p class="event-note">Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.</p>`);
