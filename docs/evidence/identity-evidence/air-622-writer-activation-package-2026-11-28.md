@@ -19,11 +19,23 @@
 
 ## Can the absence of incompatible versions be proven without a pause?
 
-**Yes, at natural operation, no pause and no schedule change.** The compatibility boundary is 2 days old and every version since is compatible, so an incompatible producer could only be (a) a Workflow instance created before 26 Nov 07:46 UTC or (b) a request of such a version. The Workflow listing shows no such instance (the one running instance was created after the current deployment), no `discovery_intent` is open, and a Worker request does not live for days. Current EPG and Discovery activity is therefore not a reason to stop anything. The drain evidence is a **fresh** listing and intent read taken **after** the `activate` commit (an earlier read, or elapsed time, is not evidence), so the real drain duration is one inventory read, not hours. The Diary/Watchlist/Ratings import steps of E2b are Letterboxd Sync Workflow instances: none runs now and the next slot is due 21:30 UTC, and any such instance would be of a compatible version. Owner-run operators (the historical claim backfill) are rootless and outside coverage by design.
+**Yes, at natural operation, no pause and no schedule change.** The compatibility boundary is 2 days old and every version since is compatible, so an incompatible producer could only be (a) a Workflow instance created before 26 Nov 07:46 UTC or (b) a request of such a version. The Workflow listing (four statuses only, see the mandatory gates below) shows no such instance (the one running instance was created after the current deployment), no `discovery_intent` is open, and a Worker request does not live for days. Current EPG and Discovery activity is therefore not a reason to stop anything. The drain evidence is a **fresh** listing and intent read taken **after** the `activate` commit (an earlier read, or elapsed time, is not evidence), so the real drain duration is one inventory read, not hours. The Diary/Watchlist/Ratings import steps of E2b are Letterboxd Sync Workflow instances: none runs now and the next slot is due 21:30 UTC, and any such instance would be of a compatible version. Owner-run operators (the historical claim backfill) are rootless and outside coverage by design.
 
 If the listing at GO time shows an instance whose creation precedes the boundary, or a deployment older than the boundary at any percentage, the stage stops: the minimal alternative is to wait for that single instance to end (it is named by id), not to pause EPG Sync or Discovery.
 
-## Staged plan (one L3 GO, holdpoints H1-H8)
+## Mandatory drain gates of the actual L3 operation (review of #1097)
+
+The four-status listing above (`running`, `queued`, `waiting`, `paused`) is a dated observation, **not the completed drain**. The drain evidence recorded with each `drain_complete` must contain all of:
+
+1. **Every page of every nonterminal Workflow status**, including `waitingForPause` and `rollingBack`, for all six Workflows; an unknown status or an unreadable page fails closed.
+2. **Instance version attribution.** An instance's creation time alone is not enough unless its relation to the creating and executing version is established (creating version versus the version that runs its steps); otherwise the instance counts as unattributed and blocks.
+3. **Older in-flight HTTP and admin invocations** covered by version or invocation evidence, or by a documented supported bound of a request's lifetime together with the complete compatible deployment history; elapsed time or the absence of open intents alone is not evidence.
+4. **Deployed contents, not ancestry alone:** the 100% version's integration ancestry verified, and no intervening deployment of an incompatible version or rollback in the interval.
+5. **A pinned compatible deployment interval:** no deployment and no rollback between `activate`, the drain read and `drain_complete` of a stage (a merge to `main` in that interval stops the stage; it is not re-pinned silently).
+
+**Recovery transitions** (one per state, none automatic): `pending` interrupted or mismatching: `deactivate` (back to `off`, history stays); `on` with a failed acceptance or a rollback to a version without the writer: `deactivate`, or `break` with `breakFrom` from the deployment history; any retry or re-activation is a separate decision. **Holdpoints per stage:** H1 after `activate` readback, H2 the drain evidence above reviewed, H3 after `drain_complete` readback; no silent re-pin or retry between them.
+
+## Staged plan (one L3 GO, holdpoints H1-H3)
 
 Re-read before each step: `readWriter` and `readWriterChanges` (or the equivalent D1 SELECT) for `expectedGeneration`; the 100% deployment for `deployedVersion`. Control tables are never written directly.
 
