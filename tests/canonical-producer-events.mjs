@@ -163,7 +163,7 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  const [row]=outcomes(file);
  assert.equal(row.id,id('stopped',1));assert.equal(row.run_recorded,0);
  assert.deepEqual([row.unit_count,row.n_applied,row.n_failed,row.pass_no],[null,null,null,null]);
- assert.equal(row.stopped_by,'producer_identity_unresolved');assert.equal(row.recovery_class,'fail_closed');assert.equal(row.recovery,'owner');
+ assert.equal(row.stopped_by,'producer_identity_unresolved');assert.equal(row.recovery_class,'fail_closed');assert.equal(row.recovery,'eligible');
  const event=Events.outcomeEvent(row);assert.equal(event.runRecorded,false);assert.equal(event.processed,null);assert.equal(event.remaining,null);
 }
 

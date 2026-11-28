@@ -10,7 +10,7 @@ import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {reconcileProducerChain,acquireSealedSnapshot,runProducerWorkflow,PRODUCER_DELIVERY_HOLD,HELD_BY_DELIVERY} from '../src/canonical-producer-workflow.js';
 import {producerRequestId} from '../src/canonical-producer-adapters.js';
-import {runEpgProducerPass} from '../src/canonical-producer-driver.js';
+import {runEpgProducerPass,readCanonicalFreshness} from '../src/canonical-producer-driver.js';
 import * as Store from '../src/canonical-producer-store.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-chain-'));
@@ -602,6 +602,122 @@ for(const [label,setup,expected] of [
  assert.equal(one(file,'SELECT stopped_by FROM canonical_producer_chain'),'producer_identity_unresolved');
  assert.equal(one(file,'SELECT COUNT(*) FROM film'),0);
  assert.equal(one(file,'SELECT COUNT(*) FROM watchlist_film'),0);
+}
+
+// ---- AIR-698 (ADR 0226): the hourly reconcile restarts a chain stopped `producer_identity_unresolved` only after a fresh read-only snapshot of the SAME (P,g) resolves EVERY id.
+{
+ const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ const file=database();
+ sqlite(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+AT+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+empty+"','"+empty+"','"+AT+"')");
+ sqlite(file,"UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1");
+ publish(file,['idA','idB','idC'],{films:['idA','idB','idC'].map(id=>({id,title:'T '+id,directors:[{id:'p-'+id,name:'D'}]}))});
+ const created=[];
+ const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const stopped=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('16161616-1616-1616-1616-161616161616'):fn()},{hold:false});
+ assert.equal(stopped.code,'producer_identity_unresolved');
+ assert.equal(one(file,"SELECT recovery FROM canonical_producer_outcome WHERE id LIKE '%-e1-stopped'"),'eligible','a new proof-gated stop is eligible for the automatic restart');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_chain WHERE "+Chain.PRODUCER_OPEN_CHAIN_PREDICATE)),1,'the operator predicate counts the proof-gated stop as open');
+ const {PRODUCER_OPEN_CHAINS_SQL}=await import('../src/watchlist-membership.js');
+ assert.equal(Number(one(file,PRODUCER_OPEN_CHAINS_SQL)),1,'the switch gate agrees');
+ const base=Date.parse(AT)+3*3600000;
+ const rev=()=>one(file,'SELECT revision FROM canonical_producer_chain');
+ const state=()=>[one(file,'SELECT owner_state FROM canonical_producer_chain'),Number(one(file,'SELECT owner_epoch FROM canonical_producer_chain')),Number(one(file,'SELECT recovery_attempts FROM canonical_producer_chain'))];
+ const before=rev();
+ const tick=async(i,e=env)=>reconcileProducerChain(e,{now:base+i*3600000,hold:false});
+ for(let i=0;i<2;i++){const out=await tick(i);assert.equal(out.identity,undefined);assert.equal(out.identityWait,1);}
+ // Partial resolution: one of three ids resolves, the other two do not: no restart.
+ addFilm(file,'film:tmdb:71');addClaim(file,'film:tmdb:71','idA');
+ assert.equal((await tick(2)).identityWait,1);
+ // A conflicting claim on another id and an unreadable proof also wait.
+ addFilm(file,'film:tmdb:72');addClaim(file,'film:tmdb:72','idB',0,0);
+ assert.equal((await tick(3)).identityWait,1);
+ const base2=envOf(file).DB;
+ const broken={...env,DB:{prepare:sql=>{if(/film_external_id/.test(sql))throw new Error('x');return base2.prepare(sql);},batch:s=>base2.batch(s)}};
+ assert.equal((await tick(4,broken)).identityWait,1,'an unreadable proof is a wait');
+ assert.deepEqual(state(),['stopped',1,0]);
+ assert.equal(rev(),before,'no write while any blocker stands');
+ assert.equal(created.length,0);
+ // Everything resolves.
+ sqlite(file,"UPDATE film_external_id SET trusted=1,conflicting=0 WHERE film_id='film:tmdb:72'");
+ addFilm(file,'film:tmdb:73');addClaim(file,'film:tmdb:73','idC');
+ // A stale chain read between the probe and the restart loses the revision CAS and creates nothing.
+ const stale=await Chain.readChain(env,P);
+ sqlite(file,"UPDATE canonical_producer_chain SET revision=revision+1");
+ await assert.rejects(Chain.recoverIdentityChain(env,{chain:stale,generation:10,at:AT,nowMs:base}),error=>error.code==='producer_cas_lost');
+ assert.deepEqual(state(),['stopped',1,0]);
+ // The published pin moves between the probe and the restart batch (reconcile boundary): the authority pin of the restart fails the batch, nothing is created.
+ {
+  let moved=false;
+  const raceEnv={...env,DB:d1Standin(file,{onBatch:async statements=>{if(!moved&&statements.some(item=>/SET owner_epoch=\d+,owner_instance/.test(item.text))){moved=true;sqlite(file,"UPDATE published_epg_authority SET generation=11 WHERE id=1");}}})};
+  const out=await tick(5,raceEnv);
+  assert.equal(moved,true);assert.equal(out.ran,false);
+  assert.deepEqual(state(),['stopped',1,0]);assert.equal(created.length,0);
+  sqlite(file,"UPDATE published_epg_authority SET generation=10 WHERE id=1");
+ }
+ // A capped chain is a returned held BEFORE any probe (a broken proof read is never reached), and no create.
+ {
+  assert.equal(sqlite(file,"UPDATE canonical_producer_chain SET recovery_attempts="+Fence.CHAIN_RECOVERY_ATTEMPT_CAP+",revision=revision+1").status,0);
+  const out=await tick(5,broken);
+  assert.equal(out.identityCapped,1);assert.equal(out.identityWait,undefined);assert.equal(created.length,0);
+  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='held'")),1,'the stop row was eligible, so the persisted held outcome exists once');
+  assert.equal(sqlite(file,"UPDATE canonical_producer_chain SET recovery_attempts=0,revision=revision+1").status,0);
+ }
+ const out=await tick(5);
+ assert.equal(out.identity,1);
+ assert.deepEqual(state(),['pending',2,1]);
+ assert.equal(created.length,1);
+ assert.equal((await tick(5)).identity,undefined,'a pending successor is not restarted twice');
+ assert.equal(created.length,1);
+ // The real successor runs to a committed pass.
+ const done=await runProducerWorkflow(env,{programmeRunId:P,epoch:2},{do:(name,fn)=>name==='nonce'?Promise.resolve('17171717-1717-1717-1717-171717171717'):fn()},{hold:false});
+ assert.equal(done.state,'complete');
+ assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
+ assert.equal(one(file,"SELECT pass_state FROM canonical_producer_run WHERE origin='epg'"),'passed');
+ assert.equal(one(file,"SELECT source_generation||'|'||applied_generation FROM canonical_producer_run WHERE origin='epg' AND pass_state='passed'"),P+':10|'+P+':10','the recovered pass is claimed for exactly P:g');
+ assert.equal((await Store.epgRunForGeneration(env,{sourceGeneration:P+':10'})).pass_state,'passed');
+ const freshness=await readCanonicalFreshness(env,{publishedGeneration:P+':10'});
+ assert.equal(freshness.freshness,'current','the recovered generation is canonical-current');
+ const receiptState=()=>one(file,"SELECT COUNT(*)||'|'||COALESCE(SUM(attempts),0)||'|'||COALESCE(MAX(updated_at),'') FROM canonical_write_receipt");
+ const receiptsBefore=receiptState();
+ const repeat=await reconcileProducerChain(env,{now:base+9*3600000,hold:false});
+ assert.deepEqual([repeat.launched,repeat.takeover,repeat.relaunch,repeat.reopen,repeat.recover,created.length],[0,0,0,0,0,1],'a repeat tick on the complete chain starts nothing');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:P+':10'})).freshness,'current');
+ assert.equal(receiptState(),receiptsBefore,'a repeat tick leaves the receipts untouched');
+ assert.ok(Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg'"))>0&&Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg' AND state<>'applied'"))===0,'every receipt of the recovered pass is applied');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='passed'")),1);
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='stopped'")),1,'the earlier stop row is untouched');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM film")),3,'no duplicate Film');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM watchlist_film")),0,'the Producer writes no membership in sync mode');
+}
+// Legacy membership mode is never a proof: the probe waits without reading the snapshot.
+{
+ const file=database();
+ publish(file,['legacy']);
+ const env={...envOf(file),PRODUCER_WORKFLOW:{create:async()=>{throw new Error('no create');}}};
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('18181818-1818-1818-1818-181818181818'):fn()},{hold:false});
+ addFilm(file,'film:tmdb:80');addClaim(file,'film:tmdb:80','legacy');
+ const out=await reconcileProducerChain(env,{now:Date.parse(AT)+3*3600000,hold:false});
+ assert.equal(out.identityWait,1);
+ assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'stopped');
+}
+// Bounds: another stop code, another generation, the attempt cap and the epoch cap never restart (and never create).
+{
+ const chain={owner_state:'stopped',stopped_by:'producer_identity_ambiguous',recovery_class:'fail_closed',input_generation:10,recovery_attempts:0,owner_epoch:1};
+ assert.equal((await Chain.recoverIdentityChain({},{chain,generation:10,at:AT})).state,'skip');
+ const unresolved={...chain,stopped_by:'producer_identity_unresolved'};
+ assert.equal((await Chain.recoverIdentityChain({},{chain:{...unresolved,input_generation:9},generation:10,at:AT})).state,'skip');
+ assert.equal((await Chain.recoverIdentityChain({},{chain:{...unresolved,recovery_attempts:Fence.CHAIN_RECOVERY_ATTEMPT_CAP},generation:10,at:AT})).state,'held');
+ assert.equal((await Chain.recoverIdentityChain({},{chain:{...unresolved,owner_epoch:Fence.CHAIN_EPOCH_CAP},generation:10,at:AT})).state,'held');
+ const {stopRecovery}=await import('../src/canonical-producer-events.js');
+ const caps={attempts:Fence.CHAIN_RECOVERY_ATTEMPT_CAP,windowMs:1,epochCap:Fence.CHAIN_EPOCH_CAP};
+ const at=AT,old='2020-01-01T00:00:00.000Z';
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:'producer_identity_unresolved',attempts:0,streakStartedAt:old,at,epoch:1,caps}),'eligible','the elapsed-time window does not apply');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:'producer_identity_unresolved',attempts:caps.attempts,at,epoch:1,caps}),'owner');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:'producer_identity_unresolved',attempts:0,at,epoch:caps.epochCap,caps}),'owner');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:'producer_identity_ambiguous',attempts:0,at,epoch:1,caps}),'owner');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',attempts:0,at,epoch:1,caps}),'owner');
 }
 
 // ---- AIR-572 review P1: the identity proof is asserted INSIDE the write batch (a second SELECT is not enough). The race is injected exactly between the plan

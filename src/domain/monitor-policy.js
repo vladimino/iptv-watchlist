@@ -408,7 +408,7 @@ export function canonicalProducerFacts({held = false, read = null, previous = nu
   const done = run && parts.every(value => value !== null) ? parts.reduce((sum, value) => sum + value, 0) : null;
   const processed = run && knownCount(run.pass_no) === 1 && done !== null && total !== null && done <= total ? done : null;
   return {held: false, readable: true, label: read.label, generation: Number.isInteger(read.generation) ? read.generation : null, publishedAt: read.publishedAt, sinceAt: clock.sinceAt, progressAt: clock.progressAt, clock, ...extra,
-    chain: chain ? {ownerState: chain.owner_state, stoppedBy: chain.stopped_by || null, recoveryClass: chain.recovery_class || null, nextAttemptAt: chain.next_attempt_at || null} : null,
+    chain: chain ? {ownerState: chain.owner_state, stoppedBy: chain.stopped_by || null, recoveryClass: chain.recovery_class || null, nextAttemptAt: chain.next_attempt_at || null, proofGated: read.proofGated === true} : null,
     run: run ? {passState: run.pass_state, sourceGeneration: run.source_generation, appliedGeneration: run.applied_generation || null, stoppedBy: run.stopped_by || null,
       passNo: knownCount(run.pass_no), unitCount: total, processed, failed: knownCount(run.n_failed), completedAt: run.completed_at || null} : null};
 }
@@ -460,8 +460,10 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
     // A hard stop (an identity code, or a terminal, fail_closed or exhausted class) is critical: it alerts at once and an earlier recoverable stop of the
     // same issue escalates. A recoverable stop is an ordinary degraded issue. Both keep `status` (blocked / failed) and the stop reason as diagnosis.
     const hard = IDENTITY_STOP.test(stoppedBy) || ['terminal', 'fail_closed', 'exhausted'].includes(chain?.recoveryClass || 'fail_closed');
+    // `proofGated` is computed by the Producer's shared policy (`proofGatedRecoverable`: code, class, attempt and epoch caps, exact input generation); the Monitor never re-derives the caps.
+    const gated = stoppedBy === 'producer_identity_unresolved' && chain?.ownerState === 'stopped' && chain?.proofGated === true;
     const keep = carried && !progressedSince(open, facts.progressAt) ? [carried] : [];
-    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, generation: facts.label ?? null})})], {stoppedBy});
+    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (gated ? '; it resumes automatically only after the identity is resolved (proof-gated, bounded)' : hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, proofGated: gated ? true : null, generation: facts.label ?? null})})], {stoppedBy});
   }
   const since = time(facts.sinceAt), age = since === null ? null : Math.max(0, now - since);
   if (age === null || age > THRESHOLDS.producerNoProgressMs) {

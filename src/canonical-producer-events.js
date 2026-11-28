@@ -1,5 +1,5 @@
 // AIR-594 / ADR 0208 (Accepted, option B). Canonical Producer outcome reports in the user Events Log (`type: canonical_producer`, «Обогащение каталога»).
-// No import: the Worker bundle scopes this file as `CanonicalProducerEvents` in front of the chain, the store and the Workflow, which take from it
+// Its only import is the fence's proof-gated code (AIR-698); the Worker bundle scopes this file as `CanonicalProducerEvents` in front of the chain, the store and the Workflow, which take from it
 //   - the outcome INSERT statements that the terminal batches append LAST, after the run and chain updates and their compare-and-swap assertions, each followed by an
 //     asserted `changes()=1` (a missing or conflicting row fails the whole batch, never commits the transition without its outcome);
 //   - the schema probe: only a PROVEN absent schema (version below 38 and no table) means "write no outcome"; an unreadable or inconsistent schema is a storage fault;
@@ -9,6 +9,7 @@
 //   stopped     a recorded stop of owner epoch e                                                               id ...-e<e>-stopped
 //   superseded  an in-flight chain (pending, active, released) the hourly reconcile superseded               id ...-e<e>-superseded
 //   held        an eligible stop whose automatic recovery the reconcile held at a fenced current revision      id ...-e<e>-held
+import {PROOF_GATED_CODE} from './canonical-producer-fence.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -18,6 +19,7 @@ export const OUTCOME_PUT_TRIES=2;
 export const PRODUCER_EVENT_OUTCOMES=Object.freeze(['passed','stopped','superseded','held']);
 // The recovery classes `recoverChain` restarts by itself (the same set as PRODUCER_OPEN_CHAIN_PREDICATE).
 export const PRODUCER_AUTOMATIC_RECOVERY=Object.freeze(['transient','receipt','authority']);
+// AIR-698 (ADR 0226): the one fail_closed code that is automatically restartable, and only after a proof (see recoverIdentityChain).
 export const IN_FLIGHT_STATES=Object.freeze(['pending','active','released']);
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE=/^[a-z][a-z_0-9]{0,79}$/;
@@ -48,12 +50,15 @@ export function producerEventKey(event){return 'events/items/'+String(9999999999
 
 // Eligibility for an automatic restart AT THE STOP (ADR 0208 decision 3): the class `recoverChain` restarts, within its attempt cap and its streak window as they
 // stand at the stop. It is a property of the stop, never a promise: when the reconcile later holds it, a separate `held` outcome says so.
-export function stopRecovery({recoveryClass,attempts=0,streakStartedAt=null,at,epoch=null,caps={}}={}){
+export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStartedAt=null,at,epoch=null,caps={}}={}){
  if(typeof recoveryClass!=='string'||!recoveryClass)return null;
- if(!PRODUCER_AUTOMATIC_RECOVERY.includes(recoveryClass))return 'owner';
+ const gated=recoveryClass==='fail_closed'&&stoppedBy===PROOF_GATED_CODE;
+ if(!gated&&!PRODUCER_AUTOMATIC_RECOVERY.includes(recoveryClass))return 'owner';
  // Every restart opens the next epoch; a stop in the last epoch the cap allows can never be restarted (`restart` answers producer_chain_epoch_cap).
  if(Number.isInteger(caps.epochCap)&&Number.isInteger(epoch)&&epoch+1>caps.epochCap)return 'owner';
  if(recoveryClass==='authority')return 'eligible';
+ // The proof-gated stop is bounded by the epoch and attempt caps only: its restart needs fresh evidence, so the elapsed-time streak window does not apply.
+ if(gated)return Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts?'owner':'eligible';
  if(Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts)return 'owner';
  const streak=isTime(streakStartedAt)?streakStartedAt:at;
  if(Number.isFinite(caps.windowMs)&&isTime(streak)&&isTime(at)&&Date.parse(at)-Date.parse(streak)>=caps.windowMs)return 'owner';
