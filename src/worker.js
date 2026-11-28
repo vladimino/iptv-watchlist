@@ -2829,10 +2829,25 @@ async function observeUserRead(request,response){
  }catch{/* a log line is never part of the answer */}
  return response;
 }
+// AIR-648: the internal Film aggregate route. The Worker itself verifies the Access JWT through the verifier `/mcp` uses (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry) and the owner (`ADMIN_OWNER_EMAIL`),
+// the same two dashboard variables the other owner routes read, as defense in depth BEHIND the edge Access policy (which is unchanged and stays the primary control). Unconfigured is closed (503). The
+// only outbound read of this check is the Access signing-keys fetch of the verifier (auth only, never domain data). A refusal answers before the handler, so it reads no D1 and no R2; the handler
+// (`FilmAggregateRoute.handleFilmAggregateRoute`) is GET/HEAD only with one typed id, answers 405 to any other method before reading, and sets no-store on every answer.
+async function filmAggregateInternalRoute(request,env){
+ const refuse=(status,error)=>new Response(request.method==='HEAD'?null:JSON.stringify({error}),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
+ const owner=typeof env.ADMIN_OWNER_EMAIL==='string'?env.ADMIN_OWNER_EMAIL.trim().toLowerCase():'';
+ if(!owner||typeof env.ADMIN_ACCESS_AUD!=='string'||!env.ADMIN_ACCESS_AUD.trim())return refuse(503,'owner_authorization_not_configured');
+ const access=await mcpVerifyAccess(request,env,{audience:env.ADMIN_ACCESS_AUD});
+ if(!access.ok)return access.status===503?refuse(503,'owner_authorization_unavailable'):refuse(403,'forbidden');
+ if(!access.email||access.email.trim().toLowerCase()!==owner)return refuse(403,'not_owner');
+ return await FilmAggregateRoute.handleFilmAggregateRoute(request,env);
+}
 async function routeRequest(request,env,execution){
  const url=new URL(request.url);
  try{
  if(url.pathname==='/mcp')return await mcpRoute(request,env,execution);
+ // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate and the write fence below: a refused request (credential, method) must touch no storage at all.
+ if(url.pathname==='/api/internal/film-aggregate')return await filmAggregateInternalRoute(request,env);
  if(url.pathname.startsWith('/api/')){
   if(!env.BUCKET)return json({error:'Storage unavailable'},503);
   if(['POST','PUT'].includes(request.method)&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);

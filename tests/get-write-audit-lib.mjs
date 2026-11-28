@@ -20,6 +20,8 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {standins} from './local-standins.mjs';
 
 export const TEAM='https://audit-team.cloudflareaccess.com',AUD='c3'.repeat(32),SITE='https://iptv.vladimino.workers.dev';
+// AIR-648: the Access application and owner the Worker-side check of the internal Film aggregate route is configured with in the audit (the same `ADMIN_ACCESS_AUD` / `ADMIN_OWNER_EMAIL` the other owner routes read).
+export const ADMIN_AUD='d4'.repeat(32),OWNER='owner@example.test';
 const RSA={name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'};
 const encode=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
 
@@ -69,8 +71,12 @@ export function d1Shape(sql){
 export const normalizeSql=sql=>String(sql).replace(/'(?:[^']|'')*'/g,'?').replace(/\b\d+(?:\.\d+)?\b/g,'?').replace(/\s+/g,' ').trim().slice(0,260);
 
 // ---- instrumented bindings ----
+// AIR-648: `reads` records every ATTEMPT to read (get, head, list), recorded before the read runs, so a read the route catches and swallows is still seen; the route audit of the internal Film aggregate requires none.
 class AuditBucket extends MemoryBucket{
- constructor(snapshot){super();this.writes=[];for(const [key,item] of snapshot)this.objects.set(key,{text:item.text,customMetadata:{...item.customMetadata}});}
+ constructor(snapshot){super();this.writes=[];this.reads=[];for(const [key,item] of snapshot)this.objects.set(key,{text:item.text,customMetadata:{...item.customMetadata}});}
+ async get(key){this.reads.push('get:'+key);return super.get(key);}
+ async head(key){this.reads.push('head:'+key);return super.head(key);}
+ async list(options){this.reads.push('list:'+(options?.prefix??''));return super.list(options);}
  async put(key,body,options){const result=await super.put(key,body,options);this.writes.push('put:'+key);return result;}
  async delete(key){this.writes.push('delete:'+key);return super.delete(key);}
 }
@@ -150,6 +156,41 @@ export async function buildScenario(name){
  return {name,spec,dbFile,snapshot};
 }
 
+// ---- AIR-648: the seeded canonical Film world ----
+// The generic scenarios above leave the Film/Person authority on R2 and hold no canonical Film, so a request for the Film aggregate can only answer its `503 unavailable`. This world is D1 with the Film/Person
+// marker open on a verified baseline (the marker sequence the real authority accepts), every other domain the aggregate reads at its served state, and a handful of canonical Films that make every route-level
+// verdict reachable: found (`tmdb_5`, `l5`), redirected (`film:old:5`), absent (`tmdb_404`), conflict (`tmdb_7`, a trusted owner and a conflicting claim), unverified (`tmdb_9`, an untrusted claim only), retired (`tmdb_8`).
+// `open:false` is the same chain with nothing installed (the production state before the authority opens): every identity is `503 unavailable`. R2 is empty in both: the route must not read it.
+const FILM_AT='2026-11-25T10:00:00.000Z',FILM_RUN='run-1';
+const FILM_WORLD_OPEN=[
+ "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1",
+ "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
+ "UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1","UPDATE prediction_domain_authority SET mode='d1' WHERE id=1",
+ "UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",
+ `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('${FILM_RUN}','published','${FILM_AT}','${'a'.repeat(64)}','${FILM_AT}')`,
+ `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='${FILM_RUN}',generation=1 WHERE id=1`,
+ "UPDATE watchlist_authority SET mode='d1' WHERE id=1",
+];
+const filmRow=(id,claims=[])=>[`INSERT INTO film (id,contract_version,updated_at) VALUES ('${id}',1,'${FILM_AT}')`,`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${id}',1,'${FILM_AT}')`,
+ ...claims.map(([scheme,value,trusted=1,conflicting=0])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${id}','${scheme}','${value}',${trusted},${conflicting})`)];
+export async function buildFilmWorld({open=true}={}){
+ const dir=path.join(root,'s'+(scenarioCount++));fs.mkdirSync(dir);
+ const dbFile=path.join(dir,'template.sqlite'),db=d1Standin(dbFile);
+ for(const migration of migrations)db.sql(fs.readFileSync('migrations/'+migration,'utf8'));
+ if(open){
+  const statements=[...FILM_WORLD_OPEN,
+   ...filmRow('film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]),
+   ...filmRow('film:old:5'),`INSERT INTO film_redirect VALUES ('film:old:5','film:tmdb:5','${FILM_AT}')`,
+   ...filmRow('film:tmdb:7a',[['tmdb','7']]),...filmRow('film:tmdb:7b',[['tmdb','7',1,1]]),
+   ...filmRow('film:tmdb:9',[['tmdb','9',0]]),...filmRow('film:tmdb:8'),
+   `INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r0','film:tmdb:8','retire','l8','8','80','{}','${JSON.stringify({by:'owner',at:FILM_AT,source:'synthetic'})}','owner_request','{}','${FILM_AT}')`,
+  ];
+  for(const statement of statements)db.sql(statement);
+ }
+ db.sql('SELECT 1');
+ return {name:open?'film-world':'film-world-closed',spec:{label:open?'seeded canonical Film world, Film/Person d1/open on a verified baseline':'migrations only, Film/Person authority not open',d1:{mirrors:'none'},seeded:false},dbFile,snapshot:new Map()};
+}
+
 // ---- one request ----
 let probeCount=0;
 export function Probe(bundle){
@@ -157,39 +198,48 @@ export function Probe(bundle){
  const ready=(async()=>{
   const signing=await webcrypto.subtle.generateKey(RSA,true,['sign','verify']);
   certs.keys.push({...await webcrypto.subtle.exportKey('jwk',signing.publicKey),kid:'kid-1',alg:'RS256',use:'sig'});
-  const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],email:'owner@example.test',exp:now+36000,iat:now,nbf:now,iss:TEAM,sub:'owner-identity',type:'app'});
-  const signature=await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input));
-  return input+'.'+Buffer.from(signature).toString('base64url');
+  const sign=async(claims,kid='kid-1')=>{
+   const input=encode({alg:'RS256',kid,typ:'JWT'})+'.'+encode(claims);
+   const signature=await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input));
+   return input+'.'+Buffer.from(signature).toString('base64url');
+  };
+  const now=Math.floor(Date.now()/1000);
+  return {sign,mcp:await sign({aud:[AUD],email:OWNER,exp:now+36000,iat:now,nbf:now,iss:TEAM,sub:'owner-identity',type:'app'})};
  })();
- const jwt=()=>jwtPromise??=ready;
+ const jwt=async()=>(await (jwtPromise??=ready)).mcp;
+ // A signed Access assertion of the audit's own key; `claims` override the owner defaults (an expired `exp`, another `aud`, another `email`, a missing field with `undefined`).
+ const token=async(claims={})=>{const {sign}=await (jwtPromise??=ready);const now=Math.floor(Date.now()/1000);return sign(Object.fromEntries(Object.entries({aud:[ADMIN_AUD],email:OWNER,exp:now+36000,iat:now,nbf:now,iss:TEAM,sub:'owner-identity',type:'app',...claims}).filter(([,value])=>value!==undefined)));};
  const realFetch=globalThis.fetch;
  // One recorder for the whole run: every outbound request of every probe goes through it. Access signing keys are the MCP's own read and are not an effect.
  let current=null;
  globalThis.fetch=async(input,init)=>{
   const url=String(input instanceof Request?input.url:input),method=(input instanceof Request?input.method:init?.method)||'GET';
-  if(url===TEAM+'/cdn-cgi/access/certs')return Response.json(certs);
+  // The Access signing keys are the one outbound read of the Worker-side JWT check (auth only, no domain data): counted apart (`authFetches`), never a domain effect.
+  // Only a plain GET without a body to exactly this URL is the verifier's read; any other method or a body to the same URL is a domain-visible request and falls through to the recorder (AIR-648 review).
+  if(url===TEAM+'/cdn-cgi/access/certs'&&method==='GET'&&!(init?.body||input?.body)){if(current)current.authFetches++;return Response.json(certs);}
   if(current)current.fetches.push((init?.body||input?.body?method+'+body':method)+' '+url.replace(/\?.*$/,''));
   if(url.startsWith('https://api.themoviedb.org/3/movie/11'))return new Response('{"id":11}');
   return new Response('unexpected',{status:599});
  };
  const restore=()=>{globalThis.fetch=realFetch;};
  return {
-  restore,
+  restore,jwt,token,
   // `request` is a Request or [path, init]. Returns {status, ...effects}.
   // `handler` (AIR-648) replaces the Worker's dispatch with one handler of the bundle (a route that is not registered yet): same instrumented env, same effects, same classification.
-  async run(scenario,request,{mcp=null,handler=null}={}){
+  async run(scenario,request,{mcp=null,handler=null,env:extraEnv=null,headers=null}={}){
    // AIR-418: a probe that wrote nothing to D1 left its copy exactly as the template (no write statement seen and the file hash unchanged), so the next probe of
    // the same scenario uses that copy, and its sqlite process, again. Any D1 write, classified or not, retires the copy: the next probe starts from a new one.
    let live=scenario.live;
    if(!live){const fresh=path.join(root,'p'+(probeCount++)+'.sqlite');fs.copyFileSync(scenario.dbFile,fresh);live=scenario.live={file:fresh,hash:hashOf(fresh)};}
    const file=live.file,before=live.hash;
-   const effects={r2:[],d1:[],statements:[],fetches:[],background:0,dispatches:0,workflows:0,status:0};
+   const effects={r2:[],r2Reads:[],d1:[],statements:[],queries:0,dimensionReads:[],fetches:[],authFetches:0,background:0,dispatches:0,workflows:0,status:0};
    const bucket=new AuditBucket(scenario.snapshot);
-   const db=d1Standin(file,{onQuery:async text=>{const shape=d1Shape(text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(text));}},onBatch:async statements=>{for(const item of statements){const shape=d1Shape(item.text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(item.text));}}}});
+   const db=d1Standin(file,{onQuery:async text=>{effects.queries++;if(/film_dimension/i.test(text))effects.dimensionReads.push(String(text));const shape=d1Shape(text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(text));}},onBatch:async statements=>{for(const item of statements){effects.queries++;if(/film_dimension/i.test(item.text))effects.dimensionReads.push(String(item.text));const shape=d1Shape(item.text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(item.text));}}}});
    const stub={create:async()=>{effects.workflows++;return {id:'x'};},get:async()=>{effects.workflows++;return {status:async()=>({status:'running'})};}};
    const env={BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'test',EPG_XML_URL:'https://epg.test/guide.xml',LETTERBOXD_USERNAME:'tester',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,DISCOVERY_WORKFLOW:stub,EPG_WORKFLOW:stub,PRODUCER_WORKFLOW:stub};
    if(scenario.spec.d1){env.DB=db;env.EPG_CHECKPOINT_DB_OPTIONAL='standin';}
    else Object.assign(env,standins());
+   if(extraEnv)Object.assign(env,extraEnv);
    const execution={waitUntil:()=>{effects.background++;},exports:{DiscoveryContinuation:{fetch:async()=>{effects.dispatches++;return new Response('{}');}}}};
    current=effects;
    // The Worker logs a route error with console.error; the audit reads it as `routeErrors` and keeps the test output clean.
@@ -200,14 +250,14 @@ export function Probe(bundle){
      response=await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await jwt()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:mcp.method||'tools/call',...(mcp.method?{}:{params:{name:mcp.name,arguments:mcp.arguments||{}}})})}),env,execution);
     }else{
      const [pathname,init]=Array.isArray(request)?request:[request,{}];
-     const target=new Request(SITE+pathname,{method:'GET',...init});
+     const target=new Request(SITE+pathname,{method:'GET',...init,...(headers?{headers:{...(init?.headers||{}),...headers}}:{})});
      response=handler?await handler(target,env,execution):await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(target,env,execution);
     }
-    effects.status=response.status;
+    effects.status=response.status;effects.headers=Object.fromEntries(response.headers);
     try{effects.body=await response.clone().text();}catch{}
    }catch(error){effects.status=599;effects.error=String(error?.message||error).slice(0,120);}
    finally{current=null;console.error=logged;}
-   effects.r2=bucket.writes;
+   effects.r2=bucket.writes;effects.r2Reads=bucket.reads;
    const after=hashOf(file);
    effects.d1Changed=effects.d1.length===0&&after!==before;
    if(effects.d1.length||after!==before){scenario.live=null;for(const suffix of ['','-journal','-wal','-shm'])try{fs.rmSync(file+suffix,{force:true});}catch{}}
