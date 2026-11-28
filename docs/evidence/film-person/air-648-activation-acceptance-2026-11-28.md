@@ -21,23 +21,46 @@ The resolver refused any Film in the read-set without a `canonical_revision` row
 
 ## Live smoke (owner Access session, read-only, no mutation)
 
-| Case | Observed |
+The 10 428 Films without a revision row in the census are the **potentially affected cohort**, not executed requests: only the requests below were made. Labels are anonymized: **historical** (the Film of the original failure, which the Controller's bounded read showed with a Film row, one trusted claim and no revision row), **LID** (requested by its LID; whether it has a revision row was not read), **canonical alias** (requested by its `film:tmdb:` id; it resolved to the same display digest as the LID Film, so the same Film), **redirect** (a legacy Film id redirecting to a survivor). "Unrecorded" means the value was not retained, not that it was checked.
+
+### Per-case observations, first request of each (executor, owner Access session)
+
+`token` is shown as recorded by the smoke script, which only kept whether a token value was truthy: **it does not distinguish `token: null` (with `tokenStatus: "unavailable"`, which `history` sets) from a missing field.**
+
+| Case | HTTP, `cache-control`, latency | Verdict | display | watchlist | availability | personal | predictions | history | readiness |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| historical | 200, `no-store`, 3.9 s | `found` | `partial`, token present | `unknown`, token present; member and reason unrecorded | `present`, token present | `partial`, token present | `partial`, token present | `unavailable`, no truthy token | `displayReady` true; rule and the other two values unrecorded by the executor (the Controller's browser read of this Film recorded `catalogReady` `unknown` `metadata_unknown`, `predictionReady` `unknown` `prediction_unavailable`, `history_migration_pending`) |
+| LID | 200, `no-store`, 4.8 s | `found` | `partial`, token present | `unknown`, token present; a later request recorded member `unknown`, reason `unresolved_listed_ids` | `present`, token present | `present`, token present | `conflict`, token present | `limited`, no truthy token | `displayReady` true, rule D1; other values unrecorded |
+| canonical alias | 200, `no-store`, 4.1 s | `found` | `partial`, token present (digest equal to the LID case) | `unknown`, token present (digest equal to the LID case); member and reason unrecorded | `present`, token present (digest equal) | `present`, token present (digest equal) | `conflict`, token present (digest **differs** from the LID case) | `unavailable`, no truthy token | `displayReady` true; rule and other values unrecorded |
+| redirect | 200, `no-store`, 4.5 s | `redirected` | `present`, token present | `unknown`, token present; member and reason unrecorded | `present`, token present | `present`, token present | `present`, token present | `unavailable`, no truthy token | `displayReady` true; rule and other values unrecorded |
+
+All four carried the six sections and a `readiness` object. The whole-document digests of the sections are not published here; shortened digests were used only for equality between requests.
+
+### Refusals and methods
+
+| Request | Observed |
 | --- | --- |
-| Found by `tmdb_<n>` (historical Film without revision), found by LID, found by `film:tmdb:` id | `200`, `no-store`, identity `found`, all six sections and `readiness` present |
-| Redirected legacy Film id | `200`, identity `redirected`, six sections and readiness |
-| Unknown id | `404 absent`, identity only |
-| Malformed id, missing id, duplicate `id` | `400 invalid`, identity only, `no-store` |
-| `HEAD` of a found Film | `200`, empty body |
-| `POST` | `405`, `Allow: GET, HEAD` |
-| `GET`, `HEAD` and `POST` without an Access token | `302` to Access at the edge (the Worker is not reached) |
-| Latency, observed and not a threshold | found Films 3.9 to 4.8 s; refusals 70 to 800 ms |
-| Repeat, three requests each, for one historical Film, one LID Film and the redirected Film | every section digest and `readiness` identical (observed invariant). One earlier pair of requests for one Film showed a changed `predictions` token and `predictionReady`; the token is the prediction domain generation plus the digest of its pointer rows including `updatedAt`, so a pointer write between the two requests explains it, but no paired capture was taken, so that is a hypothesis |
+| Unknown id | `404`, `no-store`, `contract` and `identity` only, verdict `absent`; 0.8 s |
+| Malformed id, missing id, duplicate `id` | `400`, `no-store`, `contract` and `identity` only, verdict `invalid` |
+| `HEAD` of a found Film (with token) | `200`, received body length 0; `cache-control` and content type not recorded |
+| `POST` (with token) | `405`, `Allow: GET, HEAD`; `cache-control` not recorded |
+| `GET` without a token | `302` (the script followed no redirect); `cache-control` not recorded |
+| `HEAD` and `POST` without a token | `302`, status only (a separate `curl`); nothing else recorded |
 
-Per-case readiness and section statuses (sanitized): displayReady `true` (rule D1) for the found and redirected Films; `catalogReady` `unknown` (`metadata_unknown`); `predictionReady` `unknown` (`prediction_unavailable`); `history` `unavailable` (`history_migration_pending`) or `limited` for a Film whose legacy history is linkable; `availability` `present`; `watchlist` `unknown` with reason `unresolved_listed_ids` where unsettled admissions exist (a negative is never stated there); `display`, `personal` and `predictions` `partial`, `present` or `conflict` as the stored data dictates; every section carried a token except `history`.
+Refusals that reach the Worker were `no-store` where a header was recorded (the `404` and the three `400` cases). Latency is an observation, not a threshold. Refusals took 70 to 800 ms.
 
-## Readiness against the held prediction marker
+### Repeats
 
-At the time of the smoke the prediction domain marker writes were `held`. The contract then derives readiness rule P1, `predictionReady` `unknown` with `prediction_unavailable`, for **every** found or redirected Film, even where `prediction_film_diagnostics` reports `current` or `stale`. Comparing the aggregate's raw readiness booleans with the diagnostics is therefore not a valid parity check and is not a defect; the marker was not switched. The Controller read `prediction_film_diagnostics` for the same Films (all `200`, `atomic=false`, index agreed): one Film recorded fingerprint and prediction, `compatible`/`current`; two Films (a LID Film and the survivor of the redirect) `stale`/`profile_changed` with `film_features_unknown`; the legacy storage id of the redirected Film is separately `not_recorded` and is not its survivor.
+- **Stable repeats:** three consecutive requests each for the historical Film, the LID Film and the redirect: every section digest and the `readiness` digest were identical across the three. Observed invariant, not an atomic proof.
+- **One earlier pair (LID Film):** a first and second request differed in the `predictions` section (its `token`) and in `readiness` (`predictionReady`); every other section was equal. The values on each side and the readiness rule were not retained. The token is the prediction-domain generation plus the digest of its pointer rows (including `updatedAt`), so a pointer or generation movement between the two requests would be consistent with it; **without a paired capture that is a hypothesis, not a proven write.**
+
+### Contract expectation under a held marker (not an observation)
+
+While the prediction-domain marker writes are `held`, the contract derives readiness rule P1 (`predictionReady` `unknown`, `prediction_unavailable`) for every found or redirected Film, even where `prediction_film_diagnostics` reports `current` or `stale`. Only the historical Film's `predictionReady` was recorded as observed (by the Controller). For the other cases it is the contract's expectation. Comparing raw readiness booleans with the diagnostics is not a valid parity check and is not a defect; the marker was not switched.
+
+### Controller's diagnostics read of the same Films
+
+All `200`, `atomic=false`, index agreed: one Film recorded fingerprint and prediction, `compatible`/`current`; two Films (the LID Film and the survivor of the redirect) `stale`/`profile_changed` with `film_features_unknown`; the legacy storage id of the redirected Film is separately `not_recorded` and is not its survivor.
 
 ## Fresh readback after the smoke (Controller)
 
