@@ -190,6 +190,17 @@ export async function recoverChain(env,{chain,generation,at,nowMs}={}){
  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,',setParams:[],countField:'reopen_count'});
 }
 
+// AIR-698. A chain stopped `producer_identity_unresolved` (fail_closed) for the SAME published (P,g) may restart once the caller proved, with a fresh read-only sealed snapshot of exactly that
+// generation, that the identity blocker is gone. The restart is the ordinary fenced successor (`restart`: marker fence, authority pin, revision CAS, new epoch, epoch cap); it consumes one
+// recovery attempt of the existing cap and never resets a counter, so a blocker that keeps coming back ends `held` like any other recovery.
+export const IDENTITY_RECOVERY_CODE='producer_identity_unresolved';
+export async function recoverIdentityChain(env,{chain,generation,at,nowMs}={}){
+ if(chain.owner_state!=='stopped'||chain.stopped_by!==IDENTITY_RECOVERY_CODE||chain.recovery_class!=='fail_closed')return {state:'skip',chain};
+ if(Number(chain.input_generation)!==generation)return {state:'skip',chain};
+ if(chain.recovery_attempts>=CHAIN_RECOVERY_ATTEMPT_CAP)return {state:'held',chain};
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count'});
+}
+
 export async function yieldChain(env,{fence:f,revision,at}={}){
  requireFence(f,['chain']);
  const gate=await routeOf(env);

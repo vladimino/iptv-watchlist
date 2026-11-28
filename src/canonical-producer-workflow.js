@@ -11,7 +11,7 @@ import {
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,
- readChain,rebaseChain,recordHeldOutcome,recoverChain,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
+ readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration} from './canonical-producer-store.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
@@ -408,7 +408,15 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    const t=await relaunchChain(env,{chain,generation:g,at,nowMs:now});counts.relaunch++;await start(t);
   }else if(chain.owner_state==='complete'||chain.owner_state==='stopped'){
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
-   if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
+   if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
+    // AIR-698: bounded read-only probe of the same (P,g); only a fully resolved snapshot restarts the chain. Any other answer is a wait with no write.
+    const probe=await acquireSealedSnapshot(env,P,{previousIds:[]}).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
+    if(probe.ok&&Number(probe.generation)===g){
+     const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
+     if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});await start(t);}
+     if(t.state==='held')await held(chain);
+    }else counts.identityWait=(counts.identityWait||0)+1;
+   }else if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
     const t=await recoverChain(env,{chain,generation:g,at,nowMs:now});if(t.state==='pending'){counts.recover++;await start(t);}
     if(t.state==='held')await held(chain);
    }else{

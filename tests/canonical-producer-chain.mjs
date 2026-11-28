@@ -604,6 +604,47 @@ for(const [label,setup,expected] of [
  assert.equal(one(file,'SELECT COUNT(*) FROM watchlist_film'),0);
 }
 
+// ---- AIR-698: the hourly reconcile restarts a chain stopped `producer_identity_unresolved` only after a fresh read-only snapshot of the SAME (P,g) resolves.
+{
+ const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ const file=database();
+ sqlite(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+AT+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+empty+"','"+empty+"','"+AT+"')");
+ publish(file,['nobody'],{films:[{id:'nobody',title:'N'}]});
+ const created=[];
+ const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const stopped=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('16161616-1616-1616-1616-161616161616'):fn()},{hold:false});
+ assert.equal(stopped.code,'producer_identity_unresolved');
+ const base=Date.parse(AT)+3*3600000;
+ const state=()=>[one(file,'SELECT owner_state FROM canonical_producer_chain'),Number(one(file,'SELECT owner_epoch FROM canonical_producer_chain')),Number(one(file,'SELECT recovery_attempts FROM canonical_producer_chain'))];
+ const before=one(file,'SELECT revision FROM canonical_producer_chain');
+ for(let tick=0;tick<3;tick++){
+  const out=await reconcileProducerChain(env,{now:base+tick*3600000,hold:false});
+  assert.equal(out.recover,0,'still unresolved: no restart');
+  assert.equal(out.identityWait,1);
+ }
+ assert.deepEqual(state(),['stopped',1,0]);
+ assert.equal(one(file,'SELECT revision FROM canonical_producer_chain'),before,'no write while the blocker stands');
+ assert.equal(created.length,0);
+ addFilm(file,'film:tmdb:77');addClaim(file,'film:tmdb:77','nobody');
+ const out=await reconcileProducerChain(env,{now:base+4*3600000,hold:false});
+ assert.equal(out.identity,1);
+ assert.deepEqual(state(),['pending',2,1]);
+ assert.equal(one(file,'SELECT stopped_by FROM canonical_producer_chain'),null);
+ assert.equal(created.length,1);
+ const again=await reconcileProducerChain(env,{now:base+4*3600000,hold:false});
+ assert.equal(again.recover,0,'a pending successor is not restarted twice');
+ assert.equal(created.length,1);
+}
+// A stopped chain of another generation, a different stop code and an exhausted attempt count are never restarted by this path.
+{
+ const chain={owner_state:'stopped',stopped_by:'producer_identity_ambiguous',recovery_class:'fail_closed',input_generation:10,recovery_attempts:0};
+ assert.equal((await Chain.recoverIdentityChain({},{chain,generation:10,at:AT})).state,'skip');
+ const unresolved={...chain,stopped_by:'producer_identity_unresolved'};
+ assert.equal((await Chain.recoverIdentityChain({},{chain:{...unresolved,input_generation:9},generation:10,at:AT})).state,'skip');
+ assert.equal((await Chain.recoverIdentityChain({},{chain:{...unresolved,recovery_attempts:Fence.CHAIN_RECOVERY_ATTEMPT_CAP},generation:10,at:AT})).state,'held');
+}
+
 // ---- AIR-572 review P1: the identity proof is asserted INSIDE the write batch (a second SELECT is not enough). The race is injected exactly between the plan
 // and the first write batch by changing the claim / redirect through a wrapped D1 `batch`.
 {
