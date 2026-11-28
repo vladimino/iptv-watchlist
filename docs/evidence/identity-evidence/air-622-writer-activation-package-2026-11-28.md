@@ -70,3 +70,34 @@ The gap observed at 16:10 UTC (no operator) is closed by [#1103](https://github.
 ## Production permissions the GO must name
 
 Stage 1: `activate` and `drain_complete` of E2a; stage 2: the same for E2c; stage 3: the same for E2b; each serial, one command at a time, with its holdpoints and its no-deploy/no-schema/no-other-control hold, and only the recovery transitions the GO names. Read-only: the Workflow listing, deployments, D1 SELECT. **Not covered:** any pause or hold, a schedule or Task change, a flag, a manual Discovery/EPG/Letterboxd run, a lease reset, the new capture, the import, AIR-648 route activation.
+
+## Refreshed pins and drain-gate evidence method (read-only, 28 Nov 2026 about 20:15-20:25 UTC)
+
+Still **preparation only (L0 reads), no GO**. Every value below is a dated observation to be re-read at GO time; none replaces the fresh reads of each stage.
+
+| Item | Observation | Source and limit |
+| --- | --- | --- |
+| Checkout | `origin/main` = `fff17d0a` (#1105, AIR-697). The operator digest of the pinned files at this commit is unchanged: `e5b10e5cc8a5fedef00072ef647718ff9208f11fc57a8a97ac75ddd2a8eb755d` | `operatorSha256()` on the clean checkout; a later merge can change it |
+| Deployed | one deployment at 100%: `fca808a6-d048-492f-be41-3bff2539684c`, 19:45:48 UTC, version `020d3e6e-0312-4d47-bf5d-09d9af0c4669` (no. 1124), message "#1105". Previous: `cdf48d5a` (no. 1123, #1099 at 19:16:10), `a1456371` (1122), `69624977` (1121), `5f99a907` (1120, the operator #1103, 18:48:54) | Cloudflare deployments and versions GET. The id changes with every merge |
+| Compatible boundary | unchanged: `506105e8-f141-463a-9921-bf58c867e636` (no. 1052, 26 Nov 2026 07:46:08 UTC). Versions 1052 to 1124 are the linear `main` history after it | versions GET, `main` history |
+| Schema and control | schema 55; `identity_evidence_writer` 0 rows, `identity_evidence_writer_change` 0 rows: all three writers `off`, generation 0 | D1 SELECT, `rows_written` 0 |
+| Authority | Discovery `d1`/`open`, generation 346,025 (was 339,980 at 16:10 UTC: it advances while Discovery runs) | D1 SELECT |
+| Workflows | all six (`iptv-catalog-enrichment`, `iptv-letterboxd`, `iptv-prediction-start`, `iptv-producer`, `iptv-epg`, `iptv-discovery`): no instance in `running`, `queued`, `waiting`, `paused`, `waitingForPause` or `rollingBack` (every page read, no error) | instances listing GET at one instant |
+| Owner intents | 2 in total, both `receipt`, none `approved` or `running` | D1 SELECT |
+| Gap after the family (b) cohort | 3,970 `discovery_decision_history` rows written after 13:31:25.951 UTC, about 200 with payload status `verified` (approximate, from a JSON extraction); latest `written_at` 18:00:57 UTC. The 16:10 figure (57 and 18) is obsolete | D1 SELECT. The old candidate digest stays historical |
+
+### How each mandatory drain gate is evidenced (verified read shapes)
+
+1. **All nonterminal statuses:** `GET /accounts/{id}/workflows/{name}/instances?status=<s>&per_page=100&page=n` for each of the six Workflows and each of `running`, `queued`, `waiting`, `paused`, `waitingForPause`, `rollingBack`, until a page is short. An error or unknown status fails closed.
+2. **Version attribution:** every instance in the list and in `GET .../instances/{id}` carries `version_id`, the version the instance is bound to (observed, for example on a completed Discovery instance). A nonterminal instance whose `version_id` is not a version of the compatible set (no. 1052 and later) blocks; `created_on` is recorded but is **not** the proof. What `version_id` means for the version that executes later steps of a long instance is **not established by this report**: until it is confirmed (a Cloudflare documentation check or an instance that spans a deployment), an instance older than the `activate` commit is treated as unattributed and the stage waits for that single instance by id.
+3. **HTTP, scheduled and admin invocations:** the observability telemetry query (`POST .../workers/observability/telemetry/query`, `view: invocations`, an L0 read, shape in the cloudflare-observability-read skill) returns per invocation `$workers.scriptVersion.id`, `$workers.eventType` (observed: `scheduled`), `outcome` and `wallTimeMs`. Evidence for a stage: over the window from the `activate` commit time to the drain read, **no invocation ran a version outside the compatible set** and, over the window before `activate` that the owner chooses to bound, the **maximum observed `wallTimeMs`** is reported next to the supported Worker request limit, so an invocation that began before `activate` and could still be running is bounded by a stated number, not by elapsed time. Telemetry sampling or retention limits are stated in the evidence; an unreadable or truncated result fails closed.
+4. **Deployed contents:** the 100% deployment's version is read at that moment and must be a descendant of `506105e8` on `main` (the integration ancestry), with no deployment between the boundary and now whose version is outside the compatible set (the deployments listing above shows only `main` merges).
+5. **Pinned interval:** the deployment id read at `activate`, at the drain read and at `drain_complete` must be identical; otherwise the stage stops and is not re-pinned silently.
+
+### Permitted recovery transitions the owner is asked to name
+
+Per stage and writer: `deactivate` only for an orderly shutdown, an interrupted `pending` or a failed acceptance without a compatibility break; `break` with `breakFrom` = the real deployment timestamp of the rolled-back-to version only for a rollback to a version without the writer. Unknown write result: reconcile first from the complete change history and the exact attempted transition; no blind repeat. A retry or re-activation is a separate decision. No other transition (including `activate` of another writer inside a stage) is requested.
+
+### Request to the owner
+
+An L3 GO naming this staged plan (stage 1 E2a, stage 2 E2c, stage 3 E2b independent, holdpoints H1-H3, the merge hold per stage, the recovery transitions above) on the fresh pins of that moment. Not requested here: any pause, schedule or Task change, flag, manual run, lease reset, the fresh family (b) capture (separate Read GO after both Discovery writers are `on`, cohort not earlier than the later `bounds.readbackAt`), the import (separate digest-specific L3 GO).
