@@ -68,7 +68,9 @@ export const READ_ROWS_MAX=DEFAULT_CAPS.list;
 export const TEXT_VALUE_MAX=2048;
 const CHAR_BYTES=6;
 export const columnBytes=name=>CHAR_BYTES*(TEXT_VALUE_MAX+1)+name.length+8;
-export const docRowBytes=maxBytes=>CHAR_BYTES*maxBytes+700;
+// A document row carries the body, the BOUNDED metadata (the key projected to DOC_KEY_MAX+1 and the etag to DOC_ETAG_MAX+1 characters inside SQL) and the measure numbers.
+export const DOC_KEY_MAX=128,DOC_ETAG_MAX=64;
+export const docRowBytes=maxBytes=>CHAR_BYTES*(maxBytes+DOC_KEY_MAX+1+DOC_ETAG_MAX+1)+400;
 export const docBytes=(maxParts,maxBytes)=>maxParts*docRowBytes(Math.ceil(maxBytes/maxParts))+2;
 // The audited `SELECT *` shapes of the accepted capture (the tables it reads whole). Checked against the real schema by the test: a column added by a migration fails it and forces this list to be updated.
 export const TABLE_COLUMNS=Object.freeze({
@@ -132,6 +134,9 @@ function auditSelect(sql){
 // The catalog reader's title read (one Film by primary key): its three text columns are projected the same way.
 const TITLE_READ=/^SELECT f\.canonical_identity AS canonical_identity,f\.original_title AS original_title,m\.year AS year,\(SELECT d\.value FROM film_dimension d WHERE [\s\S]*\) AS title FROM film f LEFT JOIN film_metadata m ON m\.film_id=f\.id WHERE f\.id=\?$/;
 const auditStatement=sql=>TITLE_READ.test(sql)?{sql:sql.replace('f.canonical_identity AS','substr(f.canonical_identity,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('f.original_title AS','substr(f.original_title,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('(SELECT d.value FROM','(SELECT substr(d.value,1,'+(TEXT_VALUE_MAX+1)+') FROM'),rowBytes:2+3*columnBytes('title')+40}:auditSelect(sql);
+// The operator's document statement: the UNCHANGED shared atomic statement as a subquery, with the two unrestricted TEXT metadata columns (key, etag) projected inside SQL, so oversized metadata never leaves SQL.
+const OPERATOR_DOCUMENTS_SQL='SELECT substr(key,1,'+(DOC_KEY_MAX+1)+') AS key,parts,bytes,etags,substr(etag,1,'+(DOC_ETAG_MAX+1)+') AS etag,part,body FROM ('+BOUNDED_DOCUMENTS_SQL+')';
+const badMetadata=rows=>rows.some(row=>(typeof row.key==='string'&&row.key.length>DOC_KEY_MAX)||(typeof row.etag==='string'&&row.etag.length>DOC_ETAG_MAX));
 const overText=rows=>rows.some(row=>Object.values(row).some(value=>typeof value==='string'&&value.length>TEXT_VALUE_MAX));
 // The planner's document read, replaced by the accepted atomic statement (see BOUNDED_DOCUMENTS_SQL): over the caps the statement itself returns no body, so nothing oversized is ever materialized. It reserves the
 // SERIALIZED worst case of the parts it can return (escaping, key, etag and measure fields included).
@@ -141,10 +146,10 @@ async function readDocumentParts(inner,budget,key){
  const maxParts=link?LINK_DOCUMENT_MAX_PARTS:FACT_RECORD_MAX_PARTS,maxBytes=link?LINK_DOCUMENT_MAX_BYTES:FACT_RECORD_MAX_BYTES;
  const reserved=docBytes(maxParts,maxBytes);
  budget.reserve(maxParts,reserved);
- const rows=(await inner.prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify([key]),maxParts,maxBytes).all()).results;
+ const rows=(await inner.prepare(OPERATOR_DOCUMENTS_SQL).bind(JSON.stringify([key]),maxParts,maxBytes).all()).results;
  if(!Array.isArray(rows))throw new ReadStop('read_malformed');
  budget.rows(rows.length);budget.bytes(utf8(rows));
- if(utf8(rows)>reserved)throw new ReadStop('read_over_cap');
+ if(utf8(rows)>reserved||badMetadata(rows))throw new ReadStop('read_over_cap');
  if(!rows.length)return [];
  const head=rows[0];
  if(Number(head.parts)>maxParts||Number(head.bytes)>maxBytes)throw new ReadStop('read_over_cap');
@@ -160,10 +165,10 @@ export function boundedBinding(inner,budget){
   if(sql===BOUNDED_DOCUMENTS_SQL){
    const keys=JSON.parse(params[0]).length,maxParts=Number(params[1]),maxBytes=Number(params[2]),reserved=keys*docBytes(maxParts,maxBytes);
    budget.reserve(keys*maxParts,reserved);
-   const rows=(await inner.prepare(sql).bind(...params).all()).results;
+   const rows=(await inner.prepare(OPERATOR_DOCUMENTS_SQL).bind(...params).all()).results;
    if(!Array.isArray(rows))throw new ReadStop('read_malformed');
    budget.rows(rows.length);budget.bytes(utf8(rows));
-   if(utf8(rows)>reserved)throw new ReadStop('read_over_cap');
+   if(utf8(rows)>reserved||badMetadata(rows))throw new ReadStop('read_over_cap');
    return rows;
   }
   const tail=LIMIT_TAIL.exec(sql);

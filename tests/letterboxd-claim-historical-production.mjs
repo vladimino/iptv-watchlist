@@ -386,6 +386,25 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   await assert.rejects(boundedBinding(inner,budget).prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify(['letterboxd/facts/links.json']),LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES).all(),error=>error.code==='read_budget_exhausted');
   assert.equal(sent,0,'neither document read was sent');
  }
+ // An oversized etag (unrestricted TEXT) with a small body: the metadata is projected inside SQL, never leaves it, and is refused on EVERY operator document path; no claim, no receipt.
+ {
+  const file=world();
+  sqlite(file,"UPDATE ratings_document SET etag=replace(hex(zeroblob(500000)),'00','a') WHERE key='letterboxd/facts/links.json'");
+  const returned=[];
+  const inner=d1Standin(file);
+  const spy={prepare(sql){const prepared=inner.prepare(sql);return {bind(...params){const bound=prepared.bind(...params);return {text:bound.text,first:()=>bound.first(),all:async()=>{const result=await bound.all();returned.push(...(result.results||[]));return result;},run:()=>bound.run()};}};},batch:statements=>inner.batch(statements)};
+  const paths=[
+   ()=>boundedBinding(spy,newReadBudget(4)).prepare('SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part').bind('letterboxd/facts/links.json').all(),
+   ()=>boundedBinding(spy,newReadBudget(4)).prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify(['letterboxd/facts/links.json']),LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES).all(),
+  ];
+  for(const run of paths)await assert.rejects(run(),error=>error.code==='read_over_cap');
+  assert.ok(returned.length>0&&returned.every(row=>Object.values(row).every(value=>typeof value!=='string'||value.length<=Math.max(65,129))||typeof row.body==='string'),'what SQL returned');
+  assert.ok(returned.every(row=>typeof row.etag!=='string'||row.etag.length<=65),'the oversized etag never left SQL: at most 65 characters');
+  const dry=await dryRun({DB:d1Standin(file)},PAIRS);
+  assert.notEqual(dry.decision,'eligible');
+  const out=await applyHistorical({DB:d1Standin(file)},PAIRS,{expected:{filmPersonGeneration:2,ratingsGeneration:0,schemaVersion:1,ownerReviewGeneration:0,ownerReviewWrites:'open',count:4,digest:'a'.repeat(64)},confirmGo:true,requestId:'hist-request-5n'});
+  assert.equal(out.outcome,'refused');assert.deepEqual([trusted(file).length,receipts(file).length],[0,0]);
+ }
  // The whole operator on an exhausted shared envelope: a pre-reservation refusal leaves no claim and no receipt.
  {
   const file=world();
