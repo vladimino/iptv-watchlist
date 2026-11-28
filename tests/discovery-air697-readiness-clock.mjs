@@ -56,40 +56,72 @@ const showRows=()=>sql("SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
   assert.equal(showRows(),0);
 }
 
-// 2. The scheduler, for real. The Workflow record is persisted through the real authority (the way a finished Discovery run leaves it), terminal `complete`, same generation. The REAL fast-tick handler and the REAL hourly
-// reconcile of the built Worker read that persisted record, the published pointer and the admission gate; a recording binding sees every create. A manual chunk is not used.
+// 2. The scheduler, for real. The setup lease is released (an idle Discovery has none). The Workflow record and the continuation are persisted through the real authority as a finished run leaves them: terminal `complete`, same
+// generation. The VM clock is the test's clock (Date.now() inside the handlers is the same clock as `options.now`). The window is the 10 minutes 19:58 to 20:08 UTC, which contains the hourly tick at 20:00; the fast cron fires on
+// the even minutes. A recording binding sees every create. A manual chunk is not used. The clock is not "time elapsed after a Sync": it is a model of a window in which the scheduled handlers run.
+await Authority.releaseLease(env,env.discoveryLease);
+let clock=Date.parse('2026-11-29T19:58:00Z');
+const ClockDate=class extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
 const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});assert.equal(built.status,0,built.stderr);
 const source=fs.readFileSync('dist/server/index.js','utf8');
 const created=[];
 const binding={async create(request){created.push(request);return {id:request.id};},async get(){return {status:async()=>({status:'complete'})};}};
 const world={DB:env.DB,BUCKET:env.BUCKET,DISCOVERY_WORKFLOW:binding,TMDB_API_READ_ACCESS_TOKEN:'t',LETTERBOXD_USERNAME:'tester'};
-const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(){},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('x',{status:404})});
+const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date:ClockDate,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(){},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('x',{status:404})});
 vm.runInContext(source.replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 context.__env=world;
 const run=code=>vm.runInContext(code,context);
-const t0=Date.parse('2026-11-29T20:05:00Z');
+const json=value=>JSON.parse(JSON.stringify(value));
+const persistWorkflow=async record=>{const current=await run('DiscoveryAuthority.readWorkflow(__env)');const saved=await run('DiscoveryAuthority.writeWorkflow(__env,'+JSON.stringify(record)+','+JSON.stringify(current.etag)+')');assert.equal(saved.saved,true,JSON.stringify(saved));};
+const persistContinuation=async record=>{const current=await run('DiscoveryAuthority.readContinuation(__env)');const saved=await run('DiscoveryAuthority.writeContinuation(__env,'+JSON.stringify(record)+','+JSON.stringify(current.etag)+')');assert.equal(saved.saved,true,JSON.stringify(saved));};
+// The hourly tick records its own period report (AIR-410) on the workflow record; every other field must stay as persisted.
+const workflowOf=()=>json(sql("SELECT instance_id,programme_run_id,series,payload_json FROM discovery_workflow")).map(row=>{const payload=JSON.parse(row.payload_json);delete payload.report;if(payload.outbox!==undefined){assert.deepEqual(payload.outbox,[],'the hourly report leaves no pending outbox entry');delete payload.outbox;}return {...row,payload_json:undefined,payload};});
+const continuationOf=()=>json(sql("SELECT programme_run_id,payload_json FROM discovery_continuation"));
+const instance='discovery_'+RUN+'_0';
+const terminalWorkflow=reason=>({schemaVersion:1,programmeRunId:RUN,series:0,instanceId:instance,phase:'stopped',reason,updatedAt:'2026-11-29T19:50:00.000Z',waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null});
+const terminalContinuation={stage:'complete',reason:'complete',at:'2026-11-29T19:50:00.000Z',hopId:null,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN};
+
+// Healthy preconditions: the exact published pin, the open authority and no live lease, so a refusal below cannot be a broken harness.
+assert.equal(sql("SELECT programme_run_id AS r FROM published_epg_authority")[0].r,RUN);
+assert.equal(sql('SELECT expires_at FROM discovery_lease')[0].expires_at,0,'the setup lease is released: no live Discovery lease while idle');
+const slotsBefore=JSON.stringify(sql("SELECT film_id,channel_id,start_ms,end_ms,basis FROM published_epg_show"));
 for(const reason of ['complete','backlog_empty']){
-  const record={schemaVersion:1,programmeRunId:RUN,series:0,instanceId:'discovery_'+RUN+'_0',phase:'stopped',reason,updatedAt:new Date(t0).toISOString(),waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null};
-  const current=await run('DiscoveryAuthority.readWorkflow(__env)');
-  const saved=await run('DiscoveryAuthority.writeWorkflow(__env,'+JSON.stringify(record)+','+JSON.stringify(current.etag)+')');
-  assert.equal(saved.saved,true,'the terminal record is persisted through the real authority: '+JSON.stringify(saved));
-  const outcomes=[];
-  // The natural 10 minute window after the Sync: the fast cron (every two minutes) and the hourly tick at its minute.
-  for(const minute of [2,4,6,8,10]){
-    context.__now=t0+minute*MIN;
-    outcomes.push(JSON.parse(JSON.stringify(await run('reconcileDiscoveryRecovery(__env,{now:__now})'))));
+  await persistContinuation(terminalContinuation);
+  await persistWorkflow(terminalWorkflow(reason));
+  const workflowBefore=workflowOf(),continuationBefore=continuationOf();
+  const fast=[];
+  for(const minute of [-2,0,2,4,6,8,10]){
+    clock=Date.parse('2026-11-29T20:00:00Z')+minute*MIN;
+    const outcome=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
+    fast.push(outcome);
+    assert.equal(outcome.started,false,reason+' +'+minute+': '+JSON.stringify(outcome));
+    assert.equal(outcome.reason,'stopped',reason+' +'+minute+': the typed answer is the terminal stop, not a refusal or an error: '+JSON.stringify(outcome));
   }
-  const hourly=JSON.parse(JSON.stringify(await run('reconcileDiscoveryWorkflowAttempt(__env,{scheduled:true,now:'+(t0+10*MIN)+'})')));
-  assert.deepEqual(created,[],reason+': no Workflow instance is created by the fast ticks or the hourly reconcile inside 10 minutes: '+JSON.stringify({outcomes,hourly}));
-  for(const o of outcomes)assert.equal(o.started,false,reason+': '+JSON.stringify(o));
-  assert.equal(showRows(),0,'no assignment happened on its own');
+  clock=Date.parse('2026-11-29T20:00:00Z');
+  const hourly=json(await run('reconcileDiscoveryWorkflow(__env,{scheduled:true,now:'+clock+'})'));
+  assert.equal(hourly.started,false);assert.equal(hourly.reason,'stopped',reason+': the hourly reconcile answers the typed terminal stop: '+JSON.stringify(hourly));
+  assert.deepEqual(created,[],reason+': no Workflow instance was created inside the window');
+  assert.deepEqual(workflowOf(),workflowBefore,'the workflow record is unchanged apart from the hourly period report');
+  assert.deepEqual(continuationOf(),continuationBefore,'the continuation is unchanged');
+  assert.equal(JSON.stringify(sql("SELECT film_id,channel_id,start_ms,end_ms,basis FROM published_epg_show")),slotsBefore,'no slot row was written');
   assert.equal(decisionRow(),decisionBefore,'the decision is untouched');
-  const out=await card();
-  assert.equal(out.doc.films[0].scheduleKnown,false,'the Watchlist card stays truthfully unknown through the whole window');
+  assert.equal((await card()).doc.films[0].scheduleKnown,false,'the Watchlist card stays unknown through the window');
 }
 
-// 3. If the guarded same-generation replay is legitimately reached, it assigns the slot with no TMDB call and no EPG generation move, and the read-time join shows it. Idempotent.
+// Positive control through the SAME handlers: a runnable state (a non-terminal stop whose recovery is due, and a continuation that says continue) makes the fast tick hand over and create exactly one instance. A harness that
+// cannot start anything would fail here.
 {
+  await persistContinuation({stage:'paused',reason:'epg_committed',at:'2026-11-29T19:50:00.000Z',hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
+  await persistWorkflow({...terminalWorkflow('step_failure'),recovery:{attempts:1,reason:'step_failure',at:'2026-11-29T19:40:00.000Z',dueAt:'2026-11-29T19:45:00.000Z',quarantined:false}});
+  clock=Date.parse('2026-11-29T20:02:00Z');
+  const outcome=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
+  assert.equal(created.length,1,'a runnable state starts exactly one instance through the same fast tick: '+JSON.stringify(outcome));
+  assert.equal(outcome.started,true,JSON.stringify(outcome));
+}
+
+// 3. If the guarded same-generation replay is legitimately reached, it assigns the slot with no TMDB call and no EPG generation move, and the read-time join shows it. A legitimate lease is reacquired for it.
+{
+  env.discoveryLease=null;const lease2=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease2.lease;
   const replay=await Authority.replayUnassignedSlots(env,{},{lease:env.discoveryLease});
   assert.equal(replay.outcomes.assigned,1,JSON.stringify(replay.outcomes));
   assert.deepEqual(sql("SELECT film_id,basis FROM published_epg_show"),[{film_id:'tmdb_1515392',basis:'discovery'}]);
@@ -97,7 +129,11 @@ for(const reason of ['complete','backlog_empty']){
   assert.deepEqual(out.joined,['WnpI']);assert.equal(out.doc.films[0].shows.length,1);
   assert.equal(sql("SELECT generation FROM published_epg_authority")[0].generation,GENERATION);
   assert.equal(decisionRow(),decisionBefore,'the replay never writes the decision');
-  assert.equal((await Authority.replayUnassignedSlots(env,{},{lease:env.discoveryLease})).outcomes.assigned,0,'replay is idempotent');
+  const slotRows=()=>JSON.stringify(sql("SELECT film_id,channel_id,start_ms,end_ms,basis FROM published_epg_show"));
+  assert.deepEqual(JSON.parse(slotRows()),[{film_id:'tmdb_1515392',channel_id:'c',start_ms:item.shows[0].start,end_ms:item.shows[0].end,basis:'discovery'}],'the exact slot coordinates');
+  const rowsBefore=slotRows();
+  assert.equal((await Authority.replayUnassignedSlots(env,{},{lease:env.discoveryLease})).outcomes.assigned,0,'replay assigns nothing more');
+  assert.equal(slotRows(),rowsBefore,'the assigned rows are unchanged by a second replay');
 }
 
 console.log('discovery-air697-readiness-clock ok');
