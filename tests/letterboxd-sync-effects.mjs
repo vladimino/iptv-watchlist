@@ -64,6 +64,25 @@ const pendingOf=async env=>(await WatchlistD1.pendingEffects(env)).effects;
  // O3: nothing here touched a Film, a show or a rating: the only collaborators called were facts, retention (transitions) and the lookup queue.
  assert.deepEqual([...new Set(kinds)].sort(),['enqueue','facts','retain']);
 }
+// 1c. AIR-697: `only` applies just scan_facts of the promoted version and stops without failure at the next effect; the later full drain finishes the rest in order.
+{
+ const {db}=open(),env={DB:db};
+ await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
+ await publish(env,[film(0),film(1),film(9)],'s2','2026-11-21T15:40:00.000Z');
+ const {log,writers}=deps();
+ const repo=watchlistRepository(WatchlistD1,{epochGuard:()=>['INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]],effectWriters:writers});
+ const first=await repo.drainEffects(ctx(env),{now:1,only:['scan_facts']});
+ assert.deepEqual(first,{drained:true,held:'retention'});
+ assert.deepEqual(log.map(x=>x[0]),['facts'],'only the facts of the oldest version were applied');
+ assert.deepEqual((await pendingOf(env)).map(e=>e.version+':'+e.effect).slice(0,2),['1:retention','1:removal_enqueue']);
+ // replay is idempotent: a second facts-only drain applies nothing more
+ assert.deepEqual(await repo.drainEffects(ctx(env),{now:2,only:['scan_facts']}),{drained:true,held:'retention'});
+ assert.equal(log.filter(x=>x[0]==='facts').length,1);
+ // the unrestricted drain still completes everything in order
+ assert.deepEqual(await repo.drainEffects(ctx(env),{now:3}),{drained:true});
+ assert.equal((await pendingOf(env)).length,0);
+ assert.equal(log.filter(x=>x[0]==='facts').length,2);
+}
 // 2. Holds: each hold leaves the effect pending and is retried; nothing is marked done without a receipt.
 {
  const mk=async()=>{const {db}=open(),env={DB:db};await publish(env,[film(0),film(1)],'s1','2026-11-21T09:40:00.000Z');await publish(env,[film(0)],'s2','2026-11-21T15:40:00.000Z');return env;};
