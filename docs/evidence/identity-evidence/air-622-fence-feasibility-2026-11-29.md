@@ -1,25 +1,30 @@
 # AIR-622: offline feasibility of the commit-time fence mechanism on SQLite, 29 Nov 2026
 
-**Offline only** (Node 22 `node:sqlite`, in-memory database, no network, no credential, no production read or write). It tests the SQLite transactional mechanism that D1 shares (a `BEFORE INSERT` trigger that raises aborts the statement and, in a transaction, the batch; a trigger body can delete a row). It is a mechanism check, **not** a test of the delivered writers and **not** proof of the production invariant. Context: [Proposed ADR 0227](../../adr/0227-commit-time-compatibility-fence-for-identity-evidence-writers.md) (not accepted).
+**Offline only.** Runnable: `node docs/evidence/identity-evidence/air-622-fence-feasibility-2026-11-29.mjs` (real SQLite through the `sqlite3` CLI with `PRAGMA foreign_keys=ON`, the suite's D1 stand-in; no network, no credential, no production access; the script asserts every result below and exits non-zero otherwise). It checks the **mechanism**, not the delivered writers, and it is **not D1 certification**: the project has no Miniflare or workerd harness, and a scratch D1 database would be a production-account write that is not authorized. Context: [Proposed ADR 0227](../../adr/0227-commit-time-compatibility-fence-for-identity-evidence-writers.md) (not accepted).
 
-## Model
+## Mechanism
 
-Tables `ctl` (writer, state, generation), `ev` (evidence keys), `wit` (witness: key, writer, `effect_key` UNIQUE, `control_generation`, `mode`, two evidence key columns), `hist` (observation key, revision, writer; primary key on both). One trigger on `hist`, for writer `resolver_chunk` while `discovery_decision` is `pending` or `on`: it raises unless a witness exists whose `effect_key` equals `observation_key:revision:writer`, whose `control_generation` equals the control row's, and whose mode is `exempt` or whose evidence keys exist in `ev`; then it **deletes that witness inside the trigger** (consumption is the database's, not the writer's cleanup).
+- A **witness** table whose `unconsumed` column carries `CHECK(unconsumed=1)` and `REFERENCES guard(id) DEFERRABLE INITIALLY DEFERRED`, with `guard` kept empty. A witness row therefore violates a foreign key at all times, and SQLite checks a deferred violation **at COMMIT**: any transaction that ends with a witness row fails and rolls back. (Suggested by the independent review of #1118; the first draft's final Worker assertion was not a database invariant.)
+- The boundary trigger raises unless a witness with the exact effect tuple exists, then **deletes it inside the trigger**. The effect is an exact column tuple (`c1..c4`, no delimiter-joined string and no hash function): for a history insert `(observation_key, revision, writer, payload_json)`; for a claim `(film_id, value, json tmdb of provenance_json, '')`.
+- Boundaries: `hist` insert routed by the `writer` column with each control writer consulted independently; `fei` (the `film_external_id` shape) insert with `scheme='letterboxd'` and `provenance_json.source='ratings_alias_bridge'`; a gate trigger on the change table that raises unless the pinned trigger definitions (exact `sqlite_master.sql` text) exist.
 
-## Observed results
+## Observed (the script prints exactly these)
 
-| Case | Result |
+| Result | Case |
 | --- | --- |
-| Old-shape batch, no witness, writer `pending` | ABORT, no `hist` row |
-| Compatible batch (evidence, witness, history) | COMMIT; witness consumed by the trigger (0 left) |
-| Replay of the same effect without a new witness | ABORT |
-| Witness of another effect | ABORT |
-| Witness naming a missing evidence key | ABORT |
-| Witness with a stale control generation | ABORT |
-| Owner-writer history row while only `discovery_decision` is `pending` | COMMIT (independent control states) |
-| Unrelated writer (`catalog_policy_exclude`) | COMMIT (not gated) |
-| Witness inserted by a batch that ran no guarded statement | COMMIT, **the witness survives** |
+| ABORT | old history batch, no witness, writer `pending` (no row written) |
+| COMMIT | compatible batch (evidence, witness, history); the witness is consumed |
+| ABORT at COMMIT (FOREIGN KEY) | witness inserted, no guarded statement (the orphan) |
+| ABORT at COMMIT (FOREIGN KEY) | the same orphan together with an unrelated write |
+| ABORT | replay without a new witness; a witness for another payload; a stale control generation; a missing evidence key |
+| COMMIT | owner step with E2c `off` and policy writer (not gated) |
+| ABORT / COMMIT | owner step with E2c `on`: no witness aborts; two keys present commits; a missing second key aborts |
+| ABORT | old claim batch (scheme `letterboxd`, bridge provenance) with no witness; a claim witness for another film |
+| COMMIT | compatible rooted and rootless claims; another external-id writer (other provenance source); receipt-only settlement `pending` to `applied` (not gated) |
+| COMMIT / ABORT | activation row with the pinned trigger definitions commits; after a same-name trigger with another body, or removal, it aborts |
 
-## Consequence for the design
+## Residual assumptions (not shown by this run)
 
-Single use and atomic consumption are achievable in the database. The last row is the real limit: a witness inserted without its guarded statement survives a committed batch, so the delivery must bind a witness to its exact effect (including the content hash) and generation, and the same batch must end with an assertion that its own witness was consumed, which makes that batch abort instead of leaving an orphan. Code that predates the fence cannot create witnesses at all, so it can neither authorize itself nor leave one. A defect in fence-aware code is a separate risk, bounded by that exact binding, the unconsumed-witness assertion and an operator STOP when the witness table is not empty at readback.
+1. D1 runs a `batch` as one SQLite transaction and honours a schema-level `DEFERRABLE INITIALLY DEFERRED` foreign key: the D1 documentation states that outstanding foreign key violations fail the transaction at its end ([foreign keys](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)), but this exact schema form is not verified on D1 here. **Offline implementation acceptance must run it on the project's D1 stand-in and, as a separate owner-authorized step, on a scratch D1 database before any apply.**
+2. Statements that discard deferred violations (`PRAGMA defer_foreign_keys = off` in the same batch) are not used by any fence-aware path; code that predates the fence cannot know the witness table.
+3. If assumption 1 failed on D1, the smallest safe alternative is a witness-less boundary: a per-batch generation bump of the control row inside the guarded statements (compare-and-swap on `identity_evidence_writer.generation` in the trigger), which consumes a unique token without a surviving row; it needs its own feasibility run.
