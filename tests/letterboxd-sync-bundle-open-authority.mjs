@@ -189,5 +189,22 @@ assert.equal(filmCount(), filmsBeforeD + 4, 'one Film per recovered id, no dupli
   assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.stop], [4, 0, 'drained']);
 }
 
+// E. Enrichment eligibility and wake of a fresh Watchlist admission (AIR-697 third slice). Production has the Catalog Enrichment control active with the `rated` scope. A Watchlist admission writes the same
+// `film_rated_admission` receipt as a rated one, so the Film is covered by the active scope: an `admitted` signal (source `rated`) is armed in the admission commit, it is RUNNABLE, and the post-commit causal wake
+// (`wakeEnrichment` -> `hasRunnable` -> `kick`) creates the drainer instance in the SAME slot, without waiting for the 15 minute reconcile cron. Only the Workflow binding is a recorder; the signal, the guard and the wake are real.
+{
+  const at = '2026-11-29T20:50:00.000Z';
+  const sql = `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${at}','air-697-test');INSERT INTO catalog_enrichment_scope (scope,activated,enabled,cutoff_at,bootstrap_state,revision,updated_at) VALUES ('rated',1,1,'2026-11-28T00:00:00.000Z','done',1,'${at}');`;
+  const r = sqliteSync(['-bail', file], {input: sql}); assert.equal(r.status, 0, r.stderr);
+}
+const enrichmentWf = {created: [], instances: new Map(), async create({id, params}) { this.created.push({id, params}); this.instances.set(id, true); }, async get(id) { if (!this.instances.has(id)) throw new Error('not found'); return {sendEvent: async () => {}}; }};
+env.CATALOG_ENRICHMENT_WORKFLOW = enrichmentWf;
+addFilm('N1', 'n-one', '8001', 'N One', 2026);
+list = [...list, 'N1'];
+const enrichmentSlot = await slot(T('2026-11-30T02:30:00Z'));
+assert.equal(enrichmentSlot.result.reason, 'complete');
+assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE lid='N1'"), [{lid: 'N1', state: 'resolved'}], 'the new id is identified in its slot');
+assert.deepEqual(rows("SELECT kind,source,cause_ref,state FROM enrichment_signal WHERE subject='tmdb:8001' AND kind='admitted'"), [{kind: 'admitted', source: 'rated', cause_ref: 'film_rated_admission', state: 'pending'}], 'the admission arms a runnable rated signal for the new Film');
+assert.equal(enrichmentWf.created.length, 1, 'the causal wake started the enrichment drainer in the same slot, not the reconcile cron');
 
 console.log('letterboxd-sync-bundle-open-authority ok');
