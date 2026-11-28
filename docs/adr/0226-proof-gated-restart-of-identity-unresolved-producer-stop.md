@@ -1,9 +1,9 @@
 # ADR 0226: A producer chain stopped `producer_identity_unresolved` is restarted only after a proof, within the existing bounds
 
-**Status:** Proposed  
-**Original decision date:** pending Product Owner disposition  
+**Status:** Accepted (option A)  
+**Original decision date:** 2026-11-28  
 **Recorded at:** 2026-11-28  
-**Approval source:** not documented (the owner disposition is required before merge)  
+**Approval source:** [Product Owner final disposition, relayed by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1104#issuecomment-7245657776)  
 **Related work:** [AIR-698](https://trello.com/c/8JP73qby), [PR #1104](https://github.com/vladimino/iptv-watchlist/pull/1104)  
 **Supersedes:** None  
 **Superseded by:** None (qualifies [ADR 0141](0141-producer-workflow-chain-protocol.md) D3R/I-24/T-39 and [ADR 0208](0208-producer-outcome-events-delivery-store.md) decision 3 for one code)
@@ -21,7 +21,7 @@
 
 Not decided: other stop codes, partial-plan recovery (AIR-699), serving SLA (AIR-697), any production operation. Merging does not itself restart production; the first natural tick after deploy may, and that activation needs its own owner GO.
 
-**Owner choice inside this decision:** the elapsed-time recovery window (24 h) is deliberately not applied to this code (point 3). The alternative is to apply it as for `transient` (a chain unresolved for more than 24 h would then need an owner action even after the identity resolves). Recommendation: no window, because the restart needs new proof and the attempt and epoch caps already bound it.
+**Owner decision (option A, 2026-11-28):** the elapsed 24 h recovery window does not apply to this code; all other recovery classes keep their contract. Fresh proof for the exact published (P,g), sync-owned membership, the existing fences, the five-attempt and 64-epoch caps stay mandatory; no counter reset or blind retry. Option B (apply the window, owner action after expiry) was not chosen. This is the ADR decision, not production activation approval.
 
 ## Alternatives considered
 
@@ -39,7 +39,7 @@ Code only; no schema, data, flag or Task change. Reverting code does not revert 
 
 ## Evidence
 
-- **Original decision:** pending owner
+- **Original decision:** [owner disposition, 2026-11-28](https://github.com/vladimino/iptv-watchlist/pull/1104#issuecomment-7245657776)
 - **Implementation:** [PR #1104](https://github.com/vladimino/iptv-watchlist/pull/1104)
 - **Dated verification:** not recorded (offline tests only)
 - **Uncertainty:** natural-run behaviour on production

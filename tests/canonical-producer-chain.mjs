@@ -10,7 +10,7 @@ import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {reconcileProducerChain,acquireSealedSnapshot,runProducerWorkflow,PRODUCER_DELIVERY_HOLD,HELD_BY_DELIVERY} from '../src/canonical-producer-workflow.js';
 import {producerRequestId} from '../src/canonical-producer-adapters.js';
-import {runEpgProducerPass} from '../src/canonical-producer-driver.js';
+import {runEpgProducerPass,readCanonicalFreshness} from '../src/canonical-producer-driver.js';
 import * as Store from '../src/canonical-producer-store.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-chain-'));
@@ -675,7 +675,15 @@ for(const [label,setup,expected] of [
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
  assert.equal(one(file,"SELECT pass_state FROM canonical_producer_run WHERE origin='epg'"),'passed');
  assert.equal(one(file,"SELECT source_generation||'|'||applied_generation FROM canonical_producer_run WHERE origin='epg' AND pass_state='passed'"),P+':10|'+P+':10','the recovered pass is claimed for exactly P:g');
- assert.equal((await Store.epgRunForGeneration(env,{sourceGeneration:P+':10'})).pass_state,'passed','canonical freshness answers the recovered generation');
+ assert.equal((await Store.epgRunForGeneration(env,{sourceGeneration:P+':10'})).pass_state,'passed');
+ const freshness=await readCanonicalFreshness(env,{publishedGeneration:P+':10'});
+ assert.equal(freshness.freshness,'current','the recovered generation is canonical-current');
+ const receiptState=()=>one(file,"SELECT COUNT(*)||'|'||COALESCE(SUM(attempts),0)||'|'||COALESCE(MAX(updated_at),'') FROM canonical_write_receipt");
+ const receiptsBefore=receiptState();
+ const repeat=await reconcileProducerChain(env,{now:base+9*3600000,hold:false});
+ assert.deepEqual([repeat.launched,repeat.takeover,repeat.relaunch,repeat.reopen,repeat.recover,created.length],[0,0,0,0,0,1],'a repeat tick on the complete chain starts nothing');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:P+':10'})).freshness,'current');
+ assert.equal(receiptState(),receiptsBefore,'a repeat tick leaves the receipts untouched');
  assert.ok(Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg'"))>0&&Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg' AND state<>'applied'"))===0,'every receipt of the recovered pass is applied');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='passed'")),1);
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='stopped'")),1,'the earlier stop row is untouched');
