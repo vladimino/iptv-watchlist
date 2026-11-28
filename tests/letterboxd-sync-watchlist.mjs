@@ -65,6 +65,14 @@ function repo(over={}){
  const failed=await step({resolved:0,pending:null,error:'identity_check_failed'});
  assert.deepEqual([failed.more,failed.reason,failed.pending],[false,'identity_check_failed',null],'an error ends it and leaves the pending total unknown');
  assert.equal((await step({resolved:0,pending:null,error:true})).reason,'admission_failed');
+ // an unknown pending total is an explicit typed stop, whatever progress the step made (never `drained`, never a bare `more: false`)
+ const unk=await step({resolved:2,pending:null,terminal:0,counts:c({moved:2})});
+ assert.deepEqual([unk.more,unk.reason,unk.pending,unk.resolved],[false,'pending_unknown',null,2]);
+ // the final authoritative read is passed through; unreadable is null
+ const withStatus=W.watchlistPhase({repository:repo({admissionStatus:async()=>({pending:0,overdue:0,overdueUnknown:0})}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'});
+ assert.deepEqual(await withStatus.admissionStatus(ctx),{pending:0,overdue:0,overdueUnknown:0});
+ assert.equal(await W.watchlistPhase({repository:repo({admissionStatus:async()=>{throw new Error('d1');}}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).admissionStatus(ctx),null);
+ assert.equal(await W.watchlistPhase({repository:repo(),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).admissionStatus(ctx),null,'no repository projection: unknown');
  // a throwing admission step is a typed stop, never an exception; an absent step is a typed stop too
  const thrown=await W.watchlistPhase({repository:repo({admitNew:async()=>{throw new Error('d1');}}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx);
  assert.deepEqual([thrown.more,thrown.reason,thrown.pending],[false,'admission_failed',null]);

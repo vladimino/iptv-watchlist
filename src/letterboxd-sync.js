@@ -173,25 +173,34 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt}) {
 
 // AIR-599 / ADR 0207 decision 4b: the slot record keeps the admission step's per-class counts (checked, transport-retained, not now, gone, definite, at the cap, `cap_refused`,
 // `backlog_full`, rows pending longer than the report age). The Event payload is unchanged.
-const admissionSummary = admission => admission && typeof admission === 'object' ? {resolved: admission.resolved ?? null, pending: admission.pending ?? null, terminal: admission.terminal ?? null, error: admission.error ? String(admission.error).slice(0, 60) : null, counts: admission.counts && typeof admission.counts === 'object' ? admission.counts : null, ...(Number.isInteger(admission.steps) ? {steps: admission.steps} : {}), ...(admission.stop ? {stop: String(admission.stop).slice(0, 60)} : {})} : null;
+const admissionSummary = admission => admission && typeof admission === 'object' ? {resolved: admission.resolved ?? null, pending: admission.pending ?? null, terminal: admission.terminal ?? null, error: admission.error ? String(admission.error).slice(0, 60) : null, counts: admission.counts && typeof admission.counts === 'object' ? admission.counts : null, ...(Number.isInteger(admission.steps) ? {steps: admission.steps} : {}), ...(admission.stop ? {stop: String(admission.stop).slice(0, 60)} : {}), ...(admission.readback ? {readback: String(admission.readback).slice(0, 20)} : {}), ...(admission.observation ? {observation: String(admission.observation).slice(0, 20)} : {})} : null;
 // AIR-697 (review of PR #1101): the slot keeps ONE honest aggregate of every admission step of the run (the in-phase step and the continuation), not the first step's counts. Counters are summed; the gauges (`overdue`,
 // `overdueUnknown`) and `pending` are the values read after the LAST step, never added, and an unread value stays unknown (`null`) instead of keeping a stale number; `stop` records why the run stopped admitting
 // (`drained`, `no_progress`, `transport`, a step's own error code, `step_failed`, `step_cap`, `deadline`). Nothing is rolled forward as succeeded that a step did not observe.
 const ADMISSION_GAUGES = new Set(['overdue', 'overdueUnknown']);
-export function aggregateAdmission(initial, steps, stop) {
+export function aggregateAdmission(initial, steps, stop, final) {
   const base = initial && typeof initial === 'object' ? initial : null;
-  if (!steps.length) return stop ? {...(base || {resolved: null, pending: null, terminal: null, error: null, counts: null}), steps: 0, stop} : base;
-  let resolved = Number(base?.resolved) || 0, terminal = Number(base?.terminal) || 0, error = base?.error || null;
+  if (!steps.length && !stop && final === undefined) return base;
+  if (!base && !steps.length) return {resolved: null, pending: null, terminal: null, error: null, counts: null, steps: 0, stop: stop || null, readback: 'none', observation: 'partial'};
+  let resolved = Number(base?.resolved) || 0, terminal = Number(base?.terminal) || 0, error = base?.error || null, partial = !base?.counts;
   const counts = {...(base?.counts || {})};
-  let pending = base?.pending ?? null;
   for (const item of steps) {
     resolved += Number(item?.resolved) || 0;
     terminal += Number(item?.terminal) || 0;
-    if (item?.counts && typeof item.counts === 'object') for (const [key, value] of Object.entries(item.counts)) if (typeof value === 'number') counts[key] = ADMISSION_GAUGES.has(key) ? value : (Number(counts[key]) || 0) + value;
-    pending = Number.isFinite(item?.pending) ? item.pending : null;
+    if (item?.counts && typeof item.counts === 'object') for (const [key, value] of Object.entries(item.counts)) { if (typeof value === 'number' && !ADMISSION_GAUGES.has(key)) counts[key] = (Number(counts[key]) || 0) + value; }
+    else partial = true;
     if (item?.reason && !['drained', 'no_progress', 'transport'].includes(item.reason)) error = item.reason;
   }
-  return {resolved, pending, terminal, error, counts, steps: steps.length, ...(stop ? {stop} : {})};
+  // The pending total and the gauges are READ values, never sums and never carried over: the authoritative final read of the ledger when there is one (null when it was unreadable), else what the last step itself read
+  // (null when that step could not say). A previous value is never presented as the final one.
+  const last = steps.length ? steps[steps.length - 1] : base;
+  const lastCounts = last?.counts && typeof last.counts === 'object' ? last.counts : null;
+  const known = value => Number.isFinite(value) ? value : null;
+  let pending;
+  if (final !== undefined) { pending = final ? known(final.pending) : null; for (const key of ADMISSION_GAUGES) counts[key] = final ? known(final[key]) : null; }
+  else { pending = known(last?.pending); for (const key of ADMISSION_GAUGES) counts[key] = known(lastCounts?.[key]); }
+  const readback = final === undefined ? 'last_step' : final ? 'ledger' : 'unreadable';
+  return {resolved, pending, terminal, error, counts, steps: steps.length, ...(stop ? {stop} : {}), readback, observation: readback === 'unreadable' || partial || pending === null ? 'partial' : 'complete'};
 }
 // AIR-697 (review of PR #1101): the continuation starts only from the actual outcome of the admission step that already ran: never after an error or a transport stop (the shared cooldown may be off or observing, so
 // the next due batch would meet the same upstream at once), and only when that step durably moved rows or, as a bounded explicit recovery, when the facts were missing at admission time (the early facts step failed)
@@ -201,6 +210,7 @@ export function continuationGate(initial, facts, effects) {
   if (initial.error) return {go: false, reason: String(initial.error === true ? 'admission_failed' : initial.error).slice(0, 60)};
   const counts = initial.counts && typeof initial.counts === 'object' ? initial.counts : {};
   if ((Number(counts.transport) || 0) > 0) return {go: false, reason: 'transport'};
+  if (!Number.isFinite(initial.pending)) return {go: false, reason: 'pending_unknown'};
   if (initial.pending === 0) return {go: false, reason: 'drained'};
   const durable = (Number(initial.resolved) || 0) + (Number(initial.terminal) || 0) + (Number(counts.moved) || 0) > 0;
   const recovery = facts?.drained === false && effects?.drained === true;
@@ -711,12 +721,13 @@ export async function run(env, payload, step, hooks = {}) {
   if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && watchlist.outcome === 'committed') {
     effectsResult = await step.do(nameOf('effects'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
   }
-  // AIR-697: the admission ledger continues in the SAME run, as bounded durable steps. One admission step resolves at most three ids; without this a backlog (a mixed bulk, a slot with more than three new films)
-  // would wait for the next six-hour slot. It starts only through `continuationGate` (the actual outcome of the step that already ran), continues only while a step durably moved rows and rows remain, and is bounded by
+  // AIR-697: the admission ledger continues in the SAME run, as bounded durable steps. One admission step resolves at most three ids; without this a slot with more than three new films would
+  // wait for the next six-hour slot. It starts only through `continuationGate` (the actual outcome of the step that already ran), continues only while a step durably moved rows and rows remain, and is bounded by
   // the existing step cap and the slot deadline. Every step result is kept and aggregated into the slot summary with the reason it stopped. It never changes an Event outcome and never delays the close past the deadline.
   let admissionStop = null;
   const admissionSteps = [];
-  if (isPort(ports.watchlist) && typeof ports.watchlist.continueAdmission === 'function' && ['committed', 'no_change'].includes(watchlist.outcome)) {
+  const admissionRan = isPort(ports.watchlist) && ['committed', 'no_change'].includes(watchlist.outcome);
+  if (admissionRan && typeof ports.watchlist.continueAdmission === 'function') {
     const gate = continuationGate(watchlist.admission, watchlist.facts, effectsResult);
     if (!gate.go) admissionStop = gate.reason;
     else {
@@ -726,11 +737,17 @@ export async function run(env, payload, step, hooks = {}) {
         const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
         if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
         admissionSteps.push(result);
-        if (result.more !== true) { admissionStop = result.reason || 'drained'; break; }
+        // Every stop has a typed reason: a step that neither continues nor says why is not "drained".
+        if (result.more !== true) { admissionStop = result.reason || 'unclassified'; break; }
       }
     }
   }
-  const watchlistFinal = admissionStop ? {...watchlist, admission: aggregateAdmission(watchlist.admission, admissionSteps, admissionStop)} : watchlist;
+  // The final authoritative read of the ledger (pending total and gauges after every settlement); unknown (null) when it cannot be read, never a previous value. One small read.
+  let finalStatus;
+  if (admissionRan && watchlist.admission && typeof watchlist.admission === 'object' && typeof ports.watchlist.admissionStatus === 'function') {
+    finalStatus = await step.do(nameOf('admission-status'), () => ports.watchlist.admissionStatus(ctx).then(r => r ?? null).catch(() => null)).catch(() => null);
+  }
+  const watchlistFinal = admissionRan && (admissionStop || finalStatus !== undefined) ? {...watchlist, admission: aggregateAdmission(watchlist.admission, admissionSteps, admissionStop, finalStatus)} : watchlist;
   // Phase 3. Operational only: it never changes an Event outcome and never creates a third Event.
   const reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
   // The AIR-361 contract is complete only when the run ended, which phase 3 does; either phase may hand it over.

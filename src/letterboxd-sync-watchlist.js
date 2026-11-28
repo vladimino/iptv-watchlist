@@ -83,8 +83,14 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const resolved = Number(out?.resolved) || 0, terminal = Number(out?.terminal) || 0;
       const pending = Number.isFinite(out?.pending) ? out.pending : null;
       const durable = resolved + terminal + (Number(counts?.moved) || 0) > 0;
-      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === 0 ? 'drained' : !durable ? 'no_progress' : null;
-      return {more: reason === null && pending > 0, ...(reason ? {reason} : {}), resolved, terminal, pending, counts};
+      // An unknown pending total is an explicit typed stop: it is never read as "drained", whatever progress the step made.
+      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === null ? 'pending_unknown' : pending === 0 ? 'drained' : !durable ? 'no_progress' : null;
+      return {more: reason === null, ...(reason ? {reason} : {}), resolved, terminal, pending, counts};
+    },
+    // The final authoritative read of the ledger (the pending total and the overdue gauges after every settlement), or null when it is unreadable. Read only.
+    async admissionStatus(ctx) {
+      if (!repository || typeof repository.admissionStatus !== 'function') return null;
+      return repository.admissionStatus(ctx, {now: ctx.now()}).catch(() => null);
     },
     async run(ctx) {
       const at = () => new Date(ctx.now()).toISOString();

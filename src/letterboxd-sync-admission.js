@@ -15,6 +15,18 @@ const SLUG = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]{1,200})\/$/;
 // failed, a row an owner changed meanwhile and a not-now answer leave the same rows due and add nothing. The Workflow's continuation relies on it as its proof of progress.
 const emptyCounts = () => ({moved: 0, checked: 0, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 0, overdue: 0, overdueUnknown: 0, rowChanged: 0});
 
+// AIR-697 (review of PR #1101): the FINAL state of the ledger as the slot reports it, read once after every admission step of the run. The step itself reads its gauges (`overdue`, `overdueUnknown`) and the pending
+// total BEFORE it settles its rows, so a row it resolved (or an owner changed meanwhile) would leave an apparently drained slot reporting work that no longer exists. This is the same bounded read the step uses
+// (`dueAdmissions` with one row, no writer, no guard needed): -> {pending, overdue, overdueUnknown} with a value `null` where the ledger did not answer it, or `null` when the ledger is unreadable (unknown, never a previous value).
+export function admissionStatusStep({repository}) {
+  return async (ctx, {now = ctx.now()} = {}) => {
+    const read = await repository.dueAdmissions(ctx.env, {now, limit: 1, overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()}).catch(() => null);
+    if (!read || read.ok !== true) return null;
+    const known = value => Number.isFinite(value) ? value : null;
+    return {pending: known(read.pending), overdue: known(read.overdue), overdueUnknown: known(read.overdueUnknown)};
+  };
+}
+
 export function admissionStep({repository, identity, epochGuard, fenceEnv = env => env}) {
   return async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}) => {
     const guards = typeof epochGuard === 'function' && Number.isInteger(ctx?.epoch) ? [epochGuard(ctx.epoch)] : null;

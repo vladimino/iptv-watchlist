@@ -8,7 +8,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as WatchlistD1 from '../src/watchlist-d1.js';
-import {admissionStep,STEP_LIMIT,AGE_REPORT_MS} from '../src/letterboxd-sync-admission.js';
+import {admissionStep,admissionStatusStep,STEP_LIMIT,AGE_REPORT_MS} from '../src/letterboxd-sync-admission.js';
 import {effectWriters} from '../src/letterboxd-sync-effects.js';
 
 const AGE_KEEP=WatchlistD1.LIMITS.keepSnapshots;
@@ -54,6 +54,29 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const idle=identity({entries:{f0:{reason:'unavailable',class:'not_now',attempts:null}}});
  const none=await step(env,idle);
  assert.equal(none.counts.moved,0,'only a not-now answer: nothing moved');assert.equal(none.resolved,0);
+}
+// 0b. AIR-697 (review of PR #1101, second round): the step reads its gauges and the pending total BEFORE it settles its rows. The final authoritative read of the real ledger afterwards does not report a row the step
+// just resolved: a drained slot reports neither pending nor overdue work. An unreadable ledger is unknown (null), never a previous value.
+{
+ const {db}=open(),env={DB:db};
+ await publish(env,[film(0)],'old','2026-11-01T09:40:00.000Z');   // older than the report age
+ const id=identity({labels:['f0']});                                // the check verifies it: resolved
+ const out=await step(env,id);
+ assert.equal(ledger(db).f0.state,'resolved');
+ assert.deepEqual([out.resolved,out.counts.overdue],[1,1],'the step itself still read the overdue gauge before it settled the row');
+ const status=admissionStatusStep({repository:WatchlistD1});
+ assert.deepEqual(await status(ctx(env)),{pending:0,overdue:0,overdueUnknown:0},'the final read does not report the resolved overdue row');
+ // a row still pending and overdue is reported by the same read
+ await publish(env,[film(0),film(1)],'new','2026-11-02T09:40:00.000Z');
+ assert.deepEqual(await status(ctx(env)),{pending:1,overdue:1,overdueUnknown:0});
+ // unreadable: null, never a number
+ assert.equal(await status({...ctx(env),env:{DB:null}}),null);
+ assert.equal(await admissionStatusStep({repository:{dueAdmissions:async()=>{throw new Error('d1');}}})(ctx(env)),null);
+ assert.equal(await admissionStatusStep({repository:{dueAdmissions:async()=>({ok:false,reason:'unavailable'})}})(ctx(env)),null);
+ assert.deepEqual(await admissionStatusStep({repository:{dueAdmissions:async()=>({ok:true,rows:[],pending:2,overdue:null,overdueUnknown:undefined})}})(ctx(env)),{pending:2,overdue:null,overdueUnknown:null},'a value the ledger did not answer is unknown');
+ // it writes nothing
+ const before=JSON.stringify(db.sql('SELECT lid,state,attempts,next_retry_at,last_reason FROM watchlist_admission_pending ORDER BY lid'));
+ await status(ctx(env));assert.equal(JSON.stringify(db.sql('SELECT lid,state,attempts,next_retry_at,last_reason FROM watchlist_admission_pending ORDER BY lid')),before);
 }
 // 1. Promotion puts every added id in the ledger once; the step takes at most three, oldest first, with the slug of the member URL.
 {

@@ -155,6 +155,7 @@ const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM let
   const sum = summaryOf(multi.started.slot);
   assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.terminal, sum.admission.steps, sum.admission.stop], [5, 0, 0, 1, 'drained'], 'five resolved in total (three in the first step, two in the continuation), nothing left, and why it stopped');
   assert.deepEqual([sum.admission.counts.checked, sum.admission.counts.moved, sum.admission.counts.resolved, sum.admission.counts.transport], [5, 5, 5, 0], 'the counters are summed over both steps, not the first step\'s');
+  assert.deepEqual([sum.admission.readback, sum.admission.observation], ['ledger', 'complete'], 'pending and the gauges are the final authoritative read of the ledger');
   assert.deepEqual(sum.facts, {drained: true});
   const event = JSON.parse(rows("SELECT payload_json AS p FROM letterboxd_slot_event WHERE slot_key='" + multi.started.slot + "' AND type='watchlist'")[0].p);
   assert.ok(!('admission' in event) && !('facts' in event), 'the Event payload is unchanged');
@@ -186,5 +187,6 @@ assert.equal(filmCount(), filmsBeforeD + 4, 'one Film per recovered id, no dupli
   const sum = summaryOf(recovery.started.slot);
   assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.stop], [4, 0, 'drained']);
 }
+
 
 console.log('letterboxd-sync-bundle-open-authority ok');
