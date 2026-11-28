@@ -72,9 +72,9 @@ export function writePrivate(destination,text){
  const flags=fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|(fs.constants.O_NOFOLLOW||0);
  let fd;
  try{fd=fs.openSync(destination,flags,0o600);}catch{throw new ControlledError('private_output_unavailable');}
- try{fs.fchmodSync(fd,0o600);fs.writeSync(fd,text);}
- catch{throw new ControlledError('private_output_unavailable');}
- finally{fs.closeSync(fd);}
+ try{fs.fchmodSync(fd,0o600);const bytes=Buffer.from(text,'utf8');let offset=0;while(offset<bytes.length){const written=fs.writeSync(fd,bytes,offset,bytes.length-offset);if(!(written>0))throw new Error('short write');offset+=written;}}
+ catch{try{fs.closeSync(fd);fd=null;fs.unlinkSync(destination);}catch{/* the exclusively created, incomplete file could not be removed */}throw new ControlledError('private_output_unavailable');}
+ finally{if(fd!==null)fs.closeSync(fd);}
 }
 
 // Defense in depth below the AIR-647 counted database (which already refuses anything but a single SELECT): the TRANSPORT refuses any request body that is not one SELECT

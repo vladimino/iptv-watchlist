@@ -119,10 +119,12 @@ export function createD1Adapter({target,databaseId,fetchImpl=fetch,retries=4,sle
    return results[0]?.results||[];
   },
   // A read whose answer MUST carry a result array: a response without one is an error, never an empty table (the window operator's reads; `all` turns it into []).
-  async allStrict(sql,params=[]){
+  // `exact` (the family (b) dry run, AIR-622): the answer must be exactly ONE statement result that states `success: true` and carries the rows array.
+  async allStrict(sql,params=[],{exact=false}={}){
    if(state.buffer)throw new Error('Read inside the import transaction');
    stats.reads++;
    const results=await query(renderSql(sql,params)+';');
+   if(exact&&(results.length!==1||results[0]?.success!==true))throw new D1Error('statement','A read response was not exactly one successful statement result');
    if(!results[0]||!Array.isArray(results[0].results))throw new D1Error('statement','A read response carried no result rows array');
    return results[0].results;
   },
