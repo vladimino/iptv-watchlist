@@ -22,7 +22,10 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
       try { const state = await WatchlistD1.readAuthority(ctx.env); return {ready: state?.state === 'd1' && state.writes === 'open'}; } catch { return {ready: false}; }
     },
     // The pending causal effects, oldest version first, each applied by its writer and then marked done with the receipt. A failure is counted and holds the drain.
-    async drainEffects(ctx, {now}) {
+    // AIR-697: `only` (an array of effect names) applies just those effects, in the same oldest-version-first order, and stops WITHOUT failure at the first pending effect that is not listed
+    // (`{drained: true, held: <effect>}`). The Workflow uses it to apply `scan_facts` of the snapshot it just promoted BEFORE the admission step, which needs the facts of a new id; `retention` and
+    // `removal_enqueue` keep their place after the slot's Event is recorded (the removal hand-over needs that Event). Without `only` the behaviour is unchanged.
+    async drainEffects(ctx, {now, only = null}) {
       const g = guards(ctx);
       if (!g) return {drained: false, code: 'epoch_guard_absent'};
       for (let pass = 0; pass < 8; pass++) {
@@ -30,6 +33,7 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
         if (!pending.ok) return {drained: false, code: 'effects_unreadable'};
         const next = pending.effects[0];
         if (!next) return {drained: true};
+        if (Array.isArray(only) && !only.includes(next.effect)) return {drained: true, held: next.effect};
         const writer = effectWriters[next.effect];
         if (typeof writer !== 'function') return {drained: false, code: 'effect_writer_absent'};
         let receipt;

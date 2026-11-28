@@ -89,6 +89,11 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       let committed;
       try { committed = await repository.commitScan(ctx, {members: scanned.members, scan: {scanId: ctx.runId + ':watchlist', slotKey: ctx.slotKey, runId: ctx.runId, observedAt: at()}}); }
       catch (error) { await attempt('error', String(error?.code || 'commit_failed').slice(0, 60)); return {done: true, outcome: 'error', at: at(), reason: String(error?.code || 'commit_failed').slice(0, 60)}; }
+      // AIR-697 / ADR 0186 decision 1: the facts of the snapshot just promoted are applied BEFORE admission. The identity check of a new id needs its fact record (`own.factKey`); without it the check
+      // answers `not_now` with no attempt and the id would wait for the next slot. Only `scan_facts` is applied here; retention and the removal hand-over stay after the slot's Event (`afterRecorded`).
+      // A failure here is not fatal: the admission step then answers `not_now` for the ids that lack facts, and `afterRecorded` retries the same idempotent effect.
+      let facts = null;
+      if (committed.outcome === 'committed' && typeof repository.drainEffects === 'function') facts = await repository.drainEffects(ctx, {now: ctx.now(), only: ['scan_facts']}).catch(() => ({drained: false, code: 'effects_failed'}));
       // Admission of new ids is a separate, bounded, deduplicated step: its failure never undoes the committed snapshot (decision 5).
       let admission = null;
       if (typeof repository.admitNew === 'function') admission = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
