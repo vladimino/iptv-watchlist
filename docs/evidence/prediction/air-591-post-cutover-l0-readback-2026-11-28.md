@@ -39,7 +39,7 @@ Source: the `counts` and `stopReason` of each `prediction_run` document with `co
 | `6661f72a` | complete / `manifest_spent` | 5 | 5 | 0 | 0 | 0 |
 | `5908baa8` | complete / `manifest_spent` | 5 | 5 | 0 | 0 | 0 |
 
-Sum of `created` is 22 and equals the 22 `prediction_pointer` rows with `updated_at` from 2026-11-28T18:58:00Z (first 19:02:52Z, last 21:04:45Z); there are 0 pointer rows between 24 Nov 09:08 UTC and 18:58 UTC on 28 Nov. A `complete` status can carry item failures: `5354fd9c` is `complete` with 2 failed of 2 and committed nothing. So the observed state is: 22 predictions created in 6 runs with a count that agrees with the pointer table; 1 run with only failures; 1 `partial`/`api_error` run with no result.
+Sum of `created` is 22 and equals the 22 `prediction_pointer` rows with `updated_at` from 2026-11-28T18:58:00Z (first 19:02:52Z, last 21:04:45Z); there are 0 pointer rows between 24 Nov 09:08 UTC and 18:58 UTC on 28 Nov. A `complete` status can carry item failures: `5354fd9c` is `complete` with 2 failed of 2 and committed nothing. So the observed state is: 22 predictions created by five successful creation runs out of six `complete` (seven terminal) runs, with a count that agrees with the pointer table; one `complete` run with only failures; one `partial`/`api_error` run with no result. The count agreement is aggregate only, not per-film durable content proof.
 
 Not shown by this pass, and open: that each created pointer is a durable, correct commit of the submitted result (content digest against the submitted body), recalculated and already-current counts on a comparable cohort, recovery, source and manifest reproducibility, exactly-once of the Events, the cause of the failures and of the `api_error`, and prediction quality. The per-run count agreement is an aggregate consistency check, not proof of those.
 
@@ -71,7 +71,7 @@ Contracts checked on current `main`: [read side effects](../../reference/api/rea
 
 Executable plan once the session is signed in (GET only, no cursor beyond paging):
 
-1. `GET /api/events`, pages newest first back to 24 Nov 09:07 UTC. Compare against D1 `prediction_event_outbox` rows (`delivered`, 933 at this readback): every delivered row's `journalKey` has exactly one item in the journal, no item for a `superseded` or absent row, and no duplicate terminal Event per run.
+1. Events parity, on one bounded cohort. Take a settled snapshot of D1 `prediction_event_outbox` at a fixed upper cutoff T (a time after the last run is terminal and no row is `pending`, read once), and the cohort of rows whose original event `at` lies in [2026-11-24T09:08:00Z, T], excluding the 851 delivered rows imported at the cutover (08:22 UTC on 24 Nov, [AIR-554 evidence](air-554-cutover-2026-11-24.md)) and any pre-cutover residual; the outbox keeps history indefinitely, so the window, not the table, defines the cohort. Page `GET /api/events` newest first from T back to the window start and keep only prediction events covered by the aux outbox contract (kinds `stop`, `skipped` and the other outbox kinds), by deterministic event identity and journal key, never every journal item of other domains. Forward check: each `delivered` cohort row has exactly one journal item with its journal key and original `at`. Reverse anti-join: each in-scope journal item has a cohort row. Treatment: `superseded` rows have no journal item and are expected; `skipped` attempts and historical starts are counted by kind, not treated as missing; a delivery landing after T is reported as concurrent, not as a mismatch; a duplicate terminal Event per run is a finding. Older imported-history parity (the 851 rows) is a separate check with its own window and limitations, if the owner puts it in scope.
 2. `GET /api/enrichment/runs` and `GET /api/enrichment/status`: for the seven runs above the published `created`, `failed` and `pending` equal the document counts in the table, and the last run matches `enrichment_status`.
 3. `GET /api/enrichment/view`: the 22 created films appear with the pointer's `predicted_rating`; no read of the frozen R2 families is needed for this.
 4. Record the result in a dated evidence file with the query predicates; any difference stays an open finding, not a fix inside the read.
@@ -85,7 +85,7 @@ Executable plan once the session is signed in (GET only, no cursor beyond paging
 
 | Criterion | Status |
 | --- | --- |
-| Marker `d1`, generation 2, no pending or quarantined outbox rows, no `prediction_aux_*` log event since 24 Nov | Observed (this page) |
+| Marker `d1`, generation 2, no pending or quarantined outbox rows, no `prediction_aux_*` log event in the window from 24 Nov 09:08 UTC | Observed (this page) |
 | Natural production runs on D1 reaching completion | Observed: 6 `complete` runs since 18:58 UTC on 28 Nov (one with only failures), 1 `partial`; earlier days only `interrupted` |
 | Durable prediction commit | Partly observed: 22 created equals 22 pointer rows; content digest, recalculated/already-current, recovery, source/manifest reproducibility, exactly-once and quality not demonstrated |
 | Events exactly-once semantics and Results/Events parity | Open: the routes are audited read-only; waits only for the owner's Access sign-in, plan above |
@@ -93,4 +93,4 @@ Executable plan once the session is signed in (GET only, no cursor beyond paging
 | Legacy aux R2 retirement PR | Not started: waits for the owner's acceptance of functional and performance acceptance |
 | R2 read-only credential revocation, disposition of the private captures and frozen R2 objects | Open, owner actions, unchanged |
 
-Next step by the card: accumulate natural runs; repeat this readback for a larger clean cohort and add the missing measures; the owner decides the Events/Results parity route.
+Next step by the card: accumulate natural runs; repeat this readback for a larger clean cohort and add the missing measures. The parity routes are selected (read-only GETs above); what is needed is the owner's Access sign-in for the session, not a route choice. This record implies no owner acceptance and no retirement authorization.
