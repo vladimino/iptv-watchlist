@@ -417,21 +417,40 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  sqlRun("UPDATE watchlist_authority SET generation=generation-1;");
  assert.equal(snapshot(),before,'the route and the whole walk changed nothing');
 }
+// 8d. AIR-697: the incident shape on the REAL adapters. A snapshot adds a NEW id; the fact record of that id does not exist before the scan. After the phase run alone (afterRecorded NOT called yet) the real
+// facts store already holds it, so the admission step's identity check finds `own.factKey` for the new id instead of answering `not_now`/`unavailable` with no attempt until the next slot.
+{
+ list=['f0','f1','f2','f9','n1'];   // one addition, no removal
+ context.__env=env;
+ const before=await run("LetterboxdFacts.diaryLinks(__env,['n1']).then(m=>({has:m.has('n1'),factKey:m.get('n1')?.factKey||null}))");
+ assert.equal(before.factKey,null,'the new id has no fact record (no factKey) before the scan: the incident precondition');
+ const out=await ports.watchlist.run({env,slotKey:'2026-11-23T1030',runId:'air697',epoch:1,now:()=>T('2026-11-23T10:40:00Z'),deadline:T('2026-11-23T15:00:00Z')});
+ assert.equal(out.outcome,'committed');
+ const after=await run("LetterboxdFacts.diaryLinks(__env,['n1']).then(m=>({has:m.has('n1'),factKey:m.get('n1')?.factKey||null}))");
+ assert.ok(after.factKey,'right after the phase run, before the effects drain after the Event, the new id carries the factKey the identity check requires');
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE lid='n1'")[0].n,1,'the new id is in the admission ledger');
+ // the rest of the version follows the Event exactly as the Workflow does it; the facts effect already done is not applied twice
+ const rest=await ports.watchlist.afterRecorded({env,slotKey:'2026-11-23T1030',runId:'air697',epoch:1,now:()=>T('2026-11-23T10:41:00Z'),deadline:T('2026-11-23T15:00:00Z')});
+ assert.equal(rest.drained,true);
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,0);
+}
 // 9. Review (stale writer): the owner closes admission WHILE an effect's side effect is in flight. A new promotion leaves effects pending; then the real facts module is made to flip the mode between the effect's
 // entry and its commit. The commit goes through the fenced env, so the stale writer changes NOTHING (the ratings documents are byte-identical), no effect receipt is recorded, and the effect stays pending.
 {
  list=['f0','f1','f2','f8'];
- const promoted=await ports.watchlist.run({env,slotKey:'2026-11-23T0430',runId:'promote',epoch:1,now:()=>T('2026-11-23T03:40:00Z'),deadline:T('2026-11-23T09:00:00Z')});
- assert.equal(promoted.outcome,'committed','a new promotion (its effects are not applied yet)');
- const pendingBefore=db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n;
- assert.ok(pendingBefore>=1,'the promotion left causal effects pending');
  const docs=()=>JSON.stringify(db.sql("SELECT key,part,etag FROM ratings_document ORDER BY key,part"));
  const before=docs();
  let flipped=0;
  context.__flipMode=()=>{flipped++;const r=sqliteSync(['-bail',file],{input:"UPDATE letterboxd_sync_mode SET mode='switching', target='external', from_mode='cloudflare', epoch=epoch+1;"});if(r.status!==0)throw new Error(r.stderr);};
  run("(()=>{const original=LetterboxdFacts.applyWatchlistScan;LetterboxdFacts.applyWatchlistScan=async(e,a)=>{__flipMode();return original(e,a);};})()");
+ // AIR-697: the facts of a new promotion are applied inside the phase run (before admission), so the stale writer is met there first.
+ const promoted=await ports.watchlist.run({env,slotKey:'2026-11-23T0430',runId:'promote',epoch:1,now:()=>T('2026-11-23T03:40:00Z'),deadline:T('2026-11-23T09:00:00Z')});
+ assert.equal(promoted.outcome,'committed','the promotion itself is committed; a stale facts effect never fails the phase');
+ assert.equal(flipped,1,'the mode flipped between the facts effect entry and its commit');
+ const pendingBefore=db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n;
+ assert.ok(pendingBefore>=1,'the promotion left causal effects pending (the stale facts effect recorded no receipt)');
+ assert.equal(docs(),before,'ZERO stale mutations inside the phase: no ratings document changed');
  const drain=await ports.watchlist.afterRecorded({env,slotKey:'2026-11-23T0430',runId:'stale',epoch:1,now:()=>T('2026-11-23T03:50:00Z'),deadline:T('2026-11-23T09:00:00Z')});
- assert.equal(flipped,1,'the mode flipped between the effect entry and its commit');
  assert.equal(drain.drained,false,'the stale step applied nothing');
  assert.equal(docs(),before,'ZERO stale mutations: no ratings document changed');
  assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,pendingBefore,'no receipt was recorded for the stale effect');

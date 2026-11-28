@@ -491,12 +491,15 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  const slot=(n)=>({env:made.env,epoch:1,now:()=>NOW+n*6*3600000,slotKey:'slot'+n,runId:'run'+n,deadline:NOW+n*6*3600000+60000});
  const keep=[...all.filter(i=>i>TOTAL-KEEP),...Array.from({length:40},(_,i)=>TOTAL+1+i)];       // 1001 removed (lb1..lb1001), 40 added
  page={films:keep.map(i=>({id:'lb'+i,title:'Film '+i,year:2000+(i%100),url:'https://letterboxd.com/film/film-'+i+'/'})),total:keep.length,next:null};
+ executed.length=0;
  const first=await phase.run(slot(1));
  assert.equal(first.outcome,'committed');assert.equal(first.removedCount,1001);assert.equal(first.addedCount,40);assert.equal(first.removed.length,1001,'the slot Event keeps every removed film');
+ // AIR-697: the facts of the new snapshot are applied inside the phase, before admission; nothing else is (retention and the removal hand-over wait for the slot Event)
+ assert.deepEqual(executed,['scan_facts'],'only scan_facts ran inside the phase');
  executed.length=0;
  const drained=await phase.afterRecorded(slot(1));
  assert.deepEqual(drained,{drained:true},'the post-commit drain completes the whole version, zero faults');
- assert.equal(executed.length,4,'one call per effect: the membership effect adds exactly one call per version to the eight-call allowance');
+ assert.deepEqual(executed,['retention','removal_enqueue','membership'],'the rest of the version after the Event: scan_facts already ran in the phase, the membership effect adds exactly one call per version to the eight-call allowance');
  assert.equal(current(made.file).effects_drained_version,current(made.file).version);
  // the NEXT natural slot is not starved: its pre-scan drain is complete, the scan runs and nothing changed
  const second=await phase.run(slot(2));
