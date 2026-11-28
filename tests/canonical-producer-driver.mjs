@@ -1024,4 +1024,26 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('canonical-producer-driver'),'the Workflow bundle scopes the driver');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('canonical-producer-driver'),'the Worker does not name it');
 }
+// 8c. AIR-701: counts.provenance (ADR 0214 D13) is structured metrics, not an outcome count.
+{
+ const prov=over=>({fills:2,refusals:{hold:1,owner_kept:0},...over});
+ const withProv=(kind,p)=>({skipped:false,cursor:1,done:true,counts:{...ZERO,[kind]:1,provenance:p},failures:[],stoppedBy:null});
+ for(const [kind,outcome] of [['applied','applied'],['already','applied'],['noop','noop'],['absent','kept']]){
+  const verdict=D.interpretApply(withProv(kind,prov()));
+  assert.deepEqual([verdict.type,verdict.outcome],['done',outcome]);
+  assert.equal(verdict.provenance.fills,2);
+ }
+ assert.equal(D.interpretApply(OK('applied')).provenance,undefined,'no provenance key, none reported');
+ for(const bad of [null,'x',[],{fills:-1},{fills:1.5},{fills:'1'},{surprise:1},{refusals:[]},{refusals:{hold:-1}},{refusals:{hold:'1'}}])assert.deepEqual(D.interpretApply(withProv('applied',bad)),{type:'stop',code:'canonical_producer_invalid'},JSON.stringify(bad));
+ assert.equal(D.interpretApply({...OK('applied'),counts:{...ZERO,provenance:prov()}}).type,'stop','provenance alone is not an outcome');
+ assert.equal(D.interpretApply(withProv('failed',prov())).type,'stop','failed without a failure stays contradictory');
+ const file=database('open');
+ const film=scripted({[ID(1)]:()=>withProv('applied',prov()),[ID(2)]:()=>withProv('noop',prov({fills:0,agreed:3})),[ID(3)]:()=>OK('applied')});
+ const out=await runEpgProducerPass(envOf(file),params({film,films:films(4),sliceSize:2}));
+ assert.equal(out.state,'complete');
+ assert.equal(out.provenance.fills,2);assert.equal(out.provenance.agreed,3);assert.equal(out.provenance.refusals.hold,2);
+ assert.equal(out.counts.applied+out.counts.noop+out.counts.kept,4);
+ const bad=await runEpgProducerPass(envOf(database('open')),params({film:scripted({[ID(1)]:()=>withProv('applied',{nope:1})}),films:films(4)}));
+ assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid']);
+}
 console.log('canonical-producer-driver: ok');

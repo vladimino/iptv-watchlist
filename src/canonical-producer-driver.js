@@ -108,13 +108,37 @@ export async function buildEpgPlan(env,{runId,at,films=[],departed=[],persons=[]
 // (`absent`, `kept`, `identity_mismatch`); a redirected Film is a refusal; `unknown`, `pending` or a receipt `failed` is an unresolved receipt (a stop, the receipt owns it); a thrown unit error is a failure of the unit (`failed` with one failure).
 const MALFORMED=Object.freeze({type:'stop',code:'canonical_producer_invalid'});
 const KEPT_COUNTS=Object.freeze(['absent','kept','identity_mismatch']);
+// ADR 0214 decision 13 (AIR-701): the EPG applier reports the writer's per-field metrics as `counts.provenance`, a structured object that is NOT an outcome count. It is validated strictly (a plain object; every metric a non-negative integer; `refusals` a plain object of non-negative integers; no unknown key) and returned apart from the outcome.
+const PROVENANCE_METRICS=Object.freeze(['offered','fills','adoptions','replacements','agreed','source_absent','superseded_kept','same_rank_conflict','agreement_stale','provenance_mismatch','history','owner_actions','upgrades_waiting']);
+const count=value=>Number.isInteger(value)&&value>=0;
+function checkProvenance(raw){
+ if(!plain(raw))return null;
+ const out={refusals:{}};
+ for(const [key,value] of Object.entries(raw)){
+  if(key==='refusals'){
+   if(!plain(value))return null;
+   for(const [reason,n] of Object.entries(value)){if(!count(n))return null;out.refusals[reason]=n;}
+  }else if(PROVENANCE_METRICS.includes(key)&&count(value))out[key]=value;
+  else return null;
+ }
+ return out;
+}
+const addProvenance=(total,add)=>{
+ for(const [key,value] of Object.entries(add)){
+  if(key==='refusals')for(const [reason,n] of Object.entries(value))total.refusals[reason]=(total.refusals[reason]||0)+n;
+  else total[key]=(total[key]||0)+value;
+ }
+};
 export function interpretApply(result){
  if(!plain(result))return MALFORMED;
  if(result.skipped===true)return {type:'stop',code:'film_person_not_open'};
  if(result.skipped!==false)return MALFORMED;
  if(result.stoppedBy!==null&&result.stoppedBy!==undefined)return typeof result.stoppedBy==='string'&&result.stoppedBy?{type:'stop',code:codeOf(result.stoppedBy)}:MALFORMED;
  if(!plain(result.counts)||!Array.isArray(result.failures)||result.cursor!==1||result.done!==true)return MALFORMED;
- const entries=Object.entries(result.counts);
+ const {provenance:provenanceRaw,...outcomeCounts}=result.counts;
+ const provenance=provenanceRaw===undefined?null:checkProvenance(provenanceRaw);
+ if(provenanceRaw!==undefined&&!provenance)return MALFORMED;
+ const entries=Object.entries(outcomeCounts);
  if(entries.some(([,value])=>!Number.isInteger(value)||value<0))return MALFORMED;
  const named=entries.filter(([,value])=>value>0);
  if(named.length!==1||named[0][1]!==1)return MALFORMED;
@@ -123,9 +147,10 @@ export function interpretApply(result){
  const key=named[0][0];
  if(key==='failed')return failures.length===1?{type:'failed',error:{code:failures[0].code}}:{type:'stop',code:'receipt_state_conflict'};
  if(failures.length)return MALFORMED;
- if(key==='applied'||key==='already')return {type:'done',outcome:'applied'};
- if(key==='noop')return {type:'done',outcome:'noop'};
- if(KEPT_COUNTS.includes(key))return {type:'done',outcome:'kept'};
+ const done=outcome=>({type:'done',outcome,...(provenance?{provenance}:{})});
+ if(key==='applied'||key==='already')return done('applied');
+ if(key==='noop')return done('noop');
+ if(KEPT_COUNTS.includes(key))return done('kept');
  if(key==='redirected')return {type:'failed',error:{code:'film_person_redirect'}};
  if(key==='unknown'||key==='pending')return {type:'stop',code:'receipt_state_conflict'};
  return MALFORMED;
@@ -255,9 +280,10 @@ async function runSlices(env,ctx){
  let run=ctx.run,index=ctx.startIndex,slices=0,deadlineHit=false,budgetHit=false,commitFailed=false;
  let folded=runFields(run);
  const total=emptyCounts();
- let pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null};
- const reset=()=>{pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null};};
- const base=()=>({state:'',origin:ctx.origin,runKey:run.run_key,passNo:run.pass_no,slices,counts:{...total},cursor:folded.cursor_id===null?null:{kind:folded.cursor_kind,id:folded.cursor_id}});
+ const totalProvenance={refusals:{}};
+ let pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null,provenance:{refusals:{}}};
+ const reset=()=>{pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null,provenance:{refusals:{}}};};
+ const base=()=>({state:'',origin:ctx.origin,runKey:run.run_key,passNo:run.pass_no,slices,counts:{...total},...(Object.keys(totalProvenance).length>1||Object.keys(totalProvenance.refusals).length?{provenance:structuredClone(totalProvenance)}:{}),cursor:folded.cursor_id===null?null:{kind:folded.cursor_kind,id:folded.cursor_id}});
  // Commits the durable prefix of the slice in ONE batch. A `skipped` answer means the marker left `open` between two writes: a stop, the batch was not written.
  const flush=async()=>{
   if(!pending.last)return;
@@ -267,6 +293,7 @@ async function runSlices(env,ctx){
   if(answer.state==='skipped'){commitFailed=true;throw fail('film_person_not_open');}
   run=answer.run;
   for(const key of Object.keys(total))total[key]+=pending.counts[key];
+  addProvenance(totalProvenance,pending.provenance);
   reset();
   durable();
  };
@@ -309,6 +336,7 @@ async function runSlices(env,ctx){
     if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
     if(verdict.type==='done'){
      folded={...folded,...strikeStep(folded,{type:'unit_done',unit}).run};
+     if(verdict.provenance)addProvenance(pending.provenance,verdict.provenance);
      const settle=await obsolete(unit,entry,verdict.outcome);
      if(settle)await attach(settle);
      pending.counts[verdict.outcome==='applied'?'applied':verdict.outcome==='noop'?'noop':'kept']++;
