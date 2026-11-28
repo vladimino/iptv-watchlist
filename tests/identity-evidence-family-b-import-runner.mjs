@@ -54,7 +54,7 @@ const artifact=async(file,{runId='rb-run'}={})=>{
 
 // ---- the fake D1 REST endpoint over sqlite ----
 const ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'token-not-real'};
-function world(file,{hook=null}={}){
+function world(file,{hook=null,delayMs=0}={}){
  const counts={requests:0,reads:0,writes:0,statements:0,refused:0};
  const fetchImpl=async(url,init={})=>{
   const method=String(init.method||'GET').toUpperCase();
@@ -62,7 +62,8 @@ function world(file,{hook=null}={}){
   counts.requests++;
   const body=JSON.parse(init.body);
   const list=Array.isArray(body.batch)?body.batch.map(item=>item.sql):[body.sql];
-  const custom=hook?.(list,counts);if(custom)return custom;
+  if(delayMs)await new Promise(resolve=>setTimeout(resolve,delayMs));
+  const custom=await hook?.(list,counts);if(custom)return custom;
   const isWrite=list.some(sql=>/^\s*(INSERT|UPDATE|DELETE)/i.test(sql));
   if(isWrite){
    counts.writes++;counts.statements+=list.length;
@@ -92,7 +93,11 @@ assert.throws(()=>parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(
 assert.throws(()=>parseArgs(argv('check','--manifest','x','--digest','a'.repeat(64),'--owner','o')),/apply only/);
 assert.throws(()=>parseArgs(argv('apply','--manifest','x','--digest','nothex','--owner','o')),/64-hex/);
 assert.throws(()=>parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(64),'--owner','o','--max-chunks','0')),/--max-chunks/);
-assert.deepEqual(parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(64),'--owner','o','--max-chunks','5')),{mode:'apply',manifest:'x',digest:'a'.repeat(64),owner:'o',maxChunks:5});
+assert.deepEqual(parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(64),'--owner','o','--max-chunks','5')),{mode:'apply',manifest:'x',digest:'a'.repeat(64),owner:'o',maxChunks:5,leaseMs:null});
+assert.equal(parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(64),'--owner','o','--lease-ms','900000')).leaseMs,900000);
+for(const bad of ['999','3600001','1.5','abc'])assert.throws(()=>parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(64),'--owner','o','--lease-ms',bad)),/--lease-ms/);
+assert.throws(()=>parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(64),'--owner','o','--lease-ms')),/--lease-ms/);
+assert.throws(()=>parseArgs(argv('readback','--manifest','x','--digest','a'.repeat(64),'--lease-ms','900000')),/apply only/);
 {
  let error;try{parseArgs(argv('check','--manifest','x','--digest','a'.repeat(64),'--private-sentinel-token'));}catch(caught){error=caught;}
  assert.ok(error instanceof UsageError);assert.ok(!error.message.includes('sentinel'));assert.ok(!describeFailure(error).includes('sentinel'));
@@ -137,7 +142,7 @@ assert.deepEqual(parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(6
  await post(writer,{batch:[{sql:'INSERT INTO identity_evidence_import_row (a) VALUES (1);'},{sql:"UPDATE identity_evidence_import_run SET state='x' WHERE run_id='y';"}]});
  await assert.rejects(()=>guardedTransport(echo,{allowWrites:true,stats})('https://example.invalid/x',{method:'DELETE'}),error=>error.code==='statement_refused');
  assert.equal(sent,3,'only the two reads and the one allowed write reached the network');
- const lying=guardedTransport(async()=>new Response(JSON.stringify({success:true,result:[{success:true,results:[],meta:{rows_written:3,changed_db:true}}]}),{status:200}),{allowWrites:false,stats:{requests:0,writeRequests:0,rowsRead:0,rowsWritten:0}});
+ const lying=guardedTransport(async()=>new Response(JSON.stringify({success:true,result:[{success:true,results:[],meta:{rows_read:0,rows_written:3,changed_db:true}}]}),{status:200}),{allowWrites:false,stats:{requests:0,writeRequests:0,rowsRead:0,rowsWritten:0}});
  await assert.rejects(()=>post(lying,{sql:'SELECT 1'}),error=>error.code==='unexpected_write_reported','a read that reports a write stops the run');
 }
 
@@ -214,8 +219,10 @@ assert.deepEqual(parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(6
  assert.equal(again.report.apply.state,'complete');assert.equal(ledger(file),3);assert.deepEqual(again.report.apply.failure,null);
  // Readback only reads.
  const back=await exec(file,'readback',art);
- assert.equal(back.report.exitCode,0);assert.equal(back.report.readback.state,'complete');assert.equal(back.report.readback.receiptedChunks,art.manifest.chunks.length);
+ assert.equal(back.report.exitCode,0);assert.equal(back.report.readback.accepted,true);assert.equal(back.report.readback.settled,true);assert.equal(back.report.readback.receiptedChunks,art.manifest.chunks.length);
  assert.deepEqual(back.report.readback.totals,{stagedKeys:3,inserted:3,alreadyImported:0,liveCovered:0,reconstructedEquivalent:0});assert.equal(back.counts.writes,0);
+ assert.equal(done.report.apply.acceptance.accepted,true,'a complete run is reported only through the same bound acceptance');
+ assert.equal(done.report.apply.writersUnchanged,true);assert.equal(done.report.apply.leaseMs,1200000,'the lease named by the L3 plan is reported');
 }
 
 // ---- 8. bounded invocations resume; a moved source stops the run terminally ----
@@ -236,11 +243,146 @@ assert.deepEqual(parseArgs(argv('apply','--manifest','x','--digest','a'.repeat(6
  const lastChunk=art.manifest.chunks.at(-1),movedSource=lastChunk.sources[0].key.observation_key;
  ok(file,"UPDATE discovery_decision_history SET payload_json=json_set(payload_json,'$.tmdbId',999999) WHERE observation_key="+lit(movedSource));
  const stopped=await exec(file,'apply',art,{extra:['--owner','op-1']});
- assert.equal(stopped.report.exitCode,2);assert.equal(stopped.report.apply.state,'stopped');assert.equal(stopped.report.apply.stopReason,'source_moved');
+ // With `retries: 0` (no chunk is ever re-sent) ER does not run its re-send diagnosis, so the failure surfaces bare and the RUNNER classifies it read-only from the approved manifest's guards.
+ assert.equal(stopped.report.exitCode,2);assert.ok(stopped.report.apply.failure);assert.equal(stopped.report.apply.diagnosis,'source_moved');assert.equal(stopped.report.apply.state,'running','the run is left running: nothing stopped it');
  const before=ledger(file);assert.ok(before<120,'the moved chunk did not commit');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM identity_evidence_import_receipt")[0].n,art.manifest.chunks.length-1,'every other chunk is receipted, the moved one is not');
- // Terminal: a rerun never resumes a stopped run.
+ // A rerun fails the same way and commits nothing more (the owner abandons this run and re-runs the dry run: a new cohort and digest).
  const rerun=await exec(file,'apply',art,{extra:['--owner','op-1']});
  assert.equal(rerun.report.exitCode,2);assert.equal(ledger(file),before);
 }
+
+// ---- 9. the readback is bound to the approved manifest (P1-A) ----
+{
+ const file=database();seed(file,3);await activate(file);const art=await artifact(file);
+ await exec(file,'apply',art,{extra:['--owner','op-1']});
+ // A different manifest of the SAME run id (another digest): the settled run is not accepted, nothing is written.
+ const other=database();seed(other,4);const art2=await artifact(other);
+ assert.notEqual(art2.digest,art.digest);assert.equal(art2.manifest.runId,art.manifest.runId);
+ const wrong=await exec(file,'readback',art2);
+ assert.equal(wrong.report.exitCode,1);assert.equal(wrong.report.readback.accepted,false);assert.ok(wrong.report.readback.failures[0].startsWith('run_matches_manifest:'));assert.equal(wrong.counts.writes,0);
+ const checkWrong=await exec(file,'check',art2);
+ assert.equal(checkWrong.report.preconditions.pass,false);assert.equal(checkWrong.report.preconditions.checks.find(item=>item.name==='run_matches_manifest').pass,false);assert.equal(checkWrong.report.preconditions.readiness,'mismatch');
+ const refusedApply=await exec(file,'apply',art2,{extra:['--owner','op-1']});
+ assert.equal(refusedApply.report.refused,'preconditions_failed');assert.equal(refusedApply.counts.writes,0);
+ // `check` distinguishes a settled run from readiness to start a new one.
+ const settled=await exec(file,'check',art);assert.equal(settled.report.preconditions.readiness,'settled');
+ const fresh=database();seed(fresh,3);await activate(fresh);assert.equal((await exec(fresh,'check',art)).report.preconditions.readiness,'absent');
+ // Inconsistent evidence on a complete run: every one is refused (triggers are dropped in the scratch copy only to forge the evidence).
+ const forge=(change,expected)=>async()=>{
+  const f=database();seed(f,3);await activate(f);const a=await artifact(f);
+  await exec(f,'apply',a,{extra:['--owner','op-1']});
+  const triggers=rows(f,"SELECT name FROM sqlite_master WHERE type='trigger'").map(row=>row.name);
+  ok(f,triggers.map(name=>'DROP TRIGGER '+name+';').join('\n')+'\n'+change);
+  const verdict=await exec(f,'readback',a);
+  assert.equal(verdict.report.exitCode,1,change);assert.equal(verdict.report.readback.accepted,false);assert.ok(verdict.report.readback.failures.some(item=>item.startsWith(expected)),change+' -> '+JSON.stringify(verdict.report.readback.failures));assert.equal(verdict.counts.writes,0);
+ };
+ await forge("DELETE FROM identity_evidence_import_receipt WHERE chunk_no=1","receipt_chunk_coverage")();
+ await forge("UPDATE identity_evidence_import_receipt SET inserted=inserted-1,already_imported=already_imported+1","ledger_inserted_by_this_run")();
+ await forge("UPDATE identity_evidence_import_receipt SET staged_keys=staged_keys+1,inserted=inserted+1","receipt_staged_keys")();
+ await forge("DELETE FROM film_identity_evidence WHERE origin='reconstruction'","ledger_has_every_staged_key")();
+ await forge("UPDATE identity_evidence_import_row SET subject_value='tampered' WHERE ordinal=1","staging_digest")();
+}
+
+// ---- 10. the lease envelope and the retry policy (P1-B) ----
+{
+ // A slow staging readback: the claim, then the whole staged manifest is read back BEFORE the first renewal. With a short lease and a slow endpoint the attempt loses its lease; with the
+ // lease the L3 plan names the same import completes. (No change to the ER lease contract, no automatic reset.)
+ const slow=async lease=>{
+  const file=database();seed(file,120);await activate(file);const art=await artifact(file);
+  const w=world(file,{delayMs:120});
+  const result=await exec(file,'apply',art,{extra:['--owner','op-1','--lease-ms',String(lease)],w});
+  return {result,file,art};
+ };
+ const tight=await slow(1000);
+ assert.equal(tight.result.report.exitCode,2);assert.ok(tight.result.report.apply.failure);assert.equal(tight.result.report.apply.diagnosis,'lease_expired','a lease shorter than the staged readback ends before the first chunk commits (the chunk batch asserts it at commit)');
+ assert.equal(rows(tight.file,"SELECT COUNT(*) AS n FROM identity_evidence_import_receipt")[0].n,0,'nothing was imported');
+ const roomy=await slow(60000);
+ assert.equal(roomy.result.report.exitCode,0);assert.equal(roomy.result.report.apply.state,'complete');assert.equal(roomy.result.report.apply.leaseMs,60000);
+ // After the short lease expires a new attempt takes the run over: it is not stranded (the lease is not reset by this runner).
+ await new Promise(resolve=>setTimeout(resolve,1100));
+ const takeover=await exec(tight.file,'apply',tight.art,{extra:['--owner','op-2','--lease-ms','60000']});
+ assert.equal(takeover.report.apply.state,'complete');assert.equal(takeover.report.exitCode,0);
+ // `retries: 0`: a chunk batch that fails without a receipt is NOT re-sent within the invocation.
+ const file=database();seed(file,3);await activate(file);const art=await artifact(file);
+ let chunkBatches=0;
+ const failing=world(file,{hook:list=>{if(list.some(sql=>/^\s*INSERT INTO film_identity_evidence/.test(sql))){chunkBatches++;return new Response('{}',{status:503});}return null;}});
+ const attempt=await exec(file,'apply',art,{extra:['--owner','op-1'],w:failing});
+ assert.equal(attempt.report.exitCode,2);assert.ok(attempt.report.apply.failure);assert.equal(chunkBatches,1,'one send only: the ER default of two re-sends is switched off');
+}
+
+// ---- 11. fail-closed readiness (P1-C): malformed REST answers and invalid stored values, through apply ----
+{
+ const envelope=results=>new Response(JSON.stringify({success:true,result:results}),{status:200});
+ const meta={rows_read:1,rows_written:0,changed_db:false};
+ const rowsOf=rowsList=>envelope([{success:true,results:rowsList,meta}]);
+ const refuse=async(name,hook,{writersOn=true,expect='precheck'}={})=>{
+  const file=database();seed(file,3);if(writersOn)await activate(file);const art=await artifact(file);
+  const w=world(file,{hook});
+  let report=null,error=null;
+  try{report=(await exec(file,'apply',art,{extra:['--owner','op-1'],w})).report;}catch(caught){error=caught;}
+  assert.equal(w.counts.writes,0,name+': no write request');
+  assert.equal(ledger(file),0,name);
+  assert.ok(error||report.refused==='preconditions_failed',name+': refused or an error');
+ };
+ const cohortGap=list=>/FROM discovery_decision_history WHERE written_at >/.test(list[0]);
+ await refuse('count null',list=>cohortGap(list)?rowsOf([{n:null}]):null);
+ await refuse('count false',list=>cohortGap(list)?rowsOf([{n:false}]):null);
+ await refuse('count empty string',list=>cohortGap(list)?rowsOf([{n:''}]):null);
+ await refuse('count string number',list=>cohortGap(list)?rowsOf([{n:'0'}]):null);
+ await refuse('count negative',list=>cohortGap(list)?rowsOf([{n:-1}]):null);
+ await refuse('count two rows',list=>cohortGap(list)?rowsOf([{n:0},{n:0}]):null);
+ await refuse('count no rows',list=>cohortGap(list)?rowsOf([]):null);
+ const writersQuery=list=>/FROM identity_evidence_writer WHERE writer IN/.test(list[0]);
+ const good={writer:'discovery_decision',state:'on',generation:2,coverage_from:'2026-11-01T00:00:01.000Z'};
+ const other={...good,writer:'discovery_owner'};
+ await refuse('writer row missing',list=>writersQuery(list)?rowsOf([good]):null);
+ await refuse('writer row duplicated',list=>writersQuery(list)?rowsOf([good,good,other]):null);
+ await refuse('writer on without a coverage date',list=>writersQuery(list)?rowsOf([{...good,coverage_from:null},other]):null);
+ await refuse('writer coverage date not canonical',list=>writersQuery(list)?rowsOf([{...good,coverage_from:'yesterday'},other]):null);
+ await refuse('writer generation string',list=>writersQuery(list)?rowsOf([{...good,generation:'2'},other]):null);
+ await refuse('writer generation boolean',list=>writersQuery(list)?rowsOf([{...good,generation:true},other]):null);
+ await refuse('authority generation text',list=>/FROM discovery_authority/.test(list[0])?rowsOf([{mode:'d1',cutover:'open',generation:'7'}]):null);
+ await refuse('authority two rows',list=>/FROM discovery_authority/.test(list[0])?rowsOf([{mode:'d1',cutover:'open',generation:7},{mode:'d1',cutover:'open',generation:7}]):null);
+ // A writer whose last recorded transition is not the flip that began the coverage is not unbroken.
+ await refuse('last transition is not the flip',list=>/FROM identity_evidence_writer_change/.test(list[0])?rowsOf([{seq:99,to_state:'off',generation:3,recorded_at:'2026-11-02T00:00:00.000Z'}]):null);
+ // Accounting is required: an answer without numeric row counts is an error, never zero (reads and writes alike).
+ {
+  const file=database();seed(file,3);await activate(file);const art=await artifact(file);
+  const w=world(file,{hook:list=>/FROM discovery_authority/.test(list[0])?envelope([{success:true,results:[{mode:'d1',cutover:'open',generation:7}]}]):null});
+  // (the D1 adapter reports a transport-level refusal as a network failure, a write as write_uncertain)
+  await assert.rejects(()=>exec(file,'check',art,{w}),error=>error.kind==='network');
+  const noWriteAccounting=world(file,{hook:list=>list.some(sql=>/^\s*INSERT INTO identity_evidence_import_run/.test(sql))?envelope([{success:true,results:[],meta:{}}]):null});
+  const unaccounted=await exec(file,'apply',art,{extra:['--owner','op-1'],w:noWriteAccounting});
+  assert.equal(unaccounted.report.exitCode,2);assert.ok(unaccounted.report.apply.failure,'a write answer without row accounting fails the invocation');assert.equal(ledger(file),0);
+ }
+ // A writer control change DURING the invocation: the report says so and the exit code is 2.
+ {
+  const file=database();seed(file,120);await activate(file);const art=await artifact(file);
+  let changed=false;
+  const w=world(file,{hook:async list=>{
+   if(!changed&&list.some(sql=>/^\s*INSERT INTO film_identity_evidence/.test(sql))){
+    changed=true;
+    await changeWriter({DB:d1Standin(file)},{writer:'discovery_owner',kind:'break',expectedGeneration:2,reason:'test',deployedVersion:'abc',evidenceLink:'https://example.test/e',breakFrom:'2026-11-01T00:00:02.000Z',now:'2026-11-28T10:00:00.000Z'});
+   }
+   return null;
+  }});
+  const result=await exec(file,'apply',art,{extra:['--owner','op-1'],w});
+  assert.equal(result.report.apply.writersUnchanged,false);assert.equal(result.report.exitCode,2);
+ }
+}
+
+// ---- 12. a D1-only runner refuses a manifest with an R2 object before any request (P1-C) ----
+{
+ const file=database();seed(file,1);
+ const evidence={subject:{kind:'discovery_observation',value:OBS(1)},relation:'candidate_for',object:{kind:'tmdb_movie',value:'101'},polarity:'asserts',route:'discovery_scan',method:'tmdb_detail_check',sourceRoot:OBS(1),observedAt:'2026-11-01T00:00:00.000Z'};
+ const {planManifest}=await import('../src/identity-evidence-import.js');
+ const planned=await planManifest({runId:'rb-r2',family:'b',cohortAt:'2026-11-28T00:00:00.000Z',records:[{source:{kind:'r2_object',key:'admin/actions/discovery_identity_correct/v1/a.json',record:'whole',etag:'etag-1',r2:'admin_action_applied',residualAccepted:true},rows:[{evidence}]}]});
+ assert.ok(planned.manifest);
+ const target=path.join(root,'r2-manifest.json');fs.writeFileSync(target,JSON.stringify({kind:'family_b_import_manifest',digest:planned.digest,manifest:planned.manifest}));
+ const w=world(file);
+ await assert.rejects(()=>run({argv:argv('apply','--manifest',target,'--digest',planned.digest,'--owner','op-1'),env:ENV,fetchImpl:w.fetchImpl,log:()=>{}}),error=>error.code==='manifest_has_r2_objects');
+ assert.equal(w.counts.requests,0,'refused before any request');
+}
+
 console.log('identity evidence family (b) import runner tests passed');
