@@ -176,7 +176,8 @@ export function Probe(bundle){
  return {
   restore,
   // `request` is a Request or [path, init]. Returns {status, ...effects}.
-  async run(scenario,request,{mcp=null}={}){
+  // `handler` (AIR-648) replaces the Worker's dispatch with one handler of the bundle (a route that is not registered yet): same instrumented env, same effects, same classification.
+  async run(scenario,request,{mcp=null,handler=null}={}){
    // AIR-418: a probe that wrote nothing to D1 left its copy exactly as the template (no write statement seen and the file hash unchanged), so the next probe of
    // the same scenario uses that copy, and its sqlite process, again. Any D1 write, classified or not, retires the copy: the next probe starts from a new one.
    let live=scenario.live;
@@ -199,7 +200,8 @@ export function Probe(bundle){
      response=await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await jwt()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:mcp.method||'tools/call',...(mcp.method?{}:{params:{name:mcp.name,arguments:mcp.arguments||{}}})})}),env,execution);
     }else{
      const [pathname,init]=Array.isArray(request)?request:[request,{}];
-     response=await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(new Request(SITE+pathname,{method:'GET',...init}),env,execution);
+     const target=new Request(SITE+pathname,{method:'GET',...init});
+     response=handler?await handler(target,env,execution):await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(target,env,execution);
     }
     effects.status=response.status;
     try{effects.body=await response.clone().text();}catch{}

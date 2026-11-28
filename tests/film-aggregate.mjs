@@ -592,7 +592,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes('scopedFilmAggregate()'),'the bundle scopes the aggregate through the one scoped helper');
  for(const name of ['film-readiness','film-readiness-composition'])assert.ok(!build.includes("src/"+name+".js"),name+' stays out of the bundle');
- for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-aggregate.js'&&f!=='film-aggregate-resolver.js'&&f!=='film-history-aggregate.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'))
+ for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-aggregate.js'&&f!=='film-aggregate-resolver.js'&&f!=='film-history-aggregate.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'))
   assert.ok(!/film-aggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the dormant aggregate');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes(FILM_AGGREGATE_ROUTE),'the Worker routes no internal film aggregate');
  if(fs.existsSync('dist/server/index.js')){
@@ -1745,6 +1745,148 @@ const bundled=loadBundledFilmScopes();
  for(const id of ['tmdb_999','not a lid!']){
   const r=await readFilmReadiness(env(ready()),id,{predictionReader:reader()});
   assert.deepEqual([r.readiness.predictionReady.value,r.readiness.displayReady.value].every(v=>v==='unknown'||v==='not_applicable'),true,id);
+ }
+
+ // ===== AIR-648: the route handler WITH the readiness, bound to the REAL Worker-scope prediction reader (the built bundle's own enrichment.js rule and registry), through the Worker-like context ============
+ {
+  const real=bundled.FilmReadinessBinding.workerPredictionReader();
+  const url=(id,method='GET')=>new Request('https://iptv.test'+FILM_AGGREGATE_ROUTE+'?id='+encodeURIComponent(id),{method});
+  const viaRoute=async(file,id='tmdb_5',{method='GET',db={},reader=null,aggregateOnly=false}={})=>{
+   const e=env(file,db);
+   const handler=aggregateOnly?bundled.FilmAggregate.handleFilmAggregateRequest:bundled.FilmAggregateRoute.handleFilmAggregateRoute;
+   const response=await handler(url(id,method),e,reader?{predictionReader:reader}:{});
+   const text=await response.text();
+   return {status:response.status,text,body:text?JSON.parse(text):null,calls:e.calls,headers:response.headers};
+  };
+  const offlineReadiness=async(file,id='tmdb_5')=>plain((await readFilmReadiness(env(file),id,{predictionReader:reader({verdict:selectiveVerdict})})).readiness);
+
+  // 1. The REAL rule, not a stand-in: the registry token is the isolate's digest, and the verdict equals the queue's own (`predictionFreshness`) for the same inputs, whatever the profile rule says.
+  {
+   const token=await real.registryToken();
+   assert.match(token,/^[0-9a-f]{64}$/);
+   assert.equal(await real.registryToken(),token,'fixed for the isolate');
+   assert.equal(token,(await bundled.fingerprintRegistryDigests()).registry,'the bundle\'s own registry digest');
+   const f=readySelective(['драма']);
+   const profile={version:4,profileHash:'p4',lineage:selectiveLineage(['horror'])};
+   const pointer=version=>({film_id:'l5',taste_profile_version:version,taste_profile_hash:version===4?'p4':'p3',fingerprint_hash:'fh1',fingerprint_schema_version:1,prediction_prompt_version:1});
+   const fingerprint=(over={})=>({film_id:'l5',fingerprint_hash:'fh1',schema_version:1,prompt_version:1,invalidated_at:null,features:null,...over});
+   const freshness=await bundled.predictionFreshness(env(f),profile);
+   for(const [label,args] of [
+    ['exact profile',{pointer:pointer(4),fingerprint:fingerprint(),genres:['драма']}],
+    ['an older profile, drama (not reached by the approved horror impact)',{pointer:pointer(3),fingerprint:fingerprint(),genres:['драма']}],
+    ['an older profile, horror (reached)',{pointer:pointer(3),fingerprint:fingerprint(),genres:['ужасы']}],
+    ['an older profile, genres unknown',{pointer:pointer(3),fingerprint:fingerprint(),genres:null}],
+    ['an invalidated fingerprint',{pointer:pointer(4),fingerprint:fingerprint({invalidated_at:AT}),genres:['драма']}],
+    ['another fingerprint hash',{pointer:pointer(4),fingerprint:fingerprint({fingerprint_hash:'fh2'}),genres:['драма']}],
+    ['another schema version',{pointer:pointer(4),fingerprint:fingerprint({schema_version:2}),genres:['драма']}],
+   ]){
+    const viaBinding=await real.verdictOf({...args,profile});
+    const record=bundled.FilmReadinessBinding;
+    const viaQueue=freshness.work(record.predictionRecord(args.pointer),record.fingerprintRecord(args.fingerprint),args.genres);
+    assert.deepEqual(plain({outcome:viaBinding.outcome,reason:viaBinding.reason}),plain({outcome:viaQueue.outcome,reason:viaQueue.reason}),label);
+   }
+   // The D1 columns are the authority for the hash, the versions and the invalidation: a `features_json` that carries other values for them is only the source of the selector features.
+   const conflicting=await real.verdictOf({pointer:pointer(4),fingerprint:fingerprint({features:{fingerprintHash:'zz',fingerprintSchemaVersion:9,fingerprintPromptVersion:7,invalidatedAt:AT,plotMechanics:['heist'],execution:{pace:'fast'}}}),genres:['драма'],profile});
+   assert.equal(conflicting.outcome,'current','the columns decide, not the features');
+   for(const features of [null,[],'x',{plotMechanics:'heist',execution:[]}])assert.equal((await real.verdictOf({pointer:pointer(4),fingerprint:fingerprint({features}),genres:['драма'],profile})).outcome,'current','unusable features are ignored, never an error: '+JSON.stringify(features));
+   // The rule outcomes the readiness maps, against what the domain says (drama compatible, horror impacted, exact current).
+   const outcomes=await Promise.all([pointer(4),pointer(3)].map((p,i)=>real.verdictOf({pointer:p,fingerprint:fingerprint(),genres:i===0?['драма']:['ужасы'],profile})));
+   assert.deepEqual(outcomes.map(o=>o.outcome),['current','stale']);
+   assert.equal((await real.verdictOf({pointer:pointer(3),fingerprint:fingerprint(),genres:['драма'],profile})).outcome,'compatible');
+   // The rule is composed once per captured profile however many pointers are judged against it.
+   let composed=0;
+   const counting=bundled.FilmReadinessBinding.createPredictionReader({registryDigests:async()=>({registry:'r'}),verdictRule:async()=>{composed++;return {verdict:()=>({outcome:'current'})};}});
+   const shared={version:1,profileHash:'h',lineage:[]};
+   await counting.verdictOf({pointer:pointer(4),fingerprint:fingerprint(),genres:null,profile:shared});await counting.verdictOf({pointer:pointer(4),fingerprint:fingerprint(),genres:null,profile:shared});
+   assert.equal(composed,1);
+   assert.throws(()=>bundled.FilmReadinessBinding.createPredictionReader({}),/prediction_reader_unbound/);
+  }
+
+  // 2. The route answers a 200 with the unchanged sections plus `readiness` as their sibling; the readiness equals the offline readiness under the same rule, for P6, P5 (stale), and the selective cases.
+  for(const [label,make,expected] of [
+   ['P6 compatible',()=>ready(),[true,'P6']],
+   ['P5 stale profile',()=>{const f=ready();setProfile(f,5,'p5',2);return f;},[false,'P5']],
+   ['P6 selective, drama is unaffected',()=>readySelective(['драма']),[true,'P6']],
+   ['P5 selective, horror is impacted',()=>readySelective(['ужасы']),[false,'P5']],
+   ['P3 no fingerprint',()=>{const f=world();setProfile(f,4,'p4');return f;},[false,'P3']],
+   ['P7 without a profile',()=>{const f=ready();sqlite(f,'DELETE FROM prediction_profile');return f;},['unknown','P7']],
+  ]){
+   const f=make(),before=fileSha(f);
+   const answer=await viaRoute(f);
+   assert.equal(answer.status,200,label);
+   assert.deepEqual([answer.body.readiness.predictionReady.value,answer.body.readiness.predictionReady.rule],expected,label);
+   const {readiness,...sections}=answer.body;
+   assert.deepEqual(sections,plain((await readFilmAggregate(env(f),'tmdb_5')).body),label+': the sections are the aggregate\'s own, unchanged');
+   assert.deepEqual(readiness,await offlineReadiness(f),label+': equal to the offline readiness under the same rule');
+   assert.equal(fileSha(f),before,label+': nothing written');
+  }
+
+  // 3. The budget: 40 shared, the evidence takes exactly 2 of them, the derivation none; the route is no costlier than the aggregate plus those two.
+  {
+   const f=ready();
+   const withReadiness=await viaRoute(f),aggregateOnly=await viaRoute(f,'tmdb_5',{aggregateOnly:true});
+   const used=r=>r.calls.queries+r.calls.statements;
+   assert.equal(used(withReadiness),used(aggregateOnly)+PREDICTION_EVIDENCE_STATEMENTS,'exactly two statements more than the aggregate alone');
+   assert.ok(used(withReadiness)<=REQUEST_STATEMENT_BUDGET);
+   assert.ok(!('readiness' in aggregateOnly.body),'the aggregate-only handler is unchanged');
+  }
+
+  // 4. Every other answer is exactly the aggregate's: identity only (no readiness), the 405 error body, HEAD with no body, and nothing is read for a refused request.
+  {
+   const f=ready();
+   for(const [id,status] of [['tmdb_999',404],['bad id',400],['not a lid!',400]]){
+    const a=await viaRoute(f,id);
+    assert.equal(a.status,status,id);assert.deepEqual(Object.keys(a.body).sort(),['contract','identity'],id+': identity only');assert.ok(!('readiness' in a.body));
+   }
+   const duplicate=await bundled.FilmAggregateRoute.handleFilmAggregateRoute(new Request('https://iptv.test'+FILM_AGGREGATE_ROUTE+'?id=a&id=b'),env(f));
+   const dup=JSON.parse(await duplicate.text());
+   assert.deepEqual([duplicate.status,dup.identity.reason,Object.keys(dup).sort()],[400,'not_a_typed_id',['contract','identity']],'duplicate ids: identity only');
+   const none=await bundled.FilmAggregateRoute.handleFilmAggregateRoute(new Request('https://iptv.test'+FILM_AGGREGATE_ROUTE),env(f));
+   assert.equal(none.status,400);
+   for(const method of ['POST','PUT','DELETE','PATCH']){
+    const e=env(f);const r=await bundled.FilmAggregateRoute.handleFilmAggregateRoute(url('tmdb_5',method),e);
+    assert.deepEqual([r.status,await r.text(),e.calls.queries],[405,'{"error":"method_not_allowed"}',0],method+': an error body, not identity-only, and nothing read');
+    assert.equal(r.headers.get('allow'),'GET, HEAD');
+   }
+   const head=await viaRoute(f,'tmdb_5',{method:'HEAD'}),get=await viaRoute(f);
+   assert.deepEqual([head.status,head.text],[200,''],'HEAD answers the same status with no body');assert.equal(head.headers.get('cache-control'),'no-store');
+   const other=await bundled.FilmAggregateRoute.handleFilmAggregateRoute(new Request('https://iptv.test/api/other'),env(f));
+   assert.equal(other,null,'another path is not this route');
+   void get;
+  }
+
+  // 5. Read-only: every statement is a SELECT, the database is byte-identical, no R2 and no network (the proxies throw).
+  {
+   const f=ready(),statements=[],sha=fileSha(f);
+   await viaRoute(f,'tmdb_5',{db:{onQuery:text=>statements.push(text)}});
+   assert.ok(statements.length>0&&statements.every(text=>/^\s*(WITH|SELECT)/i.test(text)));
+   assert.equal(statements.filter(text=>text.includes('FROM prediction_profile WHERE active=1')).length,PREDICTION_EVIDENCE_STATEMENTS);
+   assert.equal(fileSha(f),sha);
+  }
+
+  // 6. Drift and fence through the route: a binding whose registry token drifts between the two captures, and a profile that moves between them, leave P3/P5/P6 unknown with the sections intact.
+  {
+   let calls=0;
+   const drifting={registryToken:async()=>++calls%2===1?'r1':'r2',verdictOf:real.verdictOf};
+   const f=ready();
+   const drift=await viaRoute(f,'tmdb_5',{reader:drifting});
+   assert.deepEqual([drift.body.readiness.predictionReady.value,drift.body.readiness.predictionReady.reason],['unknown','prediction_evidence_profile_changed']);
+   assert.equal(drift.body.predictions.status,'present','the sections are not degraded by an unproven evidence');
+   const g=ready();let seen=0;
+   const moved=await viaRoute(g,'tmdb_5',{db:{onQuery:text=>{if(text.includes('FROM prediction_profile WHERE active=1')&&++seen===2)setProfile(g,5,'p5',2);}}});
+   assert.deepEqual([moved.body.readiness.predictionReady.value,moved.body.readiness.predictionReady.reason],['unknown','prediction_evidence_profile_changed'],'a profile that moved between the captures');
+   // A verdict that throws or answers something else is unknown, never an error of the route.
+   const throwing=await viaRoute(ready(),'tmdb_5',{reader:{registryToken:async()=>'r1',verdictOf:async()=>{throw new Error('boom');}}});
+   assert.deepEqual([throwing.status,throwing.body.readiness.predictionReady.value],[200,'unknown']);
+  }
+
+  // 7. Dormant: the built Worker router still does not dispatch to the route, and nothing in src imports the route module.
+  {
+   const f=ready();
+   const answer=await bundled.worker.fetch(url('tmdb_5'),env(f));
+   assert.ok(!(await answer.text()).includes('film-aggregate/v1'));
+   for(const name of fs.readdirSync('src').filter(file=>file.endsWith('.js')&&file!=='film-aggregate-route.js'))assert.ok(!/film-aggregate-route|film-readiness-binding/.test(fs.readFileSync('src/'+name,'utf8').replace(/\/\/.*$/gm,''))||name==='film-aggregate-route.js','nothing imports the route or the binding: '+name);
+  }
  }
 }
 
