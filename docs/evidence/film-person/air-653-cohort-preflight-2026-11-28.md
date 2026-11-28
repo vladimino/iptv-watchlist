@@ -52,3 +52,19 @@ Run from `main` `b545b4d` (the corrected tool of PR #1078, delivered: post-merge
 Against the 08:57 capture the claims, owner, views and witness digests are the same; the markers, documents and pointers digests differ because the stores moved naturally in between (the Ratings generation and documents after the 09:30 UTC Sync slot; the prediction pointers). That is movement between two runs, not inside one; it means nothing of either snapshot can be used by a writer without a fresh proof at write time.
 
 **What this still is not.** `eligible_in_scope` is a planner `pass` plus the absence of any admission row of the movie in the current state; a deleted admission row and an inferred link that never had one are not seen. It is not production eligibility and not a GO, and the allowlist exists only in the private file. The published-programme backfill operator does not cover this cohort; the historical operator (`scripts/letterboxd-claim-historical-production.mjs`, [runbook](../../runbooks/letterboxd-claim-backfill.md#historical-cohort-operator-for-the-air-653-pointer-keys-dormant-its-apply-needs-its-own-owner-l3-go)) re-proves every pair at write time and needs its own owner L3 GO.
+
+## Third capture and operator dry runs (28 Nov 2026 15:15-15:16 UTC)
+
+Run from `main` `a8ac188` after the delivery of the dormant operator ([PR #1085](https://github.com/vladimino/iptv-watchlist/pull/1085), post-merge CI/CD run 46153035343 success), under the owner's operation-specific GO for a read-only capture and dry runs. Read-only, between the 09:30 and the 15:30 UTC Ratings Sync slots (the last slot closed 09:35 UTC); no apply, no flag, Task, lease or Workflow was touched, and the private files stay outside the repository (mode 600).
+
+| Fact | Value |
+| --- | --- |
+| Capture | `--witness-all-archives`, decision `complete`; `eligible_in_scope` **15 of 15** (witness scope `all_archives`); 15 distinct Films, bridge-only 4, dual 11, differing 5, unresolved owners 0; 410 pointer keys excluded as already claimed |
+| Capture work | 99 statements, 4,991 rows reserved, 850 pointer rows; 100 requests, 5,540 rows read as reported by D1, **0 rows written** |
+| Capture digests | candidate digest of the 15 sorted `lid:tmdb` lines `8e49a99594ce9cf5740304272bd80fb4f6eb5a8b9968ec02d73340c9bb993653` (unchanged since the second capture); read set `b73e890b545bab3e816076be5aa7bbcee38032cf8c344765d7e5a6aa076cf633`; witness section `4f53cda1…` (the empty list) |
+| Operator dry runs | the writer cap is 12 pairs per run, so the private list was split in two sorted runs: **run A 12 pairs, run B 3 pairs**; both `decision: eligible`, `would_write` 12 and 3, no refusal, no unknown, no prior unresolved receipt |
+| Pins (identical in both runs) | Film/Person generation 2 (`open`), Ratings generation 4757 (`d1`/`open`), schema version 55, owner-review generation 1 (`d1`, writes `open`) |
+| Run A | count 12, digest `1373621e6009cd04a450b89968345d0e712806245c12f4473e95ed7b3345f22d`; 72 read attempts, 73 requests, 3,342 rows read by D1, 0 written |
+| Run B | count 3, digest `133a6a65f00bb1a3e2a0d01a158de8133df042088fd338d0e9d6484eac876b9c`; 50 read attempts, 51 requests, 2,308 rows read by D1, 0 written |
+
+**What this is and is not.** A dry run is eligibility evidence for the exact lists at this moment, not a GO and not an apply. The pins above are valid only while the Ratings generation and the other markers do not move: every natural Ratings write (the 15:30 UTC slot among them) moves the Ratings generation, so an apply needs a fresh dry run in its own window and the owner's separate L3 GO on exactly those seven pins and the plan. The operator's reported byte limit is a worst-case envelope (serialized worst case per row and document), not a measure of the data read. The pair lists are private; nothing here names a lid, movie or Film.
