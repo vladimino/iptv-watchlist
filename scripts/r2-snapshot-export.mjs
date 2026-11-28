@@ -119,26 +119,88 @@ function headMetadata(key,response){
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
 function decodeXml(text){return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-z]+);/g,(match,code)=>code[0]==='#'?String.fromCodePoint(code[1]==='x'?parseInt(code.slice(2),16):parseInt(code.slice(1),10)):entities[code]??match);}
 function element(block,name){const match=block.match(new RegExp('<'+name+'>([\\s\\S]*?)</'+name+'>'));return match?decodeXml(match[1]):null;}
-// `strict` (the production dry-run acquisition, AIR-622) requires a complete, well-formed ListObjectsV2 page: the root closed, exactly one IsTruncated, a KeyCount equal to the entries, every
-// entry a closed non-nested Contents with Key, Size, ETag and LastModified, and a continuation token exactly when the page is truncated. The legacy mode keeps its existing fixtures.
+// The STRICT listing parser (the production dry-run acquisition, AIR-622): a narrow, fail-closed parser for the ListObjectsV2 response shape. It tokenizes and VALIDATES the whole document
+// (one root, balanced tags, no comment, CDATA, DOCTYPE or processing instruction inside, no unknown element), builds the tree and reads only real elements: a tag-shaped text inside a comment or a
+// mismatched tag never counts. Anything outside the supported shape is refused rather than interpreted; the legacy `parseListing` path is untouched.
+const LISTING_ROOT_LEAVES=new Set(['Name','Prefix','MaxKeys','Delimiter','EncodingType','ContinuationToken','StartAfter']);
+const ENTRY_OPTIONAL=new Set(['StorageClass','ChecksumAlgorithm','ChecksumType']);
+const refuseListing=reason=>{throw new ExportError('protocol','Listing page is not a well-formed ListObjectsV2 document ('+reason+')');};
+function xmlTree(xml){
+ let text=xml;
+ if(text.startsWith('﻿'))text=text.slice(1);
+ const declaration=text.match(/^<\?xml\s+version="1\.[0-9]"(?:\s+encoding="[A-Za-z0-9_-]+")?(?:\s+standalone="(?:yes|no)")?\s*\?>/);
+ if(declaration)text=text.slice(declaration[0].length);
+ if(/<!|<\?/.test(text))refuseListing('unsupported construct');
+ const root={name:null,children:[],text:'',attributes:null};const stack=[root];
+ let position=0;
+ const token=/<(\/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z][A-Za-z0-9:]*="[^"<&]*")*)\s*(\/?)>/y;
+ while(position<text.length){
+  const open=text.indexOf('<',position);
+  const between=text.slice(position,open<0?text.length:open);
+  if(/[>]/.test(between)||/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(between))refuseListing('malformed text');
+  const top=stack[stack.length-1];
+  if(open<0){if(between.trim())refuseListing('text outside the root');break;}
+  if(between.trim()&&top===root)refuseListing('text outside the root');
+  if(between.trim()&&top.children.length)refuseListing('mixed content');
+  top.text+=between;
+  token.lastIndex=open;
+  const match=token.exec(text);
+  if(!match)refuseListing('malformed tag');
+  position=token.lastIndex;
+  const [,closing,name,attributes,selfClosing]=match;
+  if(closing){
+   if(selfClosing||attributes.trim()||stack.length<2||top.name!==name)refuseListing('unbalanced tag');
+   stack.pop();continue;
+  }
+  const node={name,children:[],text:'',attributes:attributes.trim()||null};
+  if(top===root&&root.children.length)refuseListing('more than one root');
+  if(top!==root&&node.attributes)refuseListing('unexpected attribute');
+  top.children.push(node);
+  if(selfClosing)continue;
+  stack.push(node);
+ }
+ if(stack.length!==1||root.children.length!==1)refuseListing('unclosed or missing root');
+ return root.children[0];
+}
+function leafText(node){if(node.children.length)refuseListing('unexpected nesting');return decodeXml(node.text);}
+function parseListingStrict(xml){
+ if(typeof xml!=='string')refuseListing('not text');
+ const rootNode=xmlTree(xml);
+ if(rootNode.name!=='ListBucketResult'||(rootNode.attributes&&!/^xmlns="[^"]*"$/.test(rootNode.attributes)))refuseListing('root');
+ const single=new Map(),entries=[];
+ for(const child of rootNode.children){
+  if(child.name==='Contents'){entries.push(child);continue;}
+  const known=child.name==='IsTruncated'||child.name==='KeyCount'||child.name==='NextContinuationToken'||LISTING_ROOT_LEAVES.has(child.name);
+  if(!known)refuseListing('unknown element');
+  if(single.has(child.name))refuseListing('repeated '+child.name);
+  single.set(child.name,leafText(child));
+ }
+ const truncatedText=single.get('IsTruncated');
+ if(truncatedText!=='true'&&truncatedText!=='false')refuseListing('IsTruncated');
+ const truncated=truncatedText==='true';
+ const count=single.get('KeyCount');
+ if(!/^\d+$/.test(count||'')||Number(count)!==entries.length)refuseListing('KeyCount');
+ const nextCursor=single.has('NextContinuationToken')?single.get('NextContinuationToken'):null;
+ if(truncated!==(nextCursor!==null&&nextCursor!==''))refuseListing('continuation token');
+ const objects=[];
+ for(const entry of entries){
+  const fields=new Map();
+  for(const child of entry.children){
+   if(child.name==='Owner'){if(fields.has('Owner'))refuseListing('repeated Owner');fields.set('Owner','');for(const inner of child.children){if(inner.name!=='ID'&&inner.name!=='DisplayName')refuseListing('unknown Owner element');leafText(inner);}continue;}
+   const known=child.name==='Key'||child.name==='Size'||child.name==='ETag'||child.name==='LastModified'||ENTRY_OPTIONAL.has(child.name);
+   if(!known)refuseListing('unknown entry element');
+   if(fields.has(child.name))refuseListing('repeated '+child.name);
+   fields.set(child.name,leafText(child));
+  }
+  const key=fields.get('Key'),size=fields.get('Size'),etag=unquoteEtag(fields.get('ETag')),lastModified=fields.get('LastModified');
+  if(!key||!/^\d+$/.test(size||'')||!Number.isSafeInteger(Number(size))||!etag||!Number.isFinite(Date.parse(lastModified||'')))refuseListing('entry metadata');
+  objects.push({key,size:Number(size),etag,lastModified});
+ }
+ return {objects,truncated,nextCursor:truncated?nextCursor:null};
+}
 export function parseListing(xml,{strict=false}={}){
  if(typeof xml!=='string'||!/<ListBucketResult[\s>]/.test(xml))throw new ExportError('protocol','Listing response is not a bucket listing');
- if(strict){
-  const once=name=>(xml.match(new RegExp('<'+name+'[\\s>/]','g'))||[]).length;
-  if(!/<\/ListBucketResult>\s*$/.test(xml)||once('ListBucketResult')!==1)throw new ExportError('protocol','Listing root is not closed');
-  if(once('IsTruncated')!==1||once('KeyCount')!==1)throw new ExportError('protocol','Listing page lacks exactly one IsTruncated and KeyCount');
-  if(/<Contents\s*\/>/.test(xml))throw new ExportError('protocol','Listing page has an empty Contents element');
-  const opens=(xml.match(/<Contents[\s>\/]/g)||[]).length,blocks=xml.match(/<Contents>[\s\S]*?<\/Contents>/g)||[];
-  if(opens!==blocks.length||blocks.some(block=>block.indexOf('<Contents>',1)>=0))throw new ExportError('protocol','Listing page has an incomplete or nested Contents element');
-  const claimed=element(xml,'KeyCount');
-  if(!/^\d+$/.test(claimed||'')||Number(claimed)!==blocks.length)throw new ExportError('protocol','Listing KeyCount does not match its entries');
-  for(const block of blocks){
-   for(const field of ['Key','Size','ETag','LastModified'])if((block.match(new RegExp('<'+field+'>','g'))||[]).length!==1)throw new ExportError('protocol','Listing entry lacks '+field);
-   if(!/^\d+$/.test(element(block,'Size')||'')||!Number.isFinite(Date.parse(element(block,'LastModified')||'')))throw new ExportError('protocol','Invalid listing metadata');
-  }
-  const truncatedValue=element(xml,'IsTruncated');
-  if((once('NextContinuationToken')===1)!==(truncatedValue==='true')||once('NextContinuationToken')>1)throw new ExportError('protocol','Listing continuation token does not match IsTruncated');
- }
+ if(strict)return parseListingStrict(xml);
  const truncatedText=element(xml,'IsTruncated');
  if(truncatedText!=='true'&&truncatedText!=='false')throw new ExportError('protocol','Listing page lacks IsTruncated');
  const truncated=truncatedText==='true';

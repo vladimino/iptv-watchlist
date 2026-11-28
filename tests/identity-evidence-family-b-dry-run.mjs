@@ -234,17 +234,22 @@ const mode=file=>fs.statSync(file).mode&0o777;
   ['token on a final page',wrap('<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><NextContinuationToken>t</NextContinuationToken>')],['truncated without token',wrap('<IsTruncated>true</IsTruncated><KeyCount>0</KeyCount>')],
  ];
  for(const [name,body] of bodies){
-  const prefix=outputs();
-  await assert.rejects(()=>listing(target=>target.searchParams.get('list-type')==='2'?new Response(body,{status:200}):null,two),/protocol|Listing/,name);
+  // Through the production run, with eligible D1 history: the malformed listing is refused and NO artifact (not even a capture) is produced.
+  const f=database();seed(f);const prefix=outputs();
+  const w5=world({file:f,objects:two,r2:target=>target.searchParams.get('list-type')==='2'?new Response(body,{status:200}):null});
+  await assert.rejects(()=>run({argv:argv('--out',prefix,'--accept-r2-residual'),env:ENV,fetchImpl:w5.fetchImpl,log:()=>{}}),error=>error.kind==='protocol',name);
+  assert.ok(!['.capture.json','.manifest.json','.diagnostic-plan.json'].some(suffix=>fs.existsSync(prefix+suffix)),name+': no artifact');
  }
  // A non-adjacent repeated token (a, b, a) is a loop.
  {
   const tokens=['t1','t2','t1'];let page=0;
-  await assert.rejects(()=>listing((target)=>{if(target.searchParams.get('list-type')!=='2')return null;const token=tokens[page];page++;return new Response(wrap('<IsTruncated>true</IsTruncated><KeyCount>1</KeyCount><NextContinuationToken>'+token+'</NextContinuationToken>'+entry('p'+page)),{status:200});},two),/Repeated listing cursor/);
+  await assert.rejects(()=>listing((target)=>{if(target.searchParams.get('list-type')!=='2')return null;const token=tokens[page];page++;return new Response(wrap('<IsTruncated>true</IsTruncated><KeyCount>1</KeyCount><NextContinuationToken>'+token+'</NextContinuationToken>'+entry('p'+page)),{status:200});},two),error=>error.code==='r2_listing_cursor_repeated');
+  assert.equal(page,3,'the visited cursor is refused BEFORE the request that would repeat it is issued');
  }
  // The valid empty listing is accepted through `run` (and still yields no artifact without residual acceptance of anything to import).
  {
-  const w4=world({file:(()=>{const f=database();seed(f);return f;})(),objects:{},r2:target=>target.searchParams.get('list-type')==='2'?new Response(wrap('<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>'),{status:200}):null});
+  const real='<?xml version="1.0" encoding="UTF-8"?>\n<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>iptv</Name><Prefix>'+R2_ACTION_PREFIX+'</Prefix><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>';
+  const w4=world({file:(()=>{const f=database();seed(f);return f;})(),objects:{},r2:target=>target.searchParams.get('list-type')==='2'?new Response(real,{status:200}):null});
   const r=await run({argv:argv('--out',outputs(),'--accept-r2-residual'),env:ENV,fetchImpl:w4.fetchImpl,log:()=>{}});
   assert.equal(r.coverage.acquisition.r2.established,true);
  }

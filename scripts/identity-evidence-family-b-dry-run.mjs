@@ -68,6 +68,8 @@ export function r2Source(client){
      return objects.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
     }
     cursor=collected.nextCursor;
+    // A continuation token already visited is refused BEFORE the next request is issued (the chain check in `collectPages` is only the backstop).
+    if(records.some(record=>record.requestCursor===cursor))throw new ControlledError('r2_listing_cursor_repeated');
    }
    throw new ControlledError('r2_listing_page_limit');
   },
