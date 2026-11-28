@@ -276,7 +276,7 @@ export async function planManifest({runId,family,cohortAt,writers,records}={}){
   for(const item of entry.later)report.duplicates.push({evidenceKey:key,owner:entry.first.token,duplicate:item.token});
  }
  const owned=new Set();
- const kept=[];
+ const kept=[],noRows=[];
  for(const record of staged){
   const rows=[];
   record.rows.forEach((row,position)=>{
@@ -288,7 +288,14 @@ export async function planManifest({runId,family,cohortAt,writers,records}={}){
    owned.add(row.key);rows.push(row);
   });
   if(rows.length)kept.push({...record,rows});
-  else report.excluded.push({index:record.index,token:record.token,reason:'no_rows_after_keys'});
+  else noRows.push(record);
+ }
+ // A record left with no row of its own is REDUNDANT only when every one of its rows has a key that a retained record owns, with the same identity (a disagreement is a conflict and drops the key,
+ // so it is never covered). `coveredKeys` lists the record's row keys so a caller can re-check them against the manifest actually produced; a record with an uncovered row is not redundant.
+ for(const record of noRows){
+  const coveredKeys=record.rows.map(row=>row.key);
+  const redundant=record.rows.length>0&&record.rows.every(row=>{const entry=byKey.get(row.key);return Boolean(entry)&&!dropped.has(row.key)&&owned.has(row.key)&&identityOf(entry.first.row)===identityOf(row);});
+  report.excluded.push({index:record.index,token:record.token,reason:'no_rows_after_keys',rows:record.rows.length,redundant,coveredKeys});
  }
  const chunks=[];
  let current=null;

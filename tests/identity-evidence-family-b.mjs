@@ -414,7 +414,7 @@ const applied=async payload=>({state:'applied',decisionHash:await decisionHash(p
 {
  const base=()=>({history:[hist(1,1,'resolver_chunk',verified())],r2Acquisition:{complete:true,listedAt:at(-30000),objects:[]}});
  const complete=await plan(sourcesOf(base()));
- assert.equal(complete.coverage.complete,true);assert.equal(complete.coverage.unresolvedCount,0);assert.deepEqual(complete.coverage.manifest,{conflicts:0,excluded:0,duplicates:0});
+ assert.equal(complete.coverage.complete,true);assert.equal(complete.coverage.unresolvedCount,0);assert.deepEqual(complete.coverage.manifest,{conflicts:0,excluded:0,redundantExcluded:0,blockingExcluded:0,duplicates:0});
  // Each of these keeps `complete` false although every source row is accounted for (`reconciled` stays true).
  const cases={
   'no R2 acquisition':sourcesOf({history:base().history}),
@@ -425,6 +425,25 @@ const applied=async payload=>({state:'applied',decisionHash:await decisionHash(p
  for(const [name,sources] of Object.entries(cases)){
   const result=await plan(sources);
   assert.equal(result.coverage.complete,false,name);assert.equal(reconciled(result.coverage),true,name+': reconciled is not complete');
+ }
+ // A REDUNDANT exclusion (a later revision that restates a proposition an earlier revision already staged: identical key, identical identity) does not keep `complete` false, and is proven per row
+ // against the manifest actually produced. The same dry run, with the planner's statement tampered with, stays blocking.
+ {
+  const twoRevisions=sourcesOf({...base(),history:[hist(1,1,'resolver_chunk',verified()),hist(1,2,'resolver_chunk',verified())]});
+  const redundant=await plan(twoRevisions);
+  assert.equal(redundant.coverage.manifest.duplicates,1);assert.equal(redundant.coverage.manifest.excluded,1);assert.equal(redundant.coverage.manifest.redundantExcluded,1);assert.equal(redundant.coverage.manifest.blockingExcluded,0);
+  assert.equal(redundant.coverage.complete,true,'a pure duplicate of a retained key is covered, not lost evidence');assert.equal(redundant.coverage.unresolvedCount,0);
+  const tamper=change=>async input=>{const out=await planManifest(input);out.report.excluded=out.report.excluded.map(item=>({...item,...change(item,out)}));return out;};
+  for(const [name,change] of [
+   ['a covered key the manifest does not carry',()=>({coveredKeys:['0'.repeat(64)]})],
+   ['a row count that does not match the covered keys',item=>({rows:item.rows+1})],
+   ['not stated redundant',()=>({redundant:false})],
+   ['another reason that claims redundancy',()=>({reason:'record_too_large'})],
+   ['no covered keys',()=>({coveredKeys:[]})],
+  ]){
+   const result=await plan(twoRevisions,{planManifest:tamper(change)});
+   assert.equal(result.coverage.complete,false,name);assert.equal(result.coverage.manifest.blockingExcluded,1,name);
+  }
  }
  // A manifest conflict (two sources, one key, different identity) and an R2 record the owner has not accepted: eligible propositions that did not reach the manifest.
  const assign=assignDecision('111','same-key');

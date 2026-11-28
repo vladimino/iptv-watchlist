@@ -23,6 +23,7 @@
 // repository (mode 600), kept out of GitHub and Trello: `<out>.capture.json` (the raw sources and the full coverage, written FIRST and always), then `<out>.manifest.json` (the import artifact,
 // written ONLY for a `manifest_candidate`) or `<out>.diagnostic-plan.json` (a plan for a run that is not a candidate: it carries `kind: family_b_diagnostic_plan_not_importable` and no digest,
 // and is never a candidate for a GO).
+import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createD1Adapter,D1Error} from './d1-backfill.mjs';
@@ -30,7 +31,7 @@ import {productionTarget,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_
 import {readCredentials,createReadOnlyClient,collectPages} from './r2-snapshot-export.mjs';
 import {ExportError} from './migration-export.mjs';
 import {ControlledError,UsageError,controlled,describeError,privatePath,writePrivate,readOnlyTransport} from './letterboxd-claim-cohort-preflight-production.mjs';
-import {readFamilyBSources,dryRunFamilyB,R2_ACTION_PREFIX,FAMILY,OWNER_WRITERS,NON_IDENTITY_WRITERS} from '../src/identity-evidence-family-b.js';
+import {readFamilyBSources,dryRunFamilyB,R2_ACTION_PREFIX,FAMILY,OWNER_WRITERS,NON_IDENTITY_WRITERS,DECISION_WRITERS} from '../src/identity-evidence-family-b.js';
 import {planManifest} from '../src/identity-evidence-import.js';
 
 const RUN_ID=/^[\x21-\x7e]{1,150}$/;
@@ -40,11 +41,12 @@ const MAX_LIST_PAGES=1000,MAX_OBJECT_BYTES=4*1024*1024;
 
 // The messages below never echo an argument (an unknown option or a bad value may carry private text).
 export function parseArgs(argv){
- const out={out:null,runId:null,acceptR2Residual:false};
+ const out={out:null,runId:null,acceptR2Residual:false,replay:null};
  for(let i=2;i<argv.length;i++){
   const flag=argv[i],value=argv[i+1];
   if(flag==='--out'){if(!value||value.startsWith('--'))throw new UsageError('usage: --out needs a path prefix');out.out=value;i++;}
   else if(flag==='--run-id'){if(value===undefined||!RUN_ID.test(String(value)))throw new UsageError('usage: --run-id needs 1 to 150 printable characters');out.runId=value;i++;}
+  else if(flag==='--replay'){if(!value||value.startsWith('--'))throw new UsageError('usage: --replay needs the path of a frozen capture');out.replay=value;i++;}
   else if(flag==='--accept-r2-residual')out.acceptR2Residual=true;
   else throw new UsageError('usage: unknown option');
  }
@@ -108,8 +110,9 @@ export async function acquireAndPlan({db,source,runId='family-b-dry-run',acceptR
 
 // ---- the sanitized report: an allowlist of fields and CLOSED labels ----
 // A label that comes from the source (a writer, a decision status) is mapped to a closed set; an unknown one is aggregated under one fixed label and its exact value stays only in the private capture.
-const KNOWN_WRITERS=new Set([...OWNER_WRITERS,...NON_IDENTITY_WRITERS,'resolver_chunk']);
-const KNOWN_STATUSES=new Set(['verified','unresolved','ambiguous','rejected','pending','failed','retry','none','unreadable']);
+const KNOWN_WRITERS=new Set([...OWNER_WRITERS,...NON_IDENTITY_WRITERS,...DECISION_WRITERS]);
+// The decision statuses observed in production (28 Nov 2026 dry run) and the code's own markers; anything else is aggregated under one fixed label.
+const KNOWN_STATUSES=new Set(['verified','unresolved','ambiguous','rejected','pending','failed','retry','none','unreadable','no_confident_match','duration_mismatch','excluded_nonfilm','needs_verification']);
 const writerLabel=value=>KNOWN_WRITERS.has(value)?value:'unknown_writer';
 const statusLabel=value=>KNOWN_STATUSES.has(value)?value:'other_status';
 function closedMap(map,label){const out={};for(const [key,count] of Object.entries(map||{})){const name=label(key);out[name]=(out[name]||0)+Number(count||0);}return out;}
@@ -132,7 +135,7 @@ export function sanitize({result,listingStable,cohortAt,listedAt},{transport=nul
   // The candidate digest is published ONLY for a candidate; a run that is not one exposes none.
   digest:ready?result.digest??null:null,
   manifest:result.manifest?{chunks:result.manifest.chunks.length,rows:result.manifest.chunks.reduce((n,chunk)=>n+chunk.rows.length,0),sources:result.manifest.chunks.reduce((n,chunk)=>n+chunk.sources.length,0)}:null,
-  plan:result.report?{conflicts:number(result.report.conflicts?.length),excluded:number(result.report.excluded?.length),duplicates:number(result.report.duplicates?.length),r2Residual:number(result.report.r2Residual?.length)}:null,
+  plan:result.report?{conflicts:number(result.report.conflicts?.length),excluded:number(result.report.excluded?.length),redundantExcluded:number(coverage.manifest?.redundantExcluded),blockingExcluded:number(coverage.manifest?.blockingExcluded),duplicates:number(result.report.duplicates?.length),r2Residual:number(result.report.r2Residual?.length)}:null,
   coverage:{
    complete:coverage.complete===true,unresolvedCount:number(coverage.unresolvedCount),reconciled:Object.fromEntries(Object.entries(coverage.reconciled||{}).map(([key,value])=>[controlled(key),value===true])),
    acquisition:{d1:{established:a.d1?.established===true,reason:a.d1?.reason==null?null:controlled(a.d1.reason),generationBefore:a.d1?.generationBefore??null,generationAfter:a.d1?.generationAfter??null},
@@ -160,10 +163,39 @@ export function r2Credentials(env){
 // A strict read binding over the D1 adapter: a response without a result array is an error (the adapter's `all` would turn it into an empty table).
 export const strictBinding=adapter=>({prepare(sql){return {bind(...params){return {async all(){return {results:await adapter.allStrict(sql,params,{exact:true})};}};}};}});
 
+const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
+// OFFLINE replay (no network, no credential, no second acquisition): the frozen private capture of an earlier run is re-planned under the CURRENT reviewed code. The capture is only read, never
+// rewritten; it must be an existing regular file outside the repository.
+export function readCapture(file){
+ const resolved=path.resolve(file);
+ let real;try{real=fs.realpathSync(resolved);}catch{throw new UsageError('usage: --replay capture is not readable');}
+ const realRoot=fs.realpathSync(ROOT);
+ if(real===realRoot||real.startsWith(realRoot+path.sep))throw new UsageError('usage: --replay capture must be outside the repository');
+ let capture;
+ try{if(!fs.statSync(real).isFile())throw new Error('not a file');capture=JSON.parse(fs.readFileSync(real,'utf8'));}catch{throw new ControlledError('capture_unreadable');}
+ const sources=capture?.sources;
+ if(!capture||!Number.isFinite(Date.parse(capture.cohortAt))||!sources||['history','decisions','intents','r2Objects'].some(name=>!Array.isArray(sources[name]))||!sources.acquisition||!sources.r2Acquisition)throw new ControlledError('capture_malformed');
+ return capture;
+}
+export async function replayCapture({capture,runId,acceptR2Residual=false,planImpl=planManifest}){
+ const result=await dryRunFamilyB({runId,cohortAt:capture.cohortAt,sources:capture.sources,acceptR2Residual,planManifest:planImpl});
+ return {result,sources:capture.sources,cohortAt:capture.cohortAt,listedAt:capture.listedAt??capture.sources.r2Acquisition.listedAt??null,listingStable:capture.sources.r2Acquisition.complete===true};
+}
+
 export async function run({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,write=writePrivate,log=console.log,now=()=>new Date()}={}){
  const args=parseArgs(argv);
  const manifestPath=privatePath(args.out+'.manifest.json');
  const diagnosticPath=privatePath(args.out+'.diagnostic-plan.json');
+ if(args.replay){
+  // Offline: nothing but the frozen capture is read, and the capture itself is never written. The artifacts follow the same rules as a live run.
+  const capture=readCapture(args.replay);
+  const replayed=await replayCapture({capture,runId:args.runId||'family-b-replay-'+String(capture.cohortAt).replace(/[^0-9]/g,'').slice(0,14),acceptR2Residual:args.acceptR2Residual});
+  const report={mode:'replay',network:false,...sanitize(replayed)};
+  if(report.decision==='manifest_candidate')write(manifestPath,JSON.stringify({kind:'family_b_import_manifest',digest:replayed.result.digest,manifest:replayed.result.manifest},null,1));
+  else if(replayed.result.manifest)write(diagnosticPath,JSON.stringify({kind:'family_b_diagnostic_plan_not_importable',reasons:report.reasons,manifest:replayed.result.manifest},null,1));
+  log(JSON.stringify(report,null,1));
+  return report;
+ }
  const capturePath=privatePath(args.out+'.capture.json');
  const target=productionTarget(env);
  const credentials=r2Credentials(env);
