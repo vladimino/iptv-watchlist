@@ -11,7 +11,9 @@ export const STEP_LIMIT = 3;
 // AIR-599: the age at which a pending row is reported (run record, Monitor). It is not a terminal rule any more.
 export const AGE_REPORT_MS = 14 * 24 * 3600000;
 const SLUG = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]{1,200})\/$/;
-const emptyCounts = () => ({checked: 0, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 0, overdue: 0, overdueUnknown: 0, rowChanged: 0});
+// AIR-697: `moved` counts the ledger rows a CONFIRMED settlement durably moved (resolved, terminal, or pending with a retry time or a raised attempt count written), never a check that was merely attempted: a settlement that
+// failed, a row an owner changed meanwhile and a not-now answer leave the same rows due and add nothing. The Workflow's continuation relies on it as its proof of progress.
+const emptyCounts = () => ({moved: 0, checked: 0, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 0, overdue: 0, overdueUnknown: 0, rowChanged: 0});
 
 export function admissionStep({repository, identity, epochGuard, fenceEnv = env => env}) {
   return async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}) => {
@@ -77,12 +79,12 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
         const ownerGuard = label?.lidOnly === true && !tmdb && Array.isArray(outcome?.ownerGuard) ? outcome.ownerGuard : null;
         if (label?.lidOnly === true && !tmdb && !ownerGuard) { counts.notNow++; continue; }
         const done = await settle(row, {state: 'resolved', attempts: row.attempts, resolvedBy: by}, ownerGuard);
-        if (done.ok) { resolved++; counts.resolved++; } else if (done.reason === 'conflict') counts.rowChanged++;
+        if (done.ok) { resolved++; counts.resolved++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
       }
       if (outcome?.reason === 'owner_dismissed') {
         const done = await settle(row, {state: 'terminal', attempts: row.attempts, reason: 'owner_dismissed'});
-        if (done.ok) terminal++; else if (done.reason === 'conflict') counts.rowChanged++;
+        if (done.ok) { terminal++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
       }
       // No outcome, or one without a count (not reached, document unreadable): the row stays due and unchanged; no attempt.
@@ -97,6 +99,8 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const reason = String(outcome.reason || 'unresolved');
       const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > now ? outcome.retryAt : null;
       const result = await settle(row, exhausted ? {state: 'terminal', attempts, reason} : {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
+      // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
+      if (result.ok && !result.already && (retryAt !== null || attempts > row.attempts)) counts.moved++;
       if (result.ok && exhausted && !result.already) terminal++;
       else if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
     }

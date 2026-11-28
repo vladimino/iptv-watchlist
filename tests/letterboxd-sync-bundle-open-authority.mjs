@@ -42,12 +42,14 @@ const poster = lid => { const f = films.get(lid); return `<div data-component-cl
 const watchlistPage = n => { const per = 3, items = list.slice((n - 1) * per, n * per), last = n * per >= list.length; return `<span class="js-watchlist-count">${list.length}</span>${items.map(poster).join('')}${last ? '' : `<a class="next" href="/demo-user/watchlist/page/${n + 1}/">Next</a>`}`; };
 const filmPage = (lid, f) => `<html><head><link rel="canonical" href="https://letterboxd.com/film/${f.slug}/"><link rel="shortlink" href="https://boxd.it/${lid}"><meta property="og:title" content="${f.title} (${f.year})"><script type="application/ld+json">${JSON.stringify({name: f.title, releasedEvent: [{startDate: String(f.year)}]})}</script></head><body data-tmdb-type="movie" data-tmdb-id="${f.tmdb}"></body></html>`;
 const fetched = [];
+let tmdbDown = false;
 const fakeFetch = async (url) => {
   url = String(url); fetched.push(url);
   let m;
   if ((m = /\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(url))) return new Response(watchlistPage(Number(m[1] || 1)), {status: 200});
   if ((m = /^https:\/\/boxd\.it\/([A-Za-z0-9]+)$/.exec(url))) { const f = films.get(m[1]); return f ? new Response('', {status: 301, headers: {location: 'https://letterboxd.com/film/' + f.slug + '/'}}) : new Response('', {status: 404}); }
   if ((m = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]+)\/$/.exec(url))) { const hit = [...films].find(([, f]) => f.slug === m[1]); return hit ? new Response(filmPage(hit[0], hit[1]), {status: 200}) : new Response('', {status: 404}); }
+  if ((m = /api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url)) && tmdbDown) return new Response('unavailable', {status: 503});
   if ((m = /api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url))) return tmdbMovies.has(m[1]) ? new Response(JSON.stringify(tmdbMovies.get(m[1])), {status: 200}) : new Response('{}', {status: 404});
   if (/\/demo-user\/diary\//.test(url)) return new Response('<html></html>', {status: 200});
   return new Response('not found', {status: 404});
@@ -145,5 +147,44 @@ assert.equal(rows("SELECT COUNT(*) AS n FROM film WHERE id LIKE 'film:%1995%' OR
 assert.ok(rows("SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:6950'")[0].revision > revisionBefore, 'the Film moved forward (revision history kept)');
 assert.deepEqual(rows("SELECT film_id FROM watchlist_film WHERE film_id='film:tmdb:6950'"), [{film_id: 'film:tmdb:6950'}], 'the existing Film is now a Watchlist member');
 assert.deepEqual(rows("SELECT subject_value,object_value,route FROM film_identity_evidence WHERE subject_value='21io'"), [{subject_value: '21io', object_value: '6950', route: 'watchlist_admission'}], 'the proof evidence names the existing movie');
+
+
+// The persisted slot summary (ADR 0207 decision 4b) is the AGGREGATE of every admission step of the run, plus the early facts diagnostic; the Event payload keeps its contract.
+const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM letterboxd_slot WHERE slot_key='" + key + "'")[0].s);
+{
+  const sum = summaryOf(multi.started.slot);
+  assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.terminal, sum.admission.steps, sum.admission.stop], [5, 0, 0, 1, 'drained'], 'five resolved in total (three in the first step, two in the continuation), nothing left, and why it stopped');
+  assert.deepEqual([sum.admission.counts.checked, sum.admission.counts.moved, sum.admission.counts.resolved, sum.admission.counts.transport], [5, 5, 5, 0], 'the counters are summed over both steps, not the first step\'s');
+  assert.deepEqual(sum.facts, {drained: true});
+  const event = JSON.parse(rows("SELECT payload_json AS p FROM letterboxd_slot_event WHERE slot_key='" + multi.started.slot + "' AND type='watchlist'")[0].p);
+  assert.ok(!('admission' in event) && !('facts' in event), 'the Event payload is unchanged');
+}
+
+// D. A real upstream outage. The TMDB API answers 503 for the first check: a transport stop. The continuation must NOT start from it (the shared cooldown may be off or observing, so the next due batch would meet the same
+// upstream at once); the slot says so, keeps what it did not observe as pending and the rows wait with their typed reason. The slot still finishes and the snapshot stays committed.
+tmdbDown = true;
+for (const [lid, slug, tmdb] of [['T1', 't-one', '7001'], ['T2', 't-two', '7002'], ['T3', 't-three', '7003'], ['T4', 't-four', '7004']]) addFilm(lid, slug, tmdb, 'T ' + slug, 2023);
+list = [...list, 'T1', 'T2', 'T3', 'T4'];
+const filmsBeforeD = filmCount(), fetchesBeforeD = sourceFetches();
+const outage = await slot(T('2026-11-29T14:30:00Z'));
+assert.equal(outage.result.reason, 'complete');
+assert.equal(rows("SELECT watchlist_outcome AS w FROM letterboxd_slot WHERE slot_key='" + outage.started.slot + "'")[0].w, 'committed', 'the scan outcome is preserved');
+{
+  const sum = summaryOf(outage.started.slot);
+  assert.deepEqual([sum.admission.stop, sum.admission.steps, sum.admission.resolved, sum.admission.pending, sum.admission.counts.transport], ['transport', 0, 0, 4, 1], 'a transport stop of the first step: no continuation, nothing resolved, four rows still pending');
+}
+assert.equal(sourceFetches() - fetchesBeforeD, 3, 'the upstream was asked once (short link, film page, TMDB), not again by a continuation');
+assert.equal(filmCount(), filmsBeforeD, 'no Film was created from an unverifiable id');
+assert.deepEqual(rows("SELECT lid,state,attempts,last_reason FROM watchlist_admission_pending WHERE lid LIKE 'T%' ORDER BY lid"), [{lid: 'T1', state: 'pending', attempts: 0, last_reason: 'upstream_5xx'}, {lid: 'T2', state: 'pending', attempts: 0, last_reason: 'deferred'}, {lid: 'T3', state: 'pending', attempts: 0, last_reason: 'deferred'}, {lid: 'T4', state: 'pending', attempts: 0, last_reason: null}], 'a transport stop does not use up an attempt; nothing is lost');
+// The safe recovery is the next natural slot once the upstream answers again: all four rows resolve, once each.
+tmdbDown = false;
+const recovery = await slot(T('2026-11-29T20:30:00Z'));
+assert.equal(recovery.result.reason, 'complete');
+assert.deepEqual(rows("SELECT state,COUNT(*) AS n FROM watchlist_admission_pending WHERE lid LIKE 'T%' GROUP BY state"), [{state: 'resolved', n: 4}]);
+assert.equal(filmCount(), filmsBeforeD + 4, 'one Film per recovered id, no duplicate');
+{
+  const sum = summaryOf(recovery.started.slot);
+  assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.stop], [4, 0, 'drained']);
+}
 
 console.log('letterboxd-sync-bundle-open-authority ok');

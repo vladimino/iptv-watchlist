@@ -173,7 +173,39 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt}) {
 
 // AIR-599 / ADR 0207 decision 4b: the slot record keeps the admission step's per-class counts (checked, transport-retained, not now, gone, definite, at the cap, `cap_refused`,
 // `backlog_full`, rows pending longer than the report age). The Event payload is unchanged.
-const admissionSummary = admission => admission && typeof admission === 'object' ? {resolved: admission.resolved ?? null, pending: admission.pending ?? null, terminal: admission.terminal ?? null, error: admission.error ? String(admission.error).slice(0, 60) : null, counts: admission.counts && typeof admission.counts === 'object' ? admission.counts : null} : null;
+const admissionSummary = admission => admission && typeof admission === 'object' ? {resolved: admission.resolved ?? null, pending: admission.pending ?? null, terminal: admission.terminal ?? null, error: admission.error ? String(admission.error).slice(0, 60) : null, counts: admission.counts && typeof admission.counts === 'object' ? admission.counts : null, ...(Number.isInteger(admission.steps) ? {steps: admission.steps} : {}), ...(admission.stop ? {stop: String(admission.stop).slice(0, 60)} : {})} : null;
+// AIR-697 (review of PR #1101): the slot keeps ONE honest aggregate of every admission step of the run (the in-phase step and the continuation), not the first step's counts. Counters are summed; the gauges (`overdue`,
+// `overdueUnknown`) and `pending` are the values read after the LAST step, never added, and an unread value stays unknown (`null`) instead of keeping a stale number; `stop` records why the run stopped admitting
+// (`drained`, `no_progress`, `transport`, a step's own error code, `step_failed`, `step_cap`, `deadline`). Nothing is rolled forward as succeeded that a step did not observe.
+const ADMISSION_GAUGES = new Set(['overdue', 'overdueUnknown']);
+export function aggregateAdmission(initial, steps, stop) {
+  const base = initial && typeof initial === 'object' ? initial : null;
+  if (!steps.length) return stop ? {...(base || {resolved: null, pending: null, terminal: null, error: null, counts: null}), steps: 0, stop} : base;
+  let resolved = Number(base?.resolved) || 0, terminal = Number(base?.terminal) || 0, error = base?.error || null;
+  const counts = {...(base?.counts || {})};
+  let pending = base?.pending ?? null;
+  for (const item of steps) {
+    resolved += Number(item?.resolved) || 0;
+    terminal += Number(item?.terminal) || 0;
+    if (item?.counts && typeof item.counts === 'object') for (const [key, value] of Object.entries(item.counts)) if (typeof value === 'number') counts[key] = ADMISSION_GAUGES.has(key) ? value : (Number(counts[key]) || 0) + value;
+    pending = Number.isFinite(item?.pending) ? item.pending : null;
+    if (item?.reason && !['drained', 'no_progress', 'transport'].includes(item.reason)) error = item.reason;
+  }
+  return {resolved, pending, terminal, error, counts, steps: steps.length, ...(stop ? {stop} : {})};
+}
+// AIR-697 (review of PR #1101): the continuation starts only from the actual outcome of the admission step that already ran: never after an error or a transport stop (the shared cooldown may be off or observing, so
+// the next due batch would meet the same upstream at once), and only when that step durably moved rows or, as a bounded explicit recovery, when the facts were missing at admission time (the early facts step failed)
+// and the effects drain has now succeeded. A check that was merely attempted proves nothing.
+export function continuationGate(initial, facts, effects) {
+  if (!initial || typeof initial !== 'object') return {go: false, reason: 'admission_absent'};
+  if (initial.error) return {go: false, reason: String(initial.error === true ? 'admission_failed' : initial.error).slice(0, 60)};
+  const counts = initial.counts && typeof initial.counts === 'object' ? initial.counts : {};
+  if ((Number(counts.transport) || 0) > 0) return {go: false, reason: 'transport'};
+  if (initial.pending === 0) return {go: false, reason: 'drained'};
+  const durable = (Number(initial.resolved) || 0) + (Number(initial.terminal) || 0) + (Number(counts.moved) || 0) > 0;
+  const recovery = facts?.drained === false && effects?.drained === true;
+  return durable || recovery ? {go: true} : {go: false, reason: 'no_progress'};
+}
 // Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). A closed slot has both Events
 // pending until delivered; no other write can close it again (the trigger and the CAS refuse). `skipped` slots use this path from `ensure`.
 async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now}) {
@@ -185,7 +217,7 @@ async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation 
   const statements = [];
   if (guarded) statements.push(fenceGuard(env, epoch));
   statements.push(db.prepare("UPDATE letterboxd_slot SET status = ?, phase = 'done', ratings_outcome = ?, ratings_at = ?, watchlist_outcome = ?, watchlist_at = ?, watchlist_summary = ?, reconciliation_outcome = ?, failure_code = ?, closed_at = ?, updated_at = ?, revision = revision + 1, write_id = ? WHERE slot_key = ? AND revision = ? AND closed_at IS NULL")
-    .bind(status, ratings?.outcome || 'error', payloads.ratings.at, watchlist?.outcome || 'error', payloads.watchlist.at, JSON.stringify(bounded({snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, addedCount: payloads.watchlist.payload.addedCount, removedCount: payloads.watchlist.payload.removedCount, total: watchlist?.total ?? null, admission: admissionSummary(watchlist?.admission)})), reconciliation, failureCode, closedAt, closedAt, writeId, slot.key, slot.revision));
+    .bind(status, ratings?.outcome || 'error', payloads.ratings.at, watchlist?.outcome || 'error', payloads.watchlist.at, JSON.stringify(bounded({snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, addedCount: payloads.watchlist.payload.addedCount, removedCount: payloads.watchlist.payload.removedCount, total: watchlist?.total ?? null, admission: admissionSummary(watchlist?.admission), facts: watchlist?.facts && typeof watchlist.facts === 'object' ? {drained: watchlist.facts.drained === true, ...(watchlist.facts.code ? {code: String(watchlist.facts.code).slice(0, 60)} : {})} : null})), reconciliation, failureCode, closedAt, closedAt, writeId, slot.key, slot.revision));
   for (const type of ['ratings', 'watchlist']) {
     statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
       .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
@@ -675,19 +707,30 @@ export async function run(env, payload, step, hooks = {}) {
   await advance({phase: 'reconciliation', watchlist_outcome: watchlist.outcome, watchlist_at: watchlist.at});
   // Between the scan and the reconciliation: the causal effects of the snapshot this run just promoted are applied NOW, so the films it removed are in the Ratings queue before phase 3 looks them up (the accepted
   // sequence). Best effort and bounded: an effect that cannot be applied stays pending and is retried by the next run; it never fails the slot.
+  let effectsResult = null;
   if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && watchlist.outcome === 'committed') {
-    await step.do(nameOf('effects'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
+    effectsResult = await step.do(nameOf('effects'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
   }
-  // AIR-697: the admission ledger continues in the SAME run, as bounded durable steps, while a step makes progress and rows remain. One admission step resolves at most three ids; without this a backlog (a mixed bulk, a
-  // slot with more than three new films) would wait for the next six-hour slot. It is bounded by the existing step cap and the slot deadline, ends on the first step without progress (rows not yet due, a transport stop,
-  // a cooldown, a closed authority: the typed reason is kept on the step result), never changes an Event outcome and never delays the close past the deadline. An unreadable result ends it; the next slot retries.
+  // AIR-697: the admission ledger continues in the SAME run, as bounded durable steps. One admission step resolves at most three ids; without this a backlog (a mixed bulk, a slot with more than three new films)
+  // would wait for the next six-hour slot. It starts only through `continuationGate` (the actual outcome of the step that already ran), continues only while a step durably moved rows and rows remain, and is bounded by
+  // the existing step cap and the slot deadline. Every step result is kept and aggregated into the slot summary with the reason it stopped. It never changes an Event outcome and never delays the close past the deadline.
+  let admissionStop = null;
+  const admissionSteps = [];
   if (isPort(ports.watchlist) && typeof ports.watchlist.continueAdmission === 'function' && ['committed', 'no_change'].includes(watchlist.outcome)) {
-    for (let i = 0; i < LIMITS.stepCap; i++) {
-      if (ctx.now() >= ctx.deadline) break;
-      const more = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed'}))).catch(() => ({more: false}));
-      if (more?.more !== true) break;
+    const gate = continuationGate(watchlist.admission, watchlist.facts, effectsResult);
+    if (!gate.go) admissionStop = gate.reason;
+    else {
+      admissionStop = 'step_cap';
+      for (let i = 0; i < LIMITS.stepCap; i++) {
+        if (ctx.now() >= ctx.deadline) { admissionStop = 'deadline'; break; }
+        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
+        if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
+        admissionSteps.push(result);
+        if (result.more !== true) { admissionStop = result.reason || 'drained'; break; }
+      }
     }
   }
+  const watchlistFinal = admissionStop ? {...watchlist, admission: aggregateAdmission(watchlist.admission, admissionSteps, admissionStop)} : watchlist;
   // Phase 3. Operational only: it never changes an Event outcome and never creates a third Event.
   const reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
   // The AIR-361 contract is complete only when the run ended, which phase 3 does; either phase may hand it over.
@@ -698,7 +741,7 @@ export async function run(env, payload, step, hooks = {}) {
     if (!adm.ok) return {closed: false, reason: adm.reason};
     if (adm.slot.closedAt) return {closed: true, again: true};
     const status = [ratings.outcome, watchlist.outcome].includes('interrupted') ? 'interrupted' : (ratings.outcome === 'error' && ['error', 'unavailable'].includes(watchlist.outcome)) ? 'error' : 'finished';
-    const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
+    const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist: watchlistFinal, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
     return {closed: result.closed === true, status, reason: result.reason};
   });
   // Delivery follows the close but never gates it: a pending Event is delivered by this call, by a later run or by `ensure`.

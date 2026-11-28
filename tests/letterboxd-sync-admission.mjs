@@ -39,6 +39,22 @@ function identity({labels=[],entries={},links={},max=3,throws=false,counts={}}={
 }
 const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
 
+// 0. AIR-697: `moved` counts CONFIRMED settlements only. A check that was attempted, or a not-now answer, leaves the same rows due and adds nothing (the Workflow's continuation relies on it as proof of progress).
+{
+ const {db}=open(),env={DB:db};
+ await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
+ const id=identity({entries:{f0:{reason:'unavailable',class:'not_now',attempts:null},f1:{reason:'rate_limited',attempts:0,streak:1,nextAttemptAt:'2026-11-21T14:00:00.000Z'},f2:{reason:'review',attempts:1,nextAttemptAt:'2026-11-22T00:00:00.000Z'}}});
+ const out=await step(env,id);
+ assert.equal(out.counts.moved,2,'two rows moved (their pending settlement with a retry time was written); the not-now row did not');
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts,ledger(db).f0.next_retry_at],['pending',0,null],'the not-now row is unchanged and still due');
+ // a `deferred` answer that is settled as pending with the same attempts and no retry time restates the same due row: confirmed, but not movement
+ const same=identity({entries:{f0:{reason:'deferred',attempts:0,nextAttemptAt:null}}});
+ const rest=await step(env,same);
+ assert.equal(rest.counts.moved,0,'a settlement that changes only the last reason leaves the row due and moves nothing');
+ const idle=identity({entries:{f0:{reason:'unavailable',class:'not_now',attempts:null}}});
+ const none=await step(env,idle);
+ assert.equal(none.counts.moved,0,'only a not-now answer: nothing moved');assert.equal(none.resolved,0);
+}
 // 1. Promotion puts every added id in the ledger once; the step takes at most three, oldest first, with the slug of the member URL.
 {
  const {db}=open(),env={DB:db};
@@ -54,6 +70,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.deepEqual([l.f1.state,l.f1.attempts,l.f1.next_retry_at,l.f1.last_reason],['pending',1,'2026-11-22T00:00:00.000Z','review']);
  assert.deepEqual([l.f2.state,l.f2.attempts,l.f2.next_retry_at,l.f2.last_reason],['pending',0,'2026-11-21T14:00:00.000Z','rate_limited'],'a transport stop does not use up an attempt and waits for its backoff');
  assert.deepEqual([out.counts.transport,out.counts.definite],[1,1]);
+ assert.equal(out.counts.moved,3,'AIR-697: one resolved row and two pending rows whose attempt/backoff settlement was confirmed are durable movement');
  assert.equal(l.f3.state,'pending');assert.equal(l.f3.attempts,0);
  assert.deepEqual([out.resolved,out.terminal],[1,0]);
  // The next step: f1 and f2 are not due yet (retry times in the future / f2 at 14:00), so the next ones go.

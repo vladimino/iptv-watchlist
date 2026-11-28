@@ -70,18 +70,21 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       if (!repository || typeof repository.drainEffects !== 'function') return {drained: false, code: 'repository_absent'};
       return repository.drainEffects(ctx, {now: ctx.now()});
     },
-    // AIR-697: ONE more bounded admission step of the SAME run (the Workflow repeats it as durable steps while it reports progress), so a backlog larger than one step is not left to the next six-hour slot.
-    // It is the same admission step as in `run` (at most three ids, oldest first, the same identity check, fences and retry contract), followed by the same bounded membership reconcile. It reads and writes
-    // nothing of Letterboxd's watchlist and never changes a slot outcome. -> {more, resolved, pending, reason?}; `more` is true only when this step made progress and rows remain, so a step that could do nothing
-    // (rows not yet due, a transport stop, a cooldown, a closed authority) ends the continuation with its typed reason instead of spinning.
+    // AIR-697: ONE more bounded admission step of the SAME run (the Workflow repeats it as durable steps, see `run` there), so a backlog larger than one step is not left to the next six-hour slot. It is the same
+    // admission step as in `run` (at most three ids, oldest first, the same identity check, fences and retry contract), followed by the same bounded membership reconcile. It reads and writes nothing of Letterboxd's
+    // watchlist and never changes a slot outcome. It returns the WHOLE step result (counts, resolved, terminal and the pending total as read after the step) so the slot keeps an honest aggregate (ADR 0207 4b).
+    // `more` is true only on DURABLE progress (a resolved or terminal row, or a row whose settlement was confirmed: `counts.moved`) with rows remaining, and never after a transport stop, a cooldown or an error:
+    // a check that was merely attempted (`counts.checked`) while the same rows stay due proves nothing and ends it with `no_progress`.
     async continueAdmission(ctx) {
-      if (!repository || typeof repository.admitNew !== 'function') return {more: false, reason: 'repository_absent'};
+      if (!repository || typeof repository.admitNew !== 'function') return {more: false, reason: 'repository_absent', resolved: 0, terminal: 0, pending: null, counts: null};
       const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
       if (typeof repository.reconcileMembership === 'function') await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => null);
-      const counts = out?.counts || {};
-      const progressed = (Number(out?.resolved) || 0) + (Number(out?.terminal) || 0) + (Number(counts.checked) || 0) > 0;
-      const stopped = out?.error ? String(out.error === true ? 'admission_failed' : out.error) : (Number(counts.transport) || 0) > 0 ? 'transport' : null;
-      return {more: !stopped && progressed && (Number(out?.pending) || 0) > 0, resolved: Number(out?.resolved) || 0, pending: Number.isFinite(out?.pending) ? out.pending : null, ...(stopped ? {reason: stopped} : {})};
+      const counts = out?.counts && typeof out.counts === 'object' ? out.counts : null;
+      const resolved = Number(out?.resolved) || 0, terminal = Number(out?.terminal) || 0;
+      const pending = Number.isFinite(out?.pending) ? out.pending : null;
+      const durable = resolved + terminal + (Number(counts?.moved) || 0) > 0;
+      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === 0 ? 'drained' : !durable ? 'no_progress' : null;
+      return {more: reason === null && pending > 0, ...(reason ? {reason} : {}), resolved, terminal, pending, counts};
     },
     async run(ctx) {
       const at = () => new Date(ctx.now()).toISOString();
