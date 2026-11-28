@@ -1,8 +1,8 @@
 # AIR-591 functional and performance readback of the Predictions auxiliary state, second slice (28 Nov 2026)
 
-Scope: the L0 and offline slice of the [AIR-591](https://trello.com/c/4QzVYakE) handoff of 28 Nov 2026. It follows the [first L0 readback](air-591-post-cutover-l0-readback-2026-11-28.md) and compares with the [R2 baseline](air-554-cutover-2026-11-24.md). Sources: Worker `iptv` telemetry through the Cloudflare API connector (`dry: true`), `SELECT`-only statements on D1 `iptv`, and offline test runs on `main` `6f4d8fab`. No Task, run, flag, lease, R2 or D1 write and no GET of a Worker route. Film ids, bodies and tokens are not recorded.
+Scope: the L0 and offline slice of the [AIR-591](https://trello.com/c/4QzVYakE) handoff of 28 Nov 2026. It follows the [first L0 readback](air-591-post-cutover-l0-readback-2026-11-28.md) and compares with the [R2 baseline](air-554-cutover-2026-11-24.md). Sources: Worker `iptv` telemetry through the Cloudflare API connector (`dry: true`), `SELECT`-only statements on D1 `iptv`, and offline test runs on `main` `6f4d8fab`. No Task, run, flag, lease, R2 or D1 write. After the owner's Access sign-in (about 22:57Z) the GET routes `/api/events`, `/api/enrichment/runs`, `/status` and `/view` were read, each a GET audited as read-only; responses were analysed locally and are not stored in the repository. Film ids, bodies and tokens are not recorded.
 
-**Pins.** D1 first pin T1 = 2026-11-28T22:06:44Z (23:06 Madrid) for the marker, stage, outbox and per-film join; D1 re-pin T2 = 22:23:46Z for the stage, outbox, terminal-run to event join and interrupted runs. Telemetry cutoffs: 22:23:20Z for `prediction_step_timing` and `prediction_start_prepared`, 22:22:27Z for `prediction_aux` over the interval after the first report. The earlier 22-pointer sample is not reused. Run `6bb6a77d` (created 21:43:36Z) was `running` at both pins and is outside the terminal cohort.
+**Pins.** D1 first pin T1 = 2026-11-28T22:06:44Z (23:06 Madrid) for the marker, stage, outbox and per-film join; D1 re-pin T2 = 22:23:46Z for the stage, outbox, terminal-run to event join and interrupted runs. Telemetry cutoffs: 22:23:20Z for `prediction_step_timing` and `prediction_start_prepared`, 22:22:27Z for `prediction_aux` over the interval after the first report. The earlier 22-pointer sample is not reused. Run `6bb6a77d` (created 21:43:36Z) was `running` in D1 at all pins and is outside the terminal cohort. The GET pass T3 = 22:58:23Z (events paging start) to 22:59Z; D1 identities read at 22:58:56Z.
 
 ## Verdict by criterion
 
@@ -14,21 +14,18 @@ Scope: the L0 and offline slice of the [AIR-591](https://trello.com/c/4QzVYakE) 
 | Stage | OPEN: 1 row at T1 and T2 held by the open run `6bb6a77d`; current ownership is not evidenced; drain after that run terminates is not read |
 | Per-film durable result | PARTIAL: pointer presence per film is evidenced; that the pointer holds the submitted content is not |
 | Source and manifest, recovery | PARTIAL: row counts and offline tests; production digest readback and a real-incident recovery OPEN |
-| Events exactly-once | PARTIAL: D1 outbox identity parity PASS; journal parity OPEN (Access) |
-| Imported history (851 rows) | PARTIAL: D1 side reconciles to 851; journal side OPEN (Access) |
-| Results routes against D1 counts | OPEN (Access) |
+| Events, post-cutover cohort | PASS at T3: 84 outbox rows and 84 journal items match one to one by identity and original `at`; no duplicate journal id (D1 and journal sides; per-film content and exactly-once beyond identity are not claimed) |
+| Imported history (851 rows) | PARTIAL: forward PASS (all 851 outbox identities are in the journal with the same `at`); reverse OPEN: 196 older journal items of type `enrichment` have no outbox row and are not classified |
+| Results routes against D1 counts | PASS at T3 for `/api/enrichment/runs`, `/status` and `/view` on the cohort (below); content digests still not compared |
 | Performance against the baseline | OPEN: descriptive, non-comparable measurements below |
 | Quality and research indicators | OPEN: no actual ratings for the cohort, no MAE claimed |
 | Retirement, frozen objects, credential, private captures | Not started, owner-gated |
 
-## Access limitation
+## Access
 
-The session has no Access token. `cloudflared` was absent; as the [skill](../../../.claude/skills/cloudflare-access-read/SKILL.md) prescribes, the release binary was installed to `/tmp` and `cloudflared access login` was started in the background with its output in a scratch file. The single-use sign-in link was obtained and given to the owner in the chat only, never in the repository. At the time of writing no token has arrived (`cloudflared access token` returns none), so the GETs below are unexecuted. This is a wait for the owner's sign-in, not a request to change Access. If the session ends first, these safe GETs are handed to an authenticated coordinator:
+The session had no Access token at the start. `cloudflared` was absent; as the [skill](../../../.claude/skills/cloudflare-access-read/SKILL.md) prescribes, the release binary was installed to `/tmp` and `cloudflared access login` was run in the background with its output in a scratch file (shredded afterwards). The single-use link went to the owner in the chat only, never in the repository; after the owner's sign-in the token was passed in a header and never printed. Only the four GET routes above (and `GET /api/monitor/status` as a reachability check) were requested; no POST and no repair-capable GET.
 
-1. `GET /api/events` pages (newest first) over the bounded cohort below, and `GET /api/enrichment/runs`, `/api/enrichment/status`, `/api/enrichment/view`; all are audited read-only ([read side effects](../../reference/api/read-side-effects.md), `tests/get-write-audit.mjs`).
-2. Compare them with the D1 numbers of this page, re-pinned at a new T; the plan of the first report is unchanged.
-
-## Events, D1 side of the bounded cohort
+## Events: D1 outbox and the journal (`GET /api/events`)
 
 Cohort by original `at`; "imported or pre-cutover" is `at < 2026-11-24T08:22:18.521Z`.
 
@@ -41,14 +38,17 @@ Cohort by original `at`; "imported or pre-cutover" is `at < 2026-11-24T08:22:18.
 | post-cutover | `skipped` | 75 | 75 | 0 |
 
 - The imported cohort is 207 + 562 + 82 = 851, the number recorded at the cutover.
-- No `journal_key` occurs twice (0 groups) and none is null. This is D1 identity parity, not journal parity.
+- No `journal_key` occurs twice (0 groups) and none is null.
+- **Post-cutover journal parity (T3).** `GET /api/events` was paged newest first by cursor from 22:41Z on 28 Nov back to 11 Oct (14 pages for the window since 24 Nov, 100 pages in all; 1,737 distinct journal ids after removing the overlap of two paging passes). The journal holds 84 items of type `enrichment` with `at >= 2026-11-24T08:22:18.521Z`; the D1 cohort holds 84 rows (9 `stop`, 75 `skipped`). Forward and reverse anti-joins by event id: 0 outbox rows missing in the journal, 0 journal items without an outbox row; 0 differences in `at`; every `journal_key` ends with its event id. The latest event is 21:35:30Z; no event follows the open run. A concurrent delivery after T3 was not seen, and a run still open at T3 has none yet.
+- **Imported cohort, forward (T3).** All 851 imported outbox identities (207 `prediction-start-*`, 562 `stop`, 82 `skipped`) are present in the journal as type `enrichment`, with the same `at` (0 differences). Oldest outbox `at` 2026-10-12T07:41:47Z.
+- **Imported cohort, reverse (OPEN).** The journal holds 196 other `enrichment` items before the cutover (`at` 2026-10-11T14:59:53Z to 2026-11-15T18:08:12Z; 110 plain `enrichment-<uuid>` and 86 others, among them `-progress-N` ids, 188 of them at or after the oldest outbox `at`) that have no outbox row. `progress-*` ids are not an outbox kind (`start`, `stop`, `skipped`); the 110 plain ids are not attributable from this data (the retired v5 protocol of [ADR 0167](../../adr/0167-retire-prediction-runner-v5.md) is a hypothesis, last such `at` 15 Nov 18:08Z, not shown). They are reported as unclassified, not as a fault and not as parity.
 - Per-run join at T2: the 9 terminal run documents (`complete` or `partial`, `updated_at >= 2026-11-24T09:08:00Z`) each have exactly one `kind='stop'` row (9 with one, 0 with none, 0 with more); no post-cutover `stop` row belongs to a non-terminal run (0).
 - Interrupted runs and the absence of their Events: 243 `interrupted` documents since 24 Nov 09:08 UTC, all with `reason = stopReason = lease_expired`; 242 carry `recoveredByRunId` and 1 does not; 0 `stop` rows belong to any of them. This matches the recovery path: a run found with an expired lease is closed as `interrupted` and bound to its successor without a terminal Event, and `tests/prediction-aux-worker.mjs` asserts "recovery of an expired lease emits no terminal Event for the predecessor" and that its late completion is refused with no journal item. The statement is limited to this cohort and to this stop reason; Events for other stop reasons ([events](../../reference/domain/events.md)) were not exercised in it.
-- Not done: the forward check against `GET /api/events` and the reverse anti-join need the Access sign-in. No `superseded` row exists. Historical starts: 207 imported, none after cutover.
+- No `superseded` row exists. Historical starts: 207 imported, none after cutover. Exactly-once is evidenced here as one journal item per outbox identity and one terminal Event per terminal run; the journal's content of each item was not compared with `event_json`.
 
 ## Stage
 
-One `prediction_batch_stage` row at T1 and T2. Run `6bb6a77d` is `running` with 4 of 5 films submitted (`submitted` and `results` hold 4), created 21:43:36Z; its last telemetry step is 21:54:12Z and no `prediction_step_timing` line follows through 22:23Z. The runner lease TTL is 12 minutes (`leaseTtlMs` 720000), so that lease has lapsed at both pins unless renewed by a step absent from the telemetry. The stage is transferable ([ADR 0194](../../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md)); the row's origin run id is provenance, not proof of current ownership, and no lease-validity readback was done. Whether the row belongs to a stalled run or will be dropped by the next run's recovery is OPEN until a natural readback after that run terminates or is recovered. The pass records, without diagnosing, that no prediction step ran between 21:54:12Z and 22:23Z.
+One `prediction_batch_stage` row at T1, T2 and T3 (22:58:56Z). Run `6bb6a77d` is `running` with 4 of 5 films submitted (`submitted` and `results` hold 4), created 21:43:36Z; its last telemetry step is 21:54:12Z and no `prediction_step_timing` line follows through 22:23Z. The runner lease TTL is 12 minutes (`leaseTtlMs` 720000), so that lease has lapsed at both pins unless renewed by a step absent from the telemetry. The stage is transferable ([ADR 0194](../../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md)); the row's origin run id is provenance, not proof of current ownership, and no lease-validity readback was done. Whether the row belongs to a stalled run or will be dropped by the next run's recovery is OPEN until a natural readback after that run terminates or is recovered. The pass records, without diagnosing, that no prediction step ran between 21:54:12Z and 22:23Z, and at T3 no run document newer than `6bb6a77d` exists. At T3 the published route projects `6bb6a77d` as `interrupted` with `lease_expired` (`/api/enrichment/runs` and `/status`: `state=interrupted`, `added=4`), while its D1 document still reads `running` and `/status` shows overall `blocked`, `currentRun` null.
 
 ## Results, D1 side
 
@@ -65,6 +65,11 @@ Predicates and join keys (T1): `prediction_run.document_json` `$.results` throug
 - `prediction_pointer` rows since 18:58Z: 36 at T1 and T2, each with a distinct `r2_key` and a digest. The 4 beyond the 32 were written 21:50:52Z-21:53:17Z inside the open run `6bb6a77d` and are not attributed to a terminal run. 0 pointer rows between 24 Nov 09:08 UTC and 18:58 UTC on 28 Nov.
 - `prediction_lineage` rows replaced since 18:58Z: 0, consistent with `recalculated = 0`. Already-current is not counted in the run document and is not reported. 8 `prediction_run_manifest` rows for the 8 `complete` runs.
 - Open: the 2 failed items (one run, 2 of 2) and the `api_error` run are undiagnosed.
+
+### Results routes against D1 (T3)
+
+- `GET /api/enrichment/runs` returns 10 runs, the nine terminal runs of the cohort and `6bb6a77d`; for each of the nine the published `added` and `failed` equal the D1 `counts.created` and `counts.failed` (5, 5, 0 with 2 failed, 5, 0 partial, 5, 5, 5 and 2 by run, 32 added in total, 2 failed), `stopReason` equals the D1 stop reason (`manifest_spent`, `api_error` for the partial run, shown with state `blocked`) and the run ids match. `GET /api/enrichment/status` shows the same latest run and its `recentRuns` list.
+- `GET /api/enrichment/view` returns 9,027 films. All 36 `prediction_pointer` film ids since 18:58Z (the 32 of the terminal runs and the 4 of the open run) are in it, and for each the view's `prediction.predictedRating` equals the pointer's `predicted_rating`. The fingerprint hash, `stale` flag and the immutable body were not compared, so this is parity of the published rating, not of the stored content.
 
 ## Offline tests, real Worker code
 
@@ -100,9 +105,9 @@ R2 bytes p50: `batch_submit` and `batch_complete` about 1.82 MB, `batch_start` a
 
 Not ready for the owner's functional and performance acceptance. Blockers with their triggers:
 
-1. Journal-side Events parity, the imported 851-row parity and the Results routes: the owner's Access sign-in in the running login (or a coordinator's authenticated session), then the GETs above on a re-pinned cohort.
+1. Reverse parity of the imported history: classify the 196 older journal-only `enrichment` items (owner or coordinator decision on the source of truth for them, no write here).
 2. Per-film content digest of the immutable bodies against the submitted content: needs an audited read of the bodies.
 3. A comparable performance cohort with interrupted and skipped cohorts separate, a billing readback and a quality indicator.
-4. Stage drain after run `6bb6a77d` terminates or is recovered; diagnosis of that run's silence after 21:54Z, of the 2 failed items, the `api_error` run and the 409 reasons, which belong to the coordinator. No defect in the auxiliary state was found in this pass.
+4. Stage drain after run `6bb6a77d` is recovered (its D1 document is `running`, its published state `interrupted`); diagnosis of that run's silence after 21:54Z, of the 2 failed items, the `api_error` run and the 409 reasons, which belong to the coordinator. No defect in the auxiliary state was found in this pass.
 
 Retirement of the legacy R2 paths, the frozen objects, the R2 credential and the private captures stay separate owner gates; this record implies no acceptance.
