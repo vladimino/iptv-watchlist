@@ -1028,13 +1028,16 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
 {
  const prov=over=>({fills:2,refusals:{hold:1,owner_kept:0},...over});
  const withProv=(kind,p)=>({skipped:false,cursor:1,done:true,counts:{...ZERO,[kind]:1,provenance:p},failures:[],stoppedBy:null});
- for(const [kind,outcome] of [['applied','applied'],['already','applied'],['noop','noop'],['absent','kept']]){
+ for(const [kind,outcome] of [['applied','applied'],['noop','noop'],['absent','kept']]){
   const verdict=D.interpretApply(withProv(kind,prov()));
   assert.deepEqual([verdict.type,verdict.outcome],['done',outcome]);
   assert.equal(verdict.provenance.fills,2);
  }
+
+ assert.equal(D.interpretApply(withProv('already',prov())).type,'stop','an already-applied replay never carries measurements');
+ assert.equal(D.interpretApply(withProv('already',{refusals:{}})).type,'stop');
  assert.equal(D.interpretApply(OK('applied')).provenance,undefined,'no provenance key, none reported');
- for(const bad of [null,'x',[],{fills:-1},{fills:1.5},{fills:'1'},{surprise:1},{refusals:[]},{refusals:{hold:-1}},{refusals:{hold:'1'}}])assert.deepEqual(D.interpretApply(withProv('applied',bad)),{type:'stop',code:'canonical_producer_invalid'},JSON.stringify(bad));
+ for(const bad of [null,'x',[],{fills:-1},{fills:1.5},{fills:'1'},{surprise:1},{refusals:[]},{refusals:{hold:-1}},{refusals:{hold:'1'}},{refusals:{constructor:1}},{refusals:JSON.parse('{"__proto__":1}')},{refusals:{unknown_reason:1}},{fills:Number.MAX_SAFE_INTEGER+2}])assert.deepEqual(D.interpretApply(withProv('applied',bad)),{type:'stop',code:'canonical_producer_invalid'},JSON.stringify(bad));
  assert.equal(D.interpretApply({...OK('applied'),counts:{...ZERO,provenance:prov()}}).type,'stop','provenance alone is not an outcome');
  assert.equal(D.interpretApply(withProv('failed',prov())).type,'stop','failed without a failure stays contradictory');
  const file=database('open');

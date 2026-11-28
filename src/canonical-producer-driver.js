@@ -110,24 +110,24 @@ const MALFORMED=Object.freeze({type:'stop',code:'canonical_producer_invalid'});
 const KEPT_COUNTS=Object.freeze(['absent','kept','identity_mismatch']);
 // ADR 0214 decision 13 (AIR-701): the EPG applier reports the writer's per-field metrics as `counts.provenance`, a structured object that is NOT an outcome count. It is validated strictly (a plain object; every metric a non-negative integer; `refusals` a plain object of non-negative integers; no unknown key) and returned apart from the outcome.
 const PROVENANCE_METRICS=Object.freeze(['offered','fills','adoptions','replacements','agreed','source_absent','superseded_kept','same_rank_conflict','agreement_stale','provenance_mismatch','history','owner_actions','upgrades_waiting']);
-const count=value=>Number.isInteger(value)&&value>=0;
+const PROVENANCE_REFUSALS=Object.freeze(['owner_kept','stored_differs','disagreement','anchor_changed','attributed_kept','hold','language_kept']);
+const count=value=>Number.isSafeInteger(value)&&value>=0;
+const emptyProvenance=()=>({refusals:Object.fromEntries(PROVENANCE_REFUSALS.map(key=>[key,0]))});
 function checkProvenance(raw){
  if(!plain(raw))return null;
- const out={refusals:{}};
+ const out=emptyProvenance();
  for(const [key,value] of Object.entries(raw)){
   if(key==='refusals'){
    if(!plain(value))return null;
-   for(const [reason,n] of Object.entries(value)){if(!count(n))return null;out.refusals[reason]=n;}
+   for(const [reason,n] of Object.entries(value)){if(!PROVENANCE_REFUSALS.includes(reason)||!count(n))return null;out.refusals[reason]=n;}
   }else if(PROVENANCE_METRICS.includes(key)&&count(value))out[key]=value;
   else return null;
  }
  return out;
 }
 const addProvenance=(total,add)=>{
- for(const [key,value] of Object.entries(add)){
-  if(key==='refusals')for(const [reason,n] of Object.entries(value))total.refusals[reason]=(total.refusals[reason]||0)+n;
-  else total[key]=(total[key]||0)+value;
- }
+ for(const key of PROVENANCE_METRICS)if(add[key])total[key]=(total[key]||0)+add[key];
+ for(const reason of PROVENANCE_REFUSALS)total.refusals[reason]+=add.refusals[reason];
 };
 export function interpretApply(result){
  if(!plain(result))return MALFORMED;
@@ -148,6 +148,7 @@ export function interpretApply(result){
  if(key==='failed')return failures.length===1?{type:'failed',error:{code:failures[0].code}}:{type:'stop',code:'receipt_state_conflict'};
  if(failures.length)return MALFORMED;
  const done=outcome=>({type:'done',outcome,...(provenance?{provenance}:{})});
+ if(key==='already'&&provenance)return MALFORMED;
  if(key==='applied'||key==='already')return done('applied');
  if(key==='noop')return done('noop');
  if(KEPT_COUNTS.includes(key))return done('kept');
@@ -280,10 +281,11 @@ async function runSlices(env,ctx){
  let run=ctx.run,index=ctx.startIndex,slices=0,deadlineHit=false,budgetHit=false,commitFailed=false;
  let folded=runFields(run);
  const total=emptyCounts();
- const totalProvenance={refusals:{}};
- let pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null,provenance:{refusals:{}}};
- const reset=()=>{pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null,provenance:{refusals:{}}};};
- const base=()=>({state:'',origin:ctx.origin,runKey:run.run_key,passNo:run.pass_no,slices,counts:{...total},...(Object.keys(totalProvenance).length>1||Object.keys(totalProvenance.refusals).length?{provenance:structuredClone(totalProvenance)}:{}),cursor:folded.cursor_id===null?null:{kind:folded.cursor_kind,id:folded.cursor_id}});
+ const totalProvenance=emptyProvenance();
+ let provenanceSeen=false;
+ let pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null,provenance:emptyProvenance(),sawProvenance:false};
+ const reset=()=>{pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null,provenance:emptyProvenance(),sawProvenance:false};};
+ const base=()=>({state:'',origin:ctx.origin,runKey:run.run_key,passNo:run.pass_no,slices,counts:{...total},...(provenanceSeen?{provenance:structuredClone(totalProvenance)}:{}),cursor:folded.cursor_id===null?null:{kind:folded.cursor_kind,id:folded.cursor_id}});
  // Commits the durable prefix of the slice in ONE batch. A `skipped` answer means the marker left `open` between two writes: a stop, the batch was not written.
  const flush=async()=>{
   if(!pending.last)return;
@@ -294,6 +296,7 @@ async function runSlices(env,ctx){
   run=answer.run;
   for(const key of Object.keys(total))total[key]+=pending.counts[key];
   addProvenance(totalProvenance,pending.provenance);
+  if(pending.sawProvenance)provenanceSeen=true;
   reset();
   durable();
  };
@@ -336,10 +339,10 @@ async function runSlices(env,ctx){
     if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
     if(verdict.type==='done'){
      folded={...folded,...strikeStep(folded,{type:'unit_done',unit}).run};
-     if(verdict.provenance)addProvenance(pending.provenance,verdict.provenance);
      const settle=await obsolete(unit,entry,verdict.outcome);
      if(settle)await attach(settle);
      pending.counts[verdict.outcome==='applied'?'applied':verdict.outcome==='noop'?'noop':'kept']++;
+     if(verdict.provenance){addProvenance(pending.provenance,verdict.provenance);pending.sawProvenance=true;}
      pending.last=unit;index++;inSlice++;continue;
     }
     const step=strikeStep(folded,{type:'unit_failed',unit:{...unit,digest:entry.unitDigest},error:verdict.error});
