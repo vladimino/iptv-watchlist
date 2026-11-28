@@ -63,7 +63,23 @@ const controlled=value=>typeof value==='string'&&/^[a-z0-9_:.-]{1,80}$/.test(val
 // Limits derived from what one run can legitimately read, not product caps: the statements measured for a whole apply (about 145 per pair plus the capture, twice) with a margin; rows and bytes from the
 // per-statement row cap and the AIR-647 caps of the two documents the planner reads (three planner passes per pair: the proof, the write-time re-plan and the readback).
 export const READ_ROWS_MAX=DEFAULT_CAPS.list;
-export const readLimits=pairs=>({statements:1000+250*pairs,rows:20000+1000*pairs,bytes:4*1024*1024+pairs*3*(LINK_DOCUMENT_MAX_BYTES+FACT_RECORD_MAX_BYTES)});
+// ONE set of envelope units, used by the reserve AND the settle: a text value is at most TEXT_VALUE_MAX+1 characters after the SQL projection; each character serializes to at most 6 bytes (a JSON \u00XX escape; multibyte
+// UTF-8 is at most 4); a serialized row adds its field names, quotes and separators. A document row adds its part/etag/measure fields. These are operator envelopes, not product caps and not schema constraints.
+export const TEXT_VALUE_MAX=2048;
+const CHAR_BYTES=6;
+export const columnBytes=name=>CHAR_BYTES*(TEXT_VALUE_MAX+1)+name.length+8;
+export const docRowBytes=maxBytes=>CHAR_BYTES*maxBytes+700;
+export const docBytes=(maxParts,maxBytes)=>maxParts*docRowBytes(Math.ceil(maxBytes/maxParts))+2;
+// The audited `SELECT *` shapes of the accepted capture (the tables it reads whole). Checked against the real schema by the test: a column added by a migration fails it and forces this list to be updated.
+export const TABLE_COLUMNS=Object.freeze({
+ schema_contract:['id','version','note'],ratings_domain_authority:['id','mode','cutover','generation'],prediction_domain_authority:['id','mode','generation','queue_generation','profile_generation','writes'],
+ film_person_cas:['id','ok'],film_person_baseline:['id','state','reference','updated_at'],film_person_authority:['id','mode','cutover','generation'],
+ tmdb_retirement_decision:['seq','request_id','film_id','kind','lid','movie_id','tv_id','evidence_json','confirmation_json','origin','input_sha256','supersedes_seq','payload_json','recorded_at'],
+ film_redirect:['from_id','to_film_id','at'],film_rated_admission:['film_id','tmdb','source_code','archive_sha256','title','year','receipt_key','receipt_film_key','verified_at','request_id','updated_at'],
+ film:['id','contract_version','canonical_identity','original_title','updated_at'],canonical_revision:['kind','id','revision','updated_at'],ratings_view:['alias_id','fact_key','watched','actual_rating','watchlist','rating_known','updated_at'],
+});
+const WORST_LIST_READ=(DEFAULT_CAPS.list+1)*Math.max(...Object.values(TABLE_COLUMNS).map(columns=>columns.reduce((sum,name)=>sum+columnBytes(name),2)));
+export const readLimits=pairs=>({statements:1000+250*pairs,rows:20000+1000*pairs,bytes:2*WORST_LIST_READ+pairs*3*(docBytes(LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES)+docBytes(FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES))});
 export function newReadBudget(pairs){
  const limits=readLimits(pairs),used={statements:0,rows:0,bytes:0},writes={batches:0,statements:0},attempts={reads:0};
  const take=(name,amount)=>{used[name]+=amount;if(used[name]>limits[name])throw new ReadStop('read_budget_exhausted');};
@@ -79,92 +95,96 @@ const PART_SQL='SELECT part, body, etag FROM ratings_document WHERE key=? ORDER 
 const LIMIT_TAIL=/\blimit\s+(\?|\d+)\s*;?\s*$/i;
 // OPERATOR ENVELOPES (not product caps): one text value of a row, and the bytes reserved per returned row. Every non-document read is rewritten SQL-side so that no text column can return more than
 // TEXT_VALUE_MAX+1 characters: a longer value is refused (`read_over_cap`) after at most that many characters per column were materialized, not after an arbitrary one.
-export const TEXT_VALUE_MAX=4096;
-export const ROW_BYTES_RESERVE=1024;
-// Audits the SELECT list of a statement: a simple column is projected through `substr` (text values only; numbers and NULL keep their type), a constant, COUNT or EXISTS returns no text of its own, and
-// anything else (an expression, a subselect, a JSON aggregate) is not audited and is refused, so a new statement of the writer path can never silently bypass the byte bound.
+const project=(expr,name)=>`CASE WHEN typeof(${expr})='text' THEN substr(${expr},1,${TEXT_VALUE_MAX+1}) ELSE ${expr} END AS ${name}`;
+// Audits the SELECT list of a statement and returns {sql, rowBytes}: a simple column (or one column of the audited `SELECT *` tables) is projected through `substr` (text values only; numbers and NULL keep their type), a scalar
+// subselect of one column or COUNT is projected inside, a constant, COUNT or EXISTS returns no text of its own, and anything else (an expression, a JSON aggregate, an unknown table behind `*`) is not audited and is refused,
+// so a new statement of the writer path or of the capture can never silently bypass the byte bound. `rowBytes` is the worst-case serialized size of one returned row, in the units of `columnBytes`.
 function auditSelect(sql){
  const head=/^\s*SELECT\s+(DISTINCT\s+)?/i.exec(sql);
  if(!head)return null;
- // The list ends at the FIRST `FROM` outside parentheses.
  let depth=0,end=-1;
  for(let at=head[0].length;at<sql.length;at++){const ch=sql[at];if(ch==='(')depth++;else if(ch===')')depth--;else if(depth===0&&/\s/.test(ch)&&/^\s+FROM\s/i.test(sql.slice(at,at+7)+' ')){end=at;break;}}
- // A statement without an outer FROM (a row of scalar subselects) has the whole rest as its list.
  const noFrom=end<0;
  if(noFrom)end=sql.replace(/;?\s*$/,'').length;
- const match=[null,head[1],sql.slice(head[0].length,end),noFrom?null:sql.slice(end).replace(/^\s+FROM\s+/i,'')];
+ const list=sql.slice(head[0].length,end),tail=noFrom?null:sql.slice(end).replace(/^\s+FROM\s+/i,'');
  const items=[];depth=0;let current='';
- for(const ch of match[2]){if(ch==='(')depth++;if(ch===')')depth--;if(ch===','&&depth===0){items.push(current.trim());current='';}else current+=ch;}
+ for(const ch of list){if(ch==='(')depth++;if(ch===')')depth--;if(ch===','&&depth===0){items.push(current.trim());current='';}else current+=ch;}
  items.push(current.trim());
- const columns=[];
+ const columns=[];let rowBytes=2;
+ const add=(text,name,projected)=>{columns.push(text);rowBytes+=projected?columnBytes(name):name.length+40;};
  for(const item of items){
-  const column=/^([A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)?)(?:\s+AS\s+([A-Za-z_]\w*))?$/i.exec(item);
-  if(column){const name=column[2]||column[1].split('.').pop();columns.push(`CASE WHEN typeof(${column[1]})='text' THEN substr(${column[1]},1,${TEXT_VALUE_MAX+1}) ELSE ${column[1]} END AS ${name}`);continue;}
-  // A scalar subselect of ONE column (or COUNT) under a simple predicate returns at most one value: its column is projected the same way inside the subselect.
+  if(item==='*'){
+   const table=/^(\w+)/.exec(tail||'')?.[1];
+   if(!table||!TABLE_COLUMNS[table])return null;
+   for(const name of TABLE_COLUMNS[table])add(project(name,name),name,true);
+   continue;
+  }
+  const column=/^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)(?:\s+AS\s+([A-Za-z_]\w*))?$/i.exec(item);
+  if(column){const name=column[2]||column[1].split('.').pop();add(project(column[1],name),name,true);continue;}
   const scalar=/^\(\s*SELECT\s+(COUNT\s*\(\*\)|[A-Za-z_]\w*)\s+(FROM\s+\w+(?:\s+WHERE\s+[^()]*)?)\)(?:\s+AS\s+([A-Za-z_]\w*))?$/i.exec(item);
-  if(scalar){const inner=/^COUNT/i.test(scalar[1])?scalar[1]:`CASE WHEN typeof(${scalar[1]})='text' THEN substr(${scalar[1]},1,${TEXT_VALUE_MAX+1}) ELSE ${scalar[1]} END`;columns.push(`(SELECT ${inner} ${scalar[2]})${scalar[3]?' AS '+scalar[3]:''}`);continue;}
-  if(/^(?:\d+|COUNT\s*\([^()]*\)|(?:NOT\s+)?EXISTS\s*\([\s\S]*\))(?:\s+AS\s+[A-Za-z_]\w*)?$/i.test(item)){columns.push(item);continue;}
+  if(scalar){const count=/^COUNT/i.test(scalar[1]);const name=scalar[3]||scalar[1];add(`(SELECT ${count?scalar[1]:project(scalar[1],'v').replace(/ AS v$/,'')} ${scalar[2]})${scalar[3]?' AS '+scalar[3]:''}`,name,!count);continue;}
+  const constant=/^(?:\d+|COUNT\s*\([^()]*\)|(?:NOT\s+)?EXISTS\s*\([\s\S]*\))(?:\s+AS\s+([A-Za-z_]\w*))?$/i.exec(item);
+  if(constant){add(item,constant[1]||'x',false);continue;}
   return null;
  }
- return `SELECT ${match[1]||''}${columns.join(', ')}${match[3]===null?'':' FROM '+match[3]}`;
+ return {sql:`SELECT ${head[1]||''}${columns.join(', ')}${tail===null?'':' FROM '+tail}`,rowBytes};
 }
+// The catalog reader's title read (one Film by primary key): its three text columns are projected the same way.
+const TITLE_READ=/^SELECT f\.canonical_identity AS canonical_identity,f\.original_title AS original_title,m\.year AS year,\(SELECT d\.value FROM film_dimension d WHERE [\s\S]*\) AS title FROM film f LEFT JOIN film_metadata m ON m\.film_id=f\.id WHERE f\.id=\?$/;
+const auditStatement=sql=>TITLE_READ.test(sql)?{sql:sql.replace('f.canonical_identity AS','substr(f.canonical_identity,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('f.original_title AS','substr(f.original_title,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('(SELECT d.value FROM','(SELECT substr(d.value,1,'+(TEXT_VALUE_MAX+1)+') FROM'),rowBytes:2+3*columnBytes('title')+40}:auditSelect(sql);
 const overText=rows=>rows.some(row=>Object.values(row).some(value=>typeof value==='string'&&value.length>TEXT_VALUE_MAX));
-// The planner's document read, replaced by the accepted atomic statement (see BOUNDED_DOCUMENTS_SQL): over the caps the statement itself returns no body, so nothing oversized is ever materialized.
+// The planner's document read, replaced by the accepted atomic statement (see BOUNDED_DOCUMENTS_SQL): over the caps the statement itself returns no body, so nothing oversized is ever materialized. It reserves the
+// SERIALIZED worst case of the parts it can return (escaping, key, etag and measure fields included).
 async function readDocumentParts(inner,budget,key){
  const link=key===LINKS_KEY;
  if(!link&&!FACT_KEY.test(String(key)))throw new ReadStop('read_unbounded_document_key');
  const maxParts=link?LINK_DOCUMENT_MAX_PARTS:FACT_RECORD_MAX_PARTS,maxBytes=link?LINK_DOCUMENT_MAX_BYTES:FACT_RECORD_MAX_BYTES;
- budget.reserve(maxParts,maxBytes);
+ const reserved=docBytes(maxParts,maxBytes);
+ budget.reserve(maxParts,reserved);
  const rows=(await inner.prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify([key]),maxParts,maxBytes).all()).results;
  if(!Array.isArray(rows))throw new ReadStop('read_malformed');
  budget.rows(rows.length);budget.bytes(utf8(rows));
+ if(utf8(rows)>reserved)throw new ReadStop('read_over_cap');
  if(!rows.length)return [];
  const head=rows[0];
  if(Number(head.parts)>maxParts||Number(head.bytes)>maxBytes)throw new ReadStop('read_over_cap');
  if(Number(head.etags)!==1||rows.length!==Number(head.parts)||rows.some((item,index)=>item.part==null||Number(item.part)!==index||item.body==null))throw new ReadStop('read_malformed');
  return rows.map(item=>({part:Number(item.part),body:item.body,etag:item.etag}));
 }
-// `passThrough` is the view the ACCEPTED bounded capture reads through: its statements keep their own explicit per-query caps and overflow semantics (it already enforces them against its own shared
-// budget); here they are only accounted (attempts, statements, rows, bytes) and checked against the shared ledger, never rewritten.
-export function boundedBinding(inner,budget,{passThrough=false}={}){
- if(inner&&inner[BOUND]&&!passThrough)return inner;
+// EVERY read of the execution passes here, the operator's, the writer's and the ACCEPTED bounded capture's alike (there is no pass-through and no independent budget): the capture keeps its own query-specific `LIMIT ?`
+// semantics (an explicit limit is its proven row bound; the last bound parameter is its value) and is bounded by the same audited projection, the same worst-case reserve and the same ledger.
+export function boundedBinding(inner,budget){
+ if(inner&&inner[BOUND])return inner;
  const read=async(sql,params,mode)=>{
-  if(sql===PART_SQL&&!passThrough)return readDocumentParts(inner,budget,params[0]);
+  if(sql===PART_SQL)return readDocumentParts(inner,budget,params[0]);
   if(sql===BOUNDED_DOCUMENTS_SQL){
-   const keys=JSON.parse(params[0]).length;
-   budget.reserve(keys*Number(params[1]),keys*Number(params[2]));
+   const keys=JSON.parse(params[0]).length,maxParts=Number(params[1]),maxBytes=Number(params[2]),reserved=keys*docBytes(maxParts,maxBytes);
+   budget.reserve(keys*maxParts,reserved);
    const rows=(await inner.prepare(sql).bind(...params).all()).results;
    if(!Array.isArray(rows))throw new ReadStop('read_malformed');
    budget.rows(rows.length);budget.bytes(utf8(rows));
-   return rows;
-  }
-  if(passThrough){
-   budget.reserve(1,ROW_BYTES_RESERVE);
-   const rows=(await inner.prepare(sql).bind(...params).all()).results;
-   if(!Array.isArray(rows))throw new ReadStop('read_malformed');
-   budget.rows(rows.length);budget.bytes(utf8(rows));
+   if(utf8(rows)>reserved)throw new ReadStop('read_over_cap');
    return rows;
   }
   const tail=LIMIT_TAIL.exec(sql);
-  // An explicit LIMIT is its proven bound (a literal, or the last bound parameter); an unbounded list gets `LIMIT cap+1` and MORE THAN the cap is an error, never a truncated read-set.
   const explicit=tail?(tail[1]==='?'?Number(params[params.length-1]):Number(tail[1])):null;
   const injected=!tail;
   const rowBound=mode==='first'?1:(explicit!=null&&Number.isFinite(explicit)?explicit:READ_ROWS_MAX+1);
-  // The one audited multi-table statement (the catalog reader's title read, a single Film by primary key): its three text columns are projected through `substr` the same way.
-  const TITLE_READ=/^SELECT f\.canonical_identity AS canonical_identity,f\.original_title AS original_title,m\.year AS year,\(SELECT d\.value FROM film_dimension d WHERE [\s\S]*\) AS title FROM film f LEFT JOIN film_metadata m ON m\.film_id=f\.id WHERE f\.id=\?$/;
-  const audited=TITLE_READ.test(sql)?sql.replace('f.canonical_identity AS','substr(f.canonical_identity,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('f.original_title AS','substr(f.original_title,1,'+(TEXT_VALUE_MAX+1)+') AS').replace('(SELECT d.value FROM','(SELECT substr(d.value,1,'+(TEXT_VALUE_MAX+1)+') FROM'):auditSelect(sql);
+  const audited=auditStatement(sql);
   if(!audited){budget.reserve(0,0);throw new ReadStop('read_unaudited_statement');}
-  budget.reserve(rowBound,rowBound*ROW_BYTES_RESERVE);
-  let text=audited,bind=params;
-  if(injected){text=audited.replace(/;?\s*$/,'')+' LIMIT ?';bind=[...params,rowBound];}
+  const reserved=rowBound*audited.rowBytes+2;
+  budget.reserve(rowBound,reserved);
+  let text=audited.sql,bind=params;
+  if(injected){text=audited.sql.replace(/;?\s*$/,'')+' LIMIT ?';bind=[...params,rowBound];}
   const rows=(await inner.prepare(text).bind(...bind).all()).results;
   if(!Array.isArray(rows))throw new ReadStop('read_malformed');
   budget.rows(rows.length);budget.bytes(utf8(rows));
+  if(utf8(rows)>reserved)throw new ReadStop('read_over_cap');
   if(injected&&mode==='all'&&rows.length>READ_ROWS_MAX)throw new ReadStop('read_over_cap');
   if(overText(rows))throw new ReadStop('read_over_cap');
   return rows;
  };
- const view={
+ return {
   [BOUND]:true,budget,
   batch:async statements=>{budget.write(statements.length);return inner.batch(statements);},
   prepare(sql){
@@ -180,8 +200,6 @@ export function boundedBinding(inner,budget,{passThrough=false}={}){
    }};
   },
  };
- view.capture=()=>boundedBinding(inner,budget,{passThrough:true});
- return view;
 }
 // Wraps the caller's env once (idempotent): everything below reads through it and is charged to ONE budget.
 export function withBounds(env,pairs){
@@ -288,7 +306,7 @@ export async function inspect(rawEnv,pairs){
  if(!markers.schema||!markers.ownerReview||markers.ownerReview.mode!=='d1'||!['open','held'].includes(markers.ownerReview.writes)){bump('authority_unreadable');return done('unsafe');}
  // The bounded capture on exactly the given pairs (the all-archives witness; both required indexes verified by their definitions inside it; one shared budget; a second pass that fences movement).
  let capture;
- try{capture=await preflight({...env,DB:db.capture()},{scope:ALL_ARCHIVES,subjects:pairs,caps:{...DEFAULT_CAPS}});}
+ try{capture=await preflight(env,{scope:ALL_ARCHIVES,subjects:pairs,caps:{...DEFAULT_CAPS}});}
  catch(error){bump(controlled(error?.code||'capture_failed'));return done('unknown');}
  out.work=capture.work;
  if(capture.decision!=='complete'){bump(controlled(capture.reason||'capture_not_complete'));if(Array.isArray(capture.missing))for(const name of capture.missing)bump('required_index_missing:'+controlled(name));return done('unknown');}
@@ -470,11 +488,23 @@ function parseArgs(argv){
  };
 }
 
+// The REAL transport ledger, separate from the binding's: every request that leaves the process and the rows D1 reports it read and wrote (`meta.rows_read`, `meta.rows_written`).
+export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:0}){
+ return async(url,init={})=>{
+  stats.requests++;
+  const response=await fetchImpl(url,init);
+  try{
+   const payload=await response.clone().json();
+   for(const item of Array.isArray(payload?.result)?payload.result:[]){stats.rowsRead+=Number(item?.meta?.rows_read||0);stats.rowsWritten+=Number(item?.meta?.rows_written||0);}
+  }catch{/* an unreadable body is counted as a request only */}
+  return response;
+ };
+}
 async function openProductionBinding(env,fetchImpl){
  const {createD1Adapter}=await import('./d1-backfill.mjs');
  const {productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop}=await import('./published-epg-production.mjs');
- const ctx={writeState:'none'};
- const adapter=await trackWrites(createD1Adapter({target:productionTarget(env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl,retries:0}),ctx);
+ const ctx={writeState:'none',transport:{requests:0,rowsRead:0,rowsWritten:0}};
+ const adapter=await trackWrites(createD1Adapter({target:productionTarget(env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl:meteredFetch(fetchImpl,ctx.transport),retries:0}),ctx);
  const described=await adapter.describe();
  if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
  return {binding:await strictBinding(adapter),ctx};
@@ -492,6 +522,7 @@ export async function main({argv=process.argv,env=process.env,fetchImpl=globalTh
   const target={DB:opened.binding};
   const out=options.apply?await applyHistorical(target,pairs,options):await dryRun(target,pairs);
   if(options.apply)out.writeState=writeStateOf(ctx);
+  if(ctx.transport)out.transport=ctx.transport;
   print(JSON.stringify(out,null,1));
   // Uncertainty DOMINATES the exit decision: a latched unknown write state is never a success and never "nothing written".
   if(options.apply&&writeStateOf(ctx)==='unknown')return EXIT.unknown;

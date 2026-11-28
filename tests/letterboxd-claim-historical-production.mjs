@@ -17,7 +17,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {cohortDigest} from '../src/letterboxd-claim-backfill.js';
 import {catalogStartedFilm} from '../src/canonical-catalog-reader.js';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from '../scripts/published-epg-production.mjs';
-import {HISTORICAL_MAX,HistoricalStop,PIN_NAMES,parseAllowlist,readAllowlistFile,strictBinding,trackWrites,writeStateOf,boundedBinding,newReadBudget,ReadStop,inspect,dryRun,applyHistorical,main,EXIT} from '../scripts/letterboxd-claim-historical-production.mjs';
+import {HISTORICAL_MAX,HistoricalStop,PIN_NAMES,parseAllowlist,readAllowlistFile,strictBinding,meteredFetch,TABLE_COLUMNS,columnBytes,docBytes,TEXT_VALUE_MAX,trackWrites,writeStateOf,boundedBinding,newReadBudget,ReadStop,inspect,dryRun,applyHistorical,main,EXIT} from '../scripts/letterboxd-claim-historical-production.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-hist-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -322,7 +322,7 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   const seen=[];
   const bound=boundedBinding(d1Standin(file,{onQuery:async text=>{seen.push(text);}}),newReadBudget(4));
   await assert.rejects(bound.prepare('SELECT original_title FROM film WHERE id=?').bind(FID(1)).all(),error=>error.code==='read_over_cap');
-  assert.ok(seen.some(text=>/substr\(original_title,1,4097\)/.test(text)),'the projection is in the statement that was sent');
+  assert.ok(seen.some(text=>/substr\(original_title,1,2049\)/.test(text)),'the projection is in the statement that was sent');
   await assert.rejects(bound.prepare('SELECT original_title||original_title AS x FROM film WHERE id=?').bind(FID(1)).all(),error=>error.code==='read_unaudited_statement','an expression is not audited and never sent');
  }
  // (9) a document larger than the REMAINING shared budget is never requested; a multi-key document read reserves keys x parts and keys x bytes.
@@ -348,6 +348,57 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
   const pins=(await dryRun(envOf(file),PAIRS)).expect;
   const out=await applyHistorical(env,PAIRS,{expected:pinArgs(pins),confirmGo:true,requestId:'hist-request-5l'});
   assert.equal(grown,true);assert.equal(out.writerReportedWritten,4);assert.notEqual(out.outcome,'complete');assert.equal(out.readback.status,'incomplete');
+ }
+}
+
+// ---- 5e. the pre-read envelope: worst-case serialized bytes are reserved BEFORE a request is sent ---------------------------------------------------------------
+{
+ const {LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES}=await import('../src/film-aggregate.js');
+ const {BOUNDED_DOCUMENTS_SQL}=await import('../scripts/letterboxd-claim-cohort-preflight.mjs');
+ // The audited `SELECT *` tables are exactly the real schema (a migration that adds a column fails here and forces the list to be updated).
+ for(const [table,columns] of Object.entries(TABLE_COLUMNS))assert.deepEqual(rows(template,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(item=>item.name),columns,table+' columns');
+ // With a remaining budget just above the old 1 KiB guess, a valid long ASCII value, an escaped one and a multibyte one are refused BEFORE the request leaves; the reserve is derived from the projection.
+ for(const [name,value] of [['ascii',"a".repeat(TEXT_VALUE_MAX)],['escaped','"'.repeat(TEXT_VALUE_MAX)],['multibyte',"€".repeat(TEXT_VALUE_MAX)]]){
+  const file=world();sqlite(file,"UPDATE film SET original_title="+q(value)+" WHERE id='"+FID(1)+"'");
+  let sent=0;const inner=d1Standin(file,{onQuery:async()=>{sent++;}});
+  const budget=newReadBudget(4);budget.used.bytes=budget.limits.bytes-1500;
+  await assert.rejects(boundedBinding(inner,budget).prepare('SELECT original_title FROM film WHERE id=?').bind(FID(1)).first(),error=>error.code==='read_budget_exhausted',name);
+  assert.equal(sent,0,name+': refused before sending');
+  const plenty=newReadBudget(4);
+  let got;try{got=await boundedBinding(inner,plenty).prepare('SELECT original_title FROM film WHERE id=?').bind(FID(1)).first();}catch(error){throw new Error(name+': '+error.code+' used='+JSON.stringify(plenty.used));}
+  assert.equal(got.original_title.length,TEXT_VALUE_MAX,name+': with room, the valid value is read');
+  assert.ok(plenty.used.bytes<=columnBytes('original_title')+2,name+': the settle never exceeds the reserve');
+ }
+ // The capture's own explicit `LIMIT ?` statement (a `SELECT *` list with a limit above one) reserves its rows x columns before it is sent.
+ {
+  const file=world();let sent=0;const inner=d1Standin(file,{onQuery:async()=>{sent++;}});
+  const budget=newReadBudget(4);budget.used.bytes=budget.limits.bytes-20000;
+  await assert.rejects(boundedBinding(inner,budget).prepare('SELECT * FROM film WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?').bind(JSON.stringify([FID(1)]),65).all(),error=>error.code==='read_budget_exhausted');
+  assert.equal(sent,0);
+  await assert.rejects(boundedBinding(inner,newReadBudget(4)).prepare('SELECT * FROM an_unknown_table LIMIT ?').bind(5).all(),error=>error.code==='read_unaudited_statement');
+ }
+ // A document whose RAW bytes fit but whose serialized response does not: the serialized worst case is reserved, not the raw maximum.
+ {
+  const file=world();let sent=0;const inner=d1Standin(file,{onQuery:async()=>{sent++;}});
+  const budget=newReadBudget(4);budget.used.bytes=budget.limits.bytes-LINK_DOCUMENT_MAX_BYTES-1;
+  assert.ok(LINK_DOCUMENT_MAX_BYTES+1<docBytes(LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES),'the serialized bound exceeds the raw bound');
+  await assert.rejects(boundedBinding(inner,budget).prepare('SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part').bind('letterboxd/facts/links.json').all(),error=>error.code==='read_budget_exhausted');
+  await assert.rejects(boundedBinding(inner,budget).prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify(['letterboxd/facts/links.json']),LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES).all(),error=>error.code==='read_budget_exhausted');
+  assert.equal(sent,0,'neither document read was sent');
+ }
+ // The whole operator on an exhausted shared envelope: a pre-reservation refusal leaves no claim and no receipt.
+ {
+  const file=world();
+  const budget=newReadBudget(4);budget.used.bytes=budget.limits.bytes-1500;
+  const out=await applyHistorical({DB:boundedBinding(d1Standin(file),budget)},PAIRS,{expected:{filmPersonGeneration:2,ratingsGeneration:0,schemaVersion:1,ownerReviewGeneration:0,ownerReviewWrites:'open',count:4,digest:'a'.repeat(64)},confirmGo:true,requestId:'hist-request-5m'});
+  assert.equal(out.outcome,'refused');assert.deepEqual([trusted(file).length,receipts(file).length],[0,0]);
+ }
+ // The real transport ledger: requests and rows read/written, separate from the binding's attempts.
+ {
+  const stats={requests:0,rowsRead:0,rowsWritten:0};
+  const fake=meteredFetch(async()=>new Response(JSON.stringify({result:[{meta:{rows_read:7,rows_written:2}},{meta:{rows_read:3}}]}),{status:200}),stats);
+  await fake('https://x.invalid/q',{method:'POST',body:'{}'});await fake('https://x.invalid/q',{method:'POST',body:'{}'});
+  assert.deepEqual(stats,{requests:2,rowsRead:20,rowsWritten:4});
  }
 }
 
