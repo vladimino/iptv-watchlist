@@ -42,6 +42,7 @@ const seed=file=>history(file,'film other|1999','resolver_chunk',{status:'verifi
 assert.throws(()=>parseArgs(argv()),/--out/);
 assert.throws(()=>parseArgs(argv('--out')),/needs a path/);
 assert.throws(()=>parseArgs(argv('--out','x','--run-id','bad id')),/--run-id/);
+assert.throws(()=>parseArgs(argv('--out','x','--run-id')),/--run-id/,'a missing value is not the string undefined');
 {
  const sentinel='--private-sentinel-token';
  let error;try{parseArgs(argv('--out','x',sentinel));}catch(caught){error=caught;}
@@ -62,9 +63,11 @@ function world({file,objects={[KEY]:{etag:'e1',body:JSON.stringify(record())}},p
    counts.d1++;
    if(method==='GET')return new Response(JSON.stringify({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:PRODUCTION_DATABASE_NAME}}),{status:200});
    const sql=JSON.parse(init.body).sql;
-   const custom=d1?.(sql,counts.d1);if(custom)return custom;
    const out=sqlite(file,sql,true);assert.equal(out.status,0,out.stderr);
-   const rows=out.stdout.trim()?JSON.parse(out.stdout):[];
+   let rows=out.stdout.trim()?JSON.parse(out.stdout):[];
+   const custom=d1?.(sql,counts.d1,rows);
+   if(custom instanceof Response)return custom;
+   if(Array.isArray(custom))rows=custom;
    return new Response(JSON.stringify({success:true,result:[{success:true,results:rows,meta:{rows_read:rows.length,rows_written:0,changed_db:false}}]}),{status:200});
   }
   if(target.hostname.endsWith('.r2.cloudflarestorage.com')){
@@ -142,6 +145,7 @@ const mode=file=>fs.statSync(file).mode&0o777;
 {
  const emptyResults=()=>new Response(JSON.stringify({success:true,result:[{success:true,meta:{rows_read:0,rows_written:0,changed_db:false}}]}),{status:200});
  const noRows=()=>new Response(JSON.stringify({success:true,result:[{success:true,results:[],meta:{rows_read:0,rows_written:0,changed_db:false}}]}),{status:200});
+ const envelope=result=>new Response(JSON.stringify({success:true,result}),{status:200});
  const failure=async(d1,pattern)=>{const w=world({file:database(),d1});await assert.rejects(()=>run({argv:argv('--out',outputs(),'--accept-r2-residual'),env:ENV,fetchImpl:w.fetchImpl,log:()=>{}}),pattern);};
  await failure(sql=>/FROM discovery_decision_history/.test(sql)?emptyResults():null,/no result rows array/);
  await failure(sql=>/FROM discovery_intent/.test(sql)?emptyResults():null,/no result rows array/);
@@ -150,13 +154,39 @@ const mode=file=>fs.statSync(file).mode&0o777;
  const w=world({file:database(),d1:sql=>/FROM discovery_authority/.test(sql)?new Response(JSON.stringify({success:true,result:[{success:true,results:[{mode:null,cutover:'open',generation:5}],meta:{rows_read:1,rows_written:0,changed_db:false}}]}),{status:200}):null});
  const report=await run({argv:argv('--out',outputs(),'--accept-r2-residual'),env:ENV,fetchImpl:w.fetchImpl,log:()=>{}});
  assert.equal(report.decision,'no_import');assert.equal(report.coverage.acquisition.d1.reason,'authority_unreadable');
+ // The single-statement envelope is strict: a statement result without `success: true`, or two statement results, is a failed read, never an empty history.
+ await failure(sql=>/FROM discovery_decision_history/.test(sql)?envelope([{results:[]}]):null,/not exactly one successful statement/);
+ await failure(sql=>/FROM discovery_decision_history/.test(sql)?envelope([{success:true,results:[]},{success:true,results:[]}]):null,/not exactly one successful statement/);
+ // A marker that is not exactly one row with integer generation, string mode and cutover is not coherent: no candidate (and a COUNT that is not an integer is a failed read).
+ const markerFrom=rows=>sql=>/FROM discovery_authority/.test(sql)?rows:null;
+ for(const [name,rows] of [['two rows',[{mode:'d1',cutover:'open',generation:5},{mode:'d1',cutover:'open',generation:5}]],['false',[{mode:'d1',cutover:'open',generation:false}]],['blank',[{mode:'d1',cutover:'open',generation:' '}]],['string',[{mode:'d1',cutover:'open',generation:'5'}]],['no row',[]]]){
+  const w2=world({file:database(),d1:markerFrom(rows)});
+  const r=await run({argv:argv('--out',outputs(),'--accept-r2-residual'),env:ENV,fetchImpl:w2.fetchImpl,log:()=>{}});
+  assert.equal(r.decision,'no_import',name);assert.equal(r.coverage.acquisition.d1.reason,'authority_unreadable',name);assert.equal(r.digest,null,name);
+ }
+ await failure(sql=>/COUNT\(\*\) AS n FROM discovery_observation\b/.test(sql)&&!/confirmed/.test(sql)?[{n:'3'}]:null,/count_unreadable/);
+ await failure(sql=>/COUNT\(\*\) AS n FROM discovery_observation\b/.test(sql)&&!/confirmed/.test(sql)?[{n:3},{n:4}]:null,/count_unreadable/);
+ // Real-REST page order: a later FULL page that moves backwards, a duplicate or invalid short terminal page (history is read in pages of 500).
+ {
+  const big=database();
+  ok(big,"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<600) INSERT INTO discovery_decision_history (observation_key,revision,generation,written_at,writer,payload_json) SELECT 'film '||substr('00000'||i,-5)||'|2000',1,1,'2026-11-02T00:00:00.000Z','resolver_chunk','{}' FROM c");
+  const okRun=await run({argv:argv('--out',outputs()),env:ENV,fetchImpl:world({file:big}).fetchImpl,log:()=>{}});
+  assert.equal(okRun.coverage.sizes.historyRows,600,'a genuine multi-page read is complete');
+  const backwards=world({file:big,d1:(sql,count,rows)=>/FROM discovery_decision_history/.test(sql)&&/\) > \(/.test(sql)?[...rows].reverse():null});
+  await assert.rejects(()=>run({argv:argv('--out',outputs()),env:ENV,fetchImpl:backwards.fetchImpl,log:()=>{}}),/page_not_ordered/);
+ }
+ for(const [name,mutate,pattern] of [['duplicate terminal',rows=>[...rows,rows[0]],/page_not_ordered/],['earlier key',rows=>rows.length>1?[rows[1],rows[0]]:[{...rows[0],observation_key:'a'},rows[0]],/page_not_ordered/],['null key',rows=>[{...rows[0],observation_key:null}],/page_key_invalid/],['string revision',rows=>[{...rows[0],revision:'1'}],/page_key_invalid/]]){
+  const w3=world({file:(()=>{const f=database();seed(f);history(f,'film other|2000','resolver_chunk',{status:'unresolved'});return f;})(),d1:(sql,count,rows)=>/FROM discovery_decision_history/.test(sql)&&rows.length?mutate(rows):null});
+  await assert.rejects(()=>run({argv:argv('--out',outputs()),env:ENV,fetchImpl:w3.fetchImpl,log:()=>{}}),pattern,name);
+ }
+ await assert.rejects(()=>readFamilyBSources({prepare:()=>({bind:()=>({all:async()=>({results:[{},{},{}]})})})},{pageSize:2}),/page_over_limit/);
  // A valid empty page is valid (an empty database).
  const valid=await exec({file:database()},ENV,['--accept-r2-residual']);assert.ok(valid.report.coverage.acquisition.d1.established);
  // A later page without a result array, and a page that does not advance, stop the read.
  const rowsOf=count=>Array.from({length:count},(_,i)=>({observation_key:'k'+i,revision:1,generation:1,written_at:null,writer:'resolver_chunk',payload_json:'{}'}));
  let call=0;
  await assert.rejects(()=>readFamilyBSources({prepare:()=>({bind:()=>({all:async()=>{call++;return call===1?{results:rowsOf(2)}:{};}})})},{pageSize:2}),/read_malformed/);
- await assert.rejects(()=>readFamilyBSources({prepare:()=>({bind:()=>({all:async()=>({results:rowsOf(2)})})})},{pageSize:2}),/page_stalled/);
+ await assert.rejects(()=>readFamilyBSources({prepare:()=>({bind:()=>({all:async()=>({results:rowsOf(2)})})})},{pageSize:2}),/page_not_ordered/);
  // The strict binding refuses a response without a result array.
  await assert.rejects(()=>strictBinding({allStrict:async()=>{throw new Error('no rows');}}).prepare('SELECT 1').bind().all(),/no rows/);
 }
@@ -186,19 +216,53 @@ const mode=file=>fs.statSync(file).mode&0o777;
  const listing=async(r2,objects)=>{const w=world({file:database(),objects,r2});return run({argv:argv('--out',outputs(),'--accept-r2-residual'),env:ENV,fetchImpl:w.fetchImpl,log:()=>{}});};
  const two={[KEY]:{etag:'e1',body:JSON.stringify(record())},[R2_ACTION_PREFIX+'b.json']:{etag:'e2',body:'{}'}};
  // A repeated continuation token.
- await assert.rejects(()=>listing((target,method,counts)=>{if(target.searchParams.get('list-type')==='2')return new Response('<ListBucketResult><IsTruncated>true</IsTruncated><KeyCount>1</KeyCount><NextContinuationToken>same</NextContinuationToken><Contents><Key>'+R2_ACTION_PREFIX+'a'+counts.list+'.json</Key><Size>1</Size><ETag>&quot;x&quot;</ETag></Contents></ListBucketResult>',{status:200});return null;},two),error=>/cursor/i.test(error.message)||error.kind==='listing');
+ await assert.rejects(()=>listing((target,method,counts)=>{if(target.searchParams.get('list-type')==='2')return new Response('<ListBucketResult><IsTruncated>true</IsTruncated><KeyCount>1</KeyCount><NextContinuationToken>same</NextContinuationToken><Contents><Key>'+R2_ACTION_PREFIX+'a'+counts.list+'.json</Key><Size>1</Size><ETag>&quot;x&quot;</ETag><LastModified>2026-11-01T00:00:00.000Z</LastModified></Contents></ListBucketResult>',{status:200});return null;},two),error=>/cursor/i.test(error.message)||error.kind==='listing');
  // A truncated Contents element, a KeyCount that disagrees with the entries, a page without IsTruncated.
  const page=inner=>(target)=>target.searchParams.get('list-type')==='2'?new Response('<ListBucketResult><IsTruncated>false</IsTruncated>'+inner+'</ListBucketResult>',{status:200}):null;
- await assert.rejects(()=>listing(page('<KeyCount>1</KeyCount><Contents><Key>'+KEY+'</Key><Size>1</Size><ETag>&quot;x&quot;</ETag>'),two),/incomplete Contents/);
- await assert.rejects(()=>listing(page('<KeyCount>3</KeyCount><Contents><Key>'+KEY+'</Key><Size>1</Size><ETag>&quot;x&quot;</ETag></Contents>'),two),/KeyCount/);
- await assert.rejects(()=>listing((target)=>target.searchParams.get('list-type')==='2'?new Response('<ListBucketResult></ListBucketResult>',{status:200}):null,two),/IsTruncated/);
+ await assert.rejects(()=>listing(page('<KeyCount>1</KeyCount><Contents><Key>'+KEY+'</Key><Size>1</Size><ETag>&quot;x&quot;</ETag>'),two),error=>error.kind==='protocol');
+ await assert.rejects(()=>listing(page('<KeyCount>3</KeyCount><Contents><Key>'+KEY+'</Key><Size>1</Size><ETag>&quot;x&quot;</ETag></Contents>'),two),error=>error.kind==='protocol');
+ await assert.rejects(()=>listing((target)=>target.searchParams.get('list-type')==='2'?new Response('<ListBucketResult></ListBucketResult>',{status:200}):null,two),error=>error.kind==='protocol');
  // A key outside the scoped prefix is refused.
- await assert.rejects(()=>listing(page('<KeyCount>1</KeyCount><Contents><Key>other/x.json</Key><Size>1</Size><ETag>&quot;x&quot;</ETag></Contents>'),two),error=>error.code==='r2_listing_outside_prefix');
+ await assert.rejects(()=>listing(page('<KeyCount>1</KeyCount><Contents><Key>other/x.json</Key><Size>1</Size><ETag>&quot;x&quot;</ETag><LastModified>2026-11-01T00:00:00.000Z</LastModified></Contents>'),two),error=>error.code==='r2_listing_outside_prefix');
+ // Malformed S3 listings are never an empty complete one (strict mode): root not closed / KeyCount missing, a self-closing or nested or truncated entry, an absent Size, a non-adjacent token recurrence.
+ const wrap=(inner,close='</ListBucketResult>')=>'<ListBucketResult>'+inner+close;
+ const entry=(key,extra='<Size>1</Size>')=>'<Contents><Key>'+R2_ACTION_PREFIX+key+'</Key>'+extra+'<ETag>&quot;x&quot;</ETag><LastModified>2026-11-01T00:00:00.000Z</LastModified></Contents>';
+ const bodies=[
+  ['root not closed',wrap('<IsTruncated>false</IsTruncated>','')],['no KeyCount',wrap('<IsTruncated>false</IsTruncated>')],['no closing root, with KeyCount','<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>'],
+  ['self-closing entry',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents/>')],['nested entry',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents><Contents><Key>'+R2_ACTION_PREFIX+'a</Key></Contents></Contents>')],
+  ['absent Size',wrap('<IsTruncated>false</IsTruncated><KeyCount>1</KeyCount>'+entry('a','')) ],['two IsTruncated',wrap('<IsTruncated>false</IsTruncated><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>')],
+  ['token on a final page',wrap('<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><NextContinuationToken>t</NextContinuationToken>')],['truncated without token',wrap('<IsTruncated>true</IsTruncated><KeyCount>0</KeyCount>')],
+ ];
+ for(const [name,body] of bodies){
+  const prefix=outputs();
+  await assert.rejects(()=>listing(target=>target.searchParams.get('list-type')==='2'?new Response(body,{status:200}):null,two),/protocol|Listing/,name);
+ }
+ // A non-adjacent repeated token (a, b, a) is a loop.
+ {
+  const tokens=['t1','t2','t1'];let page=0;
+  await assert.rejects(()=>listing((target)=>{if(target.searchParams.get('list-type')!=='2')return null;const token=tokens[page];page++;return new Response(wrap('<IsTruncated>true</IsTruncated><KeyCount>1</KeyCount><NextContinuationToken>'+token+'</NextContinuationToken>'+entry('p'+page)),{status:200});},two),/Repeated listing cursor/);
+ }
+ // The valid empty listing is accepted through `run` (and still yields no artifact without residual acceptance of anything to import).
+ {
+  const w4=world({file:(()=>{const f=database();seed(f);return f;})(),objects:{},r2:target=>target.searchParams.get('list-type')==='2'?new Response(wrap('<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>'),{status:200}):null});
+  const r=await run({argv:argv('--out',outputs(),'--accept-r2-residual'),env:ENV,fetchImpl:w4.fetchImpl,log:()=>{}});
+  assert.equal(r.coverage.acquisition.r2.established,true);
+ }
  // Multi-page listing is read whole.
  const many=Object.fromEntries(Array.from({length:5},(_,i)=>[R2_ACTION_PREFIX+'k'+i+'.json',{etag:'e'+i,body:'{}'}]));
  const w=world({file:database(),objects:many,pageSize:2});
  const source=r2Source({calls:{},list:async(cursor,prefix)=>{const r=await w.fetchImpl('https://'+PRODUCTION_ACCOUNT_ID+'.r2.cloudflarestorage.com/iptv?list-type=2&prefix='+encodeURIComponent(prefix)+(cursor?'&continuation-token='+cursor:''));return (await import('../scripts/r2-snapshot-export.mjs')).parseListing(await r.text());},get:async()=>null});
  assert.equal((await source.list()).length,5);
+}
+
+// ---- 7b. a partial private write leaves no incomplete file ----
+{
+ const {writePrivate}=await import('../scripts/letterboxd-claim-cohort-preflight-production.mjs');
+ const destination=path.join(root,'partial.json');const original=fs.writeSync;
+ fs.writeSync=()=>{throw new Error('disk full');};
+ try{assert.throws(()=>writePrivate(destination,'{"a":1}'),error=>error.code==='private_output_unavailable');}finally{fs.writeSync=original;}
+ assert.ok(!fs.existsSync(destination),'the exclusively created, incomplete file is removed');
+ writePrivate(destination,'x'.repeat(100000));assert.equal(fs.statSync(destination).size,100000);
 }
 
 // ---- 8. the report is closed over arbitrary source text ----

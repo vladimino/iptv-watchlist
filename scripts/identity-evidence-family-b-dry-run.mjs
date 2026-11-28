@@ -44,7 +44,7 @@ export function parseArgs(argv){
  for(let i=2;i<argv.length;i++){
   const flag=argv[i],value=argv[i+1];
   if(flag==='--out'){if(!value||value.startsWith('--'))throw new UsageError('usage: --out needs a path prefix');out.out=value;i++;}
-  else if(flag==='--run-id'){if(!RUN_ID.test(String(value)))throw new UsageError('usage: --run-id needs 1 to 150 printable characters');out.runId=value;i++;}
+  else if(flag==='--run-id'){if(value===undefined||!RUN_ID.test(String(value)))throw new UsageError('usage: --run-id needs 1 to 150 printable characters');out.runId=value;i++;}
   else if(flag==='--accept-r2-residual')out.acceptR2Residual=true;
   else throw new UsageError('usage: unknown option');
  }
@@ -156,7 +156,7 @@ export function r2Credentials(env){
  return credentials;
 }
 // A strict read binding over the D1 adapter: a response without a result array is an error (the adapter's `all` would turn it into an empty table).
-export const strictBinding=adapter=>({prepare(sql){return {bind(...params){return {async all(){return {results:await adapter.allStrict(sql,params)};}};}};}});
+export const strictBinding=adapter=>({prepare(sql){return {bind(...params){return {async all(){return {results:await adapter.allStrict(sql,params,{exact:true})};}};}};}});
 
 export async function run({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,write=writePrivate,log=console.log,now=()=>new Date()}={}){
  const args=parseArgs(argv);
@@ -170,7 +170,7 @@ export async function run({argv=process.argv,env=process.env,fetchImpl=globalThi
  const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:readOnlyTransport(fetchImpl,transport),retries:0});
  const described=await adapter.describe();
  if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new ControlledError('target_identity_mismatch');
- const client=createReadOnlyClient({credentials,fetchImpl,retries:0});
+ const client=createReadOnlyClient({credentials,fetchImpl,retries:0,strictListing:true});
  const acquired=await acquireAndPlan({db:strictBinding(adapter),source:r2Source(client),runId:args.runId||'family-b-'+now().toISOString().replace(/[^0-9]/g,'').slice(0,14),acceptR2Residual:args.acceptR2Residual,now});
  const report=sanitize(acquired,{transport,r2Calls:{...client.calls}});
  // The private capture first and always (raw sources and the full coverage), then the artifact: nothing is exposed as a candidate before the capture is on disk.

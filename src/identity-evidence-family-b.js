@@ -428,20 +428,29 @@ export async function readFamilyBSources(db,{pageSize=500,maxPages=10000}={}){
  // A read whose answer carries no result array is a failed read, never an empty table or the end of a pagination.
  const all=async(sql,params=[])=>{const answer=await db.prepare(sql).bind(...params).all();if(!Array.isArray(answer?.results))throw new Error('identity_evidence_family_b_read_malformed');return answer.results;};
  const first=async(sql,params=[])=>(await all(sql,params))[0]||null;
- const marker=async()=>{const row=await first('SELECT mode,cutover,generation FROM discovery_authority WHERE id=1');const generation=Number(row?.generation);return row&&typeof row.mode==='string'&&typeof row.cutover==='string'&&row.generation!==null&&row.generation!==''&&Number.isSafeInteger(generation)&&generation>=0?{mode:row.mode,cutover:row.cutover,generation}:null;};
+ // The marker is exactly one row with string mode and cutover and an integer generation (a boolean, a blank or a string is not a number).
+ const marker=async()=>{const rows=await all('SELECT mode,cutover,generation FROM discovery_authority WHERE id=1');const row=rows.length===1?rows[0]:null;return row&&typeof row.mode==='string'&&typeof row.cutover==='string'&&Number.isSafeInteger(row.generation)&&row.generation>=0?{mode:row.mode,cutover:row.cutover,generation:row.generation}:null;};
+ // Keyset pages. EVERY row is validated: its key columns have the expected type, it is strictly after the previous row (and after the page cursor), and a page never exceeds its limit. A short terminal
+ // page is checked like any other (a duplicate or earlier key in it is a failed read, never a complete source).
+ const keyKind=column=>column==='revision'?'number':'string';
+ const order=(left,right)=>{for(let i=0;i<left.length;i++){const a=left[i],b=right[i];const c=typeof a==='number'?(a<b?-1:a>b?1:0):Buffer.compare(Buffer.from(a,'utf8'),Buffer.from(b,'utf8'));if(c)return c;}return 0;};
  const page=async(table,columns,keyColumns,where='')=>{
   const rows=[];let cursor=null;
   for(let i=0;i<maxPages;i++){
-   const order=keyColumns.join(','),mark=keyColumns.map(()=>'?').join(',');
-   const sql='SELECT '+columns+' FROM '+table+' WHERE '+(where?where+' AND ':'')+(cursor?'('+order+') > ('+mark+')':'1=1')+' ORDER BY '+order+' LIMIT ?';
+   const orderBy=keyColumns.join(','),mark=keyColumns.map(()=>'?').join(',');
+   const sql='SELECT '+columns+' FROM '+table+' WHERE '+(where?where+' AND ':'')+(cursor?'('+orderBy+') > ('+mark+')':'1=1')+' ORDER BY '+orderBy+' LIMIT ?';
    const batch=await all(sql,[...(cursor||[]),pageSize]);
+   if(batch.length>pageSize)throw new Error('identity_evidence_family_b_page_over_limit');
+   let previous=cursor;
+   for(const row of batch){
+    const key=keyColumns.map(column=>row[column]);
+    if(key.some((value,index)=>typeof value!==keyKind(keyColumns[index])||(typeof value==='number'&&!Number.isSafeInteger(value))))throw new Error('identity_evidence_family_b_page_key_invalid');
+    if(previous&&order(key,previous)<=0)throw new Error('identity_evidence_family_b_page_not_ordered');
+    previous=key;
+   }
    rows.push(...batch);
    if(batch.length<pageSize)return rows;
-   const last=batch[batch.length-1];
-   const next=keyColumns.map(column=>last[column]);
-   // The keyset must advance strictly: a repeated or missing key would loop or silently stop short.
-   if(next.some(value=>value===undefined||value===null)||(cursor&&next.every((value,index)=>value===cursor[index])))throw new Error('identity_evidence_family_b_page_stalled');
-   cursor=next;
+   cursor=previous;
   }
   throw new Error('identity_evidence_family_b_page_limit');
  };
@@ -452,7 +461,7 @@ export async function readFamilyBSources(db,{pageSize=500,maxPages=10000}={}){
  const decisions=await page('discovery_decision','observation_key,decision_hash,status,tmdb_id,media_kind,payload_json',['observation_key']);
  const intents=await page('discovery_intent','idempotency_key,kind,state,observation_key,receipt_json,issued_json,command_json,expected_hash',['idempotency_key'],"kind IN ('identity_assign','identity_reject','identity_revoke') AND state='receipt'");
  // A COUNT answer must be exactly one row with a non-negative integer: a missing row is a failed read, never zero.
- const n=async sql=>{const rows=await all(sql);const value=rows.length===1?rows[0]?.n:undefined;if(value===undefined||value===null||value===''||!Number.isSafeInteger(Number(value))||Number(value)<0)throw new Error('identity_evidence_family_b_count_unreadable');return Number(value);};
+ const n=async sql=>{const rows=await all(sql);const value=rows.length===1?rows[0]?.n:undefined;if(!Number.isSafeInteger(value)||value<0)throw new Error('identity_evidence_family_b_count_unreadable');return value;};
  const counts={observations:await n('SELECT COUNT(*) AS n FROM discovery_observation'),confirmedTmdbIds:await n('SELECT COUNT(*) AS n FROM discovery_observation WHERE confirmed_tmdb_id IS NOT NULL'),admissions:await n('SELECT COUNT(*) AS n FROM discovery_admission')};
  const end=await marker();
  let reason=null;

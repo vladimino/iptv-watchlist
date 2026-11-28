@@ -77,7 +77,7 @@ export function signRequest({method,url,headers={},payloadHash=EMPTY_SHA256,cred
 }
 
 // A client that can only read. Any other method is refused before a request exists.
-export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,sleep=defaultSleep,now=()=>new Date(),timeoutMs=600000}){
+export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,sleep=defaultSleep,now=()=>new Date(),timeoutMs=600000,strictListing=false}){
  const calls={list:0,head:0,get:0};
  async function send(method,key,query,extraHeaders={}){
   if(!READ_METHODS.has(method))throw new ExportError('configuration','Exporter sends read commands only');
@@ -100,7 +100,7 @@ export function createReadOnlyClient({credentials,fetchImpl=fetch,retries=4,slee
  }
  return {
   calls,
-  async list(cursor,prefix=null){calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':String(PAGE_SIZE),...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text());return page;},
+  async list(cursor,prefix=null){calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':String(PAGE_SIZE),...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text(),{strict:strictListing});return page;},
   async head(key,{ifMatch}={}){calls.head++;const response=await send('HEAD',key,null,ifMatch?{'If-Match':quoteEtag(ifMatch)}:{});if(!response)return null;await response.body?.cancel();return headMetadata(key,response);},
   async get(key,{ifMatch}={}){calls.get++;const response=await send('GET',key,null,ifMatch?{'If-Match':quoteEtag(ifMatch)}:{});if(!response)return null;return {...headMetadata(key,response),body:response.body};},
  };
@@ -119,8 +119,26 @@ function headMetadata(key,response){
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
 function decodeXml(text){return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-z]+);/g,(match,code)=>code[0]==='#'?String.fromCodePoint(code[1]==='x'?parseInt(code.slice(2),16):parseInt(code.slice(1),10)):entities[code]??match);}
 function element(block,name){const match=block.match(new RegExp('<'+name+'>([\\s\\S]*?)</'+name+'>'));return match?decodeXml(match[1]):null;}
-export function parseListing(xml){
+// `strict` (the production dry-run acquisition, AIR-622) requires a complete, well-formed ListObjectsV2 page: the root closed, exactly one IsTruncated, a KeyCount equal to the entries, every
+// entry a closed non-nested Contents with Key, Size, ETag and LastModified, and a continuation token exactly when the page is truncated. The legacy mode keeps its existing fixtures.
+export function parseListing(xml,{strict=false}={}){
  if(typeof xml!=='string'||!/<ListBucketResult[\s>]/.test(xml))throw new ExportError('protocol','Listing response is not a bucket listing');
+ if(strict){
+  const once=name=>(xml.match(new RegExp('<'+name+'[\\s>/]','g'))||[]).length;
+  if(!/<\/ListBucketResult>\s*$/.test(xml)||once('ListBucketResult')!==1)throw new ExportError('protocol','Listing root is not closed');
+  if(once('IsTruncated')!==1||once('KeyCount')!==1)throw new ExportError('protocol','Listing page lacks exactly one IsTruncated and KeyCount');
+  if(/<Contents\s*\/>/.test(xml))throw new ExportError('protocol','Listing page has an empty Contents element');
+  const opens=(xml.match(/<Contents[\s>\/]/g)||[]).length,blocks=xml.match(/<Contents>[\s\S]*?<\/Contents>/g)||[];
+  if(opens!==blocks.length||blocks.some(block=>block.indexOf('<Contents>',1)>=0))throw new ExportError('protocol','Listing page has an incomplete or nested Contents element');
+  const claimed=element(xml,'KeyCount');
+  if(!/^\d+$/.test(claimed||'')||Number(claimed)!==blocks.length)throw new ExportError('protocol','Listing KeyCount does not match its entries');
+  for(const block of blocks){
+   for(const field of ['Key','Size','ETag','LastModified'])if((block.match(new RegExp('<'+field+'>','g'))||[]).length!==1)throw new ExportError('protocol','Listing entry lacks '+field);
+   if(!/^\d+$/.test(element(block,'Size')||'')||!Number.isFinite(Date.parse(element(block,'LastModified')||'')))throw new ExportError('protocol','Invalid listing metadata');
+  }
+  const truncatedValue=element(xml,'IsTruncated');
+  if((once('NextContinuationToken')===1)!==(truncatedValue==='true')||once('NextContinuationToken')>1)throw new ExportError('protocol','Listing continuation token does not match IsTruncated');
+ }
  const truncatedText=element(xml,'IsTruncated');
  if(truncatedText!=='true'&&truncatedText!=='false')throw new ExportError('protocol','Listing page lacks IsTruncated');
  const truncated=truncatedText==='true';
@@ -144,9 +162,11 @@ async function atomicJson(filename,value){const temporary=filename+'.'+randomUUI
 async function jsonIfPresent(filename){try{return JSON.parse(await readFile(filename,'utf8'));}catch(error){if(error.code==='ENOENT')return null;throw error;}}
 async function hashFile(filename){const hash=createHash('sha256');let size=0;for await(const chunk of createReadStream(filename)){hash.update(chunk);size+=chunk.length;}return {sha256:hash.digest('hex'),size};}
 export function collectPages(records){
- const objects=[],keys=new Set();let expectedCursor=null,complete=false;
+ const objects=[],keys=new Set(),cursors=new Set();let expectedCursor=null,complete=false;
  for(const record of records){
   if(record.requestCursor!==expectedCursor||complete)throw new ExportError('listing','Broken listing cursor chain');
+  // A continuation token that recurs anywhere in the chain (not only adjacently) is a loop.
+  if(record.requestCursor!==null){if(cursors.has(record.requestCursor))throw new ExportError('listing','Repeated listing cursor');cursors.add(record.requestCursor);}
   for(const object of record.page.objects){if(keys.has(object.key))throw new ExportError('listing','Duplicate key in listing');keys.add(object.key);objects.push(object);}
   if(record.page.truncated){if(record.page.nextCursor===expectedCursor)throw new ExportError('listing','Repeated listing cursor');expectedCursor=record.page.nextCursor;}
   else{complete=true;expectedCursor=null;}
