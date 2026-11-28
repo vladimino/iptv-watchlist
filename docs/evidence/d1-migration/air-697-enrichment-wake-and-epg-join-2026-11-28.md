@@ -4,22 +4,25 @@
 
 ## Proven offline (`tests/letterboxd-sync-bundle-open-authority.mjs`, section E)
 
-The harness activates the control and the `rated` scope the way production holds them (no other scope), binds a recording Workflow, and runs a whole slot that lists one new id.
+Production-like fixture, not live state: the control and the `rated` scope are activated the way production holds them (no other scope), a recording Workflow is bound, and one new id is listed.
 
-- The admission commit writes the same `film_rated_admission` receipt as a rated admission, so the new Watchlist Film is covered by the active scope: an `admitted` signal (source `rated`, cause `film_rated_admission`) is armed and is **runnable** (`runnableSignals` returns it, `hasRunnable` is true). A Watchlist admission is therefore not stranded for lack of a scope.
-- The post-commit causal wake (`wakeEnrichment` -> `hasRunnable` -> `kick`) creates the Catalog Enrichment drainer instance **in the same slot**; the 15-minute reconcile cron is only the safety net, not the path.
-- Only the Workflow binding is a recorder. The signal, its guard, the receipt and the wake are the real code.
+- **Precondition.** Before the addition the real selector `runnableSignals` returns nothing, no instance was requested and no run record exists.
+- **Admission.** One verified `film_rated_admission` row names the new Film, and one applied shared receipt exists under the common operation key `admission:lid:<lid>` (origin `rated_admission_retention`).
+- **Eligibility.** `runnableSignals` returns exactly one signal: `admitted`, subject `tmdb:<id>`, source `rated`, cause `film_rated_admission`, the new Film. A Watchlist admission is covered by the active scope.
+- **Wake request.** The post-commit wake requested exactly one drainer instance in the same slot, and the run record (`catalog_enrichment_run`) is `running` and names that very instance.
+- **Replay.** A later slot with the same list writes no receipt and requests no second instance.
 
-## Where the 10-minute SLA still depends on something else (code reading, not a new test)
+The claim is bounded to eligibility and the wake request. The enrichment itself, its output and any serving read model are not run here.
 
-- The Watchlist composition ([`src/domain/watchlist-composition.js`](../../../src/domain/watchlist-composition.js), contract tests in `tests/watchlist-composition.mjs`) joins shows of a new member at read time **only** when its identity is trusted AND a stored confirmed show row for that TMDB id already exists in the pinned programme generation (programme films or Discovery-assigned `catalogFilms`). Otherwise the card is returned with `shows: []` and `scheduleKnown:false` until the next EPG scan.
-- A Watchlist snapshot commit never rebuilds Discovery and Discovery never reads Watchlist state ([discovery-and-resolution](../../architecture/discovery-and-resolution.md)). The only writer of the programme generation is the hourly EPG publication. So a **new** Film whose airing is not already a stored show row gets its showings only after the next EPG generation: up to about one hour, which exceeds 10 minutes. An existing Film that already has stored shows (Outbreak/Hope type) is joined immediately. This is the concrete dependency on the hourly EPG Canonical Producer; no code in this slice changes it.
+## The showings join: what is and is not established
 
-## Open (owner decision needed before code)
+Corrected after review. The EPG publication is daily, not hourly (the hourly tick is not a publication), and [ADR 0142](../../adr/0142-epg-owned-generation-addressed-discovery-slots.md) lets Discovery assign addressed slots and repair missing assignments in the SAME published run without a generation bump; the completed read already includes those assignments. So "a new Film waits for the next generation" and "the EPG Canonical Producer is a dependency" are **not** established.
 
-Removing that dependency for a really new Film needs a materially new behaviour: a bounded, targeted match of already-ingested programme slots of the pinned generation against the newly admitted Film (a Watchlist-scoped read-time or post-admission assignment), instead of waiting for the next EPG generation. It touches the EPG/Discovery write boundary (ADR 0142 decision 3: the EPG is the only writer of the generation), so the options go to the owner as a concept choice, not as a silent default.
+What the code shows: [`WatchlistComposition.composeWatchlist`](../../../src/domain/watchlist-composition.js) joins a new member's showings at read time only with a trusted identity AND a confirmed stored show row for that TMDB id in the pinned run (programme films or Discovery-assigned `catalogFilms`); otherwise the card has `shows: []` and `scheduleKnown:false`. That is an availability that is unknown, not confirmed empty, until a valid assignment exists or the next actual publication. Four cases are not yet distinguished by any evidence: no airing at all, an unassigned broadcast, an already verified but unassigned slot, and a stale or unreadable programme. ADR 0186 currently allows waiting for the next scan, whereas AIR-697 requires timely readiness.
+
+Not done and not proposed: no change, and no architecture request. Still to inspect before any concept brief: the current completed programme route, the existing Discovery verified-slot assignment, replay and observation evidence, and whether the new Film satisfies the Film-record eligibility for assignment. A targeted lookup or match for unresolved observations is only a hypothesis. Any later design must keep: no write on GET, no guessed slot, no second writer, no full EPG rerun, and the approved AIR-699 boundary.
 
 ## Limits
 
-- Offline: no real enrichment run (metadata, poster, credits, localization) and no serving read model were exercised; only eligibility and the wake.
+- Offline: no real enrichment run (metadata, poster, credits, localization), no serving read model, no latency and no SLA-breach visibility.
 - The recorded Workflow binding proves the instance is requested, not that it finishes within a time bound.
