@@ -597,19 +597,23 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.ok(!/\b(INSERT\s+INTO|UPDATE\s+[a-z_]+\s+SET|DELETE\s+FROM|REPLACE\s+INTO)\b/i.test(fs.readFileSync('src/film-aggregate.js','utf8').replace(/\/\/.*$/gm,'')),'the module holds no write SQL');
 }
 
-// Dormant: AIR-648 scopes the resolver, the aggregate and the history into the Worker bundle (build.mjs, scopedFilmAggregate) so the activation can be exercised through the real bundle, but NOTHING
-// routes or calls them: the Worker names no route, no src module imports the aggregate, and the route string appears in the bundle only as the aggregate's own constant (activation is an owner GO).
+// Registered (AIR-648 activation PR): the Worker routes exactly ONE path to the handler, through `filmAggregateInternalRoute` (the Worker-side Access check, then FilmAggregateRoute.handleFilmAggregateRoute); no other
+// src module imports the aggregate, no public consumer names the path, and the bundle holds the route string once in the router besides the aggregate's own constant. tests/film-aggregate-route-audit.mjs audits the registered route.
 {
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes('scopedFilmAggregate()'),'the bundle scopes the aggregate through the one scoped helper');
  for(const name of ['film-readiness','film-readiness-composition'])assert.ok(!build.includes("src/"+name+".js"),name+' stays out of the bundle');
- for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-aggregate.js'&&f!=='film-aggregate-resolver.js'&&f!=='film-history-aggregate.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'))
-  assert.ok(!/film-aggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the dormant aggregate');
- assert.ok(!fs.readFileSync('src/worker.js','utf8').includes(FILM_AGGREGATE_ROUTE),'the Worker routes no internal film aggregate');
+ for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='worker.js'&&f!=='film-aggregate.js'&&f!=='film-aggregate-resolver.js'&&f!=='film-history-aggregate.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'))
+  assert.ok(!/film-aggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the aggregate');
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ const count=text=>text.split(FILM_AGGREGATE_ROUTE).length-1;
+ assert.equal(count(worker),1,'the Worker names the internal film aggregate path once, in its dispatch');
+ assert.equal(worker.split('handleFilmAggregateRoute(').length-1,1,'one registration of the route handler');
+ assert.ok(worker.includes("if(url.pathname==='"+FILM_AGGREGATE_ROUTE+"')return await filmAggregateInternalRoute(request,env);"),'the exact path, nothing broader');
+ assert.ok(!worker.includes('handleFilmAggregateRequest')&&!worker.includes('readFilmAggregate'),'the router never calls the readiness-less handler');
  if(fs.existsSync('dist/server/index.js')){
   const bundle=fs.readFileSync('dist/server/index.js','utf8');
-  const count=text=>text.split(FILM_AGGREGATE_ROUTE).length-1;
-  assert.equal(count(bundle),count(fs.readFileSync('src/film-aggregate.js','utf8')),'the built bundle holds the route string only inside the aggregate scope, never in a router');
+  assert.equal(count(bundle),count(fs.readFileSync('src/film-aggregate.js','utf8'))+1,'the built bundle holds the route string in the aggregate scope and in the one dispatch');
  }
 }
 
@@ -1971,11 +1975,12 @@ const bundled=loadBundledFilmScopes();
  assert.ok(executed.length>0&&executed.every(text=>/^\s*(WITH|SELECT)/i.test(text)),'every bundled statement is a read');
  assert.equal(fileSha(handlerFile),shaBefore,'the bundled handler wrote nothing');
 
- // 5. The bundled Worker router does not dispatch to the route: the internal path is answered as an unknown path is.
+ // 5. The bundled Worker router dispatches the internal path to the Worker-side Access check FIRST: without a credential (or unconfigured) the aggregate contract is never served and nothing is read; an unknown sibling path is still an unknown path.
  const routed=async path=>{const response=await bundled.worker.fetch(new Request('https://iptv.test'+path),env(handlerFile));return [response.status,(await response.text()).includes('film-aggregate/v1')];};
  const internal=await routed(FILM_AGGREGATE_ROUTE+'?id=tmdb_5'),unknown=await routed('/api/internal/film-aggregate-unrouted?id=tmdb_5');
- assert.deepEqual(internal,unknown,'the Worker answers the internal film-aggregate path exactly as an unknown one');
- assert.equal(internal[1],false,'the router never serves the aggregate contract');
+ assert.notDeepEqual(internal,unknown,'the internal path is routed, an unknown sibling is not');
+ assert.equal(internal[1],false,'without a credential the router never serves the aggregate contract');
+ assert.ok([403,503].includes(internal[0]),'a refusal of the credential, not an answer of the aggregate: '+internal[0]);
 }
 
 console.log('film-aggregate: FilmAggregateV1 sections (display, watchlist, availability, personal, predictions, history) over the AIR-646 resolver; G1 candidate discovery and coverage with its bounds; per-section before/after tokens (generation_moved), identity_moved with no section, the 40-statement budget with the reserved fence, C2 dedup and conflicts, the Watchlist negative proof, history limited/unavailable; dormant and read-only');

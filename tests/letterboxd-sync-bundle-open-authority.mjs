@@ -189,5 +189,40 @@ assert.equal(filmCount(), filmsBeforeD + 4, 'one Film per recovered id, no dupli
   assert.deepEqual([sum.admission.resolved, sum.admission.pending, sum.admission.stop], [4, 0, 'drained']);
 }
 
+// E. Enrichment eligibility and wake of a fresh Watchlist admission (AIR-697 third slice). Production has the Catalog Enrichment control active with the `rated` scope. A Watchlist admission writes the same
+// `film_rated_admission` receipt as a rated one, so the Film is covered by the active scope: an `admitted` signal (source `rated`) is armed in the admission commit, it is RUNNABLE, and the post-commit causal wake
+// (`wakeEnrichment` -> `hasRunnable` -> `kick`) requests the drainer instance in the SAME slot. The claim is bounded to eligibility and the wake REQUEST: the enrichment itself is not run. Only the Workflow binding is a recorder.
+{
+  const at = '2026-11-29T20:50:00.000Z';
+  const sql = `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${at}','air-697-test');INSERT INTO catalog_enrichment_scope (scope,activated,enabled,cutoff_at,bootstrap_state,revision,updated_at) VALUES ('rated',1,1,'2026-11-28T00:00:00.000Z','done',1,'${at}');`;
+  const r = sqliteSync(['-bail', file], {input: sql}); assert.equal(r.status, 0, r.stderr);
+}
+const enrichmentWf = {created: [], instances: new Map(), async create({id, params}) { this.created.push({id, params}); this.instances.set(id, true); }, async get(id) { if (!this.instances.has(id)) throw new Error('not found'); return {sendEvent: async () => {}}; }};
+env.CATALOG_ENRICHMENT_WORKFLOW = enrichmentWf;
+const enrichmentStore = await import('../src/catalog-enrichment-store.js');
+const runnable = async () => enrichmentStore.runnableSignals(env, {now: new Date(clock).toISOString(), limit: 50});
+// Quiescent precondition: the scope was set up after every earlier admission, so nothing is runnable and no instance or run record exists. The fixture is production-like, not live state.
+assert.deepEqual(await runnable(), [], 'precondition: no runnable enrichment work before the addition');
+assert.equal(enrichmentWf.created.length, 0, 'precondition: no drainer instance was requested');
+assert.deepEqual(rows("SELECT 1 FROM projection_run WHERE projection='catalog_enrichment_run'"), [], 'precondition: no run record');
+addFilm('N1', 'n-one', '8001', 'N One', 2026);
+list = [...list, 'N1'];
+const enrichmentSlot = await slot(T('2026-11-30T02:30:00Z'));
+assert.equal(enrichmentSlot.result.reason, 'complete');
+assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE lid='N1'"), [{lid: 'N1', state: 'resolved'}], 'the new id is identified in its slot');
+// The verified admission record and the shared receipt of the common operation key `admission:lid:<lid>`.
+assert.deepEqual(rows("SELECT film_id,tmdb,source_code FROM film_rated_admission WHERE source_code='N1'"), [{film_id: 'film:tmdb:8001', tmdb: '8001', source_code: 'N1'}], 'the verified admission record names the new Film');
+assert.deepEqual(rows("SELECT operation_key,origin,state FROM canonical_write_receipt WHERE operation_key='admission:lid:N1'"), [{operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'applied'}], 'one applied receipt under the common operation key');
+// The real runnable selector returns exactly the new subject and Film, and nothing else.
+assert.deepEqual((await runnable()).map(({kind, subject, source, cause, filmId}) => ({kind, subject, source, cause, filmId})), [{kind: 'admitted', subject: 'tmdb:8001', source: 'rated', cause: 'film_rated_admission', filmId: 'film:tmdb:8001'}], 'the selector returns the new Film only');
+// The causal wake: exactly one instance was requested, and the run record names that very instance.
+assert.equal(enrichmentWf.created.length, 1, 'one drainer instance requested in the slot');
+const runRecord = JSON.parse(rows("SELECT summary_json AS s FROM projection_run WHERE projection='catalog_enrichment_run'")[0].s);
+assert.deepEqual([runRecord.phase, runRecord.instance], ['running', enrichmentWf.created[0].id], 'the run record names the requested instance');
+// No-change replay: the same list in a later slot adds no admission, no receipt, no second instance.
+const receiptsE = JSON.stringify(rows("SELECT operation_key,state FROM canonical_write_receipt ORDER BY operation_key"));
+await slot(T('2026-11-30T08:30:00Z'));
+assert.equal(JSON.stringify(rows("SELECT operation_key,state FROM canonical_write_receipt ORDER BY operation_key")), receiptsE, 'replay writes no receipt');
+assert.equal(enrichmentWf.created.length, 1, 'replay requests no second instance');
 
 console.log('letterboxd-sync-bundle-open-authority ok');

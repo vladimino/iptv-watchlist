@@ -26,6 +26,8 @@ export const PREFIX_ROUTES={
  '/api/catalog/watched':['/api/catalog/watched'],
  '/api/d1/':['/api/d1/status','/api/d1/persons','/api/d1/persons/review','/api/d1/films/w1','/api/d1/persons/actor/one','/api/d1/persons/actor/one/identity'],
  '/api/enrichment/':[],
+ // AIR-648: the internal FilmAggregateV1 read (path-only route behind the Worker-side Access check; the generic audit asks it without a credential, so it must answer 403 and touch nothing; the credentialed GET/HEAD, every verdict and every storage world are audited by tests/film-aggregate-route-audit.mjs).
+ '/api/internal/film-aggregate':['/api/internal/film-aggregate?id=tmdb_5','/api/internal/film-aggregate?id=l5'],
  '/api/letterboxd/baseline/':['/api/letterboxd/baseline/validate'],
  '/api/ui/filter-presets/':['/api/ui/filter-presets/abc'],
 };
