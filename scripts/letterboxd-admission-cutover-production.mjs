@@ -508,6 +508,14 @@ export function bucketOf(store){
  };
 }
 
+// The delivered import helpers call `db.prepare(sql).all()` with NO bind (verifyParity), while the production REST binding exposes only `prepare(sql).bind(...)`. This wrapper adds the direct `all`/`first`/`run` forms
+// (an empty bind) on top of the STRICT binding, so every read keeps the strict result-array contract. The first production run of 28 Nov 2026 stopped on exactly this (`parity_unreadable`).
+export function directStatements(binding){
+ return {...binding,prepare:sql=>{const prepared=binding.prepare(sql);return {...prepared,all:()=>prepared.bind().all(),first:()=>prepared.bind().first(),run:()=>prepared.bind().run()};}};
+}
+// The ONE construction of the production binding (strict reads, direct statements), used by the run and by the mocked-transport test.
+export function productionBinding(adapter,tracked){return directStatements(strictBinding(createPublishedBinding(tracked||adapter),adapter));}
+
 export async function runLetterboxdAdmissionCutover({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,now=()=>Date.now(),deps=null}={}){
  const ctx={writeState:'none',bookmark:null};
  const track=state=>{ctx.writeState=state;};
@@ -522,7 +530,7 @@ export async function runLetterboxdAdmissionCutover({argv=process.argv,env=proce
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
    const tracked=trackProductionWrites(adapter,ctx);
-   binding=strictBinding(createPublishedBinding(tracked),adapter);
+   binding=productionBinding(adapter,tracked);
    if(!['reopen','rollback-import'].includes(parsed.command))bucket=bucketOf(readStoreOf(env,fetchImpl));
    if(WRITES.includes(parsed.command))ctx.bookmark=await readBookmark(target,fetchImpl);
   }
