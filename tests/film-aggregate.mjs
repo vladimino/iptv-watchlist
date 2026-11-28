@@ -213,6 +213,17 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.equal((await read(file,'tmdb_5')).body.predictions.status,'conflict','test 23: a known conflict is never erased by incomplete coverage');
 }
 
+// AIR-648 acceptance regression: a historical Film with no canonical_revision row (implicit revision 0) is found with all sections, not canonical_read_unavailable.
+{
+ const file=world();
+ sqlite(file,"DELETE FROM canonical_revision WHERE kind='film' AND id='film:tmdb:5'");
+ const out=await read(file,'tmdb_5');
+ assert.equal(out.http,200);
+ assert.equal(out.body.identity.verdict,'found');
+ assert.ok(out.body.display&&out.body.watchlist,'sections are served');
+ assert.ok(out.calls.queries+out.calls.statements<=REQUEST_STATEMENT_BUDGET,'within the statement budget');
+}
+
 // Test 10 / 25 / 15b: a token moves during the read: that section is unavailable generation_moved; others stay; a canonical claim change is identity_moved.
 {
  const moving=(file,predicate,mutate)=>{let done=false;return env(file,{onQuery:text=>{if(!done&&predicate(text)){done=true;mutate();}}});};
