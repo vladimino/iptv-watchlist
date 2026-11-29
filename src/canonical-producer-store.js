@@ -137,12 +137,14 @@ const IDENTITY_PHASE_A=["'producer_identity_unresolved'","'producer_identity_amb
 // ADR 0228 D6: one global count, the scope of liveMembershipCount plus kind film_identity. No column added by Stage M is read.
 const COVERAGE_COUNT="(SELECT COUNT(*) FROM canonical_producer_unit_result WHERE origin='epg' AND kind IN ("+COVERAGE_KINDS.join(',')+") AND state IN ("+LIVE_IN+"))";
 const REPAIR_OF="canonical_producer_unit_result u WHERE u.origin='epg' AND u.kind='film_identity' AND EXISTS (SELECT 1 FROM canonical_producer_run p WHERE p.origin=u.origin AND p.run_key=u.run_key AND p.source_generation=?)";
+const RUN_RANK="CASE pass_state WHEN 'passed' THEN 3 WHEN 'passing' THEN 2 WHEN 'stopped' THEN 1 ELSE 0 END";
+const RUN_RANK_X=RUN_RANK.replaceAll('pass_state','x.pass_state');
 export async function epgRunForGeneration(env,{sourceGeneration,coverage=false}={}){
  if(typeof sourceGeneration!=='string'||!sourceGeneration||typeof coverage!=='boolean')throw invalid();
  // With coverage, the statement always returns one row: the run columns are NULL when no run exists, and the scalar subqueries still answer (ADR 0228 D6, the AIR-572 read stays three statements).
  const sql=coverage
-  ?"SELECT r."+RUN_COLUMNS.split(',').join(',r.')+","+COVERAGE_COUNT+" AS live_coverage,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_open,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+") AND u.code IN ("+IDENTITY_PHASE_A.join(',')+")) AS repair_phase_a,(SELECT MIN(u.created_at) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_oldest,(SELECT MAX(u.settled_at) FROM "+REPAIR_OF+" AND u.state='settled') AS repair_settled FROM (SELECT 1) LEFT JOIN canonical_producer_run r ON r.rowid=(SELECT x.rowid FROM canonical_producer_run x WHERE x.origin='epg' AND x.source_generation=? ORDER BY CASE x.pass_state WHEN 'passed' THEN 3 WHEN 'passing' THEN 2 WHEN 'stopped' THEN 1 ELSE 0 END DESC,x.revision DESC,x.run_key ASC LIMIT 1)"
-  :"SELECT "+RUN_COLUMNS+" FROM canonical_producer_run WHERE origin='epg' AND source_generation=? ORDER BY CASE pass_state WHEN 'passed' THEN 3 WHEN 'passing' THEN 2 WHEN 'stopped' THEN 1 ELSE 0 END DESC,revision DESC,run_key ASC LIMIT 1";
+  ?"SELECT r."+RUN_COLUMNS.split(',').join(',r.')+","+COVERAGE_COUNT+" AS live_coverage,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_open,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+") AND u.code IN ("+IDENTITY_PHASE_A.join(',')+")) AS repair_phase_a,(SELECT MIN(u.created_at) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_oldest,(SELECT MAX(u.settled_at) FROM "+REPAIR_OF+" AND u.state='settled') AS repair_settled FROM (SELECT 1) LEFT JOIN canonical_producer_run r ON r.rowid=(SELECT x.rowid FROM canonical_producer_run x WHERE x.origin='epg' AND x.source_generation=? ORDER BY "+RUN_RANK_X+" DESC,x.revision DESC,x.run_key ASC LIMIT 1)"
+  :"SELECT "+RUN_COLUMNS+" FROM canonical_producer_run WHERE origin='epg' AND source_generation=? ORDER BY "+RUN_RANK+" DESC,revision DESC,run_key ASC LIMIT 1";
  const binds=coverage?[...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,sourceGeneration]:[sourceGeneration];
  try{
   const row=await one(database(env),sql,binds);
