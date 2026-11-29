@@ -682,5 +682,28 @@ async function putPayload(env,runId,report){
  await assert.rejects(()=>FA.admitRatedFilm(live,{receiptKey:'tmdb_611',receipt:receipt(611),expectedRevision:0,at:T,requestId:'req-removed'}));
 }
 
+// AIR-734: an unchanged slice classifies every Film from grouped reads. A repeat of the stored boolean is a no-op
+// without a per-Film plan, and one new Film in the same slice is still written.
+{
+ const file=database('open');
+ const seed=[];
+ for(let i=1;i<=12;i++)seed.push("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+i+"',1,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+i+"','tmdb','"+i+"',1,0,NULL),('film:tmdb:"+i+"','letterboxd','lb"+i+"',1,0,NULL);");
+ assert.equal(sqlite(file,seed.join('\n')).status,0);
+ const listed=n=>Array.from({length:n},(_,i)=>({lid:'lb'+(i+1),tmdbId:String(i+1),watchlist:true,observedAt:T,evidence:{scanId:'s1'}}));
+ const db=d1Standin(file);
+ await applyRatedAdmissionRetention({DB:db},{event:'air734:first',retentions:listed(12),now:()=>T});
+ assert.equal(one(file,'SELECT COUNT(*) FROM film_retention'),12);
+ const before=db.calls.queries+db.calls.batches;
+ const again=await applyRatedAdmissionRetention({DB:db},{event:'air734:again',retentions:listed(12).map(item=>({...item,observedAt:T2,evidence:{scanId:'s2'}})),now:()=>T2});
+ const trips=db.calls.queries+db.calls.batches-before;
+ assert.equal(again.applied,0);assert.equal(again.noop,12);assert.ok(trips<=24,'unchanged slice round trips '+trips);
+ assert.equal(one(file,"SELECT observed_at FROM film_retention WHERE film_id='film:tmdb:1'"),T,'unchanged observed_at stays the state start');
+ const mixed=listed(11).map(item=>({...item,observedAt:'2026-11-16T14:00:00.000Z',evidence:{scanId:'s3'}})).concat([{lid:'lb12',tmdbId:'12',watchlist:false,observedAt:'2026-11-16T14:00:00.000Z',evidence:{scanId:'s3',left:true}}]);
+ const delta=await applyRatedAdmissionRetention({DB:db},{event:'air734:delta',retentions:mixed,now:()=>'2026-11-16T14:00:00.000Z'});
+ assert.equal(delta.applied,1);assert.equal(delta.noop,11);
+ assert.equal(one(file,"SELECT watchlist FROM film_retention WHERE film_id='film:tmdb:12'"),0);
+ assert.equal(one(file,"SELECT watchlist FROM film_retention WHERE film_id='film:tmdb:1'"),1);
+}
+
 console.log('canonical-rated-admission-producer: ok');
 void applyFilmAdmission;void ratedAdmissionRegistry;void UNIT_CAP;void resolveExistingRetentionFilm;void RATED_ADMISSION_ORIGIN;void FILM_ADMISSION_OPERATION;void FILM_RETENTION_OPERATION;void ratedAdmissionRecord;void departedWatchlistLids;void watchlistRetentionWork;void assertRatedAdmissionAccepted;void ratedAdmissionSliceSettled;
