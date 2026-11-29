@@ -479,5 +479,30 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal(evaluateCanonicalProducer(passed,now).facts.status,'partial');
  assert.equal(evaluateCanonicalProducer({...passed,coverage:0,repair:{open:false,state:null}},now).facts.status,'current');
  assert.equal(evaluateCanonicalProducer({...passed,repair:{open:true,state:'exhausted',phaseA:1,phaseB:0}},now).facts.status,'repair_exhausted');
+ assert.equal(evaluateCanonicalProducer({...passed,coverage:null,repair:{open:null,state:null}},now).facts.status,'coverage_unknown');
+ assert.equal(evaluateCanonicalProducer({...passed,coverage:'nope',repair:{open:0,state:null}},now).facts.status,'coverage_unknown');
+ const stopped=evaluateCanonicalProducer({...passed,coverage:2,repair:{open:true,state:'stalled',phaseA:1,phaseB:1},settlement:{recoveredSources:3,recoveredFilms:null,unannounced:1,unannouncedOlder:2},chain:{ownerState:'stopped',stoppedBy:'producer_identity_unresolved',recoveryClass:'identity'}},now);
+ assert.equal(stopped.facts.status,'blocked','a global stop wins over a current or partial reading');
+ assert.equal(stopped.facts.repair,'stalled','the repair diagnostic stays visible beside the stop');
+ assert.equal(stopped.facts.recoveredFilms,null);
+ assert.equal(deriveRepairState({open:null,now,epochCap:64}).open,null);
+}
+// ---- 10. Stage M drain: repaired and an unknown outcome are each delivered once, create-only --------------------------------
+{
+ const file=database();
+ sqlite(file,"ALTER TABLE canonical_producer_outcome ADD COLUMN n_recovered_sources INTEGER; ALTER TABLE canonical_producer_outcome ADD COLUMN n_recovered_films INTEGER; ALTER TABLE canonical_producer_outcome ADD COLUMN n_remaining_sources INTEGER; ALTER TABLE canonical_producer_outcome ADD COLUMN n_remaining_child_blocked INTEGER; ALTER TABLE canonical_producer_outcome ADD COLUMN n_coverage_open INTEGER;");
+ const repaired=id('repaired',1),mystery=id('mystery',1);
+ sqlite(file,"PRAGMA ignore_check_constraints=ON; INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at,n_recovered_sources,n_recovered_films,n_remaining_sources,n_remaining_child_blocked,n_coverage_open) VALUES ('"+repaired+"','run-p',10,'repaired',4,'"+AT+"',1,'pending',0,'"+AT+"','"+AT+"',2,1,0,0,0),('"+mystery+"','run-p',10,'mystery',4,'"+AT+"',0,'pending',0,'"+AT+"','"+AT+"',NULL,NULL,NULL,NULL,NULL)");
+ const bucket=makeBucket(),env=envOf(file,bucket);
+ const first=await Events.drainOutcomes(env,{nowMs:T0+H});
+ assert.equal(first.delivered,2);
+ assert.equal(itemOf(bucket,repaired).outcome,'repaired');
+ assert.equal(itemOf(bucket,repaired).recoveredSources,2);
+ assert.equal(itemOf(bucket,mystery).outcome,'unknown');
+ assert.equal(itemOf(bucket,mystery).hold,'unknown_outcome');
+ const puts=bucket.log.filter(item=>item.op==='put'&&String(item.key).startsWith('events/items/')).length;
+ const second=await Events.drainOutcomes(env,{nowMs:T0+2*H});
+ assert.equal(second.taken,0,'a delivered repaired row is not retried');
+ assert.equal(bucket.log.filter(item=>item.op==='put'&&String(item.key).startsWith('events/items/')).length,puts,'create-only: the replay writes no second object');
 }
 console.log('canonical-producer-events: the outcome row commits last and asserted in the batch of its pass, stop, in-flight supersede or fenced held (null counters before a run), an absent schema writes none and an unreadable or inconsistent one fails closed, rows are kept forever and immutable, and the drain delivers each once, fairly and boundedly; the Monitor fact and the Events card follow');

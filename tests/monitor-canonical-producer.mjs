@@ -26,7 +26,7 @@ function setup({hold=false}={}){
   // AIR-692: the conditional lookup of an earlier generation, answered from `world.runs` (a durably passed run is immutable); counted separately.
   let proof=null;
   if(prior&&prior!==label){world.priorReads++;proof=world.priorUnreadable?{label:prior,error:true}:{label:prior,run:world.runs[prior]||null};}
-  return read({ready:true,programmeRunId:world.P,generation:world.generation,label,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:proof});}};
+  return read({ready:true,programmeRunId:world.P,generation:world.generation,label,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:proof,liveCoverage:world.liveCoverage===undefined?0:world.liveCoverage,repair:world.repair===undefined?{open:0,phaseA:0,oldest:null,settled:null}:world.repair,settlement:world.settlement||{recoveredSources:0,recoveredFilms:null,unannounced:null,unannouncedOlder:null}});}};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert',DB:{}});
  return {clock,bucket,ctx,env,calls,world,M:g(ctx,'Monitor'),setWebhook:ok=>{webhookOk=ok;}};
 }

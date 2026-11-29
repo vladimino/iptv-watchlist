@@ -818,7 +818,12 @@ for(const [label,setup,expected] of [
  assert.equal(idle.ready,true);
  assert.equal(seen.length,3,'authority row (with its generation), chain by primary key, run by index: three statements, got '+seen.length);
  assert.ok(seen.every(text=>/^\s*SELECT/i.test(text)),'every statement is a read');
- assert.ok(!seen.some(text=>/sqlite_master|schema_contract/i.test(text)),'no install inventory or schema read');
+ assert.ok(!seen.some(text=>/schema_contract/i.test(text)),'no schema_contract read');
+ assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text)),'sqlite_master appears only as the folded column probe inside the run statement');
+ assert.equal(idle.liveCoverage,0,'an empty catalogue is an affirmative zero');
+ assert.equal(idle.repair.open,0);
+ assert.equal(idle.settlement.recoveredFilms,null,'films stay unknown until the Stage M column exists');
+ assert.equal(idle.settlement.recoveredSources,0);
  seen.length=0;
  await Chain.launchChain(envOf(file),{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const withChain=await readProducerMonitorFacts(env);

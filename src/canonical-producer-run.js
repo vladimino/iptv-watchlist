@@ -421,7 +421,7 @@ export function ownerReviewGuard(input){
 // `current` ONLY when the pass PASSED, the applied generation EQUALS the published one (and the generation the plan was built from) and the coverage predicate is 0. Any other generation, a backwards one included, is `lagging`.
 export function canonicalFreshness({publishedGeneration,run,liveCoverageObligations,liveFilmFactsResults}={}){
  if(typeof publishedGeneration!=='string'||!publishedGeneration||run===undefined)return 'unknown';
- const open=Number.isInteger(liveCoverageObligations)?liveCoverageObligations:liveFilmFactsResults;
+ const open=liveCoverageObligations===undefined?liveFilmFactsResults:liveCoverageObligations;
  if(!Number.isInteger(open)||open<0)return 'unknown';
  if(run===null)return 'lagging';
  if(!plain(run)||!['passing','passed','stopped','superseded'].includes(run.pass_state)||typeof run.source_generation!=='string')return 'unknown';

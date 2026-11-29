@@ -13,7 +13,7 @@ import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,
  readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
-import {epgRunForGeneration} from './canonical-producer-store.js';
+import {epgRunForGeneration,repairSettlementFigures} from './canonical-producer-store.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
@@ -332,8 +332,7 @@ async function createInstance(env,id,params){
  return {ok:false,reason:'create_uncertain'};
 }
 
-// AIR-572. The Monitor's whole D1 read of the Producer: exactly THREE SQL statements, plus ONE conditional indexed lookup of an earlier generation never seen proven current (AIR-692) (one authority row joined by primary key to its generation row,
-// the chain by primary key, the run of the exact generation by index), no table inventory, no schema read, no scan, no write. Unlike
+// AIR-572. The Monitor's whole D1 read of the Producer: exactly THREE SQL statements on the stock schema, plus ONE conditional indexed lookup of an earlier generation never seen proven current (AIR-692), plus ONE conditional settlement read only when the Stage M columns exist (ADR 0228 D17). The column probe is an instr() inside the run statement, not a fourth round trip and not schema_contract. No scan, no write. Unlike
 // `PublishedEpg.readAuthority` (three statements on its own) it does not validate the install; it only names the published (P,g) when the marker row says
 // `d1`/`open`. Any failure throws (the Monitor reports `unreadable`).
 export async function readProducerMonitorFacts(env,{prior=null}={}){
@@ -349,8 +348,13 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
  if(typeof prior==='string'&&prior&&prior!==label){
   try{priorProof={label:prior,run:await epgRunForGeneration(env,{sourceGeneration:prior})};}catch{priorProof={label:prior,error:true};}
  }
+ const settlement={recoveredSources:covered?.recoveredSources??null,recoveredFilms:null,unannounced:null,unannouncedOlder:null};
+ if(covered?.hasTarget===true||covered?.hasOutcome===true){
+  const extra=await repairSettlementFigures(env,{sourceGeneration:label,hasTarget:covered.hasTarget===true,hasOutcome:covered.hasOutcome===true});
+  Object.assign(settlement,extra);
+ }
  return {ready:true,programmeRunId:row.programmeRunId,generation:Number(row.generation),label,publishedAt:row.publishedAt||null,chain,run,prior:priorProof,proofGated:proofGatedRecoverable(chain,Number(row.generation)),
-  liveCoverage:covered?.liveCoverage??0,repair:{open:covered?.repairOpen??0,phaseA:covered?.repairPhaseA??0,oldest:covered?.repairOldest??null,settled:covered?.repairSettled??null}};
+  liveCoverage:covered?.liveCoverage??null,repair:{open:covered?.repairOpen??null,phaseA:covered?.repairPhaseA??null,oldest:covered?.repairOldest??null,settled:covered?.repairSettled??null},settlement};
 }
 
 // AIR-594 / ADR 0208 (Accepted, option B). The outcome rows are written by the terminal batches themselves (stop, completion, and here the in-flight supersede and the

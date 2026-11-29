@@ -1137,5 +1137,27 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const covered=await S.epgRunForGeneration(env,{sourceGeneration:'gen-286',coverage:true});
  assert.equal(covered.liveCoverage,1);
  assert.equal(covered.repairOpen,0,'the identity row belongs to another generation');
+ assert.equal(covered.recoveredSources,0);
+ assert.equal(covered.hasTarget,false);
+ assert.deepEqual(await S.repairSettlementFigures(env,{sourceGeneration:'gen-286',hasTarget:false,hasOutcome:false}),{recoveredFilms:null,unannounced:null,unannouncedOlder:null});
+ const {canonicalFreshness}=await import('../src/canonical-producer-run.js');
+ const passedRun=rows(file,"SELECT * FROM canonical_producer_run WHERE source_generation='"+GEN+"' AND pass_state='passed'")[0];
+ assert.equal(canonicalFreshness({publishedGeneration:GEN,run:passedRun,liveCoverageObligations:null}),'unknown');
+ assert.equal(canonicalFreshness({publishedGeneration:GEN,run:passedRun,liveCoverageObligations:0}),'current');
+ assert.equal(canonicalFreshness({publishedGeneration:GEN,run:passedRun,liveCoverageObligations:1}),'partial');
+ sqlite(file,"ALTER TABLE canonical_producer_unit_result ADD COLUMN resolved_target TEXT; ALTER TABLE canonical_producer_unit_result ADD COLUMN repair_outcome_id TEXT;");
+ const runKey=rows(file,"SELECT run_key FROM canonical_producer_run WHERE source_generation='gen-286' LIMIT 1")[0].run_key;
+ const inserted=sqlite(file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at,resolved_target,repair_outcome_id) VALUES ('epg','"+runKey+"',1,'film_identity','src-here','"+hex('e')+"','"+hex('f')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL,'film:tmdb:9',NULL),('epg','epg:OLD',1,'film_identity','src-old','"+hex('1')+"','"+hex('2')+"','open','unit',NULL,'producer_identity_redirect_chain',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL,'film:tmdb:8',NULL);");
+ assert.equal(inserted.status,0,inserted.stderr);
+ const settled=sqlite(file,"UPDATE canonical_producer_unit_result SET state='settled',settled_by='prerequisite_resolved',settled_at='"+T+"',updated_at='"+T+"',next_attempt_at=NULL WHERE unit_id IN ('src-here','src-old');");
+ assert.equal(settled.status,0,settled.stderr);
+ const migrated=await S.epgRunForGeneration(env,{sourceGeneration:'gen-286',coverage:true});
+ assert.equal(migrated.hasTarget,true);
+ assert.equal(migrated.hasOutcome,true);
+ assert.equal(migrated.recoveredSources,1,JSON.stringify(rows(file,"SELECT unit_id,state,settled_by,p.source_generation FROM canonical_producer_unit_result u JOIN canonical_producer_run p ON p.origin=u.origin AND p.run_key=u.run_key WHERE u.kind='film_identity'")));
+ const figures=await S.repairSettlementFigures(env,{sourceGeneration:'gen-286',hasTarget:true,hasOutcome:true});
+ assert.equal(figures.recoveredFilms,1,'two settled rows name one film');
+ assert.equal(figures.unannounced,1,'this generation has one settled row with no outcome id');
+ assert.equal(figures.unannouncedOlder,1,'the older generation rolls over as unannounced');
 }
 console.log('canonical-producer-driver: ok');
