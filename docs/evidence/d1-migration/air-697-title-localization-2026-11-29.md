@@ -28,4 +28,4 @@ Bad Day localization source/status was not read from D1 (the HTTP route does not
 
 ## Local verification
 
-`npm ci` completed, `npm run test:all` passed (EXIT 0, core and non-functional) and `npm run build` succeeded on the final checkout after the review fixes.
+`npm ci` installed the dependencies but its tracked-hooks step refused (the cloud environment already sets another `core.hooksPath`, so the repository hooks were not installed), `npm run test:all` passed (EXIT 0, core and non-functional) and `npm run build` succeeded on the final checkout after the review fixes.
