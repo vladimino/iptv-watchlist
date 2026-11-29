@@ -14,6 +14,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [EPG Channel migration 0032 and the first import: owner GOs, preconditions, readback, rollback (0032 applied; first import done)](channel-0032-apply.md)
 - [Channel management: owner `/admin/channels`, Channel policy and M3U import (the saved policy applies to the next natural EPG generation)](channel-management.md)
 - [Shared upstream cooldown: `observe` rollout, operator, evidence aggregation and rollback (UC2, AIR-609; dormant, every mode change needs its own owner GO)](upstream-cooldown-observe.md)
+- [Shared upstream cooldown: `observe -> enforce` for every adopting caller, readback and rollback to `off` (UC3, AIR-610; dormant, needs its own owner GO)](upstream-cooldown-enforce.md)
 - [Local development setup](local-setup.md)
 - [Recovery procedures](recovery/README.md), including [D1 authority and recovery](recovery/d1-authority-and-time-travel.md)
 - [MCP connection and read-only smoke](mcp-connectivity.md)

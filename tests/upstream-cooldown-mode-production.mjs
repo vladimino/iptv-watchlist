@@ -1,4 +1,4 @@
-// AIR-609 (UC2): the narrow production operator of the upstream cooldown mode (scripts/upstream-cooldown-mode-production.mjs) and the offline evidence aggregator
+// AIR-609 (UC2) and AIR-610 (UC3): the narrow production operator of the upstream cooldown mode (scripts/upstream-cooldown-mode-production.mjs) and the offline evidence aggregator
 // (scripts/upstream-cooldown-evidence-report.mjs). Offline only: a sqlite D1 stand-in over the real migration chain, no production database, no network.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -29,7 +29,7 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
   assert.throws(() => Op.parseArgs(A('--set')), e => e.reason === 'target_required');
   assert.throws(() => Op.parseArgs(A('--set', '--target', 'other', '--confirm', 'set')), e => e.reason === 'target_invalid');
   assert.throws(() => Op.parseArgs(A(...ok.filter(a => a !== '--confirm' && a !== 'set'))), e => e.reason === 'confirm');
-  assert.throws(() => Op.parseArgs(A(...ok.map(a => a === 'observe' ? 'enforce' : a))), e => e.reason === 'mode_unsupported', 'enforce is not reachable');
+  assert.deepEqual(Op.parseArgs(A(...ok.map(a => a === 'observe' ? 'enforce' : a))), {command: 'set', params: {mode: 'enforce', expectRevision: 0, operatorSha256: SHA}});
   assert.throws(() => Op.parseArgs(A(...ok.map(a => a === 'observe' ? 'bogus' : a))), e => e.reason === 'usage');
   assert.throws(() => Op.parseArgs(A(...ok.map(a => a === '0' ? '-1' : a))), e => e.reason === 'usage');
   assert.throws(() => Op.parseArgs(A(...ok.map(a => a === SHA ? 'abc' : a))), e => e.reason === 'usage');
@@ -50,7 +50,7 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
   const status = await Op.execute('status', {binding: spy, now: NOW});
   assert.equal(status.writes, false); assert.equal(status.writeState, 'none'); assert.equal(writes.length, 0);
   assert.equal(status.operatorSha256, SHA); assert.equal(status.mode, 'off'); assert.equal(status.modeRow, null); assert.equal(status.expectRevision, 0);
-  assert.deepEqual(status.decisions, {observe: 'apply', off: 'already_set'});
+  assert.deepEqual(status.decisions, {observe: 'apply', enforce: 'mode_unexpected', off: 'already_set'});
   assert.equal(status.schemaVersion >= 47, true); assert.deepEqual(status.cooldowns, []);
   assert.equal(JSON.stringify(status).includes('api.themoviedb'), false, 'no endpoint or payload in the output');
 }
@@ -64,7 +64,7 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
   await stop(run('observe', 0, {operatorSha256: '0'.repeat(64)}), 'operator_digest_mismatch');
   await stop(run('observe', 3), 'revision_moved');
   await stop(run('off', 0), 'already_set');
-  await stop(run('enforce', 0), 'mode_unsupported');
+  await stop(run('enforce', 0), 'mode_unexpected');
   assert.equal(batches.length, 0, 'every refusal happens before a write'); assert.equal(mode(env.file), null);
   states.length = 0;
   const first = await run('observe', 0);
@@ -81,7 +81,18 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
   await run('observe', 2);
   assert.deepEqual(mode(env.file), {mode: 'observe', revision: 3, updated_at: NOW});
   const again = await Op.execute('status', {binding: spy, now: NOW});
-  assert.deepEqual(again.decisions, {observe: 'already_set', off: 'apply'}); assert.equal(again.expectRevision, 3);
+  assert.deepEqual(again.decisions, {observe: 'already_set', enforce: 'apply', off: 'apply'}); assert.equal(again.expectRevision, 3);
+  const enforced = await run('enforce', 3);
+  assert.match(batches.at(-1)[0], /^UPDATE upstream_coordination SET mode = 'enforce', revision = revision \+ 1, updated_at = \d+ WHERE id = 1 AND mode = 'observe' AND revision = 3$/);
+  assert.deepEqual(mode(env.file), {mode: 'enforce', revision: 4, updated_at: NOW});
+  assert.equal(enforced.before.mode, 'observe'); assert.equal(enforced.after.mode, 'enforce'); assert.equal(enforced.statements, 1);
+  await stop(run('observe', 4), 'mode_unexpected');
+  await stop(run('enforce', 4), 'already_set');
+  const cleared = await run('off', 4);
+  assert.match(batches.at(-1)[0], /^UPDATE upstream_coordination SET mode = 'off', revision = revision \+ 1, updated_at = \d+ WHERE id = 1 AND mode = 'enforce' AND revision = 4$/);
+  assert.deepEqual(mode(env.file), {mode: 'off', revision: 5, updated_at: NOW}); assert.equal(cleared.after.mode, 'off');
+  const afterOff = await Op.execute('status', {binding: spy, now: NOW});
+  assert.deepEqual(afterOff.decisions, {observe: 'apply', enforce: 'mode_unexpected', off: 'already_set'});
   assert.equal(sql(env.file, 'SELECT COUNT(*) AS n FROM upstream_cooldown')[0].n, 0, 'no cooldown row is ever written by the operator');
 }
 
@@ -91,8 +102,11 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
   await stop(Op.execute('set', {binding: open(46).db, now: NOW, params: {mode: 'observe', expectRevision: 0, operatorSha256: SHA}}), 'schema_unexpected');
   const enforced = open();
   sql(enforced.file, `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, 'enforce', 5, ${NOW})`);
-  const refused = await stop(set(enforced, 'off', 5), 'enforce_active');
-  assert.equal(refused.details.state.mode, 'enforce'); assert.deepEqual(mode(enforced.file), {mode: 'enforce', revision: 5, updated_at: NOW}, 'enforce is never rolled back from here');
+  await stop(set(enforced, 'observe', 5), 'mode_unexpected');
+  await stop(set(enforced, 'enforce', 5), 'already_set');
+  assert.deepEqual(mode(enforced.file), {mode: 'enforce', revision: 5, updated_at: NOW}, 'a refused transition leaves enforce in place');
+  const rolled = await set(enforced, 'off', 5);
+  assert.equal(rolled.after.mode, 'off'); assert.equal(mode(enforced.file).revision, 6);
   // a moved revision between status and set
   const moved = open();
   sql(moved.file, `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, 'off', 4, ${NOW})`);
