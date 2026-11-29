@@ -15,7 +15,7 @@ const READER=[
  ['the tmdb spelling of an id is asked for',"if(tmdb!==own&&!wanted.has(tmdb))wanted.set(tmdb,id);","void tmdb;"],
  ['the id own spelling wins',"(out[id]&&row.film_id!=='film:'+id)","false"],
  ['only the localization dimension',"FROM film_dimension d WHERE d.dimension='localization' AND d.status","FROM film_dimension d WHERE d.status"],
- ['only provisional rows',"AND d.status='provisional'","AND d.status IN ('provisional','reviewed')"],
+ ['only provisional rows',"WHERE d.dimension='localization' AND d.status='provisional'","WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed')"],
  ['the tmdb claim is trusted',"AND e.trusted=1 AND e.conflicting=0 ORDER","AND e.conflicting=0 ORDER"],
  ['the tmdb claim is not conflicting',"AND e.trusted=1 AND e.conflicting=0 ORDER","AND e.trusted=1 ORDER"],
  ['the tmdb id is typed like the document',"typeof byId.get(id).tmdbId==='number'?Number(row.tmdb):String(row.tmdb)","String(row.tmdb)"],
