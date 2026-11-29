@@ -4467,7 +4467,7 @@ async function watchlistPredictionAliases(env,index){
   raw=[...(Array.isArray(programme?.films)?programme.films:[]),...(Array.isArray(watchlist?.films)?watchlist.films:[])];
   const composed=await composeWatchlistRead(pinned,watchlist,programme,box);
   films=Array.isArray(composed?.films)?composed.films:[];
- }catch{return {index:source,box:null};}
+ }catch(error){if(error?.code==='watchlist_authority_moved')throw error;return {index:source,box:null};}
  const typed=new Map();
  for(const film of films)if(film&&film.id!=null)typed.set(String(film.id),{movie:null,refuse:false});
  const note=film=>{
