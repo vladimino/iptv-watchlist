@@ -28,7 +28,7 @@ class Bucket extends MemoryBucket{
 const MIRROR=key=>key==='programme.json'||key==='watchlist.json'||/^epg\/(generations\/[^/]+\/(programme|watchlist)|published-generation)\.json$/.test(key);
 // One database per case: Film/Person open, a second published generation whose programme carries a Discovery-assigned catalog row with a stored confirmed show for TMDB 90,
 // a Watchlist snapshot [w1, new1], and (optionally) a canonical Film that owns TMDB 90 and the Letterboxd id `new1`.
-async function arrange({slot=true,placeholder=false,canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
+async function arrange({stale=0,slot=true,placeholder=false,canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(scenario.dbFile,file);
  const db=d1Standin(file);db.sql(OPEN);
  // AIR-558: the view index (read by GET /api/catalog/available) is derived from D1, so the ratings domain the scenario template drops is installed again here, open.
@@ -36,7 +36,8 @@ async function arrange({slot=true,placeholder=false,canonical='trusted',snapshot
  const bucket=new Bucket();
  for(const [key,item] of scenario.snapshot)if(!MIRROR(key))bucket.objects.set(key,{text:item.text,customMetadata:{}});
  const sealedNew={id:'new1',title:'New Film',year:2021,url:'https://letterboxd.com/film/new1/',poster:null,original:null,runtime:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false,availableUntil:'2020-01-01T00:00:00.000Z'};
- const sealedFilms=placeholder?[w1,sealedNew]:[w1];
+ const staleFilms=Array.from({length:stale},(_,i)=>({id:'st'+i,title:'Stale '+i,year:2000,url:'https://letterboxd.com/film/st'+i+'/',poster:null,genres:[],shows:[],scheduleKnown:false}));
+ const sealedFilms=placeholder?[w1,...staleFilms,sealedNew]:[w1];
  const programme={runId:RUN2,updatedAt:PAST,watchlistCount:sealedFilms.length,films:sealedFilms,catalogFilms:slot?[{id:'tmdb_90',tmdbId:'90',shows:[SHOW]}]:[],stats:{}};
  const published=await PublishedEpg.publishGeneration({DB:db,BUCKET:bucket},{programmeRunId:RUN2,phase:'published',expectedProgrammeRunId:'22222222-2222-4222-8222-222222222222',programme,watchlist:{updatedAt:PAST,films:sealedFilms}},{now:NOW});
  assert.ok(published.pointed,'the second generation is published');
@@ -46,7 +47,8 @@ async function arrange({slot=true,placeholder=false,canonical='trusted',snapshot
  }
  db.sql("UPDATE watchlist_authority SET mode='d1',generation=1,writes='open' WHERE id=1;");
  if(snapshot){
-  const out=await Watchlist.publishSnapshot(db,[member('w1','Hot Film'),member('new1','New Film')],{scanId:'s1',observedAt:PAST,completedAt:PAST},{now:NOW-1000});
+  for(let i=0;i<stale;i++){db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+(200+i)+"',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+(200+i)+"','tmdb','"+(200+i)+"',1,0,NULL),('film:tmdb:"+(200+i)+"','letterboxd','st"+i+"',1,0,NULL)");}
+  const out=await Watchlist.publishSnapshot(db,[member('w1','Hot Film'),...staleFilms.map(film=>member(film.id,film.title)),member('new1','New Film')],{scanId:'s1',observedAt:PAST,completedAt:PAST},{now:NOW-1000});
   assert.equal(out.ok,true,JSON.stringify(out));
  }
  db.sql("UPDATE watchlist_authority SET mode='epg',generation=0,writes='open' WHERE id=1;");
@@ -114,6 +116,66 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(r.body.films[1].tmdbId,undefined,String(canonical)+': no proof, no upgrade');
   assert.deepEqual(r.body.films[1].shows,[]);assert.equal(r.body.films[1].scheduleKnown,false);
  }
+}
+
+// ===== 1c. AIR-697 review 3: a fully persisted canonical Film (synopsis, runtime, ordered credits, poster, genres) on both routes; own facts kept =====
+{
+ const made=await arrange({placeholder:true});
+ const T=PAST;
+ made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,118,'A real synopsis','/poster.jpg','https://letterboxd.com/film/new1/','[\"Drama\",\"Thriller\"]','{}','"+T+"');"
+  +"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:director/d1','director/d1',1,'"+T+"'),('person:actor/a1','actor/a1',1,'"+T+"'),('person:actor/a2','actor/a2',1,'"+T+"');"
+  +"INSERT INTO person_alias VALUES ('person:director/d1','name','Dir One',NULL),('person:actor/a1','name','Act One',NULL),('person:actor/a2','name','Act Two',NULL);"
+  +"INSERT INTO film_person_credit VALUES ('film:tmdb:90','person:director/d1','director',0),('film:tmdb:90','person:actor/a2','actor',1),('film:tmdb:90','person:actor/a1','actor',0);");
+ for(const route of ['/api/programme','/api/watchlist']){
+  const r=await call(route,made);
+  const up=r.body.films[1];
+  assert.equal(up.synopsis,'A real synopsis',route+': the stored synopsis');
+  assert.equal(up.runtime,118,route);assert.deepEqual(up.genres,['Drama','Thriller'],route);assert.equal(up.poster,'/poster.jpg',route);
+  assert.deepEqual(up.directors.map(person=>person.name),['Dir One'],route);
+  assert.deepEqual(up.actors.map(person=>person.name),['Act One','Act Two'],route+': stored ordinal order');
+  assert.deepEqual(r.writes,[],route);
+ }
+}
+
+// ===== 1d. AIR-697 review 3: a structural refusal of the canonical Film is never identity proof (actual routes) =====
+{
+ const refusals={
+  'canonical identity conflict':"UPDATE film SET canonical_identity='tmdb:91' WHERE id='film:tmdb:90'",
+  'redirect source':"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:777',1,'"+PAST+"');INSERT INTO film_redirect VALUES ('film:tmdb:90','film:tmdb:777','"+PAST+"')",
+ };
+ for(const [name,statement] of Object.entries(refusals)){
+  for(const route of ['/api/programme','/api/watchlist']){
+   const made=await arrange({placeholder:true});made.db.sql(statement);
+   const r=await call(route,made);
+   assert.equal(r.status,200,name+' '+route);
+   const up=r.body.films[1];
+   assert.equal(up.tmdbId,undefined,name+' '+route+': no upgrade');assert.notEqual(up.tmdbLink?.status,'resolved',name+' '+route);
+   assert.deepEqual(up.shows,[],name+' '+route);assert.equal(up.scheduleKnown,false,name+' '+route);
+   assert.deepEqual(r.writes,[]);
+  }
+ }
+ // the authority generation moves while the canonical Film is being read: a temporary failure, no proof
+ for(const route of ['/api/programme','/api/watchlist']){
+  const made=await arrange({placeholder:true});let moved=false;
+  const r=await call(route,made,{after:async text=>{if(!moved&&/FROM film f LEFT JOIN film_metadata m/.test(text)){moved=true;made.db.sql("UPDATE film_person_authority SET generation=generation+1 WHERE id=1");}}});
+  assert.ok(moved,route+': the hook fired');
+  const up=r.body?.films?.[1];
+  if(r.status===200){assert.equal(up.tmdbId,undefined,route+': a moved generation is no proof');assert.notEqual(up.tmdbLink?.status,'resolved',route);assert.equal(up.scheduleKnown,false,route);}
+  else assert.ok([503,409].includes(r.status),route+': a typed refusal, never a proof: '+r.status);
+ }
+}
+
+// ===== 1e. AIR-697 review 3: nine stale placeholders do not starve the tenth (an ordinary addition), and the read cost is linear =====
+{
+ const count=async made=>{let statements=0;const r=await call('/api/programme',made,{after:async()=>{statements++;}});return {r,statements};};
+ const base=await count(await arrange({placeholder:true}));
+ const many=await count(await arrange({placeholder:true,stale:9}));
+ assert.equal(many.r.status,200);
+ assert.deepEqual(many.r.body.films.map(film=>film.id),['w1',...Array.from({length:9},(_,i)=>'st'+i),'new1']);
+ for(const film of many.r.body.films.slice(1))assert.equal(film.tmdbLink?.status,'resolved',film.id+': every requested member is identified, whatever its position');
+ assert.equal(many.r.body.films[10].shows.length,1,'the ordinary new addition keeps its joined show');
+ const perMember=(many.statements-base.statements)/9;
+ assert.ok(perMember<=20,'linear, bounded cost per affected member: '+perMember);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====

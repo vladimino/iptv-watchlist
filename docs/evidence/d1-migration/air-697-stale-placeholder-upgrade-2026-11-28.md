@@ -21,7 +21,7 @@ Evidence: `tests/watchlist-composition.mjs`, `tests/watchlist-routes.mjs` and th
 
 Not proven: the real `/api/watchlist`, `/api/programme` and `/film/21io` serving on the production state (L0 only, not run), the client behaviour after the upgrade beyond reading `resolveFilm`/`canonicalizeFilmUrl`, and the 10-minute SLA.
 
-Review round 2 (HEAD after this change):
+Review round 2 (superseded by round 3 where noted; the 8-member cap and the serial per-member page read described here were removed):
 
 - The upgrade now emits the typed movie-link proof (`tmdbLink` resolved movie, same id) only from the verified sole-owner identity; `trustedMovieTmdb` then canonicalises `/film/new1` and `/film/tmdb_90` opens the same member (client case in `tests/film-permalink.mjs`, including the conflict case).
 - Enrichment: for at most 8 identified members per read the shared bounded canonical Film page read (`catalogCanonicalFilmFromD1`: poster, original, year, runtime, genres, bounded credits) is added to the thin metadata record; a refusal keeps the thin record. Null, empty and `[]` sealed fields are filled, known sealed facts win, and availability fields (`availableUntil`, `showsProgrammeRunId`, `epgLastAiring`, `hotEnteredAt`, `scheduleKnown`) never come from the placeholder or the record. A newly admitted member and an upgraded placeholder share one shape; no show stays `unknown`.
@@ -29,3 +29,12 @@ Review round 2 (HEAD after this change):
 - The confirmed-show predicate in `src/sources.js` now equals `confirmedShows`.
 
 Still not covered: synopsis (not returned by the canonical page read), stored credits rows and prediction/fingerprint fixtures in the route test, a moved-authority fence on the upgraded route (the held-authority refusal is the existing case 3), and the real UI (no frontend change, so no visual QA). SLA not claimed.
+
+Review round 3 (current):
+
+- One authoritative owner decision per affected member: `catalogMemberProjectionsFromD1` (`src/canonical-catalog-reader.js`) resolves the Letterboxd claim with the thin metadata read and decides the TMDB id with the same read as the permanent Film (retirement ledger, redirects, canonical identity, sole trusted owner). The stored synopsis is returned only for this projection (option flag); the public permanent catalog page contract is unchanged. Only `found` is identity proof; `absent`, `retired`, `conflict`, a missing claim and a temporary failure (including a moved generation) give no upgrade and an unknown schedule.
+- The cap of 8 is removed. The cost is linear in the affected subset (measured about 16 statements per member on the route, asserted at most 20), with no per-member HTTP call, scheduler or cache. A ninth stale placeholder and an ordinary new addition behind nine of them are all identified (route case 1e).
+- Route cases: 1c (persisted synopsis, runtime, poster, genres and ordered director/actor credits on both routes), 1d (canonical identity conflict, redirect source and a generation move during the read, on both routes), 1e (nine stale placeholders). The client case in `tests/film-permalink.mjs` now runs the real composed result through `applyFilmScreen` and checks the permanent URL, the kept return target, no new history entry and the single card of the alias.
+- `sources.js` uses `WatchlistComposition.isPlaceholder`, the shared predicate.
+
+Not covered: the retirement-ledger refusal on the route (its insert needs the owner-confirmation shape; the ledger check is the same code the permanent Film page tests), stored prediction and fingerprint fixtures in the route test (own sealed fields are kept by the merge, asserted in the composition test), and the SLA.

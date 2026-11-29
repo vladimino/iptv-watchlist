@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {composeWatchlist} from '../src/domain/watchlist-composition.js';
 
 const source=fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
 const nodes=new Map(),classes=new Set(),stack=[],fetches=[];let index=-1;
@@ -303,6 +304,27 @@ reset();
  assert.deepEqual([alias.film.id,alias.status,alias.alias],['new1','ready',true],'the permalink opens the same member, not a second card');
  setFilms([upgraded,{...upgraded,id:'other'}]);
  assert.equal(run('resolveFilm("tmdb_90").status'),'conflict','two members claiming the number keep the conflict');
+}
+
+// The composed server result (not a hand-built record) drives the real canonicalisation, history and return, and the permalink opens the same member.
+{
+ reset();
+ const placeholder={id:'new1',title:'New Film',url:'https://letterboxd.com/film/new1/',poster:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false};
+ const composed=composeWatchlist({snapshot:{version:1,snapshotId:'s',lastSuccessAt:null,stale:false,films:[{lid:'new1',title:'New Film',url:placeholder.url}]},generation:{watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['new1',90]]),enrichmentByLid:new Map([['new1',{tmdbId:90,poster:'/p.jpg',genres:['Drama'],synopsis:'S',runtime:118}]])}).doc.films;
+ setFilms(JSON.parse(JSON.stringify(composed)));
+ window.history.replaceState(null,'','https://iptv.example/film/new1?return=%2F%3Fq%3Dnew');
+ const before=stack.length;
+ run('filmScreen=null;applyFilmScreen("new1")');
+ assert.equal(new URL(window.location.href).pathname,'/film/tmdb_90','the visible URL becomes the permanent one');
+ assert.equal(new URL(window.location.href).searchParams.get('return'),'/?q=new','the return target survives');
+ assert.equal(stack.length,before,'no new history entry');
+ assert.equal(query('#film-screen').dataset.filmId,'tmdb_90');
+ reset();
+ setFilms(JSON.parse(JSON.stringify(composed)));
+ window.history.replaceState(null,'','https://iptv.example/film/tmdb_90');
+ run('filmScreen=null;applyFilmScreen("tmdb_90")');
+ assert.equal(run('resolveFilm("tmdb_90").film.id'),'new1','the permalink opens the same member');
+ assert.equal(run('films.filter(item=>String(item.tmdbId)==="90").length'),1,'no duplicate card');
 }
 
 // The permanent read never writes and never asks a provider.

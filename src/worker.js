@@ -1245,8 +1245,6 @@ async function epgSnapshotPin(env){
 // unchanged unless the marker is `d1`. A read-time composition: it writes nothing and never changes the programme generation (ADR 0107). `box` receives the marker state the answer rests on, for the
 // final fence of the route (`watchlistStill`). A lid with no stored record is identified only through a VERIFIED canonical identity: the Film/Person reader must be in `d1` mode, the record must not
 // be `identityBlocked` (a conflicting Letterboxd claim) and the reader's own fence must still hold. Anything else leaves the film with no shows (unknown), never a false empty-availability fact.
-// AIR-697: a placeholder or newly admitted member whose identity is verified gets a bounded canonical Film read (no whole-catalog route, no writer); beyond the cap it keeps the thin metadata record.
-const WATCHLIST_ENRICH_CAP=8;
 async function composeWatchlistRead(env,legacy,programme=null,box=null){
  const gate=await watchlistAuthorityState(env);
  if(box)box.gate=gate;
@@ -1269,12 +1267,12 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
   try{
    const read=await catalogMetadataRead(env,added);
    if(read.gate?.mode==='d1'){
-    for(const lid of added){const record=read.records?.[lid];if(record?.tmdbId!=null&&record.identityBlocked!==true){identity.set(lid,record.tmdbId);enrichment.set(lid,record);}}
-    // Bounded canonical member projection: the shared Film page read (metadata, genres, runtime, poster, bounded credits) for at most WATCHLIST_ENRICH_CAP identified members; its refusal keeps the thin metadata record.
-    let budget=WATCHLIST_ENRICH_CAP;
-    for(const [lid,tmdbId] of identity){
-     if(budget--<=0)break;
-     try{const page=await CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,String(tmdbId));if(page?.state==='found')enrichment.set(lid,{...enrichment.get(lid),...Object.fromEntries(Object.entries(page.film).filter(([key,value])=>value!=null&&!['id','title','url','shows'].includes(key)))});}catch{}
+    // One authoritative owner decision per affected member (see catalogMemberProjectionsFromD1); only a `found` verdict is identity proof, a refusal or a temporary failure leaves the member unknown.
+    const decisions=await CanonicalCatalogReader.catalogMemberProjectionsFromD1(env,added,read.gate,read.records);
+    for(const [lid,decision] of decisions){
+     if(decision.state!=='found')continue;
+     identity.set(lid,decision.tmdbId);
+     enrichment.set(lid,{...read.records?.[lid],...Object.fromEntries(Object.entries(decision.film).filter(([key,value])=>value!=null&&!['id','title','url','shows'].includes(key)))});
     }
     await catalogMetadataFinish(env,read.gate);
    }
