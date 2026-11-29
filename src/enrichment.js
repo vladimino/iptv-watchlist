@@ -1753,7 +1753,7 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
  const lidDeferred=await lidOnlyDeferredIds(env,admittedFilms.map(film=>String(film.id)));
  const films=lidDeferred.size?admittedFilms.filter(film=>!lidDeferred.has(String(film.id))):admittedFilms;
  const watchlistIds=new Set(eligibleEnrichmentFilms(membership).map(f=>String(f.id)));
- if(capture)capture.films=films;
+ if(capture)Object.assign(capture,{films,lidDeferred:[...lidDeferred]});
  let priorityBasis='completed',priorityProgrammeRunId=safeSource.runId;
  const priority=Object.fromEntries(films.map(f=>{
   const id=String(f.id);
@@ -1808,6 +1808,7 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
   work[id]={class:chosen.requiredWork,requiredWork:chosen.requiredWork,migration,reason:chosen.reason,...(fv.fields?{fields:fv.fields}:{})};
  }
  const missing=films.filter(f=>!fresh.get(String(f.id)));
+ if(capture)capture.work=work;
  // ADR 0142 decision 13: the late tie-break uses the earliest start of the Film's completed (or, outside D1, record) showings, then discoveredAt, then the id. hotEnteredAt is not read.
  const earliestStart=film=>{const starts=(film.shows||[]).map(show=>Number(show.start)).filter(Number.isFinite);return starts.length?Math.min(...starts):0;};
  missing.sort((a,b)=>{const x=priority[a.id],y=priority[b.id];return x.rank-y.rank||(x.rank===0?x.expiresInMs-y.expiresInMs:0)||Number(y.availableNow||y.availableToday)-Number(x.availableNow||x.availableToday)||Number(!!index?.[a.id]?.prediction)-Number(!!index?.[b.id]?.prediction)||Number(!!work[a.id]?.migration)-Number(!!work[b.id]?.migration)||earliestStart(a)-earliestStart(b)||(Date.parse(b.discoveredAt)||0)-(Date.parse(a.discoveredAt)||0)||String(a.id).localeCompare(String(b.id),'en');});
