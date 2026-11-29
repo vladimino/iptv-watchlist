@@ -20,7 +20,7 @@ import {fileURLToPath} from 'node:url';
 import * as FilmPersonAuthority from '../src/film-person-authority.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 
-export const CENSUS_SCHEMA='prediction-alias-census@3';
+export const CENSUS_SCHEMA='prediction-alias-census@4';
 export const DEFAULT_BUDGET={statements:300,rows:400000,bytes:96*1024*1024,wallMs:180000,requestMs:20000,page:300,chunk:1000};
 const LINKS_KEY='letterboxd/facts/links.json';
 const LINK_PARTS=40,LINK_PART_BYTES=60000,LINK_ENTRIES=50000;
@@ -30,7 +30,7 @@ export class CensusError extends Error{constructor(message,exitCode=1){super(mes
 
 const OWN={
  ratingsMarker:"SELECT mode,cutover,generation FROM ratings_domain_authority WHERE id=1",
- catalog:"SELECT film_id FROM discovery_admission WHERE state='current' AND media_kind='movie' AND film_id>? ORDER BY film_id LIMIT ?",
+ catalog:"SELECT film_id,tmdb_id FROM discovery_admission WHERE media_kind='movie' AND state='current' AND tmdb_id>? ORDER BY tmdb_id LIMIT ?",
  watchlist:"SELECT lid AS film_id FROM watchlist_member WHERE snapshot_id=(SELECT snapshot_id FROM watchlist_current WHERE id=1) AND lid>? ORDER BY lid LIMIT ?",
  pointers:"SELECT film_id,content_sha256 FROM prediction_pointer WHERE film_id>? ORDER BY film_id LIMIT ?",
  fingerprints:"SELECT film_id FROM prediction_fingerprint WHERE film_id>? ORDER BY film_id LIMIT ?",
@@ -46,7 +46,9 @@ const OWN={
 };
 // The accepted readers this operator calls (FilmPersonAuthority.readAuthority, PredictionD1.openQueue): their statements, by hash of text. A test records the real set.
 export const PRIMITIVE_STATEMENT_HASHES=new Set(["fd917d75162f7f7fa11a147b4b387b8b49ad7763bb06b036ab2dade1bb05615f","cc12da22955d51f83cdfaebbcf01eaacddf4b48c9b5aec6f8faf972bfa59f18d","901a90de4d7218b775759fcfba1a9aa07b083b85e47dac95823d1b46ab86fc13","8b5dac52c16261069a54f29e9e6e5ea44c4b7538403f8902b908abaed3913033","bb1a31e2eaa81221cc109d47007dcc75315920d03f61d86b29fc2b49be7f756b","325cac5ce5793152dc97645f8974dd1ad1a676b268d6636716c7d75b2a089c46"]);
+const KIND=new Map([...Object.entries(OWN).map(([name,sql])=>[sha256(sql),name])]);
 const ALLOWED=new Map([...Object.values(OWN).map(sql=>[sha256(sql),sql]),...[...PRIMITIVE_STATEMENT_HASHES].map(hash=>[hash,null])]);
+export {OWN as CENSUS_SQL};
 export const ALLOWLIST_DIGEST=sha256([...ALLOWED.keys()].sort().join('\n'));
 
 export function restQuery({accountId,apiToken,databaseId,fetchImpl=fetch,timeoutMs=DEFAULT_BUDGET.requestMs,allowlist=ALLOWED}){
@@ -70,7 +72,7 @@ export function restQuery({accountId,apiToken,databaseId,fetchImpl=fetch,timeout
 // Meters and fences every statement. `query(sql,params)` returns {rows,rowsRead?} or rows.
 function guardedBinding(query,budget,clock){
  const halt={error:null},fail=(m,c)=>{const error=new CensusError(m,c);error.cost={...stats};halt.error=error;throw error;};
- const stats={statements:0,rowsReturned:0,rowsRead:0,bytes:0,peakRows:0,peakBytes:0};
+ const stats={statements:0,rowsReturned:0,rowsRead:0,bytes:0,peakRows:0,peakBytes:0,requests:[]};
  const started=clock();
  const select=async(sql,params=[])=>{
   if(halt.error)throw halt.error;
@@ -79,7 +81,7 @@ function guardedBinding(query,budget,clock){
   const remain=budget.wallMs-(clock()-started);
   if(stats.statements>=budget.statements||stats.rowsReturned>=budget.rows||stats.rowsRead>=budget.rows||stats.bytes>=budget.bytes||remain<=0)fail('The approved budget is exhausted; stopped before the next request',3);
   stats.statements++;
-  let answer;
+  let answer;const began=clock();
   try{answer=await query(sql,params,{timeoutMs:remain});}catch(error){if(error instanceof CensusError)fail(error.message,error.exitCode);throw error;}
   const rows=Array.isArray(answer)?answer:answer?.rows;
   if(!Array.isArray(rows))fail('A D1 answer had no rows array',3);
@@ -88,6 +90,7 @@ function guardedBinding(query,budget,clock){
   const bytes=Buffer.byteLength(JSON.stringify(rows));
   stats.rowsReturned+=rows.length;stats.bytes+=bytes;stats.peakRows=Math.max(stats.peakRows,rows.length);stats.peakBytes=Math.max(stats.peakBytes,bytes);
   stats.rowsRead+=read;
+  stats.requests.push({kind:KIND.get(hash)||'accepted_reader',rowsRead:read,rowsReturned:rows.length,bytes,elapsedMs:clock()-began});
   if(stats.rowsReturned>budget.rows||stats.rowsRead>budget.rows||stats.bytes>budget.bytes||clock()-started>budget.wallMs)fail('The last request crossed the approved budget; stopped',3);
   return rows;
  };
@@ -136,7 +139,7 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
    after=last;
   }
  };
- const catalog=(await pages(OWN.catalog,'film_id')).map(r=>r.film_id);
+ const catalog=(await pages(OWN.catalog,'tmdb_id')).map(r=>r.film_id);
  const watchlist=(await pages(OWN.watchlist,'film_id')).map(r=>r.film_id);
  const pointers=await pages(OWN.pointers,'film_id');
  const fingerprints=(await pages(OWN.fingerprints,'film_id')).map(r=>r.film_id);
