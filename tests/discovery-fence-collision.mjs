@@ -434,9 +434,12 @@ for(const [label,pattern] of [['N1 decision batch',/^\s*(INSERT|UPDATE|DELETE)\b
   }else{
    assert.equal(first.usefulProgress,false,'an unconfirmed chunk is never reported as progress');
    const record=await recordOf(w);
-   assert.equal(record.stage,'error');assert.equal(record.reason,'discovery_unavailable','the established fail-closed contract');
-   assert.ok(Date.parse(record.nextCatchUpAt)>Date.now(),'it waits for its gate');
-   clock.offset+=Date.parse(record.nextCatchUpAt)-Date.now()+1000;
+   assert.equal(record.stage,'paused',label);assert.equal(record.reason,'backoff',label);
+   assert.equal(record.availabilityBasis,'state_confirmed',label);
+   assert.notEqual(record.fenceRevalidation,true,'not relabelled as a fence');
+   const wait=Date.parse(record.retryAt)-Date.now();
+   assert.ok(wait>0&&wait<=31000,label+': reconcile on the next chunk after a short wait, not the hour: '+wait);
+   clock.offset+=wait+1000;
   }
   await settle(first,1);
   const next=await wf.runWorkflowChunk(w.env,meter);
@@ -451,4 +454,70 @@ for(const [label,pattern] of [['N1 decision batch',/^\s*(INSERT|UPDATE|DELETE)\b
   else assert.equal(report.checked,next.summary.checked,'N2: only confirmed work is reported (the unconfirmed chunk\'s committed decisions show in the queue counts: a known undercount of the hourly breakdown, never a double count)');
  });
 }
+// AIR-722. A typed discovery_unavailable with an incomplete diagnostic (checked=0, no failedAt) is the 29 Nov 2026 hour idle:
+// the chunk is saved as stage=error and the Workflow waits for the next hour. The same assessment and backoff as a fence
+// resume useful work once the transient cause is gone, without a second retry loop and without calling the refusal a fence.
+// A run the pointer names as another publication stays fail-closed. Repeated refusals stay on the capped backoff.
+await withHostClock(async()=>{
+ published.run=RUN;
+ const unavailable=()=>Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
+ const state={left:0},holder={};
+ const wrapped={...Authority,selectActionableObservations:async(...args)=>{if(state.left>0){state.left--;throw unavailable();}return Authority.selectActionableObservations(...args);}};
+ const w=await world({durations:[90,96],decision:null,fillers:400,authority:wrapped});holder.file=w.file;
+ const wf=loadWorkflow(w);const meter={statements:0,batches:0};
+ const decisions=()=>count(w.file,'discovery_decision');
+ const productive=await wf.runWorkflowChunk(w.env,meter);
+ assert.equal(productive.usefulProgress,true);
+ const before=decisions();
+ state.left=1;
+ const refused=await wf.runWorkflowChunk(w.env,meter);
+ assert.equal(refused.summary.error,null);assert.equal(refused.summary.availabilityRevalidation,true);assert.equal(refused.summary.fenceRevalidation,undefined);
+ assert.equal(refused.summary.checked,0);assert.equal(refused.usefulProgress,false);
+ const record=await recordOf(w);
+ assert.equal(record.stage,'paused');assert.equal(record.reason,'backoff');assert.equal(record.availabilityCollisions,1);assert.equal(record.availabilityBasis,'state_confirmed');
+ const wait=Date.parse(record.retryAt)-Date.now();
+ assert.ok(wait>0&&wait<=31000,'short wait: '+wait);
+ const plan=wf.workflowPlan({published:RUN,pinned:RUN,record,lease:null,now:Date.now(),chunks:2,last:{programmeRunId:RUN,remaining:40},uncertainWrites:0,used:0});
+ assert.equal(plan.action,'wait');assert.equal(plan.reason,'backoff');assert.ok(plan.until-Date.now()<=31000);
+ assert.equal(decisions(),before,'the refused chunk wrote no decision');
+ state.left=0;
+ clock.offset+=wait+1000;
+ const resumed=await wf.runWorkflowChunk(w.env,meter);
+ assert.equal(resumed.usefulProgress,true,JSON.stringify(resumed.summary).slice(0,240));
+ assert.ok(decisions()>before,'the queue moved before the next hour');
+ assert.equal((await recordOf(w)).availabilityCollisions,undefined);
+ // A persistent transient refusal doubles up to the five-minute cap and never becomes the hour by attempt count.
+ state.left=1e9;
+ const frozen=decisions();
+ const waits=[];
+ for(let attempt=1;attempt<=6;attempt++){
+  const out=await wf.runWorkflowChunk(w.env,meter);
+  assert.equal(out.usefulProgress,false);assert.equal(out.summary.availabilityRevalidation,true);
+  const saved=await recordOf(w);
+  const delay=Date.parse(saved.retryAt)-Date.now();
+  waits.push(Math.round(delay/1000));
+  assert.ok(delay<=301000&&delay>=29000);
+  clock.offset+=delay+500;
+ }
+ assert.deepEqual(waits.slice(0,5),[30,60,120,240,300]);
+ assert.equal(decisions(),frozen,'the refused chunks wrote no further decision');
+ const stable=frozen;
+ state.left=0;
+ const after=await wf.runWorkflowChunk(w.env,meter);
+ assert.equal(after.usefulProgress,true);
+ assert.ok(decisions()>=stable);
+});
+await withHostClock(async()=>{
+ published.run=RUN;
+ const unavailable=()=>Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
+ const holder={};
+ const wrapped={...Authority,selectActionableObservations:async()=>{await setPointerRun(holder.env,'published','run-other');throw unavailable();}};
+ const w=await world({durations:[90,96],decision:null,authority:wrapped});holder.env=w.env;
+ let out=null;try{out=await w.advance();}catch(error){assert.equal(error.code,'discovery_unavailable');return;}
+ assert.equal(out.availabilityRevalidation,undefined);
+ assert.equal(out.stage,'error');assert.equal(out.availabilityBasis,'run_superseded');
+ const closed=await recordOf(w);
+ assert.equal(closed.stage,'error');assert.equal(closed.reason,'discovery_unavailable');assert.equal(closed.availabilityBasis,'run_superseded');
+ assert.equal(closed.retryAt,null);
+});
 console.log('discovery fence collision ok');
