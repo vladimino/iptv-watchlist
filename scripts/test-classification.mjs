@@ -1072,9 +1072,6 @@ export const FILES={
  "epg-trace-boundaries.mjs": {
   "suite": "core"
  },
- "event-outbox.mjs": {
-  "suite": "core"
- },
  "events-pagination-ui.mjs": {
   "suite": "core"
  },
@@ -1408,12 +1405,6 @@ export const FILES={
  "prediction-skipped-event.mjs": {
   "suite": "core"
  },
- "prediction-aux-closed.mjs": {
-  "suite": "core"
- },
- "prediction-aux-cutover-production.mjs": {
-  "suite": "core"
- },
  "prediction-aux-export-convert.mjs": {
   "suite": "core"
  },
@@ -1426,13 +1417,13 @@ export const FILES={
  "prediction-aux-import.mjs": {
   "suite": "core"
  },
+ "prediction-aux-retirement.mjs": {
+  "suite": "core"
+ },
  "prediction-aux-budget.mjs": {
   "suite": "core"
  },
  "prediction-aux-bench-lib.mjs": {
-  "suite": "core"
- },
- "prediction-aux-p3-benchmark.mjs": {
   "suite": "core"
  },
  "r2-fake-bucket-lib.mjs": {

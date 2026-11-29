@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,sql,hideManifest,auxManifest} from './prediction-d1-flow-lib.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 
 const batch=(w,taskId,body={})=>w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',...(taskId?{taskId}:{}),...body});
@@ -52,14 +52,14 @@ const submit=(w,taskId,run,items,extra={})=>w.api('batch/submit',{...(taskId?{ta
 // 3. (a) A repeat while the first start still prepares the manifest (claim phase, answer not stored): `start_pending` with the real run id and epoch, never `already_running`; the readback is pending.
 {
  const w=await world();
- const first=await batch(w,'task15');const stored=w.records.get(manifestKey(first.data.runId));assert.ok(stored);
- w.records.delete(manifestKey(first.data.runId));setLease(w,{...leaseDoc(w),phase:'claim',expiresAt:Date.now()+180000});
+ const first=await batch(w,'task15');assert.ok(await auxManifest(w,first.data.runId));
+ const restore=hideManifest(w,first.data.runId);setLease(w,{...leaseDoc(w),phase:'claim',expiresAt:Date.now()+180000});
  const t=Date.now();const pending=await batch(w,'task15');const waited=Date.now()-t;
  assert.equal(pending.status,200,JSON.stringify(pending.data).slice(0,200));assert.equal(pending.data.status,'start_pending');assert.equal(pending.data.runId,first.data.runId);assert.equal(pending.data.epoch,first.data.lease.epoch);
  assert.equal(pending.data.taskId,'task15');assert.equal(pending.data.read.tool,'prediction_batch_manifest');assert.ok(pending.data.retryAfterMs>0);
  assert.notEqual(pending.data.status,'already_running');
  nonFunctional('prediction-task-id-join-bound',()=>{assert.ok(waited>=9000&&waited<13000,'bounded by JOIN_WAIT_MS: '+waited);});
- w.records.set(manifestKey(first.data.runId),stored);
+ restore();
  const recovered=await batch(w,'task15');assert.equal(recovered.data.status,'running');assert.equal(recovered.data.runId,first.data.runId,'the lost first answer is recovered by the repeat');
 }
 
@@ -166,7 +166,7 @@ const submit=(w,taskId,run,items,extra={})=>w.api('batch/submit',{...(taskId?{ta
 // by its own Task only, with the same hash as the start; a truncated first answer is recovered from the stored manifest by the repeat, never by a second run.
 {
  const w=await world();
- const first=await batch(w,'task45');const stored=w.records.get(manifestKey(first.data.runId));assert.ok(stored);
+ const first=await batch(w,'task45');assert.ok(await auxManifest(w,first.data.runId));
  vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
  const tool=async(name,args)=>{w.ctx.__a={name,args};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
  const ready=await tool('prediction_batch_manifest',{taskId:'task45',runId:first.data.runId});
@@ -174,7 +174,7 @@ const submit=(w,taskId,run,items,extra={})=>w.api('batch/submit',{...(taskId?{ta
  const foreignRead=await tool('prediction_batch_manifest',{taskId:'task15',runId:first.data.runId});
  assert.equal(foreignRead.isError,true);assert.match(JSON.stringify(foreignRead),/wrong_owner/);assert.ok(!JSON.stringify(foreignRead).includes(first.data.manifestHash),'no payload of the run is disclosed');
  // the first start is still preparing: claim phase, no run row yet in the readback's view, answer not stored
- w.records.delete(manifestKey(first.data.runId));setLease(w,{...leaseDoc(w),phase:'claim',expiresAt:Date.now()+180000});
+ hideManifest(w,first.data.runId);setLease(w,{...leaseDoc(w),phase:'claim',expiresAt:Date.now()+180000});
  sql(w.file,"DELETE FROM prediction_run");
  const pending=await tool('prediction_batch_manifest',{taskId:'task45',runId:first.data.runId});
  assert.equal(pending.isError,undefined,JSON.stringify(pending).slice(0,300));assert.match(JSON.stringify(pending),/manifest_pending/);assert.match(JSON.stringify(pending),/kind.{1,8}pending/);

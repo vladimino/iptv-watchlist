@@ -1,0 +1,1159 @@
+{
+ "runId": "6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+ "legacy": {
+  "enrichment/sources/6c4bbce7-4492-40a2-b5a9-c747cfd345b6.json": {
+   "tmdb_1": {
+    "id": "tmdb_1",
+    "letterboxdUri": null,
+    "tmdbUri": "https://www.themoviedb.org/movie/1",
+    "title": "tmdb_1",
+    "original": "tmdb_1",
+    "year": 2020,
+    "genres": [],
+    "directors": [],
+    "actors": [],
+    "runtime": null
+   },
+   "tmdb_2": {
+    "id": "tmdb_2",
+    "letterboxdUri": null,
+    "tmdbUri": "https://www.themoviedb.org/movie/2",
+    "title": "tmdb_2",
+    "original": "tmdb_2",
+    "year": 2020,
+    "genres": [],
+    "directors": [],
+    "actors": [],
+    "runtime": null
+   },
+   "tmdb_3": {
+    "id": "tmdb_3",
+    "letterboxdUri": null,
+    "tmdbUri": "https://www.themoviedb.org/movie/3",
+    "title": "tmdb_3",
+    "original": "tmdb_3",
+    "year": 2020,
+    "genres": [],
+    "directors": [],
+    "actors": [],
+    "runtime": null
+   },
+   "tmdb_4": {
+    "id": "tmdb_4",
+    "letterboxdUri": null,
+    "tmdbUri": "https://www.themoviedb.org/movie/4",
+    "title": "tmdb_4",
+    "original": "tmdb_4",
+    "year": 2020,
+    "genres": [],
+    "directors": [],
+    "actors": [],
+    "runtime": null
+   }
+  },
+  "enrichment/batch-manifest/6c4bbce7-4492-40a2-b5a9-c747cfd345b6.json": {
+   "status": "running",
+   "runId": "6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+   "protocol": "batch_v2",
+   "dryRun": false,
+   "lease": {
+    "expiresAt": 1795949250069,
+    "ttlMs": 720000,
+    "epoch": 1
+   },
+   "limits": {
+    "maxManifestFilms": 100,
+    "maxManifestBytes": 262144,
+    "generationSizeDefault": 10,
+    "generationSizeRange": [
+     1,
+     10
+    ],
+    "submitMaxItems": 10,
+    "submitMaxBodyBytes": 57344,
+    "callBudgetMs": 25000
+   },
+   "manifestFormat": "compact-1",
+   "manifestHash": "83924817cb0a62725d195b0d5d3ad772247c1b63f68495255f498992fe1908a0",
+   "manifestSize": 4,
+   "filmsSelected": 4,
+   "films": [
+    {
+     "filmId": "tmdb_1",
+     "lane": "hot",
+     "plan": "fingerprint_and_prediction",
+     "modelMetadata": {
+      "id": "tmdb_1",
+      "tmdbUri": "https://www.themoviedb.org/movie/1",
+      "title": "tmdb_1",
+      "original": "tmdb_1",
+      "year": 2020,
+      "genres": [],
+      "directors": [],
+      "actors": []
+     }
+    },
+    {
+     "filmId": "tmdb_2",
+     "lane": "hot",
+     "plan": "fingerprint_and_prediction",
+     "modelMetadata": {
+      "id": "tmdb_2",
+      "tmdbUri": "https://www.themoviedb.org/movie/2",
+      "title": "tmdb_2",
+      "original": "tmdb_2",
+      "year": 2020,
+      "genres": [],
+      "directors": [],
+      "actors": []
+     }
+    },
+    {
+     "filmId": "tmdb_3",
+     "lane": "hot",
+     "plan": "fingerprint_and_prediction",
+     "modelMetadata": {
+      "id": "tmdb_3",
+      "tmdbUri": "https://www.themoviedb.org/movie/3",
+      "title": "tmdb_3",
+      "original": "tmdb_3",
+      "year": 2020,
+      "genres": [],
+      "directors": [],
+      "actors": []
+     }
+    },
+    {
+     "filmId": "tmdb_4",
+     "lane": "hot",
+     "plan": "fingerprint_and_prediction",
+     "modelMetadata": {
+      "id": "tmdb_4",
+      "tmdbUri": "https://www.themoviedb.org/movie/4",
+      "title": "tmdb_4",
+      "original": "tmdb_4",
+      "year": 2020,
+      "genres": [],
+      "directors": [],
+      "actors": []
+     }
+    }
+   ],
+   "profile": {
+    "version": 1,
+    "hash": "p",
+    "lineage": [],
+    "body": {
+     "ratingScale": "Half stars"
+    }
+   },
+   "queueRefreshed": false,
+   "eligible": {
+    "hot": 8,
+    "cold": 0,
+    "ready": 8
+   },
+   "skipped": {
+    "missingAdmission": 0,
+    "alreadyCurrent": 0
+   },
+   "pendingCount": 8,
+   "hotRemaining": 8,
+   "coldRemaining": 0,
+   "nextCatchUpAt": null,
+   "nextScheduledRunAt": null,
+   "contract": {
+    "fingerprintSchemaVersion": 1,
+    "fingerprintPromptVersion": 1,
+    "predictionPromptVersion": 1,
+    "registryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "schema": {
+     "schemaDigest": "a5a8674b9934ff8297bebb7b14983fde44e4f5808f0ef403697a1abc8328935a",
+     "contract": {
+      "version": 1,
+      "fingerprint": {
+       "rules": {
+        "fingerprintSchemaVersion": {
+         "kind": "const",
+         "value": 1
+        },
+        "plotMechanics": {
+         "kind": "enum_list",
+         "values": [
+          "heist",
+          "scam",
+          "investigation",
+          "mystery",
+          "chase_escape",
+          "rescue",
+          "escort_protection",
+          "survival",
+          "siege",
+          "ticking_clock",
+          "expedition_discovery",
+          "puzzle",
+          "plan_counterplan",
+          "multi_party_conflict"
+         ]
+        },
+        "execution": {
+         "kind": "enum_object",
+         "fields": {
+          "plot_engine": [
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ],
+          "pace": [
+           "slow",
+           "medium",
+           "fast",
+           "variable",
+           "unknown"
+          ],
+          "stakes": [
+           "low",
+           "medium",
+           "high",
+           "unknown"
+          ],
+          "decision_logic": [
+           "weak",
+           "mixed",
+           "strong",
+           "unknown"
+          ],
+          "protagonist_competence": [
+           "low",
+           "mixed",
+           "high",
+           "unknown"
+          ],
+          "opposition_competence": [
+           "low",
+           "mixed",
+           "high",
+           "not_applicable",
+           "unknown"
+          ],
+          "problem_solving": [
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ],
+          "plan_counterplan_strength": [
+           "none",
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ],
+          "multi_party_goals": [
+           "none",
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ],
+          "chemistry": [
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ],
+          "payoff": [
+           "weak",
+           "mixed",
+           "strong",
+           "unknown"
+          ],
+          "ending_quality": [
+           "weak",
+           "mixed",
+           "strong",
+           "unknown"
+          ],
+          "technical_plausibility": [
+           "weak",
+           "mixed",
+           "strong",
+           "not_applicable",
+           "unknown"
+          ],
+          "action_readability": [
+           "weak",
+           "mixed",
+           "strong",
+           "unknown"
+          ],
+          "hero_vulnerability": [
+           "low",
+           "mixed",
+           "high",
+           "unknown"
+          ],
+          "comedy_stupidity_for_gags": [
+           "low",
+           "mixed",
+           "high",
+           "unknown"
+          ],
+          "comedy_gross_out": [
+           "low",
+           "mixed",
+           "high",
+           "unknown"
+          ],
+          "horror_rule_consistency": [
+           "weak",
+           "mixed",
+           "strong",
+           "unknown"
+          ],
+          "horror_threat_causality": [
+           "weak",
+           "mixed",
+           "strong",
+           "unknown"
+          ],
+          "scifi_plot_driven_concept": [
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ],
+          "adventure_discovery_strength": [
+           "weak",
+           "medium",
+           "strong",
+           "unknown"
+          ]
+         },
+         "required": [
+          "plot_engine",
+          "pace",
+          "stakes",
+          "decision_logic",
+          "protagonist_competence",
+          "opposition_competence",
+          "problem_solving",
+          "plan_counterplan_strength",
+          "multi_party_goals",
+          "chemistry",
+          "payoff",
+          "ending_quality",
+          "technical_plausibility"
+         ],
+         "optional": [
+          "action_readability",
+          "hero_vulnerability",
+          "comedy_stupidity_for_gags",
+          "comedy_gross_out",
+          "horror_rule_consistency",
+          "horror_threat_causality",
+          "scifi_plot_driven_concept",
+          "adventure_discovery_strength"
+         ]
+        },
+        "moodLabels": {
+         "kind": "text_list",
+         "minItems": 2,
+         "maxItems": 4,
+         "maxLength": 45
+        },
+        "strengths": {
+         "kind": "text_list",
+         "minItems": 0,
+         "maxItems": 8,
+         "maxLength": 500
+        },
+        "risks": {
+         "kind": "text_list",
+         "minItems": 0,
+         "maxItems": 8,
+         "maxLength": 500
+        },
+        "confidence": {
+         "kind": "enum",
+         "values": [
+          "low",
+          "medium",
+          "high"
+         ]
+        },
+        "sourceBasis": {
+         "kind": "enum",
+         "values": [
+          "metadata",
+          "model_knowledge",
+          "web_research",
+          "mixed"
+         ]
+        },
+        "sourceRefs": {
+         "kind": "ref_list",
+         "minItems": 0,
+         "maxItems": 8,
+         "maxLength": 500,
+         "accept": [
+          "https://… URL",
+          "model_knowledge"
+         ]
+        }
+       },
+       "maxChars": 12000,
+       "evidence": {
+        "required": false,
+        "whenAbsent": "legacy",
+        "keys": [
+         "plotMechanics",
+         "execution"
+        ],
+        "itemKeys": [
+         "basis",
+         "refs",
+         "confidence"
+        ],
+        "basis": [
+         "metadata",
+         "model_knowledge",
+         "web_research"
+        ],
+        "confidence": [
+         "low",
+         "medium",
+         "high"
+        ],
+        "metadataRefs": [
+         "metadata:synopsis",
+         "metadata:genres",
+         "metadata:runtime",
+         "metadata:credits"
+        ],
+        "maxItems": 4,
+        "maxRefs": 4,
+        "sourceRefCap": 8,
+        "metadataSupports": [
+         "plotMechanics"
+        ],
+        "executionQuality": [
+         "plot_engine",
+         "pace",
+         "stakes",
+         "decision_logic",
+         "protagonist_competence",
+         "opposition_competence",
+         "problem_solving",
+         "plan_counterplan_strength",
+         "multi_party_goals",
+         "chemistry",
+         "payoff",
+         "ending_quality",
+         "technical_plausibility",
+         "action_readability",
+         "hero_vulnerability",
+         "comedy_stupidity_for_gags",
+         "comedy_gross_out",
+         "horror_rule_consistency",
+         "horror_threat_causality",
+         "scifi_plot_driven_concept",
+         "adventure_discovery_strength"
+        ],
+        "claimCoverage": {
+         "plotMechanics": "every asserted mechanic has 1–4 items; no extra mechanic keys",
+         "generalExecution": "a value other than unknown or not_applicable requires items; unknown, not_applicable and an absent dimension must not have items",
+         "genreExecution": "optional; the same item rules when a genre dimension is present"
+        },
+        "sourceFields": {
+         "whenOmitted": "when evidence is present and valid and BOTH sourceBasis and sourceRefs are omitted, the Worker sets them from the aggregate (ADR 0129)",
+         "whenSupplied": "a supplied value is never rewritten and must equal the aggregate",
+         "invalidEvidence": "an invalid map derives nothing; its own issues are reported"
+        },
+        "aggregate": {
+         "order": [
+          "plotMechanics",
+          "generalExecution",
+          "genreExecution"
+         ],
+         "basis": "first-seen unique bases in that order; one basis keeps its name and more than one is mixed",
+         "refs": "first-seen unique refs in that order, capped at sourceRefCap"
+        },
+        "metadataPreflight": "prediction_batch_validate accepts optional per-item metadata, the film modelMetadata, only when evidence cites a metadata token. The tool reads no storage. Submit uses the modelMetadata stored for the run. A metadata token whose fact is absent is invalid_ref."
+       }
+      },
+      "prediction": {
+       "rules": {
+        "predictedRating": {
+         "kind": "number",
+         "min": 0.5,
+         "max": 5,
+         "step": 0.5
+        },
+        "probability4Plus": {
+         "kind": "number",
+         "min": 0,
+         "max": 1
+        },
+        "confidence": {
+         "kind": "enum",
+         "values": [
+          "low",
+          "medium",
+          "high"
+         ]
+        },
+        "matchSignals": {
+         "kind": "text_list",
+         "minItems": 0,
+         "maxItems": 3,
+         "maxLength": 220
+        },
+        "mainRisk": {
+         "kind": "text",
+         "maxLength": 220,
+         "nullable": true
+        },
+        "moodLabels": {
+         "kind": "text_list",
+         "minItems": 2,
+         "maxItems": 4,
+         "maxLength": 45
+        }
+       }
+      },
+      "assessment": {
+       "version": 1,
+       "required": false,
+       "protocols": [
+        "batch_v2"
+       ],
+       "maxSerializedBytes": 3000,
+       "maxIssues": 20,
+       "fields": {
+        "assessmentVersion": {
+         "const": 1
+        },
+        "ratingBasis": {
+         "text": [
+          1,
+          700
+         ]
+        },
+        "probability4PlusBasis": {
+         "text": [
+          1,
+          400
+         ]
+        },
+        "tasteSignals": {
+         "maxItems": 5,
+         "item": {
+          "direction": [
+           "supports",
+           "against",
+           "neutral"
+          ],
+          "signal": {
+           "text": [
+            1,
+            220
+           ]
+          },
+          "anchor": {
+           "text": [
+            1,
+            120
+           ],
+           "optional": true
+          }
+         }
+        },
+        "risks": {
+         "maxItems": 3,
+         "item": {
+          "risk": {
+           "text": [
+            1,
+            220
+           ]
+          },
+          "severity": [
+           "low",
+           "medium",
+           "high"
+          ]
+         }
+        },
+        "uncertainties": {
+         "maxItems": 3,
+         "item": {
+          "text": [
+           1,
+           220
+          ]
+         }
+        },
+        "research": {
+         "status": [
+          "not_attempted",
+          "attempted_blocked",
+          "attempted_no_findings",
+          "attempted_found"
+         ],
+         "attempts": {
+          "maxItems": 4,
+          "item": {
+           "outcome": [
+            "blocked",
+            "unreadable",
+            "irrelevant"
+           ],
+           "ref": {
+            "https": true,
+            "optional": true
+           },
+           "note": {
+            "text": [
+             1,
+             100
+            ],
+            "optional": true
+           }
+          }
+         }
+        },
+        "sources": {
+         "maxItems": 6,
+         "item": {
+          "kind": [
+           "metadata",
+           "model_knowledge",
+           "web_research"
+          ],
+          "ref": {
+           "accept": [
+            "metadata:synopsis|genres|runtime|credits",
+            "model_knowledge",
+            "https://… URL"
+           ]
+          },
+          "usedFor": {
+           "text": [
+            1,
+            120
+           ]
+          },
+          "access": {
+           "values": [
+            "full_text",
+            "partial_text",
+            "search_snippet"
+           ],
+           "requiredWhen": "kind=web_research",
+           "forbiddenOtherwise": true
+          }
+         }
+        },
+        "conflicts": {
+         "maxItems": 2,
+         "item": {
+          "topic": {
+           "text": [
+            1,
+            120
+           ]
+          },
+          "positions": {
+           "minItems": 2,
+           "maxItems": 3,
+           "item": {
+            "source": "integer index into sources; an index may repeat only when every position naming it carries a distinct author",
+            "author": {
+             "text": [
+              1,
+              80
+             ],
+             "optional": true,
+             "callerReported": true,
+             "requiredWhen": "source index repeats within the conflict"
+            },
+            "stance": {
+             "text": [
+              1,
+              160
+             ]
+            }
+           }
+          },
+          "handling": [
+           "kept_unresolved",
+           "weighted",
+           "not_relied_on"
+          ]
+         }
+        },
+        "model": {
+         "status": [
+          "reported",
+          "unavailable"
+         ],
+         "reported": {
+          "id": {
+           "text": [
+            1,
+            80
+           ]
+          },
+          "version": {
+           "text": [
+            1,
+            40
+           ],
+           "optional": true
+          },
+          "effort": {
+           "text": [
+            1,
+            20
+           ],
+           "optional": true
+          }
+         }
+        }
+       },
+       "consistency": "research.status attempted_found needs at least one web_research source; every other status forbids one; not_attempted forbids attempts; access only on web_research; conflict positions name valid sources; a repeated source index needs distinct non-empty authors",
+       "stored": "immutable create-only R2 object per prediction version; caller content is reported, not confirmed"
+      },
+      "issueCodes": [
+       "required",
+       "invalid_type",
+       "invalid_version",
+       "invalid_enum",
+       "too_few",
+       "too_many",
+       "empty",
+       "too_long",
+       "out_of_range",
+       "invalid_step",
+       "invalid_ref",
+       "too_large",
+       "unknown_field"
+      ],
+      "issuePath": "<fingerprint|prediction|assessment>[.<field>[.<dimension or evidence group>[.<claim>]]]; a list issue names the list, not the item",
+      "reportedVia": "POST /api/enrichment/batch/submit (MCP prediction_batch_submit) results[].validation {stage, reportedBy, issues[{path, code}]}"
+     },
+     "fingerprint": {
+      "fingerprintSchemaVersion": 1,
+      "plotMechanics": [
+       "heist",
+       "scam",
+       "investigation",
+       "mystery",
+       "chase_escape",
+       "rescue",
+       "escort_protection",
+       "survival",
+       "siege",
+       "ticking_clock",
+       "expedition_discovery",
+       "puzzle",
+       "plan_counterplan",
+       "multi_party_conflict"
+      ],
+      "execution": {
+       "plot_engine": [
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ],
+       "pace": [
+        "slow",
+        "medium",
+        "fast",
+        "variable",
+        "unknown"
+       ],
+       "stakes": [
+        "low",
+        "medium",
+        "high",
+        "unknown"
+       ],
+       "decision_logic": [
+        "weak",
+        "mixed",
+        "strong",
+        "unknown"
+       ],
+       "protagonist_competence": [
+        "low",
+        "mixed",
+        "high",
+        "unknown"
+       ],
+       "opposition_competence": [
+        "low",
+        "mixed",
+        "high",
+        "not_applicable",
+        "unknown"
+       ],
+       "problem_solving": [
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ],
+       "plan_counterplan_strength": [
+        "none",
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ],
+       "multi_party_goals": [
+        "none",
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ],
+       "chemistry": [
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ],
+       "payoff": [
+        "weak",
+        "mixed",
+        "strong",
+        "unknown"
+       ],
+       "ending_quality": [
+        "weak",
+        "mixed",
+        "strong",
+        "unknown"
+       ],
+       "technical_plausibility": [
+        "weak",
+        "mixed",
+        "strong",
+        "not_applicable",
+        "unknown"
+       ],
+       "action_readability": [
+        "weak",
+        "mixed",
+        "strong",
+        "unknown"
+       ],
+       "hero_vulnerability": [
+        "low",
+        "mixed",
+        "high",
+        "unknown"
+       ],
+       "comedy_stupidity_for_gags": [
+        "low",
+        "mixed",
+        "high",
+        "unknown"
+       ],
+       "comedy_gross_out": [
+        "low",
+        "mixed",
+        "high",
+        "unknown"
+       ],
+       "horror_rule_consistency": [
+        "weak",
+        "mixed",
+        "strong",
+        "unknown"
+       ],
+       "horror_threat_causality": [
+        "weak",
+        "mixed",
+        "strong",
+        "unknown"
+       ],
+       "scifi_plot_driven_concept": [
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ],
+       "adventure_discovery_strength": [
+        "weak",
+        "medium",
+        "strong",
+        "unknown"
+       ]
+      },
+      "requiredExecution": [
+       "plot_engine",
+       "pace",
+       "stakes",
+       "decision_logic",
+       "protagonist_competence",
+       "opposition_competence",
+       "problem_solving",
+       "plan_counterplan_strength",
+       "multi_party_goals",
+       "chemistry",
+       "payoff",
+       "ending_quality",
+       "technical_plausibility"
+      ],
+      "moodLabels": "2–4 short labels, preferably canonical vocabulary labels; raw input preserved and mapped at write"
+     }
+    }
+   }
+  },
+  "enrichment/batch-stage.json": {
+   "items": [
+    {
+     "filmId": "tmdb_2",
+     "fingerprint": {
+      "fingerprintSchemaVersion": 1,
+      "plotMechanics": [
+       "heist",
+       "investigation"
+      ],
+      "execution": {
+       "plot_engine": "unknown",
+       "pace": "unknown",
+       "stakes": "unknown",
+       "decision_logic": "unknown",
+       "protagonist_competence": "unknown",
+       "opposition_competence": "unknown",
+       "problem_solving": "unknown",
+       "plan_counterplan_strength": "unknown",
+       "multi_party_goals": "unknown",
+       "chemistry": "unknown",
+       "payoff": "unknown",
+       "ending_quality": "unknown",
+       "technical_plausibility": "unknown",
+       "action_readability": "unknown",
+       "hero_vulnerability": "unknown",
+       "comedy_stupidity_for_gags": "unknown",
+       "comedy_gross_out": "unknown",
+       "horror_rule_consistency": "unknown",
+       "horror_threat_causality": "unknown",
+       "scifi_plot_driven_concept": "unknown",
+       "adventure_discovery_strength": "unknown"
+      },
+      "moodLabels": [
+       "мрачный",
+       "напряжённый"
+      ],
+      "strengths": [
+       "A causal puzzle"
+      ],
+      "risks": [
+       "Mixed payoff"
+      ],
+      "confidence": "medium",
+      "sourceBasis": "model_knowledge",
+      "sourceRefs": [
+       "model_knowledge"
+      ]
+     },
+     "prediction": {
+      "predictedRating": 3.5,
+      "probability4Plus": 0.45,
+      "confidence": "medium",
+      "matchSignals": [
+       "Investigation"
+      ],
+      "mainRisk": "Mixed payoff",
+      "moodLabels": [
+       "мрачный",
+       "напряжённый"
+      ]
+     },
+     "itemDigest": "ad6ec910d052df80aec2857432aa6f8af54503319608cbba2fcc5f53848754aa",
+     "origin": {
+      "runId": "6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+      "tasteProfileHash": "p",
+      "fingerprintSchemaVersion": 1,
+      "fingerprintPromptVersion": 1,
+      "predictionPromptVersion": 1,
+      "registryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "filmInputHash": "c3ae3132b7bc133e7d1e2575"
+     },
+     "stagedAt": "2026-11-29T10:35:30.135Z"
+    },
+    {
+     "filmId": "tmdb_3",
+     "fingerprint": {
+      "fingerprintSchemaVersion": 1,
+      "plotMechanics": [
+       "heist",
+       "investigation"
+      ],
+      "execution": {
+       "plot_engine": "unknown",
+       "pace": "unknown",
+       "stakes": "unknown",
+       "decision_logic": "unknown",
+       "protagonist_competence": "unknown",
+       "opposition_competence": "unknown",
+       "problem_solving": "unknown",
+       "plan_counterplan_strength": "unknown",
+       "multi_party_goals": "unknown",
+       "chemistry": "unknown",
+       "payoff": "unknown",
+       "ending_quality": "unknown",
+       "technical_plausibility": "unknown",
+       "action_readability": "unknown",
+       "hero_vulnerability": "unknown",
+       "comedy_stupidity_for_gags": "unknown",
+       "comedy_gross_out": "unknown",
+       "horror_rule_consistency": "unknown",
+       "horror_threat_causality": "unknown",
+       "scifi_plot_driven_concept": "unknown",
+       "adventure_discovery_strength": "unknown"
+      },
+      "moodLabels": [
+       "мрачный",
+       "напряжённый"
+      ],
+      "strengths": [
+       "A causal puzzle"
+      ],
+      "risks": [
+       "Mixed payoff"
+      ],
+      "confidence": "medium",
+      "sourceBasis": "model_knowledge",
+      "sourceRefs": [
+       "model_knowledge"
+      ]
+     },
+     "prediction": {
+      "predictedRating": 3.5,
+      "probability4Plus": 0.45,
+      "confidence": "medium",
+      "matchSignals": [
+       "Investigation"
+      ],
+      "mainRisk": "Mixed payoff",
+      "moodLabels": [
+       "мрачный",
+       "напряжённый"
+      ]
+     },
+     "itemDigest": "e25814fd0cb92d5bd6406be9510ef08a98691ea4f1f8e87dec25f5b31a0fdd3c",
+     "origin": {
+      "runId": "6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+      "tasteProfileHash": "p",
+      "fingerprintSchemaVersion": 1,
+      "fingerprintPromptVersion": 1,
+      "predictionPromptVersion": 1,
+      "registryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "filmInputHash": "ec2eb33a0062bb28f6089017"
+     },
+     "stagedAt": "2026-11-29T10:35:30.135Z"
+    }
+   ],
+   "updatedAt": "2026-11-29T10:35:30.135Z"
+  },
+  "enrichment/event-outbox.json": {
+   "pending": {},
+   "updatedAt": "2026-11-29T10:35:30.142Z"
+  },
+  "enrichment/stop-events/skipped-78af8a3d-9edf-4068-928d-eff86bdba15e.json": {
+   "event": {
+    "id": "enrichment-skipped-78af8a3d-9edf-4068-928d-eff86bdba15e",
+    "type": "enrichment",
+    "at": "2026-11-29T10:35:30.141Z",
+    "stage": "skipped",
+    "protocol": "batch_v2",
+    "presentation": "batch_v2_skipped",
+    "reason": "already_running",
+    "requestId": "78af8a3d-9edf-4068-928d-eff86bdba15e",
+    "trigger": "scheduled",
+    "holderRunId": "6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+    "holderAgeMs": 8
+   },
+   "delivered": true
+  },
+  "enrichment/stop-events/6c4bbce7-4492-40a2-b5a9-c747cfd345b6.json": {
+   "event": {
+    "remaining": 7,
+    "id": "enrichment-6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+    "type": "enrichment",
+    "runId": "6c4bbce7-4492-40a2-b5a9-c747cfd345b6",
+    "at": "2026-11-29T10:35:30.150Z",
+    "queueSchemaVersion": 6,
+    "stage": "partial",
+    "title": "Пакет прогнозов прерван",
+    "reason": "external_termination",
+    "stopReason": "external_termination",
+    "trigger": "scheduled",
+    "added": 1,
+    "updated": 0,
+    "failed": 0,
+    "checked": 1,
+    "processed": 1,
+    "hotProcessed": 1,
+    "coldProcessed": 0,
+    "batchCount": 1,
+    "batchesProcessed": 0,
+    "hotRemaining": 7,
+    "coldRemaining": 0,
+    "delta": {
+     "added": 1,
+     "updated": 0,
+     "failed": 0,
+     "predictionGain": 1
+    },
+    "snapshot": {
+     "coverage": {
+      "confirmedFilmsTotal": 8,
+      "currentPredictionsTotal": 1,
+      "windowFilmsTotal": 8,
+      "windowCurrentPredictions": 1,
+      "cacheOffWindowTotal": 0,
+      "pendingOffWindowTotal": 0,
+      "localPercent": 12.5,
+      "windowPercent": 12.5
+     },
+     "queue": {
+      "hotPending": 7,
+      "coldPending": 0,
+      "outstanding": 7,
+      "eligibleNow": 7,
+      "deferredByRetry": 0,
+      "retryExhausted": 0,
+      "nextRetryAt": null
+     },
+     "currentBatchSize": 4
+    },
+    "protocol": "batch_v2",
+    "presentation": "batch_v2_terminal",
+    "details": {
+     "processed": 1,
+     "success": [
+      {
+       "filmId": "tmdb_1",
+       "title": "tmdb_1",
+       "year": 2020,
+       "status": "created",
+       "source": {},
+       "rating": 3.5
+      }
+     ],
+     "failure": []
+    }
+   },
+   "delivered": true
+  }
+ }
+}

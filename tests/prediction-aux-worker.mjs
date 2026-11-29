@@ -16,17 +16,15 @@ const journal=w=>[...w.records.keys()].filter(k=>k.startsWith('events/items/'));
 const outbox=w=>sql(w.file,'SELECT event_key AS k, state, attempts, event_json AS j FROM prediction_event_outbox ORDER BY event_key');
 const stepStub={do:async(name,config,fn)=>fn()};
 
-// ---- 1. The marker at r2 (the production default): today's R2 objects, nothing in the auxiliary tables ----
+// ---- 1. Only the d1 marker is served: an r2 marker (the retired pre-cutover state) fails closed, no R2 auxiliary object is read or written ----
 {
  const w=await flowWorld({films:6,aux:'r2'});
  const {start}=await w.reconcileAndStart({manifestSize:3});
- assert.equal(start.status,200,JSON.stringify(start.data).slice(0,200));
- assert.ok(w.records.has('enrichment/sources/'+start.data.runId+'.json'),'the source is still an R2 object');
- assert.ok(w.records.has('enrichment/batch-manifest/'+start.data.runId+'.json'),'and so is the manifest');
+ assert.equal(start.status,503,JSON.stringify(start.data).slice(0,200));assert.equal(start.data.code,'prediction_aux_unavailable');
+ assert.deepEqual(auxKeys(w),[],'an r2 marker never writes an R2 auxiliary object');
  for(const table of ['prediction_batch_stage','prediction_run_source_head','prediction_run_manifest','prediction_event_outbox'])assert.equal(count(w,table),0,table+' stays empty');
- const done=await w.api('complete',{runId:start.data.runId,reason:'external_termination'});assert.equal(done.status,200,JSON.stringify(done.data).slice(0,200));
- assert.ok(w.records.has('enrichment/stop-events/'+start.data.runId+'.json'),'the stop record is an R2 object at r2');
- assert.equal(count(w,'prediction_event_outbox'),0);
+ const done=await w.api('complete',{runId:'00000000-0000-4000-8000-000000000001',reason:'external_termination'});assert.ok(done.status>=400,JSON.stringify(done.data).slice(0,200));
+ assert.deepEqual(auxKeys(w),[],'and neither does a completion');
 }
 
 // ---- 2. The marker at d1: sources, manifest and outbox in D1 only; no R2 object of those families ----

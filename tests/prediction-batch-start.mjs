@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
-import {flowWorld, sql,labelStarts} from './prediction-d1-flow-lib.mjs';
+import {flowWorld, sql,labelStarts,auxSource,auxManifest} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 
@@ -77,7 +77,7 @@ const SKIPPED_START_KEY=/^(enrichment\/stop-events\/skipped-|enrichment\/event-o
  // the run record and its sources object
  const run=w.records.get('enrichment/runs/'+m.runId+'.json')||await (async()=>{const rows=sql(w.file,"SELECT document_json AS d FROM prediction_run WHERE run_id='"+m.runId+"'");return rows[0]?JSON.parse(rows[0].d):null;})();
  assert.ok(run,'the run record exists');assert.equal(run.protocol,'batch_v2');assert.equal(run.epoch,1);assert.equal(run.manifestHash,m.manifestHash);assert.equal(run.selectedIds.length,37);assert.equal(run.status,'running');
- const sources=w.records.get('enrichment/sources/'+m.runId+'.json');assert.ok(sources&&Object.keys(sources).length===37,'sources object holds the metadata of every manifest film');
+ const sources=await auxSource(w,m.runId);assert.ok(sources&&Object.keys(sources).length===37,'sources object holds the metadata of every manifest film');
  // the manifest hash is reproducible from the manifest itself
  assert.match(m.manifestHash,/^[0-9a-f]{64}$/);assert.ok(m.manifestBytes===undefined||m.manifestBytes>0);
  // one timing line, observation only
@@ -516,7 +516,7 @@ const NO_RUN_KEYS=/^(enrichment\/runs\/|enrichment\/run-diagnostics|enrichment\/
  const sliceAt=Math.min(text.length-1,24000);
  const fromText=w.ctx.parseBatchStartToolText(text.slice(0,sliceAt));
  assert.equal(fromText.ok,false);assert.equal(fromText.code,'truncated_manifest');
- const stored=w.records.get('enrichment/batch-manifest/'+r.data.runId+'.json');
+ const stored=await auxManifest(w,r.data.runId);
  assert.ok(stored);assert.ok(JSON.stringify(stored).length>=40000);assert.equal(stored.manifestHash,r.data.manifestHash);
  vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
  const call=async(args)=>{w.ctx.__a={name:'prediction_batch_manifest',args:withTaskId('prediction_batch_manifest',args)};w.ctx.__env=w.env;const res=(await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;assert.equal(res.isError,undefined,JSON.stringify(res).slice(0,200));assert.equal(res.structuredContent,undefined);const body=JSON.parse(res.content[0].text);assert.ok(res.content[0].text.length<24000,'part stays under the observed truncation cut, '+body.kind+'='+res.content[0].text.length);return body;};
