@@ -216,4 +216,48 @@ assert.ok(nextText.length>PREDICTION_QUEUE_CHARS,'the new generation must exceed
  assert.equal(generation(db).q,4);
 }
 
+// 10. The encoder consumes the raw object, but the stored bytes stay those of the parsed document: a property whose value is
+//     undefined is omitted, and Infinity is stored as null. The plain mirror is JSON.stringify of the same object.
+function legacyEncode(plain){
+ const doc=JSON.parse(plain);
+ const ids=[],index=new Map(),table=[],tableIndex=new Map(),encoded=[];
+ const ref=id=>{let at=index.get(id);if(at===undefined){at=ids.length;ids.push(id);index.set(id,at);}return at;};
+ const out={...doc};
+ for(const name of ['pending','hotPending','coldPending']){
+  if(Array.isArray(doc[name])&&doc[name].every(id=>typeof id==='string')){out[name]=doc[name].map(ref);encoded.push(name);}
+ }
+ for(const name of ['priority','work']){
+  if(!doc[name]||typeof doc[name]!=='object'||Array.isArray(doc[name]))continue;
+  const keys=[],values=[];
+  for(const [id,value] of Object.entries(doc[name])){
+   const text=JSON.stringify(value);let at=tableIndex.get(text);
+   if(at===undefined){at=table.length;table.push(value);tableIndex.set(text,at);}
+   keys.push(ref(id));values.push(at);
+  }
+  out[name]={k:keys,v:values};encoded.push(name);
+ }
+ out.$queueEncoding='dict1';out.$queueEncoded=encoded;out.$queueIds=ids;out.$queueTable=table;
+ return 'dict1:'+JSON.stringify(out);
+}
+{
+ const odd=queueOf({hot:4400,cold:1049,programmeRunId:'run-norm'});
+ const kept=odd.hotPending[0],dropped=odd.hotPending[1];
+ odd.priority[kept]={...odd.priority[kept],expiresInMs:Infinity};
+ odd.priority[dropped]=undefined;
+ odd.work[odd.coldPending[0]]={class:'missing',requiredWork:'prediction_only',migration:null,reason:undefined};
+ const plain=JSON.stringify(odd);
+ assert.ok(plain.length>PREDICTION_QUEUE_CHARS);
+ assert.equal(Object.hasOwn(JSON.parse(plain).priority,dropped),false,'the undefined priority entry is absent from the plain document');
+ assert.match(plain,/"expiresInMs":null/);
+ const {db,env,bucket}=await start(old);
+ assert.equal((await writeQueue(env,await openQueue(env),odd)).etag,'d1');
+ assert.equal(stored(db),legacyEncode(plain),'the dict1 bytes equal the encoder that parsed the plain document first');
+ assert.equal(bucket.objects.get(KEY).text,plain,'the mirror is the plain document');
+ same(await read(env),JSON.parse(plain));
+ const stale=await openQueue(env);
+ assert.equal((await writeQueue(env,await openQueue(env),{...odd,trigger:'kept'})).etag,'d1');
+ assert.equal(await writeQueue(env,stale,odd),null);
+ assert.equal((await read(env)).trigger,'kept');
+}
+
 console.log('prediction queue budget tests passed');

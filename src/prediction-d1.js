@@ -372,8 +372,13 @@ function finishQueueEncoding(doc,plain){
   if(!isPlainObject(doc[name]))continue;
   const keys=[],values=[];
   for(const [id,value] of Object.entries(doc[name])){
-   const text=JSON.stringify(value);let at=tableIndex.get(text);
-   if(at===undefined){at=table.length;table.push(value);tableIndex.set(text,at);}
+   // JSON.stringify drops an undefined, function or symbol property and writes Infinity and NaN as null. The same value has to be encoded, or the round trip adds a key the plain document never had.
+   if(value===undefined||typeof value==='function'||typeof value==='symbol')continue;
+   const normalized=typeof value==='number'&&!Number.isFinite(value)?null:value;
+   const text=JSON.stringify(normalized);
+   if(text===undefined)continue;
+   let at=tableIndex.get(text);
+   if(at===undefined){at=table.length;table.push(normalized);tableIndex.set(text,at);}
    keys.push(ref(id));values.push(at);
   }
   out[name]={k:keys,v:values};encoded.push(name);
@@ -408,13 +413,15 @@ function decodeQueueDocument(doc){
 // The text that is stored for a queue: plain when it fits, else the encoding; refused when even that exceeds the cap.
 function queueTexts(queue){
  const plain=JSON.stringify(queue);
+ if(typeof plain!=='string')throw failed('prediction_domain_budget',undefined,'queue_chars');
  if(plain.length<=PREDICTION_QUEUE_CHARS)return {plain,stored:plain};
- const stored=finishQueueEncoding(queue,plain);
- if(stored.length>PREDICTION_QUEUE_CHARS)throw failed('prediction_domain_budget',undefined,'queue_chars');
- return {plain,stored};
-}
-function storedQueueText(queue){
- return queueTexts(queue).stored;
+ const withinCap=doc=>{const stored=finishQueueEncoding(doc,plain);if(stored.length>PREDICTION_QUEUE_CHARS)throw failed('prediction_domain_budget',undefined,'queue_chars');return stored;};
+ try{return {plain,stored:withinCap(queue)};}
+ catch(error){
+  // A value the fast path cannot encode the way JSON.stringify would is retried from the parsed document, which is what the previous encoder consumed. The guard still applies.
+  if(error?.code!=='prediction_domain_unavailable')throw error;
+  return {plain,stored:withinCap(JSON.parse(plain))};
+ }
 }
 function queueStatements(text,generation){
  if(text.length>PREDICTION_QUEUE_CHARS)throw failed('prediction_domain_budget',undefined,'queue_chars');
