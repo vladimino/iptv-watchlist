@@ -311,6 +311,54 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const gone=await call('/api/enrichment/view',retired);
  assert.equal(gone.body.films?.new1?.prediction??null,null,'an active retirement lends no forecast');
  assert.deepEqual(gone.writes,[]);
+ const rated=await arrange({typed:true});
+ rated.db.sql(forecast('tmdb_90',4.5));
+ rated.db.sql("INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('new1','fact:new1',1,3.5,1,1,'2026-11-01T00:00:00.000Z')");
+ const keptFacts=await call('/api/enrichment/view',rated);
+ assert.equal(keptFacts.body.films?.new1?.prediction?.predictedRating,4.5,'the copied forecast does not replace the member rating');
+ assert.equal(keptFacts.body.films?.new1?.actualRating,3.5,'the member rating stays');
+ assert.equal(keptFacts.body.films?.new1?.watched,true,'the member watched mark stays');
+ assert.equal(keptFacts.body.films?.tmdb_90?.actualRating??null,null,'the holder does not inherit the member rating');
+ const ownPrint=await arrange({typed:true});
+ ownPrint.db.sql(forecast('tmdb_90',4.5));
+ ownPrint.db.sql("INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('new1','h-own',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/new1','"+"b".repeat(64)+"','"+JSON.stringify({fingerprintHash:'h-own',fingerprintSchemaVersion:1,plotMechanics:['own'],execution:{}}).replaceAll("'","''")+"')");
+ const separate=await call('/api/enrichment/view',ownPrint);
+ assert.equal(separate.body.films?.new1?.prediction??null,null,'a destination fingerprint is not paired with the holder prediction');
+ assert.deepEqual(separate.body.films?.new1?.fingerprint?.plotMechanics,['own'],'the destination fingerprint stays');
+ function rewritePinned(db,kind,change){
+  const rows=db.sql("SELECT payload_json FROM published_epg_document WHERE programme_run_id='"+RUN2+"' AND kind='"+kind+"' ORDER BY ordinal");
+  const doc=JSON.parse(rows.map(row=>row.payload_json).join(''));
+  change(doc);
+  const text=JSON.stringify(doc).replaceAll("'","''");
+  db.sql("DELETE FROM published_epg_document WHERE programme_run_id='"+RUN2+"' AND kind='"+kind+"'");
+  db.sql("INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('"+RUN2+"','"+kind+"',0,'"+text+"')");
+ }
+ const tv=await arrange({typed:true});
+ tv.db.sql(forecast('tmdb_90',4.5));
+ rewritePinned(tv.db,'programme',doc=>{const film=doc.films.find(item=>item.id==='new1');film.tmdbLink={status:'resolved',reason:null,link:{type:'tv',id:'5'},links:[],attributes:{types:['tv'],ids:['5']}};film.tmdbId='5';});
+ const tvView=await call('/api/enrichment/view',tv);
+ assert.equal(tvView.body.films?.new1?.prediction??null,null,'a sealed programme TV link blocks the forecast');
+ assert.deepEqual(tvView.writes,[]);
+ const clash=await arrange({typed:true});
+ clash.db.sql(forecast('tmdb_90',4.5));
+ rewritePinned(clash.db,'programme',doc=>{const film=doc.films.find(item=>item.id==='new1');film.tmdbLink={status:'resolved',reason:null,link:{type:'movie',id:'91'},links:[],attributes:{types:['movie'],ids:['91']}};film.tmdbId='91';});
+ const clashView=await call('/api/enrichment/view',clash);
+ assert.equal(clashView.body.films?.new1?.prediction??null,null,'disagreeing sealed movie links block the forecast');
+ const dropped=await arrange({typed:true});
+ dropped.db.sql(forecast('tmdb_90',4.5));
+ const again=await Watchlist.publishSnapshot(dropped.db,[member('w1','Hot Film')],{scanId:'s2',observedAt:PAST,completedAt:PAST},{now:NOW});
+ assert.equal(again.ok,true,JSON.stringify(again));
+ const removed=await call('/api/enrichment/view',dropped);
+ assert.equal(removed.body.films?.new1?.prediction??null,null,'a removed member does not keep the copied forecast');
+ assert.equal(removed.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the holder forecast stays');
+ let bumped=false;
+ const shifting=await arrange({typed:true});
+ shifting.db.sql(forecast('tmdb_90',4.5));
+ const shifted=await call('/api/enrichment/view',shifting,{after:async text=>{if(!bumped&&text.includes('canonical_identity')){bumped=true;shifting.db.sql('UPDATE watchlist_authority SET generation=generation+1 WHERE id=1');}}});
+ assert.equal(bumped,true,'the alias read ran');
+ assert.equal(shifted.status,409,'a marker move after the alias read is retryable');
+ assert.equal(shifted.body?.error,'watchlist_authority_moved');
+ assert.deepEqual(shifted.writes,[]);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====
