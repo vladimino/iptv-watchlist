@@ -1,56 +1,108 @@
-// AIR-707: toast queue semantics (baseline, dedup, FIFO, independent timers, manual close) over fake timers and a recording DOM.
+// AIR-707: toasts over the REAL loadEvents (extracted verbatim from public/app.js) with fake timers, a recording DOM and a scripted /api/events.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
 const src = fs.readFileSync('public/app.js', 'utf8');
-const block = src.slice(src.indexOf('// AIR-707'), src.indexOf('async function loadEvents('));
+const block = src.slice(src.indexOf('// AIR-707'), src.indexOf('function initFilmCompare('));
 const css = fs.readFileSync('public/styles.css', 'utf8');
 assert.match(css, /\.toast-region\{position:fixed;top:12px;right:12px/);
+assert.match(css, /max-height:calc\(100dvh - 24px\)/);
 assert.match(css, /prefers-reduced-motion:reduce\)\{\.toast\{animation:none/);
+assert.match(block, /node\.addEventListener\('keydown'/);
 
 const timers = new Map(); let tid = 0, now = 0;
 const region = {children: [], appendChild(n) {n.parentNode = region; region.children.push(n); return n;}, removeChild(n) {region.children.splice(region.children.indexOf(n), 1); n.parentNode = null;}, setAttribute() {}};
+const requests = []; let script = [];
 const ctx = {
-  document: {getElementById: () => region, body: {}, createElement: () => ({attrs: {}, setAttribute(k, v) {this.attrs[k] = v;}, addEventListener(_, f) {this.click = f;}})},
+  document: {getElementById: () => region, body: {}, createElement: () => ({attrs: {}, setAttribute(k, v) {this.attrs[k] = v;}, addEventListener(t, f) {this[t] = f;}})},
   setTimeout: (f, ms) => {timers.set(++tid, {f, at: now + ms}); return tid;}, clearTimeout: id => timers.delete(id),
+  fetch: async url => {requests.push(url); const next = script.shift(); if (!next || next === 'fail') return {ok: false}; return {ok: true, json: async () => next};},
   escapeHTML: v => String(v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])),
-  KNOWN_EVENT_TYPES: new Set(['epg', 'watchlist', 'ratings']), EVENT_STATUS_BADGES: {success: {label: 'Успех', icon: '✓'}},
-  eventPresentationStatus: e => e.type === 'ratings' ? null : 'success',
+  KNOWN_EVENT_TYPES: new Set(['epg', 'watchlist', 'started', 'unstarted', 'enrichment', 'ratings', 'catalog_enrichment', 'canonical_producer']),
+  EVENT_STATUS_BADGES: {success: {label: 'Успех', icon: '✓'}, error: {label: 'Ошибка', icon: '✕'}},
+  eventPresentationStatus: e => e.type === 'ratings' ? null : e.bad ? 'error' : 'success',
+  // loadEvents' own collaborators
+  eventLoading: false, eventLoadingMore: false, eventCursor: null, eventsReady: false, activityNote: '', eventsScreen: false, loadedEvents: new Map(),
+  eventPaging: {error: null, stuck: false, seen: new Set()}, eventSearch: {controller: null, state: 'idle'},
+  syncActivityTail() {}, resetEventPrefetch() {}, cancelEventSearch() {}, renderActivity() {renders++;}, eventFilterActive: () => false, startEventSearch() {}, $: () => null,
 };
+let renders = 0;
 vm.createContext(ctx);
-vm.runInContext(block + '\nthis.api={noteEventsForToasts,toastQueue,toastActive};', ctx);
-const {noteEventsForToasts: note, toastQueue, toastActive} = ctx.api;
+vm.runInContext(block + '\nthis.api={loadEvents,toastQueue,toastActive};', ctx);
+const {loadEvents, toastQueue, toastActive} = ctx.api;
 const advance = ms => {now += ms; for (const [id, t] of [...timers]) if (t.at <= now) {timers.delete(id); t.f();}};
-const ev = (id, at, type = 'epg') => ({id, at: new Date(at).toISOString(), type});
-const ids = () => region.children.map(n => n.attrs['aria-label']);
+const ev = (id, at, type = 'epg', extra = {}) => ({id, at: new Date(at).toISOString(), type, ...extra});
+const page = (events, cursor = null) => ({events, cursor});
+const refresh = async (data, opts = {quiet: true}) => {script = [data]; return loadEvents(false, opts);};
+const labels = () => region.children.map(n => n.attrs['aria-label']);
 
-note([ev('a', 1000), ev('b', 2000)], false);
-assert.equal(region.children.length, 0, 'the initial archive is the baseline, never a toast');
-note([ev('b', 2000), ev('a', 1000)], false);
-assert.equal(region.children.length, 0, 'repeat refresh: no toast');
-note([ev('old', 10)], true);
-assert.equal(region.children.length, 0, 'older pages never toast');
-note([ev('x', 5000, 'unknown'), {id: 7}, null], false);
-assert.equal(region.children.length, 0, 'unknown/malformed ignored');
-note([ev('c', 4000, 'watchlist'), ev('d', 3000, 'epg'), ev('a', 1000)], false);
-assert.equal(region.children.length, 2);
-assert.match(ids()[0], /Обновлён EPG/); assert.match(ids()[1], /watchlist/, 'oldest first, newest below');
-note([ev('c', 4000, 'watchlist')], false);
-assert.equal(region.children.length, 2, 'dedup by id, also after a loadedEvents reset');
-advance(4000);
-note([ev('e', 6000), ev('f', 6001), ev('g', 6002), ev('h', 6003)], false);
-assert.equal(region.children.length, 4, 'at most four visible');
-assert.equal(toastQueue.length, 2, 'the rest wait, none are dropped');
-advance(6000);
-assert.equal(region.children.length, 4, 'expired toasts make room for the queue, each with its own 10 s');
-assert.equal(toastQueue.length, 0);
-region.children[0].click();
-assert.equal(region.children.length, 3, 'click closes only that toast');
-advance(10000);
+// Baseline: the archive is silent, even after a failed first read.
+script = ['fail']; assert.equal(await loadEvents(false, {quiet: true}), false);
 assert.equal(region.children.length, 0);
-assert.equal(timers.size, 0, 'no timers left');
-assert.equal(toastActive.size, 0);
-note([ev('<b>', 9000, 'ratings')], false);
-assert.equal(region.children.length, 1);
+assert.equal(await refresh(page([ev('b', 2000), ev('a', 1000)])), true);
+assert.equal(region.children.length, 0, 'initial archive: no toast');
+requests.length = 0;
+await refresh(page([ev('b', 2000), ev('a', 1000)]));
+assert.equal(region.children.length, 0, 'same ids again: no toast');
+assert.equal(requests.length, 1, 'an ordinary refresh is exactly one request');
+
+// Failed refresh keeps baseline and dedup; the next success shows what was missed, once.
+script = ['fail']; assert.equal(await loadEvents(false, {quiet: true}), false);
+await refresh(page([ev('d', 3000, 'started', {film: {title: '<i>Дюна</i>', year: 2021}}), ev('c', 2500, 'watchlist', {added: [{}, {}], removed: [{}]}), ev('b', 2000)]));
+assert.equal(region.children.length, 2);
+assert.match(labels()[0], /Обновлён watchlist: добавлено 2, удалено 1/, 'oldest first, with what changed');
+assert.match(labels()[1], /Начал смотреть: <i>Дюна<\/i> \(2021\)/);
+assert.equal(region.children[1].innerHTML.includes('<i>'), false, 'film title is escaped in markup');
+
+// Repeated/updated records and AIR-538-style reset do not toast again.
+await refresh(page([ev('d', 3000, 'started', {film: {title: 'x'}, updated: true})]));
+ctx.loadedEvents.clear();
+await refresh(page([ev('d', 3000, 'started'), ev('c', 2500, 'watchlist')]));
+assert.equal(region.children.length, 2, 'dedup survives a loadedEvents reset');
+
+// Older pages and malformed records never toast and never poison the queue or dedup.
+script = [page([ev('old1', 5), ev('old2', 4)])]; ctx.eventCursor = 'k'; await loadEvents(true, {});
+assert.equal(region.children.length, 2, 'older page is silent');
+await refresh(page([{id: '', type: 'epg'}, {type: 'epg', at: 'x'}, {id: 'nt', type: 'epg', at: 'not a date'}, {id: 'u', type: 'mystery', at: new Date(9000).toISOString()}, null, ev('d', 3000, 'started')]));
+assert.equal(region.children.length, 3, 'a known type with a bad timestamp still shows; unknown, empty id and null do not');
+await refresh(page([{id: 'nt', type: 'epg'}, ev('d', 3000)]));
+assert.equal(region.children.length, 3, 'the malformed id was recorded once');
+assert.equal(toastQueue.length, 0);
+
+// Timers: independent 10 s, click closes one, Escape closes one.
+advance(9999); assert.equal(region.children.length, 3);
+region.children[0].click(); assert.equal(region.children.length, 2);
+region.children[0].keydown({key: 'Enter'}); assert.equal(region.children.length, 2);
+region.children[0].keydown({key: 'Escape'}); assert.equal(region.children.length, 1);
+advance(10000); assert.equal(region.children.length, 0);
+assert.equal(timers.size, 0, 'no timers left'); assert.equal(toastActive.size, 0);
+
+// Queue: more than four are shown four at a time, none lost.
+await refresh(page(['e', 'f', 'g', 'h', 'i', 'j'].map((id, i) => ev(id, 10000 + i)).reverse()));
+assert.equal(region.children.length, 4); assert.equal(toastQueue.length, 2);
+advance(10000); assert.equal(region.children.length, 2, 'the queue fills the freed room');
+advance(10000); assert.equal(region.children.length, 0);
+
+// Gap: a first page that shares nothing with the session is followed through the cursor until a seen id appears.
+requests.length = 0;
+script = [page([ev('n5', 25000), ev('n4', 24000)], 'c1'), page([ev('n3', 23000), ev('n2', 22000)], 'c2'), page([ev('n1', 21000), ev('e', 10000)], 'c3')];
+assert.equal(await loadEvents(false, {quiet: true}), true);
+assert.deepEqual(requests, ['/api/events', '/api/events?cursor=c1', '/api/events?cursor=c2'], 'gap recovery uses the existing cursor, only on the gap path');
+assert.equal(region.children.length, 4 + 0, 'visible is capped at four'); assert.equal(toastQueue.length, 1, 'all five unseen events are kept (4 shown + 1 queued)');
+advance(10000); advance(10000);
+assert.equal(region.children.length, 0);
+
+// Gap recovery failure fails the refresh and records nothing; the retry then delivers them.
+script = [page([ev('m2', 31000), ev('m1', 30000)], 'x1'), 'fail'];
+assert.equal(await loadEvents(false, {quiet: true}), false);
+assert.equal(region.children.length, 0);
+await refresh(page([ev('m2', 31000), ev('m1', 30000), ev('e', 10000)]));
+assert.equal(region.children.length, 2, 'missed events appear on recovery');
+advance(10000);
+
+// Rendering of the journal is untouched by toasts; a malformed body fails the read.
+const before = renders;
+script = [{events: 'nope'}]; assert.equal(await loadEvents(false, {quiet: true}), false);
+assert.equal(renders, before);
 console.log('events-toast ok');

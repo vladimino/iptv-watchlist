@@ -110,7 +110,7 @@ const tail = () => ({loading: !loader.hidden, end: !end.hidden, retry: !more.hid
 const reset = (pages) => {
   run('cancelEventSearch()');
   archive = pages; requests = []; inFlight = 0; maxInFlight = 0; failures = new Set(); gates = new Map(); tick = 0;
-  run("resetEventPrefetch();loadedEvents.clear();eventCursor=null;eventsReady=false;eventLoading=false;eventLoadingMore=false;eventTypeFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear()");
+  run("resetEventPrefetch();loadedEvents.clear();eventCursor=null;eventsReady=false;eventLoading=false;eventLoadingMore=false;eventTypeFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear();toastSeen.clear();toastBaselined=false");
   win.history.replaceState(null, '', 'https://iptv.example/');
   run('eventsScreen=false;applyEventsScreen(false)');
   scroll.scrollTop = 0;

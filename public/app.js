@@ -3044,33 +3044,74 @@ function renderActivity(){
  if(status)status.textContent=activityStatusText(filter,ordered,shown);
  syncActivityTail();
 }
-// AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request); `toastSeen` outlives loadedEvents resets.
-const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',taste_profile:'Обновлена модель вкуса',ratings:'Оценки',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обогащение каталога',catalog_enrichment:'Обогащение каталога'};
-const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4;
+// AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request in an ordinary refresh); `toastSeen` outlives loadedEvents resets.
+const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обогащение: производитель',catalog_enrichment:'Обогащение каталога'};
+const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4,TOAST_GAP_MAX_PAGES=5;
 const toastSeen=new Set(),toastQueue=[],toastActive=new Map();let toastBaselined=false;
+// One short line from fields the journal already shows; never a counter that the record does not carry.
+function eventToastDetail(event){
+ const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
+ switch(event.type){
+  case 'started':case 'unstarted':{const f=event.film&&typeof event.film==='object'?event.film:{},t=text(f.title);return t?t+(f.year?` (${f.year})`:''):'';}
+  case 'watchlist':{const a=Array.isArray(event.added)?event.added.length:0,r=Array.isArray(event.removed)?event.removed.length:0;return a||r?[a?`добавлено ${a}`:'',r?`удалено ${r}`:''].filter(Boolean).join(', '):(event.baseline?'исходный список':'состав без изменений');}
+  case 'epg':return int(event.films)?`фильмов с показами: ${event.films}`:'';
+  case 'enrichment':{const d=event.delta&&typeof event.delta==='object'?event.delta:event,added=d.added??d.created,updated=d.updated??d.recalculated,failed=d.failed;if(['started','resumed'].includes(event.stage))return event.stage==='resumed'?'продолжены':'запущены';return [int(added)&&added?`новых ${added}`:'',int(updated)&&updated?`пересчитано ${updated}`:'',int(failed)&&failed?`не удалось ${failed}`:''].filter(Boolean).join(', ')||'очередь проверена';}
+  case 'discovery':return event.kind==='report_failed'?'отчёт за час не сформирован':event.kind==='hour'?'отчёт за час':'';
+  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
+  case 'catalog_enrichment':return text(event.stage||event.outcome);
+  default:return '';
+ }
+}
 function toastRegion(){let region=document.getElementById('toast-region');if(!region&&document.body){region=document.createElement('div');region.id='toast-region';region.className='toast-region';region.setAttribute('role','status');region.setAttribute('aria-live','polite');document.body.appendChild(region);}return region;}
-function closeToast(id){const entry=toastActive.get(id);if(!entry)return;clearTimeout(entry.timer);toastActive.delete(id);if(entry.node&&entry.node.parentNode)entry.node.parentNode.removeChild(entry.node);pumpToasts();}
+function toastReducedMotion(){try{return !!(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches);}catch{return false;}}
+function closeToast(id){
+ const entry=toastActive.get(id);if(!entry)return;
+ clearTimeout(entry.timer);toastActive.delete(id);
+ const parent=entry.node&&entry.node.parentNode;
+ if(parent){
+  const siblings=toastReducedMotion()||!parent.children?[]:[...parent.children].filter(n=>n!==entry.node&&n.getBoundingClientRect),before=siblings.map(n=>n.getBoundingClientRect().top);
+  parent.removeChild(entry.node);
+  siblings.forEach((n,i)=>{const dy=before[i]-n.getBoundingClientRect().top;if(dy&&n.animate)n.animate([{transform:`translateY(${dy}px)`},{transform:'none'}],{duration:180,easing:'ease-out'});});
+ }
+ pumpToasts();
+}
 function pumpToasts(){
  while(toastQueue.length&&toastActive.size<TOAST_MAX_VISIBLE){
   const event=toastQueue.shift(),region=toastRegion();if(!region)return;
-  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status],node=document.createElement('button');
+  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status],title=EVENT_TOAST_TITLES[event.type]||'Событие',detail=eventToastDetail(event),node=document.createElement('button');
   node.type='button';node.className='toast'+(status?' toast-'+status:' toast-neutral');
-  node.innerHTML=`<span class="toast-icon" aria-hidden="true">${badge?badge.icon:'•'}</span><span class="toast-text"><strong>${escapeHTML(EVENT_TOAST_TITLES[event.type]||'Событие')}</strong>${badge?`<small>${badge.label}</small>`:''}</span>`;
-  node.setAttribute('aria-label',`${EVENT_TOAST_TITLES[event.type]||'Событие'}${badge?', '+badge.label:''}. Закрыть`);
+  node.innerHTML=`<span class="toast-icon" aria-hidden="true">${badge?badge.icon:'•'}</span><span class="toast-text"><strong>${escapeHTML(title)}</strong>${detail?`<span class="toast-detail">${escapeHTML(detail)}</span>`:''}${badge?`<small>${badge.label}</small>`:''}</span>`;
+  node.setAttribute('aria-label',`${title}${detail?': '+detail:''}${badge?', '+badge.label:''}. Закрыть`);
   node.addEventListener('click',()=>closeToast(event.id));
+  node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});
   region.appendChild(node);
   toastActive.set(event.id,{node,timer:setTimeout(()=>closeToast(event.id),TOAST_LIFETIME_MS)});
  }
 }
+function validToastEvent(event){return !!event&&typeof event==='object'&&typeof event.id==='string'&&event.id!==''&&typeof event.type==='string';}
+// A first page that shares no id with what the session has seen means more events arrived than one page holds. The older pages are then read through the same cursor
+// (at most TOAST_GAP_MAX_PAGES, only on that path) until a seen id turns up; a read failure fails the whole refresh, so nothing is recorded and the next refresh retries.
+async function toastGapPages(data,signal){
+ const events=[...data.events];let cursor=data.cursor;
+ for(let page=1;page<TOAST_GAP_MAX_PAGES&&cursor&&!events.some(e=>validToastEvent(e)&&toastSeen.has(e.id));page++){
+  const response=await fetch('/api/events?cursor='+encodeURIComponent(cursor),signal?{signal}:undefined);
+  if(!response.ok)throw new Error();
+  const next=await response.json();
+  if(!next||!Array.isArray(next.events))throw new Error();
+  events.push(...next.events);cursor=next.cursor;
+ }
+ return events;
+}
 function noteEventsForToasts(events,more){
  const fresh=[];
  for(const event of events){
-  if(!event||typeof event.id!=='string'||toastSeen.has(event.id))continue;
+  if(!validToastEvent(event)||toastSeen.has(event.id))continue;
   toastSeen.add(event.id);
   if(toastBaselined&&!more&&KNOWN_EVENT_TYPES.has(event.type))fresh.push(event);
  }
  if(!more)toastBaselined=true;
- fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.id.localeCompare(b.id));
+ const time=e=>{const t=Date.parse(e.at);return Number.isFinite(t)?t:0;};
+ fresh.sort((a,b)=>time(a)-time(b)||a.id.localeCompare(b.id));
  toastQueue.push(...fresh);
  if(fresh.length)pumpToasts();
 }
@@ -3089,7 +3130,9 @@ async function loadEvents(more=false,options={}){
   // tab, a busy hour). Merging it would leave the events between the new page and the old list in no page the cursor will ever visit, so the list restarts from
   // the fresh page and the cursor, with a fresh prefetch budget and a fresh type search (an `exhausted` one described the old cursor); older events come back by scrolling, each exactly once.
   if(!more&&loadedEvents.size>0&&data.cursor&&!data.events.some(event=>loadedEvents.has(event.id))){loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();}
-  if(Array.isArray(data.events)){try{noteEventsForToasts(data.events,more);}catch{}}
+  if(!data||!Array.isArray(data.events))throw new Error();
+  const toastEvents=!more&&toastBaselined&&data.cursor&&data.events.length&&!data.events.some(e=>validToastEvent(e)&&toastSeen.has(e.id))?await toastGapPages(data,options.signal):data.events;
+  try{noteEventsForToasts(toastEvents,more);}catch{}
   const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
   for(const event of data.events)loadedEvents.set(event.id,event);
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
