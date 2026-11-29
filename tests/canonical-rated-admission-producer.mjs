@@ -705,5 +705,32 @@ async function putPayload(env,runId,report){
  assert.equal(one(file,"SELECT watchlist FROM film_retention WHERE film_id='film:tmdb:1'"),1);
 }
 
+// AIR-734 review: a restarted slice has the snapshot, not a carried intent. A due receipt for an observation that is now a no-op is settled from the recovered input (content unproven) and does not write the Film again.
+{
+ const file=database('open');
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:1',1,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:1','tmdb','1',1,0,NULL),('film:tmdb:1','letterboxd','lb1',1,0,NULL);");
+ const env=envOf(file);
+ const item=(at,scan)=>({lid:'lb1',tmdbId:'1',watchlist:true,observedAt:at,evidence:{scanId:scan}});
+ await applyRatedAdmissionRetention(env,{event:'restart:1',retentions:[item(T,'s1')],now:()=>T});
+ const rev=Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1'"));
+ const planned=await M.planRatedAdmissionIntent(env,{event:'restart:2',retentions:[item(T2,'s2')],now:()=>T2});
+ assert.equal(planned.units.length,0);
+ assert.equal(planned.recovery.length,1);
+ const unit=planned.recovery[0];
+ const digest=await M.retentionDigest(unit.input);
+ const due='2026-11-16T12:30:00.000Z';
+ assert.equal(sqlite(file,"INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ("+q(unit.requestId)+",'film_retention','"+RATED_ADMISSION_ORIGIN+"','film','film:tmdb:1',"+q(digest)+","+rev+",2,'pending',1,"+q(due)+","+q(T)+","+q(T)+")").status,0);
+ const before=one(file,"SELECT watchlist||observed_at FROM film_retention WHERE film_id='film:tmdb:1'");
+ const out=await applyRatedAdmissionRetention(env,{event:'restart:2',retentions:[item(T2,'s2')],intent:[],now:()=>'2026-11-16T13:30:00.000Z'});
+ assert.equal(out.applied,0);assert.equal(out.noop,1);
+ assert.equal(out.units.filter(row=>row.state==='noop'&&row.id==='film:tmdb:1').length,1);
+ assert.equal(one(file,"SELECT watchlist||observed_at FROM film_retention WHERE film_id='film:tmdb:1'"),before);
+ assert.equal(one(file,"SELECT state FROM canonical_write_receipt WHERE request_id="+q(unit.requestId)),'abandoned');
+ assert.equal(one(file,"SELECT error_class FROM canonical_write_receipt WHERE request_id="+q(unit.requestId)),'content_match_unproven');
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:from',1,'"+T+"'),('film:to',1,'"+T+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:from','film:to','"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:from','letterboxd','redir',1,0,NULL);");
+ const redirected=await applyRatedAdmissionRetention(env,{event:'restart:redir',retentions:[{lid:'redir',watchlist:false,observedAt:T2}],now:()=>T2});
+ assert.ok(redirected.refusedDetail.some(row=>row.errorClass==='film_person_redirect'));
+}
+
 console.log('canonical-rated-admission-producer: ok');
 void applyFilmAdmission;void ratedAdmissionRegistry;void UNIT_CAP;void resolveExistingRetentionFilm;void RATED_ADMISSION_ORIGIN;void FILM_ADMISSION_OPERATION;void FILM_RETENTION_OPERATION;void ratedAdmissionRecord;void departedWatchlistLids;void watchlistRetentionWork;void assertRatedAdmissionAccepted;void ratedAdmissionSliceSettled;

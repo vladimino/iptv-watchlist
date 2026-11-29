@@ -377,18 +377,21 @@ export async function planRatedAdmissionIntent(env,{event,admissions=[],retentio
  const wm=watermark??await readRetentionWatermark(env);
  const classified=await classifyRetentions(env,retentions,wm);
  const noops=[];
+ const recovery=[];
  for(const item of classified.refused)refused.push({lid:item.item?.lid||item.item?.id,errorClass:item.errorClass,preflight:true});
  for(const row of classified.decided){
   if(row.absent||row.plan?.absent){absent.push(row.item?.lid||row.item?.id||null);continue;}
-  if(row.plan?.noop){noops.push(row.plan.id);continue;}
   const input={id:row.content.id,watchlist:row.content.watchlist,observedAt:row.content.observedAt,evidence:row.content.evidence,at:nowFn()};
   const digest=await retentionDigest(input);
   const target={kind:'film',id:row.content.id};
   const ev=String(event||'')+':retention:'+row.content.id;
   const requestId=await producerRequestId({origin,operation:FILM_RETENTION_OPERATION,event:ev,target,digest});
-  units.push({requestId,operation:FILM_RETENTION_OPERATION,origin,event:ev,target,input});
+  const unit={requestId,operation:FILM_RETENTION_OPERATION,origin,event:ev,target,input};
+  // A no-op is not applied (no per-Film plan, no receipt, no write). Its request identity stays available to inline reconcile: a restarted slice has no carried intent, and a due receipt for this same event is settled from this input (content unproven, or superseded) instead of `producer_replan_unavailable`.
+  if(row.plan?.noop){noops.push(row.plan.id);recovery.push(unit);continue;}
+  units.push(unit);
  }
- return {units,refused,absent,noops};
+ return {units,refused,absent,noops,recovery};
 }
 
 export async function applyRatedAdmissionRetention(env,{event,admissions=[],retentions=[],intent:previousIntent=[],now,policy=RETRY_POLICY,limit=UNIT_CAP}={}){
@@ -435,7 +438,8 @@ export async function applyRatedAdmissionRetention(env,{event,admissions=[],rete
  }
  const failedReq=new Set(outcomes.filter(item=>item.state==='failed'||item.state==='unknown').map(item=>item.requestId));
  const carry=mergeRatedAdmissionIntent(intent.filter(unit=>failedReq.has(unit.requestId)),deferred);
- const operations=ratedAdmissionRegistry(env,{intent:mergeRatedAdmissionIntent(intent,deferred),now:nowFn});
+ for(const unit of planned.recovery||[])outcomes.push({kind:unit.operation,id:unit.target.id,state:'noop',requestId:unit.requestId,receipted:false});
+ const operations=ratedAdmissionRegistry(env,{intent:mergeRatedAdmissionIntent(mergeRatedAdmissionIntent(intent,deferred),planned.recovery||[]),now:nowFn});
  let reconciled={considered:0};
  try{reconciled=await reconcileOwnOrigin(env,{origin,operations,now:nowFn,policy,limit:INLINE_RECONCILE_LIMIT});}catch(error){if(CLOSED.has(error?.code))throw error;counts.failed++;}
  const incomplete=counts.failed>0||counts.unknown>0||counts.preflightFailed>0||counts.refused>0||deferred.length>0;

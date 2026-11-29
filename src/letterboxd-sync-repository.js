@@ -37,7 +37,10 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
         const writer = effectWriters[next.effect];
         if (typeof writer !== 'function') return {drained: false, code: 'effect_writer_absent'};
         let receipt;
+        const started = Date.now();
         try { receipt = await writer(ctx, next); } catch { receipt = null; }
+        // One aggregate line per effect attempt: name, duration, and whether it finished, resumed or failed. No film ids and no payloads. Historical slots have no such split; this is what a later natural slot can be read against.
+        try { console.log(JSON.stringify({event: 'letterboxd_effect', effect: next.effect, version: next.version ?? null, ms: Date.now() - started, outcome: typeof receipt === 'string' ? 'done' : (receipt && receipt.progress ? 'resume' : 'failed')})); } catch { /* logging must not change the drain */ }
         // A long effect (the retention of a list larger than one call) answers its RESUME POINT instead of a receipt: it is kept on the pending row, and the loop continues from it while the writer says there is more.
         if (receipt && typeof receipt === 'object' && typeof receipt.progress === 'string' && receipt.progress) {
           const kept = await WatchlistD1.recordEffectAttempt(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, progress: receipt.progress}, {now, guards: g}).catch(() => null);
