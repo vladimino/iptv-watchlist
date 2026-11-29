@@ -144,7 +144,7 @@ export function evaluateDiscovery(facts, now, previous = null) {
     const baseline = open ? (time(open.metrics?.lastProgressAt) ?? time(open.firstSeenAt)) : null;
     usefulNewer = usefulAt !== null && baseline !== null && usefulAt > baseline;
     // A zero-work loop (a recorded error, or a counted `discovery_fence` collision retry) is not a legitimate wait: its own gate cannot hide it. A deferred wait of another kind (cooldown, budget backoff) keeps the gate order.
-    const loop = queue.state === 'failed' || Number(queue.fenceCollisions) > 0;
+    const loop = queue.state === 'failed' || Number(queue.fenceCollisions) > 0 || Number(queue.availabilityCollisions) > 0;
     const overdue = allowedAt && allowedAt <= now ? now - allowedAt : 0;
     const idle = lastProgress ? now - lastProgress : null;
     if (tracked && loop && idle !== null && idle >= THRESHOLDS.discoveryDegradedMs) stall = {key: 'discovery_stalled', stalledMs: Math.max(overdue, idle), allowedAt: allowedAt ? iso(allowedAt) : null};
