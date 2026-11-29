@@ -3044,6 +3044,36 @@ function renderActivity(){
  if(status)status.textContent=activityStatusText(filter,ordered,shown);
  syncActivityTail();
 }
+// AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request); `toastSeen` outlives loadedEvents resets.
+const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',taste_profile:'Обновлена модель вкуса',ratings:'Оценки',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обогащение каталога',catalog_enrichment:'Обогащение каталога'};
+const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4;
+const toastSeen=new Set(),toastQueue=[],toastActive=new Map();let toastBaselined=false;
+function toastRegion(){let region=document.getElementById('toast-region');if(!region&&document.body){region=document.createElement('div');region.id='toast-region';region.className='toast-region';region.setAttribute('role','status');region.setAttribute('aria-live','polite');document.body.appendChild(region);}return region;}
+function closeToast(id){const entry=toastActive.get(id);if(!entry)return;clearTimeout(entry.timer);toastActive.delete(id);if(entry.node&&entry.node.parentNode)entry.node.parentNode.removeChild(entry.node);pumpToasts();}
+function pumpToasts(){
+ while(toastQueue.length&&toastActive.size<TOAST_MAX_VISIBLE){
+  const event=toastQueue.shift(),region=toastRegion();if(!region)return;
+  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status],node=document.createElement('button');
+  node.type='button';node.className='toast'+(status?' toast-'+status:' toast-neutral');
+  node.innerHTML=`<span class="toast-icon" aria-hidden="true">${badge?badge.icon:'•'}</span><span class="toast-text"><strong>${escapeHTML(EVENT_TOAST_TITLES[event.type]||'Событие')}</strong>${badge?`<small>${badge.label}</small>`:''}</span>`;
+  node.setAttribute('aria-label',`${EVENT_TOAST_TITLES[event.type]||'Событие'}${badge?', '+badge.label:''}. Закрыть`);
+  node.addEventListener('click',()=>closeToast(event.id));
+  region.appendChild(node);
+  toastActive.set(event.id,{node,timer:setTimeout(()=>closeToast(event.id),TOAST_LIFETIME_MS)});
+ }
+}
+function noteEventsForToasts(events,more){
+ const fresh=[];
+ for(const event of events){
+  if(!event||typeof event.id!=='string'||toastSeen.has(event.id))continue;
+  toastSeen.add(event.id);
+  if(toastBaselined&&!more&&KNOWN_EVENT_TYPES.has(event.type))fresh.push(event);
+ }
+ if(!more)toastBaselined=true;
+ fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.id.localeCompare(b.id));
+ toastQueue.push(...fresh);
+ if(fresh.length)pumpToasts();
+}
 async function loadEvents(more=false,options={}){
  if(eventLoading)return 'busy';
  eventLoading=true;
@@ -3059,6 +3089,7 @@ async function loadEvents(more=false,options={}){
   // tab, a busy hour). Merging it would leave the events between the new page and the old list in no page the cursor will ever visit, so the list restarts from
   // the fresh page and the cursor, with a fresh prefetch budget and a fresh type search (an `exhausted` one described the old cursor); older events come back by scrolling, each exactly once.
   if(!more&&loadedEvents.size>0&&data.cursor&&!data.events.some(event=>loadedEvents.has(event.id))){loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();}
+  if(Array.isArray(data.events)){try{noteEventsForToasts(data.events,more);}catch{}}
   const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
   for(const event of data.events)loadedEvents.set(event.id,event);
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}

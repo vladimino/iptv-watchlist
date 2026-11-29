@@ -264,3 +264,12 @@ One event per terminal run row, stored as written by `tickEvent`. The client dra
 | `finished` with a missing, null, negative, non-integer counter and no known positive counter; unknown `stop`; unknown `outcome`; no `counts` or non-object `counts` | none: nothing is confirmed |
 
 `units` are committed units; `films` counts film processing steps of this run (one per step report), not distinct Films. An unknown count is shown as «неизвестно», never as 0, and `films` of one run is not summed into a chain total. **Unknown types:** the client draws only the known types; an event of any other `type` is skipped in every view and never counts as a visible match for the type search (never a date-only card), so «Все события» means every known event. Nothing is deleted from the journal.
+
+## In-app toasts for new events (AIR-707)
+
+The client shows a compact toast (top right, over the page) for each event that first appears after the first successful read of `GET /api/events` in the page's lifetime. It adds no request, endpoint, poller or producer call: `noteEventsForToasts` runs inside `loadEvents`, so it follows the existing live refresh.
+
+- **Baseline and dedup.** The first successful first-page read only records ids. A separate session-long id set (it survives `loadedEvents` resets from AIR-538, filter and screen changes) means an id toasts at most once; a repeated or updated record never toasts again. Older pages and type search add ids silently. A failed read changes nothing.
+- **Content.** The title comes from the event type, the badge from `eventPresentationStatus` (neutral when there is no confirmed outcome). Unknown types are ignored. Toasts ignore journal filters; closing one does not affect the journal.
+- **Queue.** One refresh batch is shown oldest first, newest at the bottom; at most four are visible, the rest wait in a FIFO queue. Each toast lives about 10 s from its own display; a click closes only it and the others move up. Timers are cleared on close. The region is `role="status"`, toasts are focusable buttons, and animation is off under `prefers-reduced-motion`.
+- **Delivery limit.** Delivery is best effort for an active tab. If more events arrive between refreshes than one first page holds, the events beyond that page are not toasted (they are never presented as new; they stay in the journal). In-app only: no system push while the site is closed.
