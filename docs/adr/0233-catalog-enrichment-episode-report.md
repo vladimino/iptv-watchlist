@@ -1,116 +1,120 @@
 # ADR 0233: A Catalog Enrichment user event is one logical busy episode, not one technical tick
 
 **Status:** Proposed
-**Original decision date:** not yet accepted (direction A only; Choice R below is open)
+**Original decision date:** not yet accepted (direction A and Choice R-T are selected; this text is not accepted)
 **Recorded at:** 2026-11-29
-**Approval source:** direction A recorded by the Coordinator on [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0ca64b447c109b95713fa3) («утверждаю A», 2026-11-29). That comment is not acceptance of this record. Choice R has no owner selection. Final disposition is a later Controller PR comment naming this ADR, direction A and the selected side of Choice R.
-**Related work:** [AIR-733](https://trello.com/c/CZIW9tkV). Does not change [AIR-716](https://trello.com/c/Y5KMzQrh) or [AIR-717](https://trello.com/c/JRtR6S4o). Number 0232 belongs to the earlier open PR for AIR-697 and is not used here.
+**Approval source:** direction A, [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0ca64b447c109b95713fa3). Choice R-T, recorded by the Coordinator on [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0cb89e4a17d2c12fb9a268) and on [PR #1167](https://github.com/vladimino/iptv-watchlist/pull/1167#issuecomment-7264701762). Neither comment accepts this record. Final disposition is a later Controller PR comment naming ADR 0233.
+**Related work:** [AIR-733](https://trello.com/c/CZIW9tkV). Does not change [AIR-716](https://trello.com/c/Y5KMzQrh) or [AIR-717](https://trello.com/c/JRtR6S4o). Number 0232 is the earlier AIR-697 proposal.
 **Supersedes:** None. When accepted, qualifies the user-visible half of [ADR 0211](0211-catalog-enrichment-producer.md) decision 5 and the `catalog_enrichment` row of [ADR 0230](0230-events-publication-index-in-d1.md) decision 5. Those records stay Accepted.
 **Superseded by:** None
 
 ## Context
 
-The deployed code publishes one `catalog_enrichment` event per terminal `catalog_enrichment_tick` (`tickEvent`, `deliverTicks`). A handover, a yield, a retry and an empty idle are the same notification as a real stop. On 29 Nov 2026, 22:35–22:46 Europe/Madrid, the journal showed six cards (five `handover`, one `idle`) with `units` 4, 25, 28, 11, 26 and 10. Their visible sum is 104. The 22:35 card had `failedStatements` 352 and `errors` 0. That sum is not proof the outbox held exactly those rows.
+The deployed code publishes one `catalog_enrichment` event per terminal tick. The tick insert and the terminal update are best-effort and do not share the batch that commits a Film or Person effect. The run record is one JSON object, replaced by kick, handover and settle; it is not the lease and it is not a log. The lease on `projection_run` (`catalog_enrichment`) is the write authority.
 
-The tick insert and the terminal update are best-effort. `films` on a tick is film steps, not distinct Films. The workflow writes a park or retire intent and then re-checks `hasRunnable`; `settle` can fail, so that pair is not an atomic end. `lease_held` means another owner may be writing. `handover_failed` and `lease_lost` can be resumed by `reconcile`. The Monitor already treats a parked or handed-over run as healthy and alerts an abandoned run from the record and the lease.
+On 29 Nov 2026, 22:35–22:46 Europe/Madrid, the journal showed six cards, `units` 4, 25, 28, 11, 26 and 10. The 22:35 card had `failedStatements` 352 and `errors` 0. That sum is the sum of the visible cards, not an outbox census. `films` on a tick is film steps, not distinct Films.
 
-The owner accepted direction A and rejected a clock bucket. This record is the contract for that direction. It does not implement it. Choice R is still open, so this record is not ready for final disposition.
+The owner selected direction A and Choice R-T. R-J is rejected. This record is the contract. It does not implement it.
 
 ## Decision
 
-One busy episode is the unit of user-visible reporting. Routine handover, step continuation, `generation_moved`, `yield`, `error_backoff` that the workflow resumes, a park or retire that `hasRunnable` cancels, and an empty idle or park publish nothing. Per-tick rows, budgets, fairness, cooldown and the autopilot stay. Delivery never blocks a run. No hourly job and no UI mute.
+A user-visible event is either one immutable transition or one immutable final report of a logical busy episode. Routine handover, step continuation, `generation_moved`, a resumed `yield` or `error_backoff`, a park or retire that still has runnable work, and a proven-empty idle or park publish nothing. Per-tick diagnostics, budgets, fairness, cooldown and the autopilot stay. No hourly job and no UI mute.
 
-### Admission, before effects
+### What may fail on its own
 
-An attempt is admitted by a compare-and-swap on the run record that allocates the next `attemptSeq` for the open episode, and that cas happens before the attempt's effects. The same `attemptSeq` is not allocated twice: a retry of the same run id that finds the seq already stored continues that attempt. A crash before the cas admits nothing and must not have committed effects. A crash after the cas and after committed effects, with no terminal counts, is a member with a gap.
+Effects already require D1. The episode member row is one more statement in the same leased D1 batch as the attempt's first canonical effect. If that statement fails, the batch fails and the effect does not commit. That is the same D1 dependency the effect already has, not a second store and not a reason to skip the effect while pretending the report is complete.
 
-The tick outbox remains best-effort and is not the membership list. Membership is the inclusive range of `attemptSeq` from the episode's open seq to its close seq on the run record. A member whose terminal counts are missing, or whose counters are not known whole numbers, is a gap for those fields.
+These writes stay outside that batch and may fail without undoing the effect: the best-effort tick outbox, the terminal counts on the member, and the journal put. A member with no terminal counts is a durable gap. Nothing backfills it from state rows or from a later attempt.
 
-If the reporting write cannot be made, the effect batch still commits. The episode's coverage stays `unknown`. It is not marked complete, and the attempt is not given a legacy user-event identity to compensate.
+### Admission
 
-One open episode is a partial unique index on the episode row (`state = open`). A second open insert fails and joins the open row. Close is a compare-and-swap of that row from `open` to `closed`, and it is allowed only when the cas reads a run record that already shows the boundary below: parked or retired, no successor, `hasRunnable` false, drainer lease not live. A failed `settle` does not present that record, so the close is refused and a later reconcile retries it. A causal wake that finds runnable work clears a pending close and keeps the episode open.
+`attempt_id` is the drain `runId` (instance id and round), not a field of the overwritten run record. The first leased effect batch inserts `catalog_enrichment_episode_member(attempt_id PRIMARY KEY, episode_id, lease_id, counts_json NULL)` with `ON CONFLICT DO NOTHING`, and in the same batch attaches it to the one open episode or opens one. The episode row holds `admit_seq`, incremented in that same batch. A lost reply is settled by reading the member. A retry of the same `runId` finds the same primary key.
 
-### What closes the episode
+A crash before that batch commits has no effect and no member. A crash after it commits, with `counts_json` still null, is a gap.
 
-The episode closes only on a confirmed boundary, not because an instance function returned:
+Terminal counts are written once: `UPDATE ... SET counts_json=? WHERE attempt_id=? AND lease_id=? AND counts_json IS NULL`. Only the lease that admitted the member may write them. A replay that did no new work, or a later lease, does not overwrite them and does not store zeros in their place. A null therefore stays null. Coverage cannot become "known" afterwards.
 
-1. **Quiescence.** The run record shows park or retire, `hasRunnable` is false, no successor is recorded, and the drainer lease is not live. A later wake that commits work opens a new episode.
-2. **Control stop.** The control is `paused` or not active, and the run record has retired for that reason. While the control stays there, empty reads do not open another episode.
+The tick outbox is not membership. The run record is not membership.
 
-`lease_held` does not close. `handover_failed` and `lease_lost` do not close while `reconcile` can still resume an owner. A sustained abandonment with runnable work stays an open episode; the existing Monitor abandoned-run fact is the alert. The autopilot is unchanged.
+### Close
 
-An empty episode (no committed units and no warning or error class, coverage known) publishes nothing.
+Close is one D1 batch, not a `hasRunnable` read taken earlier. It updates the episode from `open` to `closed` only when all of the following are true in that batch:
 
-### Completeness of the final report
+- the episode revision and `admit_seq` still equal the values the batch read, so an admission that landed after the read changes `admit_seq` and the close matches nothing;
+- the runnable predicate is false in the same batch (a kick that only sends a workflow event does not hide runnable rows);
+- the run record shows park or retire, or the control is paused or inactive, and it names no successor;
+- the drainer lease is not live.
 
-The final report is always owed when an episode that published, or that has committed units or a warning or error class, reaches a confirmed close. It is immutable. It is not replaced.
+The same batch inserts the owed final report with `ON CONFLICT DO NOTHING`. A lost reply is settled by reading the closed episode and that report row. A second final is not created.
 
-- A gap makes `units`, `filmSteps`, `errors`, `failedStatements` and `bySource` unknown. A partial sum is not the total. Unknown is not zero, so it neither raises nor clears a class.
-- With no gap, `units` is the sum of committed units and `filmSteps` is the sum of per-tick `films`. There is no `films` field on an episode report. `filmSteps` is not a count of distinct Films.
-- `failedStatements` and `errors` stay separate. The 104 figure is the illustration of six visible cards, not a measured outbox total.
+Work still runnable at that statement stays in the open episode: the close does not commit, and the next effect joins the same episode. Work that becomes runnable after the close commits opens a new episode, because the partial unique index no longer has an open row. A member insert whose `admit_seq` update matches nothing does not attach to the closed episode; it opens the next one. An attempt is never in both and never in neither once its effect batch has committed.
 
-Cumulative counters describe the episode. They are not a current incident flag. A class is a transition (below), not the result of subtracting two sums.
+`lease_held`, `handover_failed` and `lease_lost` do not close the episode. Reconcile may still resume an owner. The Monitor remains the alert for an abandoned run.
 
-### Choice R, open: how a meaningful transition is shown
+`reconcile` already returns immediately when the control is inactive and when nothing is runnable, after a best-effort `deliverTicks`. The implementation adds the close batch and the delivery of owed episode reports to those two paths, before the return. It does not add a scheduler. Delivery stays retryable and never blocks a drain.
 
-A meaningful transition is the first time a class becomes true, or a recovery (the class is no longer true at a later confirmed observation). Classes are `sql_warning` (known `failedStatements` > 0), `enrichment_error` (known `errors` > 0) and `control_stop`. Repeating the same class on later ticks publishes nothing. The final report is still owed either way.
+### Empty, unknown, final
 
-The 29 Nov shape, told as a contract example: the first tick has 4 units and a SQL warning; later ticks add 100 units and the warning counters stay positive; the episode then quiesces.
+Empty means every member has known counts and the sums of `units`, `errors` and `failedStatements` are zero, and no transition was owed. That episode publishes nothing, including on a control stop. A second close does not publish an empty report.
 
-- **R-T, distinct immutable events (executor recommendation).** The warning is its own id, frozen at that observation, with the counters known then (or unknown if that member is a gap). The final report is a second id, `report: final`, with the cumulative totals (104 units only if every member is known) and the warning still recorded because the cumulative counter did not go to zero. Each id toasts once under the current AIR-707 rule. A later error, and a recovery, are further ids, so each is announced. Nothing is replaced, so [ADR 0230](0230-events-publication-index-in-d1.md) decision 6 is not used for these reports.
-- **R-J, one id, versioned replacement, journal only after the first toast.** The same episode id is replaced in order. Each owed revision is stored on the report row before the put. Delivery of revision N is complete only when the payload read back is that revision and, in new mode, the index row is read back. A stale writer loses the compare-and-swap. The first publication toasts; a replacement does not ([ADR 0230](0230-events-publication-index-in-d1.md) decision 6 keeps the first visible time; AIR-707 dedups by id). In the example the 4-unit warning toasts and the 104-unit final updates the card without a second toast. A later error or a recovery on that same id also does not toast.
+A member with null counts is not empty. The final report is owed and the affected totals are unknown. Unknown is not zero. A later attempt cannot fill the gap.
 
-R-J hides a later error and a recovery from the toast. That is a product choice, not a default. This record does not select R-T or R-J. Final disposition waits for that selection.
+The final id is `ceep-<episode>-final`. It is immutable. Its totals are the write-once counts of every member. A gap makes `units`, `filmSteps`, `errors`, `failedStatements` and `bySource` unknown. With no gap, `units` is the sum of committed units and `filmSteps` is the sum of per-tick `films`. There is no `films` field. `filmSteps` is not a count of distinct Films. `failedStatements` and `errors` stay separate. The visible 104 is an illustration, not a measured total.
 
-### Payload the renderer must accept
+### Transitions (R-T)
 
-Episode reports add `report` (`transition` or `final`), optional `transition` (`sql_warning`, `enrichment_error`, `recovery`, `control_stop`), and `counts.filmSteps`. A count is a whole number or JSON `null` (unknown). Legacy stored events have no `report` and keep `counts.films`; the renderer keeps today's card for those. An episode report with `report: final` uses the existing badge table on `errors` and `failedStatements`. A transition uses a warning or error badge for those two classes, and a neutral line for `recovery` that names the class that cleared. Unknown stays «неизвестно», never 0.
+An incident is a row of the episode, one per class, not a reading of each tick and not a timer. Classes are `sql_warning` (known `failedStatements` > 0) and `enrichment_error` (known `errors` > 0).
 
-### Publication, both modes
+The incident opens when a write-once count first shows that class and the episode has no open incident of that class. The transition id is `ceep-<episode>-<class>-1`. The same id is reused on replay and on a lost reply. Later ticks of the same episode do not open another incident of that class, whether their own counter is positive or zero. A tick that alternates does not publish and does not recover.
 
-The report row is inserted when the report becomes owed, and `pub_mode` is frozen on that insert, before any put. It is not recomputed. Null mode is legacy for identities that already had no mode; a new episode report takes the mode the shared publication rules give a new identity at its creation.
+Recovery is a different id, `ceep-<episode>-<class>-recovered`, owed in the close batch only when the close is quiescence (not a control stop), the incident is open, and every member's counter for that class is known. The final report still carries the historical sum, so a recovery does not erase the warning from the totals. Unknown does not recover. A control stop does not recover. Recurrence is a new episode, not a second generation inside the one that just closed.
 
-- **New mode.** The shared function of [ADR 0230](0230-events-publication-index-in-d1.md) decision 2: payload at `events/pub/<id>.json`, then the index insert, then a read-back of the row. Only that read-back is publication. The payload `at` is the occurrence time. The API `at` is `published_at`. An object already present at the key is not publication.
-- **Legacy mode.** The key is the existing `events/items/` layout from the occurrence time frozen on the row, not from the clock at retry. A retry uses that frozen key. Finding the object is delivery only for legacy mode.
+The final badge uses the cumulative counters when they are known (a positive `failedStatements` stays a warning) and no badge when they are unknown. A transition badge is warning or error. A recovery is a neutral line that names the class.
 
-A crash after the put and before the index insert leaves the report owed. The same row retries. AIR-716 is not extended: it keeps the shared writer and the tick column. Episode rows are the publication identity for this type once this record is implemented. Tick rows admitted below are not.
+### Payload and publication
+
+Episode reports live in `catalog_enrichment_episode_report`, one row per owed id, separate from the one open episode. The row is inserted when the report is owed. `pub_mode` is frozen on that insert, before any put.
+
+- **New mode.** The shared function of [ADR 0230](0230-events-publication-index-in-d1.md) decision 2: payload at `events/pub/<id>.json`, then the index insert, then a read-back of the row. Only the read-back is publication. Payload `at` is the occurrence time. The API `at` is `published_at`. An object already stored at the key is not publication.
+- **Legacy mode.** The key is the existing `events/items/` layout from the occurrence time frozen on the report row. A retry uses that frozen time, not the clock. Finding the object is delivery only in legacy mode.
+
+A put that lands without the index read-back stays owed. AIR-716 is not extended. Tick rows are not the publication identity of an episode report.
+
+The payload adds `report` (`transition` or `final`), optional `transition` (`sql_warning`, `enrichment_error`, `recovery`) and `counts.filmSteps` (a whole number or `null`). Legacy stored events have no `report` and keep `counts.films`. The renderer keeps today's card for those.
 
 ### Who still emits a per-tick event
 
-`emission` is frozen on the tick row at its insert.
+`emission` is frozen on the tick row at insert. Null means the row was admitted by code that does not know episodes, including an invocation already running. That identity stays owed and is delivered as a tick event. It is not rewritten.
 
-- Rows already stored, and an in-flight invocation that does not know episodes, keep `emission` null. Null means the identity is already owed as a tick event. Those deliveries complete. They are not rewritten.
-- After the episode-admission gate, every new tick insert sets `emission` to `member`. A `member` tick is never a user event, including an empty or technical tick. It is not left null.
-
-The gate is a separate owner step from this record and from the ADR 0230 activation flag. Before the gate, production stays one event per terminal tick.
+The admission gate turns on only when no pre-gate invocation is still live: no live drainer lease and no workflow instance started by the older build. Until that proof, new code does not open an episode and does not treat missing tick rows as complete coverage. After the gate, every new tick insert sets `emission=member`. A `member` tick is never a user event.
 
 ### Rollback
 
-After the first `member` tick or the first episode report row, a binary that publishes every terminal tick is unsupported: it would emit member ticks and leave owed episode reports unfinished. A supported rollback is a producer, reader and drainer that still honour `emission` and finish owed episode reports. Turning the gate off stops new episode admissions only. Rows already admitted keep their frozen eligibility.
+After the first `member` tick, the first episode row or the first episode report, a binary that publishes every terminal tick is unsupported. Supported rollback is a producer, reader and drainer that still honour `emission`, close an open episode that has reached a boundary, and finish owed reports. Those drains are a precondition, not a hope that inserted rows will be noticed later. Turning the gate off stops new admissions only. Frozen eligibility does not change.
 
 ## Alternatives considered
 
-- **Clock aggregate.** Rejected by the owner on 29 Nov 2026.
-- **Client mute of tick events.** Rejected on the card.
-- **Sum the tick rows that happen to exist.** Rejected. The terminal write is best-effort.
-- **Close when the instance returns `lease_held`, `handover_failed` or `lease_lost`.** Rejected here. Those returns are not a confirmed end, and reconcile may resume.
-- **R-J as a silent default.** Not selected. See Choice R.
+- **Clock aggregate.** Rejected by the owner with direction A.
+- **Client mute.** Rejected on the card.
+- **R-J, one id replaced in place.** Rejected by the owner with R-T. A replacement would not toast a later error or a recovery.
+- **Sum the tick rows that exist, or store the episode on the run record.** Rejected. The terminal tick write is best-effort, and the run record is overwritten.
+- **Treat a zero tick after a positive tick as recovery.** Rejected. It republishes on every alternation. The historical total would also be cleared, which the final report must not do.
 
 ## Consequences
 
-A handover chain becomes one final report, plus the transition events Choice R allows. A long drain stays out of the journal until a transition or the close; the Monitor stays the liveness surface. A gap makes the totals unknown. The implementation needs the episode row, the attempt sequence on the run record, and the frozen `emission` value. Until that slice is deployed and the gate is on, the deployed topology is unchanged.
+The 29 Nov shape, once the members are known, is one warning transition and one final report whose totals include the historical `failedStatements`. A recovery is a third event only when quiescence confirms the class, and the final still shows the historical total. A gap leaves the totals unknown for good. The extra statement sits in the effect batch the drain already runs. Journal delivery stays best-effort. Until the gate is on, the deployed path is unchanged.
 
 ## Recovery and migration boundary
 
-This pull request is documentation. It applies no migration and writes nothing in production. The migration file, the gate and the implementation are later slices, each with its own authorization. Code rollback does not delete journal objects.
+This pull request is documentation. The tables, the `emission` value, the reconcile change and the gate are later slices. Each migration apply and the gate are their own authorization. This record authorizes none of them. Code rollback does not delete journal objects.
 
 ## Evidence
 
-- **Original decision:** direction A, [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0ca64b447c109b95713fa3). Choice R: not selected. Final disposition: not recorded.
+- **Original decision:** direction A and R-T, links above. Final disposition of this text: not recorded.
 - **Implementation:** not started.
-- **Dated verification:** not recorded. The later offline fixture covers the six-card illustration, a missing tick insert, a crash after a committed effect, a missing terminal, a replayed run id, unknown counters, a failed `settle`, `lease_held` leaving the episode open, `handover_failed` resumed by reconcile, a `member` tick that must not publish, an already-owed null-emission tick that still publishes, a lost put before the index read-back, and both sides of Choice R.
+- **Dated verification:** not recorded. The later fixture covers a lost effect-batch reply, a null `counts_json` that a replay must not fill, a close racing a new admission, a kick that does not edit the run record, reconcile while inactive and while nothing is runnable, alternating `failedStatements`, a control stop with a proven zero, a `member` tick that must not publish, and a pre-gate invocation still live.
 - **Uncertainty:** the six cards are a journal read, not an outbox census.
 
 ## Follow-ups
 
-The owner selects Choice R before final disposition. Implementation, migration and the admission gate stay separate from [AIR-716](https://trello.com/c/Y5KMzQrh) and [AIR-717](https://trello.com/c/JRtR6S4o).
+Implementation, the migration and the admission gate stay separate from [AIR-716](https://trello.com/c/Y5KMzQrh) and [AIR-717](https://trello.com/c/JRtR6S4o). Acceptance of this record does not authorize them.
