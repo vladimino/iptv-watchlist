@@ -3053,12 +3053,25 @@ function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
  switch(event.type){
   case 'started':case 'unstarted':{const f=event.film&&typeof event.film==='object'?event.film:{},t=text(f.title);return t?t+(f.year?` (${f.year})`:''):'';}
-  case 'watchlist':{const a=Array.isArray(event.added)?event.added.length:0,r=Array.isArray(event.removed)?event.removed.length:0;return a||r?[a?`добавлено ${a}`:'',r?`удалено ${r}`:''].filter(Boolean).join(', '):(event.baseline?'исходный список':'состав без изменений');}
+  case 'watchlist':{if(!Array.isArray(event.added)&&!Array.isArray(event.removed))return '';const a=Array.isArray(event.added)?event.added.length:0,r=Array.isArray(event.removed)?event.removed.length:0;return a||r?[a?`добавлено ${a}`:'',r?`удалено ${r}`:''].filter(Boolean).join(', '):(event.baseline?'исходный список':'состав без изменений');}
   case 'epg':return int(event.films)?`фильмов с показами: ${event.films}`:'';
-  case 'enrichment':{const d=event.delta&&typeof event.delta==='object'?event.delta:event,added=d.added??d.created,updated=d.updated??d.recalculated,failed=d.failed;if(['started','resumed'].includes(event.stage))return event.stage==='resumed'?'продолжены':'запущены';return [int(added)&&added?`новых ${added}`:'',int(updated)&&updated?`пересчитано ${updated}`:'',int(failed)&&failed?`не удалось ${failed}`:''].filter(Boolean).join(', ')||'очередь проверена';}
-  case 'discovery':return event.kind==='report_failed'?'отчёт за час не сформирован':event.kind==='hour'?'отчёт за час':'';
+  case 'enrichment':{
+   if(event.presentation==='batch_v2_skipped')return event.reason==='already_running'?'запуск пропущен: уже выполняется':'запуск пропущен';
+   if(['started','resumed'].includes(event.stage))return event.stage==='resumed'?'продолжены':'запущены';
+   const d=event.delta&&typeof event.delta==='object'?event.delta:event,added=d.added??d.created,updated=d.updated??d.recalculated,failed=d.failed,counted=[added,updated,failed].some(int);
+   const parts=[int(added)&&added?`новых ${added}`:'',int(updated)&&updated?`пересчитано ${updated}`:'',int(failed)&&failed?`не удалось ${failed}`:''].filter(Boolean);
+   return parts.length?parts.join(', '):(counted&&['complete','completed'].includes(event.stage)?'очередь проверена':'');
+  }
+  case 'discovery':return event.kind==='report_failed'?(event.reason==='epg_priority'?'приостановлен на время обновления программы':'отчёт за час не удалось сформировать'):event.kind==='hour'?'отчёт за час':'';
   case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
-  case 'catalog_enrichment':return text(event.stage||event.outcome);
+  case 'catalog_enrichment':{
+   const counts=event.counts&&typeof event.counts==='object'?event.counts:{},stops={handover:'обработан пакет',idle:'работы нет',parked:'остальное отложено',yield:'уступило публикации программы',paused:'приостановлено',error_backoff:'остановлено из-за ошибок',error:'запуск завершился ошибкой',not_active:'управление неактивно'};
+   return [stops[event.stop]||'',int(counts.units)?`единиц: ${counts.units}`:'',int(counts.errors)&&counts.errors>0?`ошибок: ${counts.errors}`:''].filter(Boolean).join(', ');
+  }
+  case 'canonical_producer':{
+   const failed=int(event.failed)?event.failed:null,open=int(event.openResults)?event.openResults:null,head={passed:failed>0?'завершено с ошибками':failed===0&&open===0?'завершено':'завершено, итог не подтверждён',stopped:'остановлено',held:'нужно решение владельца',superseded:'вышла новая программа'}[event.outcome]||'';
+   return [head,int(event.processed)&&event.runRecorded!==false?`обработано: ${event.processed}`:'',failed?`ошибок: ${failed}`:''].filter(Boolean).join(', ');
+  }
   default:return '';
  }
 }
@@ -3089,18 +3102,35 @@ function pumpToasts(){
  }
 }
 function validToastEvent(event){return !!event&&typeof event==='object'&&typeof event.id==='string'&&event.id!==''&&typeof event.type==='string';}
-// A first page that shares no id with what the session has seen means more events arrived than one page holds. The older pages are then read through the same cursor
-// (at most TOAST_GAP_MAX_PAGES, only on that path) until a seen id turns up; a read failure fails the whole refresh, so nothing is recorded and the next refresh retries.
-async function toastGapPages(data,signal){
- const events=[...data.events];let cursor=data.cursor;
- for(let page=1;page<TOAST_GAP_MAX_PAGES&&cursor&&!events.some(e=>validToastEvent(e)&&toastSeen.has(e.id));page++){
+// Everything below `toastPlan` only READS; loadEvents commits journal state first and toast state last, so a failed read changes nothing.
+// A first page that shares no seen id means more events arrived than one page holds. The older pages are then read through the same cursor, in order, and the scan stops at the
+// first seen id: that id and everything after it is archive, never new. The scan reads at most TOAST_GAP_MAX_PAGES pages per refresh; when it ends before reaching a seen id
+// `toastPendingCursor` keeps the place and the next refresh (ordinary or not) continues from it, so a long gap is delivered over several refreshes instead of being dropped.
+let toastPendingCursor=null;
+async function toastScan(events,cursor,signal){
+ const found=[];let pages=0;
+ for(;;){
+  for(const event of events){
+   if(validToastEvent(event)&&toastSeen.has(event.id))return {events:found,pending:null};
+   found.push(event);
+  }
+  pages++;
+  if(!cursor)return {events:found,pending:null};
+  if(pages>=TOAST_GAP_MAX_PAGES)return {events:found,pending:cursor};
   const response=await fetch('/api/events?cursor='+encodeURIComponent(cursor),signal?{signal}:undefined);
   if(!response.ok)throw new Error();
   const next=await response.json();
   if(!next||!Array.isArray(next.events))throw new Error();
-  events.push(...next.events);cursor=next.cursor;
+  events=next.events.filter(e=>e&&typeof e==='object');cursor=next.cursor;
  }
- return events;
+}
+async function toastPlan(data,more,signal){
+ if(more)return {events:data.events,pending:toastPendingCursor};
+ if(!toastBaselined)return {events:data.events,pending:null};
+ const noSeen=data.cursor&&data.events.length&&!data.events.some(e=>validToastEvent(e)&&toastSeen.has(e.id));
+ if(noSeen){const scan=await toastScan(data.events,data.cursor,signal);return {events:scan.events,pending:scan.pending};}
+ if(toastPendingCursor){const scan=await toastScan([],toastPendingCursor,signal);return {events:[...data.events,...scan.events],pending:scan.pending};}
+ return {events:data.events,pending:null};
 }
 function noteEventsForToasts(events,more){
  const fresh=[];
@@ -3126,16 +3156,17 @@ async function loadEvents(more=false,options={}){
   const response=await fetch('/api/events'+(cursor?'?cursor='+encodeURIComponent(cursor):''),options.signal?{signal:options.signal}:undefined);
   if(!response.ok)throw new Error();
   const data=await response.json();
+  if(!data||!Array.isArray(data.events))throw new Error();
+  data.events=data.events.filter(e=>e&&typeof e==='object'&&typeof e.id==='string');
+  const plan=await toastPlan(data,more,options.signal);
   // AIR-538: a background refresh of the first page that shares no event with what is already loaded means more events arrived than one page holds (a sleeping
   // tab, a busy hour). Merging it would leave the events between the new page and the old list in no page the cursor will ever visit, so the list restarts from
   // the fresh page and the cursor, with a fresh prefetch budget and a fresh type search (an `exhausted` one described the old cursor); older events come back by scrolling, each exactly once.
   if(!more&&loadedEvents.size>0&&data.cursor&&!data.events.some(event=>loadedEvents.has(event.id))){loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();}
-  if(!data||!Array.isArray(data.events))throw new Error();
-  const toastEvents=!more&&toastBaselined&&data.cursor&&data.events.length&&!data.events.some(e=>validToastEvent(e)&&toastSeen.has(e.id))?await toastGapPages(data,options.signal):data.events;
-  try{noteEventsForToasts(toastEvents,more);}catch{}
   const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
   for(const event of data.events)loadedEvents.set(event.id,event);
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
+  try{noteEventsForToasts(plan.events,more);toastPendingCursor=plan.pending;}catch{}
   if(more&&cursor){
    // A cursor that was already requested, or that comes back unchanged, is not progress: the scroll stops and offers the retry. The type search keeps its own check.
    eventPaging.seen.add(cursor);

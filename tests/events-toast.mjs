@@ -4,6 +4,8 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
 const src = fs.readFileSync('public/app.js', 'utf8');
+const grab = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+const production = grab('const EVENT_STATUS_BADGES', 'function eventResultFrom') + grab('const PRESENTATION_ERROR_CODES', 'function eventMatchesResult') + src.match(/^const NORMAL_RUN_REASONS=.*$/m)[0];
 const block = src.slice(src.indexOf('// AIR-707'), src.indexOf('function initFilmCompare('));
 const css = fs.readFileSync('public/styles.css', 'utf8');
 assert.match(css, /\.toast-region\{position:fixed;top:12px;right:12px/);
@@ -19,9 +21,7 @@ const ctx = {
   setTimeout: (f, ms) => {timers.set(++tid, {f, at: now + ms}); return tid;}, clearTimeout: id => timers.delete(id),
   fetch: async url => {requests.push(url); const next = script.shift(); if (!next || next === 'fail') return {ok: false}; return {ok: true, json: async () => next};},
   escapeHTML: v => String(v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])),
-  KNOWN_EVENT_TYPES: new Set(['epg', 'watchlist', 'started', 'unstarted', 'enrichment', 'ratings', 'catalog_enrichment', 'canonical_producer']),
-  EVENT_STATUS_BADGES: {success: {label: 'Успех', icon: '✓'}, error: {label: 'Ошибка', icon: '✕'}},
-  eventPresentationStatus: e => e.type === 'ratings' ? null : e.bad ? 'error' : 'success',
+  KNOWN_EVENT_TYPES: new Set(['epg', 'watchlist', 'started', 'unstarted', 'enrichment', 'ratings', 'catalog_enrichment', 'canonical_producer', 'discovery']),
   // loadEvents' own collaborators
   eventLoading: false, eventLoadingMore: false, eventCursor: null, eventsReady: false, activityNote: '', eventsScreen: false, loadedEvents: new Map(),
   eventPaging: {error: null, stuck: false, seen: new Set()}, eventSearch: {controller: null, state: 'idle'},
@@ -29,8 +29,8 @@ const ctx = {
 };
 let renders = 0;
 vm.createContext(ctx);
-vm.runInContext(block + '\nthis.api={loadEvents,toastQueue,toastActive};', ctx);
-const {loadEvents, toastQueue, toastActive} = ctx.api;
+vm.runInContext(production + '\n' + block + '\nthis.api={loadEvents,toastQueue,toastActive,eventToastDetail,pending:()=>toastPendingCursor,seen:toastSeen};', ctx);
+const {loadEvents, toastQueue, toastActive, eventToastDetail, pending, seen} = ctx.api;
 const advance = ms => {now += ms; for (const [id, t] of [...timers]) if (t.at <= now) {timers.delete(id); t.f();}};
 const ev = (id, at, type = 'epg', extra = {}) => ({id, at: new Date(at).toISOString(), type, ...extra});
 const page = (events, cursor = null) => ({events, cursor});
@@ -100,6 +100,63 @@ assert.equal(region.children.length, 0);
 await refresh(page([ev('m2', 31000), ev('m1', 30000), ev('e', 10000)]));
 assert.equal(region.children.length, 2, 'missed events appear on recovery');
 advance(10000);
+
+// Summaries come from the journal's own fields; unknown outcomes stay honest.
+const d = (e) => eventToastDetail({at: 'x', id: 'i', ...e});
+assert.equal(d({type: 'enrichment', presentation: 'batch_v2_skipped', reason: 'already_running'}), 'запуск пропущен: уже выполняется');
+assert.equal(d({type: 'enrichment', presentation: 'batch_v2_skipped', reason: 'catalog_held'}), 'запуск пропущен');
+assert.equal(d({type: 'enrichment', stage: 'complete', delta: {added: 0, updated: 0, failed: 0}}), 'очередь проверена');
+assert.equal(d({type: 'enrichment', stage: 'partial'}), '', 'no counts, no invented progress');
+assert.equal(d({type: 'discovery', kind: 'report_failed', reason: 'epg_priority'}), 'приостановлен на время обновления программы');
+assert.equal(d({type: 'discovery', kind: 'report_failed', status: 'failed'}), 'отчёт за час не удалось сформировать');
+assert.equal(d({type: 'catalog_enrichment', outcome: 'finished', stop: 'handover', counts: {units: 7, errors: 0}}), 'обработан пакет, единиц: 7');
+assert.equal(d({type: 'catalog_enrichment', outcome: 'finished', stop: 'weird'}), '', 'no raw codes');
+assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 0, openResults: 0, processed: 12}), 'завершено, обработано: 12');
+assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 2, openResults: 0, processed: 12}), 'завершено с ошибками, обработано: 12, ошибок: 2');
+assert.equal(d({type: 'canonical_producer', outcome: 'held'}), 'нужно решение владельца');
+assert.equal(d({type: 'watchlist'}), '', 'missing arrays are not an unchanged composition');
+assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав без изменений');
+// The badge comes from the production classification.
+await refresh(page([ev('cp', 40000, 'canonical_producer', {outcome: 'stopped', reason: 'storage_error'}), ev('cq', 39000, 'enrichment', {stage: 'complete', delta: {added: 1, updated: 0, failed: 0}}), ev('e', 10000)]));
+assert.equal(region.children.length, 2);
+assert.match(region.children[0].innerHTML, /Успех/, 'complete enrichment is a success (oldest first)');
+assert.match(region.children[1].attrs['aria-label'], /Обогащение: производитель/);
+advance(10000);
+
+// Cap and continuation: 14 new events, pages of two, five pages per refresh; the rest is read by the next refresh and stops at the seen boundary.
+{
+  const mk = n => ev('z' + n, 100000 + n);
+  const pages = []; for (let n = 14; n >= 1; n -= 2) pages.push([mk(n), mk(n - 1)]);
+  requests.length = 0; const seenBefore = seen.size;
+  script = [page(pages[0], 'p1'), page(pages[1], 'p2'), page(pages[2], 'p3'), page(pages[3], 'p4'), page(pages[4], 'p5')];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.equal(requests.length, 5, 'first page plus four more');
+  assert.equal(pending(), 'p5', 'the unread gap keeps its place');
+  assert.equal(seen.size - seenBefore, 10);
+  requests.length = 0;
+  script = [page(pages[0], 'p1'), page(pages[5], 'p6'), page(pages[6], 'p7'), page([ev('e', 10000), ev('archive-1', 5)], null)];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.deepEqual(requests, ['/api/events', '/api/events?cursor=p5', '/api/events?cursor=p6', '/api/events?cursor=p7']);
+  assert.equal(pending(), null, 'the gap is closed');
+  assert.equal(seen.size - seenBefore, 14, 'all fourteen delivered, no more');
+  assert.ok(!seen.has('archive-1'), 'the archive after the boundary is not delivered');
+  toastQueue.length = 0; for (let i = 0; i < 6; i++) advance(10000);
+}
+
+// A failed gap read changes nothing: journal, cursor, render and dedup stay; the retry delivers.
+{
+  ctx.loadedEvents.clear(); ctx.loadedEvents.set('keep', ev('keep', 1)); ctx.eventCursor = 'old-cursor';
+  const size = seen.size, rendersBefore = renders;
+  script = [page([ev('q2', 200002), ev('q1', 200001)], 'qc'), 'fail'];
+  assert.equal(await loadEvents(false, {quiet: true}), false);
+  assert.deepEqual([...ctx.loadedEvents.keys()], ['keep'], 'journal untouched');
+  assert.equal(ctx.eventCursor, 'old-cursor'); assert.equal(renders, rendersBefore); assert.equal(seen.size, size);
+  assert.equal(region.children.length, 0);
+  script = [page([ev('q2', 200002), ev('q1', 200001)], 'qc'), page([ev('e', 10000)], null)];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.equal(region.children.length, 2); assert.ok(ctx.loadedEvents.has('q2'));
+  advance(10000);
+}
 
 // Rendering of the journal is untouched by toasts; a malformed body fails the read.
 const before = renders;
