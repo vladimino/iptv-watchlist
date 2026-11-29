@@ -39,9 +39,11 @@ const asQuery=db=>async(sql,params)=>(await db.prepare(sql).bind(...params).all(
  assert.equal(c.holders.secondPointerDifferentBodyHash,1);
  assert.equal(c.holders.filmsByHolderSpellings.several,1);assert.equal(c.holders.filmsByHolderSpellings.one,1);assert.equal(c.holders.filmsByHolderSpellings.none,1);
  assert.equal(c.singleHolderWithQueuedOtherSpelling,1);
- assert.equal(c.seeds.filmsAllSeedsPresent+c.seeds.filmsSomeSeedAbsent+c.seeds.filmsNoSeedPresent,3);
+ assert.equal(c.seeds.filmsAllSeedsPresent+c.seeds.filmsSomeSeedAbsent+c.seeds.filmsNoSeedPresent+c.seeds.filmsUnproven,3);
  assert.equal(c.seeds.filmsSomeSeedAbsent,1);
- assert.equal(c.seeds.filmsWithUnresolvedCandidates,1);
+ assert.equal(c.seeds.filmsWithUnresolvedOrUnknownCandidates,1);
+ assert.equal(c.decision.population.includes('not eligibleEnrichmentFilms'),true);
+ assert.ok(c.decision.intersections.admissionOnly?.two?.someSeedAbsent||c.decision.intersections.both);
  assert.equal(c.keys.bySource.catalog,2);
  assert.equal(out.basis.link.state,'ok');
  assert.match(out.completeness.linkIndex,/NOT read/);
@@ -53,12 +55,14 @@ const asQuery=db=>async(sql,params)=>(await db.prepare(sql).bind(...params).all(
 for(const link of ['absent','bad']){
  const out=await runCensus({query:asQuery(world({link})),scriptSha256:'t'});
  assert.notEqual(out.basis.link.state,'ok');
- assert.equal(out.counts.seeds.filmsAllSeedsPresent,0);
- assert.match(out.completeness.linkIndex,/unknown/);
+ assert.equal(out.counts.seeds.filmsAllSeedsPresent,null);
+ assert.equal(out.counts.decision.intersections,null);
+ assert.match(out.completeness.linkIndex,/null/);
 }
 {
  const out=await runCensus({query:asQuery(world({queue:{}})),scriptSha256:'t'});
- assert.equal(out.counts.queue.pendingKeys,0);
+ assert.equal(out.counts.queue.verified,false);
+ assert.equal(out.counts.queue.pendingKeys,null);
 }
 // 3. The transport boundary: not on the allowlist, a write, a second statement, budgets.
 {
@@ -66,6 +70,10 @@ for(const link of ['absent','bad']){
  await assert.rejects(runCensus({query:q,budget:{statements:3}}),/budget/);
  await assert.rejects(runCensus({query:q,budget:{rows:1}}),/budget/);
  await assert.rejects(runCensus({query:q,clock:(()=>{let t=0;return()=>t+=100000;})(),budget:{wallMs:50000}}),/budget/);
+ let calls=0;
+ await assert.rejects(runCensus({query:async()=>{calls++;if(calls===1)throw new CensusError('reader refused',2);return [{mode:'d1',cutover:'open',generation:1}];}}),/reader refused/);
+ assert.equal(calls,1);
+ await assert.rejects(runCensus({query:async()=>({rows:[{mode:'d1',cutover:'open',generation:1}],rowsRead:400001}),budget:{rows:1000}}),/crossed/);
 }
 // 4. Non-progress paging.
 {
@@ -75,15 +83,17 @@ for(const link of ['absent','bad']){
 }
 // 5. restQuery demands exactly one successful result with zero-write accounting.
 {
- const mk=(body,ok=true)=>restQuery({accountId:'a'.repeat(32),apiToken:'t',databaseId:'d',fetchImpl:async()=>({ok,status:ok?200:500,json:async()=>body})});
+ const allow=new Map([[sha('SELECT 1'),null]]);
+ const mk=(body,ok=true)=>restQuery({accountId:'a'.repeat(32),apiToken:'t',databaseId:'d',allowlist:allow,fetchImpl:async()=>({ok,status:ok?200:500,json:async()=>body})});
  const meta={changed_db:false,rows_written:0,rows_read:3};
  assert.deepEqual(await mk({success:true,result:[{success:true,results:[{a:1}],meta}]})('SELECT 1'),{rows:[{a:1}],rowsRead:3});
+ await assert.rejects(restQuery({accountId:'a'.repeat(32),apiToken:'t',databaseId:'d',allowlist:allow,fetchImpl:async()=>({ok:true,status:200,json:async()=>({success:true,result:[{success:true,results:[],meta}]})})})('DELETE FROM film'),/allowlist/);
  for(const bad of [
   {success:true,result:[]},{success:true,result:[{results:[],meta},{results:[],meta}]},{success:true,result:[{results:null,meta}]},
-  {success:true,result:[{results:[],meta:{changed_db:false,rows_read:1}}]},{success:true,result:[{results:[],meta:{changed_db:true,rows_written:0,rows_read:1}}]},
+  {success:true,result:[{results:[],meta:{changed_db:false,rows_read:1}}]},{success:true,result:[{success:true,results:[],meta:{changed_db:false,rows_read:1.5}}]},{success:true,result:[{results:[],meta}]},
   {success:true,result:[{results:[],meta:{changed_db:false,rows_written:0}}]},{success:false,result:[{results:[],meta}]},
  ])await assert.rejects(mk(bad)('SELECT 1',['secret-param']),e=>e instanceof CensusError&&!/secret-param|SELECT 1/.test(e.message));
- await assert.rejects(restQuery({accountId:'a',apiToken:'t',databaseId:'d',timeoutMs:5,fetchImpl:(u,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new Error('aborted'))))})('SELECT 1'),/timed out/);
+ await assert.rejects(restQuery({accountId:'a',apiToken:'t',databaseId:'d',timeoutMs:5,allowlist:allow,fetchImpl:(u,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new Error('aborted'))))})('SELECT 1'),/timed out/);
 }
 // 6. Markers that move during the read make the cut inconclusive.
 {
@@ -103,14 +113,17 @@ for(const link of ['absent','bad']){
  const env={D1_BACKFILL_ACCOUNT_ID:'a'.repeat(32),D1_BACKFILL_API_TOKEN:'t',D1_BACKFILL_DATABASE_ID:'0'.repeat(8)+'-0000-0000-0000-'+'0'.repeat(12)};
  const run=async argv=>{process.exitCode=0;const errors=[];const orig=console.error;console.error=m=>errors.push(m);try{await main(argv,{env,fetchImpl});}finally{console.error=orig;}const code=process.exitCode;process.exitCode=0;return {code,errors};};
  const self=sha(fs.readFileSync('scripts/prediction-alias-census.mjs','utf8'));
- let r=await run(['--output',path.join(dir,'p.json'),'--database',env.D1_BACKFILL_DATABASE_ID,'--script-sha256','0'.repeat(64)]);assert.equal(r.code,2);
- r=await run(['--output',path.join(dir,'p.json'),'--database','1'.repeat(8)+'-0000-0000-0000-'+'0'.repeat(12),'--script-sha256',self]);assert.equal(r.code,2);
- r=await run(['--output',path.resolve('inside.json'),'--database',env.D1_BACKFILL_DATABASE_ID,'--script-sha256',self]);assert.equal(r.code,2);
- r=await run(['--output','rel.json','--database',env.D1_BACKFILL_DATABASE_ID,'--script-sha256',self]);assert.equal(r.code,2);
+ const pin=['--account',env.D1_BACKFILL_ACCOUNT_ID];
+ let r=await run(['--output',path.join(dir,'p.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256','0'.repeat(64)]);assert.equal(r.code,2);
+ r=await run(['--output',path.join(dir,'p.json'),'--database','1'.repeat(8)+'-0000-0000-0000-'+'0'.repeat(12),...pin,'--script-sha256',self]);assert.equal(r.code,2);
+ r=await run(['--output',path.join(dir,'p.json'),'--database',env.D1_BACKFILL_DATABASE_ID,'--account','b'.repeat(32),'--script-sha256',self]);assert.equal(r.code,2);
+ r=await run(['--max-statements','1','--output',path.join(dir,'p.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,2);
+ r=await run(['--output',path.resolve('inside.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,2);
+ r=await run(['--output','rel.json','--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,2);
  fs.symlinkSync(out,path.join(dir,'l.json'));
- r=await run(['--output',path.join(dir,'l.json'),'--database',env.D1_BACKFILL_DATABASE_ID,'--script-sha256',self]);assert.equal(r.code,2);
+ r=await run(['--output',path.join(dir,'l.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,2);
  assert.equal(called,0);
- r=await run(['--output',path.join(dir,'q.json'),'--database',env.D1_BACKFILL_DATABASE_ID,'--script-sha256',self]);assert.equal(r.code,3);assert.equal(called,1);
+ r=await run(['--output',path.join(dir,'q.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,3);assert.equal(called,1);
  assert.ok(!fs.existsSync(path.join(dir,'q.json')));
 }
 console.log('prediction-alias-census: ok');

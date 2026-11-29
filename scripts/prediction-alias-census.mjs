@@ -20,7 +20,7 @@ import {fileURLToPath} from 'node:url';
 import * as FilmPersonAuthority from '../src/film-person-authority.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 
-export const CENSUS_SCHEMA='prediction-alias-census@2';
+export const CENSUS_SCHEMA='prediction-alias-census@3';
 export const DEFAULT_BUDGET={statements:300,rows:400000,bytes:96*1024*1024,wallMs:180000,requestMs:20000,page:300,chunk:1000};
 const LINKS_KEY='letterboxd/facts/links.json';
 const LINK_PARTS=40,LINK_PART_BYTES=60000,LINK_ENTRIES=50000;
@@ -35,7 +35,10 @@ const OWN={
  pointers:"SELECT film_id,content_sha256 FROM prediction_pointer WHERE film_id>? ORDER BY film_id LIMIT ?",
  fingerprints:"SELECT film_id FROM prediction_fingerprint WHERE film_id>? ORDER BY film_id LIMIT ?",
  lineage:"SELECT film_id FROM prediction_lineage WHERE film_id>? GROUP BY film_id ORDER BY film_id LIMIT ?",
- claimsByValue:"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?)))",
+ claimsByValue:"SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,(SELECT COUNT(*) FROM film f WHERE f.id=e.film_id) AS present,(SELECT COUNT(*) FROM film_redirect r WHERE r.from_id=e.film_id) AS redirected FROM film_external_id e WHERE (e.scheme='tmdb' AND e.value IN (SELECT value FROM json_each(?))) OR (e.scheme='letterboxd' AND e.value IN (SELECT value FROM json_each(?)))",
+ discoveryMarker:"SELECT mode,cutover,generation FROM discovery_authority WHERE id=1",
+ watchlistMarker:"SELECT mode,generation,writes FROM watchlist_authority WHERE id=1",
+ watchlistCurrent:"SELECT version,snapshot_id,list_sha256,revision FROM watchlist_current WHERE id=1",
  claimsByFilm:"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))",
  redirects:"SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",
  retired:"SELECT r.movie_id AS movie_id FROM tmdb_retirement_decision r WHERE r.kind='retire' AND r.movie_id IN (SELECT value FROM json_each(?)) AND r.seq NOT IN (SELECT s.supersedes_seq FROM tmdb_retirement_decision s WHERE s.supersedes_seq IS NOT NULL)",
@@ -46,10 +49,12 @@ export const PRIMITIVE_STATEMENT_HASHES=new Set(["fd917d75162f7f7fa11a147b4b387b
 const ALLOWED=new Map([...Object.values(OWN).map(sql=>[sha256(sql),sql]),...[...PRIMITIVE_STATEMENT_HASHES].map(hash=>[hash,null])]);
 export const ALLOWLIST_DIGEST=sha256([...ALLOWED.keys()].sort().join('\n'));
 
-export function restQuery({accountId,apiToken,databaseId,fetchImpl=fetch,timeoutMs=DEFAULT_BUDGET.requestMs}){
+export function restQuery({accountId,apiToken,databaseId,fetchImpl=fetch,timeoutMs=DEFAULT_BUDGET.requestMs,allowlist=ALLOWED}){
  const url='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
- return async(sql,params=[])=>{
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+ return async(sql,params=[],options={})=>{
+  if(!allowlist.has(sha256(sql)))throw new CensusError('A statement is not on the allowlist; stopped',2);
+  const limit=Math.max(1,Math.min(timeoutMs,Number.isFinite(options.timeoutMs)?options.timeoutMs:timeoutMs));
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),limit);
   let response,body;
   try{
    response=await fetchImpl(url,{method:'POST',headers:{Authorization:'Bearer '+apiToken,'Content-Type':'application/json'},body:JSON.stringify({sql,params}),signal:controller.signal});
@@ -57,7 +62,7 @@ export function restQuery({accountId,apiToken,databaseId,fetchImpl=fetch,timeout
   }catch{throw new CensusError('D1 request failed or timed out',3);}finally{clearTimeout(timer);}
   if(!response.ok||body?.success!==true||!Array.isArray(body.result)||body.result.length!==1)throw new CensusError('D1 answered other than exactly one successful result (HTTP '+response.status+')',3);
   const result=body.result[0],meta=result?.meta;
-  if(result?.success===false||!Array.isArray(result?.results)||meta?.changed_db!==false||meta?.rows_written!==0||!Number.isFinite(meta?.rows_read))throw new CensusError('A D1 result was invalid or did not prove zero writes; stopped',3);
+  if(result?.success!==true||!Array.isArray(result?.results)||meta?.changed_db!==false||meta?.rows_written!==0||!Number.isInteger(meta?.rows_read)||meta.rows_read<0)throw new CensusError('A D1 result was invalid or did not prove zero writes; stopped',3);
   return {rows:result.results,rowsRead:meta.rows_read};
  };
 }
@@ -68,17 +73,22 @@ function guardedBinding(query,budget,clock){
  const stats={statements:0,rowsReturned:0,rowsRead:0,bytes:0,peakRows:0,peakBytes:0};
  const started=clock();
  const select=async(sql,params=[])=>{
+  if(halt.error)throw halt.error;
   const hash=sha256(sql);
   if(!ALLOWED.has(hash)||!/^\s*(SELECT|WITH)\b/i.test(sql)||/;\s*\S/.test(sql))fail('A statement is not on the allowlist; stopped',2);
-  if(stats.statements>=budget.statements||stats.rowsReturned>=budget.rows||stats.bytes>=budget.bytes||clock()-started>budget.wallMs)fail('The approved budget is exhausted; stopped before the next request',3);
+  const remain=budget.wallMs-(clock()-started);
+  if(stats.statements>=budget.statements||stats.rowsReturned>=budget.rows||stats.rowsRead>=budget.rows||stats.bytes>=budget.bytes||remain<=0)fail('The approved budget is exhausted; stopped before the next request',3);
   stats.statements++;
   let answer;
-  try{answer=await query(sql,params);}catch(error){if(error instanceof CensusError)fail(error.message,error.exitCode);throw error;}
-  const rows=Array.isArray(answer)?answer:answer.rows;
-  if(!Array.isArray(rows))throw new CensusError('A D1 answer had no rows array',3);
+  try{answer=await query(sql,params,{timeoutMs:remain});}catch(error){if(error instanceof CensusError)fail(error.message,error.exitCode);throw error;}
+  const rows=Array.isArray(answer)?answer:answer?.rows;
+  if(!Array.isArray(rows))fail('A D1 answer had no rows array',3);
+  const read=Array.isArray(answer)?rows.length:answer.rowsRead;
+  if(!Number.isInteger(read)||read<0)fail('A D1 answer had no rows_read',3);
   const bytes=Buffer.byteLength(JSON.stringify(rows));
   stats.rowsReturned+=rows.length;stats.bytes+=bytes;stats.peakRows=Math.max(stats.peakRows,rows.length);stats.peakBytes=Math.max(stats.peakBytes,bytes);
-  stats.rowsRead+=Array.isArray(answer)?rows.length:answer.rowsRead??rows.length;
+  stats.rowsRead+=read;
+  if(stats.rowsReturned>budget.rows||stats.rowsRead>budget.rows||stats.bytes>budget.bytes||clock()-started>budget.wallMs)fail('The last request crossed the approved budget; stopped',3);
   return rows;
  };
  const refuse=()=>fail('A write was attempted through the read-only binding',2);
@@ -103,7 +113,10 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
   const filmPerson=await FilmPersonAuthority.readAuthority(env);
   const prediction=(await PredictionD1.openQueue(env));
   const ratings=(await select(OWN.ratingsMarker))[0]??null;
-  return {filmPerson:{state:filmPerson?.state,generation:filmPerson?.generation},prediction:{mode:prediction?.mode,generation:prediction?.generation,queueGeneration:prediction?.queueGeneration},ratings,queueDoc:prediction?.queue??null};
+  const discovery=(await select(OWN.discoveryMarker))[0]??null;
+  const watchlist=(await select(OWN.watchlistMarker))[0]??null;
+  const watchlistSnapshot=(await select(OWN.watchlistCurrent))[0]??null;
+  return {filmPerson:{state:filmPerson?.state,generation:filmPerson?.generation},prediction:{mode:prediction?.mode,generation:prediction?.generation,queueGeneration:prediction?.queueGeneration},ratings,discovery,watchlist,watchlistSnapshot,queueDoc:prediction?.queue??null};
  };
  const before=await markers();
  if(before.prediction.mode!=='d1')throw new CensusError('The prediction domain is not d1; nothing was written',3);
@@ -125,10 +138,10 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
  const pointers=await pages(OWN.pointers,'film_id');
  const fingerprints=(await pages(OWN.fingerprints,'film_id')).map(r=>r.film_id);
  const lineage=(await pages(OWN.lineage,'film_id')).map(r=>r.film_id);
- const queueDoc=before.queueDoc&&typeof before.queueDoc==='object'?before.queueDoc:null;
- const queueRead=!!queueDoc;
- const pending=new Set([...(queueDoc?.pending||[]),...(queueDoc?.hotPending||[]),...(queueDoc?.coldPending||[])].map(String));
- const retryKeys=new Set(Object.keys(queueDoc?.retries||{}));
+ const queueDoc=before.queueDoc&&typeof before.queueDoc==='object'&&!Array.isArray(before.queueDoc)?before.queueDoc:null;
+ const queueShape=queueDoc&&['pending','hotPending','coldPending'].every(name=>Array.isArray(queueDoc[name]))&&(queueDoc.retries==null||(typeof queueDoc.retries==='object'&&!Array.isArray(queueDoc.retries)));
+ const pending=new Set(queueShape?[...queueDoc.pending,...queueDoc.hotPending,...queueDoc.coldPending].map(String):[]);
+ const retryKeys=new Set(queueShape?Object.keys(queueDoc.retries||{}):[]);
  const holders=new Map();
  const mark=(id,kind)=>{if(!holders.has(id))holders.set(id,new Set());holders.get(id).add(kind);};
  pointers.forEach(r=>mark(r.film_id,'pointer'));fingerprints.forEach(id=>mark(id,'fingerprint'));lineage.forEach(id=>mark(id,'lineage'));
@@ -168,6 +181,13 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
  const retiredMovies=new Set();
  for(const part of chunked([...movieIds],limits.chunk))for(const r of await select(OWN.retired,[lines(part)]))retiredMovies.add(String(r.movie_id));
  for(const [id,owner] of ownerOf)films.get(owner).keys.add(id);
+ const extraTm=[],extraLd=[];
+ for(const film of films.values()){for(const n of film.tmdbIds)if(!byValue.has('tmdb:'+n))extraTm.push(n);for(const l of film.lids)if(!byValue.has('letterboxd:'+l))extraLd.push(l);}
+ for(const r of await claimsRead(extraTm,extraLd)){const k=r.scheme+':'+r.value;if(!byValue.has(k))byValue.set(k,[]);byValue.get(k).push(r);}
+ for(const film of films.values()){
+  const rival=value=>((byValue.get(value)||[]).some(r=>!(isOwn(r)&&r.film_id===film.owner)));
+  film.unproven=film.bad||film.redirected||film.tmdbIds.some(n=>retiredMovies.has(n))||film.tmdbIds.some(n=>rival('tmdb:'+n))||film.lids.some(l=>rival('letterboxd:'+l));
+ }
 
  // The ratings link index: one bounded read of the owned document, walked once.
  const link={state:'unreadable',entries:null,etag:null};
@@ -180,10 +200,11 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
   else if(Number(head.etags)!==1)link.state='mixed';
   else{
    const text=rows.map(r=>r.body).join('');
-   if(rows.length!==Number(head.parts)||sha256(text)!==head.etag)link.state='malformed';
+   const parts=rows.map(r=>Number(r.part));
+   if(rows.length!==Number(head.parts)||parts.some((part,index)=>part!==index)||rows.some(r=>r.etag!==head.etag)||sha256(text)!==head.etag)link.state='malformed';
    else{
     const index=JSON.parse(text);
-    if(!index||typeof index!=='object'||Array.isArray(index))link.state='malformed';
+    if(!index||typeof index!=='object'||Array.isArray(index)||Object.values(index).some(value=>typeof value!=='string'))link.state='malformed';
     else if(Object.keys(index).length>LINK_ENTRIES)link.state='over_cap';
     else{link.state='ok';link.entries=Object.keys(index).length;link.etag=head.etag;reverse=new Map();for(const [alias,key] of Object.entries(index)){if(!reverse.has(key))reverse.set(key,[]);reverse.get(key).push(alias);}link.index=index;}
    }
@@ -207,15 +228,21 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
   const needTm=[...wantedTm].filter(v=>!known.has('tmdb:'+v)),needLd=[...wantedLd].filter(v=>!known.has('letterboxd:'+v));
   for(const r of await claimsRead(needTm,needLd)){const k=r.scheme+':'+r.value;if(!byValue.has(k))byValue.set(k,[]);byValue.get(k).push(r);}
  }
- const settledElsewhere=(alias,owner)=>{
-  const s=candidateStorage(alias);if(!s)return false;
-  const t=typed(s);if(!t)return false;
-  const rows=byValue.get(t.scheme+':'+t.value)||[],o=rows.find(isOwn)?.film_id??null;
-  return o!==null&&o!==owner&&!rows.some(r=>!(isOwn(r)&&r.film_id===o));
+ // The accepted predicate (film-aggregate.js settledElsewhere): exactly one claim, trusted, not conflicting, the Film present and not a redirect source, another Film, and a movie id not retired. Anything else is unknown, never settled.
+ const settlementOf=(alias,owner)=>{
+  const s=candidateStorage(alias);if(!s)return 'unknown';
+  const t=typed(s);if(!t)return 'unknown';
+  const rows=byValue.get(t.scheme+':'+t.value)||[];
+  if(rows.length!==1)return 'unknown';
+  const row=rows[0];
+  if(!(isOwn(row)&&Number(row.present)>0&&Number(row.redirected)===0&&row.film_id!==owner))return 'unknown';
+  if(t.scheme==='tmdb'&&retiredMovies.has(t.value))return 'unknown';
+  return 'settled';
  };
 
  const after=await markers();
- const moved=JSON.stringify([before.filmPerson,before.prediction,before.ratings])!==JSON.stringify([after.filmPerson,after.prediction,after.ratings])||after.filmPerson.state!=='open';
+ const pin=side=>({filmPerson:side.filmPerson,prediction:side.prediction,ratings:side.ratings,discovery:side.discovery,watchlist:side.watchlist,watchlistSnapshot:side.watchlistSnapshot});
+ const moved=JSON.stringify(pin(before))!==JSON.stringify(pin(after))||after.filmPerson.state!=='open';
  if(moved)throw new CensusError('An authority marker moved during the read; the cut is inconclusive and nothing was written',3);
 
  // Aggregate.
@@ -223,10 +250,10 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
   keys:{total:keys.length,bySource:{},untyped:0,noClaim:0,conflictingClaim:0},
   films:{total:films.size,multipleLids:0,multipleTmdb:0,withUntrustedClaim:0,redirectSource:0,retiredMovie:0,authorizedSpellings:{one:0,two:0,more:0}},
   holders:{keysWithAnyFact:holders.size,pointer:pointers.length,fingerprintOnlyKeys:0,lineageOnlyKeys:0,filmsByHolderSpellings:{none:0,one:0,several:0},filmsWithSecondPointer:0,secondPointerSameBodyHash:0,secondPointerDifferentBodyHash:0,secondPointerBodyHashMissing:0,retryKeysOnly:0},
-  seeds:{filmsAllSeedsPresent:0,filmsSomeSeedAbsent:0,filmsNoSeedPresent:0,filmsWithUnresolvedCandidates:0,filmsWithOnlySettledCandidates:0,filmsWithNoCandidates:0},
-  cross:{noHolder:{allSeedsPresent:0,someSeedAbsent:0,noSeedPresent:0},oneHolder:{allSeedsPresent:0,someSeedAbsent:0,noSeedPresent:0},severalHolders:{allSeedsPresent:0,someSeedAbsent:0,noSeedPresent:0}},
-  queue:{pendingKeys:pending.size,pendingFilmsWithHolderUnderOtherSpelling:0,retryFilmsOnOtherSpelling:0},
-  singleHolderWithQueuedOtherSpelling:0,
+  seeds:link.state==='ok'?{filmsAllSeedsPresent:0,filmsSomeSeedAbsent:0,filmsNoSeedPresent:0,filmsUnproven:0,filmsWithUnresolvedOrUnknownCandidates:0,filmsWithOnlySettledCandidates:0,filmsWithNoCandidates:0}:{filmsAllSeedsPresent:null,filmsSomeSeedAbsent:null,filmsNoSeedPresent:null,filmsUnproven:null,filmsWithUnresolvedOrUnknownCandidates:null,filmsWithOnlySettledCandidates:null,filmsWithNoCandidates:null},
+  decision:{population:'overinclusive proxy, not eligibleEnrichmentFilms',unmappedKeys:[...keys].filter(id=>!ownerOf.has(id)).length,intersections:link.state==='ok'?{}:null},
+  queue:queueShape?{verified:true,pendingKeys:pending.size,pendingFilmsWithHolderUnderOtherSpelling:0,retryFilmsOnOtherSpelling:0}:{verified:false,pendingKeys:null,pendingFilmsWithHolderUnderOtherSpelling:null,retryFilmsOnOtherSpelling:null},
+  singleHolderWithQueuedOtherSpelling:queueShape?0:null,
  };
  for(const id of keys){for(const name of source.get(id))counts.keys.bySource[name]=(counts.keys.bySource[name]||0)+1;const c=keyClass.get(id);if(c==='untyped')counts.keys.untyped++;else if(c==='no_claim')counts.keys.noClaim++;else if(c==='conflicting_claim')counts.keys.conflictingClaim++;}
  for(const id of holders.keys()){const kinds=holders.get(id);if(kinds.size===1&&kinds.has('fingerprint'))counts.holders.fingerprintOnlyKeys++;if(kinds.size===1&&kinds.has('lineage'))counts.holders.lineageOnlyKeys++;}
@@ -244,29 +271,39 @@ async function census({query,databaseId=null,budget={},now=()=>new Date(),clock=
    const hashes=pointerHeld.map(s=>pointerBy.get(s));
    if(hashes.some(h=>!h))counts.holders.secondPointerBodyHashMissing++;else if(new Set(hashes).size===1)counts.holders.secondPointerSameBodyHash++;else counts.holders.secondPointerDifferentBodyHash++;
   }
-  if(held.length===1&&spellings.some(s=>s!==held[0]&&pending.has(s)))counts.singleHolderWithQueuedOtherSpelling++;
-  if(held.length>=1&&spellings.some(s=>!holders.has(s)&&pending.has(s)))counts.queue.pendingFilmsWithHolderUnderOtherSpelling++;
-  if(spellings.some(s=>retryKeys.has(s))&&held.length>=1&&spellings.some(s=>retryKeys.has(s)&&!holders.has(s)))counts.queue.retryFilmsOnOtherSpelling++;
+  if(queueShape){
+   if(held.length===1&&spellings.some(s=>s!==held[0]&&pending.has(s)))counts.singleHolderWithQueuedOtherSpelling++;
+   if(held.length>=1&&spellings.some(s=>!holders.has(s)&&pending.has(s)))counts.queue.pendingFilmsWithHolderUnderOtherSpelling++;
+   if(spellings.some(s=>retryKeys.has(s))&&held.length>=1&&spellings.some(s=>retryKeys.has(s)&&!holders.has(s)))counts.queue.retryFilmsOnOtherSpelling++;
+  }
   if(link.state==='ok'){
    const seeds=seedsOf(film),present=seeds.filter(s=>typeof link.index[s]==='string').length;
-   const cls=seeds.length===0||present===0?'noSeedPresent':present===seeds.length?'allSeedsPresent':'someSeedAbsent';
-   counts.seeds[cls==='allSeedsPresent'?'filmsAllSeedsPresent':cls==='someSeedAbsent'?'filmsSomeSeedAbsent':'filmsNoSeedPresent']++;
-   const cand=(candidatesOf.get(film.owner)||[]),unresolved=cand.filter(a=>!settledElsewhere(a,film.owner));
-   if(!cand.length)counts.seeds.filmsWithNoCandidates++;else if(unresolved.length)counts.seeds.filmsWithUnresolvedCandidates++;else counts.seeds.filmsWithOnlySettledCandidates++;
-   counts.cross[held.length===0?'noHolder':held.length===1?'oneHolder':'severalHolders'][cls]++;
+   const admitted=film.tmdbIds.some(n=>catalog.includes('tmdb_'+n)),listed=film.lids.some(l=>watchlist.includes(l));
+   const group=admitted&&listed?'both':admitted?'admissionOnly':listed?'watchlistOnly':held.length?'historicalHolderOnly':'queueOrOther';
+   const spelling=spellings.length<=1?'one':spellings.length===2?'two':'more';
+   const cls=film.unproven?'unproven':seeds.length===0||present===0?'noSeedPresent':present===seeds.length?'allSeedsPresent':'someSeedAbsent';
+   const seedName=cls==='allSeedsPresent'?'filmsAllSeedsPresent':cls==='someSeedAbsent'?'filmsSomeSeedAbsent':cls==='noSeedPresent'?'filmsNoSeedPresent':'filmsUnproven';
+   counts.seeds[seedName]++;
+   const cand=candidatesOf.get(film.owner)||[];
+   if(!cand.length)counts.seeds.filmsWithNoCandidates++;
+   else if(cand.every(a=>settlementOf(a,film.owner)==='settled'))counts.seeds.filmsWithOnlySettledCandidates++;
+   else counts.seeds.filmsWithUnresolvedOrUnknownCandidates++;
+   const cell=(counts.decision.intersections[group]??={one:{},two:{},more:{}});
+   cell[spelling][cls]=(cell[spelling][cls]||0)+1;
   }
  }
  const completeness={
   rawRows:'complete (keyset pages, pinned markers)',
   identity:'claims-known only: trusted claims, rival claims, redirect source and retirement ledger as rows; NOT the accepted G1 resolver (survivor semantics, a retired movie claim is counted, not removed)',
-  population:'catalog (discovery_admission current movies) + current Watchlist members + keys holding facts + queue pending and retry keys; Films outside these sources are not counted',
-  linkIndex:link.state==='ok'?'read once and walked once; fact records are NOT read, redirect hops are not followed, so no count is verified-complete absence':'not read ('+link.state+'): every seed and candidate count is unknown',
-  queue:queueRead?'read through the accepted loader':'unreadable or empty: queue counts unknown',
+  population:'OVERINCLUSIVE PROXY, not allEnrichmentFilms or eligibleEnrichmentFilms: current discovery_admission movies, current watchlist members, fact holders and queue keys. It does not apply policyExcludedEnrichmentFilm (enrichment.js), programme identity dedupe, or the published-programme gate, so it is not the eligible prediction population',
+  linkIndex:link.state==='ok'?'read once and walked once; part order and string entries checked; fact records are NOT read, redirect hops are not followed, so no count is verified-complete absence':'not read ('+link.state+'): seed and candidate aggregates are null',
+  queue:queueShape?'shape verified (pending, hotPending, coldPending arrays) through the accepted loader':'shape not verified: an empty or malformed document is not an empty pending set; queue aggregates are null',
+  rowsRead:'a request can overshoot the row and byte budget by one statement; pages and chunks are bounded (page and chunk sizes) but D1 rows_read is not a server-side stop',
   currentness:'unknown',bodyContent:'unknown (stored hash equality is not equivalent lineage or a verified body)',recordedDuplicateWork:'unknown (needs run receipts over a retrospective window)',
  };
  return {
   schema:CENSUS_SCHEMA,readAt:now().toISOString(),database:{id:databaseId},script:{sha256:scriptSha256,allowlist:ALLOWLIST_DIGEST},
-  basis:{markers:{filmPerson:before.filmPerson,prediction:before.prediction,ratings:before.ratings},link:{state:link.state,entries:link.entries,etag:link.etag},queue:{read:queueRead,digest:queueDoc?sha256(JSON.stringify(queueDoc)):null,generation:before.prediction.queueGeneration},
+  basis:{markers:pin(before),link:{state:link.state,entries:link.entries,etag:link.etag},queue:{verified:!!queueShape,digest:queueShape?sha256(JSON.stringify(queueDoc)):null,generation:before.prediction.queueGeneration},
    digests:{pointers:sha256(JSON.stringify(pointers)),fingerprints:sha256(JSON.stringify(fingerprints)),lineage:sha256(JSON.stringify(lineage)),catalog:sha256(JSON.stringify(catalog)),watchlist:sha256(JSON.stringify(watchlist))}},
   counts,completeness,cost:{...stats,budget:limits,elapsedMs:clock()-startedAt},
  };
@@ -293,11 +330,12 @@ export async function writeCensus(document,file){
 const arg=(argv,name)=>{const i=argv.indexOf(name);return i>=0?argv[i+1]:null;};
 export async function main(argv=process.argv.slice(2),{env=process.env,fetchImpl=fetch,now}={}){
  try{
-  const output=arg(argv,'--output'),database=arg(argv,'--database'),expect=arg(argv,'--script-sha256');
-  if(!output||!database||!expect)throw new CensusError('Usage: prediction-alias-census.mjs --output <abs file outside the repository> --database <uuid> --script-sha256 <hex>',2);
+  for(let i=0;i<argv.length;i+=2)if(!['--output','--database','--script-sha256','--account'].includes(argv[i])||argv[i+1]==null)throw new CensusError('Usage: prediction-alias-census.mjs --output <abs file outside the repository> --database <uuid> --account <32 hex> --script-sha256 <hex>',2);
+  const output=arg(argv,'--output'),database=arg(argv,'--database'),expect=arg(argv,'--script-sha256'),account=arg(argv,'--account');
   const accountId=String(env.D1_BACKFILL_ACCOUNT_ID||'').trim(),apiToken=String(env.D1_BACKFILL_API_TOKEN||'').trim(),databaseId=String(env.D1_BACKFILL_DATABASE_ID||'').trim();
   if(!/^[0-9a-f]{32}$/.test(accountId)||!apiToken||!/^[0-9a-f-]{36}$/.test(databaseId))throw new CensusError('D1_BACKFILL_ACCOUNT_ID, D1_BACKFILL_API_TOKEN and D1_BACKFILL_DATABASE_ID are required in the environment',2);
   if(database!==databaseId)throw new CensusError('--database does not match the environment target; stopped',2);
+  if(account!==accountId)throw new CensusError('--account does not match the environment target; stopped',2);
   const self=sha256(readFileSync(fileURLToPath(import.meta.url),'utf8'));
   if(self!==expect)throw new CensusError('--script-sha256 does not match this script; stopped',2);
   const file=await validateOutput(output);
