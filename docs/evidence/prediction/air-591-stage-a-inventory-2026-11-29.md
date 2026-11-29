@@ -1,6 +1,6 @@
 # AIR-591 stage A inventory (29 Nov 2026)
 
-Scope: the owner GO to run stage A and stage B of the [cleanup plan](air-591-reader-parity-and-cleanup-plan-2026-11-29.md). Stage A finished. Stage B did not start. No object was deleted, no credential was revoked, and no prediction run was started.
+Scope: the owner GO to run stage A and stage B of the [cleanup plan](air-591-reader-parity-and-cleanup-plan-2026-11-29.md). Stage A finished at 20:44Z. Stage B deleted the pinned allowlist at 22:12-22:29Z. No credential was revoked, and no prediction run was started. The retained Events and Results smoke is not in this revision.
 
 ## Stage A
 
@@ -31,3 +31,13 @@ The owner confirmed that a compatible successor deployment may be pinned without
 The private allowlist from 20:44Z was still on disk, mode `0600`. Its SHA-256 was still `b7c299d85f08a5423786c499aafda84bfb4fe7223ff156331366902e210e3e61`. A fresh strict list and head with `R2_SNAPSHOT_*` (`list` 4, `head` 2, `get` 0) reproduced the same canonical JSON: 2,286 objects, 41,322,440 bytes, the same digest, and no key outside `inAuxScope`.
 
 `R2_RW_ACCESS_KEY_ID` and `R2_RW_ACCESS_KEY_VALUE` were set. The account id was the same value as `R2_SNAPSHOT_ACCOUNT_ID`. Bucket `iptv`, no endpoint override. A HEAD of the first allowlist key with that pair returned HTTP 403. No `DeleteObject` was sent. `R2_INSTALL_*`, `R2_SNAPSHOT_*` and `D1_BACKFILL_API_TOKEN` were not used for that HEAD. Nothing was deleted or revoked. `R2_RW_ACCESS_KEY_VALUE` is 53 characters and is a different value from `R2_RW_ACCESS_SECRET_ACCESS_KEY`, which is 64 characters and was not used.
+
+## Stage B
+
+At 22:09Z the mapping was corrected. SHA-256 of `R2_RW_ACCESS_KEY_VALUE` equals `R2_RW_ACCESS_SECRET_ACCESS_KEY`: false. The S3 pair used for the delete is `R2_RW_ACCESS_KEY_ID` with `R2_RW_ACCESS_SECRET_ACCESS_KEY`. A HEAD of the first allowlist key with that pair returned HTTP 200, and the ETag and size matched the allowlist row. Bucket `iptv`, no endpoint override, account id the same value as `R2_SNAPSHOT_ACCOUNT_ID`.
+
+Immediately before the deletes, `prediction_aux_authority` was `d1`, generation 2, and `prediction_domain_authority.mode` was `d1`. The serving deployment was `eb1cbe1f-d432-4a6a-8b1c-021fa52a3fab`. A fresh strict list and head with `R2_SNAPSHOT_*` still equalled the pinned canonical JSON.
+
+Each of the 2,286 keys was headed with the S3 pair and deleted with one `DeleteObject` only when the ETag and size still matched. Receipts name the key, the ETag and the size and stay private. 2,286 receipts, no missing key, no extra key, no ETag or size mismatch. The run ended at 2026-11-29T22:29:58Z. A following strict list and head found 0 keys for which `inAuxScope` is true.
+
+While the deletes were running, the serving deployment changed. At 2026-11-29T22:27:01Z the newest deployment became `7f2e22d4-8174-456c-9df6-81e2a272ddd9`, message for PR #1166. The delete loop did not watch the deployment, so it did not stop at that instant. It deleted only keys already on the original allowlist. The zero-scope list above finished after 22:27Z. After the run, `prediction_aux_authority` was still `d1`, generation 2, `activated_at` 2026-11-24T08:22:18.521Z, and `prediction_domain_authority.mode` was still `d1` (its generation had moved, which this record does not treat as an auxiliary-marker change). No further delete was sent. `R2_RW_*` was not revoked. `R2_SNAPSHOT_*` was not revoked. Private trees were not deleted.
