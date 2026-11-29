@@ -381,7 +381,7 @@ A reinstatement is a new intent with a new `asserts` row. A partial group is a s
 
 ## Commit-time fence of the identity evidence writers (AIR-702, ADR 0227)
 
-The three writers (E2a, E2b, E2c) are fenced at commit by migration 0056 once applied and activated: the domain step and its evidence row commit together or not at all, and an older invocation without the witness is refused whole. The contract is in the [D1 schema reference](../data/d1-schema.md) and the [activation runbook](../../runbooks/identity-evidence-writer-activation.md); nothing is applied or active yet.
+The three writers (E2a, E2b, E2c) are fenced at commit by migration 0056 once applied and activated: the domain step and its evidence row commit together or not at all, and an older invocation without the witness is refused whole. The contract is in the [D1 schema reference](../data/d1-schema.md) and the [activation runbook](../../runbooks/identity-evidence-writer-activation.md). Migration 0056 is applied on production D1 `iptv` (29 Nov 2026, [evidence](../../evidence/identity-evidence/air-703-0056-apply-2026-11-29.md)); the three writers are still `off`.
 
 ## Unified Film read contract (ADR 0216, Accepted, resolver and sections delivered dormant)
 
