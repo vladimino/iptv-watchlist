@@ -728,7 +728,11 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
     const next=withRemovalRatings(event,{[item.id]:item.rating},item.observedAt);
     if(next){
      try{event=await writeEvent(env,next,item.eventKey,expected);summary.written++;}
-     catch(error){if(error?.code!=='event_identity')throw error;issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
+     catch(error){
+      if(error?.code==='event_missing')issue='event_missing';
+      else if(error?.code==='event_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
+      else throw error;
+     }
     }
     if(!issue){
      const film=(event?.type==='watchlist'&&Array.isArray(event.removed)?event.removed:[]).find(value=>String(value?.id)===item.id);

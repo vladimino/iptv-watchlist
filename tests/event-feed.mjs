@@ -76,6 +76,29 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  assert.deepEqual(next.events.map(event=>event.id),['kept']);
 }
 
+{// a publication id may contain ":" or "."; the legacy twin is still suppressed from the key, inside one id lookup and the body budget
+ const records=new Map(),file=fresh('punct');
+ const rows=[];
+ let idLookups=0,gets=0;
+ for(let i=0;i<20;i++){
+  const id='event:'+String(i).padStart(2,'0');
+  rows.push({id,type:'epg',occurred:AT,published:LATER,key:pubKey(id),event:eventOf(id,AT)});
+  records.set(legacyKey(new Date(Date.parse(LATER)-i*1000).toISOString(),id),eventOf(id,AT));
+ }
+ const inner=plant(file,rows,records);
+ const db={prepare(sql){if(/ id IN \(/.test(sql))idLookups++;return inner.prepare(sql);}};
+ const bucket=bucketOf(records);
+ const counting={...bucket,async get(key){gets++;return bucket.get(key);}};
+ const page=await Publication.readMergedEventPage({DB:db,BUCKET:counting});
+ assert.equal(page.events.length,20);
+ assert.equal(page.events.filter(event=>event.seq==null).length,0,'the legacy twins are not emitted');
+ assert.equal(gets,20,'one body per emitted index row and none for the twins');
+ assert.equal(idLookups,1,'the twins share one id lookup');
+ records.set('events/items/local-fixture-epg.json',eventOf('local-fixture-epg',AT));
+ const odd=await Publication.readMergedEventPage({DB:db,BUCKET:counting},{cursor:page.cursor});
+ assert.ok(odd.events.some(event=>event.id==='local-fixture-epg'),'a nonstandard key is still read, not dropped');
+}
+
 {// an indexed twin later in the same legacy window is consumed, not emitted after the ordinary row in front of it
  const records=new Map(),file=fresh('interleave');
  const twinAt='2026-11-29T13:00:00.000Z',ordinaryAt='2026-11-29T12:55:00.000Z',oldAt='2026-11-29T12:26:00.000Z';
@@ -225,8 +248,28 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  summary=await ctx.settleRemovalRefs({DB:db,BUCKET:bucket});
  assert.equal(summary.resolved,1);
  assert.equal(records.get(open).removed[0].rating,4);
+ const lost=pubKey('lost-pub');
+ records.set(lost,{id:'lost-pub',type:'watchlist',at:AT,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
+ records.set(queueKey,{schemaVersion:2,films:{'film-9':{state:'rated',rating:4,checkedAt:LATER,refs:[{eventKey:lost,at:AT,resolved:false}]}}});
+ const realPut=bucket.put.bind(bucket);
+ bucket.put=async(key,value,options)=>{if(key===lost){records.delete(lost);return null;}return realPut(key,value,options);};
+ summary=await ctx.settleRemovalRefs({DB:db,BUCKET:bucket});
+ bucket.put=realPut;
+ assert.equal(summary.waiting,1);
+ assert.equal(records.get(queueKey).films['film-9'].refs[0].issue,'event_missing');
+ assert.equal(records.get(queueKey).films['film-9'].refs[0].resolved,false);
+ assert.equal(records.has(lost),false);
  const opaque=await ctx.worker.fetch(new Request('https://site.example/api/events?cursor=opaque-r2-cursor'),{DB:db,BUCKET:bucket});
  assert.equal(opaque.status,400);
+ const gone=pubKey('gone');
+ records.set(gone,{id:'gone',type:'watchlist',at:AT,added:[],removed:[]});
+ let goneGets=0;
+ const fading={async get(key){if(key!==gone)return bucket.get(key);goneGets++;if(goneGets===1)return {etag:'e1',json:async()=>({id:'gone',type:'watchlist',at:AT,added:[],removed:[]})};return null;},async put(){return null;}};
+ await assert.rejects(ctx.writeEvent({BUCKET:fading},{id:'gone',type:'watchlist',at:AT,added:[],removed:[]},gone,{id:'gone',type:'watchlist'}),error=>error.code==='event_missing');
+ const brokenKey=legacyKey(AT,'broken-json');
+ records.set(brokenKey,{id:'broken-json',type:'watchlist',at:AT,added:[],removed:[]});
+ const broken={async get(key){return {etag:'e',json:async()=>{throw new Error('bad json');}};},async put(){throw new Error('must not replace');}};
+ await assert.rejects(ctx.writeEvent({BUCKET:broken},{id:'broken-json',type:'watchlist',at:AT,added:[],removed:[]},brokenKey),/bad json/);
 }
 
 console.log('AIR-715 merged reader: legacy inert, ties, suppressed windows, missing payload, seq catch-up, stable rating key');

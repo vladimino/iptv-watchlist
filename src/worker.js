@@ -1048,11 +1048,12 @@ async function enrichRecentRemovalRatings(env,ratings,observedAt){
  try{
   if(typeof recentWatchlistPayloadKeys!=='function')return;
   for(const row of await recentWatchlistPayloadKeys(env)){
+   if(row.payload_key!=='events/pub/'+row.id+'.json'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
    const stored=await loadJSON(env,row.payload_key);
    if(!stored||String(stored.id)!==row.id||String(stored.type)!==row.type){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
    const next=withRemovalRatings(stored,source,observedAt);
    if(!next)continue;
-   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code!=='event_identity')throw error;try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
+   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
   }
  }catch{}
 }
@@ -1093,7 +1094,7 @@ async function publicationRowForRemoval(env,id){
 function removalExpectedIdentity(key){
  const pub=/^events\/pub\/([A-Za-z0-9_.:-]{1,120})\.json$/.exec(String(key||''));
  if(pub)return {id:pub[1],type:'watchlist'};
- const legacy=/^events\/items\/\d{13}-([A-Za-z0-9_-]{1,160})\.json$/.exec(String(key||''));
+ const legacy=/^events\/items\/\d{13}-([A-Za-z0-9_.:-]{1,160})\.json$/.exec(String(key||''));
  if(legacy)return {id:legacy[1],type:'watchlist'};
  return null;
 }
@@ -1103,10 +1104,13 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  if(event?.type!=='watchlist'){await saveJSON(env,key,event);return;}
  for(let attempt=0;attempt<5;attempt++){
   const object=await env.BUCKET.get(key);
+  if(expected&&!object){const error=new Error('event_missing');error.code='event_missing';throw error;}
   let stored=null;
-  if(object){try{stored=await object.json();}catch{stored=null;}}
+  if(object){
+   if(expected){try{stored=await object.json();}catch{const error=new Error('event_identity');error.code='event_identity';throw error;}}
+   else stored=await object.json();
+  }
   if(expected&&stored&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
-  if(expected&&object&&!stored){const error=new Error('event_identity');error.code='event_identity';throw error;}
   const next=stored?mergeRemovalEvent(stored,event):event;
   if(expected&&!sameRemovalIdentity(next,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
   const saved=await env.BUCKET.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});

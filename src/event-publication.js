@@ -220,7 +220,7 @@ function indexedEvent(event,item){
  return {...event,at:item.time,occurredAt:event.at,seq:item.seq};
 }
 function legacyCandidate(key){
- const match=/^events\/items\/(\d{13})-([A-Za-z0-9_-]{1,160})\.json$/.exec(String(key||''));
+ const match=/^events\/items\/(\d{13})-([A-Za-z0-9_.:-]{1,160})\.json$/.exec(String(key||''));
  if(!match)return {kind:'legacy',key:String(key||''),id:'',time:'',unreadable:true};
  const ms=9999999999999-Number(match[1]);
  if(!Number.isFinite(ms))return {kind:'legacy',key:String(key),id:match[2],time:'',unreadable:true};
@@ -304,22 +304,20 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
    if(extend==='legacy')legacyBuf.push(...items);else legacyBuf=items;
    extend=null;
   }
+  let bodyGets=0;
+  while(legacyBuf[0]?.unreadable&&bodyGets<FEED_WINDOW){
+   const event=await readStoredEvent(env,legacyBuf[0].key);
+   bodyGets++;
+   if(!event)throw feedFault('event_payload_unreadable');
+   legacyBuf[0].unreadable=false;
+   legacyBuf[0].id=event.id==null?'':String(event.id);
+   legacyBuf[0].time=feedStamp(event.at);
+   legacyBuf[0].event=event;
+  }
   const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))],head);
   while(emitted.length<FEED_WINDOW){
    while(legacyBuf.length&&known.has(legacyBuf[0].id)){legacyAfter=legacyBuf.shift().key;state.l=legacyAfter;}
-   if(legacyBuf[0]?.unreadable){
-    const event=await readStoredEvent(env,legacyBuf[0].key);
-    if(!event)throw feedFault('event_payload_unreadable');
-    legacyBuf[0].unreadable=false;
-    legacyBuf[0].id=event.id==null?'':String(event.id);
-    legacyBuf[0].time=feedStamp(event.at);
-    legacyBuf[0].event=event;
-    if(legacyBuf[0].id&&!known.has(legacyBuf[0].id)){
-     const extra=await indexedIds(db,[legacyBuf[0].id],head);
-     for(const id of extra)known.add(id);
-    }
-    continue;
-   }
+   if(legacyBuf[0]?.unreadable)break;
    const indexHead=indexBuf[0],legacyHead=legacyBuf[0];
    if(!indexHead&&!legacyHead)break;
    const pick=!legacyHead?'index':!indexHead?'legacy':compareFeed(indexHead,legacyHead)<=0?'index':'legacy';
@@ -327,16 +325,19 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
    const other=pick==='index'?legacyBuf:indexBuf;
    const otherDone=pick==='index'?legacyDone:indexDone;
    if(!safeAgainst(item,other,otherDone))break;
+   if((pick==='index'||!item.event)&&bodyGets>=FEED_WINDOW)break;
    if(pick==='index'){
     const event=indexedEvent(await readStoredEvent(env,item.key),item);
     if(!event)throw feedFault('event_payload_unreadable');
+    bodyGets++;
     emitted.push(event);
     state.s=item.seq;
     consumedSeq=true;
     indexBuf.shift();
    }else{
     if(legacyHead.unreadable)throw feedFault('event_payload_unreadable');
-    const event=legacyHead.event||await readStoredEvent(env,legacyHead.key);
+    let event=legacyHead.event;
+    if(!event){event=await readStoredEvent(env,legacyHead.key);bodyGets++;}
     if(!event)throw feedFault('event_payload_unreadable');
     emitted.push(event);
     legacyAfter=legacyHead.key;
