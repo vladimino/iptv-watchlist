@@ -66,26 +66,56 @@ refuse(copyOf(seeded),'second apply');
 const env={DB:d1Standin(seeded)};
 assert.equal(await Publication.readPublicationSchema(env),'active');
 assert.equal(await Publication.readPublicationSchema({DB:d1Standin(v56)}),'absent');
-const partial=copyOf(seeded);
-exec(partial,'DROP TRIGGER event_publication_no_delete;');
-await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(partial)}),error=>error.code==='event_publication_schema_invalid');
+const absentBroken=copyOf(v56);
+exec(absentBroken,'ALTER TABLE letterboxd_slot RENAME TO letterboxd_slot_gone;');
+await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(absentBroken)}),error=>error.code==='event_publication_schema_invalid');
+const prePartial=copyOf(v56);
+exec(prePartial,"CREATE TABLE event_publication (seq INTEGER, id TEXT);");
+await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(prePartial)}),error=>error.code==='event_publication_schema_invalid');
+for(const [label,statement] of [
+ ['missing trigger','DROP TRIGGER event_publication_no_delete;'],
+ ['same-name no-op trigger',"DROP TRIGGER event_publication_no_delete; CREATE TRIGGER event_publication_no_delete BEFORE DELETE ON letterboxd_slot BEGIN SELECT 1; END;"],
+ ['index on the wrong keys','DROP INDEX event_publication_by_type; CREATE INDEX event_publication_by_type ON event_publication (id);'],
+]){
+ const file=copyOf(seeded);exec(file,statement);
+ await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(file)}),error=>error.code==='event_publication_schema_invalid',label);
+}
 await assert.rejects(()=>Publication.readPublicationSchema({DB:{prepare(){throw new Error('down');}}}),error=>error.code==='event_publication_schema_unreadable');
+assert.equal(Publication.publicationSchemaVerdict({contract_rows:0,version_type:'integer',version:56}),'invalid','a missing contract is not absence');
+assert.equal(Publication.publicationSchemaVerdict({contract_rows:1,version:57,version_type:'integer',table_sql:null,index_sql:null,letterboxd_slot_cols:1,letterboxd_slot_pub_type:'TEXT',letterboxd_slot_pub_notnull:0,letterboxd_slot_sql:'pub_mode TEXT',canonical_producer_outcome_cols:1,canonical_producer_outcome_pub_type:'INTEGER',canonical_producer_outcome_pub_notnull:1,canonical_producer_outcome_sql:'pub_mode INTEGER',catalog_enrichment_tick_cols:1,catalog_enrichment_tick_pub_type:null,catalog_enrichment_tick_pub_notnull:null,catalog_enrichment_tick_sql:''}),'invalid','a wrong pub_mode type is not active');
 
-const first=await Publication.recordPublication(env,{id:'epg-1',type:'epg',occurredAt:AT,statementAt:'2026-11-29T13:00:33.000Z',payloadKey:'events/pub/epg-1.json'});
-const again=await Publication.recordPublication(env,{id:'epg-1',type:'epg',occurredAt:AT,statementAt:'2026-11-29T14:00:00.000Z',payloadKey:'events/pub/epg-1.json'});
-assert.deepEqual(again,first,'lost reply and repeat read the first row');
-assert.equal(sql(seeded,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
-const later=await Publication.recordPublication(env,{id:'epg-2',type:'epg',occurredAt:AT,statementAt:'2026-11-29T12:00:00.000Z',payloadKey:'events/pub/epg-2.json'});
-assert.ok(later.seq>first.seq);
-assert.equal(later.published_at,first.published_at,'a regressed statement clock does not sort behind');
-const third=await Publication.recordPublication(env,{id:'watch-1',type:'watchlist',occurredAt:AT,statementAt:'2026-11-29T13:05:00.000Z',payloadKey:'events/pub/watch-1.json'});
-assert.ok(third.published_at>=later.published_at);
+const clock=sql(seeded,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') AS now")[0].now;
+const first=await Publication.recordPublication(env,{id:'epg-1',type:'epg',occurredAt:'2026-11-29T12:26:58Z',payloadKey:'events/pub/epg-1.json'});
+assert.equal(first.occurred_at,'2026-11-29T12:26:58.000Z','seconds-only event time is stored at millisecond precision');
+assert.equal(first.published_at.length,24);
+assert.ok(first.published_at>=clock.slice(0,19),'published_at is the database clock, not a caller bind');
+const again=await Publication.recordPublication(env,{id:'epg-1',type:'epg',occurredAt:AT,payloadKey:'events/pub/epg-1.json'});
+assert.deepEqual(again,first,'a repeat reads the first row');
+const lostDb=d1Standin(seeded);
+let lost=false;
+const losing={DB:{prepare(text){const statement=lostDb.prepare(text);return {bind(...args){const bound=statement.bind(...args);return {run:()=>bound.run(),async first(){if(!lost&&text.startsWith('SELECT seq')){lost=true;throw new Error('reply lost');}return bound.first();}};}};}}};
+await assert.rejects(()=>Publication.recordPublication(losing,{id:'epg-2',type:'epg',occurredAt:AT,payloadKey:'events/pub/epg-2.json'}));
+const recovered=await Publication.recordPublication(env,{id:'epg-2',type:'epg',occurredAt:AT,payloadKey:'events/pub/epg-2.json'});
+assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM event_publication WHERE id='epg-2'")[0].n,1);
+assert.equal(recovered.seq,sql(seeded,"SELECT seq FROM event_publication WHERE id='epg-2'")[0].seq);
+assert.ok(recovered.published_at>=first.published_at);
+exec(seeded,"INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('head','epg','"+AT+"','2099-01-01T00:00:00.000Z','events/pub/head.json')");
+const behind=await Publication.recordPublication(env,{id:'epg-3',type:'watchlist',occurredAt:AT,payloadKey:'events/pub/epg-3.json'});
+assert.equal(behind.published_at,'2099-01-01T00:00:00.000Z','a statement clock behind the head does not sort earlier');
+const tied=await Publication.recordPublication(env,{id:'epg-4',type:'watchlist',occurredAt:AT,payloadKey:'events/pub/epg-4.json'});
+assert.equal(tied.published_at,behind.published_at);
+assert.ok(tied.seq>behind.seq);
+await assert.rejects(()=>Publication.recordPublication(env,{id:'bad-time',type:'epg',occurredAt:'not-a-time',payloadKey:'events/pub/bad-time.json'}),error=>error.code==='event_publication_not_read_back');
 const plan=exec(seeded,"EXPLAIN QUERY PLAN SELECT seq FROM event_publication WHERE type='watchlist' ORDER BY seq DESC LIMIT 100;");
 assert.match(plan,/event_publication_by_type/);
 assert.notEqual(run(seeded,"UPDATE event_publication SET type='ratings' WHERE id='epg-1';").status,0);
 assert.notEqual(run(seeded,"DELETE FROM event_publication;").status,0);
-assert.equal(sql(seeded,'SELECT COUNT(*) AS n FROM event_publication')[0].n,3);
 assert.notEqual(run(seeded,"UPDATE letterboxd_slot SET pub_mode=2 WHERE slot_key='2026-11-29T1800';").status,0,'legacy NULL stays NULL');
+const beforeReplace=sql(seeded,"SELECT * FROM event_publication WHERE id='epg-1'")[0];
+assert.equal(run(seeded,"PRAGMA recursive_triggers=OFF; INSERT OR REPLACE INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('epg-1','ratings','"+AT+"','2099-06-01T00:00:00.000Z','events/pub/epg-1.json');").status,0);
+assert.deepEqual(sql(seeded,"SELECT * FROM event_publication WHERE id='epg-1'")[0],beforeReplace,'REPLACE by id keeps the original row');
+assert.notEqual(run(seeded,"PRAGMA recursive_triggers=OFF; INSERT OR REPLACE INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES ("+beforeReplace.seq+",'other','epg','"+AT+"','2099-06-01T00:00:00.000Z','events/pub/other.json');").status,0);
+assert.deepEqual(sql(seeded,"SELECT * FROM event_publication WHERE seq="+beforeReplace.seq)[0],beforeReplace,'REPLACE by seq keeps the original row');
 
 const atomic=copyOf(seeded);
 const rolled=run(atomic,`BEGIN;

@@ -22,39 +22,53 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'identity_evidence_commit_witness')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN (
-  'event_publication', 'event_publication_by_type', 'event_publication_no_update', 'event_publication_no_delete',
+  'event_publication', 'event_publication_by_type', 'event_publication_insert_conflict', 'event_publication_no_update', 'event_publication_no_delete',
   'letterboxd_slot_pub_mode_frozen', 'pub_mode_frozen_producer_outcome', 'catalog_enrichment_tick_pub_mode_frozen'
  ))
 );
 
 -- Insert-only. seq is the total order; id is unique so a repeat, a lost reply and a concurrent writer cannot publish a second row.
--- published_at is supplied by the statement (the monotone rule lives in that statement, not in a trigger). The row is never updated
--- and never deleted: the first commit is the first visible time.
+-- Both times are one sortable form: 24 characters, UTC, millisecond precision (the same text strftime('%Y-%m-%dT%H:%M:%fZ','now')
+-- writes). A seconds-only value and a millisecond value of the same second must not sort apart. published_at is computed inside
+-- the insert statement from the database clock, never from a caller bind.
 CREATE TABLE event_publication (
  seq INTEGER PRIMARY KEY AUTOINCREMENT,
  id TEXT NOT NULL UNIQUE CHECK (length(id) BETWEEN 1 AND 120 AND id NOT GLOB '*[^a-zA-Z0-9_.:-]*'),
  type TEXT NOT NULL CHECK (length(type) BETWEEN 1 AND 40 AND type GLOB '[a-z]*' AND type NOT GLOB '*[^a-z0-9_]*'),
  occurred_at TEXT NOT NULL CHECK (
-  length(occurred_at) BETWEEN 20 AND 32
+  length(occurred_at) = 24
   AND substr(occurred_at, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'
   AND substr(occurred_at, 11, 1) = 'T'
   AND substr(occurred_at, 12, 8) GLOB '[0-2][0-9]:[0-5][0-9]:[0-5][0-9]'
-  AND substr(occurred_at, -1) = 'Z'
-  AND occurred_at NOT GLOB '*[^0-9TZ:.-]*'
+  AND substr(occurred_at, 20, 1) = '.'
+  AND substr(occurred_at, 21, 3) GLOB '[0-9][0-9][0-9]'
+  AND substr(occurred_at, 24, 1) = 'Z'
  ),
  published_at TEXT NOT NULL CHECK (
-  length(published_at) BETWEEN 20 AND 32
+  length(published_at) = 24
   AND substr(published_at, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'
   AND substr(published_at, 11, 1) = 'T'
   AND substr(published_at, 12, 8) GLOB '[0-2][0-9]:[0-5][0-9]:[0-5][0-9]'
-  AND substr(published_at, -1) = 'Z'
-  AND published_at NOT GLOB '*[^0-9TZ:.-]*'
+  AND substr(published_at, 20, 1) = '.'
+  AND substr(published_at, 21, 3) GLOB '[0-9][0-9][0-9]'
+  AND substr(published_at, 24, 1) = 'Z'
  ),
  payload_key TEXT NOT NULL CHECK (payload_key GLOB 'events/pub/*.json' AND length(payload_key) BETWEEN 16 AND 180)
 ) STRICT;
 
 -- The bounded "most recent of this type" read (ADR 0230 decision 5, the watchlist rating enrichment). seq alone is the primary key.
 CREATE INDEX event_publication_by_type ON event_publication (type, seq);
+
+-- Fires BEFORE any conflict policy, including while recursive triggers are off (the SQLite default, and D1's). INSERT OR REPLACE
+-- would otherwise delete the conflicting row without running the DELETE trigger. An existing id is the first publication: the
+-- insert is ignored and the row stays. An explicit seq that is already used is refused.
+CREATE TRIGGER event_publication_insert_conflict
+BEFORE INSERT ON event_publication
+FOR EACH ROW
+BEGIN
+ SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_publication WHERE id = NEW.id);
+ SELECT RAISE(ABORT, 'event_publication_seq_taken') WHERE NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM event_publication WHERE seq = NEW.seq);
+END;
 
 CREATE TRIGGER event_publication_no_update
 BEFORE UPDATE ON event_publication
