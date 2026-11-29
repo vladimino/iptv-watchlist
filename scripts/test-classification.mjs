@@ -1320,6 +1320,9 @@ export const FILES={
  "identity-evidence-claim-history.mjs": {
   "suite": "core"
  },
+ "identity-evidence-fence-0056-production.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-writer-production.mjs": {
   "suite": "core"
  },
