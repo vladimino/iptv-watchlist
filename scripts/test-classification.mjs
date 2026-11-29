@@ -1775,6 +1775,9 @@ export const FILES={
  "prediction-recovery-intent.mjs": {
   "suite": "core"
  },
+ "prediction-alias-census.mjs": {
+  "suite": "core"
+ },
  "prediction-recovery-slots.mjs": {
   "suite": "core"
  },
