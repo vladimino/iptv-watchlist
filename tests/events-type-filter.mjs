@@ -162,7 +162,7 @@ const settle = async () => {await sleep(0); for (let i = 0; i < 600 && (run('eve
 const reset = async (pages, first = 'first') => {
   run('cancelEventSearch()');
   archive = pages; requests = []; inFlight = 0; maxInFlight = 0; failures = new Set(); gates = new Map(); tick = 0;
-  run("loadedEvents.clear();eventCursor=null;eventsReady=false;eventTypeFilterId='all';eventResultFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear()");
+  run("loadedEvents.clear();eventCursor=null;eventsReady=false;eventTypeFilterId='all';eventResultFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear();toastSeen.clear();toastBaselined=false");
   win.history.replaceState(null, '', 'https://iptv.example/?q=x');
   run('eventsScreen=false;applyEventsScreen(false)');
   void first;

@@ -1084,6 +1084,9 @@ export const FILES={
  "events-screen.mjs": {
   "suite": "core"
  },
+ "events-toast.mjs": {
+  "suite": "core"
+ },
  "events-type-filter.mjs": {
   "suite": "core"
  },
