@@ -2,6 +2,7 @@
 // Letterboxd, TMDB or production. Covered: the joined shows of a new trusted member survive GET /api/programme with `availableUntil`; a blocked identity claim attaches nothing; a held authority is a
 // typed 503 and never degrades into the programme or an EPG copy; a transient D1 fault answers only from a validated standalone Watchlist mirror; the marker move after the read is a retryable 409.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {loadBundle,buildScenario,root,SITE} from './get-write-audit-lib.mjs';
@@ -260,8 +261,56 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const large=await countOf(await arrange({typed:true,cohort:300,stale:3}));
  const titled=large.body.films.filter(film=>/^Когорта /.test(film.title)).length;
  assert.equal(titled,300,'every resolved cohort member keeps its localization, no truncation');
- assert.ok(large.statements-small.statements<=Math.ceil(290/150)*4,'cohort of 300 resolved members adds a constant number of statements per 150-member chunk: '+(large.statements-small.statements));
+ assert.ok(large.statements-small.statements<=Math.ceil(290/1500)*4,'cohort of 300 resolved members adds a constant number of statements per 1500-member chunk: '+(large.statements-small.statements));
  console.log('AIR-697 local cost: statements for /api/programme with 10 resolved members and 3 placeholders '+small.statements+', with 300 resolved members and 3 placeholders '+large.statements);
+}
+
+
+// ===== 1h. AIR-697: a coherent stored forecast is served on the Letterboxd member, including one added after the sealed EPG =====
+{
+ const hash='h90';
+ const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.89,confidence:'high',fingerprintHash:hash,tasteProfileVersion:1,tasteProfileHash:'p',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z'}).replaceAll("'","''");
+ const features=JSON.stringify({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:[],execution:{}}).replaceAll("'","''");
+ const forecast=(id,rating)=>"INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('"+id+"',1,'p1','"+hash+"',1,1,"+rating+",'pv/"+id+"','sha','2026-11-01T00:00:00.000Z','"+display.replace('4.5',String(rating))+"');INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('"+id+"','"+hash+"',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/"+id+"','"+"a".repeat(64)+"','"+features+"')";
+ const made=await arrange({typed:true,fresh:true});made.db.sql(forecast('tmdb_90',4.5));
+ const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);
+ const canon=value=>Array.isArray(value)?value.map(canon):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canon(value[key])])):value;
+ made.db.sql("INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'p',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"')");
+ const listed=await call('/api/watchlist',made);
+ assert.equal(listed.body.films.find(film=>film.id==='new1')?.id,'new1','the addition is on the composed watchlist before the next EPG');
+ const view=await call('/api/enrichment/view',made);
+ assert.equal(view.status,200,'view '+view.status+' '+JSON.stringify(view.body).slice(0,160));
+ assert.equal(view.body.films?.new1?.prediction?.predictedRating,4.5,'the member shows the stored forecast');
+ assert.deepEqual(view.body.films?.new1?.fingerprint?.plotMechanics,['investigation'],'the fingerprint travels with the forecast');
+ assert.equal(view.body.films?.new1?.prediction?.stale,false,'the copied forecast is current for the published profile');
+ assert.equal(view.body.films?.tmdb_90?.prediction?.stale,false,'the holder is current under the same film context');
+ assert.deepEqual(view.writes,[]);
+ made.db.sql("INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('pr_0123456789abcdef01234567','idem-air-697-alias','"+"a".repeat(64)+"','"+"b".repeat(64)+"','prediction_only',1,'active','2026-11-01T00:00:00.000Z','2027-11-01T00:00:00.000Z',NULL)");
+ made.db.sql("INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES ('pr_0123456789abcdef01234567','tmdb_90','film:tmdb:90','90','new1','prediction_only','2026-11-01T00:00:00.000Z|h90|p',NULL,'active','2026-11-01T00:00:00.000Z','2027-11-01T00:00:00.000Z',NULL)");
+ const denied=await call('/api/enrichment/view',made);
+ assert.equal(denied.body.films?.new1?.prediction?.stale,true,'a denial of the holder marks the copy stale');
+ assert.equal(denied.body.films?.tmdb_90?.prediction?.stale,true,'the holder itself is stale under the same denial');
+ assert.deepEqual(denied.writes,[]);
+ const bare=await arrange({typed:true});
+ bare.db.sql("INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_90','pv/tmdb_90','sha','2026-11-01T00:00:00.000Z','"+JSON.stringify({predictedRating:4.5}).replaceAll("'","''")+"')");
+ const partial=await call('/api/enrichment/view',bare);
+ assert.equal(partial.body.films?.new1?.prediction??null,null,'a pointer without its fingerprint is not reused');
+ const own=await arrange({typed:true});own.db.sql(forecast('tmdb_90',4.5));own.db.sql(forecast('new1',2.5));
+ const kept=await call('/api/enrichment/view',own);
+ assert.equal(kept.body.films?.new1?.prediction?.predictedRating,2.5,'the member keeps its own forecast');
+ const blocked=await arrange({typed:true});
+ blocked.db.sql("UPDATE film SET canonical_identity='tmdb:91' WHERE id='film:tmdb:90'");
+ blocked.db.sql(forecast('tmdb_90',4.5));
+ const refused=await call('/api/enrichment/view',blocked);
+ assert.equal(refused.status,200);
+ assert.equal(refused.body.films?.new1?.prediction??null,null,'a canonical disagreement lends no forecast');
+ assert.deepEqual(refused.writes,[]);
+ const retired=await arrange({typed:true});
+ retired.db.sql("INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('d1','film:tmdb:90','retire','new1','90','5','{}','{\"by\":\"owner\",\"at\":\"x\",\"source\":\"y\"}','owner_request','{}','2026-11-01T00:00:00.000Z')");
+ retired.db.sql(forecast('tmdb_90',4.5));
+ const gone=await call('/api/enrichment/view',retired);
+ assert.equal(gone.body.films?.new1?.prediction??null,null,'an active retirement lends no forecast');
+ assert.deepEqual(gone.writes,[]);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====

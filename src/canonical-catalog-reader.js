@@ -248,6 +248,26 @@ const OWNER_TITLES_SQL=`SELECT d.film_id AS film_id,d.value AS value,d.provenanc
 const typedMovieTmdb=film=>{const id=film?.tmdbId==null?'':String(film.tmdbId),link=film?.tmdbLink;return /^[1-9]\d{0,11}$/.test(id)&&link?.status==='resolved'&&link.link?.type==='movie'&&String(link.link.id)===id?id:null;};
 
 // After the reads: the marker is read again. The answer stands only if it is the state and the generation the gate saw (a move to open or held refuses).
+// AIR-697 serving: the verified movie of each Letterboxd id, in one statement per chunk. Same predicates as catalogFilmIdentityBridge plus the open retirement ledger and canonical_identity. Returns [lid,tmdb] pairs. No writes. A gate that is not d1 returns nothing.
+const VERIFIED_MOVIE_SQL=`SELECT j.value AS lid,t.value AS tmdb FROM json_each(?) j INNER JOIN film_external_id l ON l.scheme='letterboxd' AND l.value=j.value AND l.trusted=1 AND l.conflicting=0 INNER JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' AND t.trusted=1 AND t.conflicting=0 AND t.value GLOB '[1-9]*' INNER JOIN film f ON f.id=l.film_id WHERE NOT EXISTS (SELECT 1 FROM film_external_id o WHERE ((o.scheme='letterboxd' AND o.value=l.value) OR (o.scheme='tmdb' AND o.value=t.value)) AND (o.film_id<>l.film_id OR o.trusted<>1 OR o.conflicting<>0)) AND NOT EXISTS (SELECT 1 FROM film_external_id w WHERE w.film_id=l.film_id AND w.scheme IN ('tmdb','letterboxd') AND (w.trusted<>1 OR w.conflicting<>0 OR (w.scheme='letterboxd' AND w.value<>l.value) OR (w.scheme='tmdb' AND w.value<>t.value))) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=l.film_id) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision x WHERE x.movie_id=t.value AND x.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision y WHERE y.supersedes_seq=x.seq)) AND (f.canonical_identity IS NULL OR f.canonical_identity='tmdb:'||t.value) LIMIT ?`;
+export async function verifiedLetterboxdMovies(env,lids){
+ const gate=await catalogReaderGate(env);
+ if(gate.mode!=='d1')return [];
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((lids||[]).map(String).filter(id=>LID.test(id)&&!id.startsWith('tmdb_')))];
+ const out=[];
+ for(let at=0;at<wanted.length;at+=TITLE_READ_CHUNK){
+  const chunk=wanted.slice(at,at+TITLE_READ_CHUNK);
+  let rows;
+  try{rows=await many(db,VERIFIED_MOVIE_SQL,[JSON.stringify(chunk),chunk.length]);}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  for(const row of rows)if(row.lid&&row.tmdb)out.push([String(row.lid),String(row.tmdb)]);
+ }
+ await catalogReaderStill(env,gate);
+ return out;
+}
+
 export async function catalogReaderStill(env,gate){
  const again=await readAuthority(env);
  if(again.state!==gate.state||again.generation!==gate.generation)throw failed('film_person_generation_moved');
