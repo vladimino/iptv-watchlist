@@ -124,16 +124,69 @@ export async function dueResults(env,{now,limit=DUE_LIMIT_MAX,origin}={}){
  if(typeof now!=='string'||!Number.isFinite(Date.parse(now))||(origin!==undefined&&!ORIGINS.includes(origin)))throw invalid();
  const cap=Math.min(Math.max(Number(limit)||1,1),DUE_LIMIT_MAX);
  try{
-  return await many(database(env),"SELECT "+RESULT_COLUMNS+" FROM canonical_producer_unit_result WHERE retry_owner='unit'"+(origin?' AND origin=?':'')+" AND state IN ('open','refused_recoverable') AND next_attempt_at<=? ORDER BY next_attempt_at,origin,run_key,pass_no,kind,unit_id LIMIT ?",[...(origin?[origin]:[]),now,cap]);
+  // ADR 0228 D8/D14: film_identity is owned by identity repair, which Stage 0 does not run. The general retry never takes those rows.
+  return await many(database(env),"SELECT "+RESULT_COLUMNS+" FROM canonical_producer_unit_result WHERE retry_owner='unit'"+(origin?' AND origin=?':'')+" AND kind<>'film_identity' AND state IN ('open','refused_recoverable') AND next_attempt_at<=? ORDER BY next_attempt_at,origin,run_key,pass_no,kind,unit_id LIMIT ?",[...(origin?[origin]:[]),now,cap]);
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 
 // S4-4: the run of origin `epg` that answers for ONE published generation, or null. The generation is the authoritative input; nothing here orders generations or runs by time or by name. When several runs exist for the same generation (distinct events that
 // published it), the answer is deterministic: the more advanced state first (passed, which is the only state that holds the applied claim, then passing, stopped, superseded), then the higher revision, then the run key as a last, arbitrary but stable tie-break. Read-only; the input of `canonicalFreshness`.
-export async function epgRunForGeneration(env,{sourceGeneration}={}){
- if(typeof sourceGeneration!=='string'||!sourceGeneration)throw invalid();
- try{return (await one(database(env),"SELECT "+RUN_COLUMNS+" FROM canonical_producer_run WHERE origin='epg' AND source_generation=? ORDER BY CASE pass_state WHEN 'passed' THEN 3 WHEN 'passing' THEN 2 WHEN 'stopped' THEN 1 ELSE 0 END DESC,revision DESC,run_key ASC LIMIT 1",[sourceGeneration]))||null;}
- catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+const LIVE_IN=LIVE_STATES.map(()=>'?').join(',');
+const COVERAGE_KINDS=["'film_facts'","'film_identity'"];
+const IDENTITY_PHASE_A=["'producer_identity_unresolved'","'producer_identity_ambiguous'","'producer_identity_redirect_chain'"];
+// ADR 0228 D6: one global count, the scope of liveMembershipCount plus kind film_identity. Stage M columns are probed inside this statement and read only by the conditional follow-up.
+const COVERAGE_COUNT="(SELECT COUNT(*) FROM canonical_producer_unit_result WHERE origin='epg' AND kind IN ("+COVERAGE_KINDS.join(',')+") AND state IN ("+LIVE_IN+"))";
+const REPAIR_OF="canonical_producer_unit_result u WHERE u.origin='epg' AND u.kind='film_identity' AND EXISTS (SELECT 1 FROM canonical_producer_run p WHERE p.origin=u.origin AND p.run_key=u.run_key AND p.source_generation=?)";
+const RUN_RANK="CASE pass_state WHEN 'passed' THEN 3 WHEN 'passing' THEN 2 WHEN 'stopped' THEN 1 ELSE 0 END";
+const RUN_RANK_X=RUN_RANK.replaceAll('pass_state','x.pass_state');
+export const countOrNull=value=>{
+ if(typeof value==='boolean')return null;
+ if(typeof value==='string'&&(value.trim()!==value||!/^\d+$/.test(value)))return null;
+ const n=typeof value==='number'?value:typeof value==='string'?Number(value):NaN;
+ return Number.isInteger(n)&&n>=0?n:null;
+};
+const COLUMN_PRESENT=name=>"(SELECT instr(IFNULL((SELECT sql FROM sqlite_master WHERE type='table' AND name='canonical_producer_unit_result'),''),'"+name+"')>0)";
+export function unitResultColumnProbe(name){
+ if(name!=='resolved_target'&&name!=='repair_outcome_id')throw invalid();
+ return COLUMN_PRESENT(name);
+}
+export async function epgRunForGeneration(env,{sourceGeneration,coverage=false,columns=null}={}){
+ if(typeof sourceGeneration!=='string'||!sourceGeneration||typeof coverage!=='boolean')throw invalid();
+ const target=columns?.target===true,outcome=columns?.outcome===true;
+ if(columns!==null&&(typeof columns!=='object'||columns.target!==true&&columns.target!==false||columns.outcome!==true&&columns.outcome!==false))throw invalid();
+ // With coverage, the statement always returns one row. Stage M film and unannounced counts are scalar subqueries of THIS statement, and only when the caller already knows those columns exist (ADR 0228 D6: no extra round trip).
+ const films=target?"(SELECT COUNT(DISTINCT u.resolved_target) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.resolved_target IS NOT NULL)":'NULL';
+ const here=outcome?"(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.repair_outcome_id IS NULL)":'NULL';
+ const older=outcome?"(SELECT COUNT(*) FROM canonical_producer_unit_result u WHERE u.origin='epg' AND u.kind='film_identity' AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.repair_outcome_id IS NULL AND NOT EXISTS (SELECT 1 FROM canonical_producer_run p WHERE p.origin=u.origin AND p.run_key=u.run_key AND p.source_generation=?))":'NULL';
+ const sql=coverage
+  ?"SELECT r."+RUN_COLUMNS.split(',').join(',r.')+","+COVERAGE_COUNT+" AS live_coverage,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_open,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+") AND u.code IN ("+IDENTITY_PHASE_A.join(',')+")) AS repair_phase_a,(SELECT MIN(u.created_at) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_oldest,(SELECT MAX(u.settled_at) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved') AS repair_settled,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved') AS recovered_sources,"+films+" AS recovered_films,"+here+" AS unannounced,"+older+" AS unannounced_older FROM (SELECT 1) LEFT JOIN canonical_producer_run r ON r.rowid=(SELECT x.rowid FROM canonical_producer_run x WHERE x.origin='epg' AND x.source_generation=? ORDER BY "+RUN_RANK_X+" DESC,x.revision DESC,x.run_key ASC LIMIT 1)"
+  :"SELECT "+RUN_COLUMNS+" FROM canonical_producer_run WHERE origin='epg' AND source_generation=? ORDER BY "+RUN_RANK+" DESC,revision DESC,run_key ASC LIMIT 1";
+ const binds=coverage?[...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,sourceGeneration,...(target?[sourceGeneration]:[]),...(outcome?[sourceGeneration,sourceGeneration]:[]),sourceGeneration]:[sourceGeneration];
+ try{
+  const row=await one(database(env),sql,binds);
+  if(!row)return null;
+  if(!coverage)return row;
+  const facts={liveCoverage:countOrNull(row.live_coverage),repairOpen:countOrNull(row.repair_open),repairPhaseA:countOrNull(row.repair_phase_a),repairOldest:row.repair_oldest??null,repairSettled:row.repair_settled??null,recoveredSources:countOrNull(row.recovered_sources),recoveredFilms:countOrNull(row.recovered_films),unannounced:countOrNull(row.unannounced),unannouncedOlder:countOrNull(row.unannounced_older)};
+  if(!row.run_key)return {run:null,...facts};
+  const {live_coverage,repair_open,repair_phase_a,repair_oldest,repair_settled,recovered_sources,recovered_films,unannounced,unannounced_older,...run}=row;
+  return {run,...facts};
+ }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+}
+// ADR 0228 D17. One extra read, and only when the Stage M columns are present (SQLite rejects a statement that names a missing column).
+// Distinct films need resolved_target; settled-but-not-announced needs repair_outcome_id. Absent columns stay unknown (null), never a guessed 0.
+export async function repairSettlementFigures(env,{sourceGeneration,hasTarget,hasOutcome}={}){
+ if(typeof sourceGeneration!=='string'||!sourceGeneration||hasTarget!==true&&hasOutcome!==true)return {recoveredFilms:null,unannounced:null,unannouncedOlder:null};
+ const films=hasTarget?"(SELECT COUNT(DISTINCT u.resolved_target) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.resolved_target IS NOT NULL)":'NULL';
+ const here=hasOutcome?"(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.repair_outcome_id IS NULL)":'NULL';
+ const older=hasOutcome?"(SELECT COUNT(*) FROM canonical_producer_unit_result u WHERE u.origin='epg' AND u.kind='film_identity' AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.repair_outcome_id IS NULL AND NOT EXISTS (SELECT 1 FROM canonical_producer_run p WHERE p.origin=u.origin AND p.run_key=u.run_key AND p.source_generation=?))":'NULL';
+ const binds=[...(hasTarget?[sourceGeneration]:[]),...(hasOutcome?[sourceGeneration]:[]),...(hasOutcome?[sourceGeneration]:[])];
+ try{
+  const row=await one(database(env),'SELECT '+films+' AS recovered_films,'+here+' AS unannounced,'+older+' AS unannounced_older',binds);
+  return {recoveredFilms:countOrNull(row?.recovered_films),unannounced:countOrNull(row?.unannounced),unannouncedOlder:countOrNull(row?.unannounced_older)};
+ }catch(error){
+  if(/no such column/i.test(String(error?.message)))return {recoveredFilms:null,unannounced:null,unannouncedOlder:null};
+  throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);
+ }
 }
 // S4-4: the LIVE results of origin `epg` that belong to OTHER runs than `runKey` and are owned by the unit (a receipt-owned row settles by evidence), one keyset page at a time in key order: the input of the cross-run supersession a completed pass performs.
 // `after` is the key of the last row of the previous page ({run_key, pass_no, kind, unit_id}) or null. Each row carries `run_source_generation`, the published generation of the run it belongs to: the store does NOT say which run is earlier (the order of generations is not
@@ -157,8 +210,15 @@ export async function liveRunResults(env,{origin,runKey,after=null,limit=200}={}
 // S4-4: the number of LIVE membership-affecting results (kind `film_facts`, origin `epg`, any run): the third input of `canonicalFreshness` and the `open_at_completion` of a pass. Read-only.
 export async function liveMembershipCount(env){
  try{
-  const row=await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND kind='film_facts' AND state IN ("+LIVE_STATES.map(()=>'?').join(',')+')',[...LIVE_STATES]);
+  const row=await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND kind='film_facts' AND state IN ("+LIVE_IN+')',[...LIVE_STATES]);
   return Number(row?.n??0);
+ }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+}
+// ADR 0228 D6 / AIR-708: the one coverage predicate. film_facts keeps its meaning in liveMembershipCount; this count adds live film_identity and is what freshness, the Footer and the Monitor read.
+export async function liveCoverageObligations(env){
+ try{
+  const row=await one(database(env),'SELECT '+COVERAGE_COUNT+' AS n',[...LIVE_STATES]);
+  return countOrNull(row?.n);
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 

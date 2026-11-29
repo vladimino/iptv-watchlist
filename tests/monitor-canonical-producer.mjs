@@ -26,7 +26,7 @@ function setup({hold=false}={}){
   // AIR-692: the conditional lookup of an earlier generation, answered from `world.runs` (a durably passed run is immutable); counted separately.
   let proof=null;
   if(prior&&prior!==label){world.priorReads++;proof=world.priorUnreadable?{label:prior,error:true}:{label:prior,run:world.runs[prior]||null};}
-  return read({ready:true,programmeRunId:world.P,generation:world.generation,label,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:proof});}};
+  return read({ready:true,programmeRunId:world.P,generation:world.generation,label,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:proof,liveCoverage:world.liveCoverage===undefined?0:world.liveCoverage,repair:world.repair===undefined?{open:0,phaseA:0,oldest:null,settled:null}:world.repair,settlement:world.settlement||{recoveredSources:0,recoveredFilms:null,unannounced:null,unannouncedOlder:null}});}};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert',DB:{}});
  return {clock,bucket,ctx,env,calls,world,M:g(ctx,'Monitor'),setWebhook:ok=>{webhookOk=ok;}};
 }
@@ -183,6 +183,32 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
  await M.run(env,{now:T0+6*H});
  assert.equal(posts(calls).filter(item=>item.body.kind==='recovery'&&item.body.key==='canonical_producer_no_progress').length,1);
  assert.equal(plain(await M.status(env,T0+6*H)).openIssues.length,0);
+}
+
+// 7b. AIR-708: an open no-progress incident survives unknown coverage and recovers only on an affirmative zero.
+{
+ const {bucket,env,M,calls,world}=setup();epgHealthy(bucket);
+ world.chain=chain({owner_state:'pending'});
+ for(let hour=0;hour<=3;hour++)await M.run(env,{now:T0+hour*H});
+ assert.equal(posts(calls).filter(item=>item.body.kind==='alert'&&item.body.key==='canonical_producer_no_progress').length,1);
+ world.chain=chain({owner_state:'complete'});
+ world.run=run({pass_state:'passed',applied_generation:'run-p:10',completed_at:at(T0+4*H)});
+ world.liveCoverage=null;world.repair={open:null,phaseA:null,oldest:null,settled:null};
+ await M.run(env,{now:T0+4*H});
+ const held=plain(await M.status(env,T0+4*H));
+ assert.equal((await producer(M,env,T0+4*H)).facts.status,'coverage_unknown');
+ assert.ok(held.openIssues.some(item=>item.key==='canonical_producer_no_progress'),'unknown coverage does not clear the incident');
+ assert.equal(posts(calls).filter(item=>item.body.kind==='recovery').length,0);
+ world.liveCoverage=0;world.repair={open:0,phaseA:0,oldest:null,settled:null};
+ await M.run(env,{now:T0+5*H});
+ assert.equal(posts(calls).filter(item=>item.body.kind==='recovery'&&item.body.key==='canonical_producer_no_progress').length,1);
+ assert.equal(plain(await M.status(env,T0+5*H)).openIssues.length,0);
+ world.liveCoverage=0;world.repair={open:1,phaseA:1,oldest:at(T0+5*H),settled:at(T0+5*H)};
+ await M.run(env,{now:T0+5*H+1000});
+ assert.equal((await producer(M,env,T0+5*H+1000)).facts.status,'partial','open repair with coverage 0 is not current');
+ world.liveCoverage=true;
+ await M.run(env,{now:T0+5*H+2000});
+ assert.equal((await producer(M,env,T0+5*H+2000)).facts.status,'coverage_unknown');
 }
 
 // 8. An unreadable D1 is unreadable (never a pass), the streak survives it, and a failing transport keeps the message in the outbox for a retry.

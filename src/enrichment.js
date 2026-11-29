@@ -2289,9 +2289,9 @@ function producerIntegration(view){
   return PRODUCER_STOP_REASONS.includes(klass)?klass:'fail_closed';
  };
  const passing=run?.passState==='passing';
- const mapped={current:['healthy','producer_current'],waiting:[passing?'running':'waiting',facts?.label?(passing?'producer_running':'producer_waiting'):'producer_no_publication'],
-  lagging:[passing?'running':'waiting','producer_lagging'],stalled:['degraded','producer_stalled'],failed:['failed','producer_failed'],blocked:['failed','producer_blocked'],
-  held_by_delivery:['degraded','producer_held'],unconfirmed:['unknown','producer_unconfirmed'],unreadable:['unknown','producer_unreadable']}[status]||['unknown','producer_unreadable'];
+ const mapped={current:['healthy','producer_current'],partial:['waiting','producer_partial'],waiting:[passing?'running':'waiting',facts?.label?(passing?'producer_running':'producer_waiting'):'producer_no_publication'],
+  lagging:[passing?'running':'waiting','producer_lagging'],stalled:['degraded','producer_stalled'],repair_exhausted:['degraded','producer_repair_exhausted'],repair_stalled:['degraded','producer_repair_stalled'],failed:['failed','producer_failed'],blocked:['failed','producer_blocked'],
+  held_by_delivery:['degraded','producer_held'],unconfirmed:['unknown','producer_unconfirmed'],coverage_unknown:['unknown','producer_coverage_unknown'],unreadable:['unknown','producer_unreadable']}[status]||['unknown','producer_unreadable'];
  const readable=status!=='unreadable'&&status!=='held_by_delivery';
  const lastSuccessAt=status==='current'?integrationTime(run?.completedAt):null;
  const reason=readable?reasonOf():null;
@@ -2299,6 +2299,8 @@ function producerIntegration(view){
   generation:readable&&Number.isInteger(facts?.generation)?facts.generation:null,publishedAt:readable?integrationTime(facts?.publishedAt):null,
   progressAt:readable?integrationTime(facts?.progressAt):null,processed:readable?count(run?.processed):null,unitCount:readable?count(run?.unitCount):null,failedUnits:readable?count(run?.failed):null,
   clockState:facts&&!facts.error&&typeof facts.clockState==='string'?facts.clockState:null,
+  coverage:readable?count(facts?.coverage):null,repair:readable&&facts?.repair?.open===true?facts.repair.state:null,phaseA:readable?count(facts?.repair?.phaseA):null,phaseB:readable?count(facts?.repair?.phaseB):null,
+  recoveredSources:readable?count(facts?.settlement?.recoveredSources):null,recoveredFilms:readable?count(facts?.settlement?.recoveredFilms):null,unannounced:readable?count(facts?.settlement?.unannounced):null,unannouncedOlder:readable?count(facts?.settlement?.unannouncedOlder):null,
   reason,nextAttemptAt:reason&&status==='failed'?integrationTime(chain?.nextAttemptAt):null,noProgressHours:status==='stalled'&&Number.isFinite(verdict?.facts?.noProgressHours)?verdict.facts.noProgressHours:null};
 }
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
