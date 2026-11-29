@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,onceOnWrite,auxManifest,sql} from './prediction-d1-flow-lib.mjs';
 
 const MANIFEST_SIZE=7;
 const batch=(w,taskId,body={})=>w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:MANIFEST_SIZE,taskId,...body});
@@ -27,8 +27,7 @@ const tool=async(name,args)=>{w.ctx.__a={name,args};w.ctx.__env=w.env;return (aw
 
 // The long first start: its manifest write is held, as the 100-155 s production starts were still preparing when the client gave up on the call.
 let release;const gate=new Promise(r=>{release=r;});let held=false;
-const put=w.env.BUCKET.put.bind(w.env.BUCKET);
-w.env.BUCKET.put=async(key,value,options)=>{if(/^enrichment\/batch-manifest\//.test(key)&&!held){held=true;await gate;}return put(key,value,options);};
+onceOnWrite(w,/INSERT INTO prediction_run_manifest\b/,async()=>{held=true;await gate;});
 const first=batch(w,'task00');
 
 // 1. The Task's own repeat (the client re-initialised and resent the same start): `start_pending` naming the one run and its epoch, never `already_running`, never a second run.
@@ -50,7 +49,7 @@ const foreign=await batch(w,'task15');assert.equal(foreign.data.status,'already_
 release();
 const done=await first;
 assert.equal(done.status,200,JSON.stringify(done.data).slice(0,300));assert.equal(done.data.status,'running');assert.equal(done.data.runId,claim.runId);
-assert.equal(done.data.films.length,MANIFEST_SIZE);assert.ok(w.records.get(manifestKey(claim.runId)),'the manifest is stored for a readback');
+assert.equal(done.data.films.length,MANIFEST_SIZE);assert.ok(await auxManifest(w,claim.runId),'the manifest is stored for a readback');
 
 // 5. A client that kept polling would have recovered the same manifest (the 20:17 UTC run did exactly this).
 const ready=await tool('prediction_batch_manifest',{taskId:'task00',runId:claim.runId});

@@ -20,22 +20,14 @@ const count=(file,table)=>Number(sql(file,'SELECT count(*) AS n FROM '+table)[0]
 const closedFile=()=>{const f=migrated();sql(f,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");return f;};   // ADR 0196: the import runs only under the admission close
 const tables=['prediction_batch_stage','prediction_run_source_head','prediction_run_source_revision','prediction_run_source_piece','prediction_run_manifest','prediction_run_manifest_piece','prediction_event_outbox'];
 
-// ---- 1. End to end: real R2 objects -> plan -> SQL -> D1 rows -> the Worker serves the same bytes ----
+// ---- 1. End to end: frozen legacy R2 objects -> plan -> SQL -> D1 rows -> the Worker serves them from D1 ----
 {
  const w=await flowWorld({films:8,aux:'r2'});
- const {start}=await w.reconcileAndStart({manifestSize:4});assert.equal(start.status,200,JSON.stringify(start.data).slice(0,200));
- const runId=start.data.runId;
- vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
- const tool=async(args)=>{w.ctx.__a={name:'prediction_batch_manifest',args:withTaskId('prediction_batch_manifest',args)};w.ctx.__env=w.env;const r=(await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;assert.equal(r.isError,undefined,JSON.stringify(r).slice(0,200));return JSON.parse(r.content[0].text);};
- const paired=await w.pair(runId);assert.equal(paired.submit.status,200);
- const left=start.data.films.slice(1,3).map(f=>({filmId:f.filmId,...(f.plan==='prediction_only'?{}:{fingerprint:w.fingerprint}),prediction:w.prediction}));
- assert.equal((await w.api('batch/hold',{runId,epoch:start.data.lease.epoch,items:left})).status,200);
- const parts={envelope:await tool({runId,part:'envelope'}),profile:await tool({runId,part:'profile'}),contract:await tool({runId,part:'contract'}),film:await tool({runId,part:'film',filmId:start.data.films[0].filmId}),hold:await tool({runId,part:'hold'})};
- // a skipped request while the lease is held, then the completion
- const rival=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',taskId:'task15',capacity:{remainingPercent:100}});assert.equal(rival.data.status,'already_running');
- assert.equal((await w.api('complete',{runId,reason:'external_termination'})).status,200);
- const exported=exportOf(w);
- assert.ok(exported['enrichment/batch-stage.json']&&exported['enrichment/sources/'+runId+'.json']&&exported['enrichment/batch-manifest/'+runId+'.json'],'the legacy path wrote the three families');
+ const {runId,legacy}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-aux-legacy-r2.json',import.meta.url),'utf8'));
+ const exported=Object.fromEntries(Object.entries(legacy).map(([key,value])=>[key,structuredClone(value)]));
+ assert.ok(exported['enrichment/batch-stage.json']&&exported['enrichment/sources/'+runId+'.json']&&exported['enrichment/batch-manifest/'+runId+'.json'],'the fixture holds the three families');
+ // the run record the legacy path had committed to D1 (the importer never writes it; an imported source needs its run row)
+ sql(w.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('"+runId+"',0,'2026-11-21T10:00:00.000Z','"+JSON.stringify({runId,status:'interrupted'})+"')");
  const plan=await buildPlan(exported);assert.deepEqual(plan.blockers,[]);
  const report=await planReport(plan);
  assert.equal(report.stage.items,2);assert.equal(report.sources.runs,1);assert.equal(report.manifests.count,1);assert.equal(report.outbox.byState.delivered,2,'the stop and the skipped record were delivered before the export');
@@ -63,18 +55,16 @@ const tables=['prediction_batch_stage','prediction_run_source_head','prediction_
  const stored=await Aux.readManifest(w.db,runId);assert.equal(JSON.stringify(stored),JSON.stringify(exported['enrichment/batch-manifest/'+runId+'.json']),'the manifest is the exact persisted response');
  assert.equal(JSON.stringify((await Aux.readSource(w.db,runId)).value),JSON.stringify(exported['enrichment/sources/'+runId+'.json']));
  const stage=await Aux.readStage(w.db);assert.deepEqual(stage.items.map(i=>i.filmId),exported['enrichment/batch-stage.json'].items.map(i=>i.filmId));assert.equal(stage.totalBytes,report.stage.totalBytes);
- // flip the marker (the owner's AIR-554 step, simulated) and read the same parts through the Worker: byte-equal to what the R2 path served
+ // flip the marker (the owner's AIR-554 step, simulated): the manifest parts are served from the imported rows and equal the persisted response
  sql(w.file,"UPDATE prediction_aux_authority SET mode='d1', generation=4, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
- for(const [name,args] of [['envelope',{part:'envelope'}],['profile',{part:'profile'}],['contract',{part:'contract'}],['film',{part:'film',filmId:start.data.films[0].filmId}],['hold',{part:'hold'}]]){
-  // a completed run answers `run_not_running` for a manifest part; the parity of the stored bytes is the readManifestPart/readManifest comparison above, and the hold part is a live stage read
-  if(name==='hold')assert.deepEqual((await Aux.readStage(w.db)).items.map(i=>i.filmId).sort(),parts.hold.filmIds.sort(),'the hold read agrees');
-  else{const got=await Aux.readManifestPart(w.db,runId,args.part,args.filmId);assert.ok(got,name);if(name==='film')assert.deepEqual(got.value,parts.film.film);if(name==='profile')assert.deepEqual(got.value,parts.profile.profile);if(name==='contract')assert.deepEqual(got.value,parts.contract.contract);if(name==='envelope')assert.deepEqual(got.filmIds,parts.envelope.parts.filter(p=>p.kind==='film').map(p=>p.filmId));}
- }
+ {const manifest=exported['enrichment/batch-manifest/'+runId+'.json'];
+  for(const part of ['envelope','profile','contract'])assert.ok(await Aux.readManifestPart(w.db,runId,part),part);
+  const filmId=manifest.films[0].filmId;const film=await Aux.readManifestPart(w.db,runId,'film',filmId);assert.ok(film);
+  assert.deepEqual((await Aux.readStage(w.db)).items.map(i=>i.filmId).sort(),exported['enrichment/batch-stage.json'].items.map(i=>i.filmId).sort(),'the hold read agrees');}
  // the imported records are not delivered again; the next start (marker d1) delivers nothing and drains the imported stage under its own lease
- const journalBefore=[...w.records.keys()].filter(k=>k.startsWith('events/items/')).length;
- const next=await w.reconcileAndStart({manifestSize:2});assert.equal(next.start.status,200,JSON.stringify(next.start.data).slice(0,300));
+  const next=await w.reconcileAndStart({manifestSize:2});assert.equal(next.start.status,200,JSON.stringify(next.start.data).slice(0,300));
  assert.ok(next.start.data.drained,'the imported stage drains under its new run');assert.equal(count(w.file,'prediction_batch_stage'),0);
- assert.equal([...w.records.keys()].filter(k=>k.startsWith('events/items/')).length,journalBefore,'settled imported records are never re-delivered');
+ assert.equal([...w.records.keys()].filter(k=>k.startsWith('events/items/')&&/-enrichment-skipped-/.test(k)).length,0,'settled imported records are never re-delivered');
 }
 
 // ---- 2. Every outbox state, from the records and the pending index ----

@@ -24,17 +24,9 @@ const refusal=async(promise,code)=>{try{await promise;}catch(error){assert.ok(er
 const applySql=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\nBEGIN;\n'+text+'COMMIT;',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr.trim());};
 const runImporter=(...args)=>spawnSync(process.execPath,['scripts/prediction-aux-d1-import.mjs',...args],{encoding:'utf8',maxBuffer:1<<28});
 
-// The four families as the real legacy Worker writes them: a start, a held stage, a skipped request, the completion (a delivered stop record).
-const w=await flowWorld({films:8,aux:'r2'});
-const {start}=await w.reconcileAndStart({manifestSize:4});assert.equal(start.status,200,JSON.stringify(start.data).slice(0,200));
-const runId=start.data.runId;
-await w.pair(runId);
-const held=start.data.films.slice(1,3).map(f=>({filmId:f.filmId,...(f.plan==='prediction_only'?{}:{fingerprint:w.fingerprint}),prediction:w.prediction}));
-assert.equal((await w.api('batch/hold',{runId,epoch:start.data.lease.epoch,items:held})).status,200);
-const rival=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',taskId:'task15',capacity:{remainingPercent:100}});assert.equal(rival.data.status,'already_running');
-assert.equal((await w.api('complete',{runId,reason:'external_termination'})).status,200);
-const legacy=Object.fromEntries([...w.records.entries()].filter(([key])=>auxExportFamily(key)));
-assert.ok(legacy['enrichment/batch-stage.json']&&legacy['enrichment/sources/'+runId+'.json']&&legacy['enrichment/batch-manifest/'+runId+'.json'],'the legacy path wrote the three run families');
+// The four families exactly as the retired legacy R2 path wrote them (a start, a held stage, a skipped request, the completion): a frozen synthetic fixture, the Worker no longer writes them.
+const {runId,legacy}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-aux-legacy-r2.json',import.meta.url),'utf8'));
+assert.ok(legacy['enrichment/batch-stage.json']&&legacy['enrichment/sources/'+runId+'.json']&&legacy['enrichment/batch-manifest/'+runId+'.json'],'the fixture holds the three run families');
 assert.ok(Object.keys(legacy).some(key=>key.startsWith('enrichment/stop-events/skipped-')),'and the skipped record');
 
 const json=value=>JSON.stringify(value);
@@ -77,11 +69,10 @@ const rawBytes=key=>Buffer.from(bucket.items.get(key).bytes);
  const copied=[];const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else copied.push(path.relative(tree,full).split(path.sep).join('/'));}};walk(tree);
  assert.deepEqual(copied.sort(),Object.keys(objects).filter(auxExportFamily).sort(),'no noise, no fence key, no journal item was copied');
  for(const key of copied)assert.ok(fs.readFileSync(path.join(tree,key)).equals(rawBytes(key)),key+': the exact stored bytes (incl. large Unicode)');
- // the identity the cutover compares: key, ETag, size, SHA-256 of what was read
+ // the identity recorded for the snapshot: key, ETag, size, SHA-256 of what was read
  const identity=JSON.parse(fs.readFileSync(path.join(output,'identity.json'),'utf8'));
  assert.deepEqual(identity.map(item=>item.key),[...copied].sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b))),'sorted by key');
  for(const item of identity){const stored=bucket.items.get(item.key);assert.equal(item.etag,stored.etag);assert.equal(item.size,stored.bytes.length);assert.equal(item.sha256,sha256(stored.bytes));}
- assert.equal(Aux.auxFlipRefusal(identity.map(({key,etag,size})=>({key,etag,size})),identity.map(({key,etag,size})=>({key,etag,size}))),null,'the identity feeds auxFlipRefusal');
  assert.ok(fs.existsSync(path.join(output,'converter-report.json')),'the report is written last');
  for(const mode of [fs.statSync(output).mode,fs.statSync(tree).mode])assert.equal(mode&0o077,0,'private directories');
  assert.equal(fs.statSync(path.join(tree,'enrichment/batch-stage.json')).mode&0o077,0,'private files');

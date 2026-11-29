@@ -23,7 +23,7 @@ export function migrated(upTo=Infinity){
 // `extra(n)` adds fields to film n (for example genres or a synopsis that fingerprint evidence cites).
 // AIR-553: `aux:'closed'` sets the marker to closed (ADR 0196); `aux:'d1'` goes r2 -> closed -> d1 (the only chain the schema allows) and flips the auxiliary-state marker (stage, sources, manifest, outbox in D1) and gives the Worker scope the PredictionAux module; `aux:'r2'` gives the module with the marker at r2
 // (the production default before the activation); without the option the module is absent, as in every older test.
-export async function flowWorld({scope=true,films=40,extra=null,aux=null,schema=Infinity,rowStats=null,policy=false}={}){
+export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=Infinity,rowStats=null,policy=false}={}){
  const hooks={write:null,query:null};
  const records=new Map(),etags=new Map();let revision=0;
  const bucket={
@@ -40,10 +40,10 @@ export async function flowWorld({scope=true,films=40,extra=null,aux=null,schema=
  // A D1 round trip is a statement run on its own (`queries`) or a batch (`batches`); a batch of reads is not seen by `onQuery`.
  const stats={queries:0,batches:0,writeBatches:0};
  // hooks.query(text) sees every statement, run on its own or inside a batch (a test can count or react to the statements it cares about).
- const db=d1Standin(file,{rowStats,onQuery:text=>{stats.queries++;if(hooks.query)hooks.query(text);},onBatch:statements=>{stats.batches++;if(hooks.query)for(const item of statements)hooks.query(item.text);if(!statements.every(item=>/^\s*SELECT/i.test(item.text))){stats.writeBatches++;if(hooks.write)hooks.write(statements,stats.writeBatches);}}});
+ const db=d1Standin(file,{rowStats,onQuery:text=>{stats.queries++;if(hooks.query)return hooks.query(text);},onBatch:async statements=>{stats.batches++;if(hooks.query)for(const item of statements)await hooks.query(item.text);if(!statements.every(item=>/^\s*SELECT/i.test(item.text))){stats.writeBatches++;if(hooks.write)await hooks.write(statements,stats.writeBatches);}}});
  const env={BUCKET:bucket,DB:db,PREDICTION_DB_REQUIRED:'on'};
  const module=scope?PredictionD1:{...PredictionD1,scopeRequest:undefined};
- const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout,DiscoveryAuthority:Authority,PredictionD1:module,...(aux?{PredictionAux}:{}),encodeURIComponent,decodeURIComponent});
+ const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout,DiscoveryAuthority:Authority,PredictionD1:module,PredictionAux,encodeURIComponent,decodeURIComponent});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
  if(policy)for(const f of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js'])vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
  for(const f of ['src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),ctx);
@@ -81,4 +81,41 @@ export async function flowWorld({scope=true,films=40,extra=null,aux=null,schema=
    const submit=await api('batch/submit',{runId,epoch:held.manifest.lease.epoch,items:[{filmId:film.filmId,...(film.plan==='prediction_only'?{}:{fingerprint}),prediction,...item}]});
    return {filmId:film.filmId,plan:film.plan,submit,submitQueries:trips()-q0};
   }};
+}
+
+// AIR-591: the four auxiliary families live only in D1; these read them back through the repository module over the world's database (never an R2 key).
+export const auxManifest=(w,runId)=>PredictionAux.readManifest(w.db,runId);
+export const auxSource=async(w,runId)=>(await PredictionAux.readSource(w.db,runId))?.value??null;
+export const auxStage=async w=>(await PredictionAux.readStage(w.db)).items;
+export const outboxRows=w=>sql(w.file,'SELECT event_key AS key, state, attempts, event_json AS json FROM prediction_event_outbox ORDER BY event_key').map(row=>({...row,event:row.json?JSON.parse(row.json):null}));
+export const outboxRow=(w,key)=>outboxRows(w).find(row=>row.key===key)||null;
+// Test-only: makes a run's persisted manifest invisible (its rows are renamed under a hidden id; the immutability triggers are dropped for the move and recreated at once) and returns the function that
+// brings it back. It stands in for "the manifest is not stored yet" of the legacy R2 tests, which deleted and re-created the R2 object.
+export function hideManifest(w,runId){
+ const names=['prediction_run_manifest_no_update','prediction_run_manifest_piece_no_update'];
+ const triggers=sql(w.file,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name IN ('"+names.join("','")+"')").map(row=>row.sql+';').join('\n');
+ const hidden='hidden~'+runId.slice(0,60);
+ const move=(from,to)=>sql(w.file,names.map(name=>'DROP TRIGGER IF EXISTS '+name+';').join('\n')+"\nUPDATE prediction_run_manifest SET run_id='"+to+"' WHERE run_id='"+from+"';\nUPDATE prediction_run_manifest_piece SET run_id='"+to+"' WHERE run_id='"+from+"';\n"+triggers.replace(/;\n?$/,''));
+ move(runId,hidden);
+ return ()=>move(hidden,runId);
+}
+// Test-only: calls `fn` once, at the first statement that reads the persisted manifest of `runId` (the D1 stand-in of the legacy "the manifest key is read" hook).
+export function onceOnManifestRead(w,runId,fn){
+ let fired=false;const prev=w.hooks.query;
+ w.hooks.query=text=>{if(!fired&&/FROM prediction_run_manifest\b/.test(text)&&text.includes(runId)){fired=true;fn();}if(prev)prev(text);};
+ return ()=>fired;
+}
+// Test-only: runs `fn` once, before the first D1 write batch that has a statement matching `pattern` (fn may throw to inject a storage fault or replace the lease to inject a takeover).
+export function onceOnWrite(w,pattern,fn){
+ let fired=false;const prev=w.hooks.write;
+ w.hooks.write=async(statements,n)=>{if(!fired&&statements.some(item=>pattern.test(item.text))){fired=true;await fn();}if(prev)await prev(statements,n);};
+ return ()=>fired;
+}
+// Test-only: seeds the held stage directly (the D1 stand-in of writing the legacy R2 stage document).
+export function seedStage(w,items){
+ const digest=item=>'seed-'+String(item.filmId).padEnd(8,'0');
+ items=items.map(item=>({...item,itemDigest:digest(item)}));
+ const body=items.map(item=>JSON.stringify(item));
+ const total=2+body.reduce((n,s)=>n+s.length,0)+Math.max(0,body.length-1);
+ sql(w.file,"DELETE FROM prediction_batch_stage;"+items.map((item,i)=>"INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES ('"+item.filmId+"',"+i+",'"+digest(item)+"',NULL,NULL,"+body[i].length+",'"+body[i].replace(/'/g,"''")+"');").join('')+"UPDATE prediction_batch_stage_head SET item_count="+items.length+",total_bytes="+total+",revision=revision+1,updated_at='"+new Date().toISOString()+"' WHERE id=1");
 }
