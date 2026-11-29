@@ -607,7 +607,21 @@ function programmeWithWatchlist(report,watchlist){
  if(!watchlist?.snapshot&&report.films.length===report.watchlistCount||!watchlist?.films){for(const film of report.films)film.availableUntil=availabilityDeadline(film);return withholdPolicyExcludedProgrammeFilms(report);}
  const scheduled=new Map(report.films.map(f=>[String(f.id),f]));
  // ADR 0186 review: a composed member that is new to the programme keeps the shows its composition joined from a stored confirmed slot; they are not overwritten by an empty list.
- const films=watchlist.films.map(f=>withAvailability({...f,...scheduled.get(String(f.id)),shows:scheduled.get(String(f.id))?.shows||f.shows||[]}));
+ // A proof-gated placeholder upgrade is kept whole. Composition returns every non-placeholder stored record unchanged and identifies only a placeholder, so a composed record that carries a TMDB id the sealed programme record lacks is exactly such an upgrade (no second show predicate here): the sealed placeholder's empty
+ // fields never overwrite the upgraded identity, enrichment, shows or `scheduleKnown`.
+ const films=watchlist.films.map(f=>{
+  const sealed=scheduled.get(String(f.id));
+  if(sealed&&f.tmdbId!=null&&sealed.tmdbId==null){
+   const {scheduleKnown:_u,availableUntil:_a,showsProgrammeRunId:_r,epgLastAiring:_e,hotEnteredAt:_h,...rest}=sealed;
+   return withAvailability({...rest,...f,shows:f.shows||[]});
+  }
+  // A composed member the composition classified unknown never takes the sealed placeholder's stale availability back.
+  if(sealed&&f.scheduleKnown===false){
+   const {scheduleKnown:_u,availableUntil:_a,showsProgrammeRunId:_r,epgLastAiring:_e,hotEnteredAt:_h,shows:_s,...rest}=sealed;
+   return withAvailability({...rest,...f,shows:f.shows||[]});
+  }
+  return withAvailability({...f,...sealed,shows:sealed?.shows||f.shows||[]});
+ });
  return withholdPolicyExcludedProgrammeFilms({...report,films,people:peopleCatalog(films)});
 }
 function withholdPolicyExcludedProgrammeFilms(report){

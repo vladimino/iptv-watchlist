@@ -91,4 +91,41 @@ const generation=(ids,extra={})=>({watchlist:{updatedAt:'2026-11-21T05:00:00.000
  const out=composeWatchlist({snapshot:snapshot([member(1)],{stale:true}),generation:generation([1])});
  assert.equal(out.doc.snapshot.stale,true);
 }
+// AIR-697 Outbreak case: a sealed placeholder (no TMDB id, no show) is upgraded at read time by a trusted sole-owner identity; id, title, url and membership are kept, the show joins, no duplicate.
+{
+ const placeholder={id:'lb1',title:'Film 1',url:'https://letterboxd.com/film/f1/',shows:[],scheduleKnown:false};
+ const gen={watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[{id:'tmdb_1001',tmdbId:1001,shows:[show(5)]}]}};
+ const out=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen,identityByLid:new Map([['lb1',1001]])});
+ assert.equal(out.doc.films.length,1);
+ assert.deepEqual([out.doc.films[0].id,out.doc.films[0].tmdbId,out.doc.films[0].shows.length,'scheduleKnown' in out.doc.films[0]],['lb1',1001,1,false]);
+ assert.deepEqual(out.joined,['lb1']);
+ const noShow=composeWatchlist({snapshot:snapshot([member(1)]),generation:{watchlist:gen.watchlist,programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['lb1',1001]])});
+ assert.deepEqual([noShow.joined,noShow.unknown],[[],['lb1']],'a no-show upgrade is unknown, not joined');assert.equal(noShow.doc.films[0].tmdbId,1001);assert.equal(noShow.doc.films[0].scheduleKnown,false,'unknown availability is not an empty fact');
+ const rich=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen,identityByLid:new Map([['lb1',1001]]),enrichmentByLid:new Map([['lb1',{tmdbId:1001,title:'Canon',synopsis:'S',poster:'/p.jpg',genres:['Drama'],shows:[show(9)],scheduleKnown:true}]])});
+ assert.deepEqual([rich.doc.films[0].synopsis,rich.doc.films[0].poster,rich.doc.films[0].genres,rich.doc.films[0].title,rich.doc.films[0].id],['S','/p.jpg',['Drama'],'Film 1','lb1'],'canonical metadata enriches, own id and title win');
+ assert.equal(rich.doc.films[0].shows[0].start,5,'availability comes only from the stored show rows, never from the metadata record');
+ const invalid=composeWatchlist({snapshot:snapshot([member(1)]),generation:{watchlist:{updatedAt:'x',films:[{...placeholder,shows:[{channel:'x'}]}]},programme:gen.programme},identityByLid:new Map([['lb1',1001]])});
+ assert.equal(invalid.doc.films[0].tmdbId,1001,'a non-empty invalid show row does not suppress the upgrade');
+ const unverified=composeWatchlist({snapshot:snapshot([member(1)]),generation:gen});
+ assert.deepEqual(unverified.doc.films[0],placeholder,'without a trusted identity the placeholder is returned unchanged');
+ const collision=composeWatchlist({snapshot:snapshot([member(1),member(2)]),generation:{watchlist:{updatedAt:'x',films:[placeholder,stored(2,{tmdbId:1001})]},programme:gen.programme},identityByLid:new Map([['lb1',1001]])});
+ assert.deepEqual(collision.doc.films[0],placeholder,'a collision never upgrades');
+ const own=composeWatchlist({snapshot:snapshot([member(1)]),generation:generation([1]),identityByLid:new Map([['lb1',9999]])});
+ assert.equal(own.doc.films[0].tmdbId,1001,'a stored identity is never overridden');
+}
+// AIR-697 review 2: real-shaped placeholders. Null and empty sealed fields are filled from the canonical record, known sealed facts win, no sealed availability leaks, the typed movie link is emitted, and a new member has the same shape.
+{
+ const hollow={id:'lb1',title:'Film 1',url:'u',poster:null,original:'',runtime:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false,availableUntil:'2020-01-01T00:00:00.000Z',epgLastAiring:1,showsProgrammeRunId:'old',hotEnteredAt:2};
+ const record={tmdbId:1001,title:'Canon',original:'Orig',poster:'/p.jpg',runtime:99,genres:['Drama'],directors:[{id:'d',name:'D'}],actors:[{id:'a',name:'A'}],canonicalIdentity:'tmdb:1001',availableUntil:'x'};
+ const args={snapshot:snapshot([member(1)]),identityByLid:new Map([['lb1',1001]]),enrichmentByLid:new Map([['lb1',record]])};
+ const noSlot=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[hollow]},programme:{films:[],catalogFilms:[]}}}).doc.films[0];
+ assert.deepEqual([noSlot.poster,noSlot.original,noSlot.runtime,noSlot.genres,noSlot.directors.length,noSlot.actors.length,noSlot.title],['/p.jpg','Orig',99,['Drama'],1,1,'Film 1']);
+ assert.deepEqual(noSlot.tmdbLink,{status:'resolved',link:{type:'movie',id:'1001'}});
+ assert.deepEqual([noSlot.shows,noSlot.scheduleKnown,'availableUntil' in noSlot,'epgLastAiring' in noSlot,'showsProgrammeRunId' in noSlot,'hotEnteredAt' in noSlot],[[],false,false,false,false,false]);
+ const fresh=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[]},programme:{films:[],catalogFilms:[{id:'tmdb_1001',tmdbId:1001,shows:[show(7)]}]}}}).doc.films[0];
+ assert.deepEqual([fresh.poster,fresh.tmdbLink.status,fresh.shows[0].start,fresh.id,fresh.title],['/p.jpg','resolved',7,'lb1','Film 1'],'a newly admitted member has the same shape as an upgraded placeholder');
+ const known={...hollow,poster:'/own.jpg'};
+ const keep=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[known]},programme:{films:[],catalogFilms:[]}}}).doc.films[0];
+ assert.equal(keep.poster,'/own.jpg','a known sealed fact wins');
+}
 console.log('watchlist-composition: ok');
