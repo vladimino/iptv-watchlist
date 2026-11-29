@@ -33,8 +33,30 @@ Manifest (5 films, 13,329-13,330 bytes), preflights and `refreshRounds` are iden
 - S7, concurrent calls, the interruption/replay points and the unprojected id-keyed readers (`enrichment.js` fallbacks when the admission reader is not handled) remain open in AIR-630.
 - Production confirmation needs the first natural start after the next EPG generation (no `exceededMemory`, manifest ready). No production action is taken here.
 
-## Addendum: live set across a generation-switch start (second offline slice)
+## Addendum: paired live-set probe of a generation-switch start (offline, second slice)
 
-`node --expose-gc scripts/prediction-start-live-set.mjs` (13,500 films, 6 showings, D1 aux, programme run replaced before `batch/start`) forces a GC at every D1 statement and R2 read of the start and lists the highest samples. After the catalog projection the **retained** set never exceeds about 37 MB (highest at the queue write of the `persist` stage; the queue chunk inserts stay at 33 MB). The 150 MB samples of the unforced run, taken at the catalog gate right after the rebuild, are uncollected garbage of the rebuild, not retention.
+Invocation (fresh process per mode, base `main` 8aa067f7 plus this branch's script only, Node 22, one machine, one run each):
 
-Consequence: the `persist` stage does not retain a large structure; the transient peak of a start is the rebuild itself (catalog parse plus the per-film queue computation, about 97-102 MB in the harness). Synchronous code between I/O points is not sampled, so this does not give the in-rebuild peak or a workerd bound. A real published generation with new catalog rows, S7, concurrency and interruption/replay remain open.
+```
+node --expose-gc scripts/prediction-start-live-set.mjs --mode natural
+node --expose-gc scripts/prediction-start-live-set.mjs --mode forced
+```
+
+Fixture and start are those of `scripts/prediction-queue-benchmark.mjs` (13,500 films, 6 showings, D1 prediction and auxiliary authority, programme run replaced before the start, a labelled scheduled start with `taskId`). Sampling points are identical in both modes (every D1 statement and every R2 get/put, 287 points); `forced` runs `gc()` at each point, `natural` does not. The script asserts a 200 reconcile, a 200 start with five films, a run with a lease epoch, `refreshRounds` 1 and the stages `queue_refresh`, `persist` and `manifest_ready` in the telemetry. Units are MiB. Both runs: 5 films, `answerBytes` = `manifestBytes` 13,329, 3 preflights, 54 R2 / 153 D1 calls.
+
+| | natural | forced GC |
+| --- | --- | --- |
+| baseline heap / external before the start | 17.1 / 5.0 | 17.1 / 3.6 |
+| highest sample, heap + external | 182.6 | 35.7 |
+| highest sample by stage (sampled points only) | `persist` 182.6, `preflight_lease` 120.0, `preflight_refreshed` 119.6, `queue_refresh` 102.4 | `preflight_refreshed` 35.7, `queue_refresh` 34.9, `persist` 32.3 |
+| wall time of the start | 7.4 s | 9.1 s |
+
+What is observed: with a GC forced at every sampling point, the highest sampled heap + external is about 36 MiB, so the memory still reachable at those points stays small. Without forcing, the sampled heap climbs to about 183 MiB, mostly at points the telemetry maps to `persist`.
+
+What is NOT established:
+
+- The stage tag is approximate: the stage telemetry classifies 194 calls, the probe saw 287 points, so points past the 194th are tagged with the last stage (`persist`). The natural-GC figure labelled `persist` therefore may include allocation of earlier stages that was not yet collected.
+- Nothing here attributes the uncollected objects to the rebuild or to `persist`; both remain hypotheses. Forced GC changes collection behaviour, and code running between two sampling points (the rebuild's computation, the queue serialization) is never sampled, so neither mode gives a transient peak or a workerd bound. `persist` is not ruled out as an allocator.
+- One run each; the earlier unforced benchmark (`prediction-queue-benchmark.mjs`, absolute peak 129-152 MB, decimal MB, no R2 put sampling) is a different instrument and is not comparable point by point.
+
+Still open in AIR-630: allocation provenance (for example an allocation sampling profile), a real published generation with new catalog rows, S7, concurrency, interruption/replay and the natural production start.
