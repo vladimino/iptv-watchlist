@@ -1332,6 +1332,12 @@ export const FILES={
  "identity-evidence-discovery-decision.mjs": {
   "suite": "core"
  },
+ "identity-evidence-family-a.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-family-a-dry-run.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-family-b.mjs": {
   "suite": "core"
  },
