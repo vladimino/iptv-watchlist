@@ -1,6 +1,10 @@
 # AIR-712: bounded read-only census plan (2026-11-29 UTC)
 
-Status: **not executed.** No census operator is merged: a candidate offline operator is proposed separately (PR #1143) and is not evidence or production tooling until reviewed and merged. This page is the question set and the continuation plan for the counts the operator reports `unknown`. It is independent of the final disposition of [ADR 0229](../../adr/0229-ordinary-prediction-work-uses-the-proven-storage-key.md). It needs its own owner Read GO. No credentials, film ids, titles or raw rows belong in public evidence. A point diagnostic that answers `unavailable` (as `tmdb_6950` did) is unknown, never absence.
+Status: **the alias-spelling slice was executed once** at 2026-11-29 20:13 UTC. The aggregates are [the census evidence](air-712-census-2026-11-29.md). This page stays the question set. It does not replace that measurement.
+
+What that cut separates, and what it does not. `filmsNoSeedPresent` (11,707) is seeds absent from a successfully read index. `filmsSomeSeedAbsent` is 0: partial seed absence was measured and is empty, and it is not the unresolved-candidate count (1,459). `filmsUnproven` is 4. A unique holder (5,875) is not labeled current or stale: currentness was not read. The no-holder no-seed cell is 7,138 of the proxy, not of the eligible population. Recorded duplicate model work and body content stay unknown.
+
+The operator that ran is `prediction-alias-census@4` from [#1155](https://github.com/vladimino/iptv-watchlist/pull/1155). The earlier note that no operator was merged is historical. This page does not authorize another read. It is independent of the final disposition of [ADR 0229](../../adr/0229-ordinary-prediction-work-uses-the-proven-storage-key.md). No credentials, film ids, titles or raw rows belong in public evidence. A point diagnostic that answers `unavailable` (as `tmdb_6950` did) is unknown, never absence.
 
 ## Questions and what each count means
 
