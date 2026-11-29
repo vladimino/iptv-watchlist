@@ -80,3 +80,22 @@ Paired measurement, fresh process per run, base `main` 0b00e683 against this bra
 | same probe, natural GC | 187.7 and 178.2 MiB | 185.5 and 185.1 MiB |
 
 Sampled allocation is an estimate, not an exact byte count. The aggregate difference (159 MiB) is larger than the comparator frame because the temporary arrays were attributed to the builtin `map`/`filter` frames below it; the remainder is not attributed further. The natural-GC maxima overlap between base and changed code (run-to-run spread about 10 MiB), so no material live-memory regression was observed; no peak reduction is shown and no workerd bound is claimed.
+
+## Addendum 3: envelope path, current-queue control and corrections (29 Nov 2026)
+
+Corrections to Addendum 2: "all short-lived" for the comparator allocations is withdrawn (a sampling profiler that includes collected objects shows where bytes were created, not how long they lived), and the 159 MiB aggregate difference of the whole-harness total is a sampled total, not a causal breakdown; only the comparator frame (53 -> 0.4 MiB) is directly attributed.
+
+Probes on `main` b3eecd3b (includes the AIR-591 retirement), `scripts/prediction-start-live-set.mjs` and `scripts/prediction-start-allocation-profile.mjs` with the new `--answer full|envelope` option (and `--scenario generation|current` for the live-set probe). The probes share `scripts/prediction-start-probe-lib.mjs`: for `envelope` the start is the production compact answer (`taskId`, `answer: 'envelope'`) and the probe reads the stored manifest back through the real MCP `prediction_batch_manifest` part reader, asserting the envelope's hash and that profile, contract and the five film parts equal the stored manifest; both modes assert a lease epoch, `refreshRounds` (1 for `generation`, 0 for `current`) and the stages to `manifest_ready`. Fixture: 13,500 films, 6 showings, D1 prediction and auxiliary authority; `generation` replaces the programme run label (a synthetic label switch, not a real published generation). Two fresh processes per cell; every selection was the same five films.
+
+Highest sampled heap + external (MiB), sampled at every D1 statement and R2 get/put:
+
+| scenario | answer | natural GC | forced GC | R2 / D1 calls | answer / manifest bytes |
+| --- | --- | --- | --- | --- | --- |
+| generation | full | 185.0, 185.1 | 35.8, 35.8 | 54 / 153 | 13,329 / 13,329 |
+| generation | envelope | 176.2, 184.9 | 35.8, 35.8 | 54 / 153 | 1,133 / 13,329 |
+| current | full | 76.8, 76.8 | 31.8, 31.8 | 39 / 105 | 13,330 / 13,330 |
+| current | envelope | 76.6, 76.6 | 31.8, 31.8 | 39 / 105 | 1,134 / 13,330 |
+
+Observed: the production envelope path and the full-manifest path have the same sampled memory, calls and stored manifest; the answer is 1.1 KB instead of 13.3 KB. The current-queue start sits about 108 MiB below the generation-switch start at natural GC (76.8 vs 185.0) and 4 MiB below it at forced GC (31.8 vs 35.8): the extra memory of the switch is mostly not retained at the sampling points. Allocation profile (sampled bytes created, `generation`): `readCatalog` 71.5 MiB (both answers), `encodeQueueDocument` 18.8-18.9, `buildPredictionQueue` 11.6-14.8, `loadQueue` 6.6-6.7, `storedQueueText` 4.4-4.5; whole-harness totals 524 (full) and 512 (envelope). These are leads, not an established peak.
+
+Not established: a real published generation (new catalog rows), retained versus transient provenance inside the rebuild (synchronous code between sampling points is not sampled), S7, concurrency, interruption/replay and a workerd bound.
