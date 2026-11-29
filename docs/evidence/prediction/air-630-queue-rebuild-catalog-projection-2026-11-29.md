@@ -42,21 +42,20 @@ node --expose-gc scripts/prediction-start-live-set.mjs --mode natural
 node --expose-gc scripts/prediction-start-live-set.mjs --mode forced
 ```
 
-Fixture and start are those of `scripts/prediction-queue-benchmark.mjs` (13,500 films, 6 showings, D1 prediction and auxiliary authority, programme run replaced before the start, a labelled scheduled start with `taskId`). Sampling points are identical in both modes (every D1 statement and every R2 get/put, 287 points); `forced` runs `gc()` at each point, `natural` does not. The script asserts a 200 reconcile, a 200 start with five films, a run with a lease epoch, `refreshRounds` 1 and the stages `queue_refresh`, `persist` and `manifest_ready` in the telemetry. Units are MiB. Both runs: 5 films, `answerBytes` = `manifestBytes` 13,329, 3 preflights, 54 R2 / 153 D1 calls.
+Fixture and start are those of `scripts/prediction-queue-benchmark.mjs` (13,500 films, 6 showings, D1 prediction and auxiliary authority, programme run replaced before the start, a labelled scheduled start with `taskId`). Sampling points are identical in both modes (every D1 statement and every R2 get/put, 287 points); `forced` runs `gc()` at each point, `natural` does not. The script asserts a 200 reconcile, a 200 start with five films, a run with a lease epoch, `refreshRounds` 1 and the stages `queue_refresh`, `persist` and `manifest_ready` in the telemetry. Units are MiB. Scope: this is the labelled (`taskId`) FULL-MANIFEST start, not the production `answer: 'envelope'` path; envelope and part readback parity is deferred to the existing follow-up. Both runs: 5 films, `answerBytes` = `manifestBytes` 13,329, 3 preflights, 54 R2 / 153 D1 calls.
 
 | | natural | forced GC |
 | --- | --- | --- |
 | baseline heap / external before the start | 17.1 / 5.0 | 17.1 / 3.6 |
-| highest sample, heap + external | 182.6 | 35.7 |
-| highest sample by stage (sampled points only) | `persist` 182.6, `preflight_lease` 120.0, `preflight_refreshed` 119.6, `queue_refresh` 102.4 | `preflight_refreshed` 35.7, `queue_refresh` 34.9, `persist` 32.3 |
+| highest sample, heap + external | 182.6 (first run), 153.8 (rerun) | 35.7 |
 | wall time of the start | 7.4 s | 9.1 s |
 
-What is observed: with a GC forced at every sampling point, the highest sampled heap + external is about 36 MiB, so the memory still reachable at those points stays small. Without forcing, the sampled heap climbs to about 183 MiB, mostly at points the telemetry maps to `persist`.
+What is observed: with a GC forced at every sampling point the highest sampled heap + external is about 36 MiB; without forcing it reaches 154-183 MiB across two runs (the run-to-run spread is itself a limit of this evidence). The `external` part stays at 3.6-5 MiB in all runs.
 
 What is NOT established:
 
-- The stage tag is approximate: the stage telemetry classifies 194 calls, the probe saw 287 points, so points past the 194th are tagged with the last stage (`persist`). The natural-GC figure labelled `persist` therefore may include allocation of earlier stages that was not yet collected.
-- Nothing here attributes the uncollected objects to the rebuild or to `persist`; both remain hypotheses. Forced GC changes collection behaviour, and code running between two sampling points (the rebuild's computation, the queue serialization) is never sampled, so neither mode gives a transient peak or a workerd bound. `persist` is not ruled out as an allocator.
-- One run each; the earlier unforced benchmark (`prediction-queue-benchmark.mjs`, absolute peak 129-152 MB, decimal MB, no R2 put sampling) is a different instrument and is not comparable point by point.
+- **No stage attribution.** Samples carry no stage label and no per-stage memory figure is given: a D1 batch fires the harness hook once per statement while the stage telemetry counts the batch as one call, so the two sequences cannot be matched. An earlier revision of this addendum tagged samples by call-count ordinal; that attribution (including "mostly `persist`") is withdrawn. Only the telemetry's own stage timing and call counts are reported: see the `stages` field of the script output.
+- Provenance of the uncollected objects is not established; the rebuild and `persist` both remain hypotheses. Forced GC changes collection behaviour, and code between two sampling points (the rebuild's computation, the queue serialization) is never sampled, so neither mode gives a transient peak or a workerd bound.
+- The earlier `prediction-queue-benchmark.mjs` divides by 1,048,576, so its "MB" figures are MiB (a previous review comment called them decimal MB in error); it still differs from this probe in fixture detail, sampling hooks (no R2 put sampling) and measures an absolute sampled peak without forced GC, so the numbers are not comparable point by point.
 
-Still open in AIR-630: allocation provenance (for example an allocation sampling profile), a real published generation with new catalog rows, S7, concurrency, interruption/replay and the natural production start.
+Still open in AIR-630: allocation provenance, a real published generation with new catalog rows, envelope-path parity, S7, concurrency, interruption/replay, the production OOM after #1124 and the natural production start.

@@ -2,8 +2,8 @@
 // Usage: node --expose-gc scripts/prediction-start-live-set.mjs --mode natural|forced [--films 13500] [--shows 6]
 // Same fixture and start as scripts/prediction-queue-benchmark.mjs (13,500 films, D1 prediction + auxiliary authority, programme run replaced before the start, a labelled scheduled start with taskId).
 // Every D1 statement and R2 get/put is a sampling point (identical in both modes). `forced` runs gc() at each point (the retained set); `natural` samples without it (what V8 had not yet collected).
-// Units are MiB. A sample is tagged with the start stage it falls in by mapping its ordinal onto the stage telemetry's cumulative r2+d1 call counts; the mapping is checked against the totals and is approximate where the
-// telemetry does not classify a call. Synchronous code between two sampling points is not sampled, so neither mode is a transient-peak or workerd measurement.
+// Units are MiB. Samples carry no stage label: a D1 batch fires the hook once per statement while the stage telemetry counts the batch as one call, so the two cannot be matched. Stage timing and call counts come from the telemetry alone.
+// The start is the labelled (taskId) FULL-MANIFEST variant, not the production answer:'envelope' path. Synchronous code between two sampling points is not sampled, so neither mode is a transient-peak or workerd measurement.
 import assert from 'node:assert/strict';
 import {flowWorld,labelStarts} from '../tests/prediction-d1-flow-lib.mjs';
 const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);return i>=0?process.argv[i+1]:fallback;};
@@ -32,14 +32,9 @@ assert.equal(start.status,200,'start status');assert.equal(start.data.films?.len
 assert.ok(start.data.runId&&start.data.lease?.epoch!==undefined,'a run with a lease epoch');
 assert.equal(line.notes.refreshRounds,1,'an actual refresh round (generation switch)');
 const names=line.stages.map(s=>s.stage);assert.ok(names.includes('queue_refresh')&&names.includes('persist')&&names.includes('manifest_ready'),'the stages ran to manifest_ready: '+names.join());
-let at=0;const bounds=line.stages.map(s=>{at+=s.r2+s.d1;return [s.stage,at];});
-const stageOf=i=>(bounds.find(([,end])=>i<end)||[names.at(-1)])[0];
-const total=bounds.at(-1)[1];
-const rows=samples.map((s,i)=>({...s,i,stage:stageOf(i),sum:s.heap+s.external}));
-const perStage={};for(const r of rows){const p=perStage[r.stage]||(perStage[r.stage]={n:0,heapMax:0,externalMax:0,sumMax:0});p.n++;p.heapMax=Math.max(p.heapMax,r.heap);p.externalMax=Math.max(p.externalMax,r.external);p.sumMax=Math.max(p.sumMax,r.sum);}
+const rows=samples.map((s,i)=>({...s,i,sum:s.heap+s.external}));
 const round=x=>Math.round(x*10)/10;
-for(const p of Object.values(perStage))for(const k of ['heapMax','externalMax','sumMax'])p[k]=round(p[k]);
-const top=[...rows].sort((a,b)=>b.sum-a.sum).slice(0,5).map(r=>({sum:round(r.sum),heap:round(r.heap),external:round(r.external),stage:r.stage,point:r.tag}));
-console.log(JSON.stringify({mode,films,shows,unit:'MiB',baseMiB:{heap:round(baseMiB.heap),external:round(baseMiB.external)},samples:samples.length,telemetryCalls:total,
+const top=[...rows].sort((a,b)=>b.sum-a.sum).slice(0,5).map(r=>({sum:round(r.sum),heap:round(r.heap),external:round(r.external),ordinal:r.i,point:r.tag}));
+console.log(JSON.stringify({mode,films,shows,unit:'MiB',baseMiB:{heap:round(baseMiB.heap),external:round(baseMiB.external)},samples:samples.length,
  start:{status:start.status,films:start.data.films.length,answerBytes:line.notes.answerBytes,manifestBytes:line.notes.manifestBytes,refreshRounds:line.notes.refreshRounds,preflights:line.notes.preflights,r2:line.r2.n,d1:line.d1.n,ms},
- stages:line.stages.map(s=>({stage:s.stage,ms:s.ms,r2:s.r2,d1:s.d1})),perStage,top}));
+ stages:line.stages.map(s=>({stage:s.stage,ms:s.ms,r2:s.r2,d1:s.d1})),top}));
