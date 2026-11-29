@@ -3067,12 +3067,11 @@ function eventToastDetail(event){
    if(event.kind==='report_failed')return [pause||'отчёт за час не удалось сформировать',state||'',event.fault==='queue_unreadable'?'очередь не прочитана':''].filter(Boolean).join(' · ');
    if(event.kind!=='hour')return '';
    if(event.incomplete===true||!int(event.checked)||!int(event.added))return 'отчёт за час неполный';
-   if(event.status==='blocked'&&pause)return pause;
-   if(state)return state;
    const empty=event.queueEmpty===true,work=event.checked>0||event.added>0,left=int(event.remaining)&&event.remaining>0?event.remaining:0;
+   const head=event.status==='blocked'&&pause?pause:state||(work?'':empty?'Очередь пуста':event.status==='idle'?'запуска не требовалось':event.status==='running'?'полезного прогресса за час нет':'');
+   const counters=work?`Проверено ${num(event.checked)}, ${event.added>0?`найдено ${num(event.added)}`:'новых нет'}`:'';
    const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':'';
-   if(!work)return empty?'Очередь пуста':event.status==='idle'?'запуска не требовалось':event.status==='running'?[ 'полезного прогресса за час нет',queue].filter(Boolean).join(' · '):queue;
-   return [`Проверено ${num(event.checked)}, ${event.added>0?`найдено ${num(event.added)}`:'новых нет'}`,queue].filter(Boolean).join(' · ');
+   return [head,counters,queue].filter(Boolean).join(' · ');
   }
   case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
   case 'catalog_enrichment':{
@@ -3109,6 +3108,8 @@ function pumpToasts(){
   node.addEventListener('click',()=>closeToast(event.id));
   node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});
   region.appendChild(node);
+  // Never show a toast the region would clip: it waits at the head of the queue (nothing is dropped) until room is freed. One toast is always shown.
+  if(toastActive.size>0&&region.scrollHeight>region.clientHeight+1){region.removeChild(node);toastQueue.unshift(event);return;}
   toastActive.set(event.id,{node,timer:setTimeout(()=>closeToast(event.id),TOAST_LIFETIME_MS)});
  }
 }

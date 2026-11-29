@@ -124,7 +124,11 @@ assert.equal(hour({checked: 40, added: 3, queueUnreadable: true}), 'Провер
 assert.equal(hour({checked: 40, added: 3}), 'Проверено 40, найдено 3', 'unknown remainder is neither 0 nor empty');
 assert.equal(hour({checked: undefined, added: 3}), 'отчёт за час неполный', 'unknown counters are never 0');
 assert.equal(hour({incomplete: true, checked: 5, added: 1}), 'отчёт за час неполный');
-assert.equal(hour({status: 'blocked', reason: 'epg_priority', checked: 9, added: 9}), 'приостановлен на время обновления программы');
+assert.equal(hour({status: 'blocked', reason: 'epg_priority', checked: 9, added: 9}), 'приостановлен на время обновления программы · Проверено 9, найдено 9');
+assert.equal(hour({status: 'waiting', checked: 1418, added: 53, remaining: 284}), 'Discovery ждёт повтора · Проверено 1\u00a0418, найдено 53 · в очереди 284', 'state, period counters and remainder are all kept');
+assert.equal(hour({status: 'idle', queueEmpty: false, remaining: null, queueUnreadable: true}), 'запуска не требовалось · остаток очереди не прочитан', 'the reason of the warning is not hidden');
+assert.equal(hour({status: 'idle', remaining: 7}), 'запуска не требовалось · в очереди 7');
+assert.equal(hour({status: 'failed', checked: 3, added: 0, queueUnreadable: true}), 'Discovery остановлен после повторных ошибок · Проверено 3, новых нет · остаток очереди не прочитан');
 assert.equal(hour({status: 'failed'}), 'Discovery остановлен после повторных ошибок');
 assert.equal(hour({status: 'stalled'}), 'Discovery остановлен: восстановление просрочено');
 assert.equal(hour({status: 'waiting'}), 'Discovery ждёт повтора');
