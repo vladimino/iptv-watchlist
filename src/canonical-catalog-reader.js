@@ -200,7 +200,6 @@ export async function catalogFilmIdentityBridge(env,id){
 // AIR-712. The set-based form of the verified identity bridge above for a stored-id set: the same rule per id (one trusted, non-conflicting owner of the typed claim, not a redirect source, its own tmdb and
 // letterboxd claims one trusted value each, no other Film claiming either value) plus the TMDB retirement ledger (the owner's movie id must not be retired). Reads are chunked JSON statements (never one
 // statement per Film), the marker generation is read before and after, and an unreadable or moved read throws: it is never an absence. -> Map id -> {state:'ok',filmId,tmdb,lid}|{state:'absent'|'conflict'|'retired'}.
-export const PREDICTION_ALIAS_MAX_IDS=20000;
 const CLAIMS_BY_VALUE_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?)))";
 const CLAIMS_BY_FILM_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))";
 const REDIRECTS_SQL="SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))";
@@ -209,7 +208,6 @@ export async function catalogStoredIdentities(env,ids){
  const wanted=[...new Set((ids||[]).map(String))];
  const out=new Map();
  if(!wanted.length)return out;
- if(wanted.length>PREDICTION_ALIAS_MAX_IDS)throw failed('canonical_read_unavailable');
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  const db=database(env);

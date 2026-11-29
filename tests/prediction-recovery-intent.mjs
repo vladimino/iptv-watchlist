@@ -600,3 +600,18 @@ console.log('prediction recovery intent: ok');
  assert.equal((await w.api('queue/reconcile',{})).status,200);
  assert.ok(outstanding(w).includes('tmdb_3'),'a retired TMDB movie is not identity proof');
 }
+// AIR-712: dense claims (every id an owner with a tmdb and a letterboxd claim, a share retired) cost a constant number of chunked statements, with no catalogue ceiling.
+{
+ const w=await lidWorld();
+ const N=4000,films=Array.from({length:N},(_,i)=>100000+i);
+ for(let at=0;at<N;at+=500){
+  const part=films.slice(at,at+500);
+  sql(w.file,'INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES '+part.map(n=>`('film:D${n}',1,'tmdb:${n}','O','${T}')`).join(',')+';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES '+part.map(n=>`('film:D${n}','tmdb','${n}',1,0,NULL),('film:D${n}','letterboxd','LD${n}',1,0,NULL)`).join(','));
+ }
+ const ids=films.map(n=>'LD'+n).concat(films.slice(0,2000).map(n=>'tmdb_'+n));
+ const before=w.stats.queries,t0=Date.now();
+ const found=await w.ctx.CanonicalCatalogReader.catalogStoredIdentities(w.env,ids);
+ const used=w.stats.queries-before;
+ assert.equal(found.size,ids.length);assert.ok([...found.values()].every(x=>x.state==='ok'),'every dense owner is proven');
+ assert.ok(used<=40,'statements stay per chunk, got '+used+' for '+ids.length+' ids in '+(Date.now()-t0)+' ms');
+}

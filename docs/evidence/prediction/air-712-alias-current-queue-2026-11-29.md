@@ -8,6 +8,7 @@ Offline only: no production read or write was made, and no live census was taken
 | Conflicting letterboxd claim, redirect-source owner | stays outstanding under its own key |
 | Unproven alias selected, then proven before submit | `already_current`, no second pointer |
 | Stale queue naming a now-proven alias | not selected |
+| Retired TMDB movie (ledger) | stays outstanding under its own key |
 | Identity read over 206 ids | constant statements (at most 12), all ids answered |
 
-Not covered offline: the opposite direction (prediction under `tmdb_<n>`, queue key lid), stale alias with a usable fingerprint (own-key plan unchanged by design), TMDB retirement ledger fixtures, and a production-shaped catalogue size. The bounded L0 census (alias-only current predictions, dual pointers) remains open for the Controller.
+Not covered offline: the opposite direction (prediction under `tmdb_<n>`, queue key lid), stale alias with a usable fingerprint (own-key plan unchanged by design), and a production-shaped catalogue size. The bounded L0 census (alias-only current predictions, dual pointers) remains open for the Controller.
