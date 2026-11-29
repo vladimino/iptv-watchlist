@@ -429,6 +429,9 @@ export const FILES={
  "migration-0055-ratings-view-fact-key-index.mjs": {
   "suite": "core"
  },
+ "migration-0057-event-publication.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
