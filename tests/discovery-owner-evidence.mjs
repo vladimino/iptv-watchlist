@@ -447,4 +447,43 @@ const nextRevision=key=>count("SELECT COALESCE(MAX(revision),0)+1 AS n FROM disc
  assert.equal(ledger().length,rows,'off after a break: no row');
  assert.ok(ledger().length>0,'the history of rows is kept');
 }
+// ===== 14. AIR-702 / ADR 0227: an older (witness-less) owner batch is refused at the database in `pending` and `on`, leaves the intent and every table untouched, and the same intent is written by the next compatible run =====
+{
+ const older=text=>/^INSERT INTO identity_evidence_commit_witness|NOT EXISTS \(SELECT 1 FROM identity_evidence_commit_witness WHERE effect_kind=/.test(text)?'SELECT '+(Array.from({length:(text.match(/\?/g)||[]).length},()=>'?').join(',')||'1'):text;
+ const olderEnv={...env,DB:d1Standin(file,{rewrite:older})};
+ let id=42;
+ for(const target of ['pending','on']){
+  await writerTo(target);
+  const key='obs-c',tmdb=String(id++);
+  const previous=await read(key);
+  const expectedHash=await hash(previous);
+  const requestId=idem();
+  const command={effect:'assign',tmdbId:tmdb,basis:'owner says so'};
+  const saved=await Authority.putIntent(env,{idempotencyKey:requestId,kind:'identity_assign',observationKey:key,command,expectedHash,expiresAt:Date.now()+600000,issued:{capability:'x',confirmedAt:confirmedAt()}});
+  assert.equal(saved.saved,true);
+  const next=Identity.appliedIdentityDecision(previous,{effect:'assign',tmdbId:tmdb,basis:'owner says so'},{at:AT,requestId,programmeRunId:RUN});
+  const input=run=>({idempotencyKey:requestId,key,expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',effect:'assign'}});
+  const rowsBefore=ledger().length,historyBefore=history(key).length;
+  const refused=await Authority.ownerDecision(olderEnv,input());
+  assert.notEqual(refused.outcome,'written',target+': the older batch writes nothing');
+  assert.equal(ledger().length,rowsBefore,'no evidence row');
+  assert.equal(history(key).length,historyBefore,'no history row');
+  assert.equal(JSON.stringify(await read(key)),JSON.stringify(previous),'the decision is unchanged');
+  assert.equal(count('SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'no witness survives');
+  assert.notEqual(intentState(requestId),'applied','the intent is not recorded as applied');
+  // The existing owner protocol: the refused attempt left its intent `running`, so the same intent answers `unknown` (never a second write); the owner action is repeated with a NEW intent, which the
+  // next compatible run writes with no reset of any state.
+  assert.equal(intentState(requestId),'running');
+  assert.equal((await Authority.ownerDecision(env,input())).outcome,'unknown','the same intent is not rewritten behind the owner');
+  const again=idem();
+  const saved2=await Authority.putIntent(env,{idempotencyKey:again,kind:'identity_assign',observationKey:key,command,expectedHash,expiresAt:Date.now()+600000,issued:{capability:'x',confirmedAt:confirmedAt()}});
+  assert.equal(saved2.saved,true);
+  const next2=Identity.appliedIdentityDecision(previous,{effect:'assign',tmdbId:tmdb,basis:'owner says so'},{at:AT,requestId:again,programmeRunId:RUN});
+  const done=await Authority.ownerDecision(env,{idempotencyKey:again,key,expectedHash,next:next2,lease,writer:'discovery_identity_correct',receipt:{state:'applied',effect:'assign'}});
+  assert.equal(done.outcome,'written',target+': natural recovery by repeating the owner action');
+  assert.equal(ledger().length,rowsBefore+1,'the replacement writes its own row (and withdraws the superseded one)');
+  assert.equal(history(key).length,historyBefore+1);
+ }
+}
+
 console.log('discovery owner evidence: ok');

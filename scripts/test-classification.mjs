@@ -1302,6 +1302,9 @@ export const FILES={
  "identity-evidence.mjs": {
   "suite": "core"
  },
+ "identity-evidence-fence-paths.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-commit-fence.mjs": {
   "suite": "core"
  },

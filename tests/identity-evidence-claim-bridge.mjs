@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm} from '../src/canonical-mutations.js';
+import {mergeFilms,mutateFilm} from '../src/canonical-mutations.js';
 import {filmExternalIdsDigest} from '../src/canonical-film-external-ids-producer.js';
 import {applyLetterboxdClaim,ensureLetterboxdClaims,replanLetterboxdClaim,planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {evidenceKeyOf} from '../src/identity-evidence.js';
@@ -460,6 +460,49 @@ for(const retryRoot of [ROOT_A,undefined]){
  assert.deepEqual(claims(file),['AAA1']);
  assert.equal(ledger(file).length,retryRoot?1:0,'the replan reads the schema again: rooted with the hand-over, rootless without');
  assert.equal(plan.claimBatches,2,'one refused batch, one committed batch');
+}
+
+// ===== 14. AIR-702 / ADR 0227: an older (witness-less) claim batch is refused at the database, in both active states, and the next compatible run recovers by itself =====
+{
+ // An older invocation sends neither the witness insert nor the consume assertion; the parameter count of every other statement is kept.
+ const olderText=text=>/^INSERT INTO identity_evidence_commit_witness|NOT EXISTS \(SELECT 1 FROM identity_evidence_commit_witness WHERE effect_kind=/.test(text)?'SELECT '+(Array.from({length:(text.match(/\?/g)||[]).length},()=>'?').join(',')||'1'):text;
+ for(const state of ['pending','on']){
+  for(const rooted of [true,false]){
+   const file=proved(),env=envOf(file);
+   await setState(env,state);
+   const older={DB:d1Standin(file,{rewrite:olderText})};
+   const input={...REQ,lid:'AAA1',tmdb:'1',...(rooted?{root:ROOT_A}:{})};
+   const out=await attempt(()=>applyLetterboxdClaim(older,input));
+   assert.notEqual(out.state,'written',state+' '+rooted+': the older batch writes nothing');
+   assert.deepEqual(claims(file),[],'no claim row');
+   assert.equal(ledger(file).length,0,'no evidence row');
+   assert.equal(revision(file),0,'no Film revision');
+   assert.equal(one(file,'SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'no witness survives');
+   const stranded=receipts(file);
+   assert.ok(stranded.every(row=>row.state!=='applied'),'no receipt claims the write: '+JSON.stringify(stranded));
+   // The next compatible run (same event) is the natural recovery: no reset, the claim is written under the same receipt protocol.
+   const done=await applyLetterboxdClaim(env,{...input,now:()=>'2026-11-20T10:05:00.000Z'});// past the receipt's attempt window (120 s): the existing protocol's own retry
+   assert.equal(done.state,'written',state+' '+rooted+': natural recovery');
+   assert.deepEqual(claims(file),['AAA1']);
+   assert.equal(ledger(file).length,rooted?1:0);
+   assert.deepEqual(receipts(file).map(row=>row.state),['applied']);
+  }
+ }
+ // The real merge path across two distinct Films with a previously bridged LID and an existing UNTRUSTED target row is a transfer: it is never gated, whatever the claim writer state.
+ for(const state of ['pending','on']){
+  const file=proved(full,'AAA1',1),env=envOf(file);
+  seedFilm(file,2);
+  await setState(env,state);
+  const claimed=await applyLetterboxdClaim(env,{...REQ,lid:'AAA1',tmdb:'1',root:ROOT_A});
+  assert.equal(claimed.state,'written');
+  assert.equal(sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(2)+"','letterboxd','AAA1',0,0,NULL)").status,0,'an existing untrusted target row');
+  const evidenceBefore=ledger(file).length;
+  const merged=await mergeFilms(env,{from:FID(1),to:FID(2),expected:{from:revision(file,1),to:revision(file,2)},at:T,evidence:{verified:true}});
+  assert.equal(merged.merged,true,state+': the merge commits');
+  assert.equal(one(file,'SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'the merge leaves no witness');
+  assert.equal(ledger(file).length,evidenceBefore,'the merge writes no bridge evidence row');
+  assert.equal(one(file,"SELECT film_id FROM film_external_id WHERE scheme='letterboxd' AND value='AAA1' AND trusted=1 AND conflicting=0"),FID(2),'trust returns to the survivor by UPDATE, not by a gated claim insert');
+ }
 }
 
 console.log('identity evidence claim bridge writer: ok');

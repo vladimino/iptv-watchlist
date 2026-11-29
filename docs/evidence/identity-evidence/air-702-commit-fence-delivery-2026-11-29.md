@@ -27,9 +27,20 @@ Offline measurement on the sqlite3-CLI stand-in (`writeDecisionDelta`, one fresh
 
 So the maximum effect per batch is one scoped effect (two extra statements, 8 to 10 of the cap 40) on the chunk path; the witness insert binds 11 values, the largest bind of the fence, far below the 100-bind cap. The fence adds one small `sqlite_master`/`schema_contract` status read per write call (memoised per call). Wall-clock times on the stand-in (a few ms per batch) are not a throughput claim. Paid-plan baseline; no SLA is invented.
 
-## Residual: an invocation that predates the fence
+## Old-code stranding: prevented at the opening (supersedes the earlier residual)
 
-An older invocation that opens a decision document load (`discovery_transfer` `loading`) and is then refused at its data batch never runs the new release (it is old code). The next compatible entry rejects `loading` (`discovery_incomplete`). The decisions load is indistinguishable from a catalog or status load in `discovery_transfer` (no origin marker for it exists), so resetting an arbitrary `loading` is unsafe and is NOT done. The release in `writeDecisions` therefore covers only the new code's own load: a definite fence refusal, pinned to the `batches` value this load opened, under the same lease and generation fence; an unknown outcome is never released. The old-invocation residual is controlled by the order in the runbook (compatible code deployed and older instances drained before any writer is `pending`) and, if it still occurs, by the existing owner recovery of a stalled transfer. This is raised to the reviewer in the PR.
+An older invocation that opened a decision load and was then refused at its data batch would strand `discovery_transfer` in `loading`, and no safe natural recovery exists (the load is indistinguishable from a catalog, status or score load). The design therefore prevents it: `discovery_transfer_open_commit_fence` refuses the older opener at its OPENING batch while E2a is `pending` or `on`, and the activation gate refuses `activate` of E2a over an outstanding `loading` transfer. Trade-off: older instances of the catalog, scores, seal and segment openers are refused while E2a is active.
+
+## Measurements (offline, SQLite stand-in; real D1 metrics are not measured)
+
+| Path | Statements per batch | Notes |
+|---|---|---|
+| E2a decision, one row | 10 | after the fence (was 8) |
+| E2c owner write, one row | 12-13 | replacement 14-15; cap `STATEMENT_CAP` 40 |
+| E2b claim, schema without control tables | 19 rooted / 18 rootless | |
+| E2b claim, full 0056, off/pending/on | 22 rooted / 20 rootless | cap 60; identical across writer states |
+
+Tests: `tests/identity-evidence-commit-fence.mjs`, `tests/identity-evidence-fence-paths.mjs` (code-derived enumeration of history, `film_external_id` and transfer-opener sites against the trigger lists), `tests/discovery-owner-evidence.mjs` and `tests/identity-evidence-claim-bridge.mjs` (old-shaped writers refused in `pending` and `on`, then natural recovery).
 
 ## Not done (owner-gated)
 

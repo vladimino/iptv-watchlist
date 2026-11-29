@@ -378,6 +378,10 @@ Contract of the rows the `discovery_owner` writer writes into `film_identity_evi
 
 A reinstatement is a new intent with a new `asserts` row. A partial group is a set of independent rows. A revoke changes the Discovery decision and its assigned rows, never `film_external_id`; the canonical claim is unchanged. Code: `src/discovery-owner-evidence.js`; proof: `tests/discovery-owner-evidence.mjs`.
 
+## Commit-time fence of the identity evidence writers (AIR-702, ADR 0227)
+
+The three writers (E2a, E2b, E2c) are fenced at commit by migration 0056 once applied and activated: the domain step and its evidence row commit together or not at all, and an older invocation without the witness is refused whole. The contract is in the [D1 schema reference](../data/d1-schema.md) and the [activation runbook](../../runbooks/identity-evidence-writer-activation.md); nothing is applied or active yet.
+
 ## Unified Film read contract (ADR 0216, Accepted, resolver and sections delivered dormant)
 
 [ADR 0216](../../adr/0216-canonical-film-lifecycle-and-unified-read-contract.md) is **Accepted**. It defines `FilmAggregateV1`, a read-only composition of one Film's identity, display, Watchlist membership, availability, personal facts, predictions and a link to history. Its typed input takes `film:<id>`, `tmdb_<n>`, `tmdb_tv:<n>` or a lid, and an identity read-set fence covers the whole answer. No deployed route answers that shape yet: the resolver and the sections are delivered dormant (scoped into the Worker bundle but unrouted); activation is [AIR-648](https://trello.com/c/zh0cfDWK).
