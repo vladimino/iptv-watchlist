@@ -293,12 +293,20 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
  document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost':'tmdb-777'});
  await put('lid777');
  out=await invoke('tmdb_777');
+ assert.equal(out.index,'unknown','no index row is not proved absent under incomplete coverage');assert.equal(out.identity.pointer.record,'lid777');
  assert.equal(out.identity.status,'partial');assert.equal(out.fingerprint.presence,'recorded');assert.equal(out.storageId,'lid777');
  assert.equal(out.prediction.presence,'unknown','a missing prediction is not proved under incomplete coverage');
  assert.equal(out.lane,'unknown');assert.equal(out.eligibleNow,null);assert.equal(out.cause,'identity_partial');assert.equal(out.retry.classification,'unknown');assert.equal(out.identity.pointer.queue,'unknown');
  drop('lid777');
  out=await invoke('tmdb_777');
- assert.equal(out.index,'unknown');
+ assert.equal(out.index,'unknown');assert.equal(out.identity.pointer.record,'unknown','no proved holder is unproved, not none');
+ // an observed lane with no retry record: the retry absence is unproved too
+ out=await invoke('tmdb_1');
+ assert.equal(out.identity.pointer.record==='none',false);
+ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','letterboxd:ghost':'tmdb-1','tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost7':'tmdb-777'});
+ out=await invoke('tmdb_1');
+ assert.equal(out.identity.status,'partial');assert.notEqual(out.lane,'none');assert.equal(out.retry.classification,'unknown');
+ document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost':'tmdb-777'});
  document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777'});
  out=await invoke('tmdb_777');
  assert.equal(out.identity.status,'present');assert.equal(out.lane,'none');assert.equal(out.cause,'not_in_queue','under complete coverage the negatives are proved');
