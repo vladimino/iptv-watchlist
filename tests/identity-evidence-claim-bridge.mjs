@@ -319,7 +319,8 @@ for(const state of ['pending','on']){
  const withRoot=await replanLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1',filmId:FID(1),now:()=>T,root:ROOT_A});
  assert.equal(typeof withRoot.evidence,'function');
  const bare=await replanLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1',filmId:FID(1),now:()=>T});
- assert.equal(Object.hasOwn(bare,'evidence'),false,'a receipt reconciler that has no hand-over writes a rootless claim');
+ assert.equal(typeof bare.evidence,'function','a receipt reconciler that has no hand-over writes a rootless claim, which carries only its exempt witness (ADR 0227)');
+ { const hook=await bare.evidence({requestId:'req-bare',at:T});assert.equal(hook.before.length,1,'one witness and no bridge row');assert.match(hook.before[0][0],/identity_evidence_commit_witness/);assert.ok(!hook.before.some(([sql])=>/INTO film_identity_evidence/.test(sql)));assert.equal(hook.after.length,1); }
  assert.equal(await filmExternalIdsDigest(withRoot),await filmExternalIdsDigest(bare));
  assert.equal((await planLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1'})).verdict,'pass');
 }
