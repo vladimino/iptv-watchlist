@@ -27,8 +27,8 @@ const app = fs.readFileSync('public/app.js', 'utf8');
   assert.deepEqual(buttons, [
     ['all', 'true', 'Все события'], ['watchlist', 'false', 'Watchlist и просмотр'], ['epg', 'false', 'Программа'], ['discovery', 'false', 'Находки'],
     ['ratings', 'false', 'Оценки'], ['enrichment', 'false', 'Прогнозы'], ['taste_profile', 'false', 'Модель вкуса'], ['catalog_posters', 'false', 'Постеры'],
-    ['canonical_producer', 'false', 'Обогащение каталога'],
-  ], 'nine buttons (AIR-594 adds «Обогащение каталога» last), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
+    ['canonical_producer', 'false', 'Каталог'],
+  ], 'nine buttons (AIR-594 adds «Каталог» last), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
   assert.doesNotMatch(html, /data-event-type="skipped"|Пропущенные/, 'AIR-584: the skipped presentation has no type button anywhere in the markup');
 }
 

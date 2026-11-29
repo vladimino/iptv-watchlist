@@ -542,7 +542,7 @@ const EVENT_TYPE_FILTERS=[
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
  {id:'catalog_posters',label:'Постеры',types:['catalog_posters']},
- {id:'canonical_producer',label:'Обогащение каталога',types:['canonical_producer','catalog_enrichment']},
+ {id:'canonical_producer',label:'Каталог',types:['canonical_producer','catalog_enrichment']},
 ];
 const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment']);
 function eventTypeFrom(search){
@@ -2907,10 +2907,10 @@ function catalogEnrichmentEventHTML(event){
 function canonicalProducerEventHTML(event){
  const int=v=>Number.isInteger(v)&&v>=0,num=v=>int(v)?String(v):'неизвестно',code=v=>typeof v==='string'&&/^[a-z][a-z_0-9]{0,79}$/.test(v)?v:null;
  const outcome=event.outcome,failed=int(event.failed)?event.failed:null,open=int(event.openResults)?event.openResults:null;
- const title=outcome==='passed'?(failed===0&&open===0?'Обогащение каталога завершено':failed>0?'Обогащение каталога завершено с ошибками':open>0?'Обогащение каталога завершено, остались незакрытые результаты':'Обогащение каталога завершено, итог не подтверждён')
-  :outcome==='stopped'?(event.recovery==='eligible'?'Обогащение каталога остановлено, допускает автоматический повтор':event.recovery==='owner'?'Обогащение каталога остановлено, нужно решение владельца':'Обогащение каталога остановлено')
-  :outcome==='held'?'Автоматический повтор обогащения каталога не состоялся, нужно решение владельца'
-  :outcome==='superseded'?'Обогащение каталога прервано: вышла новая программа':'Отчёт обогащения каталога';
+ const title=outcome==='passed'?(failed===0&&open===0?'Обновление каталога завершено':failed>0?'Обновление каталога завершено с ошибками':open>0?'Обновление каталога завершено, остались незакрытые результаты':'Обновление каталога завершено, итог не подтверждён')
+  :outcome==='stopped'?(event.recovery==='eligible'?'Обновление каталога остановлено, допускает автоматический повтор':event.recovery==='owner'?'Обновление каталога остановлено, нужно решение владельца':'Обновление каталога остановлено')
+  :outcome==='held'?'Автоматический повтор обновления каталога не состоялся, нужно решение владельца'
+  :outcome==='superseded'?'Обновление каталога прервано: вышла новая программа':'Отчёт обновления каталога';
  const rows=[['Единиц в плане',num(event.unitCount)],['Обработано',num(event.processed)],['Применено',num(event.applied)],['Без изменений',num(event.noop)],['Оставлено как есть',num(event.kept)],['Ошибки',num(event.failed)],['Осталось',num(event.remaining)]];
  if(outcome==='passed')rows.push(['Незакрытых результатов',num(event.openResults)]);
  const notes=[];
@@ -3045,7 +3045,7 @@ function renderActivity(){
  syncActivityTail();
 }
 // AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request in an ordinary refresh); `toastSeen` outlives loadedEvents resets.
-const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обогащение: производитель',catalog_enrichment:'Обогащение каталога'};
+const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'};
 const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4,TOAST_GAP_MAX_PAGES=5;
 const toastSeen=new Set(),toastQueue=[],toastActive=new Map();let toastBaselined=false;
 // One short line from fields the journal already shows; never a counter that the record does not carry.
