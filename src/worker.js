@@ -1087,15 +1087,8 @@ function epgPolicyEventFields(report){
 function epgEvent(report,id){const cutoff=Date.parse(report.updatedAt);const archive=f=>f.shows.some(s=>s.start>=cutoff-72*3600000&&s.start<cutoff),future=f=>f.shows.some(s=>s.start>=cutoff&&s.start<cutoff+24*3600000);return {id,type:'epg',at:report.updatedAt,films:report.stats.uniqueFilms??report.films.filter(f=>f.shows?.length).length,archive:report.films.filter(archive).length,future:report.films.filter(future).length,broadcasts:report.films.reduce((n,f)=>n+f.shows.length,0),...epgPolicyEventFields(report)};}
 function watchlistEvent(before,after,oldReport,report,id){const oldIds=new Set((before?.films||[]).map(f=>String(f.id))),newIds=new Set(after.films.map(f=>String(f.id)));return {id,type:'watchlist',at:after.updatedAt,total:after.films.length,baseline:!before,added:before?after.films.filter(f=>!oldIds.has(String(f.id))).map(f=>eventFilm(f,eventTitles(report))):[],removed:before?before.films.filter(f=>!newIds.has(String(f.id))).map(f=>eventRemovedFilm(f,eventTitles(oldReport))):[]};}
 async function publicationRowForRemoval(env,id){
- if(!env?.DB||typeof readPublicationSchema!=='function')return null;
- let verdict;
- try{verdict=await readPublicationSchema(env);}catch{return {unreadable:true};}
- if(verdict!=='active')return null;
- try{
-  const result=await env.DB.prepare('SELECT id, type, payload_key FROM event_publication WHERE id=?').bind(id).all();
-  if(!result||result.success===false||result.error||!Array.isArray(result.results))return {unreadable:true};
-  return result.results[0]||null;
- }catch{return {unreadable:true};}
+ if(typeof readRemovalPublicationRow!=='function')return null;
+ return readRemovalPublicationRow(env,id);
 }
 function removalExpectedIdentity(key){
  const pub=/^events\/pub\/([A-Za-z0-9_.:-]{1,120})\.json$/.exec(String(key||''));

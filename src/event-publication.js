@@ -246,6 +246,17 @@ async function readAfterPage(db,env,after,shape){
  }
  return {events:shapePage(events,shape),cursor:null,head:{seq:head},incomplete:false};
 }
+export async function readRemovalPublicationRow(env,id){
+ if(!env?.DB)return null;
+ let verdict;
+ try{verdict=await readPublicationSchema(env);}catch{return {unreadable:true};}
+ if(verdict!=='active')return null;
+ try{
+  const result=await env.DB.prepare('SELECT id, type, payload_key FROM event_publication WHERE id=?').bind(id).all();
+  if(!result||result.success===false||result.error||!Array.isArray(result.results))return {unreadable:true};
+  return result.results[0]||null;
+ }catch{return {unreadable:true};}
+}
 export async function recentWatchlistPayloadKeys(env){
  let verdict;
  try{verdict=await readPublicationSchema(env);}catch{return [];}
@@ -296,6 +307,19 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
   const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))],head);
   while(emitted.length<FEED_WINDOW){
    while(legacyBuf.length&&known.has(legacyBuf[0].id)){legacyAfter=legacyBuf.shift().key;state.l=legacyAfter;}
+   if(legacyBuf[0]?.unreadable){
+    const event=await readStoredEvent(env,legacyBuf[0].key);
+    if(!event)throw feedFault('event_payload_unreadable');
+    legacyBuf[0].unreadable=false;
+    legacyBuf[0].id=event.id==null?'':String(event.id);
+    legacyBuf[0].time=feedStamp(event.at);
+    legacyBuf[0].event=event;
+    if(legacyBuf[0].id&&!known.has(legacyBuf[0].id)){
+     const extra=await indexedIds(db,[legacyBuf[0].id],head);
+     for(const id of extra)known.add(id);
+    }
+    continue;
+   }
    const indexHead=indexBuf[0],legacyHead=legacyBuf[0];
    if(!indexHead&&!legacyHead)break;
    const pick=!legacyHead?'index':!indexHead?'legacy':compareFeed(indexHead,legacyHead)<=0?'index':'legacy';
@@ -312,7 +336,7 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
     indexBuf.shift();
    }else{
     if(legacyHead.unreadable)throw feedFault('event_payload_unreadable');
-    const event=await readStoredEvent(env,legacyHead.key);
+    const event=legacyHead.event||await readStoredEvent(env,legacyHead.key);
     if(!event)throw feedFault('event_payload_unreadable');
     emitted.push(event);
     legacyAfter=legacyHead.key;
