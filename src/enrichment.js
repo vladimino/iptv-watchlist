@@ -4451,25 +4451,29 @@ function forecastTuple(item){
  if(item.prediction.fingerprintHash!=null&&item.prediction.fingerprintHash!==hash)return null;
  return item;
 }
-function aliasFilm(films,id,item){
- const own=films?.get(id)||null,holder=item?.aliasHolder?films?.get(item.aliasHolder)||null:null;
- if(!item?.aliasHolder)return own;
- return {...(holder||{}),...(own||{}),id:item.aliasHolder,genres:own?.genres||holder?.genres};
+function filmContext(films,holders,id){
+ const spec=holders.get(id);
+ if(!spec)return films?.get(id)||null;
+ const own=films?.get(spec.genreId)||null,holder=films?.get(spec.holder)||null;
+ return {...(holder||{}),...(own||{}),id:spec.holder,genres:own?.genres||holder?.genres};
 }
 async function watchlistPredictionAliases(env,index){
  const source=index&&typeof index==='object'&&!Array.isArray(index)?index:{};
- let films=[];
+ const box={};
+ let raw=[],films=[];
  try{
   const pinned=await pinEpg(env);
   const [programme,watchlist]=await Promise.all([loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json')]);
-  const composed=await composeWatchlistRead(env,watchlist,programme);
+  raw=[...(Array.isArray(programme?.films)?programme.films:[]),...(Array.isArray(watchlist?.films)?watchlist.films:[])];
+  const composed=await composeWatchlistRead(pinned,watchlist,programme,box);
   films=Array.isArray(composed?.films)?composed.films:[];
- }catch{return source;}
+ }catch{return {index:source,box:null};}
  const typed=new Map();
- for(const film of films){
-  if(!film||film.id==null)continue;
-  const id=String(film.id);
-  const row=typed.get(id)||{movie:null,refuse:false};
+ for(const film of films)if(film&&film.id!=null)typed.set(String(film.id),{movie:null,refuse:false});
+ const note=film=>{
+  if(!film||film.id==null)return;
+  const id=String(film.id),row=typed.get(id);
+  if(!row)return;
   const link=film.tmdbLink;
   if(link?.status==='resolved'&&link.link?.type==='tv')row.refuse=true;
   if(link?.status==='resolved'&&link.link?.type==='movie'){
@@ -4478,13 +4482,14 @@ async function watchlistPredictionAliases(env,index){
    if(film.tmdbId!=null&&String(film.tmdbId)!==mid)row.refuse=true;
    row.movie=mid;
   }
-  typed.set(id,row);
- }
- const lids=[...typed.keys()].filter(id=>id&&!id.startsWith('tmdb_')&&!source[id]?.prediction&&!source[id]?.fingerprint&&!source[id]?.fingerprintHash);
- if(!lids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.verifiedLetterboxdMovies!=='function')return source;
+ };
+ for(const film of raw)note(film);
+ for(const film of films)note(film);
+ const lids=[...typed.keys()].filter(id=>id&&!id.startsWith('tmdb_')&&!typed.get(id).refuse&&!source[id]?.prediction&&!source[id]?.fingerprint&&!source[id]?.fingerprintHash);
+ if(!lids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.verifiedLetterboxdMovies!=='function')return {index:source,box};
  let verified=[];
  try{verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);}
- catch(error){const code=String(error?.code||'');if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;return source;}
+ catch(error){const code=String(error?.code||'');if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;return {index:source,box};}
  const next={...source};
  for(const [lid,tmdb] of verified){
   if(!/^[1-9]\d{0,11}$/.test(String(tmdb)))continue;
@@ -4493,19 +4498,22 @@ async function watchlistPredictionAliases(env,index){
   const owned=forecastTuple(source['tmdb_'+tmdb]);
   if(!owned||next[lid]?.prediction||next[lid]?.fingerprint)continue;
   const base={...(next[lid]||{})};
-  base.prediction=owned.prediction;
-  base.fingerprint=owned.fingerprint;
-  base.fingerprintHash=owned.fingerprintHash;
-  base.impactFeatures=owned.impactFeatures;
-  base.aliasHolder='tmdb_'+tmdb;
+  base.prediction=owned.prediction;base.fingerprint=owned.fingerprint;base.fingerprintHash=owned.fingerprintHash;base.impactFeatures=owned.impactFeatures;base.aliasHolder='tmdb_'+tmdb;
   next[lid]=base;
  }
- return next;
+ return {index:next,box};
 }
-async function enrichmentView(env){const [profile,stored]=await Promise.all([loadJSON(env,profileKey),readViewIndex(env)]),index=await watchlistPredictionAliases(env,stored),freshness=await predictionFreshness(env,profile);
- // Genres feed only the selective rules, so the programme and catalog are read only when one of them is on.
- const films=freshness.needsGenres?await (async()=>{const pinned=await pinEpg(env),[report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));})():null;return {moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,aliasFilm(films,id,item))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};}
-
+async function enrichmentView(env){
+ const pinned=await pinEpg(env);
+ const [profile,stored]=await Promise.all([loadJSON(pinned,profileKey),readViewIndex(pinned)]);
+ const alias=await watchlistPredictionAliases(pinned,stored),index=alias.index,freshness=await predictionFreshness(pinned,profile);
+ const films=freshness.needsGenres?await (async()=>{const [report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));})():null;
+ const holders=new Map();
+ for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
+ const body={moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,filmContext(films,holders,id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
+ if(alias.box)await watchlistStill(pinned,alias.box);
+ return body;
+}
 const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent(id)+'.json';
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
