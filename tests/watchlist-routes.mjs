@@ -260,8 +260,28 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const large=await countOf(await arrange({typed:true,cohort:300,stale:3}));
  const titled=large.body.films.filter(film=>/^Когорта /.test(film.title)).length;
  assert.equal(titled,300,'every resolved cohort member keeps its localization, no truncation');
- assert.ok(large.statements-small.statements<=Math.ceil(290/150)*4,'cohort of 300 resolved members adds a constant number of statements per 150-member chunk: '+(large.statements-small.statements));
+ assert.ok(large.statements-small.statements<=Math.ceil(290/1500)*4,'cohort of 300 resolved members adds a constant number of statements per 1500-member chunk: '+(large.statements-small.statements));
  console.log('AIR-697 local cost: statements for /api/programme with 10 resolved members and 3 placeholders '+small.statements+', with 300 resolved members and 3 placeholders '+large.statements);
+}
+
+
+// ===== 1h. AIR-697: a forecast stored under the verified movie spelling is served on the Letterboxd member =====
+{
+ const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.89,confidence:'high'}).replaceAll("'","''");
+ const insert="INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_90','pv/tmdb_90','sha','2026-11-01T00:00:00.000Z','"+display+"')";
+ const made=await arrange({typed:true});made.db.sql(insert);
+ const view=await call('/api/enrichment/view',made);
+ assert.equal(view.status,200,'view '+view.status+' '+JSON.stringify(view.body).slice(0,180));
+ assert.equal(view.body.films?.new1?.prediction?.predictedRating,4.5,'the member shows the stored forecast');
+ assert.equal(view.body.films?.tmdb_90?.prediction?.predictedRating,4.5);
+ assert.deepEqual(view.writes,[]);
+ const blocked=await arrange({typed:true});
+ blocked.db.sql("UPDATE film SET canonical_identity='tmdb:91' WHERE id='film:tmdb:90'");
+ blocked.db.sql(insert);
+ const refused=await call('/api/enrichment/view',blocked);
+ assert.equal(refused.status,200);
+ assert.equal(refused.body.films?.new1?.prediction??null,null,'a canonical disagreement lends no forecast');
+ assert.deepEqual(refused.writes,[]);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====
