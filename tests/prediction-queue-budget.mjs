@@ -260,4 +260,26 @@ function legacyEncode(plain){
  assert.equal((await read(env)).trigger,'kept');
 }
 
+// 11. The fast path refuses a value JSON.stringify would omit (toJSON returns undefined) and retries from the parsed plain document.
+//     A reserved `$queueEncoding` own-property, even when its value is undefined, is a budget refusal before that normalization.
+{
+ const odd=queueOf({hot:4400,cold:1049,programmeRunId:'run-fallback'});
+ const id=odd.hotPending[0];
+ odd.priority[id]={toJSON(){return undefined;}};
+ const plain=JSON.stringify(odd);
+ assert.ok(plain.length>PREDICTION_QUEUE_CHARS);
+ assert.equal(Object.hasOwn(JSON.parse(plain).priority,id),false);
+ const {db,env,bucket}=await start(old);
+ assert.equal((await writeQueue(env,await openQueue(env),odd)).etag,'d1');
+ assert.equal(stored(db),legacyEncode(plain));
+ assert.equal(bucket.objects.get(KEY).text,plain);
+ same(await read(env),JSON.parse(plain));
+ const marked=queueOf({hot:4400,cold:1049,programmeRunId:'run-marked'});
+ marked.$queueEncoding=undefined;
+ assert.equal(Object.hasOwn(marked,'$queueEncoding'),true);
+ assert.ok(JSON.stringify(marked).length>PREDICTION_QUEUE_CHARS);
+ const {env:markedEnv}=await start(old);
+ await assert.rejects(writeQueue(markedEnv,await openQueue(markedEnv),marked),error=>error.code==='prediction_domain_budget'&&error.guard==='queue_chars');
+}
+
 console.log('prediction queue budget tests passed');
