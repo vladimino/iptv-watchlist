@@ -1,6 +1,6 @@
 # AIR-622: offline feasibility of the commit-time fence mechanism on SQLite, 29 Nov 2026
 
-**Offline only.** Runnable: `node docs/evidence/identity-evidence/air-622-fence-feasibility-2026-11-29.mjs` (real SQLite through the `sqlite3` CLI with `PRAGMA foreign_keys=ON`, the suite's D1 stand-in; no network, no credential, no production access; the script asserts every result below and exits non-zero otherwise). It checks the **mechanism**, not the delivered writers, and it is **not D1 certification**: the project has no Miniflare or workerd harness, and a scratch D1 database would be a production-account write that is not authorized. Context: [Proposed ADR 0227](../../adr/0227-commit-time-compatibility-fence-for-identity-evidence-writers.md) (not accepted).
+**Offline only.** Runnable: `node docs/evidence/identity-evidence/air-622-fence-feasibility-2026-11-29.mjs` (real SQLite through the `sqlite3` CLI with `PRAGMA foreign_keys=ON`, the suite's D1 stand-in; no network, no credential, no production access; the script asserts every result below and exits non-zero otherwise). It checks the **mechanism**, not the delivered writers, and it is **not D1 certification**: the project has no Miniflare or workerd harness, and a scratch D1 database would be a production-account write that is not authorized. Context: [ADR 0227](../../adr/0227-commit-time-compatibility-fence-for-identity-evidence-writers.md) (Proposed at the time of the run; subsequently Accepted on 29 Nov 2026).
 
 ## Mechanism
 

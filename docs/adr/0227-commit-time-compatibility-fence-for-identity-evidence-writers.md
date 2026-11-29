@@ -1,11 +1,11 @@
 # ADR 0227: The scoped commits of the three identity evidence writers are fenced in the database by a single-use witness, so an incompatible invocation cannot commit them
 
-**Status:** Proposed  
-**Original decision date:** not decided (the concept direction below is not an acceptance of this record)  
+**Status:** Accepted  
+**Original decision date:** 2026-11-29  
 **Recorded at:** 2026-11-29  
-**Approval source:** not yet. Concept direction only: [Product Owner approval of concept A, 29 Nov 2026 00:32 Madrid](https://github.com/vladimino/iptv-watchlist/pull/1108#issuecomment-7247501279), after the [independent concept review](https://github.com/vladimino/iptv-watchlist/pull/1108#pullrequestreview-6100275099). Acceptance needs an independent review of this text and an ADR-specific owner disposition.  
+**Approval source:** [Product Owner final disposition, option A, 2026-11-29](https://github.com/vladimino/iptv-watchlist/pull/1118#issuecomment-7248035988); [independent design PASS](https://github.com/vladimino/iptv-watchlist/pull/1118#pullrequestreview-6100673115). Concept direction: [prior owner approval](https://github.com/vladimino/iptv-watchlist/pull/1108#issuecomment-7247501279).  
 **Related work:** [AIR-622](https://trello.com/c/cOVFfEYd) (E3b), [AIR-617](https://trello.com/c/IfAZDYDj) (E2a), [AIR-619](https://trello.com/c/eXzl5TI8) (E2c), [AIR-618](https://trello.com/c/4RqJUcyf) (E2b), [concept brief](../evidence/identity-evidence/air-622-commit-time-fence-concept-2026-11-28.md), [activation package](../evidence/identity-evidence/air-622-writer-activation-package-2026-11-28.md)  
-**Supersedes:** None. It amends [ADR 0215](0215-identity-evidence-full-model.md) decision 4 (the drain step) only, and only if accepted.  
+**Supersedes:** None. It amends [ADR 0215](0215-identity-evidence-full-model.md) decision 4 (the drain step) only.  
 **Superseded by:** None
 
 ## Context
@@ -16,7 +16,7 @@ Current code (read at `origin/main`, 29 Nov 2026): each compatible writer alread
 
 ## Decision
 
-**Option A, approved as concept direction by the owner:** a database-enforced commit-time compatibility fence for the scoped mutations below, preserving ADR 0215's per-key eligible-commit coverage guarantee. Option C (a weaker coverage claim) is not pursued. **Trust boundary:** the fence protects against code that **predates it** (it cannot create a witness, so it can neither authorize itself nor leave one). A defect in fence-aware code is a different risk, bounded by points 2 and 5 and by tests; the tests of well-behaved code are not claimed to establish the database invariant, which the feasibility run of the mechanism addresses separately.
+**Option A, accepted by the owner:** a database-enforced commit-time compatibility fence for the scoped mutations below, preserving ADR 0215's per-key eligible-commit coverage guarantee. Option C (a weaker coverage claim) is not pursued. **Trust boundary:** the fence protects against code that **predates it** (it cannot create a witness, so it can neither authorize itself nor leave one). A defect in fence-aware code is a different risk, bounded by points 2 and 5 and by tests; the tests of well-behaved code are not claimed to establish the database invariant, which the feasibility run of the mechanism addresses separately.
 
 **1. Boundaries are database-visible columns of the actual mutation, not an assumed row shape.**
 - **E2a `discovery_decision` and E2c `discovery_owner`:** the insert into `discovery_decision_history`, routed by its `writer` column. The delivery fixes the closed map from each history `writer` value to its control writer (resolver writers: `discovery_decision`; owner writers: `discovery_owner`; `catalog_policy_exclude`: **not gated**, it states no identity, ADR 0215 decision 5) and tests that every writer value written by the code is classified. Every decision change in the code read inserts its history row in the same batch as the `discovery_decision` change (`writeDecisions`, `writeDecisionDelta` including its `INSERT INTO discovery_decision` upsert, `commitOwnerWrite`, the policy exclusion), so the history row is the boundary; the delivery adds a `BEFORE UPDATE OF decision_hash` guard on `discovery_decision` only if the enumeration finds a change without a history row. `DELETE`s and replays: `assignedRowsDelete` removes assigned rows, never a decision or evidence row; no delete path of `discovery_decision_history` exists; a replay inserts no new history row (unique `(observation_key, revision)`).
@@ -49,7 +49,7 @@ Current code (read at `origin/main`, 29 Nov 2026): each compatible writer alread
 
 **7. Rollback, removal and loss of enforcement (fail closed, no self-attestation).** Operational rule: **no rollback to code without witnesses, and no removal, alteration or bypass of the fence, while a writer is `pending` or `on`.** An accidental rollback has its scoped commits refused by the database (no silent gap, cost: availability until `deactivate`). Presence of the triggers is **not** claimed to prove itself: the fence cannot attest its own continuous presence. The bounded operational invariant is instead: (a) the only sanctioned way to change the fence is a forward migration whose **first statements assert that no writer is `pending` or `on`** (computed from the control table, not from the triggers), or, if the owner authorizes ending coverage, record a `break` for each active writer in the same atomic batch; (b) the activation gate above makes `pending` and `on` unreachable without the exact definitions; (c) the activation operator and the `--status` readback compare the exact definitions. If missing or altered enforcement is **ever found while a writer is `pending` or `on`**, its start is unknown, so the break is recorded **from the last proven safe boundary**: the `recorded_at` of that writer's last change row, which the database gate proved with the exact definitions present (coverage is ended from the last `drain_complete` flip). **Narrowing that break requires proof of continuous enforcement for the narrowed interval; a later clean snapshot is not such proof**, and no mechanism of this record provides one, so no narrowing is assumed; no retrospective assurance is drawn from later snapshots. An unknown result of a control transition is reconciled first by the full change history and the exact-definition readback, and no recovery runs before that. Orderly path: `deactivate`, then rollback. The owner's no-pause constraint holds: nothing here pauses a producer.
 
-**8. Decision 4 of ADR 0215 is amended explicitly.** Its drain step (step 2, the absence of older versions) is **superseded by this invariant for `discovery_decision`, `discovery_owner` and `claim_alias_bridge`** and only if this ADR is accepted; its coverage semantics, the per-writer control and the deactivation rules are unchanged.
+**8. Decision 4 of ADR 0215 is amended explicitly.** Its drain step (step 2, the absence of older versions) is **superseded by this invariant for `discovery_decision`, `discovery_owner` and `claim_alias_bridge`**; its coverage semantics, the per-writer control and the deactivation rules are unchanged.
 
 **Not decided:** the migration number, the trigger SQL, any production apply, activation, GO, or the second-stage import. AIR-622 imports family (b) after E2a and E2c are `on`; E2b is independent and no dependency from E3b to E2b is introduced.
 
@@ -70,7 +70,7 @@ Reversible: code (while `off`), the writer state (`deactivate`, `break`). Forwar
 
 ## Evidence
 
-- **Original decision:** pending (concept direction only, see Approval source).
+- **Original decision:** Accepted, option A, 2026-11-29 ([approval](https://github.com/vladimino/iptv-watchlist/pull/1118#issuecomment-7248035988)); design only, production GO separate.
 - **Implementation:** none.
 - **Dated verification:** the [offline feasibility run](../evidence/identity-evidence/air-622-fence-feasibility-2026-11-29.md) (mechanism only), and the historical [activation package](../evidence/identity-evidence/air-622-writer-activation-package-2026-11-28.md) negative findings of 28 Nov 2026 and the [concept brief](../evidence/identity-evidence/air-622-commit-time-fence-concept-2026-11-28.md).
 - **Uncertainty:** whether an aborted old batch recovers a `loading` transfer with no manual step (a required test), the statement and trigger overhead (to be measured), and the exact set of alternate writers per table (the delivery enumerates them).
