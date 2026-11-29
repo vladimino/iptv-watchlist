@@ -1,6 +1,6 @@
 # AIR-591 stage A inventory (29 Nov 2026)
 
-Scope: the owner GO to run stage A and stage B of the [cleanup plan](air-591-reader-parity-and-cleanup-plan-2026-11-29.md). Stage A finished at 20:44Z. Stage B deleted the pinned allowlist at 22:12-22:29Z. No credential was revoked, and no prediction run was started. The retained Events and Results smoke is not in this revision.
+Scope: the owner GO to run stage A and stage B of the [cleanup plan](air-591-reader-parity-and-cleanup-plan-2026-11-29.md). Stage A finished at 20:44Z. Stage B deleted the pinned allowlist at 22:12-22:29Z. No credential was revoked, and no prediction run was started. The retained Events and Results smoke is recorded below.
 
 ## Stage A
 
@@ -41,3 +41,15 @@ Immediately before the deletes, `prediction_aux_authority` was `d1`, generation 
 Each of the 2,286 keys was headed with the S3 pair and deleted with one `DeleteObject` only when the ETag and size still matched. Receipts name the key, the ETag and the size and stay private. 2,286 receipts, no missing key, no extra key, no ETag or size mismatch. The run ended at 2026-11-29T22:29:58Z. A following strict list and head found 0 keys for which `inAuxScope` is true.
 
 While the deletes were running, the serving deployment changed. At 2026-11-29T22:27:01Z the newest deployment became `7f2e22d4-8174-456c-9df6-81e2a272ddd9`, message for PR #1166. The delete loop did not watch the deployment, so it did not stop at that instant. It deleted only keys already on the original allowlist. The zero-scope list above finished after 22:27Z. After the run, `prediction_aux_authority` was still `d1`, generation 2, `activated_at` 2026-11-24T08:22:18.521Z, and `prediction_domain_authority.mode` was still `d1` (its generation had moved, which this record does not treat as an auxiliary-marker change). No further delete was sent. `R2_RW_*` was not revoked. `R2_SNAPSHOT_*` was not revoked. Private trees were not deleted.
+
+## Retained-contract smoke
+
+At 2026-11-29T22:44Z, after an ordinary Access sign-in, `GET /api/events` was paged until the three ids were found. They were on page 2. `GET /api/enrichment/view` returned HTTP 200. Each event's `details.success` rating equals `films[filmId].prediction.predictedRating` in the view.
+
+| Run | `at` | created / recalculated / failed | success / failure | `stopReason` | View rating equals the event |
+| --- | --- | --- | --- | --- | --- |
+| `6c4ffc00` | 16:45:09.328Z | 6 / 4 / 0 | 10 / 0 | `manifest_spent` | 10 of 10 |
+| `03afc1ad` | 17:04:53.433Z | 6 / 4 / 0 | 10 / 0 | `manifest_spent` | 10 of 10 |
+| `48c65b1d` | 17:40:51.559Z | 6 / 4 / 0 | 10 / 0 | `manifest_spent` | 10 of 10 |
+
+30 of 30 match. None is missing from the view and none has a different rating. No film id is recorded here. Private trees remain unseen. `R2_SNAPSHOT_*` remains unrevoked because [AIR-622](https://trello.com/c/cOVFfEYd) is still open.
