@@ -819,7 +819,8 @@ for(const [label,setup,expected] of [
  assert.equal(seen.length,3,'authority row (with its generation), chain by primary key, run by index: three statements, got '+seen.length);
  assert.ok(seen.every(text=>/^\s*SELECT/i.test(text)),'every statement is a read');
  assert.ok(!seen.some(text=>/schema_contract/i.test(text)),'no schema_contract read');
- assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text)),'sqlite_master appears only as the folded column probe inside the run statement');
+ assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>/published_epg_authority/.test(text)&&/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text)),'sqlite_master is only the column probe inside the authority statement');
+ assert.ok(!seen.some(text=>/u\.resolved_target|repair_outcome_id IS/.test(text)),'the stock run statement does not name Stage M columns');
  assert.equal(idle.liveCoverage,0,'an empty catalogue is an affirmative zero');
  assert.equal(idle.repair.open,0);
  assert.equal(idle.settlement.recoveredFilms,null,'films stay unknown until the Stage M column exists');
@@ -847,4 +848,18 @@ for(const [label,setup,expected] of [
  const closed=await readProducerMonitorFacts({DB:d1Standin(prepared,{onQuery:async text=>{none.push(text);}})});
  assert.equal(closed.ready,false);
  assert.equal(none.length,1);
+ // After the Stage M columns exist the same read is still three statements, or four with the prior lookup, and the film counts ride inside the run statement.
+ const fp='a'.repeat(64);
+ assert.equal(sqlite(file,"ALTER TABLE canonical_producer_unit_result ADD COLUMN resolved_target TEXT; ALTER TABLE canonical_producer_unit_result ADD COLUMN repair_outcome_id TEXT; INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) VALUES ('epg','epg:NOW','run-p:10',1,1,'"+fp+"',0,'passing',2,1,'"+AT+"','"+AT+"'),('epg','epg:OLD','run-old',1,1,'"+('b'.repeat(64))+"',0,'passing',2,1,'"+AT+"','"+AT+"');").status,0);
+ const dig='c'.repeat(64);
+ assert.equal(sqlite(file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at,resolved_target,repair_outcome_id) VALUES ('epg','epg:NOW',1,'film_identity','src-a','"+dig+"','"+dig+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9',NULL),('epg','epg:NOW',1,'film_identity','src-b','"+('d'.repeat(64))+"','"+('d'.repeat(64))+"','open','unit',NULL,'producer_identity_ambiguous',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9','outcome-1'),('epg','epg:OLD',1,'film_identity','src-old','"+('e'.repeat(64))+"','"+('e'.repeat(64))+"','open','unit',NULL,'producer_identity_redirect_chain',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:8',NULL);").status,0);
+ assert.equal(sqlite(file,"UPDATE canonical_producer_unit_result SET state='settled',settled_by='prerequisite_resolved',settled_at='"+AT+"',updated_at='"+AT+"',next_attempt_at=NULL WHERE kind='film_identity' AND unit_id IN ('src-a','src-b','src-old');").status,0);
+ seen.length=0;
+ const migrated=await readProducerMonitorFacts(env,{prior:'run-q:3'});
+ assert.equal(seen.length,4,'three statements plus the prior lookup, even after the columns exist, got '+seen.length);
+ assert.equal(seen.filter(text=>/u\.resolved_target/.test(text)).length,1,'the film count is inside the one run statement');
+ assert.equal(migrated.settlement.recoveredSources,2);
+ assert.equal(migrated.settlement.recoveredFilms,1);
+ assert.equal(migrated.settlement.unannounced,1);
+ assert.equal(migrated.settlement.unannouncedOlder,1);
 }

@@ -185,6 +185,32 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
  assert.equal(plain(await M.status(env,T0+6*H)).openIssues.length,0);
 }
 
+// 7b. AIR-708: an open no-progress incident survives unknown coverage and recovers only on an affirmative zero.
+{
+ const {bucket,env,M,calls,world}=setup();epgHealthy(bucket);
+ world.chain=chain({owner_state:'pending'});
+ for(let hour=0;hour<=3;hour++)await M.run(env,{now:T0+hour*H});
+ assert.equal(posts(calls).filter(item=>item.body.kind==='alert'&&item.body.key==='canonical_producer_no_progress').length,1);
+ world.chain=chain({owner_state:'complete'});
+ world.run=run({pass_state:'passed',applied_generation:'run-p:10',completed_at:at(T0+4*H)});
+ world.liveCoverage=null;world.repair={open:null,phaseA:null,oldest:null,settled:null};
+ await M.run(env,{now:T0+4*H});
+ const held=plain(await M.status(env,T0+4*H));
+ assert.equal((await producer(M,env,T0+4*H)).facts.status,'coverage_unknown');
+ assert.ok(held.openIssues.some(item=>item.key==='canonical_producer_no_progress'),'unknown coverage does not clear the incident');
+ assert.equal(posts(calls).filter(item=>item.body.kind==='recovery').length,0);
+ world.liveCoverage=0;world.repair={open:0,phaseA:0,oldest:null,settled:null};
+ await M.run(env,{now:T0+5*H});
+ assert.equal(posts(calls).filter(item=>item.body.kind==='recovery'&&item.body.key==='canonical_producer_no_progress').length,1);
+ assert.equal(plain(await M.status(env,T0+5*H)).openIssues.length,0);
+ world.liveCoverage=0;world.repair={open:1,phaseA:1,oldest:at(T0+5*H),settled:at(T0+5*H)};
+ await M.run(env,{now:T0+5*H+1000});
+ assert.equal((await producer(M,env,T0+5*H+1000)).facts.status,'partial','open repair with coverage 0 is not current');
+ world.liveCoverage=true;
+ await M.run(env,{now:T0+5*H+2000});
+ assert.equal((await producer(M,env,T0+5*H+2000)).facts.status,'coverage_unknown');
+}
+
 // 8. An unreadable D1 is unreadable (never a pass), the streak survives it, and a failing transport keeps the message in the outbox for a retry.
 {
  const {bucket,env,M,calls,world,setWebhook}=setup();epgHealthy(bucket);

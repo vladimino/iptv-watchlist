@@ -139,22 +139,36 @@ const COVERAGE_COUNT="(SELECT COUNT(*) FROM canonical_producer_unit_result WHERE
 const REPAIR_OF="canonical_producer_unit_result u WHERE u.origin='epg' AND u.kind='film_identity' AND EXISTS (SELECT 1 FROM canonical_producer_run p WHERE p.origin=u.origin AND p.run_key=u.run_key AND p.source_generation=?)";
 const RUN_RANK="CASE pass_state WHEN 'passed' THEN 3 WHEN 'passing' THEN 2 WHEN 'stopped' THEN 1 ELSE 0 END";
 const RUN_RANK_X=RUN_RANK.replaceAll('pass_state','x.pass_state');
-const countOrNull=value=>{const n=Number(value);return value!==null&&value!==undefined&&value!==''&&Number.isInteger(n)&&n>=0?n:null;};
+export const countOrNull=value=>{
+ if(typeof value==='boolean')return null;
+ if(typeof value==='string'&&(value.trim()!==value||!/^\d+$/.test(value)))return null;
+ const n=typeof value==='number'?value:typeof value==='string'?Number(value):NaN;
+ return Number.isInteger(n)&&n>=0?n:null;
+};
 const COLUMN_PRESENT=name=>"(SELECT instr(IFNULL((SELECT sql FROM sqlite_master WHERE type='table' AND name='canonical_producer_unit_result'),''),'"+name+"')>0)";
-export async function epgRunForGeneration(env,{sourceGeneration,coverage=false}={}){
+export function unitResultColumnProbe(name){
+ if(name!=='resolved_target'&&name!=='repair_outcome_id')throw invalid();
+ return COLUMN_PRESENT(name);
+}
+export async function epgRunForGeneration(env,{sourceGeneration,coverage=false,columns=null}={}){
  if(typeof sourceGeneration!=='string'||!sourceGeneration||typeof coverage!=='boolean')throw invalid();
- // With coverage, the statement always returns one row: the run columns are NULL when no run exists, and the scalar subqueries still answer (ADR 0228 D6, the AIR-572 read stays three statements).
+ const target=columns?.target===true,outcome=columns?.outcome===true;
+ if(columns!==null&&(typeof columns!=='object'||columns.target!==true&&columns.target!==false||columns.outcome!==true&&columns.outcome!==false))throw invalid();
+ // With coverage, the statement always returns one row. Stage M film and unannounced counts are scalar subqueries of THIS statement, and only when the caller already knows those columns exist (ADR 0228 D6: no extra round trip).
+ const films=target?"(SELECT COUNT(DISTINCT u.resolved_target) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.resolved_target IS NOT NULL)":'NULL';
+ const here=outcome?"(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.repair_outcome_id IS NULL)":'NULL';
+ const older=outcome?"(SELECT COUNT(*) FROM canonical_producer_unit_result u WHERE u.origin='epg' AND u.kind='film_identity' AND u.state='settled' AND u.settled_by='prerequisite_resolved' AND u.repair_outcome_id IS NULL AND NOT EXISTS (SELECT 1 FROM canonical_producer_run p WHERE p.origin=u.origin AND p.run_key=u.run_key AND p.source_generation=?))":'NULL';
  const sql=coverage
-  ?"SELECT r."+RUN_COLUMNS.split(',').join(',r.')+","+COVERAGE_COUNT+" AS live_coverage,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_open,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+") AND u.code IN ("+IDENTITY_PHASE_A.join(',')+")) AS repair_phase_a,(SELECT MIN(u.created_at) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_oldest,(SELECT MAX(u.settled_at) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved') AS repair_settled,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved') AS recovered_sources,"+COLUMN_PRESENT('resolved_target')+" AS has_target,"+COLUMN_PRESENT('repair_outcome_id')+" AS has_outcome FROM (SELECT 1) LEFT JOIN canonical_producer_run r ON r.rowid=(SELECT x.rowid FROM canonical_producer_run x WHERE x.origin='epg' AND x.source_generation=? ORDER BY "+RUN_RANK_X+" DESC,x.revision DESC,x.run_key ASC LIMIT 1)"
+  ?"SELECT r."+RUN_COLUMNS.split(',').join(',r.')+","+COVERAGE_COUNT+" AS live_coverage,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_open,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+") AND u.code IN ("+IDENTITY_PHASE_A.join(',')+")) AS repair_phase_a,(SELECT MIN(u.created_at) FROM "+REPAIR_OF+" AND u.state IN ("+LIVE_IN+")) AS repair_oldest,(SELECT MAX(u.settled_at) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved') AS repair_settled,(SELECT COUNT(*) FROM "+REPAIR_OF+" AND u.state='settled' AND u.settled_by='prerequisite_resolved') AS recovered_sources,"+films+" AS recovered_films,"+here+" AS unannounced,"+older+" AS unannounced_older FROM (SELECT 1) LEFT JOIN canonical_producer_run r ON r.rowid=(SELECT x.rowid FROM canonical_producer_run x WHERE x.origin='epg' AND x.source_generation=? ORDER BY "+RUN_RANK_X+" DESC,x.revision DESC,x.run_key ASC LIMIT 1)"
   :"SELECT "+RUN_COLUMNS+" FROM canonical_producer_run WHERE origin='epg' AND source_generation=? ORDER BY "+RUN_RANK+" DESC,revision DESC,run_key ASC LIMIT 1";
- const binds=coverage?[...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,sourceGeneration,sourceGeneration]:[sourceGeneration];
+ const binds=coverage?[...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,...LIVE_STATES,sourceGeneration,sourceGeneration,...(target?[sourceGeneration]:[]),...(outcome?[sourceGeneration,sourceGeneration]:[]),sourceGeneration]:[sourceGeneration];
  try{
   const row=await one(database(env),sql,binds);
   if(!row)return null;
   if(!coverage)return row;
-  const facts={liveCoverage:countOrNull(row.live_coverage),repairOpen:countOrNull(row.repair_open),repairPhaseA:countOrNull(row.repair_phase_a),repairOldest:row.repair_oldest??null,repairSettled:row.repair_settled??null,recoveredSources:countOrNull(row.recovered_sources),hasTarget:Number(row.has_target)===1,hasOutcome:Number(row.has_outcome)===1};
+  const facts={liveCoverage:countOrNull(row.live_coverage),repairOpen:countOrNull(row.repair_open),repairPhaseA:countOrNull(row.repair_phase_a),repairOldest:row.repair_oldest??null,repairSettled:row.repair_settled??null,recoveredSources:countOrNull(row.recovered_sources),recoveredFilms:countOrNull(row.recovered_films),unannounced:countOrNull(row.unannounced),unannouncedOlder:countOrNull(row.unannounced_older)};
   if(!row.run_key)return {run:null,...facts};
-  const {live_coverage,repair_open,repair_phase_a,repair_oldest,repair_settled,recovered_sources,has_target,has_outcome,...run}=row;
+  const {live_coverage,repair_open,repair_phase_a,repair_oldest,repair_settled,recovered_sources,recovered_films,unannounced,unannounced_older,...run}=row;
   return {run,...facts};
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }

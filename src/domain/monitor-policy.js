@@ -492,11 +492,11 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
     return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (gated ? '; it resumes automatically only after the identity is resolved (proof-gated, bounded)' : hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, proofGated: gated ? true : null, generation: facts.label ?? null})})], {stoppedBy, ...shown});
   }
   if (run && run.passState === 'passed' && run.sourceGeneration === facts.label && run.appliedGeneration === facts.label) {
-    const asked = Object.hasOwn(facts, 'coverage') || Object.hasOwn(facts, 'repair');
-    if (asked && (coverage === null || facts.repair?.open == null)) return out('delayed', 'coverage_unknown', [], shown);
+    // Missing, null or malformed coverage or repair is not proof. A live no-progress incident stays open: this branch is not newer durable progress.
+    if (coverage === null || facts.repair?.open == null) return out('delayed', 'coverage_unknown', carried ? [carried] : [], shown);
     if (repairState === 'exhausted') return out('degraded', 'repair_exhausted', [issue('canonical_producer_repair_exhausted', 'degraded', 'canonical_producer', 'Identity repair is open and the chain has used every epoch', metrics({coverage, generation: facts.label ?? null}))], shown);
     if (repairState === 'stalled') return out('degraded', 'repair_stalled', [issue('canonical_producer_repair_stalled', 'degraded', 'canonical_producer', 'Identity repair is open and no obligation has settled within the no-progress window', metrics({coverage, generation: facts.label ?? null}))], shown);
-    if (coverage !== null && coverage > 0) return out('waiting', 'partial', [], shown);
+    if (coverage > 0 || facts.repair.open === true) return out('waiting', 'partial', [], shown);
     return out('healthy', 'current', [], shown);
   }
   if (stoppedBy) {
@@ -510,10 +510,10 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
   }
   const since = time(facts.sinceAt), age = since === null ? null : Math.max(0, now - since);
   if (age === null || age > THRESHOLDS.producerNoProgressMs) {
-    return out('degraded', 'stalled', [issue('canonical_producer_no_progress', 'degraded', 'canonical_producer', 'The canonical Producer has shown no durable progress for ' + (age === null ? 'an unknown time' : hours(age) + ' h') + ' (chain ' + (chain?.ownerState || 'absent') + ', run ' + (run?.passState || 'absent') + ')', metrics({idleMs: age, sinceAt: iso(since), progressAt: iso(time(facts.progressAt)), chain: chain?.ownerState || 'absent', run: run?.passState || 'absent', generation: facts.label ?? null}))], {noProgressHours: age === null ? null : hours(age)});
+    return out('degraded', 'stalled', [issue('canonical_producer_no_progress', 'degraded', 'canonical_producer', 'The canonical Producer has shown no durable progress for ' + (age === null ? 'an unknown time' : hours(age) + ' h') + ' (chain ' + (chain?.ownerState || 'absent') + ', run ' + (run?.passState || 'absent') + ')', metrics({idleMs: age, sinceAt: iso(since), progressAt: iso(time(facts.progressAt)), chain: chain?.ownerState || 'absent', run: run?.passState || 'absent', generation: facts.label ?? null}))], {noProgressHours: age === null ? null : hours(age), ...shown});
   }
   const published = time(facts.publishedAt);
-  return out('waiting', published !== null && now - published > THRESHOLDS.producerNoProgressMs ? 'lagging' : 'waiting', []);
+  return out('waiting', published !== null && now - published > THRESHOLDS.producerNoProgressMs ? 'lagging' : 'waiting', [], shown);
 }
 
 // ---- Catalog Enrichment Producer (AIR-605; ADR 0211 decision 5 as amended by ADR 0219). Judged from D1 facts only (`CatalogEnrichmentStore.readMonitorFacts`): the Monitor keeps no enrichment clock. A dormant or absent
