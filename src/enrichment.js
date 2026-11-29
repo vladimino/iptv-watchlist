@@ -770,6 +770,7 @@ async function ratingsBackfill(env,body){
 }
 function eligibleEnrichmentFilms(report){const ids=new Set();return (report.films||[]).filter(f=>{const id=String(f.id);if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id)||ids.has(id))return false;ids.add(id);return true;}).sort((a,b)=>String(a.id).localeCompare(String(b.id),'en'));}
 function policyExcludedEnrichmentFilm(film){
+ if(film?.queuePolicyExcluded===true)return true;
  return typeof policyExcludedPresentedFilm==='function'?policyExcludedPresentedFilm(film):false;
 }
 function allEnrichmentFilms(report,catalog){const watchlist=eligibleEnrichmentFilms(report),seen=new Set(),films=[];for(const film of [...watchlist,...Object.values(catalog||{}).sort((a,b)=>String(a.id).localeCompare(String(b.id),'en'))]){if(policyExcludedEnrichmentFilm(film))continue;const identity=film.tmdbId?'tmdb:'+String(film.tmdbId):'legacy:'+String(film.id);if(seen.has(identity))continue;seen.add(identity);films.push(film);}return films.sort((a,b)=>String(a.id).localeCompare(String(b.id),'en'));}
@@ -1694,9 +1695,20 @@ async function refreshPredictionQueue(env,report,trigger='reconcile',{beforeWrit
 // A rebuild reads the whole catalog as one admission snapshot (ADR 0147). A continuation or status write that only
 // bumps the Discovery generation does not fence it. A held cutover, a non-seal load, or an EPG pin change still
 // throws `discovery_fence` / `discovery_incomplete`; those are retried a few times, then raised.
+// AIR-630: the rebuild and the coverage summary read each catalog film for its identity, genres, hot/cold start and tie-break time only; the admission policy is the one reader of the descriptive fields. The policy verdict is taken
+// as the row is parsed and carried as `queuePolicyExcluded`, so the whole-catalog payload (people, synopsis, posters, every showing field) is never held. The film stays in the catalog: coverage counts it as before.
+const QUEUE_FILM_FIELDS=['id','tmdbId','canonicalIdentity','catalogOnly','genres','epgLastAiring','discoveredAt'];
+function queueFilmProjection(film){
+ if(!film||typeof film!=='object'||Array.isArray(film))return film;
+ const out={};
+ if(policyExcludedEnrichmentFilm(film))out.queuePolicyExcluded=true;
+ for(const field of QUEUE_FILM_FIELDS)if(Object.hasOwn(film,field))out[field]=film[field];
+ if(Object.hasOwn(film,'shows'))out.shows=footerShows(film.shows);
+ return out;
+}
 async function loadCatalogForQueue(pinned){
  for(let attempt=1;;attempt++){
-  try{return await loadJSON(pinned,'epg/discovered-films.json');}
+  try{return await loadJSON(pinned,'epg/discovered-films.json',{project:queueFilmProjection});}
   catch(error){if(error?.code!=='discovery_fence'||attempt>=CATALOG_FENCE_ATTEMPTS)throw error;}
  }
 }
