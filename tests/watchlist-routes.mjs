@@ -160,7 +160,9 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  for(const route of ['/api/programme','/api/watchlist']){
   const made=await arrange({placeholder:true});
   made.db.sql("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:new1',1,'SENTINEL ORIGINAL','"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:new1','tmdb','91',1,0,NULL);INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:new1',1,1999,'/SENTINEL.jpg','https://letterboxd.com/film/new1/','[]','{}','"+PAST+"')");
+  made.db.sql("INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:new1','localization','provisional','wikidata','v1','{\"sources\":[\"wikidata\"]}','SENTINEL TITLE',NULL,'"+PAST+"'),('film:tmdb:90','localization','provisional','wikidata','v1','{\"sources\":[\"wikidata\"]}','Эпидемия',NULL,'"+PAST+"')");
   const r=await call(route,made);
+  assert.equal(r.body.films[1].title,'Эпидемия',route+': the verified owner\'s localization, not the competing direct row\'s');
   assert.equal(String(r.body.films[1].tmdbId),'90',route+': the verified owner of the requested id decides, not the same-named direct Film');
   assert.ok(!JSON.stringify(r.body).includes('SENTINEL'),route+': nothing of the same-named direct Film leaks into the member');
   assert.notEqual(r.body.films[1].original,'SENTINEL ORIGINAL',route);assert.notEqual(r.body.films[1].poster,'/SENTINEL.jpg',route);
@@ -189,7 +191,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  for(const film of many.r.body.films.slice(1))assert.equal(film.tmdbLink?.status,'resolved',film.id+': every requested member is identified, whatever its position');
  assert.equal(many.r.body.films[10].shows.length,1,'the ordinary new addition keeps its joined show');
  const perMember=(many.statements-base.statements)/9;
- assert.ok(perMember<=32,'linear, bounded cost per affected member: '+perMember);
+ assert.ok(perMember<=44,'linear, bounded cost per affected member: '+perMember);
 }
 
 // ===== 1f. AIR-697 title: the confirmed Russian localization of the canonical Film survives the move into the Watchlist (real LID placeholder, both routes) =====
@@ -208,7 +210,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  }
  // a redirect source never lends a title (a second claimant of the same Letterboxd id cannot exist: the claim is unique)
  for(const [name,statement,expectTitle] of [
-  ['redirect source',"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:777',1,'"+PAST+"');INSERT INTO film_redirect VALUES ('film:tmdb:90','film:tmdb:777','"+PAST+"')",'New Film'],
+  ...Object.entries({'redirect source':"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:777',1,'"+PAST+"');INSERT INTO film_redirect VALUES ('film:tmdb:90','film:tmdb:777','"+PAST+"')",'canonical identity conflict':"UPDATE film SET canonical_identity='tmdb:91' WHERE id='film:tmdb:90'",'retired by the owner ledger':"INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('d1','film:tmdb:90','retire','new1','90','5','{}','{\"by\":\"owner\",\"at\":\"x\",\"source\":\"y\"}','owner_request','{}','"+PAST+"')"}).map(([n,q])=>[n,q,'New Film'])
  ]){
   for(const route of ['/api/programme','/api/watchlist']){
    const m=await arrange({placeholder:true});loc(m.db);m.db.sql(statement);
