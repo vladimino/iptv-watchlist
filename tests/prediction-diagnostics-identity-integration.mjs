@@ -263,9 +263,143 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
 // 15. Unreadable record: unknown, not absent.
 {
  const old=ctx.readFilmState;ctx.readFilmState=async(e,id)=>{if(id==='lid1')throw new Error('r2 down');return old(e,id);};
+ // A readable holder stays visible, labelled partial; an unreadable alias is not a holder and not an absence.
  out=await invoke('tmdb_1');
- assert.equal(out.fingerprint.presence,'unknown');
+ assert.equal(out.identity.status,'partial');assert.equal(out.identity.reason,'unreadable_record');
+ assert.notEqual(out.fingerprint.presence,'not_recorded');
+ ctx.readFilmState=async(e,id)=>{if(id==='lid777')throw new Error('r2 down');return old(e,id);};
+ out=await invoke('tmdb_777');
+ assert.equal(out.identity.status,'partial');assert.equal(out.fingerprint.presence,'unknown');assert.equal(out.prediction.presence,'unknown');
  ctx.readFilmState=old;
+}
+
+// 16a. A real prediction pointer (the settled film, written by the real submit) under the Letterboxd id, requested by tmdb_<n>, and under both ids (a known conflict, with membership asked).
+{
+ const settledId=(sql(file,'SELECT film_id FROM prediction_pointer LIMIT 1')[0]||{}).film_id;
+ assert.ok(settledId,'the real submit left a prediction pointer');
+ const n=settledId.replace('tmdb_',''),lid='lidp'+n;
+ if(!['1','2'].includes(n))canonical(Number(n),[lid]);
+ const lidOf=['1','2'].includes(n)?(n==='1'?'lid1':'hb00'):lid;
+ const tables=['prediction_fingerprint','prediction_pointer'];
+ const move=(from,to)=>{for(const t of tables)sql(file,`UPDATE ${t} SET film_id=${q(to)} WHERE film_id=${q(from)}`);};
+ move(settledId,lidOf);
+ out=await invoke(settledId);
+ assert.equal(out.identity.status,'present');assert.equal(out.storageId,lidOf);assert.equal(out.prediction.presence,'recorded');assert.equal(out.fingerprint.presence,'recorded');
+ move(lidOf,settledId);
+}
+
+// 16b. Partial coverage never states an unproved negative (canonical Film 777 is not in the queue); a positive observation stays visible.
+{
+ document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost':'tmdb-777'});
+ await put('lid777');
+ out=await invoke('tmdb_777');
+ assert.equal(out.identity.status,'partial');assert.equal(out.fingerprint.presence,'recorded');assert.equal(out.storageId,'lid777');
+ assert.equal(out.prediction.presence,'unknown','a missing prediction is not proved under incomplete coverage');
+ assert.equal(out.lane,'unknown');assert.equal(out.eligibleNow,null);assert.equal(out.cause,'identity_partial');assert.equal(out.retry.classification,'unknown');assert.equal(out.identity.pointer.queue,'unknown');
+ drop('lid777');
+ out=await invoke('tmdb_777');
+ assert.equal(out.index,'unknown');
+ document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777'});
+ out=await invoke('tmdb_777');
+ assert.equal(out.identity.status,'present');assert.equal(out.lane,'none');assert.equal(out.cause,'not_in_queue','under complete coverage the negatives are proved');
+}
+
+// 16c. A retry-only holder (exhausted retries are absent from the pending lanes) under an authorized LID is found for a tmdb_<n> request, and no lane is invented.
+{
+ const opened=await ctx.readQueueHead(env),stored=clone(opened.current);
+ const next=clone(stored);next.retries={...(stored.retries||{}),lid777:{attempts:10,kind:'validation_error',scope:'item'}};
+ assert.notEqual(await PredictionD1.writeQueue(env,opened.head,next),null);
+ out=await invoke('tmdb_777');
+ assert.equal(out.identity.status,'present');assert.equal(out.lane,'none','no pending lane is invented');
+ assert.equal(out.cause,'prediction_retry_exhausted');assert.equal(out.eligibleNow,false);assert.equal(out.retry.attempts,10);assert.equal(out.identity.pointer.queue,'lid777');
+ // The same retry under both spellings is a queue conflict, not a pick.
+ const both=clone(next);both.retries.tmdb_777={attempts:2,kind:'validation_error',scope:'item'};
+ const head2=(await ctx.readQueueHead(env)).head;assert.notEqual(await PredictionD1.writeQueue(env,head2,both),null);
+ out=await invoke('tmdb_777');
+ assert.equal(out.identity.status,'conflict');assert.equal(out.identity.reason,'multiple_queue_entries');assert.equal(out.eligibleNow,null);
+ const head3=(await ctx.readQueueHead(env)).head;assert.notEqual(await PredictionD1.writeQueue(env,head3,stored),null);
+}
+
+// 16d. Two authorized record holders with complete coverage and a stable lane: the conflict is settled before the comparison, so membership never matches.
+{
+ await put('lid777');await put('tmdb_777',{...FINGERPRINT,fingerprintHash:'fp-two'});
+ out=await invoke('tmdb_777',{membership:true});
+ assert.equal(out.identity.status,'conflict');assert.equal(out.identity.reason,'multiple_pointers');
+ assert.equal(out.membership.parity,'not_comparable');assert.equal(out.membership.notComparableReason,'identity_conflict');
+ drop('lid777');drop('tmdb_777');
+}
+
+// 16e. Fences bound to the pin the rebuild actually used.
+{
+ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777'});
+ const real=ctx.PublishedEpg.currentGeneration;
+ // the generation moved between the pin and the first snapshot
+ const realPin=ctx.queuePin;let armed=false;ctx.queuePin=async(...args)=>{const pinned=await realPin(...args);armed=true;return pinned;};
+ ctx.PublishedEpg.currentGeneration=async(...args)=>{const g=await real(...args);return armed?{...g,fence:g.fence+':moved'}:g;};
+ out=await invoke('tmdb_1',{membership:true});
+ assert.equal(out.membership.status,'not_comparable');assert.equal(out.membership.reason,'generation_changed_during_read');
+ // the live generation unreadable on both samples after the pin
+ armed=false;ctx.PublishedEpg.currentGeneration=async(...args)=>armed?null:real(...args);
+ out=await invoke('tmdb_1',{membership:true});
+ assert.equal(out.membership.status,'not_comparable');assert.notEqual(out.membership.parity,'match');assert.equal(out.membership.reason,'generation_unreadable');
+ ctx.PublishedEpg.currentGeneration=real;ctx.queuePin=realPin;
+ // the shows signature is not applicable
+ const sig=ctx.PublishedEpg.assignedShowsSignature;ctx.PublishedEpg.assignedShowsSignature=async()=>null;
+ out=await invoke('tmdb_1',{membership:true});
+ assert.notEqual(out.membership.parity,'match');
+ ctx.PublishedEpg.assignedShowsSignature=sig;
+ // the same refreshedAt and a different queue revision, written after the diagnostic read the queue
+ const oldRead=ctx.readFilmState;let once=true;
+ ctx.readFilmState=async(e,id)=>{if(once){once=false;const opened=await ctx.readQueueHead(env);await PredictionD1.writeQueue(env,opened.head,{...clone(opened.current),trigger:'same_instant_other_revision'});}return oldRead(e,id);};
+ out=await invoke('tmdb_1',{membership:true,writer:true});
+ assert.equal(out.membership.reason,'queue_changed_during_read');
+ ctx.readFilmState=oldRead;await reconcile();
+ // a malformed lane (an id in both)
+ {const opened=await ctx.readQueueHead(env),stored=clone(opened.current),bad=clone(stored);bad.hotPending=['tmdb_1'];bad.coldPending=['tmdb_1',...stored.coldPending.filter(id=>id!=='tmdb_1')];
+  assert.notEqual(await PredictionD1.writeQueue(env,opened.head,bad),null);
+  out=await invoke('tmdb_1',{membership:true});
+  assert.notEqual(out.membership.parity,'match');assert.ok(['queue_shape_invalid'].includes(out.membership.reason),JSON.stringify(out.membership));
+  assert.notEqual(await PredictionD1.writeQueue(env,(await ctx.readQueueHead(env)).head,stored),null);}
+ // the rebuild's own basis is not completed
+ const realBuild=ctx.buildPredictionQueue;ctx.buildPredictionQueue=async(...args)=>({...(await realBuild(...args)),priorityBasis:'neutral'});
+ out=await invoke('tmdb_1',{membership:true});
+ assert.equal(out.membership.status,'evaluated');assert.equal(out.membership.parity,'not_comparable');assert.equal(out.membership.notComparableReason,'rebuild_basis_not_completed');
+ ctx.buildPredictionQueue=realBuild;
+}
+
+// 16f. A Watchlist film outside the programme with a confirmed recovery intent of both fingerprint and prediction: the real builder names the work. The Watchlist membership adapter is substituted (as tests/prediction-recovery-intent.mjs does;
+// its own D1 behaviour is covered by tests/watchlist-worker.mjs); the builder, admission and the recovery branch are the real code.
+{
+ const settledId=(sql(file,'SELECT film_id FROM prediction_pointer LIMIT 1')[0]||{}).film_id;
+ const realWatchlist=ctx.watchlistQueueMembership,realOverlay=ctx.predictionRecoveryOverlay;
+ ctx.watchlistQueueMembership=async()=>({films:[{id:settledId,title:settledId,year:2020,tmdbId:settledId.replace('tmdb_',''),shows:[]}]});
+ ctx.predictionRecoveryOverlay=async()=>({ready:true,revision:9,size:1,deniesPrediction:id=>id===settledId,deniesFingerprint:id=>id===settledId,modeOf:()=>'fingerprint_and_prediction',activeIds:()=>[settledId],confirmedAtOf:()=>null});
+ out=await invoke(settledId,{membership:true});
+ assert.equal(out.membership.status,'evaluated',JSON.stringify(out.membership));
+ assert.equal(out.membership.filmContext,'present');assert.equal(out.membership.reason,'recovery_intent');
+ assert.equal(out.membership.work.requiredWork,'fingerprint_and_prediction');assert.equal(out.membership.expectedLane!=='none',true);
+ ctx.watchlistQueueMembership=realWatchlist;ctx.predictionRecoveryOverlay=realOverlay;
+}
+
+// 16g. Film/Person held: the resolver is unavailable and the answer is a raw observation of the requested key; reopened, the same request is canonical again.
+{
+ sql(file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
+ out=await invoke('tmdb_1');
+ assert.equal(out.identity.status,'unavailable');assert.equal(out.identity.attribution,'raw_spelling');assert.deepEqual(out.identity.storageIds,['tmdb_1']);
+ sql(file,"UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1");
+ out=await invoke('tmdb_1');
+ assert.equal(out.identity.status,'present');
+}
+
+// 16h. A merged Film: the redirect is followed to the survivor and the old spelling is not authorized evidence of it.
+{
+ film('film:old:9',[['letterboxd','old9']]);film('film:new:9',[['tmdb','9'],['letterboxd','new9']]);
+ sql(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:9','film:new:9','"+AT+"')");
+ document('letterboxd/facts/links.json',{'tmdb:9':'tmdb-9','letterboxd:new9':'tmdb-9','letterboxd:old9':'tmdb-9'});putRecord('tmdb-9',{letterboxd:'new9',tmdb:'9'});
+ out=await invoke('tmdb_9');
+ assert.equal(out.identity.survivor,'film:new:9');assert.deepEqual(out.identity.storageIds,['new9','tmdb_9']);
+ out=await invoke('old9');
+ assert.equal(out.identity.survivor,'film:new:9',JSON.stringify(out.identity));assert.ok(out.identity.redirectedFrom.includes('film:old:9')||out.identity.status!=='present',JSON.stringify(out.identity));
 }
 
 // 16. The handler rejects a non-boolean flag and an unknown field before any read.

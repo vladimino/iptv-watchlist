@@ -42,9 +42,11 @@ async function predictionDiagnosticFence(env,identity){
 // The storage ids that hold a record or a queue entry decide the pointer. One holder is the pointer, no holder keeps the requested spelling, several are never resolved by picking one.
 function predictionDiagnosticStorage(filmId,identity,records,queue){
  const laneOf=id=>predictionDiagnosticLane(queue,id);
- const holders=identity.storageIds.filter(id=>records[id]&&(records[id].status==='unavailable'||records[id].fingerprint||records[id].predictions));
- const inQueue=identity.storageIds.filter(id=>laneOf(id)!=='none'&&laneOf(id)!=='unknown');
- return {recordId:holders.length===1?holders[0]:filmId,queueId:inQueue.length===1?inQueue[0]:filmId,candidates:identity.storageIds,holders,inQueue,multipleRecords:holders.length>1,multipleQueue:inQueue.length>1};
+ const holders=identity.storageIds.filter(id=>records[id]&&records[id].status!=='unavailable'&&(records[id].fingerprint||records[id].predictions));
+ const unreadable=identity.storageIds.filter(id=>records[id]?.status==='unavailable');
+ // A retry record is a queue holder too: an exhausted retry is deliberately absent from the pending lanes, and it must not vanish for another spelling of the Film.
+ const inQueue=identity.storageIds.filter(id=>{const lane=laneOf(id);return (lane!=='none'&&lane!=='unknown')||(queue?.retries&&typeof queue.retries[id]==='object'&&queue.retries[id]!==null);});
+ return {recordId:holders.length===1?holders[0]:filmId,queueId:inQueue.length===1?inQueue[0]:filmId,candidates:identity.storageIds,holders,unreadable,inQueue,multipleRecords:holders.length>1,multipleQueue:inQueue.length>1};
 }
 async function predictionDiagnosticReadRecord(env,id){
  try{const state=await readFilmState(env,id);return {status:'recorded',fingerprint:state?.fingerprint??null,predictions:state?.predictions??null};}
@@ -56,6 +58,9 @@ async function predictionDiagnosticFilmRead(env,filmId,{queue,programme,profile,
  const records={};
  for(const id of identity.storageIds)records[id]=await predictionDiagnosticReadRecord(env,id);
  let storage=predictionDiagnosticStorage(filmId,identity,records,queue);
+ // Known conflicts and unreadable evidence are settled before anything is compared with them.
+ if(storage.multipleRecords||storage.multipleQueue)identity={...identity,status:'conflict',reason:storage.multipleRecords?'multiple_pointers':'multiple_queue_entries'};
+ else if(storage.unreadable.length&&identity.status==='present')identity={...identity,status:'partial',reason:'unreadable_record',attribution:'canonical_partial'};
  let membership=filmMembership?await predictionDiagnosticMembership(env,{identity,storage,queue,programme,profile,now}):null;
  const moved=await predictionDiagnosticFence(env,identity).catch(()=>'identity_unreadable');
  if(moved){
@@ -63,9 +68,10 @@ async function predictionDiagnosticFilmRead(env,filmId,{queue,programme,profile,
   if(!records[filmId])records[filmId]=await predictionDiagnosticReadRecord(env,filmId);
   storage=predictionDiagnosticStorage(filmId,identity,records,queue);
   if(membership)membership={status:'not_comparable',reason:moved,filmContext:'unknown',expectedLane:null,storedLane:null,parity:'not_comparable',notComparableReason:moved};
- }else if(storage.multipleRecords||storage.multipleQueue)identity={...identity,status:'conflict',reason:storage.multipleRecords?'multiple_pointers':'multiple_queue_entries'};
- const unproved=identity.attribution==='canonical_partial'&&!storage.holders.length;
- const record=storage.multipleRecords||unproved?{status:'unavailable',fingerprint:null,predictions:null}:records[storage.recordId];
+ }
+ const unproved=identity.attribution==='canonical_partial';
+ const stored=records[storage.recordId];
+ const record=storage.multipleRecords||(storage.unreadable.length&&!storage.holders.length)?{status:'unavailable',fingerprint:null,predictions:null}:{...stored,...(unproved?{partial:true}:{})};
  const {resolution,budget,ratings,...identityView}=identity;
  return {identity:identityView,storage,membership,record};
 }
@@ -78,23 +84,31 @@ async function predictionDiagnosticMembership(env,{identity,storage,queue,progra
  if(!programme||!Array.isArray(programme.films)||!programme.runId)return blank('unavailable','programme_not_recorded');
  if(!queue||!queueShapeValid(queue))return blank('unavailable',queue?'queue_shape_invalid':'queue_not_recorded');
  if(storage.multipleQueue)return blank('not_comparable','multiple_queue_entries');
+ // The lanes are compared as ids: a duplicate or an id in both lanes would be hidden, so such a queue is malformed, never compared.
+ {const hot=new Set(queue.hotPending),cold=new Set(queue.coldPending);if(hot.size!==queue.hotPending.length||cold.size!==queue.coldPending.length||queue.hotPending.some(id=>cold.has(id)))return blank('unavailable','queue_shape_invalid');}
  const snapshot=async pinned=>{
   const [head,live,shows,overlay]=await Promise.all([readQueueHead(env),typeof PublishedEpg!=='undefined'?PublishedEpg.currentGeneration(env):null,currentShowsSignature(pinned,programme),predictionRecoveryOverlay(env)]);
-  return {revision:head.head?.queueGeneration??null,refreshedAt:head.current?.refreshedAt??null,generation:live?`${live.programmeRunId}|${live.fence??''}|${live.generation??''}`:null,signature:shows.unreadable?'unreadable':shows.signature??null,recovery:overlay.revision??null};
+  return {head,revision:head.head?.queueGeneration??null,generation:live?`${live.programmeRunId}|${live.fence??''}|${live.generation??''}`:null,shows,recovery:overlay.revision??null};
  };
- let pinned,expected,why,before,after;const capture={};
+ let pinned,expected,why,before,after,pinKey;const capture={};
  try{
   pinned=await queuePin(env,programme);
-  if(pinned?.epgPin?.authority!=='d1'||pinned.epgPin.programmeRunId!==programme.runId)return blank('not_comparable','epg_authority_not_d1');
+  const pin=pinned?.epgPin;
+  if(pin?.authority!=='d1'||pin.programmeRunId!==programme.runId)return blank('not_comparable','epg_authority_not_d1');
+  pinKey=`${pin.programmeRunId}|${pin.fence??''}|${pin.generation??''}`;
   before=await snapshot(pinned);
-  if(before.signature==='unreadable')return blank('unavailable','shows_signature_unreadable');
+  if(before.generation!==pinKey)return blank('not_comparable',before.generation?'generation_changed_during_read':'generation_unreadable');
+  // The queue compared is the live head, and it is the very document the diagnostic's storage pointers were read from.
+  if(JSON.stringify(before.head.current)!==JSON.stringify(queue))return blank('not_comparable','queue_changed_during_read');
+  if(before.shows.applicable===false)return blank('not_comparable','shows_signature_not_applicable');
+  if(before.shows.unreadable)return blank('unavailable','shows_signature_unreadable');
   why=queueAdvanceGate(queue,programme,profile,(await fingerprintRegistryDigests()).registry,before.recovery);
   expected=await buildPredictionQueue(pinned,programme,'diagnostic',queue,capture,{now:at});
   after=await snapshot(pinned);
  }catch{return blank('unavailable','source_unreadable');}
  if(!expected||!Array.isArray(capture.films))return blank('unavailable','snapshot_incomplete');
  if(capture.catalog==null)return blank('unavailable','catalog_not_recorded');
- const moved=before.refreshedAt!==queue.refreshedAt||after.refreshedAt!==before.refreshedAt||after.revision!==before.revision?'queue_changed_during_read':after.generation!==before.generation?'generation_changed_during_read':after.signature!==before.signature?'shows_changed_during_read':after.recovery!==before.recovery?'recovery_changed_during_read':null;
+ const moved=after.generation!==pinKey?'generation_changed_during_read':after.revision!==before.revision||JSON.stringify(after.head.current)!==JSON.stringify(queue)?'queue_changed_during_read':after.shows.unreadable||after.shows.signature!==before.shows.signature?'shows_changed_during_read':after.recovery!==before.recovery?'recovery_changed_during_read':null;
  if(moved)return blank('not_comparable',moved);
  const known=new Set(capture.films.map(film=>String(film.id))),deferred=new Set(capture.lidDeferred||[]),ids=storage.candidates;
  const carried=ids.filter(id=>known.has(id)),lidDeferred=ids.filter(id=>deferred.has(id));
@@ -106,7 +120,8 @@ async function predictionDiagnosticMembership(env,{identity,storage,queue,progra
  const subject=carried.length===1?carried[0]:null,work=subject?capture.work?.[subject]:null;
  const reason=filmContext==='lid_only_deferred'?'lid_only_deferred':filmContext==='film_context_missing'?'film_context_missing':expectedLane==='conflict'?'multiple_carried_ids':expectedLane==='none'?(retryBudgetExhausted(expected.retries?.[subject])?'prediction_retry_exhausted':'prediction_current'):(work?.reason||work?.class||'outstanding');
  const canonical=identity.status==='present'&&identity.attribution==='canonical';
- const blocker=!canonical?'identity_'+(identity.status==='present'?'not_canonical':identity.status):why?String(why).replace(/[^a-z_]/g,''):queue.programmeRunId!==programme.runId?'queue_programme_differs':queue.priorityBasis!=='completed'?'queue_basis_not_completed':filmContext==='film_context_missing'?'film_context_missing':expectedLane==='conflict'?'multiple_carried_ids':null;
+ const rebuildBasis=expected.priorityBasis!=='completed'||expected.programmeRunId!==programme.runId?'rebuild_basis_not_completed':expected.profileVersion!==profile.version||expected.profileHash!==profile.profileHash?'rebuild_profile_differs':(expected.recoveryRevision??null)!==(before.recovery??null)?'rebuild_recovery_differs':null;
+ const blocker=!canonical?'identity_'+(identity.status==='present'?'not_canonical':identity.status):rebuildBasis?rebuildBasis:why?String(why).replace(/[^a-z_]/g,''):queue.programmeRunId!==programme.runId?'queue_programme_differs':queue.priorityBasis!=='completed'?'queue_basis_not_completed':filmContext==='film_context_missing'?'film_context_missing':expectedLane==='conflict'?'multiple_carried_ids':null;
  return {status:'evaluated',reason,filmContext,expectedLane,storedLane,expectedStorageIds:carried,
   work:work?{class:work.class??null,requiredWork:work.requiredWork??null,reason:work.reason??null}:null,
   recoveryRevision:expected.recoveryRevision??null,parity:blocker?'not_comparable':storedLane===expectedLane?'match':'differs',...(blocker?{notComparableReason:blocker}:{})};
@@ -277,6 +292,7 @@ function predictionDiagnosticFingerprint(record,freshness=null,film=null){
  const mode=freshness?.fingerprintMode??'strict';
  const unknownEvidence={status:'unknown',note:'declared_source_not_verified'};
  if(!record||record.status==='unavailable')return {presence:'unknown',schemaVersion:null,promptVersion:null,current:null,usable:null,invalidated:null,reason:null,migration:null,mode,evidence:unknownEvidence};
+ if(!record.fingerprint&&record.partial)return {presence:'unknown',schemaVersion:null,promptVersion:null,current:null,usable:null,invalidated:null,reason:null,migration:null,mode,evidence:unknownEvidence};
  if(!record.fingerprint)return {presence:'not_recorded',schemaVersion:null,promptVersion:null,current:false,usable:false,invalidated:false,reason:'fingerprint_missing',migration:'full',mode,evidence:unknownEvidence};
  const fingerprint=record.fingerprint,verdict=freshness?.fingerprintVerdict?freshness.fingerprintVerdict(fingerprint,film?.genres):null;
  return {presence:'recorded',schemaVersion:fingerprint.fingerprintSchemaVersion??null,promptVersion:fingerprint.fingerprintPromptVersion??1,produced:fingerprint.produced??'generated',previous:fingerprint.previous??null,current:fingerprintCurrent(fingerprint),usable:verdict?fingerprintCompatibilityFresh(verdict):fingerprintCurrent(fingerprint),invalidated:!!fingerprint.invalidatedAt,reason:verdict?.reason??null,migration:verdict?.migration??null,mode,evidence:predictionDiagnosticEvidence(fingerprint)};
@@ -284,6 +300,7 @@ function predictionDiagnosticFingerprint(record,freshness=null,film=null){
 function predictionDiagnosticPrediction(record,profile,freshness=strictFreshness(profile),film=null){
  if(!record||record.status==='unavailable')return {presence:'unknown',current:null,stale:'unknown',profileMatch:null,cause:'unknown'};
  const prediction=record.predictions?.current;
+ if(record.partial&&(!record.predictions||!prediction))return {presence:'unknown',current:null,stale:'unknown',profileMatch:null,cause:'unknown'};
  if(!record.predictions||!prediction)return {presence:record.predictions?'recorded_without_current':'not_recorded',current:false,stale:'unknown',profileMatch:null,cause:'not_recorded'};
  if(!profile)return {presence:'recorded',current:false,stale:'unknown',profileMatch:null,cause:'profile_not_recorded'};
  const filmId=film?.id==null?undefined:String(film.id),current=!!freshness.state(prediction,record.fingerprint,film?.genres,filmId),genres=film?.genres;
@@ -296,7 +313,7 @@ function predictionDiagnosticPrediction(record,profile,freshness=strictFreshness
  return {presence:'recorded',current,stale:!current,profileMatch,cause,reason:verdict?.reason??null,requiredWork:verdict?.requiredWork??null,mode:freshness.mode,fingerprintMode:freshness.fingerprintMode??'strict'};
 }
 function predictionDiagnosticIndex(snapshot,filmId,record,context=undefined){
- if(snapshot.indexStatus==='unavailable'||snapshot.profileStatus==='unavailable'||!record||record.status==='unavailable')return 'unknown';
+ if(snapshot.indexStatus==='unavailable'||snapshot.profileStatus==='unavailable'||!record||record.status==='unavailable'||(record.partial&&!record.fingerprint&&!record.predictions))return 'unknown';
  if(snapshot.indexStatus!=='recorded'||!snapshot.profile)return 'unknown';
  const item=snapshot.index?.[filmId];
  if(!item)return 'not_recorded';
@@ -389,16 +406,18 @@ function predictionFilmDiagnostic(snapshot,filmId,now){
  const storage=snapshot.storage,recordId=storage?.recordId??filmId,queueId=storage?.queueId??filmId;
  const record=snapshot.films?.[filmId];
  const queueConflict=!!storage?.multipleQueue;
- const eligibility=queueConflict?{eligibleNow:null,cause:'identity_conflict'}:predictionDiagnosticEligibility(snapshot.queue,queueId,now);
+ const partial=snapshot.identity?.attribution==='canonical_partial'&&!queueConflict;
+ const rawLane=queueConflict?'unknown':predictionDiagnosticLane(snapshot.queue,queueId),unprovedNone=partial&&rawLane==='none'&&!snapshot.queue?.retries?.[queueId];
+ const eligibility=queueConflict?{eligibleNow:null,cause:'identity_conflict'}:unprovedNone?{eligibleNow:null,cause:'identity_partial'}:predictionDiagnosticEligibility(snapshot.queue,queueId,now);
  const reasons=predictionDiagnosticReasons(snapshot,predictionDiagnosticOutstanding(snapshot.queue));
  const film=predictionDiagnosticFilmContext(snapshot,filmId),freshness=snapshot.freshness||strictFreshness(snapshot.profile);
  return {
-  atomic:false,filmId,...(recordId!==filmId?{storageId:recordId}:{}),lane:queueConflict?'unknown':predictionDiagnosticLane(snapshot.queue,queueId),eligibleNow:eligibility.eligibleNow,cause:eligibility.cause,
+  atomic:false,filmId,...(recordId!==filmId?{storageId:recordId}:{}),lane:unprovedNone?'unknown':rawLane,eligibleNow:eligibility.eligibleNow,cause:eligibility.cause,
   snapshot:{...predictionDiagnosticSnapshotId(snapshot.queue),consistent:reasons.length===0,partial:reasons.length>0,reasons},
-  ...(snapshot.identity?{identity:{status:snapshot.identity.status,reason:snapshot.identity.reason??null,attribution:snapshot.identity.attribution,coverage:snapshot.identity.coverage??null,survivor:snapshot.identity.survivor??null,redirectedFrom:snapshot.identity.redirectedFrom||[],storageIds:snapshot.identity.storageIds||[],pointer:{record:storage?.holders?.length===1?storage.holders[0]:storage?.holders?.length?'multiple':'none',queue:storage?.inQueue?.length===1?storage.inQueue[0]:storage?.inQueue?.length?'multiple':'none'}}}:{}),
+  ...(snapshot.identity?{identity:{status:snapshot.identity.status,reason:snapshot.identity.reason??null,attribution:snapshot.identity.attribution,coverage:snapshot.identity.coverage??null,survivor:snapshot.identity.survivor??null,redirectedFrom:snapshot.identity.redirectedFrom||[],storageIds:snapshot.identity.storageIds||[],pointer:{record:storage?.holders?.length===1?storage.holders[0]:storage?.holders?.length?'multiple':'none',queue:storage?.inQueue?.length===1?storage.inQueue[0]:storage?.inQueue?.length?'multiple':unprovedNone?'unknown':'none'}}}:{}),
   ...(snapshot.membership?{membership:snapshot.membership}:{}),
   fingerprint:predictionDiagnosticFingerprint(record,freshness,film),prediction:predictionDiagnosticPrediction(record,snapshot.profile,freshness,film),
-  index:predictionDiagnosticIndex(snapshot,recordId,record,film),retry:queueConflict?{...predictionDiagnosticRetry(null,queueId),classification:'unknown'}:predictionDiagnosticRetry(snapshot.queue,queueId),
+  index:predictionDiagnosticIndex(snapshot,recordId,record,film),retry:queueConflict||unprovedNone?{...predictionDiagnosticRetry(null,queueId),classification:'unknown'}:predictionDiagnosticRetry(snapshot.queue,queueId),
  };
 }
 function predictionDiagnosticDecodeCursor(cursor){
