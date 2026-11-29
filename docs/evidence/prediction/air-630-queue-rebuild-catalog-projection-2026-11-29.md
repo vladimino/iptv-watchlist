@@ -66,4 +66,17 @@ Still open in AIR-630: allocation provenance, a real published generation with n
 
 Largest Worker-code allocators of that start: `readCatalog` (`src/discovery-authority.js`, rows and row parse) 71 MiB; the `missing.sort` comparator of `buildPredictionQueue`, whose `earliestStart` built a `map`/`filter` array on every comparison, about 53 MiB (the second largest Worker-code allocator, all short-lived); the per-film `priority` map 22 MiB; queue encode/serialize (`encodeQueueDocument`, `storedQueueText`) about 19 + 27 MiB; `loadQueue` 7 MiB.
 
-Change: the earliest-start key is computed once per film before the sort (a `Map`), with the same value and the same comparator order. Measured total allocated by the same start: 672-673 -> 465-467 MiB (two runs each). This reduces allocation churn and GC pressure of the rebuild; it is **not** shown to lower the peak or to remove the production OOM, and no workerd bound is claimed. Transient retention inside the rebuild (the parsed catalog rows, the `priority` map, the queue document and its encoding) is still not attributed.
+Change (revised after review): `earliestStart` is a scan without temporary arrays (finite `Number(start)` minimum, 0 when none, same comparator and order); no Map or per-film cache is kept, so the rebuild holds no extra live memory. The first candidate (a per-film `Map` key cache) was dropped for that reason.
+
+Paired measurement, fresh process per run, base `main` 0b00e683 against this branch, same fixture, the probes asserting a 200 start, five films, a lease epoch, `refreshRounds` 1 and the `queue_refresh` and `manifest_ready` stages (labelled full-manifest start, synthetic programme-label switch; not the envelope path):
+
+| | base | changed |
+| --- | --- | --- |
+| comparator frame (`earliestStart`, sampled) | 53 MiB | 0.4 MiB |
+| total sampled allocation of the start | 671 MiB | 512 MiB |
+| selected films (ordered) | tmdb_10008, 10017, 10026, 10035, 10044 | identical |
+| R2 / D1 calls, `refreshRounds`, manifest bytes | 54 / 153, 1, 13,329 | identical |
+| `scripts/prediction-start-live-set.mjs` forced GC, highest heap + external | 35.8 MiB (2 runs) | 35.8 MiB (2 runs) |
+| same probe, natural GC | 187.7 and 178.2 MiB | 185.5 and 185.1 MiB |
+
+Sampled allocation is an estimate, not an exact byte count. The aggregate difference (159 MiB) is larger than the comparator frame because the temporary arrays were attributed to the builtin `map`/`filter` frames below it; the remainder is not attributed further. The natural-GC maxima overlap between base and changed code (run-to-run spread about 10 MiB), so no material live-memory regression was observed; no peak reduction is shown and no workerd bound is claimed.
