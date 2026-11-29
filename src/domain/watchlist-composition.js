@@ -51,7 +51,9 @@ export function composeWatchlist({snapshot,generation={},identityByLid={},enrich
   const known=stored.get(member.lid);
   const tmdbId=trusted(member.lid);
   // A sealed record that carried no TMDB identity and no confirmed show is a placeholder: a later verified claim (sole owner of the id) upgrades it at read time, keeping its own id, title and url.
-  if(known&&(!isPlaceholder(known)||!tmdbId))return known;
+  if(known&&!isPlaceholder(known))return known;
+  // A placeholder without proof stays unknown: its own stale availability (a leftover deadline or run pin) is never presented as a schedule.
+  if(known&&!tmdbId){unknown.push(member.lid);return {...withoutAvailability(known),shows:[],scheduleKnown:false};}
   const shows=tmdbId?showsByTmdb.get(tmdbId):null;
   if(!tmdbId&&!known){unknown.push(member.lid);return {id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url,shows:[],scheduleKnown:false};}
   const own=known?withoutAvailability(known):{id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url};

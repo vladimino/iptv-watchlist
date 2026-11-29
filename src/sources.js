@@ -615,6 +615,11 @@ function programmeWithWatchlist(report,watchlist){
    const {scheduleKnown:_u,availableUntil:_a,showsProgrammeRunId:_r,epgLastAiring:_e,hotEnteredAt:_h,...rest}=sealed;
    return withAvailability({...rest,...f,shows:f.shows||[]});
   }
+  // A composed member the composition classified unknown never takes the sealed placeholder's stale availability back.
+  if(sealed&&f.scheduleKnown===false){
+   const {scheduleKnown:_u,availableUntil:_a,showsProgrammeRunId:_r,epgLastAiring:_e,hotEnteredAt:_h,shows:_s,...rest}=sealed;
+   return withAvailability({...rest,...f,shows:f.shows||[]});
+  }
   return withAvailability({...f,...sealed,shows:sealed?.shows||f.shows||[]});
  });
  return withholdPolicyExcludedProgrammeFilms({...report,films,people:peopleCatalog(films)});

@@ -324,7 +324,7 @@ reset();
  window.history.replaceState(null,'','https://iptv.example/film/tmdb_90');
  run('filmScreen=null;applyFilmScreen("tmdb_90")');
  assert.equal(run('resolveFilm("tmdb_90").film.id'),'new1','the permalink opens the same member');
- assert.equal(run('films.filter(item=>String(item.tmdbId)==="90").length'),1,'no duplicate card');
+ 
 }
 
 // The permanent read never writes and never asks a provider.

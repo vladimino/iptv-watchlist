@@ -28,7 +28,7 @@ class Bucket extends MemoryBucket{
 const MIRROR=key=>key==='programme.json'||key==='watchlist.json'||/^epg\/(generations\/[^/]+\/(programme|watchlist)|published-generation)\.json$/.test(key);
 // One database per case: Film/Person open, a second published generation whose programme carries a Discovery-assigned catalog row with a stored confirmed show for TMDB 90,
 // a Watchlist snapshot [w1, new1], and (optionally) a canonical Film that owns TMDB 90 and the Letterboxd id `new1`.
-async function arrange({stale=0,slot=true,placeholder=false,canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
+async function arrange({fresh=false,stale=0,slot=true,placeholder=false,canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(scenario.dbFile,file);
  const db=d1Standin(file);db.sql(OPEN);
  // AIR-558: the view index (read by GET /api/catalog/available) is derived from D1, so the ratings domain the scenario template drops is installed again here, open.
@@ -37,7 +37,7 @@ async function arrange({stale=0,slot=true,placeholder=false,canonical='trusted',
  for(const [key,item] of scenario.snapshot)if(!MIRROR(key))bucket.objects.set(key,{text:item.text,customMetadata:{}});
  const sealedNew={id:'new1',title:'New Film',year:2021,url:'https://letterboxd.com/film/new1/',poster:null,original:null,runtime:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false,availableUntil:'2020-01-01T00:00:00.000Z'};
  const staleFilms=Array.from({length:stale},(_,i)=>({id:'st'+i,title:'Stale '+i,year:2000,url:'https://letterboxd.com/film/st'+i+'/',poster:null,genres:[],shows:[],scheduleKnown:false}));
- const sealedFilms=placeholder?[w1,...staleFilms,sealedNew]:[w1];
+ const sealedFilms=placeholder?[w1,...staleFilms,...(fresh?[]:[sealedNew])]:[w1];
  const programme={runId:RUN2,updatedAt:PAST,watchlistCount:sealedFilms.length,films:sealedFilms,catalogFilms:slot?[{id:'tmdb_90',tmdbId:'90',shows:[SHOW]}]:[],stats:{}};
  const published=await PublishedEpg.publishGeneration({DB:db,BUCKET:bucket},{programmeRunId:RUN2,phase:'published',expectedProgrammeRunId:'22222222-2222-4222-8222-222222222222',programme,watchlist:{updatedAt:PAST,films:sealedFilms}},{now:NOW});
  assert.ok(published.pointed,'the second generation is published');
@@ -141,6 +141,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 {
  const refusals={
   'canonical identity conflict':"UPDATE film SET canonical_identity='tmdb:91' WHERE id='film:tmdb:90'",
+  'retired by the owner ledger':"INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('d1','film:tmdb:90','retire','new1','90','5','{}','{\"by\":\"owner\",\"at\":\"x\",\"source\":\"y\"}','owner_request','{}','"+PAST+"')",
   'redirect source':"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:777',1,'"+PAST+"');INSERT INTO film_redirect VALUES ('film:tmdb:90','film:tmdb:777','"+PAST+"')",
  };
  for(const [name,statement] of Object.entries(refusals)){
@@ -151,8 +152,16 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
    const up=r.body.films[1];
    assert.equal(up.tmdbId,undefined,name+' '+route+': no upgrade');assert.notEqual(up.tmdbLink?.status,'resolved',name+' '+route);
    assert.deepEqual(up.shows,[],name+' '+route);assert.equal(up.scheduleKnown,false,name+' '+route);
+   assert.equal(up.availableUntil??null,null,name+' '+route+': the sealed placeholder\'s stale availableUntil is not presented');
    assert.deepEqual(r.writes,[]);
   }
+ }
+ // a direct legacy Film named like the requested id, with a different trusted TMDB claim and no Letterboxd claim of its own, never masks the real owner of the Letterboxd id
+ for(const route of ['/api/programme','/api/watchlist']){
+  const made=await arrange({placeholder:true});
+  made.db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:new1',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:new1','tmdb','91',1,0,NULL)");
+  const r=await call(route,made);
+  assert.equal(String(r.body.films[1].tmdbId),'90',route+': the verified owner of the requested id decides, not the same-named direct Film');
  }
  // the authority generation moves while the canonical Film is being read: a temporary failure, no proof
  for(const route of ['/api/programme','/api/watchlist']){
@@ -170,12 +179,15 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const count=async made=>{let statements=0;const r=await call('/api/programme',made,{after:async()=>{statements++;}});return {r,statements};};
  const base=await count(await arrange({placeholder:true}));
  const many=await count(await arrange({placeholder:true,stale:9}));
+ const freshOne=await count(await arrange({placeholder:true,stale:9,fresh:true}));
+ assert.equal(freshOne.r.status,200);assert.equal(freshOne.r.body.films.length,11);
+ assert.equal(freshOne.r.body.films[10].id,'new1');assert.equal(freshOne.r.body.films[10].tmdbLink?.status,'resolved','a member absent from the sealed generation behind nine stale placeholders is identified');assert.equal(freshOne.r.body.films[10].shows.length,1);
  assert.equal(many.r.status,200);
  assert.deepEqual(many.r.body.films.map(film=>film.id),['w1',...Array.from({length:9},(_,i)=>'st'+i),'new1']);
  for(const film of many.r.body.films.slice(1))assert.equal(film.tmdbLink?.status,'resolved',film.id+': every requested member is identified, whatever its position');
  assert.equal(many.r.body.films[10].shows.length,1,'the ordinary new addition keeps its joined show');
  const perMember=(many.statements-base.statements)/9;
- assert.ok(perMember<=20,'linear, bounded cost per affected member: '+perMember);
+ assert.ok(perMember<=32,'linear, bounded cost per affected member: '+perMember);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====

@@ -133,13 +133,15 @@ export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=n
  const out=new Map();
  const wanted=[...new Set((lids||[]).map(String).filter(Boolean))];
  if(!wanted.length)return out;
- let thin;
- try{thin=thinRecords||await catalogMetadataFromD1(env,wanted,gate);}catch{for(const lid of wanted)out.set(lid,{state:'unavailable'});return out;}
  const decided=new Map();
  for(const lid of wanted){
-  const record=thin?.[lid];
-  if(record?.tmdbId==null||record.identityBlocked===true){out.set(lid,{state:record?.identityBlocked===true?'conflict':'no_claim'});continue;}
-  const tmdbId=String(record.tmdbId);
+  // The requested id's own ownership decision: the verified identity bridge (one trusted, non-conflicting owner of THIS Letterboxd id, not a redirect source, its tmdb and letterboxd claims unique across all Films).
+  // The thin metadata read is never identity proof: it may fall back to a direct Film row of the same name.
+  let bridge;
+  try{bridge=await catalogFilmIdentityBridge(env,lid);}catch{out.set(lid,{state:'unavailable'});continue;}
+  if(bridge.state!=='ok'){out.set(lid,{state:bridge.state});continue;}
+  if(bridge.tmdb==null||bridge.lid!==lid){out.set(lid,{state:'no_claim'});continue;}
+  const tmdbId=String(bridge.tmdb);
   if(!decided.has(tmdbId)){
    let verdict;
    try{const page=await catalogCanonicalFilmFromD1(env,tmdbId,{synopsis:true});verdict=page?.state==='found'?{state:'found',film:page.film}:{state:page?.state||'unavailable'};}
@@ -147,7 +149,7 @@ export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=n
    decided.set(tmdbId,verdict);
   }
   const verdict=decided.get(tmdbId);
-  out.set(lid,verdict.state==='found'?{state:'found',tmdbId,film:verdict.film}:{state:verdict.state});
+  out.set(lid,verdict.state==='found'?{state:'found',tmdbId,film:verdict.film,filmId:bridge.filmId}:{state:verdict.state});
  }
  return out;
 }
