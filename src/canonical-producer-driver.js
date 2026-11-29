@@ -22,7 +22,7 @@ import {
  CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep,
 } from './canonical-producer-run.js';
 import {
- DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult,
+ DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult,
 } from './canonical-producer-store.js';
 
 // The step lease of the EPG executor (`LEASE_MS` and `BOUNDARY_MARGIN_MS` of src/epg-orchestration.js; a test pins both numbers to that file).
@@ -194,6 +194,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
   const rows=await earlierLiveResults(env,{runKey:run.run_key,after,limit:SUPERSEDE_PAGE});
   for(const row of rows){
+   // ADR 0228 D11/D14: a film_identity row is not settled by kind+id. Stage 0 leaves it live (the coverage predicate keeps counting it). The witness transfer is Stage 1 and is not run here.
+   if(row.kind==='film_identity')continue;
    const isCovered=covered.has(keyOf({kind:row.kind,id:row.unit_id}));
    if(!isCovered&&!provenance)continue;
    let verdict=null;
@@ -221,6 +223,7 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
    if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
    const own=await liveRunResults(env,{origin:'epg',runKey:run.run_key,after:afterOwn,limit:ownPage});
    for(const row of own){
+    if(row.kind==='film_identity')continue;
     if(row.retry_owner!=='unit'||covered.has(keyOf({kind:row.kind,id:row.unit_id})))continue;
     if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
@@ -373,7 +376,7 @@ async function runSlices(env,ctx){
    if(!sweep.complete)return {...base(),state:'partial',reason:'supersession_pending',detail:sweep.reason,supersededEarlier:sweep.superseded,leftPlan:sweep.leftPlan};
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
-   const open=await liveMembershipCount(env);
+   const open=await liveCoverageObligations(env);
    if(typeof params.beforePassComplete==='function'){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
@@ -533,8 +536,8 @@ export async function retryEpgProducerResults(env,params={}){
 export async function readCanonicalFreshness(env,{publishedGeneration}={}){
  try{
   const run=typeof publishedGeneration==='string'&&publishedGeneration?await epgRunForGeneration(env,{sourceGeneration:publishedGeneration}):undefined;
-  const live=await liveMembershipCount(env);
-  return {freshness:canonicalFreshness({publishedGeneration,run,liveFilmFactsResults:live}),publishedGeneration:publishedGeneration??null,appliedGeneration:run?.applied_generation??null,passState:run?.pass_state??null};
+  const live=await liveCoverageObligations(env);
+  return {freshness:canonicalFreshness({publishedGeneration,run,liveCoverageObligations:live}),liveCoverageObligations:live,publishedGeneration:publishedGeneration??null,appliedGeneration:run?.applied_generation??null,passState:run?.pass_state??null};
  }catch(error){return {freshness:'unknown',publishedGeneration:publishedGeneration??null,appliedGeneration:null,passState:null,code:codeOf(error)};}
 }
 // A reader that depends on canonical EPG membership FAILS CLOSED on anything but `current`; a display reader serves the data with the explicit state beside it.

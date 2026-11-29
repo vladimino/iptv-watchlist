@@ -127,7 +127,10 @@ AIR-572. `canonical_producer` judges the EPG to canonical Film/Person Producer (
 
 | `facts.status` | Stream state | Meaning | Alert |
 | --- | --- | --- | --- |
-| `current` | `healthy` | The run of the published generation is `passed` and its applied generation equals it (zero eligible units included). Nothing else is `current`. | no |
+| `current` | `healthy` | The run of the published generation is `passed`, its applied generation equals it, `liveCoverageObligations` is 0 and no repair stop is derived (AIR-708). Nothing else is `current`. | no |
+| `partial` | `waiting` | That same pass holds, and the coverage count is greater than 0, with no derived repair stop. | no |
+| `repair_exhausted` | `degraded` | A live `film_identity` row of the published generation exists and the chain epoch is at `CHAIN_EPOCH_CAP` (64). Key `canonical_producer_repair_exhausted`. Derived, not written. | first snapshot |
+| `repair_stalled` | `degraded` | That live row's oldest `created_at` is older than the 2 h window and no `film_identity` settle of the generation falls inside the window. Key `canonical_producer_repair_stalled`. | first snapshot |
 | `waiting` | `waiting` | Inside the 2 h window, or no generation is published. | no |
 | `lagging` | `waiting` | Published more than 2 h ago, but the run is still moving. A late, moving pass is not stalled. | no |
 | `stalled` | `degraded` | No durable progress for more than 2 h (`producerNoProgressMs`), whatever the chain state (pending, active, expired takeover, missing chain or run). Key `canonical_producer_no_progress`. | first snapshot |

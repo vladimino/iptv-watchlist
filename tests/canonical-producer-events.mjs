@@ -457,5 +457,27 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.ok(vm.runInContext("eventMatchesFilters({type:'canonical_producer',outcome:'held',recovery:'owner'},'canonical_producer','error')",ctx));
  assert.equal(vm.runInContext("withEventType('/events?result=error','canonical_producer')",ctx),'/events?result=error&type=canonical_producer');
  assert.match(html,/data-event-type="canonical_producer" aria-pressed="false">Каталог</);
+ const repaired=Events.outcomeEvent(rowOf({outcome:'repaired',n_recovered_sources:2,n_recovered_films:1,n_remaining_sources:0,n_remaining_child_blocked:0,n_coverage_open:3}));
+ assert.equal(repaired.coverageOpen,3);assert.equal(status(repaired),'warning');
+ const bare=Events.outcomeEvent(rowOf({outcome:'repaired'}));
+ assert.equal(bare.recoveredSources,null,'a pre-migration row has no counter columns and still renders');
+ assert.equal(status(Events.outcomeEvent(rowOf({outcome:'repaired',n_coverage_open:0}))),'success');
+ const unknown=Events.outcomeEvent(rowOf({outcome:'not_a_known_outcome'}));
+ assert.equal(unknown.hold,'unknown_outcome');assert.equal(status(unknown),'warning');
+ assert.match(card(unknown),/неизвестный исход/);assert.match(card(repaired),/Открыто покрытие/);
+ assert.equal(Events.outcomeId('run-p','repaired',4),Events.outcomeId('run-p','repaired',4));
+ assert.ok(String(Events.outcomeId('run-p','repaired',4)).endsWith('-e4-repaired'));
+ assert.throws(()=>Events.outcomeInsert({id:'x',outcome:'repaired',at:'2026-11-25T08:55:00.000Z',programmeRunId:'run-p',epoch:4,state:'complete'}),error=>error.code==='film_person_invalid');
+ const {deriveRepairState,evaluateCanonicalProducer}=await import('../src/domain/monitor-policy.js');
+ const {CHAIN_EPOCH_CAP}=await import('../src/canonical-producer-fence.js');
+ assert.equal(CHAIN_EPOCH_CAP,64,'monitor-policy repeats CHAIN_EPOCH_CAP because the Worker scope cannot import it');
+ const old='2026-11-20T00:00:00.000Z',now=Date.parse('2026-11-25T08:55:00.000Z');
+ assert.equal(deriveRepairState({open:1,epoch:64,oldestAt:old,now,epochCap:64}).state,'exhausted');
+ assert.equal(deriveRepairState({open:1,epoch:3,oldestAt:old,lastSettleAt:null,now,epochCap:64}).state,'stalled');
+ assert.equal(deriveRepairState({open:1,epoch:3,oldestAt:old,lastSettleAt:'2026-11-25T08:00:00.000Z',now,epochCap:64}).state,'open');
+ const passed={held:false,readable:true,label:'run-p:10',coverage:1,repair:{open:true,state:'open',phaseA:1,phaseB:0},run:{passState:'passed',sourceGeneration:'run-p:10',appliedGeneration:'run-p:10'},chain:{ownerState:'complete'}};
+ assert.equal(evaluateCanonicalProducer(passed,now).facts.status,'partial');
+ assert.equal(evaluateCanonicalProducer({...passed,coverage:0,repair:{open:false,state:null}},now).facts.status,'current');
+ assert.equal(evaluateCanonicalProducer({...passed,repair:{open:true,state:'exhausted',phaseA:1,phaseB:0}},now).facts.status,'repair_exhausted');
 }
 console.log('canonical-producer-events: the outcome row commits last and asserted in the batch of its pass, stop, in-flight supersede or fenced held (null counters before a run), an absent schema writes none and an unreadable or inconsistent one fails closed, rows are kept forever and immutable, and the drain delivers each once, fairly and boundedly; the Monitor fact and the Events card follow');

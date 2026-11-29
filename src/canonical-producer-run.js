@@ -417,17 +417,18 @@ export function ownerReviewGuard(input){
 // Decision 11: generation-aware freshness.
 // ---------------------------------------------------------------------------------------------------------------------------------
 // publishedGeneration: the live published EPG generation (a non-empty string). run: the latest epg run row {source_generation, applied_generation, pass_state}; `null` = the store is readable and holds no run; `undefined` = the store
-// is absent or unreadable. liveFilmFactsResults: the number of live `film_facts` results (membership-affecting), `undefined`/null when unreadable. Returns 'current' | 'lagging' | 'partial' | 'unknown'.
-// `current` ONLY when the pass PASSED, the applied generation EQUALS the published one (and the generation the plan was built from) and no live film_facts result exists. Any other generation, a backwards one included, is `lagging`.
-export function canonicalFreshness({publishedGeneration,run,liveFilmFactsResults}={}){
+// is absent or unreadable. liveCoverageObligations (ADR 0228 D6): live epg film_facts OR film_identity. liveFilmFactsResults is the same input under its earlier name, accepted so existing callers keep working. Returns 'current' | 'lagging' | 'partial' | 'unknown'.
+// `current` ONLY when the pass PASSED, the applied generation EQUALS the published one (and the generation the plan was built from) and the coverage predicate is 0. Any other generation, a backwards one included, is `lagging`.
+export function canonicalFreshness({publishedGeneration,run,liveCoverageObligations,liveFilmFactsResults}={}){
  if(typeof publishedGeneration!=='string'||!publishedGeneration||run===undefined)return 'unknown';
- if(!Number.isInteger(liveFilmFactsResults)||liveFilmFactsResults<0)return 'unknown';
+ const open=Number.isInteger(liveCoverageObligations)?liveCoverageObligations:liveFilmFactsResults;
+ if(!Number.isInteger(open)||open<0)return 'unknown';
  if(run===null)return 'lagging';
  if(!plain(run)||!['passing','passed','stopped','superseded'].includes(run.pass_state)||typeof run.source_generation!=='string')return 'unknown';
  const applied=run.applied_generation;
  if(applied!==null&&applied!==undefined&&(run.pass_state!=='passed'||applied!==run.source_generation))return 'unknown';
  if(applied!==publishedGeneration)return 'lagging';
- return liveFilmFactsResults>0?'partial':'current';
+ return open>0?'partial':'current';
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

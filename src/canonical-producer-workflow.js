@@ -341,14 +341,16 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
  const row=await one(db,'SELECT a.mode AS mode,a.cutover AS cutover,a.programme_run_id AS programmeRunId,a.generation AS generation,g.published_at AS publishedAt FROM published_epg_authority a LEFT JOIN published_epg_generation g ON g.programme_run_id=a.programme_run_id WHERE a.id=1',[]);
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!row.programmeRunId)return {ready:false};
  const label=snapshotLabel(row.programmeRunId,Number(row.generation));
- const [chain,run]=await Promise.all([readChain(env,row.programmeRunId),epgRunForGeneration(env,{sourceGeneration:label})]);
+ const [chain,covered]=await Promise.all([readChain(env,row.programmeRunId),epgRunForGeneration(env,{sourceGeneration:label,coverage:true})]);
+ const run=covered?.run??null;
  // AIR-692: ONE conditional indexed read, only when the Monitor remembers an earlier observed generation it never saw proven current. It answers whether that
  // exact generation durably passed (never inferred from the publication); a failure is `{error:true}` and clears nothing.
  let priorProof=null;
  if(typeof prior==='string'&&prior&&prior!==label){
   try{priorProof={label:prior,run:await epgRunForGeneration(env,{sourceGeneration:prior})};}catch{priorProof={label:prior,error:true};}
  }
- return {ready:true,programmeRunId:row.programmeRunId,generation:Number(row.generation),label,publishedAt:row.publishedAt||null,chain,run,prior:priorProof,proofGated:proofGatedRecoverable(chain,Number(row.generation))};
+ return {ready:true,programmeRunId:row.programmeRunId,generation:Number(row.generation),label,publishedAt:row.publishedAt||null,chain,run,prior:priorProof,proofGated:proofGatedRecoverable(chain,Number(row.generation)),
+  liveCoverage:covered?.liveCoverage??0,repair:{open:covered?.repairOpen??0,phaseA:covered?.repairPhaseA??0,oldest:covered?.repairOldest??null,settled:covered?.repairSettled??null}};
 }
 
 // AIR-594 / ADR 0208 (Accepted, option B). The outcome rows are written by the terminal batches themselves (stop, completion, and here the in-flight supersede and the

@@ -108,6 +108,8 @@ An inert monitor reads the stored status of EPG, Discovery, Ratings and the pred
 
 ## Canonical Producer stream (AIR-572)
 
+AIR-708 (ADR 0228 stage 0) adds no statement to that read: the run statement carries scalar subqueries for `liveCoverageObligations` and the derived repair facts. `current` also requires that count to be 0 and no derived `repair_exhausted` or `repair_stalled`. The Events drain renders `repaired` and an unknown outcome as a visible hold; this stage writes neither.
+
 The Producer was invisible for a week because no monitor stream judged it: 113 of 113 Workflow instances `errored` with zero steps while the EPG stayed healthy. `canonical_producer` now sits beside the other streams in the same hourly `Monitor.run`. It reads at most four bounded D1 rows (published `P:g`, its chain by primary key, its run by indexed generation), treats only a change of the run's own counters or cursor as progress (never a publication, takeover, lease renewal or heartbeat), alerts after 2 hours without it and at once on a stop, and reports a deliberate delivery hold as `held_by_delivery`, never healthy. Details and the state table: [monitor reference](../reference/api/monitor.md#canonical-producer-stream) and [runbook](../runbooks/monitoring.md#canonical-producer-canonical_producer_-alerts-air-572-adr-0141).
 
 ## Canonical Producer outcomes in the user Events Log (AIR-594)

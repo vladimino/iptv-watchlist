@@ -1116,4 +1116,26 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const bad=await pass(file,'gen-7',104,420000,{films:real(104),appliers:{film:async(env,args)=>{const result=await applyEpgUnits(env,args);return {...result,counts:{...result.counts,provenance:{surprise:1}}};}}});
  assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid'],'malformed provenance fails closed (fault injection)');
 }
+// AIR-708 / ADR 0228 Stage 0: film_identity counts in coverage, is invisible to the general retry, and is not left_plan by the sweep.
+{
+ const file=database('open'),env=envOf(file);
+ const done=await runEpgProducerPass(env,params({film:scripted()}));
+ assert.equal(done.state,'complete');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:GEN})).freshness,'current');
+ const identity="INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) SELECT 'epg','epg:OLD','gen-old',1,plan_version,fingerprint,0,'passing',marker_generation,1,created_at,updated_at FROM canonical_producer_run LIMIT 1;"
+  +"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at) VALUES ('epg','epg:OLD',1,'film_identity','src-1','"+hex('b')+"','"+hex('c')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL);";
+ assert.equal(sqlite(file,identity).status,0,identity);
+ const fresh=await readCanonicalFreshness(env,{publishedGeneration:GEN});
+ assert.equal(fresh.freshness,'partial');
+ assert.equal(fresh.liveCoverageObligations,1);
+ assert.equal(await S.liveMembershipCount(env),0,'film_facts membership is unchanged');
+ assert.equal((await S.dueResults(env,{now:LATER,limit:10,origin:'epg'})).some(row=>row.kind==='film_identity'),false);
+ const next=await runEpgProducerPass(env,params({runId:'R2',sourceGeneration:'gen-286',film:scripted(),now:mkNow('2026-11-14T10:00:00.000Z')}));
+ assert.equal(next.state,'complete');
+ assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE kind='film_identity'")[0].state,'open','the sweep does not settle film_identity');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:'gen-286'})).freshness,'partial');
+ const covered=await S.epgRunForGeneration(env,{sourceGeneration:'gen-286',coverage:true});
+ assert.equal(covered.liveCoverage,1);
+ assert.equal(covered.repairOpen,0,'the identity row belongs to another generation');
+}
 console.log('canonical-producer-driver: ok');
