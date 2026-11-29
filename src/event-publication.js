@@ -175,30 +175,33 @@ export function decodeFeedCursor(cursor){
 function publicationSession(env){
  const db=env?.DB;
  if(!db)throw feedFault('event_publication_unavailable');
- return typeof db.withSession==='function'?db.withSession():db;
+ if(typeof db.withSession!=='function')return db;
+ try{return db.withSession('first-primary');}catch{throw feedFault('event_publication_unavailable');}
 }
 async function selectAll(db,sql,binds=[]){
- try{
-  const result=await db.prepare(sql).bind(...binds).all();
-  return result?.results||[];
- }catch{throw feedFault('event_publication_unavailable');}
+ let result;
+ try{result=await db.prepare(sql).bind(...binds).all();}catch{throw feedFault('event_publication_unavailable');}
+ if(!result||result.success===false||result.error||!Array.isArray(result.results))throw feedFault('event_publication_unavailable');
+ return result.results;
 }
 async function selectHead(db){
  const rows=await selectAll(db,'SELECT MAX(seq) AS head_seq FROM event_publication');
  const seq=rows[0]?.head_seq;
  return seq==null?null:Number(seq);
 }
-async function fetchIndex(db,before){
- const sql='SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication'
-  +(before==null?'':' WHERE seq < ?')+' ORDER BY seq DESC LIMIT '+FEED_WINDOW;
- return selectAll(db,sql,before==null?[]:[before]);
+async function fetchIndex(db,before,head){
+ if(head==null)return [];
+ const binds=[head],where=['seq <= ?'];
+ if(before!=null){where.push('seq < ?');binds.push(before);}
+ return selectAll(db,'SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE '+where.join(' AND ')+' ORDER BY seq DESC LIMIT '+FEED_WINDOW,binds);
 }
-async function fetchAfter(db,after){
- return selectAll(db,'SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE seq > ? ORDER BY seq ASC LIMIT '+FEED_WINDOW,[after]);
+async function fetchAfter(db,after,head){
+ if(head==null)return [];
+ return selectAll(db,'SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT '+FEED_WINDOW,[after,head]);
 }
-async function indexedIds(db,ids){
- if(!ids.length)return new Set();
- const rows=await selectAll(db,'SELECT id FROM event_publication WHERE id IN ('+ids.map(()=>'?').join(',')+')',ids);
+async function indexedIds(db,ids,head){
+ if(!ids.length||head==null)return new Set();
+ const rows=await selectAll(db,'SELECT id FROM event_publication WHERE seq <= ? AND id IN ('+ids.map(()=>'?').join(',')+')',[head,...ids]);
  return new Set(rows.map(row=>String(row.id)));
 }
 async function readStoredEvent(env,key){
@@ -216,10 +219,12 @@ function indexedEvent(event,item){
  if(!event||String(event.id)!==item.id||String(event.type)!==item.type)return null;
  return {...event,at:item.time,occurredAt:event.at,seq:item.seq};
 }
-async function legacyItem(env,key){
- const event=await readStoredEvent(env,key);
- if(!event)throw feedFault('event_payload_unreadable');
- return {kind:'legacy',key,id:event.id==null?'':String(event.id),time:feedStamp(event.at),event};
+function legacyCandidate(key){
+ const match=/^events\/items\/(\d{13})-([A-Za-z0-9_-]{1,160})\.json$/.exec(String(key||''));
+ if(!match)return {kind:'legacy',key:String(key||''),id:'',time:'',unreadable:true};
+ const ms=9999999999999-Number(match[1]);
+ if(!Number.isFinite(ms))return {kind:'legacy',key:String(key),id:match[2],time:'',unreadable:true};
+ return {kind:'legacy',key:String(key),id:match[2],time:new Date(ms).toISOString(),unreadable:false};
 }
 async function listLegacy(env,afterKey){
  try{
@@ -232,7 +237,7 @@ function shapePage(events,shape){
  return list;
 }
 async function readAfterPage(db,env,after,shape){
- const head=await selectHead(db),rows=await fetchAfter(db,after),events=[];
+ const head=await selectHead(db),rows=await fetchAfter(db,after,head),events=[];
  for(const row of rows){
   const item=indexItem(row);
   const event=indexedEvent(await readStoredEvent(env,item.key),item);
@@ -246,18 +251,20 @@ export async function recentWatchlistPayloadKeys(env){
  try{verdict=await readPublicationSchema(env);}catch{return [];}
  if(verdict!=='active'||!env?.DB)return [];
  try{
-  const result=await env.DB.prepare("SELECT payload_key FROM event_publication WHERE type='watchlist' ORDER BY seq DESC LIMIT 100").all();
-  return (result?.results||[]).map(row=>row.payload_key).filter(key=>typeof key==='string');
+  const result=await env.DB.prepare("SELECT id, type, payload_key FROM event_publication WHERE type='watchlist' ORDER BY seq DESC LIMIT 100").all();
+  if(!result||result.success===false||result.error||!Array.isArray(result.results))return [];
+  return result.results.filter(row=>row&&row.id!=null&&typeof row.payload_key==='string').map(row=>({id:String(row.id),type:String(row.type),payload_key:row.payload_key}));
  }catch{return [];}
 }
 export async function readMergedEventPage(env,{cursor=null,after=null,shape=null}={}){
+ if(!env?.DB)throw feedFault('event_publication_unavailable');
+ const db=publicationSession(env);
  let verdict;
- try{verdict=await readPublicationSchema(env);}catch(error){
+ try{verdict=await readPublicationSchema({DB:db});}catch(error){
   if(error?.code==='event_publication_schema_unreadable'||error?.code==='event_publication_schema_invalid')throw feedFault('event_publication_unavailable');
   throw error;
  }
  if(verdict!=='active')return null;
- const db=publicationSession(env);
  if(after!=null&&after!==''){
   if(!/^\d+$/.test(String(after))||Number(after)>Number.MAX_SAFE_INTEGER)throw feedFault('invalid_cursor');
   return readAfterPage(db,env,Number(after),shape);
@@ -271,7 +278,7 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
  while(emitted.length<FEED_WINDOW&&rounds<FEED_ROUNDS){
   rounds++;
   if(extend==='index'||!indexBuf.length&&!indexDone){
-   const rows=await fetchIndex(db,indexBefore);
+   const rows=await fetchIndex(db,indexBefore,head);
    if(rows.length<FEED_WINDOW)indexDone=true;
    if(rows.length)indexBefore=Number(rows[rows.length-1].seq);
    const items=rows.map(indexItem);
@@ -282,14 +289,13 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
    const page=await listLegacy(env,legacyAfter);
    const objects=page?.objects||[];
    if(page?.truncated!==true)legacyDone=true;
-   const items=[];
-   for(const object of objects)items.push(await legacyItem(env,object.key));
+   const items=objects.map(object=>legacyCandidate(object.key));
    if(extend==='legacy')legacyBuf.push(...items);else legacyBuf=items;
    extend=null;
   }
-  const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))]);
-  while(legacyBuf.length&&known.has(legacyBuf[0].id)){legacyAfter=legacyBuf.shift().key;state.l=legacyAfter;}
+  const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))],head);
   while(emitted.length<FEED_WINDOW){
+   while(legacyBuf.length&&known.has(legacyBuf[0].id)){legacyAfter=legacyBuf.shift().key;state.l=legacyAfter;}
    const indexHead=indexBuf[0],legacyHead=legacyBuf[0];
    if(!indexHead&&!legacyHead)break;
    const pick=!legacyHead?'index':!indexHead?'legacy':compareFeed(indexHead,legacyHead)<=0?'index':'legacy';
@@ -305,7 +311,10 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
     consumedSeq=true;
     indexBuf.shift();
    }else{
-    emitted.push(legacyHead.event);
+    if(legacyHead.unreadable)throw feedFault('event_payload_unreadable');
+    const event=await readStoredEvent(env,legacyHead.key);
+    if(!event)throw feedFault('event_payload_unreadable');
+    emitted.push(event);
     legacyAfter=legacyHead.key;
     state.l=legacyHead.key;
     legacyBuf.shift();

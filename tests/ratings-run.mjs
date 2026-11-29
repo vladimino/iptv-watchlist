@@ -400,7 +400,7 @@ for(const [status,outcome,code,state] of [[403,'blocked','ratings_blocked','degr
  const queue=bucket.value(QUEUE);
  eq([queue.films['z-valid'].refs[0].resolved,bucket.value(eventKeyOf(validAt,'kept-watchlist')).removed[0].rating],[true,4.5]);
  assert.ok(Object.entries(queue.films).filter(([id])=>id!=='z-valid').every(([,entry])=>entry.refs.every(ref=>!ref.resolved&&ref.issue==='event_missing')));
- eq(plain(await R.status(env)).removal.refIssues,{event_missing:150,film_not_in_event:0,event_unrated:0});
+ eq(plain(await R.status(env)).removal.refIssues,{event_missing:150,film_not_in_event:0,event_unrated:0,event_identity:0});
 }
 
 // 5d. Across runs: a run that stopped after its first settle step leaves the unvisited references first in line, so

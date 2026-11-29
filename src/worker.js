@@ -1026,19 +1026,33 @@ function withRemovalRatings(event,ratings,observedAt){
  return changed?{...event,added:(event.added||[]).map(film=>eventFilm(film)),removed}:null;
 }
 async function enrichRecentRemovalRatings(env,ratings,observedAt){
+ const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
+ if(!Object.values(source).some(value=>confirmedHalfStar(value)!=null))return;
+ if(typeof env.BUCKET?.list==='function'){
+  try{
+   let cursor,seen=0;
+   while(seen<100){
+    const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});
+    for(const object of page.objects||[]){
+     if(seen>=100)break;
+     seen++;
+     const next=withRemovalRatings(await loadJSON(env,object.key),source,observedAt);
+     if(next)await writeEvent(env,next);
+    }
+    if(seen>=100||!page.truncated)break;
+    cursor=page.cursor;
+   }
+  }catch{}
+ }
+ // The 100 newest indexed watchlist rows, by seq, at their stable key. A legacy-scan failure does not skip this window.
  try{
-  if(typeof env.BUCKET.list!=='function')return;
-  const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
-  if(!Object.values(source).some(value=>confirmedHalfStar(value)!=null))return;
-  let cursor,seen=0;
-  do{
-   const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});
-   for(const object of page.objects||[]){if(++seen>100)return;const next=withRemovalRatings(await loadJSON(env,object.key),source,observedAt);if(next)await writeEvent(env,next);}
-   cursor=page.truncated?page.cursor:undefined;
-  }while(cursor);
-  // The 100 newest indexed watchlist rows, by seq, at their stable key. Absent or unreadable index keeps the legacy scan only.
-  if(typeof recentWatchlistPayloadKeys==='function'){
-   for(const key of await recentWatchlistPayloadKeys(env)){const next=withRemovalRatings(await loadJSON(env,key),source,observedAt);if(next)await writeEvent(env,next,key);}
+  if(typeof recentWatchlistPayloadKeys!=='function')return;
+  for(const row of await recentWatchlistPayloadKeys(env)){
+   const stored=await loadJSON(env,row.payload_key);
+   if(!stored||String(stored.id)!==row.id||String(stored.type)!==row.type){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
+   const next=withRemovalRatings(stored,source,observedAt);
+   if(!next)continue;
+   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code!=='event_identity')throw error;try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
   }
  }catch{}
 }
@@ -1072,10 +1086,36 @@ function epgPolicyEventFields(report){
 }
 function epgEvent(report,id){const cutoff=Date.parse(report.updatedAt);const archive=f=>f.shows.some(s=>s.start>=cutoff-72*3600000&&s.start<cutoff),future=f=>f.shows.some(s=>s.start>=cutoff&&s.start<cutoff+24*3600000);return {id,type:'epg',at:report.updatedAt,films:report.stats.uniqueFilms??report.films.filter(f=>f.shows?.length).length,archive:report.films.filter(archive).length,future:report.films.filter(future).length,broadcasts:report.films.reduce((n,f)=>n+f.shows.length,0),...epgPolicyEventFields(report)};}
 function watchlistEvent(before,after,oldReport,report,id){const oldIds=new Set((before?.films||[]).map(f=>String(f.id))),newIds=new Set(after.films.map(f=>String(f.id)));return {id,type:'watchlist',at:after.updatedAt,total:after.films.length,baseline:!before,added:before?after.films.filter(f=>!oldIds.has(String(f.id))).map(f=>eventFilm(f,eventTitles(report))):[],removed:before?before.films.filter(f=>!newIds.has(String(f.id))).map(f=>eventRemovedFilm(f,eventTitles(oldReport))):[]};}
-async function writeEvent(env,event,key=removalEventKey(event)){
+async function publicationRowForRemoval(env,id){
+ if(!env?.DB||typeof readPublicationSchema!=='function')return null;
+ let verdict;
+ try{verdict=await readPublicationSchema(env);}catch{return {unreadable:true};}
+ if(verdict!=='active')return null;
+ try{
+  const result=await env.DB.prepare('SELECT id, type, payload_key FROM event_publication WHERE id=?').bind(id).all();
+  if(!result||result.success===false||result.error||!Array.isArray(result.results))return {unreadable:true};
+  return result.results[0]||null;
+ }catch{return {unreadable:true};}
+}
+function removalExpectedIdentity(key){
+ const pub=/^events\/pub\/([A-Za-z0-9_.:-]{1,120})\.json$/.exec(String(key||''));
+ if(pub)return {id:pub[1],type:'watchlist'};
+ const legacy=/^events\/items\/\d{13}-([A-Za-z0-9_-]{1,160})\.json$/.exec(String(key||''));
+ if(legacy)return {id:legacy[1],type:'watchlist'};
+ return null;
+}
+function sameRemovalIdentity(event,expected){return !!event&&String(event.id)===expected.id&&String(event.type)===expected.type;}
+async function writeEvent(env,event,key=removalEventKey(event),expected=null){
+ if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
  if(event?.type!=='watchlist'){await saveJSON(env,key,event);return;}
  for(let attempt=0;attempt<5;attempt++){
-  const object=await env.BUCKET.get(key),stored=object?await object.json():null,next=stored?mergeRemovalEvent(stored,event):event;
+  const object=await env.BUCKET.get(key);
+  let stored=null;
+  if(object){try{stored=await object.json();}catch{stored=null;}}
+  if(expected&&stored&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
+  if(expected&&object&&!stored){const error=new Error('event_identity');error.code='event_identity';throw error;}
+  const next=stored?mergeRemovalEvent(stored,event):event;
+  if(expected&&!sameRemovalIdentity(next,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
   const saved=await env.BUCKET.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});
   if(saved!==null)return next;
  }
@@ -1124,6 +1164,7 @@ async function presentRatingsEvents(env,events){
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
 async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
 async function eventPage(env,cursor,after){
+ // No D1 binding is the legacy-only fixture environment. Production always binds DB. A bound database that cannot be read is not this path: the merged reader answers 503.
  if(typeof readMergedEventPage==='function'&&env?.DB){
   const merged=await readMergedEventPage(env,{cursor,after,shape:shapeListedEvents});
   if(merged){await presentRatingsEvents(env,merged.events);return merged;}

@@ -130,6 +130,35 @@ eq(plain(await fn('settleRemovalRefs')(env,{})),{written:0,resolved:0,waiting:0,
 eq([bucket.value(QUEUE).films.s.refs[0].resolved,bucket.value(QUEUE).films.s.refs[0].issue],[false,'film_not_in_event']);
 assert.equal(bucket.writes().filter(item=>item.key.startsWith('events/items/')).length,eventWrites,'no event write');
 
+// 7c. A new-family reference settles on its stable key. No payload yet is waiting, not a dropped reference.
+// A payload whose id or type is not the key's is not overwritten. A compare-and-swap that rereads a different identity is refused.
+const pubKey='events/pub/run-pub-watchlist.json';
+const pubEvent=()=>({id:'run-pub-watchlist',type:'watchlist',at:at(T0),total:1,baseline:false,added:[],removed:[{id:'s',title:'s',year:2000}]});
+const pubQueue=()=>v2({s:{url:film('s').url,state:'rated',rating:4,checkedAt:at(T0),attempts:1,enqueuedAt:at(T0),claim:null,refs:[{eventKey:pubKey,sourceRunId:'run-pub',at:at(T0),resolved:false}]}});
+bucket.set(QUEUE,pubQueue());
+eq(plain(await fn('settleRemovalRefs')(env,{})),{written:0,resolved:0,waiting:1,mismatched:0,left:0});
+assert.equal(bucket.value(QUEUE).films.s.refs[0].issue,'event_missing');
+assert.equal(bucket.value(pubKey),null);
+bucket.set(pubKey,pubEvent());
+eq(plain(await fn('settleRemovalRefs')(env,{})),{written:1,resolved:1,waiting:0,mismatched:0,left:0});
+assert.equal(bucket.value(pubKey).removed[0].rating,4);
+assert.equal(bucket.value(QUEUE).films.s.refs[0].resolved,true);
+bucket.set(pubKey,{...pubEvent(),id:'someone-else'});
+bucket.set(QUEUE,pubQueue());
+const pubWrites=bucket.writes().filter(item=>item.key===pubKey).length;
+eq(plain(await fn('settleRemovalRefs')(env,{})),{written:0,resolved:0,waiting:0,mismatched:1,left:0});
+assert.equal(bucket.value(QUEUE).films.s.refs[0].issue,'event_identity');
+assert.equal(bucket.value(pubKey).id,'someone-else');
+assert.equal(bucket.writes().filter(item=>item.key===pubKey).length,pubWrites);
+bucket.set(pubKey,pubEvent());
+bucket.set(QUEUE,pubQueue());
+bucket.hooks.beforePut=key=>{if(key===pubKey)bucket.set(pubKey,{...pubEvent(),id:'changed-underfoot'});};
+await fn('settleRemovalRefs')(env,{});
+bucket.hooks.beforePut=null;
+assert.equal(bucket.value(QUEUE).films.s.refs[0].issue,'event_identity');
+assert.equal(bucket.value(QUEUE).films.s.refs[0].resolved,false);
+assert.equal(bucket.value(pubKey).id,'changed-underfoot');
+
 // 8. A writer that read version 1 loses its compare-and-swap to a writer of version 2 and follows version 2 on the retry.
 bucket.set(QUEUE,{schemaVersion:1,films:{}});
 let migratedOnce=false;
