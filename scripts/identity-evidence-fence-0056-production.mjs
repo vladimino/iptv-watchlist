@@ -83,6 +83,26 @@ export function fenceStatements(bytes=fs.readFileSync(path.join(ROOT,MIGRATION_F
 }
 
 // ---- strict observation (reads only) ----
+const ALL_WRITERS=Object.freeze([...SCOPED_WRITERS,'tmdb_retirement_decision','tmdb_retirement_application','lid_tmdb_attach']);
+const WRITER_STATES=['off','pending','on'];
+const singleton=(rows,check)=>Array.isArray(rows)&&rows.length===1&&rows[0]&&typeof rows[0]==='object'&&check(rows[0]);
+const authorityOk=row=>row.id===1&&typeof row.mode==='string'&&row.mode.length>0&&typeof row.cutover==='string'&&row.cutover.length>0&&isInt(row.generation)&&row.generation>=0;
+// Semantic validation of what was read: a well-formed answer that is not the expected singleton (no row, two rows, a malformed row) is not proof of an intact marker or control table. Absence of
+// scoped writer rows and of change rows is legitimate; a malformed one is not.
+export function observationProblems(view){
+ const problems=[];
+ if(view.contract.length!==1||view.contract[0]?.id!==1||!isInt(view.contract[0]?.version))problems.push('schema_not_singleton');
+ if(!singleton(view.markers.discovery,authorityOk))problems.push('discovery_marker_invalid');
+ if(!singleton(view.markers.filmPerson,authorityOk))problems.push('film_person_marker_invalid');
+ if(!singleton(view.markers.transfer,row=>row.id===1&&['idle','loading','committed'].includes(row.state)&&isInt(row.batches)&&row.batches>=0))problems.push('transfer_invalid');
+ const seen=new Set();
+ if(!Array.isArray(view.writers)||view.writers.some(row=>{const bad=!row||!ALL_WRITERS.includes(row.writer)||!WRITER_STATES.includes(row.state)||!isInt(row.generation)||row.generation<1||seen.has(row.writer);seen.add(row?.writer);return bad;}))problems.push('writer_rows_invalid');
+ if(view.control){
+  if(!singleton(view.changes,row=>isInt(row.n)&&row.n>=0&&(row.n===0?row.max_seq===null:isInt(row.max_seq)&&row.max_seq>=row.n)))problems.push('change_aggregate_invalid');
+ }else if(view.changes.length)problems.push('change_aggregate_invalid');
+ if(!(view.guardRows===null||isInt(view.guardRows))||!(view.pinRows===null||isInt(view.pinRows)))problems.push('fence_counts_invalid');
+ return problems;
+}
 const rowsOf=async(binding,sql,...params)=>{const rows=(await binding.prepare(sql).bind(...params).all()).results;if(!Array.isArray(rows))throw new OperatorStop('read_malformed',3);return rows;};
 const named=names=>names.map(()=>'?').join(',');
 export async function observe(binding){
@@ -92,9 +112,9 @@ export async function observe(binding){
  const writers=control?await rowsOf(binding,'SELECT writer,state,generation,coverage_from,updated_at FROM identity_evidence_writer ORDER BY writer'):[];
  const changes=present.has('table:identity_evidence_writer_change')?await rowsOf(binding,'SELECT COUNT(*) AS n,MAX(seq) AS max_seq FROM identity_evidence_writer_change'):[];
  const markers={
-  discovery:await rowsOf(binding,'SELECT mode,cutover,generation FROM discovery_authority'),
-  filmPerson:await rowsOf(binding,'SELECT mode,cutover,generation FROM film_person_authority'),
-  transfer:await rowsOf(binding,'SELECT state FROM discovery_transfer'),
+  discovery:await rowsOf(binding,'SELECT id,mode,cutover,generation FROM discovery_authority'),
+  filmPerson:await rowsOf(binding,'SELECT id,mode,cutover,generation FROM film_person_authority'),
+  transfer:await rowsOf(binding,'SELECT id,state,batches FROM discovery_transfer'),
  };
  const missingPredecessor=PREDECESSOR_OBJECTS.filter(([type,name])=>!present.has(type+':'+name)).map(o=>o[1]);
  const fencePresent=FENCE_OBJECTS.filter(name=>[...present].some(key=>key.endsWith(':'+name)));
@@ -108,8 +128,9 @@ export async function observe(binding){
 
 // The refusals of the pins against one observation (pure). Nothing is written when any problem is returned.
 export function pinProblems(params,view){
- const problems=[];
- if(view.contract.length!==1||view.contract[0].id!==1)problems.push('schema_not_singleton');
+ const problems=observationProblems(view);
+ if(problems.length)return problems;
+ for(const rows of [view.markers.discovery,view.markers.filmPerson])if(rows[0].mode!=='d1'||rows[0].cutover!=='open')problems.push('authority_not_open');
  if(view.schema!==params.expectedSchema)problems.push('schema_pin_mismatch');
  if(view.schema!==PREDECESSOR)problems.push('predecessor_mismatch');
  if(view.missingPredecessor.length)problems.push('predecessor_object_missing');
@@ -121,7 +142,8 @@ export function pinProblems(params,view){
 // What the ONE observation after the call must show: version 56, every one of the 11 objects present with its exact definition, the 5 pins, empty witness and guard, no writer or change row added or moved, the
 // authority markers (mode, cutover, Film/Person generation) as before. The Discovery generation and normal producer activity are reported, never required to stay equal.
 export function readbackProblems(before,after){
- const problems=[];
+ const problems=observationProblems(after);
+ if(problems.length)return ['observation_invalid',...problems];
  if(after.schema!==FENCE_SCHEMA)problems.push('schema_not_56');
  if(after.fencePresent.length!==FENCE_OBJECTS.length||after.fence.missing.length)problems.push('objects_missing');
  if(after.fence.altered.length)problems.push('definitions_altered');
@@ -130,7 +152,7 @@ export function readbackProblems(before,after){
  if(after.fence.witnessRows!==0||after.guardRows!==0)problems.push('witness_or_guard_not_empty');
  if(JSON.stringify(after.writers)!==JSON.stringify(before.writers)||JSON.stringify(after.changes)!==JSON.stringify(before.changes))problems.push('control_changed');
  if(after.writers.some(row=>SCOPED_WRITERS.includes(row.writer)&&row.state!=='off'))problems.push('writer_active');
- const key=rows=>JSON.stringify(rows.map(row=>[row.mode,row.cutover]));
+ const key=rows=>JSON.stringify(rows.map(row=>[row.id,row.mode,row.cutover]));
  if(key(after.markers.discovery)!==key(before.markers.discovery)||key(after.markers.filmPerson)!==key(before.markers.filmPerson))problems.push('authority_changed');
  if(JSON.stringify(after.markers.filmPerson)!==JSON.stringify(before.markers.filmPerson))problems.push('film_person_generation_changed');
  return problems;
@@ -165,16 +187,17 @@ export async function execute(command,{binding,now,ctx={},params={}}){
  try{await binding.batch(batch);}
  catch(error){
   if(error instanceof OperatorStop){if(ctx.track)ctx.track('none');throw error;}
+  // Every dispatched failure is UNKNOWN, whatever the adapter calls it: the adapter maps any non-transient unsuccessful response (a malformed body, a status such as 408) to a statement error, which is not
+  // proof that the request cannot still commit, and one later read showing 55 is not either. The observation is reported beside the outcome, never used to declare "not applied" or to allow a repeat.
   let after=null;try{after=await observe(binding);}catch{after=null;}
-  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schema===PREDECESSOR&&!after.fencePresent.length;
-  if(ctx.track)ctx.track(clean?'none':'unknown');
-  throw Object.assign(new OperatorStop(clean?'statement_failed':'write_uncertain',3,{...(clean?{}:{attempted:true}),sentAt,reconcile:after?{schema:after.schema,fencePresent:after.fencePresent}:null}),{cause:error});
+  if(ctx.track)ctx.track('unknown');
+  throw Object.assign(new OperatorStop('write_uncertain',3,{attempted:true,sentAt,adapterError:error instanceof D1Error?error.kind:'transport',reconcile:after?{schema:after.schema,fencePresent:after.fencePresent,observationProblems:observationProblems(after)}:null}),{cause:error});
  }
  let after;
  try{after=await observe(binding);}catch(error){throw Object.assign(new OperatorStop(error?.reason||'readback_failed',3,{attempted:true,sentAt}),{cause:error});}
  const bad=readbackProblems(before,after);
  if(bad.length)throw new OperatorStop('readback_mismatch',3,{attempted:true,sentAt,problems:bad});
- return {operation:'apply',outcome:'applied',at,sentAt,operatorSha256:operatorSha256(),migration:{file:MIGRATION_FILE,sha256:MIGRATION_SHA256,blob:MIGRATION_BLOB,statements:statements.length},schema:after.schema,fence:after.fence,guardRows:after.guardRows,pinRows:after.pinRows,writers:after.writers,changes:after.changes,markersBefore:before.markers,markersAfter:after.markers,verified:true};
+ return {operation:'apply',outcome:'applied',at,sentAt,operatorSha256:operatorSha256(),migration:{file:MIGRATION_FILE,sha256:MIGRATION_SHA256,blob:MIGRATION_BLOB,statements:statements.length},go:params.go,checkoutCommit:here.commit,schema:after.schema,fence:after.fence,guardRows:after.guardRows,pinRows:after.pinRows,writers:after.writers,changes:after.changes,markersBefore:before.markers,markersAfter:after.markers,verified:true};
 }
 
 // ---- CLI ----
