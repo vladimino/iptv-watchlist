@@ -540,3 +540,17 @@ for(const [label,change] of [
  assert.ok(build.indexOf("scoped('src/prediction-recovery-intent.js','PredictionRecoveryIntent')")<build.indexOf("fs.readFileSync('src/enrichment.js','utf8')"),'the store precedes the freshness rule in the bundle');
 }
 console.log('prediction recovery intent: ok');
+
+// AIR-712: a current prediction stored under the Letterboxd id of a Film whose queue key is tmdb_<n> (the Outbreak case) is not outstanding work, by the verified identity bridge only.
+{
+ const w=await lidWorld();
+ assert.equal((await w.api('queue/reconcile',{})).status,200);
+ assert.ok(![...queueDoc(w).hotPending,...queueDoc(w).coldPending].includes('tmdb_3'),'a current prediction under the alias key is not requeued under the catalog key');
+ assert.ok(!Object.keys(queueDoc(w).work||{}).includes('tmdb_3'),'and carries no requiredWork');
+}
+{
+ const w=await lidWorld();
+ sql(w.file,"UPDATE film_external_id SET conflicting=1 WHERE film_id='film:LIDX' AND scheme='letterboxd'");
+ assert.equal((await w.api('queue/reconcile',{})).status,200);
+ assert.ok([...queueDoc(w).hotPending,...queueDoc(w).coldPending].includes('tmdb_3'),'a conflicting identity is not proof: the film stays outstanding under its own key');
+}

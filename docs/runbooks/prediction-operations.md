@@ -224,3 +224,7 @@ Use `prediction_hot_parity` ([contract](../reference/api/prediction-diagnostics.
 2. A repeated `unknown` of the same reason (for example `shows_changed_during_read` while Discovery assigns continuously) is not a failure of the queue; retry between chunks.
 3. Record the verdict, `generation`, `cutoff`, `evaluated.films` and `elapsedMs` in the card or evidence. Do not report `expected.hotOutstanding` as a verified count when the verdict is `unknown` or `degraded`.
 4. Do not respond with a manual `queue/reconcile` POST, a lease reset, a retry reset, a Scheduled Task edit or a model call. The hourly ordering writer and the natural start are the repair paths; a mismatch that outlives both (more than 90 minutes on a generation that owes ordering drift) is a code finding.
+
+## Queue identity: a prediction stored under the Film's other spelling (AIR-712)
+
+The queue rebuild judges a Film whose own queue key holds no prediction on the prediction stored under its other spelling (Letterboxd id or `tmdb_<n>`), when the verified identity bridge (one trusted, non-conflicting, non-retired owner; never a title or year) proves both spellings are one Film. Only the outstanding subset is bridged, with bounded concurrency. Conflicting, absent, retired or ambiguous identity evidence keeps the key's own answer, an unreadable bridge fails the rebuild closed, a recovery intent denying either spelling still queues the Film, and no storage key, pointer or lineage is renamed or merged. A stale alias prediction is still outstanding work under the queue key.
