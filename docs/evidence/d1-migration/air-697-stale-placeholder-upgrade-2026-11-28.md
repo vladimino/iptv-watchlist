@@ -20,3 +20,12 @@ Not covered: the metadata record is the thin canonical read (poster, original ti
 Evidence: `tests/watchlist-composition.mjs`, `tests/watchlist-routes.mjs` and the core suite.
 
 Not proven: the real `/api/watchlist`, `/api/programme` and `/film/21io` serving on the production state (L0 only, not run), the client behaviour after the upgrade beyond reading `resolveFilm`/`canonicalizeFilmUrl`, and the 10-minute SLA.
+
+Review round 2 (HEAD after this change):
+
+- The upgrade now emits the typed movie-link proof (`tmdbLink` resolved movie, same id) only from the verified sole-owner identity; `trustedMovieTmdb` then canonicalises `/film/new1` and `/film/tmdb_90` opens the same member (client case in `tests/film-permalink.mjs`, including the conflict case).
+- Enrichment: for at most 8 identified members per read the shared bounded canonical Film page read (`catalogCanonicalFilmFromD1`: poster, original, year, runtime, genres, bounded credits) is added to the thin metadata record; a refusal keeps the thin record. Null, empty and `[]` sealed fields are filled, known sealed facts win, and availability fields (`availableUntil`, `showsProgrammeRunId`, `epgLastAiring`, `hotEnteredAt`, `scheduleKnown`) never come from the placeholder or the record. A newly admitted member and an upgraded placeholder share one shape; no show stays `unknown`.
+- Route regression (`tests/watchlist-routes.mjs` 1b) uses a real-shaped hollow placeholder (null poster, empty arrays, unresolved link, stale availability), exact slot coordinates, a no-slot case, blocked and absent claims, zero writes and a byte-identical database.
+- The confirmed-show predicate in `src/sources.js` now equals `confirmedShows`.
+
+Still not covered: synopsis (not returned by the canonical page read), stored credits rows and prediction/fingerprint fixtures in the route test, a moved-authority fence on the upgraded route (the held-authority refusal is the existing case 3), and the real UI (no frontend change, so no visual QA). SLA not claimed.

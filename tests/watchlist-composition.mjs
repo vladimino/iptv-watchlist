@@ -113,4 +113,19 @@ const generation=(ids,extra={})=>({watchlist:{updatedAt:'2026-11-21T05:00:00.000
  const own=composeWatchlist({snapshot:snapshot([member(1)]),generation:generation([1]),identityByLid:new Map([['lb1',9999]])});
  assert.equal(own.doc.films[0].tmdbId,1001,'a stored identity is never overridden');
 }
+// AIR-697 review 2: real-shaped placeholders. Null and empty sealed fields are filled from the canonical record, known sealed facts win, no sealed availability leaks, the typed movie link is emitted, and a new member has the same shape.
+{
+ const hollow={id:'lb1',title:'Film 1',url:'u',poster:null,original:'',runtime:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false,availableUntil:'2020-01-01T00:00:00.000Z',epgLastAiring:1,showsProgrammeRunId:'old',hotEnteredAt:2};
+ const record={tmdbId:1001,title:'Canon',original:'Orig',poster:'/p.jpg',runtime:99,genres:['Drama'],directors:[{id:'d',name:'D'}],actors:[{id:'a',name:'A'}],canonicalIdentity:'tmdb:1001',availableUntil:'x'};
+ const args={snapshot:snapshot([member(1)]),identityByLid:new Map([['lb1',1001]]),enrichmentByLid:new Map([['lb1',record]])};
+ const noSlot=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[hollow]},programme:{films:[],catalogFilms:[]}}}).doc.films[0];
+ assert.deepEqual([noSlot.poster,noSlot.original,noSlot.runtime,noSlot.genres,noSlot.directors.length,noSlot.actors.length,noSlot.title],['/p.jpg','Orig',99,['Drama'],1,1,'Film 1']);
+ assert.deepEqual(noSlot.tmdbLink,{status:'resolved',link:{type:'movie',id:'1001'}});
+ assert.deepEqual([noSlot.shows,noSlot.scheduleKnown,'availableUntil' in noSlot,'epgLastAiring' in noSlot,'showsProgrammeRunId' in noSlot,'hotEnteredAt' in noSlot],[[],false,false,false,false,false]);
+ const fresh=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[]},programme:{films:[],catalogFilms:[{id:'tmdb_1001',tmdbId:1001,shows:[show(7)]}]}}}).doc.films[0];
+ assert.deepEqual([fresh.poster,fresh.tmdbLink.status,fresh.shows[0].start,fresh.id,fresh.title],['/p.jpg','resolved',7,'lb1','Film 1'],'a newly admitted member has the same shape as an upgraded placeholder');
+ const known={...hollow,poster:'/own.jpg'};
+ const keep=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[known]},programme:{films:[],catalogFilms:[]}}}).doc.films[0];
+ assert.equal(keep.poster,'/own.jpg','a known sealed fact wins');
+}
 console.log('watchlist-composition: ok');

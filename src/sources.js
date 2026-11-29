@@ -611,8 +611,8 @@ function programmeWithWatchlist(report,watchlist){
  // fields never overwrite the upgraded identity, enrichment, shows or `scheduleKnown`.
  const films=watchlist.films.map(f=>{
   const sealed=scheduled.get(String(f.id));
-  if(sealed&&f.tmdbId!=null&&sealed.tmdbId==null&&!(sealed.shows||[]).some(show=>Number.isFinite(Number(show?.start))&&Number.isFinite(Number(show?.end)))){
-   const {scheduleKnown:_u,availableUntil:_a,...rest}=sealed;
+  if(sealed&&f.tmdbId!=null&&sealed.tmdbId==null&&!(sealed.shows||[]).some(show=>show&&typeof show==='object'&&!Array.isArray(show)&&Number.isFinite(Number(show.start))&&Number.isFinite(Number(show.end)))){
+   const {scheduleKnown:_u,availableUntil:_a,showsProgrammeRunId:_r,epgLastAiring:_e,hotEnteredAt:_h,...rest}=sealed;
    return withAvailability({...rest,...f,shows:f.shows||[]});
   }
   return withAvailability({...f,...sealed,shows:sealed?.shows||f.shows||[]});

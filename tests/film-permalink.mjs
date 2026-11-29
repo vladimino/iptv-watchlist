@@ -289,6 +289,22 @@ reset();
  assert.ok(!rendered.includes('tmdb_80'));
  assert.equal(fetches.filter(f=>!/\/api\/catalog\/film\//.test(f.url)).length,0,'ranking makes no further request');
 }
+// ---- AIR-697: the composed upgrade of a sealed placeholder (the server emits the typed movie-link proof of the verified sole owner) ----
+reset();
+{
+ const upgraded={id:'new1',title:'New Film',tmdbId:90,tmdbLink:{status:'resolved',link:{type:'movie',id:'90'}},genres:['Drama'],directors:[],actors:[],shows:[],scheduleKnown:false};
+ const bare={...upgraded};delete bare.tmdbLink;
+ setFilms([bare]);
+ assert.equal(run('filmPermalinkId(listFilms[0])'),'new1','without the typed proof the Letterboxd id stays');
+ setFilms([upgraded]);
+ assert.equal(run('filmPermalinkId(listFilms[0])'),'tmdb_90','with the typed proof the member earns the permalink');
+ assert.equal(run('resolveFilm("new1").film.id'),'new1');
+ const alias=run('resolveFilm("tmdb_90")');
+ assert.deepEqual([alias.film.id,alias.status,alias.alias],['new1','ready',true],'the permalink opens the same member, not a second card');
+ setFilms([upgraded,{...upgraded,id:'other'}]);
+ assert.equal(run('resolveFilm("tmdb_90").status'),'conflict','two members claiming the number keep the conflict');
+}
+
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));
 assert.ok(!fetches.some(f=>/themoviedb|letterboxd\.com/.test(f.url)));
