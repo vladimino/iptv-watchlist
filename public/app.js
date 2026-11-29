@@ -542,8 +542,9 @@ const EVENT_TYPE_FILTERS=[
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
  {id:'catalog_posters',label:'Постеры',types:['catalog_posters']},
- {id:'canonical_producer',label:'Обогащение каталога',types:['canonical_producer']},
+ {id:'canonical_producer',label:'Обогащение каталога',types:['canonical_producer','catalog_enrichment']},
 ];
+const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment']);
 function eventTypeFrom(search){
  let params;try{params=new URLSearchParams(String(search||''));}catch{return 'all';}
  for(const value of params.getAll('type')){const found=EVENT_TYPE_FILTERS.find(item=>item.id===value);if(found)return found.id;}
@@ -658,6 +659,25 @@ function eventPresentationStatus(event){
    if(event.outcome==='held')return 'error';
    if(event.outcome==='superseded')return 'interrupted';
    return null;
+  // AIR-700: one Catalog Enrichment run. `finished` is a normal end (handover, idle, parked), `stopped` carries its reason. `failedStatements` are SQL failures, never failed films;
+  // only the enrichment `errors` counter says a unit failed. Anything else (unknown stop, no counts) confirms nothing.
+  case 'catalog_enrichment':{
+   const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:null,int=v=>Number.isInteger(v)&&v>=0;
+   if(!counts)return null;
+   if(event.outcome==='finished'){
+    if(!['handover','idle','parked'].includes(event.stop))return null;
+    // A known positive counter always warns; success needs BOTH counters present as valid zeros.
+    if((int(counts.errors)&&counts.errors>0)||(int(counts.failedStatements)&&counts.failedStatements>0))return 'warning';
+    return int(counts.errors)&&int(counts.failedStatements)?'success':null;
+   }
+   if(event.outcome==='stopped'){
+    if(['yield','generation_moved','lease_lost','lease_held'].includes(event.stop))return 'interrupted';
+    if(event.stop==='error'||event.stop==='error_backoff')return 'error';
+    if(event.stop==='paused'||event.stop==='not_active')return 'warning';
+    return null;
+   }
+   return null;
+  }
   case 'catalog_posters':
    if(event.outcome==='completed')return 'success';
    if(event.outcome==='failed')return 'error';
@@ -670,7 +690,7 @@ function eventMatchesResult(event,id){
  if(!EVENT_RESULT_FILTERS.some(item=>item.id===id)||id==='all')return true;
  return eventPresentationStatus(event)===id;
 }
-function eventMatchesFilters(event,typeId,resultId){return eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
+function eventMatchesFilters(event,typeId,resultId){return KNOWN_EVENT_TYPES.has(event&&event.type)&&eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
 function eventStatusBadgeHTML(event){
  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status];
  return badge?`<span class="event-status event-status-${status}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span>${badge.label}</span>`:'';
@@ -2861,6 +2881,29 @@ function epgPolicyDetails(event){
 // strict integer check («неизвестно» otherwise, never 0); the units are plan units, not films; codes are printed only when they are lowercase codes. The
 // technical part (stop code, recovery, chain counts) is a closed group, so the compact feed stays short.
 const PRODUCER_RECOVERY_CLASSES=['transient','receipt','authority','terminal','fail_closed','exhausted'];
+function catalogEnrichmentEventHTML(event){
+ const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
+ const stops={error:'запуск прервался исключением',not_active:'управление неактивно или переключилось',handover:'пакет обработан, работа продолжится следующим запуском',idle:'работы нет',parked:'остальное отложено до срока повтора',yield:'уступил публикации программы',paused:'приостановлено управлением',generation_moved:'вышла новая программа',lease_lost:'потеряна аренда запуска',lease_held:'запуск уже выполняется',error_backoff:'остановлен после повторных ошибок'};
+ const stop=typeof event.stop==='string'&&/^[a-z][a-z_0-9]{0,39}$/.test(event.stop)?event.stop:null;
+ const failed=int(counts.errors)&&counts.errors>0,sql=int(counts.failedStatements)&&counts.failedStatements>0;
+ const title=event.outcome==='finished'?(stop==='idle'?'Обогащение метаданных: работы нет':stop==='parked'?'Обогащение метаданных: остальное отложено':stop==='handover'?'Обогащение метаданных: обработан пакет':'Обогащение метаданных: отчёт запуска')
+  :event.outcome==='stopped'?(stop==='error_backoff'?'Обогащение метаданных: остановлено из-за ошибок':stop==='yield'?'Обогащение метаданных: уступило публикации программы':stop==='error'?'Обогащение метаданных: запуск завершился ошибкой':stop==='paused'?'Обогащение метаданных: приостановлено':stop==='not_active'?'Обогащение метаданных: управление неактивно':'Обогащение метаданных: запуск остановлен')
+  :'Обогащение метаданных: отчёт запуска';
+ const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма в запуске',num(counts.films)],['Ошибки',num(counts.errors)],['Отложено',num(counts.deferred)]];
+ if(int(event.durationMs)){const seconds=Math.round(event.durationMs/1000);rows.push(['Длительность',seconds>=60?`${Math.floor(seconds/60)} мин ${seconds%60} с`:`${seconds} с`]);}
+ const notes=[];
+ notes.push(`<p class="event-note">«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки${stop==='handover'?'; передача не означает, что вся очередь обработана':''}.</p>`);
+ if(sql)notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}. Это не число фильмов с ошибкой${failed?'':counts.errors===0?'; ошибок обогащения нет':'; число ошибок обогащения неизвестно'}.</p>`);
+ const tech=[];
+ tech.push(`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`);
+ tech.push(`<p class="event-note">Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.</p>`);
+ const bySource=event.bySource&&typeof event.bySource==='object'?event.bySource:{};
+ const sources=Object.keys(bySource).filter(key=>/^[a-z]+$/.test(key)&&bySource[key]&&typeof bySource[key]==='object').map(key=>{const e=bySource[key];return `${key}: запросов ${num(e.requests)}, транспорт ${num(e.transport)}, отказов ${num(e.failed)}, пропусков по паузе ${num(e.cooldownSkips)}`;});
+ if(sources.length)tech.push(`<p class="event-note">По источникам — ${sources.join('; ')}.</p>`);
+ const prov=event.provenance&&typeof event.provenance==='object'?event.provenance:null;
+ if(prov)tech.push(`<p class="event-note">Происхождение полей: предложено ${num(prov.offered)}, заполнено ${num(prov.fills)}, принято ${num(prov.adoptions)}, заменено ${num(prov.replacements)}, согласовано ${num(prov.agreed)}.</p>`);
+ return `<p>${title}</p><dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${notes.join('')}<details class="event-group"><summary><h3>Технические подробности</h3></summary>${tech.join('')}</details>`;
+}
 function canonicalProducerEventHTML(event){
  const int=v=>Number.isInteger(v)&&v>=0,num=v=>int(v)?String(v):'неизвестно',code=v=>typeof v==='string'&&/^[a-z][a-z_0-9]{0,79}$/.test(v)?v:null;
  const outcome=event.outcome,failed=int(event.failed)?event.failed:null,open=int(event.openResults)?event.openResults:null;
@@ -2958,6 +3001,7 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
    +(deferred?`<p class="event-note">Проверка не закончена, это не итог недели.${retry?` Следующая попытка не раньше ${retry}.`:''}</p>`:failed?'<p class="event-note">Автоматические попытки исчерпаны, нужно внимание владельца.</p>':'<p class="event-note">«Нет постера на TMDB» — обычный ответ, а не ошибка.</p>');
  }
  if(event.type==='canonical_producer')body=canonicalProducerEventHTML(event);
+ if(event.type==='catalog_enrichment')body=catalogEnrichmentEventHTML(event);
  if(event.type==='taste_profile'){const labels={ratingScale:'Изменена шкала оценок',positiveSignals:'Изменены положительные сигналы',negativeSignals:'Изменены отрицательные сигналы',characterLogic:'Изменена логика персонажей',pace:'Изменён темп',payoffEnding:'Изменены развязка и финал',genrePreferences:'Изменены жанровые предпочтения',comedyPreferences:'Изменены предпочтения для комедий',horrorPreferences:'Изменены предпочтения для хорроров',scifiAdventurePreferences:'Изменены предпочтения для фантастики и приключений',actionPreferences:'Изменены предпочтения для боевиков',anchorFilms:'Изменены опорные фильмы',hardSkips:'Изменены жёсткие исключения',calibration:'Изменена калибровка'},known=Array.isArray(event.changedFields)?event.changedFields.filter(field=>Object.hasOwn(labels,field)):[],phrase=event.scope==='identity'&&!known.length?'Содержание модели не изменилось':known.length===1?labels[known[0]]:known.length>1?'Изменены несколько разделов модели вкуса':'',impact=event.scope==='selective'?'Влияние: выборочное':event.scope==='global'?'Влияние: глобальное':'',from=Number.isInteger(event.fromVersion)?event.fromVersion:null,to=Number.isInteger(event.toVersion)?event.toVersion:null,version=from!==null&&to!==null?`Версия ${from} → ${to}`:to!==null?`Версия ${to}`:'';body=`<p>Модель вкуса обновлена</p>${version?`<p class="event-note">${version}</p>`:''}${phrase?`<p class="event-note">${phrase}</p>`:''}${impact?`<p class="event-note">${impact}</p>`:''}`;}
  return `<li class="activity-event" data-event-id="${escapeHTML(event.id)}"><div class="event-head"><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div>${body}</li>`;}
 function rememberActivityAnchor(scroll){
@@ -2987,7 +3031,7 @@ function restoreEventGroups(states){
 }
 function renderActivity(){
  const scroll=document.querySelector('.activity-scroll'),anchor=rememberActivityAnchor(scroll),position=scroll?scroll.scrollTop:0,groups=rememberEventGroups();
- const ordered=[...loadedEvents.values()].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||a.id.localeCompare(b.id)),olderById=new Map();
+ const ordered=[...loadedEvents.values()].filter(event=>KNOWN_EVENT_TYPES.has(event&&event.type)).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||a.id.localeCompare(b.id)),olderById=new Map();
  let older=null;
  for(const event of [...ordered].reverse())if(event.type==='enrichment'&&event.presentation!=='batch_v2_skipped'){olderById.set(event.id,older);older=event;}
  const filter=eventsScreen?eventTypeFilterId:'all',shown=ordered.filter(event=>eventMatchesFilters(event,filter,eventsScreen?eventResultFilterId:'all'));

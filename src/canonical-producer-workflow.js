@@ -7,11 +7,11 @@ import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,
- snapshotLabel,generationOrder,producerInstanceId,requireFence,
+ snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,
- readChain,rebaseChain,recordHeldOutcome,recoverChain,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
+ readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration} from './canonical-producer-store.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
@@ -317,7 +317,7 @@ export async function acquireSealedSnapshot(env,programmeRunId,{previousIds}={})
  const identity=await resolveSourceIdentities(env,[...new Set([...sourceIdsOf(watchlist,members)])]);
  if(!identity.ok)return {ok:false,code:identity.code,refused:identity.refused,refusedCount:identity.refusedCount};
  const planned=planFromSealed({programme,watchlist,watchMembers:members,previousIds:prior,resolved:identity.resolved,guards:identity.guards,membershipOwned});
- return {ok:true,generation:g0,programmeRunId,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist};
+ return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist};
 }
 
 async function createInstance(env,id,params){
@@ -348,7 +348,7 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
  if(typeof prior==='string'&&prior&&prior!==label){
   try{priorProof={label:prior,run:await epgRunForGeneration(env,{sourceGeneration:prior})};}catch{priorProof={label:prior,error:true};}
  }
- return {ready:true,programmeRunId:row.programmeRunId,generation:Number(row.generation),label,publishedAt:row.publishedAt||null,chain,run,prior:priorProof};
+ return {ready:true,programmeRunId:row.programmeRunId,generation:Number(row.generation),label,publishedAt:row.publishedAt||null,chain,run,prior:priorProof,proofGated:proofGatedRecoverable(chain,Number(row.generation))};
 }
 
 // AIR-594 / ADR 0208 (Accepted, option B). The outcome rows are written by the terminal batches themselves (stop, completion, and here the in-flight supersede and the
@@ -408,7 +408,19 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    const t=await relaunchChain(env,{chain,generation:g,at,nowMs:now});counts.relaunch++;await start(t);
   }else if(chain.owner_state==='complete'||chain.owner_state==='stopped'){
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
-   if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
+   if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
+    // AIR-698 (ADR 0226): caps are checked BEFORE the probe; a capped chain is a returned `held` (a persisted `held` outcome exists only when the immutable stop row was eligible).
+    if(!proofGatedRecoverable(chain,g)){counts.identityCapped=(counts.identityCapped||0)+1;await held(chain);}
+    else{
+     // One bounded, read-only probe of the same (P,g). The proof is the actual acquisition's own membership mode: only the sync-owned contract (ADR 0203) proves anything.
+     const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
+     if(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g){
+      const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
+      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});await start(t);}
+      if(t.state==='held')await held(chain);
+     }else counts.identityWait=(counts.identityWait||0)+1;
+    }
+   }else if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
     const t=await recoverChain(env,{chain,generation:g,at,nowMs:now});if(t.state==='pending'){counts.recover++;await start(t);}
     if(t.state==='held')await held(chain);
    }else{

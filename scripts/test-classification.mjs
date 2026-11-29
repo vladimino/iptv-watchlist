@@ -486,6 +486,9 @@ export const FILES={
  "catalog-enrichment-events.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-events-ui.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-wake.mjs": {
   "suite": "core"
  },

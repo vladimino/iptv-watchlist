@@ -8,7 +8,7 @@ import {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery} from './canonical
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,
  CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,
- fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,
+ fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,PROOF_GATED_OPEN_SQL,proofGatedRecoverable,
 } from './canonical-producer-fence.js';
 
 const {assertSql,FENCE}=fenced;
@@ -190,6 +190,17 @@ export async function recoverChain(env,{chain,generation,at,nowMs}={}){
  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,',setParams:[],countField:'reopen_count'});
 }
 
+// AIR-698. A chain stopped `producer_identity_unresolved` (fail_closed) for the SAME published (P,g) may restart once the caller proved, with a fresh read-only sealed snapshot of exactly that
+// generation, that the identity blocker is gone. The restart is the ordinary fenced successor (`restart`: marker fence, authority pin, revision CAS, new epoch, epoch cap); it consumes one
+// recovery attempt of the existing cap and never resets a counter, so a blocker that keeps coming back ends `held` like any other recovery.
+export const IDENTITY_RECOVERY_CODE=PROOF_GATED_CODE;
+export async function recoverIdentityChain(env,{chain,generation,at,nowMs}={}){
+ if(chain.owner_state!=='stopped'||chain.stopped_by!==IDENTITY_RECOVERY_CODE||chain.recovery_class!=='fail_closed')return {state:'skip',chain};
+ if(Number(chain.input_generation)!==generation)return {state:'skip',chain};
+ if(!proofGatedRecoverable(chain,generation))return {state:'held',chain};
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count'});
+}
+
 export async function yieldChain(env,{fence:f,revision,at}={}){
  requireFence(f,['chain']);
  const gate=await routeOf(env);
@@ -260,7 +271,7 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),
   ["UPDATE canonical_producer_chain SET owner_state='stopped',stopped_by=?,recovery_class=?,streak_started_at=COALESCE(streak_started_at,?),next_attempt_at=?,revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND input_generation=? AND revision=?",
    [stoppedBy,klass,at,next,at,f.programmeRunId,f.epoch,f.nonce,f.inputGeneration,revision]],changesOne(),
-  ...stoppedOutcomeStatements(f,at,stopRecovery({recoveryClass:klass,attempts:stored?.recovery_attempts||0,streakStartedAt:stored?.streak_started_at||null,at,epoch:f.epoch,caps}))]);
+  ...stoppedOutcomeStatements(f,at,stopRecovery({recoveryClass:klass,stoppedBy,attempts:stored?.recovery_attempts||0,streakStartedAt:stored?.streak_started_at||null,at,epoch:f.epoch,caps}))]);
  return {state:'stopped',chain:await readChain(env,f.programmeRunId)};
 }
 
@@ -310,9 +321,9 @@ export async function recordHeldOutcome(env,{chain,at}={}){
 // watchlist-membership.js uses the same predicate; tests/producer-chain-operator.mjs checks they agree).
 export const PRODUCER_CHAIN_OPERATOR_MODES=Object.freeze(['status','supersede']);
 export const PRODUCER_CHAIN_OPERATOR_LIMIT=10;
-export const PRODUCER_OPEN_CHAIN_PREDICATE="(owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')))";
+export const PRODUCER_OPEN_CHAIN_PREDICATE="(owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')) OR "+PROOF_GATED_OPEN_SQL+")";
 const PROGRAMME_RUN_ID=/^[A-Za-z0-9_.:-]{1,160}$/;
-const isOpenChain=chain=>['pending','active','released'].includes(chain?.owner_state)||(chain?.owner_state==='stopped'&&['transient','receipt','authority'].includes(chain?.recovery_class));
+const isOpenChain=chain=>['pending','active','released'].includes(chain?.owner_state)||(chain?.owner_state==='stopped'&&['transient','receipt','authority'].includes(chain?.recovery_class))||proofGatedRecoverable(chain);
 // Why one chain may not be superseded now, or null. `published` is the {programmeRunId} of the published EPG authority.
 function chainBlocker(chain,published,nowMs){
  if(!isOpenChain(chain))return chain?.owner_state==='superseded'?'already_superseded':'chain_not_open';

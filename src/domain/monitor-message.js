@@ -122,7 +122,8 @@ function stats(key, m) {
   } else if (key.startsWith('canonical_producer_')) {
     add('Поколение', code(m.generation)); add('Цепочка', code(m.chain)); add('Проход', code(m.run));
     add('Причина', code(m.stoppedBy));
-    if (m.hard === true) out.push('Автоматически не возобновится');
+    if (m.proofGated === true) out.push('Возобновится автоматически только после разрешения identity');
+    else if (m.hard === true) out.push('Автоматически не возобновится');
     else if (m.hard === false) out.push('Ожидается автоматический повтор');
   }
   return out;

@@ -171,7 +171,7 @@ const FILM_WORLD_OPEN=[
  `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='${FILM_RUN}',generation=1 WHERE id=1`,
  "UPDATE watchlist_authority SET mode='d1' WHERE id=1",
 ];
-const filmRow=(id,claims=[])=>[`INSERT INTO film (id,contract_version,updated_at) VALUES ('${id}',1,'${FILM_AT}')`,`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${id}',1,'${FILM_AT}')`,
+const filmRow=(id,claims=[],{revised=true}={})=>[`INSERT INTO film (id,contract_version,updated_at) VALUES ('${id}',1,'${FILM_AT}')`,...(revised?[`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${id}',1,'${FILM_AT}')`]:[]),
  ...claims.map(([scheme,value,trusted=1,conflicting=0])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${id}','${scheme}','${value}',${trusted},${conflicting})`)];
 export async function buildFilmWorld({open=true}={}){
  const dir=path.join(root,'s'+(scenarioCount++));fs.mkdirSync(dir);
@@ -183,6 +183,11 @@ export async function buildFilmWorld({open=true}={}){
    ...filmRow('film:old:5'),`INSERT INTO film_redirect VALUES ('film:old:5','film:tmdb:5','${FILM_AT}')`,
    ...filmRow('film:tmdb:7a',[['tmdb','7']]),...filmRow('film:tmdb:7b',[['tmdb','7',1,1]]),
    ...filmRow('film:tmdb:9',[['tmdb','9',0]]),...filmRow('film:tmdb:8'),
+   // Historical shape: Films with no canonical_revision row (implicit revision 0).
+   ...filmRow('film:tmdb:50',[['tmdb','50'],['letterboxd','l50']],{revised:false}),
+   ...filmRow('film:old:51',[],{revised:false}),...filmRow('film:tmdb:51',[['tmdb','51']],{revised:false}),`INSERT INTO film_redirect VALUES ('film:old:51','film:tmdb:51','${FILM_AT}')`,
+   ...filmRow('film:tmdb:70a',[['tmdb','70']],{revised:false}),...filmRow('film:tmdb:70b',[['tmdb','70',1,1]],{revised:false}),
+   ...filmRow('film:tmdb:90',[['tmdb','90',0]],{revised:false}),
    `INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r0','film:tmdb:8','retire','l8','8','80','{}','${JSON.stringify({by:'owner',at:FILM_AT,source:'synthetic'})}','owner_request','{}','${FILM_AT}')`,
   ];
   for(const statement of statements)db.sql(statement);

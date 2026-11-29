@@ -211,8 +211,8 @@ export function evaluate(request,keys,snapshot,generation){
  // Step 4: the retirement ledger of every claimed movie id of the survivor (the ledger retires a movie id whatever Film row holds it).
  for(const row of own)if(row.scheme==='tmdb'&&!keys.movies.has(row.value))need.movies.add(row.value);
  if(need.films.size||need.movies.size)return missing();
- // Every Film read has a revision (canonical writers create it with the Film); a missing one is an inconsistent store.
- for(const id of keys.films)if(snapshot.films.includes(id)&&!snapshot.revisions.some(r=>r.film===id))return fail('unavailable','canonical_read_unavailable');
+ // A Film without a canonical_revision row is at the implicit revision 0 (every canonical writer reads COALESCE(...,0) and its first bump inserts the row); absence is
+ // part of the fenced read-set (zero rows for the Film), so the row appearing later moves the fence.
  // A movie claim retired by a non-superseded owner decision (of any Film) is historical evidence: out of every alias set before conflict evaluation.
  const retiredMovies=new Set(retired.map(d=>d.movie));
  const claims=[],authorized={tmdb_movie:[],tmdb_tv:[],letterboxd_lid:[]};
