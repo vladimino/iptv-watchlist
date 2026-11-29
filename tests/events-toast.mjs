@@ -103,6 +103,19 @@ await refresh(page([ev('m2', 31000), ev('m1', 30000), ev('e', 10000)]));
 assert.equal(region.children.length, 2, 'missed events appear on recovery');
 advance(10000);
 
+// Product names (owner decision AIR-707): both processes keep their own title; the shared filter is «Каталог».
+{
+  const code = src.split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
+  assert.doesNotMatch(code, /Обогащение: производитель/);
+  assert.match(code, /canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'/);
+  assert.match(code, /\{id:'canonical_producer',label:'Каталог',types:\['canonical_producer','catalog_enrichment'\]\}/, 'one shared filter, same URL id, both types');
+  assert.match(fs.readFileSync('public/index.html', 'utf8'), /data-event-type="canonical_producer" aria-pressed="false">Каталог</);
+}
+await refresh(page([ev('ce1', 50000, 'catalog_enrichment', {outcome: 'finished', stop: 'handover'}), ev('cp1', 50001, 'canonical_producer', {outcome: 'passed', failed: 0, openResults: 0}), ev('e', 10000)]));
+assert.match(region.children[0].attrs['aria-label'], /^Обогащение метаданных/);
+assert.match(region.children[1].attrs['aria-label'], /^Обновление каталога/);
+assert.doesNotMatch(labels().join(' '), /производител/);
+advance(10000);
 // Summaries come from the journal's own fields; unknown outcomes stay honest.
 const d = (e) => eventToastDetail({at: 'x', id: 'i', ...e});
 assert.equal(d({type: 'enrichment', presentation: 'batch_v2_skipped', reason: 'already_running'}), 'запуск пропущен: уже выполняется');
@@ -144,7 +157,7 @@ assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав бе�
 await refresh(page([ev('cp', 40000, 'canonical_producer', {outcome: 'stopped', reason: 'storage_error'}), ev('cq', 39000, 'enrichment', {stage: 'complete', delta: {added: 1, updated: 0, failed: 0}}), ev('e', 10000)]));
 assert.equal(region.children.length, 2);
 assert.match(region.children[0].innerHTML, /Успех/, 'complete enrichment is a success (oldest first)');
-assert.match(region.children[1].attrs['aria-label'], /Обогащение: производитель/);
+assert.match(region.children[1].attrs['aria-label'], /Обновление каталога/);
 advance(10000);
 
 // Cap and continuation: 14 new events, pages of two, five pages per refresh; the rest is read by the next refresh and stops at the seen boundary.
