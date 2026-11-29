@@ -609,9 +609,9 @@ console.log('prediction recovery intent: ok');
   sql(w.file,'INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES '+part.map(n=>`('film:D${n}',1,'tmdb:${n}','O','${T}')`).join(',')+';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES '+part.map(n=>`('film:D${n}','tmdb','${n}',1,0,NULL),('film:D${n}','letterboxd','LD${n}',1,0,NULL)`).join(','));
  }
  const ids=films.map(n=>'LD'+n).concat(films.slice(0,2000).map(n=>'tmdb_'+n));
- const before=w.stats.queries,t0=Date.now();
+ const before=w.stats.queries;
  const found=await w.ctx.CanonicalCatalogReader.catalogStoredIdentities(w.env,ids);
  const used=w.stats.queries-before;
  assert.equal(found.size,ids.length);assert.ok([...found.values()].every(x=>x.state==='ok'),'every dense owner is proven');
- assert.ok(used<=40,'statements stay per chunk, got '+used+' for '+ids.length+' ids in '+(Date.now()-t0)+' ms');
+ assert.ok(used<=40,'statements stay per chunk, got '+used+' for '+ids.length+' ids');
 }
