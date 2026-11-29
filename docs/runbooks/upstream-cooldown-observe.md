@@ -2,7 +2,7 @@
 
 [AIR-609](https://trello.com/c/q8XXpWAi) · card UC2 of [ADR 0207](../adr/0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 7 · [ADR 0211](../adr/0211-catalog-enrichment-producer.md) decision 5 · contract: [shared upstream cooldown](../reference/integrations/upstream-cooldown.md).
 
-**Delivering this page and its tooling authorizes nothing.** Moving `upstream_coordination.mode` is an owner production operation (L2/L3) that needs its **own, separate GO** on the card, naming the operator digest and the revision `--status` printed. The operator performs **exactly two transitions**, `off -> observe` and its rollback `observe -> off`, and nothing else: it cannot write `enforce` (UC3, its own card, GO and operator change), it refuses to touch a row that already holds `enforce`, and it does not handle any enforce rollback. No Scheduled Task, flag, Access rule, R2 object, migration or manual upstream request is part of this rollout.
+**Delivering this page and its tooling authorizes nothing.** Moving `upstream_coordination.mode` is an owner production operation (L2/L3) that needs its **own, separate GO** on the card, naming the operator digest and the revision `--status` printed. This page's procedure is the UC2 pair `off -> observe` and its rollback `observe -> off`. The same operator also performs `observe -> enforce` and the enforce rollback `enforce -> off` ([UC3 runbook](upstream-cooldown-enforce.md), AIR-610); it still refuses `off -> enforce` and `enforce -> observe`. No Scheduled Task, flag, Access rule, R2 object, migration or manual upstream request is part of this rollout.
 
 ## What `observe` does
 
@@ -13,12 +13,12 @@ Natural callers (Discovery, the poster routes, Letterboxd Sync, metadata sync, E
 | Tool | Reads | Writes |
 | --- | --- | --- |
 | `node scripts/upstream-cooldown-mode-production.mjs --status --target iptv` | D1 `iptv` through the owner credentials ([credentials skill](../../.claude/skills/iptv-credentials/SKILL.md)), every read **strict** (a response without a result array is an error, never an empty table): schema version, the two tables, the mode row, every cooldown row and its expiry | nothing |
-| `node scripts/upstream-cooldown-mode-production.mjs --set --target iptv --mode observe\|off --expect-revision <n> --confirm set --operator-sha256 <64 hex>` | the same, plus a Time Travel bookmark before and after | **one** statement on `upstream_coordination`, only `off -> observe` or `observe -> off`, only with the exact predecessor mode and revision |
+| `node scripts/upstream-cooldown-mode-production.mjs --set --target iptv --mode observe\|enforce\|off --expect-revision <n> --confirm set --operator-sha256 <64 hex>` | the same, plus a Time Travel bookmark before and after | **one** statement on `upstream_coordination`, only from the exact predecessor (`off -> observe`, `observe -> enforce`, `observe -> off`, `enforce -> off`) and the exact revision. This page uses `observe` and `off` only |
 | `node scripts/upstream-cooldown-evidence-report.mjs [--format json\|markdown] [--query-limit N] [file ...]` | Worker log events exported by a separate authorized read | nothing (no network, no database) |
 
 `--status` is strictly read-only and prints the digest of the operator, the effective mode (an absent row reads `off`), `expectRevision` (0 for an absent row), the decision of each transition and, per scope, the cooldown reason, `setBy` caller, expiry and whether it is still active. It never prints an endpoint, a token or a payload.
 
-Refusals, all before any write: `operator_digest_mismatch`, `tables_missing`, `schema_unexpected` (below version 47), `mode_unexpected`, `already_set`, `enforce_active`, `mode_unsupported`, `revision_moved`, `scope_unexpected`, `unknown_state` (including any malformed read answer). A write is never retried.
+Refusals, all before any write: `operator_digest_mismatch`, `tables_missing`, `schema_unexpected` (below version 47), `mode_unexpected` (including `off -> enforce` and `enforce -> observe`), `already_set`, `revision_moved`, `scope_unexpected`, `unknown_state` (including any malformed read answer). A write is never retried.
 
 ### How the outcome of `--set` is judged
 

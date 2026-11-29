@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// Owner-only production operator for ONE value: the mode row `upstream_coordination` of the shared upstream cooldown (ADR 0211 decision 5, ADR 0207 decision 7, AIR-609 / UC2).
+// Owner-only production operator for ONE value: the mode row `upstream_coordination` of the shared upstream cooldown (ADR 0211 decision 5, ADR 0207 decision 7).
 // DORMANT: merging it authorizes nothing. `--set` is the only production write a SEPARATE owner GO may approve, and it can move the mode only
-//   off -> observe   (the UC2 rollout: writers record cooldowns and count would-be skips; nothing is skipped)
-//   observe -> off   (the rollback; needs no code revert)
-// `enforce` is not reachable from here: it is UC3 and needs its own card, GO and operator change. No cooldown row, flag, Task, Access rule, R2 object or migration is touched.
+//   off -> observe      (UC2, AIR-609: writers record cooldowns and count would-be skips; nothing is skipped)
+//   observe -> enforce  (UC3, AIR-610: every adopting caller skips while its scope is cooling; one switch, not per producer)
+//   observe -> off      (rollback of observe)
+//   enforce -> off      (rollback of enforce; ADR 0211: rollback is `off`, not back to observe)
+// There is no off -> enforce and no enforce -> observe. No cooldown row, flag, Task, Access rule, R2 object or migration is touched.
 // Modeled on the narrow control operators (scripts/letterboxd-sync-control-production.mjs): pinned target, pinned operator digest, one atomic batch of ONE statement, zero retries,
 // independent readback, no blind re-run.
 //
 //   --status   (default) strictly read-only. Digest of this operator, the schema version, the two tables, the mode row (absent reads as `off`), every cooldown row with its expiry,
 //              and the decision of each transition. Counts and codes only; no request is made to any upstream.
-//   --set      --target iptv --mode observe|off --expect-revision <n> --confirm set --operator-sha256 <64 hex>
+//   --set      --target iptv --mode observe|enforce|off --expect-revision <n> --confirm set --operator-sha256 <64 hex>
 //              `--expect-revision` is the revision `--status` printed (0 for an absent row). Re-reads the whole state, requires the exact predecessor mode and revision, sends ONE
 //              atomic D1 batch, then reads back the control row EXACTLY (mode, revision +1, the written `updated_at`, one row) and the unchanged schema version.
 //              Natural callers are never stopped and no quiet window is taken: the moment the mode becomes `observe` a caller may legally write a cooldown, and after a rollback a run that
@@ -24,8 +26,8 @@ import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PROD
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 export const COMMANDS=['status','set'];
-// The modes this operator may write, and the one predecessor each requires. `enforce` is deliberately absent.
-export const TRANSITIONS=Object.freeze({observe:'off',off:'observe'});
+// The modes this operator may write, and the predecessor modes each requires. `enforce` is reachable only from `observe`; `off` is the rollback from either live mode.
+export const TRANSITIONS=Object.freeze({observe:Object.freeze(['off']),enforce:Object.freeze(['observe']),off:Object.freeze(['observe','enforce'])});
 export const SCOPES=['tmdb','letterboxd','wikidata'];
 // Schema 47 is checkpoint A of the AIR-603 window (catalog enrichment control plane included); the cooldown tables themselves come with 45.
 export const MIN_SCHEMA_VERSION=47;
@@ -73,8 +75,9 @@ export function decide(state,mode,{expectRevision=null}={}){
  if(!state.tables.cooldown||!state.tables.coordination)return 'tables_missing';
  if(state.schemaVersion<MIN_SCHEMA_VERSION)return 'schema_unexpected';
  if(state.rows===1&&!['off','observe','enforce'].includes(state.mode))return 'mode_unknown';
- if(effectiveMode(state)==='enforce')return 'enforce_active';
- if(effectiveMode(state)!==TRANSITIONS[mode])return effectiveMode(state)===mode?'already_set':'mode_unexpected';
+ const current=effectiveMode(state);
+ if(current===mode)return 'already_set';
+ if(!TRANSITIONS[mode].includes(current))return 'mode_unexpected';
  if(expectRevision!==null&&expectRevision!==revisionOf(state))return 'revision_moved';
  if(state.cooldowns.some(row=>!SCOPES.includes(row.scope)))return 'scope_unexpected';
  return 'apply';
@@ -83,10 +86,15 @@ export function decide(state,mode,{expectRevision=null}={}){
 // The single statement. Every value is a validated literal (a fixed mode, integers): nothing from the command line reaches the SQL text.
 export function writeSql(state,mode,nowMs){
  if(!Object.hasOwn(TRANSITIONS,mode)||!Number.isSafeInteger(nowMs)||nowMs<0)throw new OperatorStop('usage',2);
- if(state.rows===0)return `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, '${mode}', 1, ${nowMs})`;
+ if(state.rows===0){
+  if(mode!=='observe')throw new OperatorStop('mode_unexpected',3);
+  return `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, '${mode}', 1, ${nowMs})`;
+ }
  const revision=state.rowRevision;
  if(!Number.isSafeInteger(revision)||revision<1)throw new OperatorStop('unknown_state',3);
- return `UPDATE upstream_coordination SET mode = '${mode}', revision = revision + 1, updated_at = ${nowMs} WHERE id = 1 AND mode = '${TRANSITIONS[mode]}' AND revision = ${revision}`;
+ const predecessor=effectiveMode(state);
+ if(!TRANSITIONS[mode].includes(predecessor))throw new OperatorStop('mode_unexpected',3);
+ return `UPDATE upstream_coordination SET mode = '${mode}', revision = revision + 1, updated_at = ${nowMs} WHERE id = 1 AND mode = '${predecessor}' AND revision = ${revision}`;
 }
 
 // What the independent readback must show after the write.
@@ -123,7 +131,7 @@ export function cooldownObservations(before,after){
 export async function execute(command,{binding,now,ctx={},params={}}){
  const clock=typeof now==='function'?now():now;
  const state=await readState(binding,{now:clock});
- if(command==='status')return {operation:'status',writes:false,writeState:'none',operatorSha256:operatorSha256(),expectRevision:revisionOf(state),decisions:{observe:decide(state,'observe'),off:decide(state,'off')},...view(state,clock)};
+ if(command==='status')return {operation:'status',writes:false,writeState:'none',operatorSha256:operatorSha256(),expectRevision:revisionOf(state),decisions:{observe:decide(state,'observe'),enforce:decide(state,'enforce'),off:decide(state,'off')},...view(state,clock)};
  if(command!=='set')throw new OperatorStop('usage',2);
  const {mode,expectRevision}=params;
  if(params.operatorSha256!==operatorSha256())throw new OperatorStop('operator_digest_mismatch',3);
@@ -173,7 +181,7 @@ export function parseArgs(argv){
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'))throw new OperatorStop('usage',2);return {command,params:{}};}
  if(parsed.confirm!=='set')throw new OperatorStop('confirm',2);
- if(!Object.hasOwn(TRANSITIONS,parsed.mode||''))throw new OperatorStop(parsed.mode==='enforce'?'mode_unsupported':'usage',2);
+ if(!Object.hasOwn(TRANSITIONS,parsed.mode||''))throw new OperatorStop('usage',2);
  if(!/^\d{1,9}$/.test(parsed.expectRevision||''))throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
  return {command,params:{mode:parsed.mode,expectRevision:Number(parsed.expectRevision),operatorSha256:parsed.operatorSha256}};
