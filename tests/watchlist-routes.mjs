@@ -192,6 +192,33 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.ok(perMember<=32,'linear, bounded cost per affected member: '+perMember);
 }
 
+// ===== 1f. AIR-697 title: the confirmed Russian localization of the canonical Film survives the move into the Watchlist (real LID placeholder, both routes) =====
+{
+ const loc=db=>db.sql("UPDATE film SET original_title='Outbreak' WHERE id='film:tmdb:90';INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb:90','localization','provisional','wikidata','v1','{\"sources\":[\"wikidata\"]}','Эпидемия',NULL,'"+PAST+"')");
+ const made=await arrange({placeholder:true});loc(made.db);
+ for(const route of ['/api/programme','/api/watchlist']){
+  const r=await call(route,made);
+  const up=r.body.films[1];
+  assert.equal(up.id,'new1',route+': the Letterboxd membership id is kept');
+  assert.equal(up.title,'Эпидемия',route+': the confirmed localization');
+  assert.equal(up.original,'Outbreak',route+': the original title is separate');
+  assert.ok((up.aliases||[]).includes('New Film'),route+': the Letterboxd title stays searchable');
+  assert.equal(r.body.films.filter(film=>String(film.tmdbId)==='90').length,1,route+': no duplicate');
+  assert.deepEqual(r.writes,[],route);
+ }
+ // a redirect source never lends a title (a second claimant of the same Letterboxd id cannot exist: the claim is unique)
+ for(const [name,statement,expectTitle] of [
+  ['redirect source',"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:777',1,'"+PAST+"');INSERT INTO film_redirect VALUES ('film:tmdb:90','film:tmdb:777','"+PAST+"')",'New Film'],
+ ]){
+  for(const route of ['/api/programme','/api/watchlist']){
+   const m=await arrange({placeholder:true});loc(m.db);m.db.sql(statement);
+   const r=await call(route,m);
+   assert.equal(r.status,200,name+' '+route);
+   assert.equal(r.body.films[1].title,expectTitle,name+' '+route+': no localization of an unproven owner');
+  }
+ }
+}
+
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====
 {
  const r=await call('/api/programme',await arrange({canonical:'blocked'}));
