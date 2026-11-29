@@ -83,7 +83,7 @@ export async function acquireAndPlan({db,source,runId='family-a-dry-run',acceptR
  const cohortAt=new Date(Math.max(Date.parse(listedAt),Date.parse(acquiredAt))).toISOString();
  const sources={...d1,object,listing:{complete:stable,listedAt,objects:first?[{key:ADMISSIONS_KEY,etag:first.etag}]:[]}};
  const result=await dryRunFamilyA({runId,cohortAt,sources,acceptR2Residual,planManifest:planImpl,readLedger:keys=>readExistingLedger(db,keys)});
- return {result,sources,cohortAt,listedAt,objectStable:stable,ledger:{keys:result.ledger?.keys||[],rows:result.ledger?.rows||[]}};
+ return {result,sources,cohortAt,listedAt,objectStable:stable,ledger:{compared:result.ledger?.compared===true,reason:result.ledger?.reason??null,keys:result.ledger?.keys||[],rows:result.ledger?.rows||[]}};
 }
 
 // ---- the sanitized report: an allowlist of fields and CLOSED labels ----
@@ -140,7 +140,9 @@ export function readCapture(file){
 export async function replayCapture({capture,runId,acceptR2Residual=false,planImpl=planManifest}){
  const frozen=capture.ledger;
  const readLedger=async keys=>{
-  if(!frozen||!Array.isArray(frozen.keys)||!Array.isArray(frozen.rows))throw new Error('ledger_not_captured');
+  if(!frozen||frozen.compared!==true||!Array.isArray(frozen.keys)||!Array.isArray(frozen.rows)){
+   throw new Error(frozen&&frozen.compared===false&&/^ledger_[a-z_]+$/.test(String(frozen.reason))?frozen.reason:frozen&&frozen.compared===false?'ledger_unreadable':'ledger_not_captured');
+  }
   if(frozen.keys.length!==keys.length||frozen.keys.some((key,index)=>key!==keys[index]))throw new Error('ledger_capture_differs');
   return frozen.rows;
  };

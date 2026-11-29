@@ -186,11 +186,18 @@ for(const [name,over,reason] of [
   ['film:tmdb:'+pair[1].tmdb,pair[1].tmdb,pair[1].sourceCode,pair[1].archiveSha256,pair[1].title,pair[1].year,ADMISSIONS_KEY,pair[0],pair[1].verifiedAt,'req',pair[1].verifiedAt].map(lit).join(',')+");INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+pair[1].tmdb+"','tmdb','"+pair[1].tmdb+"',1,0,'{}')");
  const statements=[];
  const watched={prepare(sql){return {bind(...params){return {all:async()=>{statements.push(sql);return d1Standin(file).prepare(sql).bind(...params).all();}};}};}};
- const sources=await readFamilyASources(watched,{pageSize:3});
+ const nativeSql="INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:900',1,'tmdb:900','"+at(0)+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:900','tmdb','900',1,0,'{}');INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('film:tmdb:900','900','lidNat','"+hex('d')+"','N',2020,'d1','tmdb_900','"+at(10)+"','req','"+at(10)+"')";
+ let inserted=false;
+ const arriving={prepare(sql){return {bind(...params){return {all:async()=>{
+  if(!inserted&&/a\.film_id > \?/.test(sql)){inserted=true;ok(file,nativeSql);}
+  return watched.prepare(sql).bind(...params).all();}};}};}};
+ const sources=await readFamilyASources(arriving,{pageSize:3});
+ assert.equal(inserted,true,'a D1-native admission arrived between pages');
+ assert.equal(sources.admissions.length,5);
  assert.equal(statements.every(sql=>/^SELECT /.test(sql)),true,'the extraction only SELECTs');
- assert.equal(sources.admissions.length,4);assert.equal(sources.acquisition.coherent,true);assert.equal(sources.acquisition.generationBefore,2);
+ assert.equal(sources.acquisition.coherent,true);assert.equal(sources.acquisition.generationBefore,2);
  const result=await plan({...sourcesOf(PAIRS),...sources});
- assert.equal(result.coverage.complete,true);assert.equal(one(file,'SELECT COUNT(*) FROM film_identity_evidence'),0,'the dry run wrote nothing');
+ assert.equal(result.coverage.complete,true);assert.equal(result.coverage.d1Native.arrivals,1,'the native row is counted, not staged');assert.equal(manifestRows(result.manifest).length,4);assert.equal(one(file,'SELECT COUNT(*) FROM film_identity_evidence'),0,'the dry run wrote nothing');
  // A marker that is not `d1` (the object is not frozen), one that moves, and one that cannot be read: no certified manifest.
  const moving=(()=>{let reads=0;return {prepare(sql){return {bind(...params){return {all:async()=>{
   if(/letterboxd_admission_authority/.test(sql)){reads++;return {results:[{mode:'d1',generation:reads===1?2:3}]};}

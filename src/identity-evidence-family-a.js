@@ -222,7 +222,7 @@ export async function dryRunFamilyA({runId,cohortAt,sources,acceptR2Residual=fal
   if(typeof readLedger==='function'){
    try{
     const rows=await readLedger(keys);
-    if(!Array.isArray(rows))throw new Error('ledger_malformed');
+    validateLedgerRows(rows,keys);
     ledger={compared:true,reason:null,keys,rows,counts:classifyLedger({manifest:plan.manifest,existing:rows})};
    }catch(error){ledger={compared:false,reason:String(error?.message||'').startsWith('ledger_')?String(error.message):'ledger_unreadable',keys,rows:[],counts:null};}
   }
@@ -241,9 +241,21 @@ export async function readExistingLedger(db,keys,{batch=50}={}){
   const answer=await db.prepare('SELECT '+LEDGER_COLUMNS+' FROM film_identity_evidence WHERE evidence_key IN ('+part.map(()=>'?').join(',')+')').bind(...part).all();
   if(!Array.isArray(answer?.results)||answer.results.length>part.length)throw new Error('ledger_malformed');
   for(const row of answer.results){
-   if(typeof row?.evidence_key!=='string'||!asked.has(row.evidence_key)||seen.has(row.evidence_key))throw new Error('ledger_malformed');
+   if(typeof row?.evidence_key!=='string'||!part.includes(row.evidence_key)||seen.has(row.evidence_key))throw new Error('ledger_malformed');
    seen.add(row.evidence_key);rows.push(row);
   }
+ }
+ validateLedgerRows(rows,keys);
+ return rows;
+}
+// ONE validation for the online and the offline (replay) path: an array of plain rows, every required column present (an absent column is not a recorded NULL), each key requested and at most once.
+export function validateLedgerRows(rows,keys){
+ if(!Array.isArray(rows)||!Array.isArray(keys))throw new Error('ledger_malformed');
+ const asked=new Set(keys),seen=new Set();
+ for(const row of rows){
+  if(!plain(row)||LEDGER_COLUMNS.split(',').some(column=>!Object.prototype.hasOwnProperty.call(row,column)))throw new Error('ledger_malformed');
+  if(typeof row.evidence_key!=='string'||!asked.has(row.evidence_key)||seen.has(row.evidence_key))throw new Error('ledger_malformed');
+  seen.add(row.evidence_key);
  }
  return rows;
 }

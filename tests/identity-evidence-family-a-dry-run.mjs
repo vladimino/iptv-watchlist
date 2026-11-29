@@ -132,9 +132,32 @@ for(const [name,opts,reason] of [
  const noLedger=path.join(dir,'noledger.json');fs.writeFileSync(noLedger,JSON.stringify({...JSON.parse(capture),ledger:undefined}));
  const blocked=await run({argv:['node','x','--out',path.join(dir,'rep3'),'--replay',noLedger,'--accept-r2-residual'],write:()=>{},log:()=>{}});
  assert.equal(blocked.decision,'no_import');assert.equal(blocked.reasons.includes('ledger_not_compared'),true);assert.equal(blocked.coverage.ledger.reason,'ledger_not_captured');
- const otherKeys=path.join(dir,'otherkeys.json');fs.writeFileSync(otherKeys,JSON.stringify({...JSON.parse(capture),ledger:{keys:['x'],rows:[]}}));
+ const otherKeys=path.join(dir,'otherkeys.json');fs.writeFileSync(otherKeys,JSON.stringify({...JSON.parse(capture),ledger:{compared:true,keys:['x'],rows:[]}}));
  assert.equal((await run({argv:['node','x','--out',path.join(dir,'rep4'),'--replay',otherKeys,'--accept-r2-residual'],write:()=>{},log:()=>{}})).coverage.ledger.reason,'ledger_capture_differs');
  assert.equal(report.coverage.ledger.counts.missing,3);
+ // A ledger SELECT that failed after a successful source acquisition: the serialized capture replays as no_import, never as a comparison of an empty ledger.
+ {
+  const failedFile=copy();
+  const failingDb={prepare(sql){return /FROM film_identity_evidence/.test(sql)?{bind(){return {all:async()=>{throw new Error('d1 down');}};}}:watch(failedFile,[]).prepare(sql);}};
+  const failed=await acquireAndPlan({db:failingDb,source:source(),runId:'run-a',acceptR2Residual:true});
+  const online=sanitize(failed);
+  assert.equal(online.decision,'no_import');assert.equal(online.digest,null);assert.equal(online.coverage.ledger.reason,'ledger_unreadable');
+  const failedCapture=path.join(dir,'failed.json');
+  fs.writeFileSync(failedCapture,JSON.stringify({generatedAt:'x',cohortAt:failed.cohortAt,listedAt:failed.listedAt,coverage:failed.result.coverage,sources:failed.sources,ledger:failed.ledger}));
+  const out=new Map();
+  const again=await run({argv:['node','x','--out',path.join(dir,'rep5'),'--replay',failedCapture,'--accept-r2-residual'],write:(p2,t)=>out.set(path.basename(p2),t),log:()=>{}});
+  assert.equal(again.decision,'no_import');assert.equal(again.digest,null);assert.equal(again.coverage.ledger.compared,false);assert.equal(again.coverage.ledger.reason,'ledger_unreadable');
+  assert.equal([...out.keys()].some(name=>name==='rep5.manifest.json'),false,'no import artifact');
+  // Malformed captured rows: a duplicate key, a missing column, an unrequested key.
+  const good=JSON.parse(capture),keys=good.ledger.keys;
+  const row=Object.fromEntries('evidence_key,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,source_order,origin,reconstruction_run,reconstructed_from'.split(',').map(c=>[c,null]));
+  let index=0;
+  for(const [name,rows] of [['a missing column',[{evidence_key:keys[0]}]],['a duplicate key',[{...row,evidence_key:keys[0]},{...row,evidence_key:keys[0]}]],['an unrequested key',[{...row,evidence_key:'stranger'}]]]){
+   const file2=path.join(dir,'bad'+(index++)+'.json');fs.writeFileSync(file2,JSON.stringify({...good,ledger:{compared:true,keys,rows}}));
+   const bad=await run({argv:['node','x','--out',path.join(dir,'repx'+index),'--replay',file2,'--accept-r2-residual'],write:()=>{},log:()=>{}});
+   assert.equal(bad.decision,'no_import',name);assert.equal(bad.coverage.ledger.reason,'ledger_malformed',name);
+  }
+ }
  // A capture inside the repository, or malformed, is refused.
  assert.throws(()=>readCapture('package.json'),UsageError);
  fs.writeFileSync(path.join(dir,'bad.json'),'{}');
