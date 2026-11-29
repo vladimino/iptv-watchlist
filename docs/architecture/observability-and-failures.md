@@ -143,16 +143,17 @@ flowchart LR
 
 ## Catalog Enrichment user events (AIR-733, proposed)
 
-The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Proposed and not in force. The diagram is the selected target, not the deployed topology. The Monitor stream stays on the same D1 facts. No second detector and no hourly report are added. Choice R-T is selected: a warning, an error and a recovery are their own immutable events, and the final report is another. R-J is not the target.
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Proposed and not in force. The diagram is the selected target, not the deployed topology. The Monitor stream stays on the same D1 facts. No second detector and no hourly report are added. Choice R-T is selected. A reporting note is not part of the effect batch. A park is not a recovery.
 
 ```mermaid
 flowchart LR
-    admit["Member row in the leased effect batch"] --> work["Canonical effects"]
-    work --> gap["Null terminal counts stay unknown"]
-    work --> incident["First known warning or error<br/>one transition id"]
-    work --> close["Close batch: same admit_seq,<br/>runnable false, lease not live"]
-    close --> final["Immutable final report"]
-    close --> recovery["Recovery only on quiescence"]
+    lease["Lease acquire advances attempt_gen"] --> work["Canonical effects<br/>no reporting statement"]
+    work --> note["Best-effort note in finally"]
+    note --> gap["Missing or partial note stays unknown"]
+    note --> incident["First known warning or error<br/>one transition id"]
+    note --> close["Close: quiescence intent<br/>or control stop with work queued"]
+    close --> final["Immutable final report<br/>historical counts kept"]
+    mon["Existing Monitor recovery"] --> recovery["Recovery id only then"]
     incident --> pub["Shared publication<br/>events/pub or legacy key"]
     final --> pub
     recovery --> pub
