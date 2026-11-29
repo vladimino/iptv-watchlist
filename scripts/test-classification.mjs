@@ -753,6 +753,13 @@ export const FILES={
   "suite": "core",
   "note": "AIR-535 offline replay benchmark. Round trips per restored row and chunk counts under a MODELLED clock are asserted; no wall-clock or latency threshold."
  },
+ "discovery-air697-readiness-clock.mjs": {
+  "suite": "core"
+ },
+ "discovery-air697-branch2-route.mjs": {
+  "suite": "core",
+  "note": "AIR-697 branch 2 integrated route. The real Watchlist admission and GET /api/watchlist around a verified-but-unassigned Discovery target. No wall-clock threshold."
+ },
  "discovery-bundle-slot-scan.mjs": {
   "suite": "core",
   "note": "The built Worker bundle must resolve slotScanConfirmation inside assignObservationSlots. A direct module import does not load that scope."
