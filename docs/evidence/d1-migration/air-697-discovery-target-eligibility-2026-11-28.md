@@ -7,7 +7,7 @@
 - The resolver decides against the **sealed programme members** only. `knownTmdb` is built from `report.films` of the pinned run (`src/discovery.js`, around lines 921 and 1440). A TMDB id that is a sealed member is attached to that member's id; every other verified TMDB id gets Discovery's own catalog record `tmdb_<id>` and its own `discovery_admission` row (`id = knownTmdb.get(tmdb) || 'tmdb_' + tmdb`, line 1261).
 - The slot writer's eligibility guard (`assignObservationSlots`, `replayUnassignedSlots`, `SLOT_INSERT_SQL` in `src/discovery-authority.js`) accepts exactly these two targets: a sealed member with a matching TMDB id, or a current `discovery_admission` with the legacy key `tmdb_<id>`.
 - So a canonical `film:tmdb:<id>` created by the Letterboxd rated admission is **not a target and is not needed as one**. A really new Watchlist Film is, to Discovery, an ordinary non-watchlist catalog Film (ADR 0142 example 2; `tests/discovery-slot-assignment.mjs` asserts a catalog Film takes slots and does not join the watchlist).
-- The join to the Watchlist card is then made **by TMDB id at read time**: `composeWatchlist` takes shows from programme films and from Discovery-assigned `catalogFilms` by `tmdbId`, for a member whose identity is trusted (`tests/watchlist-composition.mjs`). No Discovery write is needed after the admission for a broadcast Discovery has already verified.
+- The join to the Watchlist card is then made **by TMDB id at read time**: `composeWatchlist` takes shows from programme films and from Discovery-assigned `catalogFilms` by `tmdbId`, for a member whose identity is trusted (`tests/watchlist-composition.mjs`). No Discovery write is needed after the admission for a broadcast Discovery has already validly assigned.
 
 ## The canonical bridge that already exists (a source projection, not a second Film)
 
@@ -27,5 +27,5 @@ The canonical-only Film is not a blocker (resolved by reading). Branches 2 and 3
 ## Still to be shown (offline, evidence only)
 
 - A harness with the real scheduler and reconcile and an advancing clock: a completed Discovery queue and an admission right after a full replay lap, then a natural Watchlist admission for BOTH a verified-but-unassigned observation and an unverified one (no seeded eligibility in the Watchlist-only path); measure whether and when a chunk starts and verifies it, and what the completed programme and `/api/watchlist` then return (confirmed shows, or unknown with `scheduleKnown:false`). A clock reproduces the barrier; it does not give production latency.
-- If branch 2 or 3 shows a wait beyond 10 minutes, a short reuse-first concept brief on ADR 0142 and ADR 0174 (an existing-chunk wake after admission), not a new writer or scheduler, not a new writer or scheduler.
+- If branch 2 or 3 shows a wait beyond 10 minutes, a short reuse-first concept brief on ADR 0142 and ADR 0174 (an existing-chunk wake after admission), not a new writer or scheduler.
 - Still open on the card: real enrichment output, the serving read model, measured latency, SLA-breach visibility, the lost-wake case.

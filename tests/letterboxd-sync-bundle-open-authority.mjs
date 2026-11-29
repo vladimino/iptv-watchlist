@@ -11,6 +11,7 @@ import {webcrypto} from 'node:crypto';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket} from './ratings-harness.mjs';
+import * as PublishedEpg from '../src/published-epg.js';
 
 const T = s => Date.parse(s);
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
@@ -224,5 +225,77 @@ const receiptsE = JSON.stringify(rows("SELECT operation_key,state FROM canonical
 await slot(T('2026-11-30T08:30:00Z'));
 assert.equal(JSON.stringify(rows("SELECT operation_key,state FROM canonical_write_receipt ORDER BY operation_key")), receiptsE, 'replay writes no receipt');
 assert.equal(enrichmentWf.created.length, 1, 'replay requests no second instance');
+
+// F. Causal order for a fresh addition. The verified target, the terminal same-generation owner and the idle lease exist BEFORE the new member.
+// Admission is the real Sync slot (section E's path), not publishSnapshot. The replay contrast goes through resolveDiscoveryChunk, which owns replayResting.
+const DiscoveryAuthority = run('DiscoveryAuthority');
+db.sql("UPDATE discovery_authority SET mode='d1', cutover='open'");
+db.sql('DROP TABLE IF EXISTS discovery_epg_priority');
+const AIR = '44444444-4444-4444-8444-444444444444';
+const airAt = T('2026-11-30T10:00:00Z');
+clock = airAt;
+const airShow = {channelId: 'c', channel: 'Channel c', start: airAt + 3600000, end: airAt + 3600000 + 100 * 60000};
+const previousRun = rows("SELECT programme_run_id FROM published_epg_authority")[0].programme_run_id;
+db.sql("UPDATE published_epg_authority SET mode='d1', cutover='open'");
+const published = await PublishedEpg.publishGeneration({DB: db, BUCKET: bucket}, {programmeRunId: AIR, phase: 'published', expectedProgrammeRunId: previousRun, madridRunKey: '2026-11-30', programme: {runId: AIR, updatedAt: '2026-11-30T09:00:00.000Z', films: [], catalogFilms: [], stats: {}}, watchlist: {films: []}}, {now: airAt});
+assert.equal(published.pointed, true, JSON.stringify(published));
+db.sql("UPDATE discovery_authority SET published_programme_run_id='" + AIR + "'");
+db.sql("UPDATE published_epg_authority SET madrid_run_key='2026-11-30', finalized_run_id='" + AIR + "'");
+const airEnv = {...env, discoveryLease: null, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'};
+let airLease = await DiscoveryAuthority.acquireLease(airEnv, {programmeRunId: AIR});
+assert.ok(airLease.lease, 'pre-addition lease ' + JSON.stringify(airLease));
+airEnv.discoveryLease = airLease.lease;
+const airItem = {key: 'air fresh|2026', title: 'Air Fresh', normalizedTitle: 'air fresh', year: 2026, durations: [100], duration: 100, shows: [airShow], seenInLatestSnapshot: true, lastAiring: airShow.start};
+await DiscoveryAuthority.ingestLedger(airEnv, {programmeRunId: AIR, handoff: true, lease: airLease.lease, items: (async function*() { yield airItem; })()});
+const airEvidence = rows("SELECT evidence_key FROM discovery_observation WHERE observation_key='air fresh|2026'")[0].evidence_key;
+await DiscoveryAuthority.writeDecisionDelta(airEnv, { [airItem.key]: { previous: null, next: { status: 'verified', filmId: 'tmdb_8102', tmdbId: '8102', identitySource: 'owner', evidenceKey: airEvidence } } }, { lease: airLease.lease });
+await DiscoveryAuthority.releaseLease(airEnv, airLease.lease);
+airEnv.discoveryLease = null;
+context.__env = airEnv;
+await run("DiscoveryAuthority.writeContinuation(__env," + JSON.stringify({ stage: 'complete', reason: 'complete', at: '2026-11-30T09:00:00.000Z', hopId: null, remainingChunks: 0, nextCatchUpAt: null, retryAt: null, programmeRunId: AIR }) + ",null)");
+await run("DiscoveryAuthority.writeWorkflow(__env," + JSON.stringify({ schemaVersion: 1, programmeRunId: AIR, series: 0, instanceId: 'discovery_' + AIR + '_0', phase: 'stopped', reason: 'complete', updatedAt: '2026-11-30T09:00:00.000Z', waitingUntil: null, chunksThisInstance: 1, lastProgress: null, recovery: null }) + ",null)");
+assert.deepEqual(rows("SELECT film_id FROM watchlist_film WHERE film_id='film:tmdb:8102'"), [], 'pre-addition: the new film is not a member');
+assert.equal(rows("SELECT status FROM discovery_decision WHERE observation_key='air fresh|2026'")[0].status, 'verified', 'pre-addition: the target is verified');
+assert.equal(rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='" + AIR + "'")[0].n, 0, 'pre-addition: no slot');
+assert.equal(JSON.parse(rows("SELECT payload_json AS p FROM discovery_workflow")[0].p).phase, 'stopped', 'pre-addition: the owner is terminal');
+assert.equal(rows("SELECT expires_at FROM discovery_lease")[0].expires_at, 0, 'pre-addition: the setup lease is released');
+addFilm('N2', 'air-fresh', '8102', 'Air Fresh', 2026);
+list = [...list, 'N2'];
+const freshSlot = await slot(airAt);
+assert.equal(freshSlot.result.reason, 'complete');
+assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE lid='N2'"), [{ lid: 'N2', state: 'resolved' }], 'the new id is admitted by the Sync slot after the terminal owner');
+assert.deepEqual(rows("SELECT film_id FROM watchlist_film WHERE film_id='film:tmdb:8102'"), [{ film_id: 'film:tmdb:8102' }]);
+airEnv.DISCOVERY_WORKFLOW = { async create() { throw new Error('a terminal owner does not create'); }, async get() { return { status: async () => ({ status: 'complete' }) }; } };
+context.__env = airEnv;
+const afterAdmission = JSON.parse(JSON.stringify(await run('reconcileDiscoveryRecovery(__env,{now:' + airAt + '})')));
+assert.equal(afterAdmission.started, false);
+assert.equal(afterAdmission.reason, 'stopped', JSON.stringify(afterAdmission));
+db.sql("UPDATE owner_review_authority SET mode='d1' WHERE id=1");
+const routed = await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/watchlist'), airEnv, { waitUntil() {} });
+const routeBody = await routed.json();
+const admittedCard = (routeBody.films || []).find(film => String(film.tmdbId) === '8102' || film.id === 'N2');
+assert.equal(routed.status, 200, JSON.stringify(routeBody).slice(0, 300));
+assert.ok(admittedCard, 'members ' + JSON.stringify((routeBody.films || []).map(film => film.id)));
+assert.equal(admittedCard.scheduleKnown, false, 'the route after the Sync slot is still unknown');
+const lapAt = new Date(airAt).toISOString();
+db.sql("UPDATE discovery_status SET programme_run_id='" + AIR + "', payload_json='" + JSON.stringify({ schemaVersion: 2, programmeRunId: AIR, replayAfter: '', replayLapAt: lapAt }).replace(/'/g, "''") + "' WHERE id=1");
+async function airChunk() {
+  const held = await DiscoveryAuthority.acquireLease(airEnv, { programmeRunId: AIR });
+  assert.ok(held.lease, JSON.stringify(held));
+  airEnv.discoveryLease = held.lease;
+  context.__env = airEnv;
+  try { return JSON.parse(JSON.stringify(await run('resolveDiscoveryChunk(__env,{films:[]},24,__env.discoveryLease)'))); }
+  finally { await DiscoveryAuthority.releaseLease(airEnv, held.lease); airEnv.discoveryLease = null; }
+}
+const restingLap = await airChunk();
+assert.equal(restingLap.assignment.bulkResting, true, 'the chunk rests a just-completed lap: ' + JSON.stringify(restingLap.assignment));
+assert.equal(rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='" + AIR + "'")[0].n, 0, 'the resting lap assigns nothing');
+db.sql("UPDATE discovery_status SET payload_json=json_set(payload_json,'$.replayLapAt','" + new Date(airAt - 31 * 60 * 1000).toISOString() + "')");
+const dueLap = await airChunk();
+assert.equal(dueLap.assignment.bulkResting, false, 'the next lap is due');
+const assigned = rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='" + AIR + "' AND basis='discovery'")[0].n;
+// The Sync slot creates film:tmdb:<n>. The replay accepts a non-member only when discovery_admission holds tmdb_<n>. This addition has no such row, so the due lap records film_absent and the slot stays unassigned.
+assert.equal(assigned, 0, 'the due lap does not assign a film the discovery admission does not hold');
+assert.ok(dueLap.assignment.film_absent >= 1, 'the due lap reports the missing discovery admission: ' + JSON.stringify(dueLap.assignment));
 
 console.log('letterboxd-sync-bundle-open-authority ok');
