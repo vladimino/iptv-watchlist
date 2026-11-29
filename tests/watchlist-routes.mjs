@@ -159,9 +159,11 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  // a direct legacy Film named like the requested id, with a different trusted TMDB claim and no Letterboxd claim of its own, never masks the real owner of the Letterboxd id
  for(const route of ['/api/programme','/api/watchlist']){
   const made=await arrange({placeholder:true});
-  made.db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:new1',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:new1','tmdb','91',1,0,NULL)");
+  made.db.sql("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:new1',1,'SENTINEL ORIGINAL','"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:new1','tmdb','91',1,0,NULL);INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:new1',1,1999,'/SENTINEL.jpg','https://letterboxd.com/film/new1/','[]','{}','"+PAST+"')");
   const r=await call(route,made);
   assert.equal(String(r.body.films[1].tmdbId),'90',route+': the verified owner of the requested id decides, not the same-named direct Film');
+  assert.ok(!JSON.stringify(r.body).includes('SENTINEL'),route+': nothing of the same-named direct Film leaks into the member');
+  assert.notEqual(r.body.films[1].original,'SENTINEL ORIGINAL',route);assert.notEqual(r.body.films[1].poster,'/SENTINEL.jpg',route);
  }
  // the authority generation moves while the canonical Film is being read: a temporary failure, no proof
  for(const route of ['/api/programme','/api/watchlist']){

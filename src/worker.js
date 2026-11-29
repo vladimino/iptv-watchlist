@@ -1272,7 +1272,7 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
     for(const [lid,decision] of decisions){
      if(decision.state!=='found')continue;
      identity.set(lid,decision.tmdbId);
-     enrichment.set(lid,{...read.records?.[lid],...Object.fromEntries(Object.entries(decision.film).filter(([key,value])=>value!=null&&!['id','title','url','shows'].includes(key)))});
+     enrichment.set(lid,{...Object.fromEntries(Object.entries(decision.film).filter(([key,value])=>value!=null&&!['id','title','url','shows'].includes(key)))});
     }
     await catalogMetadataFinish(env,read.gate);
    }

@@ -121,14 +121,15 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  const people=role=>credits.filter(item=>item.role===role&&text(item.name)).map(item=>({id:String(item.role_id),name:item.name}));
  const creditsUnnamed=credits.filter(item=>!text(item.name)).length;
  const original=text(row.original_title);
- return {state:'found',film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
+ return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
 }
 
-// AIR-697. The single authoritative owner decision for the Watchlist members whose identity is being established (a stored placeholder or a newly admitted member). The Letterboxd id is resolved to a TMDB id by the
-// thin metadata read (batched), and each such id is then decided by the SAME read as the permanent catalog Film (retirement ledger, redirects, canonical identity, one trusted owner) with the stored synopsis added for
-// this projection only. A structural verdict (`absent`, `retired`, `conflict`) and a temporary failure (`unavailable`, including a moved generation) are different answers; only `found` is proof. The cost is linear in the
-// affected subset (about six statements per member) and there is no cap: a requested member is never left thin because of its position.
-// -> Map lid -> {state:'found',tmdbId,film}|{state:'absent'|'retired'|'conflict'|'unavailable'|'no_claim'}
+// AIR-697. The single authoritative owner decision for the Watchlist members whose identity is being established (a stored placeholder or a newly admitted member). Each requested Letterboxd id is decided by the verified
+// identity bridge (one trusted, non-conflicting owner of that id, not a redirect source, unique claims); the bridge's TMDB id is then read with the SAME read as the permanent catalog Film (retirement ledger, redirects,
+// canonical identity, one trusted owner) with the stored synopsis added for this projection only, and the page's actual owner must equal the bridge's owner. The thin metadata read is NOT used: it may fall back to a
+// direct Film row. A structural verdict (`absent`, `retired`, `conflict`, `no_claim`) and a temporary failure (`unavailable`, including a moved generation or an owner that moved between the reads) are different answers;
+// only `found` is proof. The cost is serial and linear in the affected subset (about 26 statements per member on the route) and there is no cap.
+// -> Map lid -> {state:'found',tmdbId,filmId,film}|{state:'absent'|'retired'|'conflict'|'unavailable'|'no_claim'}
 export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=null){
  const out=new Map();
  const wanted=[...new Set((lids||[]).map(String).filter(Boolean))];
@@ -144,11 +145,13 @@ export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=n
   const tmdbId=String(bridge.tmdb);
   if(!decided.has(tmdbId)){
    let verdict;
-   try{const page=await catalogCanonicalFilmFromD1(env,tmdbId,{synopsis:true});verdict=page?.state==='found'?{state:'found',film:page.film}:{state:page?.state||'unavailable'};}
+   try{const page=await catalogCanonicalFilmFromD1(env,tmdbId,{synopsis:true});verdict=page?.state==='found'?{state:'found',owner:page.owner,film:page.film}:{state:page?.state||'unavailable'};}
    catch{verdict={state:'unavailable'};}
    decided.set(tmdbId,verdict);
   }
   const verdict=decided.get(tmdbId);
+  // The page's actual owner must be the bridge's owner: if ownership moved between the two reads the composite is refused, never mixed.
+  if(verdict.state==='found'&&verdict.owner!==bridge.filmId){out.set(lid,{state:'unavailable'});continue;}
   out.set(lid,verdict.state==='found'?{state:'found',tmdbId,film:verdict.film,filmId:bridge.filmId}:{state:verdict.state});
  }
  return out;

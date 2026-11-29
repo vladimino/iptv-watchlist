@@ -324,7 +324,14 @@ reset();
  window.history.replaceState(null,'','https://iptv.example/film/tmdb_90');
  run('filmScreen=null;applyFilmScreen("tmdb_90")');
  assert.equal(run('resolveFilm("tmdb_90").film.id'),'new1','the permalink opens the same member');
- 
+ assert.equal(run('films.filter(item=>String(item.tmdbId)==="90").length'),1,'no duplicate card');
+ // The canonical-keyed enrichment (score, fingerprint) reaches the member under both permalinks, through the existing view-key path.
+ run('enrichment={profile:null,films:{tmdb_90:{score:77,fingerprint:"fp-90"}}}');
+ for(const id of ['new1','tmdb_90']){
+  run(`filmScreen=null;applyFilmScreen("${id}")`);
+  const item=run('filmEnrichmentItem(resolveFilm(filmScreen).film)');
+  assert.deepEqual([item.score,item.fingerprint],[77,'fp-90'],id+': the same enrichment identity');
+ }
 }
 
 // The permanent read never writes and never asks a provider.
