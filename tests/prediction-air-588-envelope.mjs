@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,sql,auxManifest} from './prediction-d1-flow-lib.mjs';
 
 const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const world=async(films=20)=>{
@@ -35,7 +35,7 @@ const assemble=async(w,taskId,envelope)=>{
  assert.ok(!('films' in e)&&!('profile' in e)&&!('contract' in e),'no payload in the envelope');
  assert.deepEqual(e.parts.map(p=>p.kind),['profile','contract',...Array(7).fill('film')]);assert.equal(e.filmsSelected,7);
  assert.deepEqual(e.read,{tool:'prediction_batch_manifest',parts:['profile','contract','film']});
- const stored=w.records.get('enrichment/batch-manifest/'+e.runId+'.json');assert.ok(stored,'the manifest was stored before the envelope was answered');
+ const stored=await auxManifest(w,e.runId);assert.ok(stored,'the manifest was stored before the envelope was answered');
  assert.equal(e.manifestHash,stored.manifestHash);
  const assembled=await assemble(w,'task00',e);
  assert.deepEqual(assembled,stored,'full manifest parity: the assembled parts are the stored start answer, field for field');
@@ -82,7 +82,7 @@ const assemble=async(w,taskId,envelope)=>{
  const big=await flowWorld({films:20,extra:n=>({synopsis:'x'.repeat(4000),actors:Array.from({length:30},(_,i)=>({id:'a'+n+'_'+i,name:'Actor '+i}))})});assert.equal((await big.api('queue/reconcile',{})).status,200);
  const small=await world();
  const a=(await start(small,'task00',{answer:'envelope'})).data,b=(await big.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:7,taskId:'task00',answer:'envelope'})).data;
- const stored=big.records.get('enrichment/batch-manifest/'+b.runId+'.json');
+ const stored=await auxManifest(big,b.runId);
  assert.ok(Math.abs(bytes(a)-bytes(b))<200,'envelope '+bytes(a)+' vs '+bytes(b)+' B');assert.ok(bytes(stored)>bytes(a)*5,'while the manifest grew: '+bytes(stored)+' B');
 }
 

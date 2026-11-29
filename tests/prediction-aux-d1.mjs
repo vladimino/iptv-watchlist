@@ -26,7 +26,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 {
  const w=world({flip:false});
  assert.deepEqual({...await Aux.readAuxAuthority(w.db,{PREDICTION_DB_REQUIRED:'on'})},{mode:'r2',proof:'explicit_r2',installed:true,generation:0,version:migrationHead(),ready:false},'migrated marker reads explicit r2');
- assert.equal(await Aux.auxD1(w.db,{PREDICTION_DB_REQUIRED:'on'}),null,'r2 gives no D1 branch');
+ await refuses('prediction_aux_unavailable',()=>Aux.requireAuxD1(w.db,{PREDICTION_DB_REQUIRED:'on'}));// an r2 marker is refused, never served from R2
  const d=world();
  const live=await Aux.readAuxAuthority(d.db,{PREDICTION_DB_REQUIRED:'on'});
  assert.equal(live.mode,'d1');assert.equal(live.proof,'d1');assert.equal(live.generation,2);

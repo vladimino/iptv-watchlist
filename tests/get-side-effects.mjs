@@ -69,7 +69,6 @@ function seed(recovery){
  records.set(constant('profileKey'),{version:1,profileHash:'p'});
  records.set(constant('ENRICHMENT_KEY')+'view-index.json',recovery?{}:{w1:{actualRating:4}});
  if(!recovery)return;
- records.set(constant('STOP_EVENT_PREFIX')+'run-stopped.json',{event:{id:'stop-run-stopped',type:'enrichment',runId:'run-stopped',reason:'quota',at:past},delivered:false});
  records.set(constant('RUN_DIAGNOSTICS_PREFIX')+'run-expired.json',{runId:'run-expired',state:'running',startedAt:past,leaseAcquiredAt:past,leaseExpiredAt:past});
 }
 

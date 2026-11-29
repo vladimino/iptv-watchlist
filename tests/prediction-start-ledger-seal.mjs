@@ -13,12 +13,12 @@ const start=(w,extra={})=>w.api('batch/start',{...START,...extra});
 const queueRows=w=>JSON.stringify(sql(w.file,'SELECT * FROM prediction_queue'));
 const runCount=w=>sql(w.file,'SELECT COUNT(*) AS n FROM prediction_run')[0].n;
 const leaseLive=w=>{const rows=sql(w.file,"SELECT expires_at AS e FROM prediction_lease WHERE name='runner'");return rows.length>0&&rows[0].e>Date.now();};
-const manifestKeys=w=>[...w.records.keys()].filter(key=>key.includes('batch-manifest/'));
+const manifestKeys=w=>sql(w.file,'SELECT run_id AS k FROM prediction_run_manifest ORDER BY run_id').map(row=>row.k);
 // AIR-575 (ADR 0190): a real start refused with the 503 `prediction_catalog_held` leaves exactly one neutral skipped Event (two objects: the parked record and the journal item). It is not a run, a stop or a terminal Event,
 // so the run/stop/terminal check below ignores it and a separate count checks it. The 502 `discovery_unavailable` and a dry run write no Event at all.
 const isSkipped=key=>key.includes('-enrichment-skipped-')||key.includes('stop-events/skipped-');
-const eventKeys=w=>[...w.records.keys()].filter(key=>(key.startsWith('events/')||key.includes('stop-events/'))&&!isSkipped(key));
-const skippedRecords=w=>[...w.records.keys()].filter(key=>key.includes('stop-events/skipped-'));
+const eventKeys=w=>[...[...w.records.keys()].filter(key=>key.startsWith('events/')&&!isSkipped(key)),...sql(w.file,"SELECT event_key AS k FROM prediction_event_outbox WHERE event_key LIKE 'stop:%' ORDER BY event_key").map(row=>row.k)];
+const skippedRecords=w=>sql(w.file,"SELECT event_key AS k FROM prediction_event_outbox WHERE event_key LIKE 'skipped:%' ORDER BY event_key").map(row=>row.k);
 const seal=w=>sql(w.file,"UPDATE discovery_transfer SET state='loading', programme_run_id='seal-run' WHERE id=1");
 const pendingAdmission=w=>sql(w.file,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, observation_key, programme_run_id, generation, state, payload_json) VALUES ('tmdb_9001','9001','movie','tmdb:9001','tmdb_9001','seal-run',1,'pending','"+JSON.stringify({id:'tmdb_9001',title:'t',tmdbId:'9001',canonicalIdentity:'tmdb:9001',shows:[]})+"')");
 // The first five films a start would deliver (a dry run reads and writes nothing).

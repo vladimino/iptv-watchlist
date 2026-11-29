@@ -14,8 +14,9 @@ const leaseRow=()=>sql(w.file,"SELECT expires_at AS e, document_json AS d FROM p
 const runCount=()=>sql(w.file,'SELECT COUNT(*) AS n FROM prediction_run')[0].n;
 // A skipped attempt (AIR-575) is its own neutral Event: it is not a stop or a run Event, so the checks below exclude it and a separate check counts it.
 const isSkipped=key=>key.includes('-enrichment-skipped-')||key.includes('stop-events/skipped-');
-const eventKeys=()=>[...w.records.keys()].filter(key=>(key.startsWith('events/')||key.includes('stop-events/'))&&!isSkipped(key)).sort();
-const skippedKeys=()=>[...w.records.keys()].filter(key=>key.includes('stop-events/skipped-')).sort();
+const stopRows=()=>sql(w.file,"SELECT event_key AS k FROM prediction_event_outbox WHERE event_key LIKE 'stop:%'").map(row=>row.k);
+const eventKeys=()=>[...[...w.records.keys()].filter(key=>key.startsWith('events/')&&!isSkipped(key)),...stopRows()].sort();
+const skippedKeys=()=>sql(w.file,"SELECT event_key AS k FROM prediction_event_outbox WHERE event_key LIKE 'skipped:%' ORDER BY event_key").map(row=>row.k);
 const versionKeys=filmId=>[...w.records.keys()].filter(key=>key.includes('/'+filmId+'/predictions/versions/'));
 const runRow=id=>JSON.parse(sql(w.file,"SELECT document_json AS d FROM prediction_run WHERE run_id='"+id+"'")[0].d);
 // A held (discovery_fence) or loading (discovery_incomplete) Discovery authority, as an EPG publication sets it.
