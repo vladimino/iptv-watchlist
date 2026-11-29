@@ -9,9 +9,9 @@ export const PUBLICATION_TRIGGERS=Object.freeze([
  'event_publication_insert_conflict','event_publication_no_update','event_publication_no_delete',
  'letterboxd_slot_pub_mode_frozen','pub_mode_frozen_producer_outcome','catalog_enrichment_tick_pub_mode_frozen',
 ]);
-const norm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
+const publicationNorm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
 // The text SQLite stores for the objects 0057 creates. The probe accepts only these definitions, the whole table included.
-export const PUBLICATION_TABLE_SQL=norm(`CREATE TABLE event_publication (
+export const PUBLICATION_TABLE_SQL=publicationNorm(`CREATE TABLE event_publication (
  seq INTEGER PRIMARY KEY AUTOINCREMENT,
  id TEXT NOT NULL UNIQUE CHECK (length(id) BETWEEN 1 AND 120 AND id NOT GLOB '*[^a-zA-Z0-9_.:-]*'),
  type TEXT NOT NULL CHECK (length(type) BETWEEN 1 AND 40 AND type GLOB '[a-z]*' AND type NOT GLOB '*[^a-z0-9_]*'),
@@ -35,20 +35,20 @@ export const PUBLICATION_TABLE_SQL=norm(`CREATE TABLE event_publication (
  ),
  payload_key TEXT NOT NULL CHECK (payload_key GLOB 'events/pub/*.json' AND length(payload_key) BETWEEN 16 AND 180)
 ) STRICT`);
-export const PUBLICATION_INDEX_SQL=norm('CREATE INDEX event_publication_by_type ON event_publication (type, seq)');
+export const PUBLICATION_INDEX_SQL=publicationNorm('CREATE INDEX event_publication_by_type ON event_publication (type, seq)');
 export const PUBLICATION_TRIGGER_SQL=Object.freeze({
- event_publication_insert_conflict:norm(`CREATE TRIGGER event_publication_insert_conflict BEFORE INSERT ON event_publication FOR EACH ROW BEGIN SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_publication WHERE id = NEW.id); SELECT RAISE(ABORT, 'event_publication_seq_taken') WHERE NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM event_publication WHERE seq = NEW.seq); END`),
- event_publication_no_update:norm(`CREATE TRIGGER event_publication_no_update BEFORE UPDATE ON event_publication BEGIN SELECT RAISE(ABORT, 'event_publication_immutable'); END`),
- event_publication_no_delete:norm(`CREATE TRIGGER event_publication_no_delete BEFORE DELETE ON event_publication BEGIN SELECT RAISE(ABORT, 'event_publication_no_delete'); END`),
- letterboxd_slot_pub_mode_frozen:norm(`CREATE TRIGGER letterboxd_slot_pub_mode_frozen BEFORE UPDATE OF pub_mode ON letterboxd_slot FOR EACH ROW WHEN NEW.pub_mode IS NOT OLD.pub_mode BEGIN SELECT RAISE(ABORT, 'letterboxd_slot_pub_mode'); END`),
- pub_mode_frozen_producer_outcome:norm(`CREATE TRIGGER pub_mode_frozen_producer_outcome BEFORE UPDATE OF pub_mode ON canonical_producer_outcome FOR EACH ROW WHEN NEW.pub_mode IS NOT OLD.pub_mode BEGIN SELECT RAISE(ABORT, 'canonical_producer_outcome_pub_mode'); END`),
- catalog_enrichment_tick_pub_mode_frozen:norm(`CREATE TRIGGER catalog_enrichment_tick_pub_mode_frozen BEFORE UPDATE OF pub_mode ON catalog_enrichment_tick FOR EACH ROW WHEN NEW.pub_mode IS NOT OLD.pub_mode BEGIN SELECT RAISE(ABORT, 'catalog_enrichment_tick_pub_mode'); END`),
+ event_publication_insert_conflict:publicationNorm(`CREATE TRIGGER event_publication_insert_conflict BEFORE INSERT ON event_publication FOR EACH ROW BEGIN SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_publication WHERE id = NEW.id); SELECT RAISE(ABORT, 'event_publication_seq_taken') WHERE NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM event_publication WHERE seq = NEW.seq); END`),
+ event_publication_no_update:publicationNorm(`CREATE TRIGGER event_publication_no_update BEFORE UPDATE ON event_publication BEGIN SELECT RAISE(ABORT, 'event_publication_immutable'); END`),
+ event_publication_no_delete:publicationNorm(`CREATE TRIGGER event_publication_no_delete BEFORE DELETE ON event_publication BEGIN SELECT RAISE(ABORT, 'event_publication_no_delete'); END`),
+ letterboxd_slot_pub_mode_frozen:publicationNorm(`CREATE TRIGGER letterboxd_slot_pub_mode_frozen BEFORE UPDATE OF pub_mode ON letterboxd_slot FOR EACH ROW WHEN NEW.pub_mode IS NOT OLD.pub_mode BEGIN SELECT RAISE(ABORT, 'letterboxd_slot_pub_mode'); END`),
+ pub_mode_frozen_producer_outcome:publicationNorm(`CREATE TRIGGER pub_mode_frozen_producer_outcome BEFORE UPDATE OF pub_mode ON canonical_producer_outcome FOR EACH ROW WHEN NEW.pub_mode IS NOT OLD.pub_mode BEGIN SELECT RAISE(ABORT, 'canonical_producer_outcome_pub_mode'); END`),
+ catalog_enrichment_tick_pub_mode_frozen:publicationNorm(`CREATE TRIGGER catalog_enrichment_tick_pub_mode_frozen BEFORE UPDATE OF pub_mode ON catalog_enrichment_tick FOR EACH ROW WHEN NEW.pub_mode IS NOT OLD.pub_mode BEGIN SELECT RAISE(ABORT, 'catalog_enrichment_tick_pub_mode'); END`),
 });
 const PUB_MODE_SQL='pub_mode INTEGER CHECK (pub_mode IS NULL OR pub_mode = 2)';
 
-function fault(code){const error=new Error(code);error.code=code;return error;}
+function publicationFault(code){const error=new Error(code);error.code=code;return error;}
 
-const RESERVED=[PUBLICATION_TABLE,'event_publication_by_type',...PUBLICATION_TRIGGERS];
+const PUBLICATION_RESERVED=[PUBLICATION_TABLE,'event_publication_by_type',...PUBLICATION_TRIGGERS];
 const triggerSelects=PUBLICATION_TRIGGERS.map(name=>
  "(SELECT sql FROM sqlite_master WHERE type='trigger' AND name='"+name+"') AS "+name+"_sql,"
  +"(SELECT tbl_name FROM sqlite_master WHERE type='trigger' AND name='"+name+"') AS "+name+"_table").join(',');
@@ -64,7 +64,7 @@ const carrierSelects=PUB_MODE_TABLES.map(name=>
 const PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,"
  +"(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,"
  +"(SELECT COUNT(*) FROM schema_contract) AS contract_rows,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+RESERVED.map(name=>"'"+name+"'").join(',')+")) AS reserved,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+PUBLICATION_RESERVED.map(name=>"'"+name+"'").join(',')+")) AS reserved,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='event_publication') AS table_sql,"
  +"(SELECT sql FROM sqlite_master WHERE type='index' AND name='event_publication_by_type' AND tbl_name='event_publication') AS index_sql,"
  +triggerSelects+","+carrierSelects;
@@ -72,7 +72,7 @@ const PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS vers
 // The column clause must be exactly the nullable check, and what follows it in the stored CREATE must be the next column or the
 // end of the table. A DEFAULT, including DEFAULT 2, is a different column.
 function pubModeClause(sql){
- const text=norm(sql),at=text.indexOf(PUB_MODE_SQL);
+ const text=publicationNorm(sql),at=text.indexOf(PUB_MODE_SQL);
  if(at<0)return false;
  const rest=text.slice(at+PUB_MODE_SQL.length).replace(/^\s+/,'');
  return rest.startsWith(',')||rest.startsWith(')');
@@ -91,10 +91,10 @@ export function publicationSchemaVerdict(row){
  const version=Number(row.version),reserved=Number(row.reserved);
  const carriersAreTables=PUB_MODE_TABLES.every(name=>row[name+'_kind']==='table'&&Number(row[name+'_cols'])>0);
  if(version<PUBLICATION_SCHEMA_VERSION)return reserved===0&&carriersAreTables&&PUB_MODE_TABLES.every(name=>pubMode(row,name)==='missing')?'absent':'invalid';
- if(reserved!==RESERVED.length||!carriersAreTables)return 'invalid';
- if(norm(row.table_sql)!==PUBLICATION_TABLE_SQL||norm(row.index_sql)!==PUBLICATION_INDEX_SQL)return 'invalid';
+ if(reserved!==PUBLICATION_RESERVED.length||!carriersAreTables)return 'invalid';
+ if(publicationNorm(row.table_sql)!==PUBLICATION_TABLE_SQL||publicationNorm(row.index_sql)!==PUBLICATION_INDEX_SQL)return 'invalid';
  for(const name of PUBLICATION_TRIGGERS){
-  if(norm(row[name+'_sql'])!==PUBLICATION_TRIGGER_SQL[name]||row[name+'_table']!==(name.startsWith('event_publication')?'event_publication':name.startsWith('letterboxd')?'letterboxd_slot':name.startsWith('pub_mode_frozen_producer')?'canonical_producer_outcome':'catalog_enrichment_tick'))return 'invalid';
+  if(publicationNorm(row[name+'_sql'])!==PUBLICATION_TRIGGER_SQL[name]||row[name+'_table']!==(name.startsWith('event_publication')?'event_publication':name.startsWith('letterboxd')?'letterboxd_slot':name.startsWith('pub_mode_frozen_producer')?'canonical_producer_outcome':'catalog_enrichment_tick'))return 'invalid';
  }
  if(PUB_MODE_TABLES.some(name=>pubMode(row,name)!=='ok'))return 'invalid';
  return 'active';
@@ -102,9 +102,9 @@ export function publicationSchemaVerdict(row){
 
 export async function readPublicationSchema(env){
  let row;
- try{row=await env.DB.prepare(PROBE_SQL).first();}catch{throw fault('event_publication_schema_unreadable');}
+ try{row=await env.DB.prepare(PROBE_SQL).first();}catch{throw publicationFault('event_publication_schema_unreadable');}
  const verdict=publicationSchemaVerdict(row);
- if(verdict==='invalid')throw fault('event_publication_schema_invalid');
+ if(verdict==='invalid')throw publicationFault('event_publication_schema_invalid');
  return verdict;
 }
 
@@ -126,6 +126,201 @@ export async function recordPublication(env,{id,type,occurredAt,payloadKey}){
  const occurred=[occurredAt,occurredAt,occurredAt,occurredAt,occurredAt,occurredAt,occurredAt];
  await env.DB.prepare(PUBLICATION_INSERT).bind(id,type,...occurred,payloadKey).run();
  const row=await env.DB.prepare(PUBLICATION_READBACK).bind(id).first();
- if(!row)throw fault('event_publication_not_read_back');
+ if(!row)throw publicationFault('event_publication_not_read_back');
  return row;
+}
+
+// AIR-715 / ADR 0230 decisions 4, 7 and 8. The merged read. Writers do not call this. A proven absence returns null so the caller keeps the
+// legacy page. An active index never falls back to that page: a failed read is `event_publication_unavailable`, and a payload that cannot be
+// read is `event_payload_unreadable` (the cursor does not pass that row). `?after` is the ascending seq catch-up and stops before a bad payload.
+export const FEED_WINDOW=20,FEED_ROUNDS=4;
+const LEGACY_PREFIX='events/items/';
+const feedFault=(code)=>{const error=new Error(code);error.code=code;return error;};
+const feedStamp=value=>{
+ const text=String(value??'');
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text))return text;
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text))return text.slice(0,19)+'.000Z';
+ return text;
+};
+function compareFeed(a,b){
+ if(a.time!==b.time)return a.time<b.time?1:-1;
+ if(a.kind!==b.kind)return a.kind==='index'?-1:1;
+ if(a.kind==='index')return b.seq-a.seq;
+ return a.key<b.key?-1:a.key>b.key?1:0;
+}
+const safeAgainst=(item,other,otherDone)=>!other.length?otherDone:compareFeed(item,other[other.length-1])<=0;
+export function encodeFeedCursor(state){
+ const json=JSON.stringify({s:state.s??null,l:state.l??null});
+ const bytes=new TextEncoder().encode(json);
+ let binary='';
+ for(const byte of bytes)binary+=String.fromCharCode(byte);
+ return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+export function decodeFeedCursor(cursor){
+ if(cursor==null||cursor==='')return {s:null,l:null};
+ let text;
+ try{
+  const padded=String(cursor).replace(/-/g,'+').replace(/_/g,'/');
+  const binary=atob(padded+'==='.slice((padded.length+3)%4));
+  const bytes=Uint8Array.from(binary,char=>char.charCodeAt(0));
+  text=new TextDecoder().decode(bytes);
+ }catch{throw feedFault('invalid_cursor');}
+ let parsed;
+ try{parsed=JSON.parse(text);}catch{throw feedFault('invalid_cursor');}
+ const seq=parsed?.s;
+ const key=parsed?.l;
+ if(!(seq===null||Number.isInteger(seq)&&seq>=0)||!(key===null||typeof key==='string'&&key.startsWith(LEGACY_PREFIX)&&key.length<=220)||parsed.s===undefined||parsed.l===undefined)throw feedFault('invalid_cursor');
+ return {s:seq,l:key};
+}
+function publicationSession(env){
+ const db=env?.DB;
+ if(!db)throw feedFault('event_publication_unavailable');
+ return typeof db.withSession==='function'?db.withSession():db;
+}
+async function selectAll(db,sql,binds=[]){
+ try{
+  const result=await db.prepare(sql).bind(...binds).all();
+  return result?.results||[];
+ }catch{throw feedFault('event_publication_unavailable');}
+}
+async function selectHead(db){
+ const rows=await selectAll(db,'SELECT MAX(seq) AS head_seq FROM event_publication');
+ const seq=rows[0]?.head_seq;
+ return seq==null?null:Number(seq);
+}
+async function fetchIndex(db,before){
+ const sql='SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication'
+  +(before==null?'':' WHERE seq < ?')+' ORDER BY seq DESC LIMIT '+FEED_WINDOW;
+ return selectAll(db,sql,before==null?[]:[before]);
+}
+async function fetchAfter(db,after){
+ return selectAll(db,'SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE seq > ? ORDER BY seq ASC LIMIT '+FEED_WINDOW,[after]);
+}
+async function indexedIds(db,ids){
+ if(!ids.length)return new Set();
+ const rows=await selectAll(db,'SELECT id FROM event_publication WHERE id IN ('+ids.map(()=>'?').join(',')+')',ids);
+ return new Set(rows.map(row=>String(row.id)));
+}
+async function readStoredEvent(env,key){
+ try{
+  const object=await env.BUCKET.get(key);
+  if(!object)return null;
+  const event=typeof object.json==='function'?await object.json():JSON.parse(await object.text());
+  return event&&typeof event==='object'&&!Array.isArray(event)?event:null;
+ }catch{return null;}
+}
+function indexItem(row){
+ return {kind:'index',seq:Number(row.seq),id:String(row.id),type:String(row.type),time:feedStamp(row.published_at),occurredAt:String(row.occurred_at),key:String(row.payload_key)};
+}
+function indexedEvent(event,item){
+ if(!event||String(event.id)!==item.id||String(event.type)!==item.type)return null;
+ return {...event,at:item.time,occurredAt:event.at,seq:item.seq};
+}
+async function legacyItem(env,key){
+ const event=await readStoredEvent(env,key);
+ if(!event)throw feedFault('event_payload_unreadable');
+ return {kind:'legacy',key,id:event.id==null?'':String(event.id),time:feedStamp(event.at),event};
+}
+async function listLegacy(env,afterKey){
+ try{
+  return await env.BUCKET.list({prefix:LEGACY_PREFIX,limit:FEED_WINDOW,...(afterKey?{startAfter:afterKey}:{})});
+ }catch{throw feedFault('event_publication_unavailable');}
+}
+function shapePage(events,shape){
+ const list=events.filter(Boolean);
+ if(typeof shape==='function')shape(list);
+ return list;
+}
+async function readAfterPage(db,env,after,shape){
+ const head=await selectHead(db),rows=await fetchAfter(db,after),events=[];
+ for(const row of rows){
+  const item=indexItem(row);
+  const event=indexedEvent(await readStoredEvent(env,item.key),item);
+  if(!event)return {events:shapePage(events,shape),cursor:null,head:{seq:head},incomplete:true};
+  events.push(event);
+ }
+ return {events:shapePage(events,shape),cursor:null,head:{seq:head},incomplete:false};
+}
+export async function recentWatchlistPayloadKeys(env){
+ let verdict;
+ try{verdict=await readPublicationSchema(env);}catch{return [];}
+ if(verdict!=='active'||!env?.DB)return [];
+ try{
+  const result=await env.DB.prepare("SELECT payload_key FROM event_publication WHERE type='watchlist' ORDER BY seq DESC LIMIT 100").all();
+  return (result?.results||[]).map(row=>row.payload_key).filter(key=>typeof key==='string');
+ }catch{return [];}
+}
+export async function readMergedEventPage(env,{cursor=null,after=null,shape=null}={}){
+ let verdict;
+ try{verdict=await readPublicationSchema(env);}catch(error){
+  if(error?.code==='event_publication_schema_unreadable'||error?.code==='event_publication_schema_invalid')throw feedFault('event_publication_unavailable');
+  throw error;
+ }
+ if(verdict!=='active')return null;
+ const db=publicationSession(env);
+ if(after!=null&&after!==''){
+  if(!/^\d+$/.test(String(after))||Number(after)>Number.MAX_SAFE_INTEGER)throw feedFault('invalid_cursor');
+  return readAfterPage(db,env,Number(after),shape);
+ }
+ const state=decodeFeedCursor(cursor);
+ let indexBefore=state.s,legacyAfter=state.l,indexDone=false,legacyDone=false,extend=null;
+ let indexBuf=[],legacyBuf=[],emitted=[],rounds=0;
+ const head=await selectHead(db);
+ const startLegacy=state.l;
+ let consumedSeq=false;
+ while(emitted.length<FEED_WINDOW&&rounds<FEED_ROUNDS){
+  rounds++;
+  if(extend==='index'||!indexBuf.length&&!indexDone){
+   const rows=await fetchIndex(db,indexBefore);
+   if(rows.length<FEED_WINDOW)indexDone=true;
+   if(rows.length)indexBefore=Number(rows[rows.length-1].seq);
+   const items=rows.map(indexItem);
+   if(extend==='index')indexBuf.push(...items);else indexBuf=items;
+   extend=null;
+  }
+  if(extend==='legacy'||!legacyBuf.length&&!legacyDone){
+   const page=await listLegacy(env,legacyAfter);
+   const objects=page?.objects||[];
+   if(page?.truncated!==true)legacyDone=true;
+   const items=[];
+   for(const object of objects)items.push(await legacyItem(env,object.key));
+   if(extend==='legacy')legacyBuf.push(...items);else legacyBuf=items;
+   extend=null;
+  }
+  const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))]);
+  while(legacyBuf.length&&known.has(legacyBuf[0].id)){legacyAfter=legacyBuf.shift().key;state.l=legacyAfter;}
+  while(emitted.length<FEED_WINDOW){
+   const indexHead=indexBuf[0],legacyHead=legacyBuf[0];
+   if(!indexHead&&!legacyHead)break;
+   const pick=!legacyHead?'index':!indexHead?'legacy':compareFeed(indexHead,legacyHead)<=0?'index':'legacy';
+   const item=pick==='index'?indexHead:legacyHead;
+   const other=pick==='index'?legacyBuf:indexBuf;
+   const otherDone=pick==='index'?legacyDone:indexDone;
+   if(!safeAgainst(item,other,otherDone))break;
+   if(pick==='index'){
+    const event=indexedEvent(await readStoredEvent(env,item.key),item);
+    if(!event)throw feedFault('event_payload_unreadable');
+    emitted.push(event);
+    state.s=item.seq;
+    consumedSeq=true;
+    indexBuf.shift();
+   }else{
+    emitted.push(legacyHead.event);
+    legacyAfter=legacyHead.key;
+    state.l=legacyHead.key;
+    legacyBuf.shift();
+   }
+  }
+  const done=!indexBuf.length&&!legacyBuf.length&&indexDone&&legacyDone;
+  if(emitted.length>=FEED_WINDOW||done)break;
+  if(legacyBuf[0]&&!safeAgainst(legacyBuf[0],indexBuf,indexDone)&&!indexDone){extend='index';continue;}
+  if(indexBuf[0]&&!safeAgainst(indexBuf[0],legacyBuf,legacyDone)&&!legacyDone){extend='legacy';continue;}
+  if(!indexBuf.length&&!indexDone){extend='index';continue;}
+  if(!legacyBuf.length&&!legacyDone){extend='legacy';continue;}
+  break;
+ }
+ const exhausted=!indexBuf.length&&!legacyBuf.length&&indexDone&&legacyDone;
+ const advanced=consumedSeq||state.l!==startLegacy;
+ if(!exhausted&&!advanced&&emitted.length<FEED_WINDOW)throw feedFault('event_publication_unavailable');
+ return {events:shapePage(emitted,shape),cursor:exhausted?null:encodeFeedCursor({s:state.s,l:state.l}),head:{seq:head}};
 }

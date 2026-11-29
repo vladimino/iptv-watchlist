@@ -467,7 +467,8 @@ const removalLookupFilm=film=>{const id=String(film?.id??''),url=String(film?.ur
 // read-apply-compare-and-swap retry of mergeStoredJSON and branches on the `schemaVersion` of the content read in that
 // retry, so a writer that read version 1 before a migration follows version 2 once it lands on a migrated queue.
 const REMOVAL_LOOKUP_REFS_MAX=20;
-const REMOVAL_EVENT_KEY=/^events\/items\/\d{13}-[A-Za-z0-9_-]{1,160}\.json$/;
+// Both key families (ADR 0230 decision 3). The historical repair scan still lists only events/items/; a new-mode reference names events/pub/<id>.json and is accepted before the object exists.
+const REMOVAL_EVENT_KEY=/^(?:events\/items\/\d{13}-[A-Za-z0-9_-]{1,160}|events\/pub\/[A-Za-z0-9_.:-]{1,120})\.json$/;
 const removalQueueV2=queue=>queue?.schemaVersion===2;
 function removalRef(ref){
  const eventKey=String(ref?.eventKey||'');if(!REMOVAL_EVENT_KEY.test(eventKey))return null;
@@ -718,7 +719,7 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
   let event=await loadJSON(env,item.eventKey),issue=null;
   if(event){
    const next=withRemovalRatings(event,{[item.id]:item.rating},item.observedAt);
-   if(next){event=await writeEvent(env,next);summary.written++;}
+   if(next){event=await writeEvent(env,next,item.eventKey);summary.written++;}
    const film=(event?.type==='watchlist'&&Array.isArray(event.removed)?event.removed:[]).find(value=>String(value?.id)===item.id);
    issue=!film?'film_not_in_event':removalRating(film)?null:'event_unrated';
 

@@ -1,0 +1,150 @@
+// AIR-715: merged Events reader (ADR 0230 decisions 4, 7 and 8). Offline sqlite and an in-memory bucket. No production read.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {migrated} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Publication from '../src/event-publication.js';
+
+const M57=fs.readFileSync('migrations/0057_event_publication.sql','utf8');
+const run=(file,text)=>{const result=sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
+const fresh=label=>{const file=migrated(56)+'.'+label;fs.copyFileSync(migrated(56),file);run(file,M57);return file;};
+const AT='2026-11-29T12:26:58.000Z',LATER='2026-11-29T13:00:00.000Z',MID='2026-11-29T12:50:00.000Z';
+const legacyKey=(at,id)=>'events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+id+'.json';
+const pubKey=id=>'events/pub/'+id+'.json';
+const eventOf=(id,at,type='epg')=>({id,type,at,films:1});
+function bucketOf(records){
+ return {async get(key){return records.has(key)?{json:async()=>structuredClone(records.get(key))}:null;},async list({prefix,startAfter,limit=20}){
+  const keys=[...records.keys()].filter(key=>key.startsWith(prefix)&&(!startAfter||key>startAfter)).sort();
+  return {objects:keys.slice(0,limit).map(key=>({key})),truncated:keys.length>limit};
+ }};
+}
+function plant(file,rows,records){
+ for(const row of rows){
+  run(file,`INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('${row.id}','${row.type}','${row.occurred}','${row.published}','${row.key}');`);
+  if(row.event)records.set(row.key,row.event);
+ }
+ return d1Standin(file);
+}
+
+assert.equal(await Publication.readMergedEventPage({DB:d1Standin(migrated(56)),BUCKET:{}}),null,'a schema below 57 leaves the legacy reader');
+await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Error('down');}}}),error=>error.code==='event_publication_unavailable');
+
+{// equal published_at stays in seq order across a page boundary; a legacy row behind the first index window waits
+ const records=new Map(),file=fresh('ties');
+ const rows=[];
+ rows.push({id:'tie-low',type:'epg',occurred:AT,published:MID,key:pubKey('tie-low'),event:eventOf('tie-low',AT)});
+ rows.push({id:'tie-high',type:'epg',occurred:AT,published:MID,key:pubKey('tie-high'),event:eventOf('tie-high',AT)});
+ for(let i=0;i<19;i++)rows.push({id:'n'+i,type:'epg',occurred:AT,published:LATER,key:pubKey('n'+i),event:eventOf('n'+i,AT)});
+ records.set(legacyKey('2026-11-29T12:26:00.000Z','old-legacy'),eventOf('old-legacy','2026-11-29T12:26:00.000Z'));
+ const env={DB:plant(file,rows,records),BUCKET:bucketOf(records)};
+ const first=await Publication.readMergedEventPage(env);
+ assert.equal(first.events.length,20);
+ assert.equal(first.events.at(-1).id,'tie-high');
+ assert.ok(first.events.every(event=>event.id!=='tie-low'&&event.id!=='old-legacy'));
+ assert.equal(first.events[0].at,LATER);
+ assert.equal(first.events[0].occurredAt,AT);
+ assert.equal(first.head.seq,Math.max(...first.events.map(event=>event.seq)));
+ const second=await Publication.readMergedEventPage(env,{cursor:first.cursor});
+ assert.deepEqual(second.events.map(event=>event.id),['tie-low','old-legacy']);
+ assert.equal(second.events[1].seq,undefined);
+ assert.equal(second.cursor,null);
+ const again=await Publication.readMergedEventPage(env,{cursor:first.cursor});
+ assert.deepEqual(again.events.map(event=>event.id),second.events.map(event=>event.id),'the same cursor repeats neither and skips neither');
+}
+
+{// four suppressed legacy windows advance the cursor and emit nothing; the next page keeps the unindexed row
+ const records=new Map(),file=fresh('suppress');
+ const rows=[];
+ for(let i=0;i<80;i++){
+  const id='twin'+String(i).padStart(3,'0');
+  rows.push({id,type:'epg',occurred:AT,published:LATER,key:pubKey(id),event:null});
+  records.set(legacyKey(new Date(Date.parse(LATER)-i*1000).toISOString(),id),eventOf(id,LATER));
+ }
+ records.set(legacyKey('2026-11-29T10:00:00.000Z','kept'),eventOf('kept','2026-11-29T10:00:00.000Z'));
+ const env={DB:plant(file,rows,records),BUCKET:bucketOf(records)};
+ const cursor=Publication.encodeFeedCursor({s:1,l:null});
+ const hidden=await Publication.readMergedEventPage(env,{cursor});
+ assert.deepEqual(hidden.events,[],'a budget spent on indexed legacy rows is progress, not the end');
+ assert.ok(hidden.cursor&&hidden.cursor!==cursor);
+ const next=await Publication.readMergedEventPage(env,{cursor:hidden.cursor});
+ assert.deepEqual(next.events.map(event=>event.id),['kept']);
+}
+
+{// a missing indexed payload is not consumed; ?after stops before it
+ const records=new Map(),file=fresh('missing');
+ const rows=[
+  {id:'good',type:'epg',occurred:AT,published:LATER,key:pubKey('good'),event:eventOf('good',AT)},
+  {id:'gap',type:'epg',occurred:AT,published:MID,key:pubKey('gap'),event:null},
+  {id:'later-seq',type:'epg',occurred:AT,published:AT,key:pubKey('later-seq'),event:eventOf('later-seq',AT)},
+ ];
+ const env={DB:plant(file,rows,records),BUCKET:bucketOf(records)};
+ await assert.rejects(Publication.readMergedEventPage(env),error=>error.code==='event_payload_unreadable');
+ const seqs=(await env.DB.prepare('SELECT seq, id FROM event_publication ORDER BY seq').all()).results;
+ const good=seqs.find(row=>row.id==='good').seq,gap=seqs.find(row=>row.id==='gap').seq;
+ const partial=await Publication.readMergedEventPage(env,{after:0});
+ assert.deepEqual(partial.events.map(event=>event.id),['good']);
+ assert.equal(partial.incomplete,true);
+ assert.ok(partial.events.every(event=>event.seq<gap));
+ const rest=await Publication.readMergedEventPage(env,{after:gap});
+ assert.deepEqual(rest.events.map(event=>event.id),['later-seq']);
+ assert.equal(rest.incomplete,false);
+ assert.equal(partial.head.seq,seqs.at(-1).seq);
+ void good;
+}
+
+{// removal references accept both families; the historical scan still lists only events/items/
+ const source=fs.readFileSync('src/enrichment.js','utf8');
+ assert.match(source,/events\\\/pub\\\/\[A-Za-z0-9_.:-\]\{1,120\}/);
+ assert.match(source,/prefix:'events\/items\/'/);
+ assert.match(source,/linkLegacyRemovalRefs/);
+}
+
+{// the Worker route: absent stays the R2 cursor; active adds head and refuses a bad payload; the recent rating write uses the stable key
+ const records=new Map();
+ const bucket={async get(key){return records.has(key)?{json:async()=>structuredClone(records.get(key)),etag:'e'}:null;},async put(key,value,options){if(options?.onlyIf?.etagDoesNotMatch==='*'&&records.has(key))return null;records.set(key,JSON.parse(value));return {etag:'e'};},async list({prefix,cursor,startAfter,limit=20}){
+  const keys=[...records.keys()].filter(key=>key.startsWith(prefix)&&(!startAfter||key>startAfter)).sort();
+  const offset=startAfter?0:Number(cursor||0);
+  const slice=keys.slice(offset,offset+limit);
+  return {objects:slice.map(key=>({key})),truncated:offset+limit<keys.length,cursor:String(offset+limit)};
+ }};
+ const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,btoa,atob,reviewedTitle:()=>null,EPG_GENERATION_KEY:'epg/generation.json'});
+ vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
+ const file=fresh('route');
+ const db=d1Standin(file);
+ const key=pubKey('epg-1');
+ records.set(key,{id:'epg-1',type:'epg',at:AT,films:1});
+ run(file,`INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('epg-1','epg','${AT}','${LATER}','${key}');`);
+ const env={DB:db,BUCKET:bucket};
+ const response=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);
+ assert.equal(response.status,200);
+ const body=await response.json();
+ assert.equal(body.events[0].id,'epg-1');
+ assert.equal(body.events[0].at,LATER);
+ assert.equal(body.events[0].occurredAt,AT);
+ assert.equal(body.head.seq,body.events[0].seq);
+ const old=await ctx.worker.fetch(new Request('https://site.example/api/events'),{BUCKET:bucket});
+ assert.equal(old.status,200);
+ assert.equal((await old.json()).head,undefined,'no database keeps the legacy page');
+ records.delete(key);
+ const missing=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);
+ assert.equal(missing.status,503);
+ assert.equal((await missing.json()).code,'event_payload_unreadable');
+ records.set(key,{id:'epg-1',type:'epg',at:AT,films:1});
+ const watch=pubKey('watch-1');
+ records.set(watch,{id:'watch-1',type:'watchlist',at:AT,added:[],removed:[{id:'film-1',title:'Film',year:2001}]});
+ run(file,`INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('watch-1','watchlist','${AT}','${LATER}','${watch}');`);
+ await ctx.enrichRecentRemovalRatings(env,{'film-1':4},LATER);
+ assert.equal(records.get(watch).removed[0].rating,4);
+ assert.equal([...records.keys()].filter(item=>item.startsWith('events/items/')).length,0,'the rating stays on the stable key');
+ const catchup=await ctx.worker.fetch(new Request('https://site.example/api/events?after=0'),env);
+ const caught=await catchup.json();
+ assert.equal(catchup.status,200);
+ assert.equal(caught.events[0].id,'epg-1');
+ assert.equal(caught.events[0].seq,body.events[0].seq);
+ assert.equal(caught.events[1].id,'watch-1');
+}
+
+console.log('AIR-715 merged reader: legacy inert, ties, suppressed windows, missing payload, seq catch-up, stable rating key');

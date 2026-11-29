@@ -168,5 +168,5 @@ COMMIT;`);
 assert.notEqual(rolled.status,0);
 assert.equal(sql(atomic,"SELECT COUNT(*) AS n FROM event_publication WHERE id='gone'")[0].n,0,'a failed batch keeps no row');
 
-assert.ok(!fs.readFileSync('build.mjs','utf8').includes('event-publication.js'),'the probe is not in the Worker bundle');
+assert.ok(fs.readFileSync('build.mjs','utf8').includes('event-publication.js'),'the reader and the probe are in the Worker bundle');
 console.log('AIR-714 migration 0057: schema, probe absent/invalid/unreadable, monotone insert, legacy NULL');
