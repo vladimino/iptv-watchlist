@@ -141,6 +141,10 @@ flowchart LR
     journal --> api["GET /api/events<br/>read-only"]
 ```
 
+## Catalog Enrichment user events (AIR-733, proposed)
+
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0232](../adr/0232-catalog-enrichment-episode-report.md) is Proposed and not in force. It keeps the Monitor stream on the same D1 facts and moves the user-visible event to one logical busy episode. A long drain stays quiet in the journal until that episode closes or a warning, error or recovery class changes. No second detector and no hourly report are added.
+
 ## Catalog poster weekly retry: one fact source, three surfaces
 
 The automatic weekly poster retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)) records its operational facts in one R2 object, `epg/catalog-poster-weekly.json` (run status, week, retry time, last summary and a bounded outbox of frozen events). The Monitor stream `catalog_posters`, the footer source `posters` and the Events Log type `catalog_posters` all derive from that object and from nothing else, through the same pure projection, so they cannot disagree. Every read is one object read: no TMDB request, no write, no repair. An absent, unreadable or invalid object is never healthy.

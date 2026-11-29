@@ -256,7 +256,7 @@ Delivery of the batch_v2 terminal Event and of the neutral skipped Events to the
 
 ## Catalog Enrichment run report (`catalog_enrichment`, AIR-700)
 
-One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter).
+One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This is the deployed contract. [ADR 0232](../../adr/0232-catalog-enrichment-episode-report.md) (Proposed, not in force) keeps the same type and the same card, and changes the identity from one tick to one logical episode: routine handover, yield, retry and empty idle or park publish nothing; `failedStatements` stays distinct from `errors`; a gap in the tick outbox makes the totals unknown rather than a short sum; `filmSteps` is not a distinct-Film count. Historical events stay as stored.
 
 | Stored | Badge |
 |---|---|
