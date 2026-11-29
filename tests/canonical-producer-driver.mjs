@@ -1025,61 +1025,95 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('canonical-producer-driver'),'the Workflow bundle scopes the driver');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('canonical-producer-driver'),'the Worker does not name it');
 }
-// 8c. AIR-701: counts.provenance (ADR 0214 D13) is structured metrics, not an outcome count.
+// 8c. AIR-701: counts.provenance (ADR 0214 D13) is structured metrics, not an outcome count (scripted shape tests, supplemental to 8d).
 {
  const prov=over=>({fills:2,refusals:{hold:1,owner_kept:0},...over});
  const withProv=(kind,p)=>({skipped:false,cursor:1,done:true,counts:{...ZERO,[kind]:1,provenance:p},failures:[],stoppedBy:null});
  for(const [kind,outcome] of [['applied','applied'],['noop','noop'],['absent','kept']]){
-  const verdict=D.interpretApply(withProv(kind,prov()));
-  assert.deepEqual([verdict.type,verdict.outcome],['done',outcome]);
-  assert.equal(verdict.provenance.fills,2);
+  assert.deepEqual(D.interpretApply(withProv(kind,prov())),{type:'done',outcome});
  }
-
- assert.equal(D.interpretApply(withProv('already',prov())).type,'stop','an already-applied replay never carries measurements');
- assert.equal(D.interpretApply(withProv('already',{refusals:{}})).type,'stop');
- assert.equal(D.interpretApply(OK('applied')).provenance,undefined,'no provenance key, none reported');
- for(const bad of [null,'x',[],{fills:-1},{fills:1.5},{fills:'1'},{surprise:1},{refusals:[]},{refusals:{hold:-1}},{refusals:{hold:'1'}},{refusals:{constructor:1}},{refusals:JSON.parse('{"__proto__":1}')},{refusals:{unknown_reason:1}},{fills:Number.MAX_SAFE_INTEGER+2}])assert.deepEqual(D.interpretApply(withProv('applied',bad)),{type:'stop',code:'canonical_producer_invalid'},JSON.stringify(bad));
- assert.equal(D.interpretApply({...OK('applied'),counts:{...ZERO,provenance:prov()}}).type,'stop','provenance alone is not an outcome');
- assert.equal(D.interpretApply(withProv('failed',prov())).type,'stop','failed without a failure stays contradictory');
+ const INVALID={type:'stop',code:'canonical_producer_invalid'};
+ for(const bad of [null,'x',[],{fills:-1},{fills:1.5},{fills:'1'},{surprise:1},{refusals:[]},{refusals:{hold:-1}},{refusals:{hold:'1'}},{refusals:{constructor:1}},{refusals:JSON.parse('{"__proto__":1}')},{refusals:{unknown_reason:1}},{fills:Number.MAX_SAFE_INTEGER+2}])assert.deepEqual(D.interpretApply(withProv('applied',bad)),INVALID,JSON.stringify(bad));
+ assert.deepEqual(D.interpretApply(withProv('already',prov())),INVALID,'an already-applied replay never carries measurements');
+ assert.deepEqual(D.interpretApply(withProv('already',{refusals:{}})),INVALID);
+ assert.deepEqual(D.interpretApply({...OK('applied'),counts:{...ZERO,provenance:prov()}}),INVALID,'provenance alone is not an outcome');
+ assert.deepEqual(D.interpretApply(withProv('failed',prov())),{type:'stop',code:'receipt_state_conflict'},'failed without a failure is still a receipt conflict');
  const file=database('open');
- const film=scripted({[ID(1)]:()=>withProv('applied',prov()),[ID(2)]:()=>withProv('noop',prov({fills:0,agreed:3})),[ID(3)]:()=>OK('applied')});
+ const film=scripted({[ID(1)]:()=>withProv('applied',prov()),[ID(2)]:()=>withProv('noop',prov({fills:0,agreed:3}))});
  const out=await runEpgProducerPass(envOf(file),params({film,films:films(4),sliceSize:2}));
  assert.equal(out.state,'complete');
- assert.equal(out.provenance.fills,2);assert.equal(out.provenance.agreed,3);assert.equal(out.provenance.refusals.hold,2);
- assert.equal(out.counts.applied+out.counts.noop+out.counts.kept,4);
- const bad=await runEpgProducerPass(envOf(database('open')),params({film:scripted({[ID(1)]:()=>withProv('applied',{nope:1})}),films:films(4)}));
- assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid']);
+ assert.equal(out.provenance,undefined,'the driver does not aggregate D13 metrics (durable accounting is a separate design)');
 }
 // 8d. AIR-701: the REAL default applier (applyEpgUnits) through runEpgProducerPass under actual provenance modes.
 {
+ const EMPTY8='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ const BASELINE8="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY8+"','"+EMPTY8+"','2026-11-11T09:00:01.000Z');";
  const META=(over={})=>({schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.jpg',url:'https://example.test/m',genres:['g'],peopleVersion:2,payload:{k:'v'},r2Key:null,contentSha256:null,updatedAt:T,...over});
- const real=runtime=>[{id:ID(40),facts:{film:{contractVersion:1,originalTitle:'Title A',source:'tmdb'},metadata:META({runtime}),sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true}}];
+ const real=(runtime,id=ID(40))=>[{id,facts:{film:{contractVersion:1,originalTitle:'Title A',source:'tmdb'},metadata:META({runtime}),sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true}}];
  const control=(file,mode,revision)=>assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='"+mode+"',revision="+revision+",updated_at='"+T+"',updated_by='test'").status,0);
  const at=ms=>new Date(Date.parse(T)+ms).toISOString();
  const pass=(file,gen,runtime,ms,over={})=>runEpgProducerPass(envOf(file),{...params({films:real(runtime),sliceSize:2,sourceGeneration:gen,runId:'R-'+gen,at:at(ms),now:mkNow(at(ms))}),appliers:{},...over});
- const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
- const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
+ const receipts=file=>rows(file,'SELECT request_id,operation,target_id,state,applied_revision FROM canonical_write_receipt ORDER BY request_id');
+ const revisions=file=>rows(file,'SELECT id,revision FROM canonical_revision WHERE kind="film" ORDER BY id');
+ const fresh=(file,gen)=>readCanonicalFreshness(envOf(file),{publishedGeneration:gen});
  const file=database('open');
- assert.equal(sqlite(file,BASELINE).status,0);
- const off=await pass(file,'gen-1',100,0);
- assert.equal(off.state,'complete');assert.equal(off.provenance,undefined,'mode off: the writer reports no per-field metrics');
- control(file,'enforce',2);
- const enforced=await pass(file,'gen-2',101,60000);
- assert.equal(enforced.state,'complete','a valid nested provenance reply is not canonical_producer_invalid');
- assert.equal(enforced.counts.applied,1);assert.equal(enforced.provenance.replacements,1);assert.equal(enforced.provenance.history,1);
+ assert.equal(sqlite(file,BASELINE8).status,0);
  const seen=[];
  const spy=async(env,args)=>{const reply=await applyEpgUnits(env,args);seen.push(reply);return reply;};
- assert.equal((await pass(file,'gen-2b',102,90000,{films:real(101),appliers:{film:spy}})).provenance?.replacements??0,0,'the same value again is a plain no-op');
+ const off=await pass(file,'gen-1',100,0);
+ assert.equal(off.state,'complete','mode off');
+ control(file,'enforce',2);
+ const enforced=await pass(file,'gen-2',101,60000,{appliers:{film:spy}});
+ assert.equal(enforced.state,'complete','a valid nested provenance reply is not canonical_producer_invalid');
+ assert.equal(enforced.counts.applied,1);
+ // the original defect: the real reply holds a nested provenance object that the old integer-only rule rejected
+ const reply=seen.at(-1);
+ assert.equal(reply.counts.provenance.replacements,1);assert.equal(reply.counts.provenance.history,1);
+ assert.ok(!Object.values(reply.counts).every(Number.isInteger),'the real reply is not integer-only');
+ assert.deepEqual(rows(file,"SELECT pass_state,source_generation,applied_generation FROM canonical_producer_run WHERE run_key='epg:R-gen-2'").map(row=>[row.pass_state,row.source_generation,row.applied_generation]),[['passed','gen-2','gen-2']],'exact source = applied generation');
+ assert.equal((await fresh(file,'gen-2')).freshness,'current','the enforced pass itself is current');
+ // the SAME run and generation again: already complete, nothing moves
+ const receiptsBefore=receipts(file),revisionsBefore=revisions(file),seenBefore=seen.length;
+ const again=await pass(file,'gen-2',101,60000,{appliers:{film:spy}});
+ assert.equal(again.state,'already_complete');
+ assert.equal(seen.length,seenBefore,'the applier is not called again');
+ assert.deepEqual(receipts(file),receiptsBefore,'identical receipt identities, states and count');
+ assert.deepEqual(revisions(file),revisionsBefore,'no revision moves');
+ assert.equal((await fresh(file,'gen-2')).freshness,'current');
+ // resume at a durable boundary: a pass killed after its first slice continues with the same run and applies the rest once
+ const two=[...real(110,ID(50)),...real(111,ID(51))];
+ let killed=false;
+ const killing=async(env,args)=>{if(args.plan.units[0].id===ID(51)&&!killed){killed=true;throw Object.assign(new Error('x'),{code:'film_person_held'});}return applyEpgUnits(env,args);};
+ const partial=await pass(file,'gen-3',0,120000,{films:two,sliceSize:1,appliers:{film:killing}});
+ assert.notEqual(partial.state,'complete','the first run stops at a durable boundary');
+ const resumed=await pass(file,'gen-3',0,120000,{films:two,sliceSize:1,appliers:{film:spy}});
+ assert.equal(resumed.state,'complete','resumed with the same pass');
+ assert.deepEqual(receipts(file).filter(row=>row.target_id===ID(50)).length,1,'the unit before the boundary is not applied twice');
+ // hold (the other real D11 mode there is; there is no observe mode)
  control(file,'hold',3);
- const held=await pass(file,'gen-3',102,120000);
+ const held=await pass(file,'gen-4',102,180000,{appliers:{film:spy}});
  assert.equal(held.state,'complete','hold');
- // the original defect: the real reply carries a nested provenance object that the old integer-only rule rejected
- const withMetrics=await pass(file,'gen-3b',103,150000,{films:real(103),appliers:{film:spy}});
- assert.equal(withMetrics.state,'complete');
- assert.ok(seen.some(reply=>reply.counts.provenance&&typeof reply.counts.provenance==='object'&&!Object.values(reply.counts).every(Number.isInteger)),'a real reply holds a nested provenance object');
- assert.deepEqual(rows(file,"SELECT pass_state,source_generation,applied_generation FROM canonical_producer_run WHERE run_key='epg:R-gen-3b'").map(row=>[row.pass_state,row.source_generation,row.applied_generation]),[['passed','gen-3b','gen-3b']],'durable progress: exact source = applied generation');
- assert.ok(rows(file,'SELECT COUNT(*) AS n FROM canonical_write_receipt')[0].n>=2,'real receipts exist');
- const bad=await pass(file,'gen-4',104,200000,{films:real(104),appliers:{film:async(env,args)=>{const reply=await applyEpgUnits(env,args);return {...reply,counts:{...reply.counts,provenance:{surprise:1}}};}}});
- assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid'],'malformed provenance from the real applier fails closed');
+ // refusal-only verified noop through the driver: a declared write attributes the runtime, the undeclared EPG value that differs is refused in a no-op pre-plan
+ const nf=database('open');
+ assert.equal(sqlite(nf,BASELINE8).status,0);
+ const first=await pass(nf,'gen-5',100,0,{films:real(100,ID(60)),appliers:{film:spy}});
+ assert.equal(first.state,'complete');
+ control(nf,'enforce',2);
+ sqlite(nf,"INSERT INTO film_external_id VALUES ('"+ID(60)+"','tmdb','60',1,0,NULL)");
+ const {writeFilmFacts,readFilmSnapshot}=await import(pathToFileURL(path.join(SRC,'canonical-film-writers.js')).href);
+ const env8=envOf(nf);
+ await writeFilmFacts(env8,{id:ID(60),at:at(70000),requestId:'declared-1',expectedRevision:(await readFilmSnapshot(env8,ID(60))).revision,film:{contractVersion:1},metadata:{updatedAt:at(70000),runtime:99,declared:{runtime:{source:'tmdb',anchor:{scheme:'tmdb',value:'60'},observedAt:at(70000),agreedAnchorDigest:null}}},requireExisting:true});
+ const noopReceipts=receipts(nf),noopRevisions=revisions(nf);
+ const refused=await pass(nf,'gen-6',123,360000,{films:real(123,ID(60)),appliers:{film:spy}});
+ assert.equal(refused.state,'complete');
+ const noopReply=seen.at(-1);
+ assert.deepEqual([noopReply.counts.noop,noopReply.counts.applied],[1,0],'a refusal-only unit is a no-op');
+ assert.ok(noopReply.counts.provenance.refusals.attributed_kept>=1,'the real refusal metric: '+JSON.stringify(noopReply.counts.provenance));
+ assert.deepEqual(receipts(nf).filter(row=>row.target_id===ID(60)).length,noopReceipts.filter(row=>row.target_id===ID(60)).length,'no receipt for the no-op');
+ assert.deepEqual(revisions(nf),noopRevisions,'no mutation');
+ assert.equal((await fresh(nf,'gen-6')).freshness,'current');
+ // fault injection (NOT a naturally malformed real reply): provenance the driver must not believe
+ const bad=await pass(file,'gen-7',104,420000,{films:real(104),appliers:{film:async(env,args)=>{const result=await applyEpgUnits(env,args);return {...result,counts:{...result.counts,provenance:{surprise:1}}};}}});
+ assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid'],'malformed provenance fails closed (fault injection)');
 }
 console.log('canonical-producer-driver: ok');

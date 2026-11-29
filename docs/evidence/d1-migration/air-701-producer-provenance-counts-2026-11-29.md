@@ -3,9 +3,14 @@
 Offline evidence only; it is not a production RCA.
 
 - Defect: `applyEpgUnits` returns `counts.provenance` (structured object, ADR 0214 D13) while `interpretApply` required every `counts` value to be a non-negative integer, so a valid reply stopped the pass with `canonical_producer_invalid` under provenance `enforce`.
-- Fix: `interpretApply` separates `counts.provenance`, validates it strictly and returns it beside the outcome; outcome counters keep the exactly-one-outcome rule. Malformed provenance, unknown keys and contradictory outcomes still fail closed.
-- Regression: `tests/canonical-producer-driver.mjs` block 8c (applied, noop, kept; malformed shapes; aggregation across slices (scripted appliers, not the real applier); stop on malformed provenance).
-- Not changed: schema, flags, retry/recovery classes, durable storage of the metrics.
-
-- Real-applier regression: block 8d of `tests/canonical-producer-driver.mjs` runs the default `applyEpgUnits` through `runEpgProducerPass` on the real migration chain with the receipt baseline, in modes off, enforce and hold (there is no observe mode). It asserts a complete pass with exact source = applied generation, real receipts, no duplicate receipt on replay of the same pass, a nested real reply that the old integer-only rule rejects, and fail-closed on malformed provenance from the real applier. A refusal-only verified noop through the driver is not yet covered there (the applier-level case is in `tests/canonical-epg-producer.mjs`).
-- Still open: durable replay-safe D13 accounting (owner decision), a forced cap-flush regression.
+- Fix (validation slice): `interpretApply` separates `counts.provenance` and validates it strictly against the D13 vocabulary (metric names of `provenanceCounts`, seven refusal reasons, safe non-negative integers; unknown or reserved keys and provenance beside `already` are `canonical_producer_invalid`). Outcome counters keep the exactly-one-outcome rule. The driver ignores the metrics: no aggregation, no storage.
+- Real-applier regression, `tests/canonical-producer-driver.mjs` block 8d: the default `applyEpgUnits` through `runEpgProducerPass` on the real migration chain with the receipt baseline.
+  - off, enforce and hold (no observe mode exists);
+  - enforce applies a real replacement with history; the captured real reply holds a nested provenance object that the old integer-only rule rejects; the pass completes with source = applied generation and `readCanonicalFreshness` is `current`;
+  - the same run and generation again returns `already_complete`, the applier is not called, receipts and revisions are identical;
+  - a pass stopped at a durable boundary resumes with the same pass and does not apply the earlier unit twice;
+  - a real refusal-only noop (declared write attributes the runtime, EPG value refused, `attributed_kept` measured): no receipt, no mutation, pass current;
+  - malformed provenance injected after the real applier is fault injection, not a naturally malformed reply, and fails closed.
+- Block 8c: scripted shape tests, supplemental.
+- Not delivered: durable, replay-safe D13 accounting (writer-commit/cursor-commit gap, retry and reconcile consumers, outcome and admin surface). It needs an owner scope decision and a separate tracked design.
+- Not changed: schema, flags, retry or recovery classes, the stopped generation, production.
