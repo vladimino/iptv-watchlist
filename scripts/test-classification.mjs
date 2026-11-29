@@ -1082,6 +1082,9 @@ export const FILES={
  "epg-trace-boundaries.mjs": {
   "suite": "core"
  },
+ "event-feed.mjs": {
+  "suite": "core"
+ },
  "events-pagination-ui.mjs": {
   "suite": "core"
  },

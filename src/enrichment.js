@@ -467,7 +467,8 @@ const removalLookupFilm=film=>{const id=String(film?.id??''),url=String(film?.ur
 // read-apply-compare-and-swap retry of mergeStoredJSON and branches on the `schemaVersion` of the content read in that
 // retry, so a writer that read version 1 before a migration follows version 2 once it lands on a migrated queue.
 const REMOVAL_LOOKUP_REFS_MAX=20;
-const REMOVAL_EVENT_KEY=/^events\/items\/\d{13}-[A-Za-z0-9_-]{1,160}\.json$/;
+// Both key families (ADR 0230 decision 3). The historical repair scan still lists only events/items/; a new-mode reference names events/pub/<id>.json and is accepted before the object exists.
+const REMOVAL_EVENT_KEY=/^(?:events\/items\/\d{13}-[A-Za-z0-9_-]{1,160}|events\/pub\/[A-Za-z0-9_.:-]{1,120})\.json$/;
 const removalQueueV2=queue=>queue?.schemaVersion===2;
 function removalRef(ref){
  const eventKey=String(ref?.eventKey||'');if(!REMOVAL_EVENT_KEY.test(eventKey))return null;
@@ -700,7 +701,7 @@ async function linkLegacyRemovalRefs(env,{limit=LEGACY_LINK_PAGE,now=Date.now()}
 // e.g. a commit that never wrote it), `film_not_in_event` or `event_unrated`. Work is taken least recently checked
 // first, so references that never resolve cannot starve later ones; `checkedBefore` skips references already checked
 // since that time (one ratings run visits each reference once).
-const REMOVAL_REF_ISSUES=['event_missing','film_not_in_event','event_unrated'];
+const REMOVAL_REF_ISSUES=['event_missing','film_not_in_event','event_unrated','event_identity'];
 async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBefore=null,onPlan=null}={}){
  const at=new Date(now).toISOString(),summary={written:0,resolved:0,waiting:0,mismatched:0,left:0};
  const queue=await loadJSON(env,REMOVAL_LOOKUP_KEY);
@@ -716,13 +717,29 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
  if(onPlan&&work.length)await onPlan(work.slice(0,limit).map(item=>({id:item.id,eventKey:item.eventKey,rating:item.rating})));
  for(const item of work.slice(0,limit)){
   let event=await loadJSON(env,item.eventKey),issue=null;
-  if(event){
-   const next=withRemovalRatings(event,{[item.id]:item.rating},item.observedAt);
-   if(next){event=await writeEvent(env,next);summary.written++;}
-   const film=(event?.type==='watchlist'&&Array.isArray(event.removed)?event.removed:[]).find(value=>String(value?.id)===item.id);
-   issue=!film?'film_not_in_event':removalRating(film)?null:'event_unrated';
-
-  }else issue='event_missing';
+  const expected=removalExpectedIdentity(item.eventKey);
+  if(!event)issue='event_missing';
+  else if(expected&&!sameRemovalIdentity(event,expected)){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
+  else{
+   const row=expected?await publicationRowForRemoval(env,expected.id):null;
+   if(row?.unreadable)issue='event_missing';
+   else if(row&&(String(row.type)!==expected.type||String(row.payload_key)!==item.eventKey)){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
+   else{
+    const next=withRemovalRatings(event,{[item.id]:item.rating},item.observedAt);
+    if(next){
+     try{event=await writeEvent(env,next,item.eventKey,expected);summary.written++;}
+     catch(error){
+      if(error?.code==='event_missing')issue='event_missing';
+      else if(error?.code==='event_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
+      else throw error;
+     }
+    }
+    if(!issue){
+     const film=(event?.type==='watchlist'&&Array.isArray(event.removed)?event.removed:[]).find(value=>String(value?.id)===item.id);
+     issue=!film?'film_not_in_event':removalRating(film)?null:'event_unrated';
+    }
+   }
+  }
   await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{
    const ref=removalQueueV2(q)?(q.films[item.id]?.refs||[]).find(value=>value.eventKey===item.eventKey):null;
    if(!ref||ref.resolved===true)return null;
