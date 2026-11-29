@@ -163,25 +163,22 @@ sequenceDiagram
 A caller that disappears after the receipt blocks the runner for about 3 minutes, not a whole runner lease (15 minutes when this was designed, 12 since AIR-588), and the next start recovers the abandoned run through the existing `recovered_stale_lease` path. The synchronous start, the keyed synchronous start and `dryRun` stay for the transition. Offline cost (see [the evidence](../evidence/prediction/air-573-deferred-start-offline-2026-11-21.md)): the key 0 D1 and 0 R2 operations, the receipt 5 D1 and 4 R2, readback 4 D1 and 2 R2; the preparation is off the caller's path.
 
 
-### Auxiliary state: stage, sources, manifest and outbox ([ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md), Accepted; **production authority is D1 since 24 Nov 2026**)
+### Auxiliary state: stage, sources, manifest and outbox ([ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md), Accepted; D1 is the only authority and the legacy R2 code is retired)
 
-The held stage, the run sources, the persisted manifest and the event outbox have a D1 implementation behind their own marker `prediction_aux_authority` ([AIR-553](https://trello.com/c/ouMIBO00)). **Production authority is D1: the marker reads `d1` at generation 2 since 24 Nov 2026, 08:22:18 UTC** ([cutover evidence](../evidence/prediction/air-554-cutover-2026-11-24.md); migrations `0034` and `0035` were applied on 23 Nov, [P6 evidence](../evidence/prediction/air-554-p6-schema-apply-2026-11-23.md)). The diagram shows the branches and the fail-closed case; the `r2` and `closed` branches are the states before and during the cutover and cannot be reached again from `d1`. The cutover is the separate owner plan [AIR-554](https://trello.com/c/UrS1gflv); see the [runbook](../runbooks/prediction-aux-state-cutover.md) and the [offline evidence](../evidence/prediction/air-553-aux-state-d1-dormant-offline-2026-11-22.md).
+The held stage, the run sources, the persisted manifest and the event outbox live only in D1, behind their own marker `prediction_aux_authority` ([AIR-553](https://trello.com/c/ouMIBO00)). The Worker has **no R2 arm** for these four families: retiring the legacy serving, writing and fallback code was already prescribed by [ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md) and by the single-authority and retire-the-rollback-toolchain principle of [ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md) and was delivered by [AIR-591](https://trello.com/c/4QzVYakE) under the [owner decision](https://trello.com/c/4QzVYakE#comment-6b0bf59a47c94de5fd9ef927). The earlier cutover (marker `d1` at generation 2 since 24 Nov 2026; [cutover evidence](../evidence/prediction/air-554-cutover-2026-11-24.md)) is history; the [retirement evidence](../evidence/prediction/air-591-legacy-aux-r2-retirement-2026-11-29.md) lists what was removed and what stays.
 
 ```mermaid
 flowchart LR
-  req["Runner request or Workflow preparation"] --> marker{"Aux marker read once per request"}
-  marker -->|"r2, or schema older than 34 (before the cutover of 24 Nov 2026; not reachable from d1)"| legacy["R2 objects (legacy branch, frozen pre-cutover image): stage, sources, manifest, stop and start events, event-outbox index"]
-  marker -->|"d1 (production since 24 Nov 2026, generation 2)"| rows["D1 rows: stage and head, source revisions, manifest and pieces, event outbox"]
-  marker -->|"closed (ADR 0196, the window of the cutover, left on 24 Nov 2026)"| shut["Entry refused: prediction_aux_closed. Every R2 put or delete of the four families refused after a fresh marker read. Reads still from R2"]
-  marker -->|"unreadable, partial or unknown"| unavail["prediction_aux_unavailable: fail closed, no R2 read or write"]
-  shut -. "reads only" .-> legacy
-  legacy --> journal[("Events journal in R2")]
-  rows --> journal
+  req["Runner request or Workflow preparation"] --> marker{"Domain marker d1 and aux marker, read once per request"}
+  marker -->|"d1"| rows["D1 rows: stage and head, source revisions, manifest and pieces, event outbox"]
+  marker -->|"closed"| shut["Typed refusal prediction_aux_closed. No R2 access"]
+  marker -->|"r2, missing or invalid marker, schema or table error, binding error, stale generation, domain marker not d1"| unavail["Typed refusal or error prediction_aux_unavailable: fail closed. No R2 access"]
+  rows --> journal[("Events journal in R2: events/items")]
   rows -. "same D1 batch" .-> lease["Runner lease guard and prediction marker"]
-  rows -. "stay in R2" .-> receipts[("Deferred-start receipts in R2")]
+  rows -. "stay in R2" .-> receipts[("Deferred-start receipts and run diagnostics in R2")]
 ```
 
-The marker has three modes ([ADR 0196](../adr/0196-prediction-aux-admission-closed-state.md)): `r2`, `closed` and `d1`, with the chain `r2` → `closed` → `d1` and `closed` → `r2` before an activation. `closed` is the admission close of the cutover: it is not an authority (the R2 objects stay the data and are read), and it refuses every legacy write of the four families, before the entry and again at the object-store PUT, which re-reads the marker fresh. A PUT already past its read cannot be recalled; the cutover bounds that by listings and refuses the flip on any difference (see the [runbook](../runbooks/prediction-aux-state-cutover.md)).
+The marker modes `r2`, `closed` and `d1` and the chain between them ([ADR 0196](../adr/0196-prediction-aux-admission-closed-state.md)) are unchanged in the schema: the Worker serves only `d1`. A request in any other state is refused before it starts (`prediction_aux_closed` for `closed`, `prediction_aux_unavailable` otherwise) or throws the same typed error inside a step; it never reads or writes the legacy R2 objects, and the frozen pre-cutover R2 image is not a fallback. Backup recovery is only an owner-approved roll-forward or D1 recovery.
 
 With the marker at `d1`: every auxiliary write is one D1 batch that asserts the marker generation (and, for run-owned writes, the runner lease with its gate token where one exists); the readiness edit of a deferred run and its manifest rows are one batch; a drain settles a staged row in the same batch as the film's prediction; a part of the manifest is read from the pieces that cover it and verified against per-piece digests; a skipped request without the lease is admitted by one insert on its identity, capped at 256 active pending records. The Events journal and the deferred-start receipts stay R2 objects.
 

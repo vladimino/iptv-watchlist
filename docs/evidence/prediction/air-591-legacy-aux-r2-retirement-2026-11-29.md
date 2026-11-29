@@ -1,0 +1,29 @@
+# AIR-591 retirement of the legacy R2 auxiliary-state code (29 Nov 2026)
+
+Scope: the code-retirement delivery of [AIR-591](https://trello.com/c/4QzVYakE), owner decision "GO, variant A" recorded in the [owner GO comment](https://trello.com/c/4QzVYakE#comment-6b0bf5cae3a3333d14e00f6d). The retirement was already prescribed by [ADR 0194](../../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md) (auxiliary state in D1) and [ADR 0162](../../adr/0162-prediction-d1-only-authority-and-rollback-retirement.md) (D1-only authority, retire the rollback toolchain); no new decision was taken, so no new ADR. Sources: the repository diff, the offline test suite and the build. No production call, no D1 or R2 write, no flag, no Scheduled Task, no migration, no R2 DELETE. The post-merge L0 readbacks are a separate step recorded after the deploy.
+
+## What was removed
+
+The four families are the held stage (`enrichment/batch-stage.json`), the run sources (`enrichment/sources/<runId>.json`), the persisted manifests (`enrichment/batch-manifest/<runId>.json`) and the stop, start and skipped outbox (`enrichment/stop-events/*`, `enrichment/start-events/*`, `enrichment/event-outbox.json`) with its pending index, park, acknowledgement and drain.
+
+- Every R2 arm of these families in `src/enrichment.js`: the serving, writing and fallback arms of the stage merge, the source and manifest save and read, the stop recorder, the skipped recorder and the outbox sweep, together with the helpers, key prefixes and the R2 family gate that only they used. The key router `auxKeyKind` in `loadJSON` and `saveJSON` now sends the three aux keys to D1 only.
+- The marker gate in `src/prediction-aux-d1.js`: `auxD1`, `auxClosed`, `guardR2Write`, the listing identity and `auxFlipRefusal` are replaced by one `requireAuxD1` that returns the authority only for `prediction_aux_authority.mode='d1'`. An `r2`, `closed`, missing or invalid marker, a binding, schema or table error and a stale generation fail closed (`prediction_aux_closed` or `prediction_aux_unavailable`, `prediction_aux_cas` for a moved generation) with no legacy R2 access.
+- Obsolete tooling and its tests: `scripts/prediction-aux-cutover-production.mjs` (the close, import, flip and reopen operator), `scripts/prediction-aux-benchmark.mjs`, `scripts/prediction-aux-p3-benchmark.mjs`, `tests/prediction-aux-cutover-production.mjs`, `tests/prediction-aux-p3-benchmark.mjs`, `tests/prediction-aux-closed.mjs` and `tests/event-outbox.mjs` (the legacy R2 outbox). The four `scripts/test-classification.mjs` entries went with them.
+
+## What was kept, unchanged
+
+- Shared snapshot tooling: `scripts/prediction-aux-d1-import.mjs`, `scripts/prediction-aux-export-convert.mjs`, `scripts/prediction-aux-scope.mjs` and their tests, plus the receipts, fences and triggers of migrations 0034 and 0035. They produce and verify historical import proofs; the converter and importer tests now read a frozen synthetic fixture of the legacy objects (`tests/fixtures/prediction-aux-legacy-r2.json`) instead of running the retired Worker path.
+- Behaviour: the commit guard, the domain fence, the source compare-and-swap, the create-only manifest, the stage drain and recovery, the outbox semantics (`stop:<runId>`, `skipped:<requestId>`, states, attempts, quarantine) and skipped registration without a lease. GET and HEAD stay pure.
+- R2 data and objects that are not these families: the Events journal `events/items/*`, versions, sidecars, deferred-start receipts (`enrichment/batch-start/*`) and run diagnostics. Existing legacy objects are left in place; the code never deletes them.
+- No schema change, no migration, no feature flag change.
+
+## Evidence
+
+- `tests/prediction-aux-retirement.mjs` (new, core suite): the real Worker over a sqlite D1 stand-in and a fully traced in-memory R2, with sentinel objects under every legacy key. The whole d1 lifecycle (start, hold, submit, a skipped start, completion, manifest readback, status and Events GET) and six non-d1 states (marker `r2`, marker `closed`, schema v33, marker row missing, an aux table missing, domain authority not d1) plus a stale generation across the start, hold, submit, complete and manifest entrypoints produce no traced GET, HEAD, PUT, LIST or DELETE of a legacy key and leave every sentinel byte-identical; the refusals are typed. A static scan asserts the retired symbols and prefixes are gone from the runtime sources.
+- The pre-cutover harness (`aux:'r2'` worlds that ran the legacy path) was replaced by direct scratch-D1 marker fixtures; the existing D1 assertions of the touched tests were kept, and every R2-based assertion was converted to its D1 equivalent. Failure-injection that targeted R2 puts now targets the equivalent D1 write: a takeover or a fault before the source revision, manifest or outbox batch. One contract difference is visible: with the one guarded batch of the manifest rows and the readiness edit there is no state in which a manifest is stored but not ready, and an unwritable `stop` row makes `complete` answer a retriable 502 instead of completing without a parked record.
+- Resource caps: `tests/prediction-batch-start-budget.mjs` now allows at most 10 R2 calls (was 18) and 30 D1 statements (was 25) for a refused start, because the skipped registration is one D1 row instead of five R2 calls; the measured values are 8 R2 and 27 D1. `tests/projector-window-r2-inventory.mjs` records the lower R2 write-site counts of `src/enrichment.js` (12, 29 and 25 instead of 19, 39 and 34).
+- Coordination with [AIR-630](https://github.com/vladimino/iptv-watchlist/pull/1124): already in `main`; the queue rebuild catalog projection is untouched.
+
+## Not proven here
+
+The post-merge production readbacks (marker `d1`, aux table counts, outbox parity, no legacy R2 access in Worker logs) are L0 observations recorded after the deploy; this document proves the code and offline behaviour only.
