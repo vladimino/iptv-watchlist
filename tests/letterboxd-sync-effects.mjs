@@ -195,4 +195,27 @@ const NOW0=Date.parse('2026-11-21T12:00:00Z');
   const two=await w.retention({env:{},epoch:1},{snapshotId:'x',progress:one.progress});assert.equal(two,'retention:s:394');assert.equal(calls,24+9,'288 + 106 films, 33 slices in all');
  }
 }
+// AIR-734: `done` is logged only after completeEffect stores the receipt. A writer that returned a receipt while the durable completion fails is `failed`, and the effect stays pending.
+{
+ const {db}=open(),env={DB:db};
+ await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
+ const lines=[];
+ const previous=console.log;
+ console.log=line=>{lines.push(String(line));previous(line);};
+ try {
+  const {writers}=deps();
+  const guard=['INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]];
+  const failing={...WatchlistD1,completeEffect:async()=>({ok:false,reason:'unavailable'})};
+  const held=watchlistRepository(failing,{epochGuard:()=>guard,effectWriters:writers});
+  const stopped=await held.drainEffects(ctx(env),{now:1});
+  assert.equal(stopped.drained,false);
+  assert.equal((await pendingOf(env)).some(effect=>effect.effect==='scan_facts'),true,'a failed completion does not ack the effect');
+  assert.ok(lines.some(line=>JSON.parse(line).event==='letterboxd_effect'&&JSON.parse(line).outcome==='failed'));
+  lines.length=0;
+  const repo=watchlistRepository(WatchlistD1,{epochGuard:()=>guard,effectWriters:writers});
+  assert.equal((await repo.drainEffects(ctx(env),{now:2})).drained,true);
+  assert.ok(lines.some(line=>JSON.parse(line).outcome==='done'&&JSON.parse(line).effect==='scan_facts'));
+ } finally { console.log=previous; }
+}
+
 console.log('letterboxd-sync-effects ok');

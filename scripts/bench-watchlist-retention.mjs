@@ -43,6 +43,8 @@ async function scan(label,listed,departed,observedAt,scanId){
 const listed=n=>Array.from({length:n},(_,i)=>({lid:'lid'+(i+1),tmdbId:i+1}));
 await scan('day1 first observation',listed(N),[],'2026-11-17T15:00:00.000Z','run1');
 await scan('day2 unchanged',listed(N),[],'2026-11-18T15:00:00.000Z','run2');
-await scan('day3 +1 -1',listed(N).slice(1).concat([{lid:'lid'+(N+1),tmdbId:N+1}]),['lid1'],'2026-11-19T15:00:00.000Z','run3');
+const day3=listed(N).slice(1).concat([{lid:'lid'+(N+1),tmdbId:N+1}]);
+await scan('day3 +1 -1',day3,['lid1'],'2026-11-19T15:00:00.000Z','run3');
+await scan('day4 +2 -0',day3.concat([{lid:'lid'+(N+2),tmdbId:N+2},{lid:'lid'+(N+3),tmdbId:N+3}]),[],'2026-11-20T15:00:00.000Z','run4');
 
 if(process.env.BENCH_HIST)for(const [k,v] of [...hist].sort((a,b)=>b[1]-a[1]).slice(0,25))console.log(String(v).padStart(5),k);

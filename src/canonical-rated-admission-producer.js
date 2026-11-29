@@ -42,33 +42,110 @@ function sameFilmUntrustedTmdb(parts,tmdb,lidFilm){
  return pool.every(row=>Number(row.trusted)!==1);
 }
 
-export async function resolveExistingRetentionFilm(env,{id,lid,tmdbId}={}){
- const db=database(env);
- if(!db)throw failed('film_person_unavailable');
- const spelled=typeof id==='string'&&id.startsWith('film:')?id:null;
- const letterboxd=spelled?null:(typeof lid==='string'&&LID.test(lid)?lid:null);
- const tmdb=String(tmdbId??'');
- // AIR-532: the typed ids of one Film are read with ONE statement (was up to three); the rows are the same, so the claims below are unchanged.
- const parts=[];
- const marks=[],params=[];
- if(TMDB.test(tmdb)){marks.push("(scheme='tmdb' AND value=?)");params.push(tmdb);}
- if(letterboxd){marks.push("(scheme='letterboxd' AND value=?)");params.push(letterboxd);}
- if(spelled){marks.push('film_id=?');params.push(spelled);}
- if(marks.length){
-  const found=await many(db,'SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE '+marks.join(' OR '),params);
-  parts.push(...found);
- }
- const tmdbClaim=TMDB.test(tmdb)?typedClaim(parts,'tmdb',tmdb):{conflict:false,filmId:null};
- const lidClaim=letterboxd?typedClaim(parts,'letterboxd',letterboxd):{conflict:false,filmId:null};
+// AIR-734: one slice classifies every retention Film from two grouped reads (typed claims, then redirect / Film / retention / revision).
+// The predicates and the order of checks are the ones resolveExistingRetentionFilm and planRetention already used per Film.
+const READ_CHUNK=40;
+const chunksOf=(list,size)=>{const out=[];for(let i=0;i<list.length;i+=size)out.push(list.slice(i,i+size));return out;};
+function retentionKeys(item){
+ const spelled=typeof item?.id==='string'&&item.id.startsWith('film:')?item.id:null;
+ const letterboxd=spelled?null:(typeof item?.lid==='string'&&LID.test(item.lid)?item.lid:null);
+ const tmdb=String(item?.tmdbId??'');
+ return {spelled,letterboxd,tmdb:TMDB.test(tmdb)?tmdb:null};
+}
+function filmIdFromClaims(parts,keys){
+ const tmdbClaim=keys.tmdb?typedClaim(parts,'tmdb',keys.tmdb):{conflict:false,filmId:null};
+ const lidClaim=keys.letterboxd?typedClaim(parts,'letterboxd',keys.letterboxd):{conflict:false,filmId:null};
  if(lidClaim.conflict)throw failed('identity_collision');
  if(tmdbClaim.conflict){
-  if(!sameFilmUntrustedTmdb(parts,tmdb,lidClaim.filmId))throw failed('identity_collision');
+  if(!sameFilmUntrustedTmdb(parts,keys.tmdb,lidClaim.filmId))throw failed('identity_collision');
  }
  else if(tmdbClaim.filmId&&lidClaim.filmId&&tmdbClaim.filmId!==lidClaim.filmId)throw failed('identity_collision');
  let filmId=lidClaim.filmId||tmdbClaim.filmId||null;
- if(spelled){
-  if(filmId&&filmId!==spelled)throw failed('identity_collision');
-  if(!filmId&&await one(db,'SELECT id FROM film WHERE id=?',[spelled]))filmId=spelled;
+ if(keys.spelled&&filmId&&filmId!==keys.spelled)throw failed('identity_collision');
+ return filmId;
+}
+async function externalIdRows(db,items){
+ const rows=[];
+ for(const group of chunksOf(items,READ_CHUNK)){
+  const marks=[],params=[];
+  for(const item of group){
+   const keys=retentionKeys(item);
+   if(keys.tmdb){marks.push("(scheme='tmdb' AND value=?)");params.push(keys.tmdb);}
+   if(keys.letterboxd){marks.push("(scheme='letterboxd' AND value=?)");params.push(keys.letterboxd);}
+   if(keys.spelled){marks.push('film_id=?');params.push(keys.spelled);}
+  }
+  if(marks.length)rows.push(...await many(db,'SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE '+marks.join(' OR '),params));
+ }
+ return rows;
+}
+async function retentionStates(db,ids){
+ const map=new Map();
+ for(const group of chunksOf([...new Set(ids)],READ_CHUNK)){
+  if(!group.length)continue;
+  const sql='WITH ids(id) AS (SELECT ?'+' UNION ALL SELECT ?'.repeat(group.length-1)+') SELECT ids.id AS id,(SELECT 1 FROM film_redirect WHERE from_id=ids.id) AS redirected,(SELECT id FROM film WHERE id=ids.id) AS film,(SELECT COUNT(*) FROM film_retention WHERE film_id=ids.id) AS has_row,(SELECT watchlist FROM film_retention WHERE film_id=ids.id) AS watchlist,(SELECT evidence_json FROM film_retention WHERE film_id=ids.id) AS evidence_json,(SELECT observed_at FROM film_retention WHERE film_id=ids.id) AS observed_at,(SELECT revision FROM canonical_revision WHERE kind=\'film\' AND id=ids.id) AS revision FROM ids';
+  for(const row of await many(db,sql,group))map.set(row.id,row);
+ }
+ return map;
+}
+function retentionPlanFromRow(content,read,watermark){
+ if(read?.redirected)throw failed('film_person_redirect');
+ if(!read?.film)return {id:content.id,revision:0,absent:true,noop:false};
+ const revision=Number(read.revision??0);
+ const row=Number(read.has_row)>0?{watchlist:read.watchlist,evidence_json:read.evidence_json,observed_at:read.observed_at}:null;
+ if(row&&!(content.observedAt>row.observed_at))return {id:content.id,revision,absent:false,noop:true,stale:true};
+ const wm=watermark;
+ if(wm?.present&&wm.observedAt&&new Date(content.observedAt).toISOString()<wm.observedAt)return {id:content.id,revision,absent:false,noop:true,stale:true,watermark:true};
+ const same=!!(row&&Number(row.watchlist)===(content.watchlist?1:0));
+ const noop=wm?.present?same:!!(same&&row.evidence_json===JSON.stringify(content.evidence??{})&&row.observed_at===content.observedAt);
+ return {id:content.id,revision,absent:false,noop,...(noop&&wm?.present?{unchanged:true}:{})};
+}
+async function classifyRetentions(env,items,watermark){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const valid=[],refused=[];
+ for(const item of items||[]){
+  if(typeof item?.watchlist!=='boolean'||!instant(item?.observedAt)){refused.push({item,errorClass:'retention_invalid'});continue;}
+  valid.push(item);
+ }
+ const parts=await externalIdRows(db,valid);
+ const claimed=[];
+ for(const item of valid){
+  try{claimed.push({item,keys:retentionKeys(item),filmId:filmIdFromClaims(parts,retentionKeys(item))});}
+  catch(error){
+   if(CLOSED.has(error?.code))throw error;
+   refused.push({item,errorClass:error?.code||'unclassified'});
+  }
+ }
+ const candidates=[];
+ for(const row of claimed)candidates.push(row.filmId||row.keys.spelled);
+ const states=await retentionStates(db,candidates.filter(Boolean));
+ const decided=[];
+ for(const row of claimed){
+  try{
+   let filmId=row.filmId;
+   if(row.keys.spelled&&!filmId&&states.get(row.keys.spelled)?.film)filmId=row.keys.spelled;
+   if(!filmId){decided.push({item:row.item,absent:true});continue;}
+   const content={id:filmId,watchlist:row.item.watchlist,observedAt:instant(row.item.observedAt),evidence:plain(row.item.evidence)?row.item.evidence:{scanId:row.item.scanId||null}};
+   const plan=retentionPlanFromRow(content,states.get(filmId),watermark);
+   decided.push({item:row.item,content,plan});
+  }catch(error){
+   if(CLOSED.has(error?.code))throw error;
+   refused.push({item:row.item,errorClass:error?.code||'unclassified'});
+  }
+ }
+ return {decided,refused};
+}
+
+export async function resolveExistingRetentionFilm(env,{id,lid,tmdbId}={}){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const item={id,lid,tmdbId};
+ const keys=retentionKeys(item);
+ const parts=await externalIdRows(db,[item]);
+ let filmId=filmIdFromClaims(parts,keys);
+ if(keys.spelled&&!filmId){
+  const states=await retentionStates(db,[keys.spelled]);
+  if(states.get(keys.spelled)?.film)filmId=keys.spelled;
  }
  if(!filmId)return null;
  const held=await one(db,'SELECT (SELECT 1 FROM film_redirect WHERE from_id=?) AS redirected,(SELECT id FROM film WHERE id=?) AS film',[filmId,filmId]);
@@ -113,23 +190,12 @@ async function planAdmission(env,input){
 async function planRetention(env,input,{watermark}={}){
  const content=retentionContent(input);
  const db=database(env);
- // ONE statement for the redirect, the Film row, the stored retention row and the revision (was four reads), same rows and same order of checks.
- const read=await one(db,"SELECT (SELECT 1 FROM film_redirect WHERE from_id=?) AS redirected,(SELECT id FROM film WHERE id=?) AS film,(SELECT COUNT(*) FROM film_retention WHERE film_id=?) AS has_row,(SELECT watchlist FROM film_retention WHERE film_id=?) AS watchlist,(SELECT evidence_json FROM film_retention WHERE film_id=?) AS evidence_json,(SELECT observed_at FROM film_retention WHERE film_id=?) AS observed_at,(SELECT revision FROM canonical_revision WHERE kind='film' AND id=?) AS revision",[content.id,content.id,content.id,content.id,content.id,content.id,content.id]);
- if(read?.redirected)throw failed('film_person_redirect');
- if(!read?.film)return {id:content.id,revision:0,absent:true,noop:false};
- const revision=Number(read.revision??0);
- const row=Number(read.has_row)>0?{watchlist:read.watchlist,evidence_json:read.evidence_json,observed_at:read.observed_at}:null;
- if(row&&!(content.observedAt>row.observed_at))return {id:content.id,revision,absent:false,noop:true,stale:true};
+ // Same columns as the grouped slice read (AIR-734): redirect, Film, retention row, revision. One statement.
+ const states=await retentionStates(db,[content.id]);
  const wm=watermark??await readRetentionWatermark(env);
- // An observation older than the newest admitted scan is stale for every Film: a complete scan observes every listed Film. This is what orders a late contradictory
- // observation against a later unchanged confirmation, which `film_retention.observed_at` (the start of the state) cannot.
- if(wm.present&&wm.observedAt&&new Date(content.observedAt).toISOString()<wm.observedAt)return {id:content.id,revision,absent:false,noop:true,stale:true,watermark:true};
- const same=!!(row&&Number(row.watchlist)===(content.watchlist?1:0));
- // AIR-532 (ADR 0173, owner decision of 18 Nov 2026): with the watermark present, a scan that repeats the stored boolean writes nothing (no receipt, no batch, no revision) and
- // `observed_at` stays the start of the state. Without the watermark table (schema below 25) nothing could order a late observation, so the previous rule stays: only an
- // identical row is a no-op and every newer scan rewrites `observed_at`.
- const noop=wm.present?same:!!(same&&row.evidence_json===JSON.stringify(content.evidence??{})&&row.observed_at===content.observedAt);
- return {id:content.id,revision,absent:false,noop,...(noop&&wm.present?{unchanged:true}:{})};
+ // AIR-532 (ADR 0173): with the watermark present, a scan that repeats the stored boolean writes nothing. An observation older than the
+ // row, or older than the newest admitted scan, is stale. Without the watermark table the previous identical-row rule stays.
+ return retentionPlanFromRow(content,states.get(content.id),wm);
 }
 
 function kindOperation(operation,{replan,now=()=>new Date().toISOString()}={}){
@@ -287,7 +353,7 @@ export function ratedAdmissionRegistry(env,{intent=[],now}={}){
  return operationRegistry(ratedAdmissionOperations({replan,now:nowFn}));
 }
 
-export async function planRatedAdmissionIntent(env,{event,admissions=[],retentions=[],now}={}){
+export async function planRatedAdmissionIntent(env,{event,admissions=[],retentions=[],now,watermark}={}){
  const nowFn=clockOf(now);
  const origin=RATED_ADMISSION_ORIGIN;
  const units=[],refused=[],absent=[];
@@ -308,24 +374,24 @@ export async function planRatedAdmissionIntent(env,{event,admissions=[],retentio
   const requestId=await producerRequestId({origin,operation:FILM_ADMISSION_OPERATION,event:ev,target,digest});
   units.push({requestId,operation:FILM_ADMISSION_OPERATION,origin,event:ev,target,input});
  }
- for(const item of retentions){
-  if(typeof item?.watchlist!=='boolean'||!instant(item?.observedAt)){refused.push({lid:item?.lid||item?.id,errorClass:'retention_invalid',preflight:true});continue;}
-  let id=null;
-  try{id=await resolveExistingRetentionFilm(env,item);}
-  catch(error){
-   if(CLOSED.has(error?.code))throw error;
-   refused.push({lid:item?.lid||item?.id,errorClass:error?.code||'unclassified',preflight:true});
-   continue;
-  }
-  if(!id){absent.push(item?.lid||item?.id||null);continue;}
-  const input={id,watchlist:item.watchlist,observedAt:instant(item.observedAt),evidence:plain(item.evidence)?item.evidence:{scanId:item.scanId||null},at:nowFn()};
+ const wm=watermark??await readRetentionWatermark(env);
+ const classified=await classifyRetentions(env,retentions,wm);
+ const noops=[];
+ const recovery=[];
+ for(const item of classified.refused)refused.push({lid:item.item?.lid||item.item?.id,errorClass:item.errorClass,preflight:true});
+ for(const row of classified.decided){
+  if(row.absent||row.plan?.absent){absent.push(row.item?.lid||row.item?.id||null);continue;}
+  const input={id:row.content.id,watchlist:row.content.watchlist,observedAt:row.content.observedAt,evidence:row.content.evidence,at:nowFn()};
   const digest=await retentionDigest(input);
-  const target={kind:'film',id};
-  const ev=String(event||'')+':retention:'+id;
+  const target={kind:'film',id:row.content.id};
+  const ev=String(event||'')+':retention:'+row.content.id;
   const requestId=await producerRequestId({origin,operation:FILM_RETENTION_OPERATION,event:ev,target,digest});
-  units.push({requestId,operation:FILM_RETENTION_OPERATION,origin,event:ev,target,input});
+  const unit={requestId,operation:FILM_RETENTION_OPERATION,origin,event:ev,target,input};
+  // A no-op is not applied (no per-Film plan, no receipt, no write). Its request identity stays available to inline reconcile: a restarted slice has no carried intent, and a due receipt for this same event is settled from this input (content unproven, or superseded) instead of `producer_replan_unavailable`.
+  if(row.plan?.noop){noops.push(row.plan.id);recovery.push(unit);continue;}
+  units.push(unit);
  }
- return {units,refused,absent};
+ return {units,refused,absent,noops,recovery};
 }
 
 export async function applyRatedAdmissionRetention(env,{event,admissions=[],retentions=[],intent:previousIntent=[],now,policy=RETRY_POLICY,limit=UNIT_CAP}={}){
@@ -343,10 +409,10 @@ export async function applyRatedAdmissionRetention(env,{event,admissions=[],rete
  const scanTimes=(retentions||[]).map(item=>instant(item?.observedAt)).filter(Boolean).map(value=>new Date(value).toISOString());
  const scanAt=scanTimes.length?scanTimes.reduce((a,b)=>a>b?a:b):null;
  if(wm.present&&scanAt&&(!wm.observedAt||scanAt>wm.observedAt))wm=await advanceRetentionWatermark(env,{observedAt:scanAt,at:nowFn()});
- const planned=await planRatedAdmissionIntent(env,{event,admissions:(admissions||[]).slice(0,room),retentions:(retentions||[]).slice(0,room),now:nowFn});
+ const planned=await planRatedAdmissionIntent(env,{event,admissions:(admissions||[]).slice(0,room),retentions:(retentions||[]).slice(0,room),now:nowFn,watermark:wm});
  const intent=mergeRatedAdmissionIntent(retry,planned.units).slice(0,cap);
  const deferred=[];
- const counts={applied:0,noop:0,skipped:0,failed:0,absent:planned.absent.length,unknown:0,preflightFailed:planned.refused.filter(item=>item.preflight).length,refused:planned.refused.length};
+ const counts={applied:0,noop:(planned.noops||[]).length,skipped:0,failed:0,absent:planned.absent.length,unknown:0,preflightFailed:planned.refused.filter(item=>item.preflight).length,refused:planned.refused.length};
  const outcomes=[];
  const applyOf={
   [FILM_ADMISSION_OPERATION]:(input,ev)=>applyAdmission(env,{origin,event:ev,input,replan:async()=>input,now:nowFn,policy,routeOpen:true}),
@@ -372,7 +438,8 @@ export async function applyRatedAdmissionRetention(env,{event,admissions=[],rete
  }
  const failedReq=new Set(outcomes.filter(item=>item.state==='failed'||item.state==='unknown').map(item=>item.requestId));
  const carry=mergeRatedAdmissionIntent(intent.filter(unit=>failedReq.has(unit.requestId)),deferred);
- const operations=ratedAdmissionRegistry(env,{intent:mergeRatedAdmissionIntent(intent,deferred),now:nowFn});
+ for(const unit of planned.recovery||[])outcomes.push({kind:unit.operation,id:unit.target.id,state:'noop',requestId:unit.requestId,receipted:false});
+ const operations=ratedAdmissionRegistry(env,{intent:mergeRatedAdmissionIntent(mergeRatedAdmissionIntent(intent,deferred),planned.recovery||[]),now:nowFn});
  let reconciled={considered:0};
  try{reconciled=await reconcileOwnOrigin(env,{origin,operations,now:nowFn,policy,limit:INLINE_RECONCILE_LIMIT});}catch(error){if(CLOSED.has(error?.code))throw error;counts.failed++;}
  const incomplete=counts.failed>0||counts.unknown>0||counts.preflightFailed>0||counts.refused>0||deferred.length>0;

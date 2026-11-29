@@ -37,20 +37,25 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
         const writer = effectWriters[next.effect];
         if (typeof writer !== 'function') return {drained: false, code: 'effect_writer_absent'};
         let receipt;
+        const started = Date.now();
         try { receipt = await writer(ctx, next); } catch { receipt = null; }
-        // A long effect (the retention of a list larger than one call) answers its RESUME POINT instead of a receipt: it is kept on the pending row, and the loop continues from it while the writer says there is more.
+        // One aggregate line per effect attempt, after the durable write of this attempt. `done` means completeEffect stored the receipt; `resume` means the cursor was stored; `failed` means the writer or that write did not stick. The line covers every pending effect, including `membership` when that effect is on the snapshot. No film ids and no payloads.
+        const logEffect = outcome => { try { console.log(JSON.stringify({event: 'letterboxd_effect', effect: next.effect, version: next.version ?? null, ms: Date.now() - started, outcome})); } catch { /* logging must not change the drain */ } };
         if (receipt && typeof receipt === 'object' && typeof receipt.progress === 'string' && receipt.progress) {
           const kept = await WatchlistD1.recordEffectAttempt(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, progress: receipt.progress}, {now, guards: g}).catch(() => null);
-          if (!kept?.ok) return {drained: false, code: 'effect_failed'};
+          if (!kept?.ok) { logEffect('failed'); return {drained: false, code: 'effect_failed'}; }
+          logEffect(receipt.more === true ? 'resume' : 'failed');
           if (receipt.more === true) continue;
           return {drained: false, code: 'effect_failed'};
         }
         if (typeof receipt !== 'string' || !receipt) {
           await WatchlistD1.recordEffectAttempt(ctx.env, next, {now, guards: g}).catch(() => null);
+          logEffect('failed');
           return {drained: false, code: 'effect_failed'};
         }
         const done = await WatchlistD1.completeEffect(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, receipt}, {now, guards: g});
-        if (!done.ok) return {drained: false, code: done.reason === 'out_of_order' ? 'effect_out_of_order' : 'effect_unavailable'};
+        if (!done.ok) { logEffect('failed'); return {drained: false, code: done.reason === 'out_of_order' ? 'effect_out_of_order' : 'effect_unavailable'}; }
+        logEffect('done');
       }
       return {drained: false, code: 'effects_backlog'};
     },

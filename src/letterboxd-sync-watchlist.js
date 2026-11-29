@@ -77,8 +77,14 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
     // a check that was merely attempted (`counts.checked`) while the same rows stay due proves nothing and ends it with `no_progress`.
     async continueAdmission(ctx) {
       if (!repository || typeof repository.admitNew !== 'function') return {more: false, reason: 'repository_absent', resolved: 0, terminal: 0, pending: null, counts: null};
+      const admittedAt = Date.now();
       const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
-      if (typeof repository.reconcileMembership === 'function') await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => null);
+      try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'admission', ms: Date.now() - admittedAt, outcome: out?.error ? 'failed' : 'done'})); } catch { /* the step result is unchanged */ }
+      if (typeof repository.reconcileMembership === 'function') {
+        const reconciledAt = Date.now();
+        const reconciled = await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => 'failed');
+        try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'membership_reconcile', ms: Date.now() - reconciledAt, outcome: reconciled === 'failed' ? 'failed' : 'done'})); } catch { /* the slot outcome is unchanged */ }
+      }
       const counts = out?.counts && typeof out.counts === 'object' ? out.counts : null;
       const resolved = Number(out?.resolved) || 0, terminal = Number(out?.terminal) || 0;
       const pending = Number.isFinite(out?.pending) ? out.pending : null;
@@ -118,9 +124,18 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       if (committed.outcome === 'committed' && typeof repository.drainEffects === 'function') facts = await repository.drainEffects(ctx, {now: ctx.now(), only: ['scan_facts']}).catch(() => ({drained: false, code: 'effects_failed'}));
       // Admission of new ids is a separate, bounded, deduplicated step: its failure never undoes the committed snapshot (decision 5).
       let admission = null;
-      if (typeof repository.admitNew === 'function') admission = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
+      if (typeof repository.admitNew === 'function') {
+        const admittedAt = Date.now();
+        admission = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
+        try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'admission', ms: Date.now() - admittedAt, outcome: admission?.error ? 'failed' : 'done'})); } catch { /* the snapshot stays committed */ }
+      }
       // ADR 0203: the bounded reconcile of the canonical membership handoff ledger against the CURRENT snapshot. After the admission step, optional, and its failure or absence never changes the slot outcome.
-      if (typeof repository.reconcileMembership === 'function') await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => null);
+      // The `membership` effect itself, when the marker puts it on the snapshot, is timed inside drainEffects with the other effects. This line is only the separate reconcile call.
+      if (typeof repository.reconcileMembership === 'function') {
+        const reconciledAt = Date.now();
+        const reconciled = await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => 'failed');
+        try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'membership_reconcile', ms: Date.now() - reconciledAt, outcome: reconciled === 'failed' ? 'failed' : 'done'})); } catch { /* the slot outcome is unchanged */ }
+      }
       // The Event's films: identity (id, title, year, trusted tmdb) and, for a removed film, the confirmed rating the fact store already holds. Stored facts only; a failure leaves the plain films.
       let added = committed.added || [], removed = committed.removed || [];
       if (typeof describe === 'function' && (added.length || removed.length)) {
