@@ -4,6 +4,128 @@
 // comparison of a numeric retryAt with the supplied clock.
 const PREDICTION_DIAGNOSTIC_PAGE_MAX=20;
 
+// AIR-657 (ADR 0216 G1). The typed canonical identity of the requested spelling, through the shared read-only resolver (AIR-646) and the shared candidate coverage (AIR-647, `readRatings`: link index, seeds, settlement and their
+// before/after tokens): never a title, a year or a slug, and a storage key is never changed. `status` is `present` only for one survivor, a complete alias set, a requested spelling inside it and complete coverage; `partial` when the alias
+// set is capped or the coverage is incomplete (absence, uniqueness and parity are then not established); `none`, `conflict` or `unavailable` otherwise. `attribution` says what a stored fact may be called:
+// `canonical` (complete), `canonical_partial` (authorized aliases, incomplete coverage) or `raw_spelling` (the requested key alone, an observation of that key and not of the Film).
+const PREDICTION_DIAGNOSTIC_IDENTITY_STATUS={found:'present',redirected:'present',absent:'none',retired:'none'};
+function predictionDiagnosticRawIdentity(filmId,status,reason,extra={}){
+ return {status,reason,attribution:'raw_spelling',survivor:null,redirectedFrom:[],storageIds:[filmId],coverage:null,...extra};
+}
+async function predictionDiagnosticIdentity(env,filmId){
+ if(typeof FilmAggregateResolver==='undefined'||typeof FilmAggregate==='undefined'||typeof FilmPersonAuthority==='undefined')return predictionDiagnosticRawIdentity(filmId,'unavailable','resolver_unavailable');
+ const budget=FilmAggregateResolver.createStatementBudget(FilmAggregateResolver.REQUEST_STATEMENT_BUDGET);
+ if(!budget.reserve(FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS))return predictionDiagnosticRawIdentity(filmId,'unavailable','budget_exceeded');
+ let resolution;
+ try{resolution=await FilmAggregateResolver.resolveFilmIdentity(env,filmId,{budget});}catch{return predictionDiagnosticRawIdentity(filmId,'unavailable','identity_unreadable');}
+ if(resolution.http!==200){
+  const status=PREDICTION_DIAGNOSTIC_IDENTITY_STATUS[resolution.verdict]||(resolution.verdict==='unavailable'||resolution.verdict==='invalid'?'unavailable':'conflict');
+  return predictionDiagnosticRawIdentity(filmId,status,resolution.reason||resolution.verdict);
+ }
+ const set=FilmAggregate.aliases(resolution),survivor=resolution.filmId,redirectedFrom=resolution.redirectedFrom||[];
+ if(!set.storageIds.includes(filmId)&&filmId!==survivor)return predictionDiagnosticRawIdentity(filmId,set.overflow?'partial':'conflict',set.overflow?'requested_outside_read_alias_set':'requested_outside_authorized_set',{survivor,redirectedFrom});
+ let ratings;
+ try{ratings=await FilmAggregate.readRatings(FilmAggregate.countedDatabase(FilmPersonAuthority.database(env),budget),budget,resolution,set);}catch{ratings={state:'unavailable',reason:'ratings_unavailable'};}
+ const coverage=ratings.state==='open'?ratings.coverage:{status:'incomplete',reason:ratings.state==='budget'?'budget_exceeded':ratings.reason||'ratings_evidence_unavailable'};
+ const complete=!set.overflow&&coverage.status==='complete';
+ return {status:complete?'present':'partial',reason:complete?null:set.overflow?'alias_set_capped':coverage.reason,attribution:complete?'canonical':'canonical_partial',survivor,redirectedFrom,storageIds:[...set.storageIds],
+  coverage:{status:coverage.status,reason:coverage.reason??null,candidates:coverage.candidates??null},resolution,budget,ratings};
+}
+// The final capture, after the complete canonical read-set (every record, queue and membership read): the identity read-set and the ratings coverage must be what they were at the first read.
+async function predictionDiagnosticFence(env,identity){
+ if(!identity?.resolution)return null;
+ const fence=await FilmAggregateResolver.fenceFilmIdentity(env,identity.resolution,identity.budget);
+ if(!fence.ok)return fence.reason||'identity_moved';
+ if(identity.ratings?.state==='open'){let same=false;try{same=await identity.ratings.after();}catch{same=false;}if(!same)return 'coverage_moved';}
+ return null;
+}
+// The storage ids that hold a record or a queue entry decide the pointer. One holder is the pointer, no holder keeps the requested spelling, several are never resolved by picking one.
+function predictionDiagnosticStorage(filmId,identity,records,queue){
+ const laneOf=id=>predictionDiagnosticLane(queue,id);
+ const holders=identity.storageIds.filter(id=>records[id]&&records[id].status!=='unavailable'&&(records[id].fingerprint||records[id].predictions));
+ const unreadable=identity.storageIds.filter(id=>records[id]?.status==='unavailable');
+ // A retry record is a queue holder too: an exhausted retry is deliberately absent from the pending lanes, and it must not vanish for another spelling of the Film.
+ const inQueue=identity.storageIds.filter(id=>{const lane=laneOf(id);return (lane!=='none'&&lane!=='unknown')||(queue?.retries&&typeof queue.retries[id]==='object'&&queue.retries[id]!==null);});
+ return {recordId:holders.length===1?holders[0]:filmId,queueId:inQueue.length===1?inQueue[0]:filmId,candidates:identity.storageIds,holders,unreadable,inQueue,multipleRecords:holders.length>1,multipleQueue:inQueue.length>1};
+}
+async function predictionDiagnosticReadRecord(env,id){
+ try{const state=await readFilmState(env,id);return {status:'recorded',fingerprint:state?.fingerprint??null,predictions:state?.predictions??null};}
+ catch{return {status:'unavailable',fingerprint:null,predictions:null};}
+}
+// One Film's identity, storage pointers and (optionally) rebuild membership, then the final fence over all of it. A moved or unreadable fence drops every canonical claim: only the requested spelling is reported, as a raw observation.
+async function predictionDiagnosticFilmRead(env,filmId,{queue,programme,profile,filmMembership,now}){
+ let identity=await predictionDiagnosticIdentity(env,filmId);
+ const records={};
+ for(const id of identity.storageIds)records[id]=await predictionDiagnosticReadRecord(env,id);
+ let storage=predictionDiagnosticStorage(filmId,identity,records,queue);
+ // Known conflicts and unreadable evidence are settled before anything is compared with them.
+ if(storage.multipleRecords||storage.multipleQueue)identity={...identity,status:'conflict',reason:storage.multipleRecords?'multiple_pointers':'multiple_queue_entries'};
+ else if(storage.unreadable.length&&identity.status==='present')identity={...identity,status:'partial',reason:'unreadable_record',attribution:'canonical_partial'};
+ let membership=filmMembership?await predictionDiagnosticMembership(env,{identity,storage,queue,programme,profile,now}):null;
+ const moved=await predictionDiagnosticFence(env,identity).catch(()=>'identity_unreadable');
+ if(moved){
+  identity=predictionDiagnosticRawIdentity(filmId,'unavailable',moved);
+  if(!records[filmId])records[filmId]=await predictionDiagnosticReadRecord(env,filmId);
+  storage=predictionDiagnosticStorage(filmId,identity,records,queue);
+  if(membership)membership={status:'not_comparable',reason:moved,filmContext:'unknown',expectedLane:null,storedLane:null,parity:'not_comparable',notComparableReason:moved};
+ }
+ const unproved=identity.attribution==='canonical_partial';
+ const stored=records[storage.recordId];
+ const record=storage.multipleRecords||(storage.unreadable.length&&!storage.holders.length)?{status:'unavailable',fingerprint:null,predictions:null}:{...stored,...(unproved?{partial:true}:{})};
+ const {resolution,budget,ratings,...identityView}=identity;
+ return {identity:identityView,storage,membership,record};
+}
+// AIR-657. The queue membership of one Film by the queue rebuild's own contract: `buildPredictionQueue` run in memory (the recovery overlay, the Watchlist membership outside the programme, the lid-only deferral and the
+// stored retry records included), never a second copy of the rules. Read only: nothing is persisted, no model is called. It is compared with the stored queue only for a complete canonical identity; the queue revision, the live published
+// generation, the assigned shows and the recovery revision are fenced around the evaluation as `predictionHotParity` does. Anything unreadable, moved, partial or not comparable is `unavailable` / `not_comparable`, never a match.
+async function predictionDiagnosticMembership(env,{identity,storage,queue,programme,profile,now}){
+ const at=Number.isFinite(now)?now:Date.now(),blank=(status,reason,extra={})=>({status,reason,filmContext:'unknown',expectedLane:null,storedLane:null,parity:status==='not_comparable'?'not_comparable':'unknown',...(status==='not_comparable'?{notComparableReason:reason}:{}),...extra});
+ if(!profile)return blank('unavailable','profile_not_recorded');
+ if(!programme||!Array.isArray(programme.films)||!programme.runId)return blank('unavailable','programme_not_recorded');
+ if(!queue||!queueShapeValid(queue))return blank('unavailable',queue?'queue_shape_invalid':'queue_not_recorded');
+ if(storage.multipleQueue)return blank('not_comparable','multiple_queue_entries');
+ // The lanes are compared as ids: a duplicate or an id in both lanes would be hidden, so such a queue is malformed, never compared.
+ {const hot=new Set(queue.hotPending),cold=new Set(queue.coldPending);if(hot.size!==queue.hotPending.length||cold.size!==queue.coldPending.length||queue.hotPending.some(id=>cold.has(id)))return blank('unavailable','queue_shape_invalid');}
+ const snapshot=async pinned=>{
+  const [head,live,shows,overlay]=await Promise.all([readQueueHead(env),typeof PublishedEpg!=='undefined'?PublishedEpg.currentGeneration(env):null,currentShowsSignature(pinned,programme),predictionRecoveryOverlay(env)]);
+  return {head,revision:head.head?.queueGeneration??null,generation:live?`${live.programmeRunId}|${live.fence??''}|${live.generation??''}`:null,shows,recovery:overlay.revision??null};
+ };
+ let pinned,expected,why,before,after,pinKey;const capture={};
+ try{
+  pinned=await queuePin(env,programme);
+  const pin=pinned?.epgPin;
+  if(pin?.authority!=='d1'||pin.programmeRunId!==programme.runId)return blank('not_comparable','epg_authority_not_d1');
+  pinKey=`${pin.programmeRunId}|${pin.fence??''}|${pin.generation??''}`;
+  before=await snapshot(pinned);
+  if(before.generation!==pinKey)return blank('not_comparable',before.generation?'generation_changed_during_read':'generation_unreadable');
+  // The queue compared is the live head, and it is the very document the diagnostic's storage pointers were read from.
+  if(JSON.stringify(before.head.current)!==JSON.stringify(queue))return blank('not_comparable','queue_changed_during_read');
+  if(before.shows.applicable===false)return blank('not_comparable','shows_signature_not_applicable');
+  if(before.shows.unreadable)return blank('unavailable','shows_signature_unreadable');
+  why=queueAdvanceGate(queue,programme,profile,(await fingerprintRegistryDigests()).registry,before.recovery);
+  expected=await buildPredictionQueue(pinned,programme,'diagnostic',queue,capture,{now:at});
+  after=await snapshot(pinned);
+ }catch{return blank('unavailable','source_unreadable');}
+ if(!expected||!Array.isArray(capture.films))return blank('unavailable','snapshot_incomplete');
+ if(capture.catalog==null)return blank('unavailable','catalog_not_recorded');
+ const moved=after.generation!==pinKey?'generation_changed_during_read':after.revision!==before.revision||JSON.stringify(after.head.current)!==JSON.stringify(queue)?'queue_changed_during_read':after.shows.unreadable||after.shows.signature!==before.shows.signature?'shows_changed_during_read':after.recovery!==before.recovery?'recovery_changed_during_read':null;
+ if(moved)return blank('not_comparable',moved);
+ const known=new Set(capture.films.map(film=>String(film.id))),deferred=new Set(capture.lidDeferred||[]),ids=storage.candidates;
+ const carried=ids.filter(id=>known.has(id)),lidDeferred=ids.filter(id=>deferred.has(id));
+ const laneOf=id=>expected.hotPending.includes(id)?'hot':expected.coldPending.includes(id)?'cold':'none';
+ const lanes=[...new Set(carried.map(laneOf))];
+ const filmContext=carried.length?'present':lidDeferred.length?'lid_only_deferred':'film_context_missing';
+ const expectedLane=carried.length?(lanes.length===1?lanes[0]:'conflict'):lidDeferred.length?'none':null;
+ const storedLane=storage.inQueue.length?predictionDiagnosticLane(queue,storage.queueId):'none';
+ const subject=carried.length===1?carried[0]:null,work=subject?capture.work?.[subject]:null;
+ const reason=filmContext==='lid_only_deferred'?'lid_only_deferred':filmContext==='film_context_missing'?'film_context_missing':expectedLane==='conflict'?'multiple_carried_ids':expectedLane==='none'?(retryBudgetExhausted(expected.retries?.[subject])?'prediction_retry_exhausted':'prediction_current'):(work?.reason||work?.class||'outstanding');
+ const canonical=identity.status==='present'&&identity.attribution==='canonical';
+ const rebuildBasis=expected.priorityBasis!=='completed'||expected.programmeRunId!==programme.runId?'rebuild_basis_not_completed':expected.profileVersion!==profile.version||expected.profileHash!==profile.profileHash?'rebuild_profile_differs':(expected.recoveryRevision??null)!==(before.recovery??null)?'rebuild_recovery_differs':null;
+ const blocker=!canonical?'identity_'+(identity.status==='present'?'not_canonical':identity.status):rebuildBasis?rebuildBasis:why?String(why).replace(/[^a-z_]/g,''):queue.programmeRunId!==programme.runId?'queue_programme_differs':queue.priorityBasis!=='completed'?'queue_basis_not_completed':filmContext==='film_context_missing'?'film_context_missing':expectedLane==='conflict'?'multiple_carried_ids':null;
+ return {status:'evaluated',reason,filmContext,expectedLane,storedLane,expectedStorageIds:carried,
+  work:work?{class:work.class??null,requiredWork:work.requiredWork??null,reason:work.reason??null}:null,
+  recoveryRevision:expected.recoveryRevision??null,parity:blocker?'not_comparable':storedLane===expectedLane?'match':'differs',...(blocker?{notComparableReason:blocker}:{})};
+}
 async function loadPredictionDiagnosticSnapshot(env,filmId,options=null){
  let pinned=env;
  try{pinned=await pinEpg(env);}catch{pinned=env;}
@@ -15,10 +137,8 @@ async function loadPredictionDiagnosticSnapshot(env,filmId,options=null){
   read(predictionQueueKey),read(profileKey),read(ENRICHMENT_KEY+'view-index.json'),read('programme.json'),read('epg/discovered-films.json'),read(EPG_GENERATION_KEY),
  ]);
  const films={};
- if(filmId){
-  try{const state=await readFilmState(env,filmId);films[filmId]={status:'recorded',fingerprint:state?.fingerprint??null,predictions:state?.predictions??null};}
-  catch{films[filmId]={status:'unavailable',fingerprint:null,predictions:null};}
- }
+ let filmRead=null;
+ if(filmId){filmRead=await predictionDiagnosticFilmRead(env,filmId,{queue:queue.value,programme:programme.value,profile:profile.value,filmMembership:!!(options?.filmMembership),now:options?.now});films[filmId]=filmRead.record;}
  // The same freshness rule (mode and profile snapshot) as the queue and the readers; strict unless switched.
  const freshness=await predictionFreshness(env,profile.value),catalogFilms=allEnrichmentFilms(programme.value?.films?programme.value:{films:[]},catalog.value);
  // AIR-478 (ADR 0186, ADR 0201): the recovery preview admits against the membership the queue rebuild uses (the live D1 watchlist snapshot over the completed programme,
@@ -34,6 +154,7 @@ async function loadPredictionDiagnosticSnapshot(env,filmId,options=null){
   admissionFilmsById=new Map(allEnrichmentFilms(authoritative?(current||source):source,catalog.value).map(film=>[String(film.id),film]));
  }
  return {
+  identity:filmRead?filmRead.identity:null,storage:filmRead?filmRead.storage:null,membership:filmRead?filmRead.membership:null,
   freshness,filmsById:new Map(catalogFilms.map(film=>[String(film.id),film])),admissionFilmsById,registryDigest:freshness.registryDigest??null,target:freshness.target??null,
   queue:queue.value,queueStatus:queue.status,profile:profile.value,profileStatus:profile.status,index:index.value,indexStatus:index.status,
   programme:programme.value,programmeStatus:programme.status,catalog:catalog.value,catalogStatus:catalog.status,
@@ -171,6 +292,7 @@ function predictionDiagnosticFingerprint(record,freshness=null,film=null){
  const mode=freshness?.fingerprintMode??'strict';
  const unknownEvidence={status:'unknown',note:'declared_source_not_verified'};
  if(!record||record.status==='unavailable')return {presence:'unknown',schemaVersion:null,promptVersion:null,current:null,usable:null,invalidated:null,reason:null,migration:null,mode,evidence:unknownEvidence};
+ if(!record.fingerprint&&record.partial)return {presence:'unknown',schemaVersion:null,promptVersion:null,current:null,usable:null,invalidated:null,reason:null,migration:null,mode,evidence:unknownEvidence};
  if(!record.fingerprint)return {presence:'not_recorded',schemaVersion:null,promptVersion:null,current:false,usable:false,invalidated:false,reason:'fingerprint_missing',migration:'full',mode,evidence:unknownEvidence};
  const fingerprint=record.fingerprint,verdict=freshness?.fingerprintVerdict?freshness.fingerprintVerdict(fingerprint,film?.genres):null;
  return {presence:'recorded',schemaVersion:fingerprint.fingerprintSchemaVersion??null,promptVersion:fingerprint.fingerprintPromptVersion??1,produced:fingerprint.produced??'generated',previous:fingerprint.previous??null,current:fingerprintCurrent(fingerprint),usable:verdict?fingerprintCompatibilityFresh(verdict):fingerprintCurrent(fingerprint),invalidated:!!fingerprint.invalidatedAt,reason:verdict?.reason??null,migration:verdict?.migration??null,mode,evidence:predictionDiagnosticEvidence(fingerprint)};
@@ -178,8 +300,10 @@ function predictionDiagnosticFingerprint(record,freshness=null,film=null){
 function predictionDiagnosticPrediction(record,profile,freshness=strictFreshness(profile),film=null){
  if(!record||record.status==='unavailable')return {presence:'unknown',current:null,stale:'unknown',profileMatch:null,cause:'unknown'};
  const prediction=record.predictions?.current;
+ if(record.partial&&(!record.predictions||!prediction))return {presence:'unknown',current:null,stale:'unknown',profileMatch:null,cause:'unknown'};
  if(!record.predictions||!prediction)return {presence:record.predictions?'recorded_without_current':'not_recorded',current:false,stale:'unknown',profileMatch:null,cause:'not_recorded'};
  if(!profile)return {presence:'recorded',current:false,stale:'unknown',profileMatch:null,cause:'profile_not_recorded'};
+ if(record.partial&&!record.fingerprint)return {presence:'recorded',current:null,stale:'unknown',profileMatch:prediction.tasteProfileVersion===profile.version&&prediction.tasteProfileHash===profile.profileHash,cause:'fingerprint_unproved'};
  const filmId=film?.id==null?undefined:String(film.id),current=!!freshness.state(prediction,record.fingerprint,film?.genres,filmId),genres=film?.genres;
  const profileMatch=prediction.tasteProfileVersion===profile.version&&prediction.tasteProfileHash===profile.profileHash;
  const usable=typeof freshness.fingerprintUsable==='function'?!!freshness.fingerprintUsable(record.fingerprint,genres,filmId):fingerprintCurrent(record.fingerprint);
@@ -189,12 +313,12 @@ function predictionDiagnosticPrediction(record,profile,freshness=strictFreshness
  const cause=current?(profileMatch&&(!verdict||verdict.outcome==='current')?'current':'compatible'):!usable?'fingerprint_not_current':!profileMatch?'profile_changed':'stale';
  return {presence:'recorded',current,stale:!current,profileMatch,cause,reason:verdict?.reason??null,requiredWork:verdict?.requiredWork??null,mode:freshness.mode,fingerprintMode:freshness.fingerprintMode??'strict'};
 }
-function predictionDiagnosticIndex(snapshot,filmId,record){
- if(snapshot.indexStatus==='unavailable'||snapshot.profileStatus==='unavailable'||!record||record.status==='unavailable')return 'unknown';
+function predictionDiagnosticIndex(snapshot,filmId,record,context=undefined){
+ if(snapshot.indexStatus==='unavailable'||snapshot.profileStatus==='unavailable'||!record||record.status==='unavailable'||(record.partial&&(!record.fingerprint||!record.predictions)))return 'unknown';
  if(snapshot.indexStatus!=='recorded'||!snapshot.profile)return 'unknown';
  const item=snapshot.index?.[filmId];
- if(!item)return 'not_recorded';
- const freshness=snapshot.freshness||strictFreshness(snapshot.profile),film=snapshot.filmsById?.get(filmId)||null;
+ if(!item)return record.partial?'unknown':'not_recorded';
+ const freshness=snapshot.freshness||strictFreshness(snapshot.profile),film=context??snapshot.filmsById?.get(filmId)??null;
  const indexCurrent=!!freshness.indexed(item,film);
  const fileCurrent=!!freshness.state(record.predictions?.current,record.fingerprint,film?.genres,film?.id==null?undefined:String(film.id));
  return indexCurrent===fileCurrent?'agreed':'inconsistent';
@@ -273,15 +397,28 @@ function predictionQueueOverview(snapshot,now){
   coverage:predictionDiagnosticCoverage(snapshot,now),
  };
 }
+// The film context of the requested Film: the catalog film under the record pointer, the queue pointer or any authorized storage id (a Film stored under its Letterboxd id is carried by the catalog as tmdb_<n>).
+function predictionDiagnosticFilmContext(snapshot,filmId){
+ const storage=snapshot.storage;
+ for(const id of [...new Set([storage?.recordId,storage?.queueId,filmId,...(storage?.candidates||[])])]){const film=id==null?null:snapshot.filmsById?.get(id);if(film)return film;}
+ return null;
+}
 function predictionFilmDiagnostic(snapshot,filmId,now){
+ const storage=snapshot.storage,recordId=storage?.recordId??filmId,queueId=storage?.queueId??filmId;
  const record=snapshot.films?.[filmId];
- const eligibility=predictionDiagnosticEligibility(snapshot.queue,filmId,now);
+ const queueConflict=!!storage?.multipleQueue;
+ const partial=snapshot.identity?.attribution==='canonical_partial'&&!queueConflict;
+ const rawLane=queueConflict?'unknown':predictionDiagnosticLane(snapshot.queue,queueId),unprovedNone=partial&&rawLane==='none'&&!snapshot.queue?.retries?.[queueId];
+ const eligibility=queueConflict?{eligibleNow:null,cause:'identity_conflict'}:unprovedNone?{eligibleNow:null,cause:'identity_partial'}:predictionDiagnosticEligibility(snapshot.queue,queueId,now);
  const reasons=predictionDiagnosticReasons(snapshot,predictionDiagnosticOutstanding(snapshot.queue));
+ const film=predictionDiagnosticFilmContext(snapshot,filmId),freshness=snapshot.freshness||strictFreshness(snapshot.profile);
  return {
-  atomic:false,filmId,lane:predictionDiagnosticLane(snapshot.queue,filmId),eligibleNow:eligibility.eligibleNow,cause:eligibility.cause,
+  atomic:false,filmId,...(recordId!==filmId?{storageId:recordId}:{}),lane:unprovedNone?'unknown':rawLane,eligibleNow:eligibility.eligibleNow,cause:eligibility.cause,
   snapshot:{...predictionDiagnosticSnapshotId(snapshot.queue),consistent:reasons.length===0,partial:reasons.length>0,reasons},
-  fingerprint:predictionDiagnosticFingerprint(record,snapshot.freshness||strictFreshness(snapshot.profile),snapshot.filmsById?.get(filmId)||null),prediction:predictionDiagnosticPrediction(record,snapshot.profile,snapshot.freshness||strictFreshness(snapshot.profile),snapshot.filmsById?.get(filmId)||null),
-  index:predictionDiagnosticIndex(snapshot,filmId,record),retry:predictionDiagnosticRetry(snapshot.queue,filmId),
+  ...(snapshot.identity?{identity:{status:snapshot.identity.status,reason:snapshot.identity.reason??null,attribution:snapshot.identity.attribution,coverage:snapshot.identity.coverage??null,survivor:snapshot.identity.survivor??null,redirectedFrom:snapshot.identity.redirectedFrom||[],storageIds:snapshot.identity.storageIds||[],pointer:{record:storage?.holders?.length===1?storage.holders[0]:storage?.holders?.length?'multiple':(snapshot.identity.attribution==='canonical_partial'||storage?.unreadable?.length)?'unknown':'none',queue:storage?.inQueue?.length===1?storage.inQueue[0]:storage?.inQueue?.length?'multiple':unprovedNone||rawLane==='unknown'?'unknown':'none'}}}:{}),
+  ...(snapshot.membership?{membership:snapshot.membership}:{}),
+  fingerprint:predictionDiagnosticFingerprint(record,freshness,film),prediction:predictionDiagnosticPrediction(record,snapshot.profile,freshness,film),
+  index:predictionDiagnosticIndex(snapshot,recordId,record,film),retry:queueConflict||!snapshot.queue||partial&&!snapshot.queue?.retries?.[queueId]?{...predictionDiagnosticRetry(null,queueId),classification:'unknown'}:predictionDiagnosticRetry(snapshot.queue,queueId),
  };
 }
 function predictionDiagnosticDecodeCursor(cursor){

@@ -1700,6 +1700,9 @@ export const FILES={
  "prediction-diagnostics.mjs": {
   "suite": "core"
  },
+ "prediction-diagnostics-identity-integration.mjs": {
+  "suite": "core"
+ },
  "prediction-pending-queue-only.mjs": {
   "suite": "core"
  },
