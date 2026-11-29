@@ -158,18 +158,18 @@ Command: `FILMS=13500 node --expose-gc scripts/prediction-published-start.mjs`. 
 
 Three envelope starts, each released with `complete` / `external_termination` before the next:
 
-| start | task | manifest | generation | refresh rounds | pending | hot | cold | queue chars | heap before / after |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| first on p1 | task00 | 5 | 1 | 1 | 13500 | 6750 | 6750 | 500218 dict1 | 19 / 23 |
-| current queue, same p1 | task15 | 5 | 1 | 0 | 13500 | 6750 | 6750 | 500218 dict1 | 23 / 24 |
-| after publishing p2 with `expectedProgrammeRunId` of p1 | task30 | 7 | 2 | 1 | 13500 | 6750 | 6750 | 500218 dict1 | 24 / 22 |
+| start | task | manifest | programme | queue generation | refresh rounds | pending | hot | cold | queue chars | heap before / after |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| first on p1 | task00 | 5 | p1 | 1 | 1 | 13500 | 6750 | 6750 | 500218 dict1 | 19 / 23 |
+| current queue, same p1 | task15 | 5 | p1 | 1 | 0 | 13500 | 6750 | 6750 | 500218 dict1 | 23 / 24 |
+| after publishing p2 with `expectedProgrammeRunId` of p1 | task30 | 7 | p2 | 2 | 1 | 13500 | 6750 | 6750 | 500218 dict1 | 24 / 22 |
 
-Each 200 answer is `kind: envelope`. The MCP part reader returns the profile, the contract and the film parts, and those films equal the stored manifest in order. The run row and the auxiliary source (a map keyed by film id) are present. `prediction_domain_authority.queue_generation` is 2: the current-queue start does not write the queue again.
+The queue is read back with `PredictionD1.openQueue`, so the lists are film ids, not `dict1` references. Pending is 13,500, hot and cold are disjoint and cover it, and `programmeRunId` is the published run. The timing line does not carry the created run id (it records `body.runId`, which a start does not send); the line asserted is the one that call appended, and the run id is the answer. The run row's `sourceRevision` and `sourceHash` equal the auxiliary source head, and each selected film id is in the pending list and in the source map. The MCP part reader returns the profile, the contract and the film parts, and those films equal the stored manifest in order, with the same epoch. The current-queue start leaves queue generation at 1 and does not insert into `prediction_queue`. The rollover moves it to 2.
 
-At the fenced `INSERT INTO prediction_queue` the process still holds the plain document. Samples of heapUsed+external, MiB, in that one process: first write natural 56, after `gc()` 31, after the batch and `gc()` 30 (16 statements); rollover write natural 89, after `gc()` 44, after the batch and `gc()` 43. The second sample sits on whatever the first publish and start left in the process. These are sample readings, not a total peak and not a workerd bound.
+At the fenced `INSERT INTO prediction_queue` the process still holds the plain document. The script asserts exactly two such batches: the first start and the rollover. Samples of heapUsed+external, MiB, in that one process: first write natural 56, after `gc()` 31, after the batch and `gc()` 30 (16 statements); rollover write natural 88, after `gc()` 44, after the batch and `gc()` 43. The second sample sits on whatever the first publish and start left in the process. These are sample readings, not a total peak and not a workerd bound.
 
-A same-key pair (`task45`, manifest 7, both calls together) after the rollover lease was released created one run. Both answers were HTTP 200 with that run id and `status: running`. The queue generation stayed 2.
+A same-key pair (`task45`, manifest 7, both calls together) after the rollover lease was released created one run. A `start_pending` answer is repeated, at most four times, until both answers are envelopes. Both envelopes have the same run id, epoch, manifest hash and part list, and that manifest and source read back. Queue generation stays 2, and the pair does not insert into `prediction_queue`.
 
-`tests/prediction-queue-budget.mjs` section 11: a priority value whose `toJSON` returns `undefined` is omitted, the fast path fails its round-trip guard, the parsed-document retry stores the same `dict1` bytes as the parse-first encoder, and the mirror is the plain text. A document over the cap that owns `$queueEncoding` with value `undefined` is refused with `prediction_domain_budget` / `queue_chars` before that normalization.
+`tests/prediction-queue-budget.mjs` section 11: `priority` has a non-enumerable `toJSON` that returns a different map (one film's `rank` is 9). `JSON.stringify` uses that map and `Object.entries` does not, so the fast path fails the round-trip guard. During the write, `JSON.parse` of that exact plain text runs once, and the stored `dict1` bytes equal the parse-first encoder. An own-property `$queueEncoding: undefined` is outside this compatibility claim: `JSON.stringify` omits it, and the previous encoder never saw it. The test does not treat a budget refusal of that input as required behavior. An ordinary over-cap refusal remains in the earlier sections.
 
 Not in this run: the three interruption and replay points, a seeded recovery overlay, a non-empty derived index, and any production start. The production OOM after the catalog projection is not explained by these samples.
