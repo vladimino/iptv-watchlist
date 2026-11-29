@@ -80,9 +80,52 @@ for(const [label,statement] of [
  const file=copyOf(seeded);exec(file,statement);
  await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(file)}),error=>error.code==='event_publication_schema_invalid',label);
 }
+for(const [label,statement] of [
+ ['a view under the table name',"CREATE VIEW event_publication AS SELECT 1 AS seq;"],
+ ['the index name on another table',"CREATE INDEX event_publication_by_type ON letterboxd_slot (due_at);"],
+]){
+ const file=copyOf(v56);exec(file,statement);
+ await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(file)}),error=>error.code==='event_publication_schema_invalid',label);
+}
+const weak=copyOf(seeded);
+exec(weak,`DROP TABLE event_publication;
+CREATE TABLE event_publication (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ id TEXT NOT NULL,
+ type TEXT NOT NULL,
+ occurred_at TEXT NOT NULL CHECK (length(occurred_at) = 24),
+ published_at TEXT NOT NULL CHECK (length(published_at) = 24),
+ payload_key TEXT NOT NULL
+) STRICT;
+CREATE INDEX event_publication_by_type ON event_publication (type, seq);
+CREATE TRIGGER event_publication_insert_conflict BEFORE INSERT ON event_publication FOR EACH ROW BEGIN SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_publication WHERE id = NEW.id); SELECT RAISE(ABORT, 'event_publication_seq_taken') WHERE NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM event_publication WHERE seq = NEW.seq); END;
+CREATE TRIGGER event_publication_no_update BEFORE UPDATE ON event_publication BEGIN SELECT RAISE(ABORT, 'event_publication_immutable'); END;
+CREATE TRIGGER event_publication_no_delete BEFORE DELETE ON event_publication BEGIN SELECT RAISE(ABORT, 'event_publication_no_delete'); END;`);
+await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(weak)}),error=>error.code==='event_publication_schema_invalid','length-only checks are not the publication table');
+const reshape=(file,table,clause)=>{
+ const triggers=sql(file,"SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='"+table+"' AND sql IS NOT NULL");
+ const ddl=sql(file,"SELECT sql FROM sqlite_master WHERE type='table' AND name='"+table+"'")[0].sql;
+ const cols=sql(file,"SELECT name FROM pragma_table_info('"+table+"')").map(row=>row.name).join(',');
+ exec(file,'PRAGMA foreign_keys=OFF;\n'
+  +sql(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='"+table+"'").map(row=>'DROP TRIGGER '+row.name+';').join('\n')
+  +'\nALTER TABLE '+table+' RENAME TO '+table+'_kept;\n'
+  +ddl.replace('pub_mode INTEGER CHECK (pub_mode IS NULL OR pub_mode = 2)',clause)+';\n'
+  +'INSERT INTO '+table+' ('+cols+') SELECT '+cols+' FROM '+table+'_kept;\n'
+  +'DROP TABLE '+table+'_kept;\n'
+  +triggers.map(row=>row.sql+';').join('\n'));
+};
+const withDefault=copyOf(seeded);
+reshape(withDefault,'letterboxd_slot','pub_mode INTEGER CHECK (pub_mode IS NULL OR pub_mode = 2) DEFAULT 2');
+assert.equal(String(sql(withDefault,"SELECT dflt_value FROM pragma_table_info('letterboxd_slot') WHERE name='pub_mode'")[0].dflt_value),'2');
+exec(withDefault,"INSERT INTO letterboxd_slot (slot_key,due_at,series,instance_id,epoch,status,phase,budget_consecutive,budget_total,updated_at,revision,write_id) VALUES ('2026-11-29T1900','2026-11-29T19:00:00.000Z',0,'inst',1,'claimed','starting',0,0,'"+AT+"',1,'w2')");
+assert.equal(sql(withDefault,"SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key='2026-11-29T1900'")[0].mode,2,'an omitted column would admit mode 2');
+await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(withDefault)}),error=>error.code==='event_publication_schema_invalid','a DEFAULT 2 carrier is not active');
+const wrongType=copyOf(seeded);
+reshape(wrongType,'catalog_enrichment_tick',"pub_mode TEXT CHECK (pub_mode IS NULL OR pub_mode = '2')");
+assert.equal(sql(wrongType,"SELECT type FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'")[0].type,'TEXT');
+await assert.rejects(()=>Publication.readPublicationSchema({DB:d1Standin(wrongType)}),error=>error.code==='event_publication_schema_invalid','a TEXT pub_mode is not active');
 await assert.rejects(()=>Publication.readPublicationSchema({DB:{prepare(){throw new Error('down');}}}),error=>error.code==='event_publication_schema_unreadable');
-assert.equal(Publication.publicationSchemaVerdict({contract_rows:0,version_type:'integer',version:56}),'invalid','a missing contract is not absence');
-assert.equal(Publication.publicationSchemaVerdict({contract_rows:1,version:57,version_type:'integer',table_sql:null,index_sql:null,letterboxd_slot_cols:1,letterboxd_slot_pub_type:'TEXT',letterboxd_slot_pub_notnull:0,letterboxd_slot_sql:'pub_mode TEXT',canonical_producer_outcome_cols:1,canonical_producer_outcome_pub_type:'INTEGER',canonical_producer_outcome_pub_notnull:1,canonical_producer_outcome_sql:'pub_mode INTEGER',catalog_enrichment_tick_cols:1,catalog_enrichment_tick_pub_type:null,catalog_enrichment_tick_pub_notnull:null,catalog_enrichment_tick_sql:''}),'invalid','a wrong pub_mode type is not active');
+assert.equal(Publication.publicationSchemaVerdict({contract_rows:0,version_type:'integer',version:56,reserved:0}),'invalid','a missing contract is not absence');
 
 const clock=sql(seeded,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') AS now")[0].now;
 const first=await Publication.recordPublication(env,{id:'epg-1',type:'epg',occurredAt:'2026-11-29T12:26:58Z',payloadKey:'events/pub/epg-1.json'});

@@ -10,7 +10,31 @@ export const PUBLICATION_TRIGGERS=Object.freeze([
  'letterboxd_slot_pub_mode_frozen','pub_mode_frozen_producer_outcome','catalog_enrichment_tick_pub_mode_frozen',
 ]);
 const norm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
-// The text SQLite stores for the objects 0057 creates. The probe accepts only these definitions (target, body, index keys).
+// The text SQLite stores for the objects 0057 creates. The probe accepts only these definitions, the whole table included.
+export const PUBLICATION_TABLE_SQL=norm(`CREATE TABLE event_publication (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ id TEXT NOT NULL UNIQUE CHECK (length(id) BETWEEN 1 AND 120 AND id NOT GLOB '*[^a-zA-Z0-9_.:-]*'),
+ type TEXT NOT NULL CHECK (length(type) BETWEEN 1 AND 40 AND type GLOB '[a-z]*' AND type NOT GLOB '*[^a-z0-9_]*'),
+ occurred_at TEXT NOT NULL CHECK (
+  length(occurred_at) = 24
+  AND substr(occurred_at, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'
+  AND substr(occurred_at, 11, 1) = 'T'
+  AND substr(occurred_at, 12, 8) GLOB '[0-2][0-9]:[0-5][0-9]:[0-5][0-9]'
+  AND substr(occurred_at, 20, 1) = '.'
+  AND substr(occurred_at, 21, 3) GLOB '[0-9][0-9][0-9]'
+  AND substr(occurred_at, 24, 1) = 'Z'
+ ),
+ published_at TEXT NOT NULL CHECK (
+  length(published_at) = 24
+  AND substr(published_at, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'
+  AND substr(published_at, 11, 1) = 'T'
+  AND substr(published_at, 12, 8) GLOB '[0-2][0-9]:[0-5][0-9]:[0-5][0-9]'
+  AND substr(published_at, 20, 1) = '.'
+  AND substr(published_at, 21, 3) GLOB '[0-9][0-9][0-9]'
+  AND substr(published_at, 24, 1) = 'Z'
+ ),
+ payload_key TEXT NOT NULL CHECK (payload_key GLOB 'events/pub/*.json' AND length(payload_key) BETWEEN 16 AND 180)
+) STRICT`);
 export const PUBLICATION_INDEX_SQL=norm('CREATE INDEX event_publication_by_type ON event_publication (type, seq)');
 export const PUBLICATION_TRIGGER_SQL=Object.freeze({
  event_publication_insert_conflict:norm(`CREATE TRIGGER event_publication_insert_conflict BEFORE INSERT ON event_publication FOR EACH ROW BEGIN SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_publication WHERE id = NEW.id); SELECT RAISE(ABORT, 'event_publication_seq_taken') WHERE NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM event_publication WHERE seq = NEW.seq); END`),
@@ -24,54 +48,55 @@ const PUB_MODE_SQL='pub_mode INTEGER CHECK (pub_mode IS NULL OR pub_mode = 2)';
 
 function fault(code){const error=new Error(code);error.code=code;return error;}
 
+const RESERVED=[PUBLICATION_TABLE,'event_publication_by_type',...PUBLICATION_TRIGGERS];
 const triggerSelects=PUBLICATION_TRIGGERS.map(name=>
  "(SELECT sql FROM sqlite_master WHERE type='trigger' AND name='"+name+"') AS "+name+"_sql,"
  +"(SELECT tbl_name FROM sqlite_master WHERE type='trigger' AND name='"+name+"') AS "+name+"_table").join(',');
 const carrierSelects=PUB_MODE_TABLES.map(name=>
- "(SELECT COUNT(*) FROM pragma_table_info('"+name+"')) AS "+name+"_cols,"
+ "(SELECT type FROM sqlite_master WHERE name='"+name+"') AS "+name+"_kind,"
+ +"(SELECT COUNT(*) FROM pragma_table_info('"+name+"')) AS "+name+"_cols,"
  +"(SELECT type FROM pragma_table_info('"+name+"') WHERE name='pub_mode') AS "+name+"_pub_type,"
  +"(SELECT \"notnull\" FROM pragma_table_info('"+name+"') WHERE name='pub_mode') AS "+name+"_pub_notnull,"
+ +"(SELECT dflt_value FROM pragma_table_info('"+name+"') WHERE name='pub_mode') AS "+name+"_pub_default,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='"+name+"') AS "+name+"_sql").join(',');
+// `reserved` counts every sqlite_master row of a reserved name, whatever its type or the table it sits on. A view or an index of
+// that name is therefore not an absence.
 const PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,"
  +"(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,"
  +"(SELECT COUNT(*) FROM schema_contract) AS contract_rows,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+RESERVED.map(name=>"'"+name+"'").join(',')+")) AS reserved,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='event_publication') AS table_sql,"
  +"(SELECT sql FROM sqlite_master WHERE type='index' AND name='event_publication_by_type' AND tbl_name='event_publication') AS index_sql,"
  +triggerSelects+","+carrierSelects;
 
-function columnShape(sql){
- const text=norm(sql);
- if(!/\) STRICT$/i.test(text))return false;
- const column=name=>{
-  const match=text.match(new RegExp('(?:^|[,(]) '+name+' ([A-Z]+)( NOT NULL)?( PRIMARY KEY AUTOINCREMENT| UNIQUE)?'));
-  return match?{type:match[1],notNull:match[2]===' NOT NULL',tail:match[3]||''}:null;
- };
- const seq=column('seq'),id=column('id'),type=column('type'),occurred=column('occurred_at'),published=column('published_at'),key=column('payload_key');
- return seq?.type==='INTEGER'&&seq.tail===' PRIMARY KEY AUTOINCREMENT'
-  &&id?.type==='TEXT'&&id.notNull&&id.tail===' UNIQUE'
-  &&type?.type==='TEXT'&&type.notNull&&occurred?.type==='TEXT'&&occurred.notNull
-  &&published?.type==='TEXT'&&published.notNull&&key?.type==='TEXT'&&key.notNull
-  &&/length\(occurred_at\) = 24/.test(text)&&/length\(published_at\) = 24/.test(text);
+// The column clause must be exactly the nullable check, and what follows it in the stored CREATE must be the next column or the
+// end of the table. A DEFAULT, including DEFAULT 2, is a different column.
+function pubModeClause(sql){
+ const text=norm(sql),at=text.indexOf(PUB_MODE_SQL);
+ if(at<0)return false;
+ const rest=text.slice(at+PUB_MODE_SQL.length).replace(/^\s+/,'');
+ return rest.startsWith(',')||rest.startsWith(')');
+}
+function pubMode(row,name){
+ const type=row[name+'_pub_type'],notNull=row[name+'_pub_notnull'],dflt=row[name+'_pub_default'];
+ if((type==null||type===undefined)&&(notNull==null||notNull===undefined)&&(dflt==null||dflt===undefined))return 'missing';
+ const bare=dflt==null||dflt===undefined;
+ return row[name+'_kind']==='table'&&type==='INTEGER'&&Number(notNull)===0&&bare&&pubModeClause(row[name+'_sql'])?'ok':'wrong';
 }
 
 export function publicationSchemaVerdict(row){
  if(!row||typeof row!=='object')return 'invalid';
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
- const version=Number(row.version);
- const carriersOk=PUB_MODE_TABLES.every(name=>Number(row[name+'_cols'])>0);
- const pubMode=name=>{
-  const type=row[name+'_pub_type'],notNull=Number(row[name+'_pub_notnull']);
-  return type==null&&(row[name+'_pub_notnull']===null||row[name+'_pub_notnull']===undefined)
-   ?'missing':type==='INTEGER'&&notNull===0&&norm(row[name+'_sql']).includes(PUB_MODE_SQL)?'ok':'wrong';
- };
- const anyPublication=row.table_sql!=null||row.index_sql!=null||PUBLICATION_TRIGGERS.some(name=>row[name+'_sql']!=null);
- const anyMode=PUB_MODE_TABLES.some(name=>pubMode(name)!=='missing');
- if(version<PUBLICATION_SCHEMA_VERSION)return !anyPublication&&!anyMode&&carriersOk?'absent':'invalid';
- if(!carriersOk||!columnShape(row.table_sql)||norm(row.index_sql)!==PUBLICATION_INDEX_SQL)return 'invalid';
+ if(!Number.isInteger(Number(row.reserved)))return 'invalid';
+ const version=Number(row.version),reserved=Number(row.reserved);
+ const carriersAreTables=PUB_MODE_TABLES.every(name=>row[name+'_kind']==='table'&&Number(row[name+'_cols'])>0);
+ if(version<PUBLICATION_SCHEMA_VERSION)return reserved===0&&carriersAreTables&&PUB_MODE_TABLES.every(name=>pubMode(row,name)==='missing')?'absent':'invalid';
+ if(reserved!==RESERVED.length||!carriersAreTables)return 'invalid';
+ if(norm(row.table_sql)!==PUBLICATION_TABLE_SQL||norm(row.index_sql)!==PUBLICATION_INDEX_SQL)return 'invalid';
  for(const name of PUBLICATION_TRIGGERS){
-  if(norm(row[name+'_sql'])!==PUBLICATION_TRIGGER_SQL[name])return 'invalid';
+  if(norm(row[name+'_sql'])!==PUBLICATION_TRIGGER_SQL[name]||row[name+'_table']!==(name.startsWith('event_publication')?'event_publication':name.startsWith('letterboxd')?'letterboxd_slot':name.startsWith('pub_mode_frozen_producer')?'canonical_producer_outcome':'catalog_enrichment_tick'))return 'invalid';
  }
- if(PUB_MODE_TABLES.some(name=>pubMode(name)!=='ok'))return 'invalid';
+ if(PUB_MODE_TABLES.some(name=>pubMode(row,name)!=='ok'))return 'invalid';
  return 'active';
 }
 
