@@ -19,6 +19,8 @@ The failing operation is not identified. Reachable `discovery_unavailable` sourc
 
 ## Change
 
+The persisted `availabilityCollisions` count is what `discoveryQueueState` gives the monitor. A future retry gate does not hide that zero-work loop after the existing three-hour threshold; a fresh checkpoint does not recover an open incident; newer durable progress does.
+
 The chunk path calls the existing read-only `assessFenceRefusal` for `discovery_unavailable` as well and waits with `fenceRevalidationDelayMs` (30 s, doubling, cap five minutes). The checkpoint is `paused` / `backoff` with `availabilityCollisions`, `availabilityCause` and `availabilityBasis`. It is not recorded as a fence. The next chunk reads committed decisions and slots back; those writes stay idempotent per key. A pointer that names another run as published, or an authority bound to another run, keeps `stage: error`. Other typed errors are unchanged. A held cutover that refuses the checkpoint write itself is still not retried behind that refusal.
 
 ## Not proven

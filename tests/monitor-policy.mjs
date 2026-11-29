@@ -109,7 +109,7 @@ const keys=result=>result.issues.map(item=>item.key);
  // useful work newer than its baseline. A legitimate deferred wait (cooldown, budget backoff) with a future gate is not a loop and opens no new stall. A legacy record without the fields keeps the old clocks (above).
  {
   const zeroWork={checkpointAt:at(now-MIN),lastChunkAt:at(now-MIN),allowedAt:at(now+30*MIN),usefulProgressAt:at(now-5*H),usefulProgressSince:at(now-6*H)};
-  for(const [label,queue] of [['saved error checkpoints',{...q(zeroWork),state:'failed',reason:'discovery_fence'}],['saved collision backoff checkpoints',q({...zeroWork,reason:'backoff',fenceCollisions:3})],['collisions, no useful work since tracking began',q({...zeroWork,reason:'backoff',fenceCollisions:2,usefulProgressAt:null,usefulProgressSince:at(now-5*H)})]]){
+  for(const [label,queue] of [['saved error checkpoints',{...q(zeroWork),state:'failed',reason:'discovery_fence'}],['saved collision backoff checkpoints',q({...zeroWork,reason:'backoff',fenceCollisions:3})],['saved unavailable backoff checkpoints',q({...zeroWork,reason:'backoff',availabilityCollisions:3})],['collisions, no useful work since tracking began',q({...zeroWork,reason:'backoff',fenceCollisions:2,usefulProgressAt:null,usefulProgressSince:at(now-5*H)})],['unavailable re-evaluations, no useful work since tracking began',q({...zeroWork,reason:'backoff',availabilityCollisions:2,usefulProgressAt:null,usefulProgressSince:at(now-5*H)})]]){
    const held=ev(queue,{},{open});
    assert.deepEqual(keys(held),['discovery_stalled'],label+': the incident stays open');assert.equal(held.state,'degraded',label);assert.equal(held.facts.recovery,null,label);
    assert.deepEqual(keys(ev(queue)),['discovery_stalled'],label+': and is raised without an earlier incident');

@@ -468,7 +468,11 @@ await withHostClock(async()=>{
  const decisions=()=>count(w.file,'discovery_decision');
  const productive=await wf.runWorkflowChunk(w.env,meter);
  assert.equal(productive.usefulProgress,true);
- const before=decisions();
+ const shows=()=>count(w.file,'published_epg_show');
+ await wf.writeWorkflowState(w.env,{schemaVersion:1,programmeRunId:RUN,series:0,instanceId:'inst-0',phase:'running'},null);
+ await wf.settleWorkflowIfOwner(w.env,'inst-0',record=>wf.workflowProgressPatch(record,{outcome:productive,pinned:RUN,series:0,chunks:1,meter,tally:{total:0},chunkKey:'inst-0:1',ownVersion:{}}));
+ const before=decisions(),slotsBefore=shows();
+ clock.offset+=3*3600000;
  state.left=1;
  const refused=await wf.runWorkflowChunk(w.env,meter);
  assert.equal(refused.summary.error,null);assert.equal(refused.summary.availabilityRevalidation,true);assert.equal(refused.summary.fenceRevalidation,undefined);
@@ -480,12 +484,30 @@ await withHostClock(async()=>{
  const plan=wf.workflowPlan({published:RUN,pinned:RUN,record,lease:null,now:Date.now(),chunks:2,last:{programmeRunId:RUN,remaining:40},uncertainWrites:0,used:0});
  assert.equal(plan.action,'wait');assert.equal(plan.reason,'backoff');assert.ok(plan.until-Date.now()<=31000);
  assert.equal(decisions(),before,'the refused chunk wrote no decision');
+ assert.equal(shows(),slotsBefore,'the refused chunk wrote no slot');
+ const readQueue=async at=>{const wfState=(await wf.readWorkflowState(w.env)).record;return wf.discoveryQueueState({observedAt:new Date(at).toISOString(),published:RUN,authority:{state:'open'},unavailable:[],records:{continuation:await recordOf(w),status:(await Authority.routeRead(w.env,'epg/discovery-status.json')).value,workflow:wfState,lease:null},pause:null},at);};
+ const judgedAt=Date.now();
+ const queue=await readQueue(judgedAt);
+ assert.equal(queue.availabilityCollisions,1,'the persisted count reaches the queue the monitor reads');
+ assert.ok(Date.parse(queue.allowedAt)>judgedAt,'the retry gate is still in the future');
+ const fresh=P.evaluateDiscovery({executor:'workflow',continuation:await recordOf(w),queue,health:null,publishedRunId:RUN,readout:null},judgedAt,null);
+ assert.deepEqual(fresh.issues.map(item=>item.key),['discovery_stalled'],'a zero-work unavailable loop is not hidden by its future gate');
+ const open={key:'discovery_stalled',firstSeenAt:new Date(judgedAt-4*3600000).toISOString(),metrics:{lastProgressAt:new Date(judgedAt-4*3600000).toISOString()},metricsAt:new Date(judgedAt-3600000).toISOString()};
+ const held=P.evaluateDiscovery({executor:'workflow',continuation:await recordOf(w),queue,health:null,publishedRunId:RUN,readout:null},judgedAt,{open});
+ assert.deepEqual(held.issues.map(item=>item.key),['discovery_stalled']);assert.equal(held.facts.recovery,null,'a fresh backoff checkpoint is not recovery');
+ const cooldown=P.evaluateDiscovery({executor:'workflow',continuation:await recordOf(w),queue:{...queue,availabilityCollisions:null,fenceCollisions:null,state:'backlog',reason:'backoff'},health:null,publishedRunId:RUN,readout:null},judgedAt,null);
+ assert.equal(cooldown.state,'waiting');assert.deepEqual(cooldown.issues.map(item=>item.key),[],'a cooldown without a collision count keeps its gate');
+ const paused=P.evaluateDiscovery({executor:'workflow',continuation:await recordOf(w),queue:{state:'paused',reason:'epg_priority',owed:true,eligible:false},health:null,publishedRunId:RUN,readout:null},judgedAt,{open});
+ assert.equal(paused.facts.recovery,'epg_priority');
  state.left=0;
  clock.offset+=wait+1000;
  const resumed=await wf.runWorkflowChunk(w.env,meter);
  assert.equal(resumed.usefulProgress,true,JSON.stringify(resumed.summary).slice(0,240));
  assert.ok(decisions()>before,'the queue moved before the next hour');
  assert.equal((await recordOf(w)).availabilityCollisions,undefined);
+ await wf.settleWorkflowIfOwner(w.env,'inst-0',record=>wf.workflowProgressPatch(record,{outcome:resumed,pinned:RUN,series:0,chunks:2,meter,tally:{total:0},chunkKey:'inst-0:2',ownVersion:{}}));
+ const recovered=P.evaluateDiscovery({executor:'workflow',continuation:await recordOf(w),queue:await readQueue(Date.now()),health:null,publishedRunId:RUN,readout:null},Date.now(),{open});
+ assert.equal(recovered.facts.recovery!=null,true,'newer durable progress recovers the incident: '+(recovered.facts.recovery||recovered.issues.map(item=>item.key).join(',')));
  // A persistent transient refusal doubles up to the five-minute cap and never becomes the hour by attempt count.
  state.left=1e9;
  const frozen=decisions();
@@ -513,11 +535,98 @@ await withHostClock(async()=>{
  const holder={};
  const wrapped={...Authority,selectActionableObservations:async()=>{await setPointerRun(holder.env,'published','run-other');throw unavailable();}};
  const w=await world({durations:[90,96],decision:null,authority:wrapped});holder.env=w.env;
- let out=null;try{out=await w.advance();}catch(error){assert.equal(error.code,'discovery_unavailable');return;}
+ const wf=loadWorkflow(w);
+ const decisions=()=>count(w.file,'discovery_decision'),shows=()=>count(w.file,'published_epg_show');
+ const before=[decisions(),shows()];
+ const out=await w.advance();
  assert.equal(out.availabilityRevalidation,undefined);
  assert.equal(out.stage,'error');assert.equal(out.availabilityBasis,'run_superseded');
  const closed=await recordOf(w);
  assert.equal(closed.stage,'error');assert.equal(closed.reason,'discovery_unavailable');assert.equal(closed.availabilityBasis,'run_superseded');
  assert.equal(closed.retryAt,null);
+ assert.deepEqual([decisions(),shows()],before,'a superseded run writes nothing');
+ const plan=wf.workflowPlan({published:'run-other',pinned:RUN,record:closed,lease:null,now:Date.now(),chunks:1,last:null,uncertainWrites:0,used:0});
+ assert.equal(plan.action,'stop');assert.equal(plan.reason,'stale_generation');
+});
+// Incomplete readback, a lost hop lease and a held cutover (the authority read throws, so the assessment records state_unreadable) stay on the short backoff and write nothing. Each clears, and the next chunk persists work once.
+for(const [label,basis,beforeThrow,repair] of [
+ ['unreadable pointer','state_unreadable',h=>{const get=h.env.BUCKET.get.bind(h.env.BUCKET);h.savedGet=get;h.throws=1;h.env.BUCKET.get=async key=>{if(key==='epg/published-generation.json'&&h.throws>0){h.throws--;throw new Error('R2 unavailable');}return get(key);};},h=>{h.env.BUCKET.get=h.savedGet;}],
+ ['lease lost','lease_lost',h=>{sql(h.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+60000)+" WHERE id=1");},h=>{sql(h.file,"UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");}],
+]){
+ await withHostClock(async()=>{
+  published.run=RUN;
+  const unavailable=()=>Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
+  const state={left:0},holder={};
+  const wrapped={...Authority,selectActionableObservations:async(...args)=>{if(state.left>0){state.left--;await beforeThrow(holder);throw unavailable();}return Authority.selectActionableObservations(...args);}};
+  const w=await world({durations:[90,96],decision:null,fillers:80,authority:wrapped});holder.w=w;holder.file=w.file;holder.env=w.env;
+  const wf=loadWorkflow(w);const meter={statements:0,batches:0};
+  const decisions=()=>count(w.file,'discovery_decision'),shows=()=>count(w.file,'published_epg_show');
+  assert.equal((await wf.runWorkflowChunk(w.env,meter)).usefulProgress,true,label);
+  const before=decisions(),slots=shows();
+  state.left=1;
+  const refused=await wf.runWorkflowChunk(w.env,meter);
+  assert.equal(refused.threw,false,label+' threw '+JSON.stringify(refused).slice(0,400));
+  assert.equal(refused.summary.availabilityRevalidation,true,label+' '+JSON.stringify(refused.summary).slice(0,220));
+  assert.equal(refused.usefulProgress,false,label);
+  const record=await recordOf(w);
+  assert.equal(record.stage,'paused',label);assert.equal(record.reason,'backoff',label);
+  assert.equal(record.availabilityBasis,basis,label);
+  const wait=Date.parse(record.retryAt)-Date.now();
+  assert.ok(wait>0&&wait<=31000,label+': '+wait);
+  assert.deepEqual([decisions(),shows()],[before,slots],label+': no write behind the refusal');
+  await repair(holder);
+  state.left=0;
+  clock.offset+=wait+1000;
+  const resumed=await wf.runWorkflowChunk(w.env,meter);
+  assert.equal(resumed.usefulProgress,true,label);
+  assert.ok(decisions()>=before,label);
+  assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM (SELECT observation_key FROM discovery_decision GROUP BY observation_key)")[0].n,decisions(),label+': no duplicate decision');
+ });
+}
+// A held cutover refuses the checkpoint write itself. The step throws, nothing new is stored, and after the cutover is open again the next chunk persists work once.
+await withHostClock(async()=>{
+ published.run=RUN;
+ const unavailable=()=>Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
+ const state={left:0},holder={};
+ const wrapped={...Authority,selectActionableObservations:async(...args)=>{if(state.left>0){state.left--;sql(holder.file,"UPDATE discovery_authority SET cutover='held' WHERE id=1");throw unavailable();}return Authority.selectActionableObservations(...args);}};
+ const w=await world({durations:[90,96],decision:null,fillers:40,authority:wrapped});holder.file=w.file;
+ const wf=loadWorkflow(w);const meter={statements:0,batches:0};
+ const decisions=()=>count(w.file,'discovery_decision');
+ assert.equal((await wf.runWorkflowChunk(w.env,meter)).usefulProgress,true);
+ const before=decisions();
+ state.left=1;
+ const refused=await wf.runWorkflowChunk(w.env,meter);
+ assert.equal(refused.threw,true);assert.equal(refused.saved,false);assert.equal(refused.error,'discovery_unavailable');
+ assert.equal(decisions(),before,'no write behind the held cutover');
+ sql(w.file,"UPDATE discovery_authority SET cutover='open' WHERE id=1");
+ sql(w.file,"UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");
+ const left=await recordOf(w);
+ assert.equal(left.stage,'running','the hop opened and the checkpoint write did not land');
+ assert.notEqual(left.reason,'backoff');
+ const resumed=await wf.runWorkflowChunk(w.env,meter);
+ assert.equal(resumed.usefulProgress,true);
+ assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM (SELECT observation_key FROM discovery_decision GROUP BY observation_key)")[0].n,decisions(),'no duplicate decision');
+});
+// A checkpoint write that throws before it commits is not saved as a backoff. The chunk's own decisions stay, and the next chunk does not repeat them.
+await withHostClock(async()=>{
+ published.run=RUN;
+ const w=await world({durations:[90,96],decision:null,fillers:30});
+ const real=w.env.DB;let armed=1;
+ w.env.DB={...real,batch:async statements=>{
+  if(armed>0&&statements.some(item=>/discovery_continuation/.test(item.text))){armed--;throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});}
+  return real.batch(statements);
+ }};
+ const before=count(w.file,'discovery_decision');
+ await assert.rejects(()=>w.advance(),error=>error.code==='discovery_unavailable');
+ assert.equal(armed,0,'the checkpoint write was refused');
+ const record=await recordOf(w);
+ assert.notEqual(record?.reason,'backoff','an uncommitted checkpoint is not a short retry record');
+ const committed=count(w.file,'discovery_decision');
+ assert.ok(committed>=before);
+ w.env.DB=real;
+ const next=await w.advance();
+ assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM (SELECT observation_key FROM discovery_decision GROUP BY observation_key)")[0].n,count(w.file,'discovery_decision'));
+ assert.ok(count(w.file,'discovery_decision')>=committed);
+ assert.notEqual(next.stage,'error');
 });
 console.log('discovery fence collision ok');
