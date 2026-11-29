@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';
-import {runCensus,restQuery,writeCensus,main,CensusError,CENSUS_SCHEMA} from '../scripts/prediction-alias-census.mjs';
+import {runCensus,restQuery,writeCensus,main,CensusError,CENSUS_SCHEMA,CENSUS_SQL} from '../scripts/prediction-alias-census.mjs';
 
 const sha=text=>createHash('sha256').update(text).digest('hex');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'census-'));
@@ -157,5 +158,22 @@ for(const link of ['absent','bad']){
  assert.equal(out.counts.seeds.filmsWithOnlySettledCandidates,0);
  assert.equal(out.counts.decision.intersections.admissionOnly.two.none.allSeedsPresent,1);
  assert.equal(out.counts.seeds.filmsWithUnresolvedOrUnknownCandidates>=1,true);
+}
+{
+ const out=await runCensus({query:asQuery(world()),scriptSha256:'t'});
+ const catalog=out.cost.requests.filter(r=>r.kind==='catalog');
+ assert.ok(catalog.length>=1);
+ for(const request of out.cost.requests){
+  assert.equal(Object.keys(request).sort().join(','),'bytes,elapsedMs,kind,rowsRead,rowsReturned');
+  assert.equal(JSON.stringify(request).includes('tmdb_'),false);
+ }
+ const db=path.join(dir,'plan.sqlite');
+ execFileSync('sqlite3',[db,"CREATE TABLE discovery_admission (film_id TEXT PRIMARY KEY, tmdb_id TEXT NOT NULL, media_kind TEXT NOT NULL, state TEXT NOT NULL); CREATE UNIQUE INDEX discovery_admission_identity ON discovery_admission(media_kind, tmdb_id);"]);
+ const plan=execFileSync('sqlite3',[db,'EXPLAIN QUERY PLAN '+CENSUS_SQL.catalog],{encoding:'utf8'});
+ assert.match(plan,/discovery_admission_identity \(media_kind=\? AND tmdb_id>\?\)/);
+ assert.doesNotMatch(plan,/TEMP B-TREE/);
+ const old="SELECT film_id FROM discovery_admission WHERE state='current' AND media_kind='movie' AND film_id>? ORDER BY film_id LIMIT ?";
+ const oldPlan=execFileSync('sqlite3',[db,'EXPLAIN QUERY PLAN '+old],{encoding:'utf8'});
+ assert.match(oldPlan,/TEMP B-TREE FOR ORDER BY/);
 }
 console.log('prediction-alias-census: ok');
