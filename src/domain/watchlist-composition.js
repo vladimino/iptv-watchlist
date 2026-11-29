@@ -12,13 +12,24 @@
 //    never marked watched or rated, and no reason is inferred (owner decision O3, T28).
 
 const isObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
-const confirmedShows=film=>Array.isArray(film?.shows)?film.shows.filter(show=>isObject(show)&&Number.isFinite(Number(show.start))&&Number.isFinite(Number(show.end))):[];
+// Availability facts belong to the pinned generation's stored show rows; a placeholder's or a metadata record's copy of them is never carried into a composed member.
+const AVAILABILITY=['shows','availableUntil','showsProgrammeRunId','epgLastAiring','hotEnteredAt','scheduleKnown'];
+const IDENTITY_FIELDS=['id','tmdbId','tmdbLink'];
+const withoutAvailability=film=>isObject(film)?Object.fromEntries(Object.entries(film).filter(([key,value])=>!AVAILABILITY.includes(key)&&value!==undefined)):{};
+const isEmptyValue=value=>value==null||value===''||(Array.isArray(value)&&value.length===0);
+export const confirmedShows=film=>Array.isArray(film?.shows)?film.shows.filter(show=>isObject(show)&&Number.isFinite(Number(show.start))&&Number.isFinite(Number(show.end))):[];
+
+// A sealed record with no TMDB id and no confirmed show row: the shape a member has when the sealed generation had no proof for it.
+export const isPlaceholder=film=>isObject(film)&&film.tmdbId==null&&confirmedShows(film).length===0;
 
 // snapshot: {version,snapshotId,lastSuccessAt,stale,ageMs,films:[{lid,title,year,url}]}.
 // generation: {watchlist: doc|null (the pinned generation's `watchlist` part), programme: doc|null (films and catalogFilms with stored shows)}.
 // identityByLid: Map|object lid -> verified tmdbId (string|number), only for ids the caller verified.
 // -> {doc:{updatedAt,films,snapshot,removed}, joined:[lid], unknown:[lid]}
-export function composeWatchlist({snapshot,generation={},identityByLid={}}){
+// enrichmentByLid: Map|object lid -> the canonical Film record the verified identity came from. A sealed placeholder (isPlaceholder) and a newly admitted member are identified the same way: the verified sole-owner TMDB id,
+// the typed movie-link proof the client reads, missing/null/empty fields filled from the record (a known sealed fact wins, availability never comes from the record or the placeholder), shows only from stored confirmed rows.
+export function composeWatchlist({snapshot,generation={},identityByLid={},enrichmentByLid={}}){
+ const enrichment=lid=>enrichmentByLid instanceof Map?enrichmentByLid.get(lid):enrichmentByLid?.[lid];
  const lookup=lid=>identityByLid instanceof Map?identityByLid.get(lid):identityByLid?.[lid];
  const stored=new Map((generation.watchlist?.films||[]).filter(film=>film&&film.id!=null).map(film=>[String(film.id),film]));
  // Stored shows by TMDB id: the programme films and, as the second source, the catalog (Discovery-assigned) entries.
@@ -38,13 +49,22 @@ export function composeWatchlist({snapshot,generation={},identityByLid={}}){
  const joined=[],unknown=[];
  const films=members.map(member=>{
   const known=stored.get(member.lid);
-  if(known)return known;
   const tmdbId=trusted(member.lid);
+  // A sealed record that carried no TMDB identity and no confirmed show is a placeholder: a later verified claim (sole owner of the id) upgrades it at read time, keeping its own id, title and url.
+  if(known&&!isPlaceholder(known))return known;
+  // A placeholder without proof stays unknown: its own stale availability (a leftover deadline or run pin) is never presented as a schedule.
+  if(known&&!tmdbId){unknown.push(member.lid);return {...withoutAvailability(known),shows:[],scheduleKnown:false};}
   const shows=tmdbId?showsByTmdb.get(tmdbId):null;
-  const base={id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url};
-  if(shows){joined.push(member.lid);return {...base,tmdbId:Number.isSafeInteger(Number(tmdbId))?Number(tmdbId):tmdbId,shows:shows.map(show=>({...show}))};}
+  if(!tmdbId&&!known){unknown.push(member.lid);return {id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url,shows:[],scheduleKnown:false};}
+  const own=known?withoutAvailability(known):{id:member.lid,title:member.title,...(member.year==null?{}:{year:member.year}),url:member.url};
+  const rich=withoutAvailability(enrichment(member.lid));
+  const merged={...own};
+  for(const [key,value] of Object.entries(rich))if(!IDENTITY_FIELDS.includes(key)&&isEmptyValue(merged[key])&&!isEmptyValue(value))merged[key]=value;
+  // The typed movie link is the existing proof the client reads (`trustedMovieTmdb`); it is emitted only from the verified sole-owner identity, never from an id or a title.
+  const identified={...merged,tmdbId:Number.isSafeInteger(Number(tmdbId))?Number(tmdbId):tmdbId,tmdbLink:{status:'resolved',link:{type:'movie',id:String(tmdbId)}}};
+  if(shows){joined.push(member.lid);return {...identified,shows:shows.map(show=>({...show}))};}
   unknown.push(member.lid);
-  return {...base,shows:[],scheduleKnown:false};
+  return {...identified,shows:[],scheduleKnown:false};
  });
  const removed=[...stored.values()].filter(film=>!memberIds.has(String(film.id))).map(film=>({...film,catalogOnly:true}));
  return {

@@ -78,7 +78,7 @@ assert.deepEqual(plain(vm.runInContext('predictionPendingPage',empty.ctx)(emptyQ
 // The route: only `prediction_pending` moved to the queue snapshot; the overview and the film diagnostic still need the full one.
 const mcp=fs.readFileSync('src/mcp.js','utf8');
 assert.match(mcp,/predictionPendingPage\(await loadPredictionQueueSnapshot\(env\),args,now\)/);
-assert.match(mcp,/predictionFilmDiagnostic\(await loadPredictionDiagnosticSnapshot\(env,args\.filmId\)/);
+assert.match(mcp,/predictionFilmDiagnostic\(await loadPredictionDiagnosticSnapshot\(env,args\.filmId,args\.queueMembership/);
 assert.match(mcp,/predictionQueueOverview\(await loadPredictionDiagnosticSnapshot\(env\),now\)/);
 assert.doesNotMatch(mcp,/predictionPendingPage\(await loadPredictionDiagnosticSnapshot/);
 console.log('prediction pending queue-only ok');

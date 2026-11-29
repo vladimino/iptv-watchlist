@@ -144,7 +144,7 @@ export function evaluateDiscovery(facts, now, previous = null) {
     const baseline = open ? (time(open.metrics?.lastProgressAt) ?? time(open.firstSeenAt)) : null;
     usefulNewer = usefulAt !== null && baseline !== null && usefulAt > baseline;
     // A zero-work loop (a recorded error, or a counted `discovery_fence` collision retry) is not a legitimate wait: its own gate cannot hide it. A deferred wait of another kind (cooldown, budget backoff) keeps the gate order.
-    const loop = queue.state === 'failed' || Number(queue.fenceCollisions) > 0;
+    const loop = queue.state === 'failed' || Number(queue.fenceCollisions) > 0 || Number(queue.availabilityCollisions) > 0;
     const overdue = allowedAt && allowedAt <= now ? now - allowedAt : 0;
     const idle = lastProgress ? now - lastProgress : null;
     if (tracked && loop && idle !== null && idle >= THRESHOLDS.discoveryDegradedMs) stall = {key: 'discovery_stalled', stalledMs: Math.max(overdue, idle), allowedAt: allowedAt ? iso(allowedAt) : null};
@@ -379,6 +379,18 @@ export function canonicalProducerClock(previous, run, publishedAt, now, {readOnl
 }
 // A count from D1: a non-negative integer (or a string of digits). null, '', a negative, a fraction or NaN is unknown (null), never 0.
 const knownCount = value => typeof value === 'number' ? (Number.isInteger(value) && value >= 0 ? value : null) : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : null;
+// ADR 0228 D15: repair_exhausted and repair_stalled are read from durable facts. No write. The tolerance is the Producer no-progress window already used by this policy.
+export function deriveRepairState({open = 0, epoch = null, oldestAt = null, lastSettleAt = null, now, epochCap, toleranceMs = THRESHOLDS.producerNoProgressMs} = {}) {
+  const count = knownCount(open);
+  if (count === null) return {open: null, state: null};
+  if (count < 1) return {open: false, state: null};
+  const epochN = knownCount(epoch);
+  if (epochN !== null && Number.isInteger(epochCap) && epochN >= epochCap) return {open: true, state: 'exhausted'};
+  const oldest = time(oldestAt), settle = time(lastSettleAt);
+  const settledRecently = settle !== null && now - settle <= toleranceMs;
+  if (oldest !== null && now - oldest > toleranceMs && !settledRecently) return {open: true, state: 'stalled'};
+  return {open: true, state: 'open'};
+}
 // How far a READER may trust the stored Monitor clock: `fresh` when the Monitor wrote it within `producerClockFreshMs`, `stale` when older (or written before
 // AIR-593 without `observedAt`), `missing` when there is none and `unreadable` when the state document could not be read.
 function clockStateOf(previous, previousReadable, now) {
@@ -398,7 +410,10 @@ export function canonicalProducerFacts({held = false, read = null, previous = nu
   if (!read || !read.ready) return {held: false, readable: true, label: null, clock: canonicalProducerClock(previous, null, null, now, {readOnly, boundary: previous?.closed === true}), ...extra};
   const {run, chain} = read;
   const proves = (row, label) => !!row && !!label && row.pass_state === 'passed' && row.source_generation === label && row.applied_generation === label;
-  const current = proves(run, read.label);
+  const coverageNow = knownCount(read.liveCoverage);
+  const repairNow = read.repair && typeof read.repair === 'object' ? knownCount(read.repair.open) : null;
+  // D6: the clock may call this generation current only on an affirmative zero of coverage and of open repair. A missing count keeps the streak.
+  const current = proves(run, read.label) && coverageNow === 0 && repairNow === 0;
   // AIR-692 (review): a previous generation that was observed unfinished and has since been superseded closes the boundary only on its OWN exact
   // passed/source/applied claim (ADR 0141: a passed run is immutable). An absent, unreadable or unmatched answer clears nothing.
   const boundary = !current && ((previous?.closed === true && !!previous.lastLabel && read.label !== previous.lastLabel) || (!!read.prior && !read.prior.error && previous?.closed !== true && read.prior.label === previous?.lastLabel && proves(read.prior.run, read.prior.label)));
@@ -407,7 +422,17 @@ export function canonicalProducerFacts({held = false, read = null, previous = nu
   const parts = run ? [run.n_applied, run.n_noop, run.n_kept].map(knownCount) : [];
   const done = run && parts.every(value => value !== null) ? parts.reduce((sum, value) => sum + value, 0) : null;
   const processed = run && knownCount(run.pass_no) === 1 && done !== null && total !== null && done <= total ? done : null;
+  const coverage = knownCount(read.liveCoverage);
+  const repairRaw = read.repair && typeof read.repair === 'object' ? read.repair : null;
+  // 64 is CHAIN_EPOCH_CAP in canonical-producer-fence.js. This module is scoped with no imports, so the number is repeated and the events test pins them together.
+  const repairDerived = repairRaw ? deriveRepairState({open: repairRaw.open, epoch: chain?.owner_epoch, oldestAt: repairRaw.oldest, lastSettleAt: repairRaw.settled, now, epochCap: 64}) : null;
+  const phaseA = repairRaw ? knownCount(repairRaw.phaseA) : null;
+  const openCount = repairRaw ? knownCount(repairRaw.open) : null;
+  const repair = repairDerived ? {...repairDerived, phaseA, phaseB: phaseA === null || openCount === null ? null : Math.max(0, openCount - phaseA)} : {open: null, state: null, phaseA: null, phaseB: null};
+  const settle = read.settlement && typeof read.settlement === 'object' ? read.settlement : {};
+  const settlement = {recoveredSources: knownCount(settle.recoveredSources), recoveredFilms: knownCount(settle.recoveredFilms), unannounced: knownCount(settle.unannounced), unannouncedOlder: knownCount(settle.unannouncedOlder)};
   return {held: false, readable: true, label: read.label, generation: Number.isInteger(read.generation) ? read.generation : null, publishedAt: read.publishedAt, sinceAt: clock.sinceAt, progressAt: clock.progressAt, clock, ...extra,
+    coverage, repair, settlement,
     chain: chain ? {ownerState: chain.owner_state, stoppedBy: chain.stopped_by || null, recoveryClass: chain.recovery_class || null, nextAttemptAt: chain.next_attempt_at || null, proofGated: read.proofGated === true} : null,
     run: run ? {passState: run.pass_state, sourceGeneration: run.source_generation, appliedGeneration: run.applied_generation || null, stoppedBy: run.stopped_by || null,
       passNo: knownCount(run.pass_no), unitCount: total, processed, failed: knownCount(run.n_failed), completedAt: run.completed_at || null} : null};
@@ -454,8 +479,26 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
   }
   if (!facts.label) return carried ? out('degraded', 'waiting', [carried]) : out('waiting', 'waiting', []);
   const run = facts.run, chain = facts.chain;
-  if (run && run.passState === 'passed' && run.sourceGeneration === facts.label && run.appliedGeneration === facts.label) return out('healthy', 'current', []);
+  const coverage = knownCount(facts.coverage);
+  const repairState = facts.repair?.open === true ? facts.repair.state : null;
+  const settle = facts.settlement && typeof facts.settlement === 'object' ? facts.settlement : {};
+  const shown = {coverage: coverage ?? null, repair: repairState, phaseA: facts.repair?.phaseA ?? null, phaseB: facts.repair?.phaseB ?? null,
+    recoveredSources: settle.recoveredSources ?? null, recoveredFilms: settle.recoveredFilms ?? null, unannounced: settle.unannounced ?? null, unannouncedOlder: settle.unannouncedOlder ?? null};
   const stoppedBy = chain?.ownerState === 'stopped' ? (chain.stoppedBy || 'unclassified') : run?.passState === 'stopped' ? (run.stoppedBy || 'unclassified') : null;
+  if (chain?.ownerState === 'stopped' && stoppedBy) {
+    const hard = IDENTITY_STOP.test(stoppedBy) || ['terminal', 'fail_closed', 'exhausted'].includes(chain?.recoveryClass || 'fail_closed');
+    const gated = stoppedBy === 'producer_identity_unresolved' && chain?.proofGated === true;
+    const keep = carried && !progressedSince(open, facts.progressAt) ? [carried] : [];
+    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (gated ? '; it resumes automatically only after the identity is resolved (proof-gated, bounded)' : hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, proofGated: gated ? true : null, generation: facts.label ?? null})})], {stoppedBy, ...shown});
+  }
+  if (run && run.passState === 'passed' && run.sourceGeneration === facts.label && run.appliedGeneration === facts.label) {
+    // Missing, null or malformed coverage or repair is not proof. A live no-progress incident stays open: this branch is not newer durable progress.
+    if (coverage === null || facts.repair?.open == null) return out('delayed', 'coverage_unknown', carried ? [carried] : [], shown);
+    if (repairState === 'exhausted') return out('degraded', 'repair_exhausted', [issue('canonical_producer_repair_exhausted', 'degraded', 'canonical_producer', 'Identity repair is open and the chain has used every epoch', metrics({coverage, generation: facts.label ?? null}))], shown);
+    if (repairState === 'stalled') return out('degraded', 'repair_stalled', [issue('canonical_producer_repair_stalled', 'degraded', 'canonical_producer', 'Identity repair is open and no obligation has settled within the no-progress window', metrics({coverage, generation: facts.label ?? null}))], shown);
+    if (coverage > 0 || facts.repair.open === true) return out('waiting', 'partial', [], shown);
+    return out('healthy', 'current', [], shown);
+  }
   if (stoppedBy) {
     // A hard stop (an identity code, or a terminal, fail_closed or exhausted class) is critical: it alerts at once and an earlier recoverable stop of the
     // same issue escalates. A recoverable stop is an ordinary degraded issue. Both keep `status` (blocked / failed) and the stop reason as diagnosis.
@@ -463,14 +506,14 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
     // `proofGated` is computed by the Producer's shared policy (`proofGatedRecoverable`: code, class, attempt and epoch caps, exact input generation); the Monitor never re-derives the caps.
     const gated = stoppedBy === 'producer_identity_unresolved' && chain?.ownerState === 'stopped' && chain?.proofGated === true;
     const keep = carried && !progressedSince(open, facts.progressAt) ? [carried] : [];
-    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (gated ? '; it resumes automatically only after the identity is resolved (proof-gated, bounded)' : hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, proofGated: gated ? true : null, generation: facts.label ?? null})})], {stoppedBy});
+    return out('degraded', hard ? 'blocked' : 'failed', [...keep, issue('canonical_producer_failed', 'degraded', 'canonical_producer', 'The canonical Producer stopped (' + String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60) + ')' + (gated ? '; it resumes automatically only after the identity is resolved (proof-gated, bounded)' : hard ? '; automatic recovery will not resume it' : '; automatic recovery is pending'), {...(hard ? {critical: true} : {}), ...metrics({stoppedBy: String(stoppedBy).replace(/[^a-z_0-9]/g, '').slice(0, 60), hard, proofGated: gated ? true : null, generation: facts.label ?? null})})], {stoppedBy, ...shown});
   }
   const since = time(facts.sinceAt), age = since === null ? null : Math.max(0, now - since);
   if (age === null || age > THRESHOLDS.producerNoProgressMs) {
-    return out('degraded', 'stalled', [issue('canonical_producer_no_progress', 'degraded', 'canonical_producer', 'The canonical Producer has shown no durable progress for ' + (age === null ? 'an unknown time' : hours(age) + ' h') + ' (chain ' + (chain?.ownerState || 'absent') + ', run ' + (run?.passState || 'absent') + ')', metrics({idleMs: age, sinceAt: iso(since), progressAt: iso(time(facts.progressAt)), chain: chain?.ownerState || 'absent', run: run?.passState || 'absent', generation: facts.label ?? null}))], {noProgressHours: age === null ? null : hours(age)});
+    return out('degraded', 'stalled', [issue('canonical_producer_no_progress', 'degraded', 'canonical_producer', 'The canonical Producer has shown no durable progress for ' + (age === null ? 'an unknown time' : hours(age) + ' h') + ' (chain ' + (chain?.ownerState || 'absent') + ', run ' + (run?.passState || 'absent') + ')', metrics({idleMs: age, sinceAt: iso(since), progressAt: iso(time(facts.progressAt)), chain: chain?.ownerState || 'absent', run: run?.passState || 'absent', generation: facts.label ?? null}))], {noProgressHours: age === null ? null : hours(age), ...shown});
   }
   const published = time(facts.publishedAt);
-  return out('waiting', published !== null && now - published > THRESHOLDS.producerNoProgressMs ? 'lagging' : 'waiting', []);
+  return out('waiting', published !== null && now - published > THRESHOLDS.producerNoProgressMs ? 'lagging' : 'waiting', [], shown);
 }
 
 // ---- Catalog Enrichment Producer (AIR-605; ADR 0211 decision 5 as amended by ADR 0219). Judged from D1 facts only (`CatalogEnrichmentStore.readMonitorFacts`): the Monitor keeps no enrichment clock. A dormant or absent

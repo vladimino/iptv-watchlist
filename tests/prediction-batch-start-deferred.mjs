@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {flowWorld, sql,labelStarts} from './prediction-d1-flow-lib.mjs';
+import {flowWorld, sql,labelStarts,auxManifest,onceOnWrite,outboxRows} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 labelStarts();// ADR 0195: the runs of this test are started as a standing Task starts them, with its label
@@ -103,7 +103,7 @@ const world=async(n=6,{workflow=true}={})=>{
  assert.equal(outcome.phase,'ready',JSON.stringify(outcome));assert.equal(w.records.get(outcomeKey(r.data.runId)).phase,'ready');
  const lease=leaseDoc(w);assert.equal(lease.phase,'run');assert.equal(lease.runId,r.data.runId);assert.equal(lease.epoch,r.data.epoch,'the instance adopted the live claim: same epoch');assert.equal(lease.submitGate,undefined,'the persist gate is cleared');assert.equal(lease.prep,undefined,'the preparation mark is cleared');
  assert.ok(lease.expiresAt<=Date.now()+181000&&lease.expiresAt>Date.now()+60000,'a prepared run holds the short lease until its first heartbeat: '+(lease.expiresAt-Date.now()));
- const stored=w.records.get(manifestKey(r.data.runId));assert.ok(stored);assert.equal(stored.runId,r.data.runId);assert.equal(stored.lease.epoch,r.data.epoch);assert.equal(stored.films.length,5);
+ const stored=await auxManifest(w,r.data.runId);assert.ok(stored);assert.equal(stored.runId,r.data.runId);assert.equal(stored.lease.epoch,r.data.epoch);assert.equal(stored.films.length,5);
  const envelope=await w.read(r.data.runId);assert.equal(envelope.isError,undefined,JSON.stringify(envelope).slice(0,300));assert.equal(JSON.parse(envelope.content[0].text).kind,'envelope');
  const replay=await w.start(key);assert.equal(replay.data.status,'accepted');assert.equal(replay.data.phase,'ready');assert.equal(replay.data.runId,r.data.runId);assert.equal(w.instances.length,1);
  const run=JSON.parse(sql(w.file,"SELECT document_json AS d FROM prediction_run WHERE run_id='"+r.data.runId+"'")[0].d);assert.equal(run.status,'running');assert.equal(run.keyHash,lease.keyHash);
@@ -112,13 +112,12 @@ const world=async(n=6,{workflow=true}={})=>{
  const before=dump(w.file);const second=await w.prepare(w.instances[0]);assert.equal(second.phase,'failed');assert.equal(second.code,'start_claim_lost');assert.equal(dump(w.file),before,'a replayed instance changes no run or lease');assert.equal(w.records.get(outcomeKey(r.data.runId)).phase,'ready','and never overwrites the terminal outcome');
 }
 
-// 5. While the preparation mark is set the manifest answers pending even when the stored answer exists (the readiness edit is the exposure boundary).
+// 5. While the preparation mark is set the manifest answers pending; the manifest rows and the readiness edit are ONE guarded batch (ADR 0194 decision 5), so no reader sees a stored manifest of a run that is not ready.
 {
  const w=await world();const key=await w.key();const r=await w.start(key);
- let seen=null;const put=w.env.BUCKET.put.bind(w.env.BUCKET);
- w.env.BUCKET.put=async(k,...a)=>{const res=await put(k,...a);if(String(k)===manifestKey(r.data.runId)&&seen===null){const read=await w.read(r.data.runId);seen=JSON.stringify(read);}return res;};
+ let seen=null;onceOnWrite(w,/INSERT INTO prediction_run_manifest\b/,async()=>{seen=JSON.stringify(await w.read(r.data.runId));});
  const outcome=await w.prepare(w.instances[0]);assert.equal(outcome.phase,'ready');
- assert.match(seen,/manifest_pending/,'right after the manifest was stored and before the readiness edit it is still pending: '+seen);
+ assert.match(seen,/manifest_pending/,'right before the one batch that stores the manifest and declares readiness it is still pending: '+seen);
  assert.doesNotMatch(seen,/isError/,'and it is a normal wait, not an error: '+seen);assert.match(seen,/kind.{1,8}pending/);
  const after=await w.read(r.data.runId);assert.equal(after.isError,undefined,'served after the readiness edit');
 }
@@ -278,7 +277,7 @@ const world=async(n=6,{workflow=true}={})=>{
 // 11. The readiness boundary under failure: a crash after the run was saved and before the manifest; between the manifest and the readiness edit; the first heartbeat racing readiness; an outcome write that fails.
 {
  const w=await world();const key=await w.key();const r=await w.start(key);
- const put=w.env.BUCKET.put.bind(w.env.BUCKET);w.env.BUCKET.put=async(k,...a)=>{if(String(k)===manifestKey(r.data.runId))throw new Error('r2 unavailable');return put(k,...a);};
+ onceOnWrite(w,/INSERT INTO prediction_run_manifest\b/,()=>{throw new Error('d1 unavailable');});
  const outcome=await w.prepare(w.instances[0]);assert.equal(outcome.phase,'failed');assert.equal(outcome.code,'storage_error');
  assert.equal(runs(w),1,'a partial run row exists');assert.equal(leaseDoc(w).expiresAt,0,'the lease was released, not left on a long TTL');
  const read=await w.read(r.data.runId);assert.equal(read.isError,true);assert.match(JSON.stringify(read),/start_failed/);assert.doesNotMatch(JSON.stringify(read),/manifest_pending|lease_lost|unknown_run/,'the typed outcome wins over the partial run row');
@@ -288,7 +287,7 @@ const world=async(n=6,{workflow=true}={})=>{
  let expiryAtFailure=null,fired=0;
  w.hooks.write=statements=>{
   if(!statements.some(item=>/UPDATE prediction_lease/i.test(item.text)))return;
-  const doc=peek(w);if(fired||!doc.submitGate||!w.records.has(manifestKey(r.data.runId)))return;fired++;expiryAtFailure=doc.expiresAt;throw new Error('d1 unavailable');
+  const doc=peek(w);if(fired||!doc.submitGate||!statements.some(item=>/INSERT INTO prediction_run_manifest\b/.test(item.text)))return;fired++;expiryAtFailure=doc.expiresAt;throw new Error('d1 unavailable');
  };
  const outcome=await w.prepare(w.instances[0]);w.hooks.write=null;
  assert.ok(fired,'the readiness edit was hit');assert.equal(outcome.phase,'failed');
@@ -300,11 +299,11 @@ const world=async(n=6,{workflow=true}={})=>{
  // (c) the first client heartbeat versus the readiness edit. A real heartbeat during the persist is serialized by the prediction writer (answered busy, retried after readiness); and even an acknowledged
  // renewal that is already on the lease when the readiness edit runs is never shortened.
  const w=await world();const key=await w.key();const r=await w.start(key);
- const put=w.env.BUCKET.put.bind(w.env.BUCKET);let beat=null,acked=null;
- w.env.BUCKET.put=async(k,...a)=>{const res=await put(k,...a);if(String(k)===manifestKey(r.data.runId)&&beat===null){
+ let beat=null,acked=null;
+ onceOnWrite(w,/INSERT INTO prediction_run_source_revision/,async()=>{
   beat=await w.api('heartbeat',{runId:r.data.runId});
   const doc=peek(w);acked=Date.now()+15*60000;setLease(w,{...doc,clientAckAt:new Date().toISOString(),expiresAt:acked});
- }return res;};
+ });
  const outcome=await w.prepare(w.instances[0]);assert.equal(outcome.phase,'ready',JSON.stringify(outcome));
  assert.equal(beat.status,409,JSON.stringify(beat.data).slice(0,200));assert.equal(beat.data.reason,'prediction_writer_busy','a heartbeat during the persist is serialized by the writer, not lost');
  const lease=leaseDoc(w);assert.equal(lease.expiresAt,acked,'an acknowledged renewal was not shortened by readiness: '+(lease.expiresAt-Date.now()));assert.equal(lease.prep,undefined);assert.equal(lease.submitGate,undefined);

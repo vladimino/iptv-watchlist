@@ -22,7 +22,7 @@ import {
  CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep,
 } from './canonical-producer-run.js';
 import {
- DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult,
+ DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult,
 } from './canonical-producer-store.js';
 
 // The step lease of the EPG executor (`LEASE_MS` and `BOUNDARY_MARGIN_MS` of src/epg-orchestration.js; a test pins both numbers to that file).
@@ -108,13 +108,32 @@ export async function buildEpgPlan(env,{runId,at,films=[],departed=[],persons=[]
 // (`absent`, `kept`, `identity_mismatch`); a redirected Film is a refusal; `unknown`, `pending` or a receipt `failed` is an unresolved receipt (a stop, the receipt owns it); a thrown unit error is a failure of the unit (`failed` with one failure).
 const MALFORMED=Object.freeze({type:'stop',code:'canonical_producer_invalid'});
 const KEPT_COUNTS=Object.freeze(['absent','kept','identity_mismatch']);
+// ADR 0214 decision 13 (AIR-701): the EPG applier reports the writer's per-field metrics as `counts.provenance`, a structured object that is NOT an outcome count. It is validated strictly (D13 vocabulary, safe non-negative integers, no unknown key, never beside `already`) and then ignored by the driver: it is not aggregated or stored here (durable D13 accounting is a separate design).
+const PROVENANCE_METRICS=Object.freeze(['offered','fills','adoptions','replacements','agreed','source_absent','superseded_kept','same_rank_conflict','agreement_stale','provenance_mismatch','history','owner_actions','upgrades_waiting']);
+const PROVENANCE_REFUSALS=Object.freeze(['owner_kept','stored_differs','disagreement','anchor_changed','attributed_kept','hold','language_kept']);
+const count=value=>Number.isSafeInteger(value)&&value>=0;
+function checkProvenance(raw){
+ if(!plain(raw))return null;
+ const out={refusals:{}};
+ for(const [key,value] of Object.entries(raw)){
+  if(key==='refusals'){
+   if(!plain(value))return null;
+   for(const [reason,n] of Object.entries(value)){if(!PROVENANCE_REFUSALS.includes(reason)||!count(n))return null;out.refusals[reason]=n;}
+  }else if(PROVENANCE_METRICS.includes(key)&&count(value))out[key]=value;
+  else return null;
+ }
+ return out;
+}
 export function interpretApply(result){
  if(!plain(result))return MALFORMED;
  if(result.skipped===true)return {type:'stop',code:'film_person_not_open'};
  if(result.skipped!==false)return MALFORMED;
  if(result.stoppedBy!==null&&result.stoppedBy!==undefined)return typeof result.stoppedBy==='string'&&result.stoppedBy?{type:'stop',code:codeOf(result.stoppedBy)}:MALFORMED;
  if(!plain(result.counts)||!Array.isArray(result.failures)||result.cursor!==1||result.done!==true)return MALFORMED;
- const entries=Object.entries(result.counts);
+ const {provenance:provenanceRaw,...outcomeCounts}=result.counts;
+ const provenance=provenanceRaw===undefined?null:checkProvenance(provenanceRaw);
+ if(provenanceRaw!==undefined&&!provenance)return MALFORMED;
+ const entries=Object.entries(outcomeCounts);
  if(entries.some(([,value])=>!Number.isInteger(value)||value<0))return MALFORMED;
  const named=entries.filter(([,value])=>value>0);
  if(named.length!==1||named[0][1]!==1)return MALFORMED;
@@ -123,9 +142,11 @@ export function interpretApply(result){
  const key=named[0][0];
  if(key==='failed')return failures.length===1?{type:'failed',error:{code:failures[0].code}}:{type:'stop',code:'receipt_state_conflict'};
  if(failures.length)return MALFORMED;
- if(key==='applied'||key==='already')return {type:'done',outcome:'applied'};
- if(key==='noop')return {type:'done',outcome:'noop'};
- if(KEPT_COUNTS.includes(key))return {type:'done',outcome:'kept'};
+ const done=outcome=>({type:'done',outcome});
+ if(key==='already'&&provenance)return MALFORMED;
+ if(key==='applied'||key==='already')return done('applied');
+ if(key==='noop')return done('noop');
+ if(KEPT_COUNTS.includes(key))return done('kept');
  if(key==='redirected')return {type:'failed',error:{code:'film_person_redirect'}};
  if(key==='unknown'||key==='pending')return {type:'stop',code:'receipt_state_conflict'};
  return MALFORMED;
@@ -173,6 +194,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
   const rows=await earlierLiveResults(env,{runKey:run.run_key,after,limit:SUPERSEDE_PAGE});
   for(const row of rows){
+   // ADR 0228 D11/D14: a film_identity row is not settled by kind+id. Stage 0 leaves it live (the coverage predicate keeps counting it). The witness transfer is Stage 1 and is not run here.
+   if(row.kind==='film_identity')continue;
    const isCovered=covered.has(keyOf({kind:row.kind,id:row.unit_id}));
    if(!isCovered&&!provenance)continue;
    let verdict=null;
@@ -200,6 +223,7 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
    if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
    const own=await liveRunResults(env,{origin:'epg',runKey:run.run_key,after:afterOwn,limit:ownPage});
    for(const row of own){
+    if(row.kind==='film_identity')continue;
     if(row.retry_owner!=='unit'||covered.has(keyOf({kind:row.kind,id:row.unit_id})))continue;
     if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
@@ -255,6 +279,7 @@ async function runSlices(env,ctx){
  let run=ctx.run,index=ctx.startIndex,slices=0,deadlineHit=false,budgetHit=false,commitFailed=false;
  let folded=runFields(run);
  const total=emptyCounts();
+ 
  let pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null};
  const reset=()=>{pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null};};
  const base=()=>({state:'',origin:ctx.origin,runKey:run.run_key,passNo:run.pass_no,slices,counts:{...total},cursor:folded.cursor_id===null?null:{kind:folded.cursor_kind,id:folded.cursor_id}});
@@ -351,7 +376,7 @@ async function runSlices(env,ctx){
    if(!sweep.complete)return {...base(),state:'partial',reason:'supersession_pending',detail:sweep.reason,supersededEarlier:sweep.superseded,leftPlan:sweep.leftPlan};
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
-   const open=await liveMembershipCount(env);
+   const open=await liveCoverageObligations(env);
    if(typeof params.beforePassComplete==='function'){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
@@ -511,8 +536,8 @@ export async function retryEpgProducerResults(env,params={}){
 export async function readCanonicalFreshness(env,{publishedGeneration}={}){
  try{
   const run=typeof publishedGeneration==='string'&&publishedGeneration?await epgRunForGeneration(env,{sourceGeneration:publishedGeneration}):undefined;
-  const live=await liveMembershipCount(env);
-  return {freshness:canonicalFreshness({publishedGeneration,run,liveFilmFactsResults:live}),publishedGeneration:publishedGeneration??null,appliedGeneration:run?.applied_generation??null,passState:run?.pass_state??null};
+  const live=await liveCoverageObligations(env);
+  return {freshness:canonicalFreshness({publishedGeneration,run,liveCoverageObligations:live}),liveCoverageObligations:live,publishedGeneration:publishedGeneration??null,appliedGeneration:run?.applied_generation??null,passState:run?.pass_state??null};
  }catch(error){return {freshness:'unknown',publishedGeneration:publishedGeneration??null,appliedGeneration:null,passState:null,code:codeOf(error)};}
 }
 // A reader that depends on canonical EPG membership FAILS CLOSED on anything but `current`; a display reader serves the data with the explicit state beside it.

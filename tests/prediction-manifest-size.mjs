@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import vm from 'node:vm';
 import fs from 'node:fs';
-import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,sql,outboxRow} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 
@@ -104,7 +104,7 @@ for(const [size,films,expected] of [[undefined,40,40],[1,40,1],[5,40,5],[10,40,1
  assert.equal(eventKeys().length,1,'replay does not create a second Event key');
  assert.equal(eventKeys()[0][1].stopReason,'manifest_spent');
  assert.deepEqual({stopReason:eventKeys()[0][1].stopReason,stage:eventKeys()[0][1].stage,selectedCount:eventKeys()[0][1].selectedCount,added:eventKeys()[0][1].added,updated:eventKeys()[0][1].updated,failed:eventKeys()[0][1].failed},{stopReason:event.stopReason,stage:event.stage,selectedCount:event.selectedCount,added:event.added,updated:event.updated,failed:event.failed});
- const stopRec=w.records.get('enrichment/stop-events/'+start.data.runId+'.json');
+ const stopRec=outboxRow(w,'stop:'+start.data.runId);
  assert.ok(!stopRec||stopRec.event?.stage!=='partial','no false paused stop Event');
 }
 
@@ -208,8 +208,8 @@ for(const [size,films,expected] of [[undefined,40,40],[1,40,1],[5,40,5],[10,40,1
  assert.equal(event.stopReason,'manifest_spent');assert.equal(event.failed,0);assert.equal(event.selectedCount,5);
  assert.equal(event.details.processed,5);assert.equal(event.details.success.length,5);assert.equal(event.details.failure.length,0);
  assert.equal(event.details.success[0].rating,w.prediction.predictedRating);
- const parked=w.records.get('enrichment/stop-events/'+start.data.runId+'.json');
- assert.equal(parked?.delivered,true);assert.equal(parked.event.presentation,'batch_v2_terminal');
+ const parked=outboxRow(w,'stop:'+start.data.runId);
+ assert.equal(parked?.state,'delivered');
  const again=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});
  assert.equal(again.status,200);assert.equal(terminals(w).length,1,'replay of complete does not duplicate the journal item');
 }
@@ -259,33 +259,32 @@ for(const [size,films,expected] of [[undefined,40,40],[1,40,1],[5,40,5],[10,40,1
  const done=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});
  assert.equal(done.status,200,JSON.stringify(done.data).slice(0,200));
  assert.equal([...w.records.keys()].filter(k=>k.startsWith('events/items/')&&w.records.get(k)?.id==='enrichment-'+start.data.runId).length,0);
- const parked=w.records.get('enrichment/stop-events/'+start.data.runId+'.json');
- assert.equal(parked?.delivered,undefined);assert.equal(parked?.event?.presentation,'batch_v2_terminal');
- assert.ok(w.records.get('enrichment/event-outbox.json')?.pending?.['enrichment/stop-events/'+start.data.runId+'.json']);
+ const parked=outboxRow(w,'stop:'+start.data.runId);
+ assert.equal(parked?.state,'pending');assert.equal(parked?.event?.presentation,'batch_v2_terminal');
  failJournal=false;
  const next=await batch(w,{manifestSize:3});
  assert.equal(next.status,200,JSON.stringify(next.data).slice(0,200));
  assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,1,'the next start delivers the parked terminal Event');
- assert.equal(w.records.get('enrichment/stop-events/'+start.data.runId+'.json').delivered,true);
+ assert.equal(outboxRow(w,'stop:'+start.data.runId).state,'delivered');
 }
 
 {
  const w=await ready(12);await reconcile(w);
  const start=await batch(w,{manifestSize:3});await submitAll(w,start.data);
- const put=w.env.BUCKET.put.bind(w.env.BUCKET);
  let failStop=true;
- w.env.BUCKET.put=async(key,value,options)=>{if(failStop&&String(key).startsWith('enrichment/stop-events/'))throw new Error('stop record outage');return put(key,value,options);};
+ w.hooks.write=statements=>{if(failStop&&statements.some(item=>/INSERT .*prediction_event_outbox\b/is.test(item.text)))throw new Error('stop row outage');};
  const done=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});
- assert.equal(done.status,200,JSON.stringify(done.data).slice(0,200));
- assert.equal(done.data.status,'complete');assert.ok(done.data.event||done.data.presentation==='batch_v2_terminal');
- assert.equal(w.records.has('enrichment/stop-events/'+start.data.runId+'.json'),false,'the stop record was not created');
+ assert.equal(done.status,502,JSON.stringify(done.data).slice(0,200));
+ assert.equal(outboxRow(w,'stop:'+start.data.runId),null,'the stop row was not created');
  assert.ok([...w.records.keys()].every(k=>!(k.startsWith('events/items/')&&w.records.get(k)?.id==='enrichment-'+start.data.runId)));
+ failStop=false;w.hooks.write=null;
+ const retried=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});
+ assert.equal(retried.status,200,JSON.stringify(retried.data).slice(0,200));assert.equal(retried.data.status,'complete');
  const latest=w.records.get('enrichment/latest-run.json');assert.equal(latest.runId,start.data.runId);assert.equal(latest.status,'complete');assert.equal(latest.event?.presentation,'batch_v2_terminal');
- failStop=false;
  const next=await batch(w,{manifestSize:3});
  assert.equal(next.status,200,JSON.stringify(next.data).slice(0,200));
  assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,1,'the next start reconstructs the missing stop record and delivers one Event');
- assert.equal(w.records.get('enrichment/stop-events/'+start.data.runId+'.json').delivered,true);
+ assert.equal(outboxRow(w,'stop:'+start.data.runId).state,'delivered');
 }
 
 {
@@ -296,41 +295,41 @@ for(const [size,films,expected] of [[undefined,40,40],[1,40,1],[5,40,5],[10,40,1
  w.env.BUCKET.put=async(key,value,options)=>{if(String(key).startsWith('events/items/')){journalPuts++;if(failJournal)throw new Error('journal outage');}return put(key,value,options);};
  const done=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});
  assert.equal(done.status,200);
- const key='enrichment/stop-events/'+start.data.runId+'.json';
- assert.equal(w.records.get(key)?.delivered,undefined);
+ const key='stop:'+start.data.runId;
+ assert.equal(outboxRow(w,key)?.state,'pending');
  w.ctx.env=w.env;w.ctx.__env=w.env;
  journalPuts=0;
  await vm.runInContext('deliverPendingEvents(env)',w.ctx);
  assert.equal(journalPuts,3,'one authorized sweep retries the journal three times, not twice that from a second flush');
- assert.equal(w.records.get('enrichment/event-outbox.json')?.pending?.[key]?.attempts,1);
+ assert.equal(outboxRow(w,key)?.attempts,1);
  const MAX=8;
  for(let n=2;n<=MAX;n++)await vm.runInContext('deliverPendingEvents(env)',w.ctx);
  failJournal=false;
- const pending=w.records.get('enrichment/event-outbox.json')?.pending||{};
- assert.equal(pending[key]?.quarantined,true,'after the attempt budget the undelivered terminal Event is quarantined');
- assert.equal(pending[key]?.attempts,MAX);
+ const quarantined=outboxRow(w,key);
+ assert.equal(quarantined?.state,'quarantined','after the attempt budget the undelivered terminal Event is quarantined');
+ assert.equal(quarantined?.attempts,MAX);
  assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,0,'quarantine does not publish');
- assert.equal(w.records.get(key).event.presentation,'batch_v2_terminal','the parked record is kept');
+ assert.equal(outboxRow(w,key).event.presentation,'batch_v2_terminal','the parked row is kept');
  journalPuts=0;
  const after=await vm.runInContext('deliverPendingEvents(env)',w.ctx);
  assert.equal(journalPuts,0,'a quarantined latest Event is not written again after the journal returns');
  assert.equal(JSON.parse(JSON.stringify(after)).delivered,0);
- assert.equal(w.records.get('enrichment/event-outbox.json').pending[key].quarantined,true);
+ assert.equal(outboxRow(w,key).state,'quarantined');
  assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,0);
 }
 
 {
  const w=await ready(12);await reconcile(w);
  const start=await batch(w,{manifestSize:3});await submitAll(w,start.data);
- const put=w.env.BUCKET.put.bind(w.env.BUCKET);
  let failStop=true;
- w.env.BUCKET.put=async(key,value,options)=>{if(failStop&&String(key).startsWith('enrichment/stop-events/'))throw new Error('stop record outage');return put(key,value,options);};
+ w.hooks.write=statements=>{if(failStop&&statements.some(item=>/INSERT .*prediction_event_outbox\b/is.test(item.text)))throw new Error('stop row outage');};
  const done=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});
- assert.equal(done.status,200);
- failStop=false;
+ assert.equal(done.status,502,'the unwritable stop row is a retriable storage error, never a silent loss');
+ failStop=false;w.hooks.write=null;
  w.ctx.env=w.env;
+ const retried=await w.api('complete',{runId:start.data.runId,reason:'manifest_spent'});assert.equal(retried.status,200);
  await vm.runInContext('deliverPendingEvents(env)',w.ctx);
- assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,1,'a missing stop record is reconstructed and delivered once');
+ assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,1,'the stop is delivered once');
  const again=await vm.runInContext('deliverPendingEvents(env)',w.ctx);
  assert.equal(JSON.parse(JSON.stringify(again)).delivered,0,'a second sweep does not publish another journal item');
  assert.equal([...w.records.entries()].filter(([k,v])=>k.startsWith('events/items/')&&v?.id==='enrichment-'+start.data.runId).length,1);

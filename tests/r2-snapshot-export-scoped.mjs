@@ -47,12 +47,13 @@ const auxKeys=Object.keys(aux()).sort();
  for(const key of [...universe,'enrichment/sources/','enrichment/sources/a/b.json','enrichment/latest-run.json','enrichment/profile/current.json','epg/x.json','sync.json','enrichment/batch-stage.json.bak','enrichment/event-outbox.json.1']){
   assert.equal(inAuxScope(key),Boolean(auxExportFamily(key))&&(key===STAGE_KEY||key===OUTBOX_KEY||(key.length>'enrichment/sources/'.length&&PREDICTION_AUX_SCOPE.prefixes.some(prefix=>key.startsWith(prefix)))),key);
  }
- // the Worker's own gate and the scope name the same keys
+ // The Worker no longer reads or writes these families in R2 (AIR-591 retirement): its key router names only the three D1-served keys, and the export scope stays for the historical snapshot tooling
  const worker=fs.readFileSync('src/enrichment.js','utf8');
- assert.match(worker,/const START_EVENT_PREFIX=ENRICHMENT_KEY\+'start-events\/'/);assert.match(worker,/const STOP_EVENT_PREFIX=ENRICHMENT_KEY\+'stop-events\/'/);
- assert.match(worker,/const BATCH_STAGE_KEY=ENRICHMENT_KEY\+'batch-stage.json'/);assert.match(worker,/const EVENT_OUTBOX_KEY=ENRICHMENT_KEY\+'event-outbox.json'/);
- const gate=worker.slice(worker.indexOf('const auxR2Family='),worker.indexOf('\n',worker.indexOf('const auxR2Family=')));
- for(const part of ['BATCH_STAGE_KEY','EVENT_OUTBOX_KEY',"ENRICHMENT_KEY+'sources/'","ENRICHMENT_KEY+'batch-manifest/'",'START_EVENT_PREFIX','STOP_EVENT_PREFIX'])assert.ok(gate.includes(part),part);
+ assert.match(worker,/const BATCH_STAGE_KEY=ENRICHMENT_KEY\+'batch-stage.json'/);
+ const router=worker.slice(worker.indexOf('const auxKeyKind='),worker.indexOf('\n',worker.indexOf('const auxKeyKind=')));
+ for(const part of ['batch-stage.json','AUX_SOURCE_KEY','AUX_MANIFEST_KEY'])assert.ok(router.includes(part),part);
+ assert.ok(!/event-outbox|stop-events|start-events/.test(router),'the router serves no legacy outbox or start-receipt key');
+ assert.ok(!worker.includes('const auxR2Family='),'no legacy R2 family gate remains');
  assert.deepEqual([...PREDICTION_AUX_SCOPE.singletons].sort(),[STAGE_KEY,OUTBOX_KEY]);
  assert.equal(PREDICTION_AUX_SCOPE.prefixes.length,4);
  // the fence holds the batch runner's and writer's leases and none of the EPG or Discovery coordination keys

@@ -429,6 +429,9 @@ export const FILES={
  "migration-0055-ratings-view-fact-key-index.mjs": {
   "suite": "core"
  },
+ "migration-0057-event-publication.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
@@ -484,6 +487,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-events.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-wake.mjs": {
@@ -1072,9 +1078,6 @@ export const FILES={
  "epg-trace-boundaries.mjs": {
   "suite": "core"
  },
- "event-outbox.mjs": {
-  "suite": "core"
- },
  "events-pagination-ui.mjs": {
   "suite": "core"
  },
@@ -1082,6 +1085,9 @@ export const FILES={
   "suite": "core"
  },
  "events-screen.mjs": {
+  "suite": "core"
+ },
+ "events-toast.mjs": {
   "suite": "core"
  },
  "events-type-filter.mjs": {
@@ -1302,6 +1308,12 @@ export const FILES={
  "identity-evidence.mjs": {
   "suite": "core"
  },
+ "identity-evidence-fence-paths.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-commit-fence.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-claim-bridge.mjs": {
   "suite": "core"
  },
@@ -1314,6 +1326,9 @@ export const FILES={
  "identity-evidence-claim-history.mjs": {
   "suite": "core"
  },
+ "identity-evidence-fence-0056-production.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-writer-production.mjs": {
   "suite": "core"
  },
@@ -1321,6 +1336,15 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-discovery-decision.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-family-a.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-family-a-import-runner.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-family-a-dry-run.mjs": {
   "suite": "core"
  },
  "identity-evidence-family-b.mjs": {
@@ -1399,12 +1423,6 @@ export const FILES={
  "prediction-skipped-event.mjs": {
   "suite": "core"
  },
- "prediction-aux-closed.mjs": {
-  "suite": "core"
- },
- "prediction-aux-cutover-production.mjs": {
-  "suite": "core"
- },
  "prediction-aux-export-convert.mjs": {
   "suite": "core"
  },
@@ -1417,13 +1435,13 @@ export const FILES={
  "prediction-aux-import.mjs": {
   "suite": "core"
  },
+ "prediction-aux-retirement.mjs": {
+  "suite": "core"
+ },
  "prediction-aux-budget.mjs": {
   "suite": "core"
  },
  "prediction-aux-bench-lib.mjs": {
-  "suite": "core"
- },
- "prediction-aux-p3-benchmark.mjs": {
   "suite": "core"
  },
  "r2-fake-bucket-lib.mjs": {
@@ -1618,6 +1636,9 @@ export const FILES={
  "prediction-batch-start-budget.mjs": {
   "suite": "core"
  },
+ "prediction-queue-catalog-projection.mjs": {
+  "suite": "core"
+ },
  "prediction-batch-start-parity-lib.mjs": {
   "suite": "core"
  },
@@ -1686,6 +1707,9 @@ export const FILES={
   "suite": "core"
  },
  "prediction-diagnostics.mjs": {
+  "suite": "core"
+ },
+ "prediction-diagnostics-identity-integration.mjs": {
   "suite": "core"
  },
  "prediction-pending-queue-only.mjs": {
@@ -1758,6 +1782,9 @@ export const FILES={
   "suite": "core"
  },
  "prediction-recovery-intent.mjs": {
+  "suite": "core"
+ },
+ "prediction-alias-census.mjs": {
   "suite": "core"
  },
  "prediction-recovery-slots.mjs": {

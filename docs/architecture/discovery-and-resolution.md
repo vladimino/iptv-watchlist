@@ -143,6 +143,8 @@ The replay reports each slot that no rule makes eligible as `evidence_drift` wit
 
 ## Recovery after a stop: the fast tick (AIR-534, [ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md))
 
+A typed `discovery_unavailable` from a chunk ([AIR-722](https://trello.com/c/sjbdQBzr)) reuses the AIR-687 read-only assessment and the same capped backoff: the Workflow wakes at `retryAt` and the next chunk reads committed rows back before writing. It is not a second scheduler. A publication that names another run stays fail-closed. The diagrams in this page are unchanged: no new component or trust boundary.
+
 A recoverable stop of a Discovery Workflow records `recovery.dueAt`. The successor no longer waits for the next hourly cron: a Discovery-only cron every two minutes (`1-59/2 * * * *`) reads the Workflow record and, once the due time has passed and the existing admission accepts, hands the case to the existing reconcile, which creates the deterministic successor id under the existing CAS. A missing record or a record of an older generation than the published one (a missed EPG-publication start) is handed over the same way. A live instance of the published generation, a recovery not yet due, a terminal stop and a quarantine are left alone with no write. The fast tick runs no chunk, no TMDB call and no hourly report. The flow is drawn in [scheduling and orchestration](scheduling-and-orchestration.md); a false `programme_changed` from a generation CAS collision is handled inside the chunk by a bounded retry and defer (see the [AIR-534 evidence](../evidence/discovery/air-534-false-programme-changed-2026-11-18.md)).
 
 ## Catalog posters: admission seed and the weekly retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md))

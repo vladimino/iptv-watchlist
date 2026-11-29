@@ -17,3 +17,7 @@ Captured 28 November 2026 from the source and the offline suite of the [AIR-648]
 - It describes the **code of the activation PR**. Until that PR is merged and deployed under the owner's activation GO the route does not exist in production, so before that no consumer exists; after it, the consumer inventory above is the claim to re-read against the **deployed** version.
 - The other readers of `film_dimension` in the Worker (`src/catalog-d1.js`, `src/canonical-catalog-reader.js`, the admin health view, the localization reconciler) are unchanged by this PR; their inventory remains the [offline evidence](air-666-dimension-retirement-offline-2026-11-26.md#consumer-inventory-source-read-not-live-proof).
 - No production count, marker or row was read. A retirement still needs its own owner GO, the exact allowlist and the live consumer verification.
+
+## Addendum after the route activation
+
+The route was activated afterwards ([acceptance evidence](air-648-activation-acceptance-2026-11-28.md)). That is the **route activation** only: the proof above remains offline, no public consumer is switched and nothing was retired. Stage 6 must still check the live deployed version for `film_dimension` consumers before any production retirement; this addendum is not a retirement GO and not a consumer switch.

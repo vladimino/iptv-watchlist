@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm} from '../src/canonical-mutations.js';
+import {mergeFilms,mutateFilm} from '../src/canonical-mutations.js';
 import {filmExternalIdsDigest} from '../src/canonical-film-external-ids-producer.js';
 import {applyLetterboxdClaim,ensureLetterboxdClaims,replanLetterboxdClaim,planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {evidenceKeyOf} from '../src/identity-evidence.js';
@@ -319,7 +319,8 @@ for(const state of ['pending','on']){
  const withRoot=await replanLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1',filmId:FID(1),now:()=>T,root:ROOT_A});
  assert.equal(typeof withRoot.evidence,'function');
  const bare=await replanLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1',filmId:FID(1),now:()=>T});
- assert.equal(Object.hasOwn(bare,'evidence'),false,'a receipt reconciler that has no hand-over writes a rootless claim');
+ assert.equal(typeof bare.evidence,'function','a receipt reconciler that has no hand-over writes a rootless claim, which carries only its exempt witness (ADR 0227)');
+ { const hook=await bare.evidence({requestId:'req-bare',at:T});assert.equal(hook.before.length,1,'one witness and no bridge row');assert.match(hook.before[0][0],/identity_evidence_commit_witness/);assert.ok(!hook.before.some(([sql])=>/INTO film_identity_evidence/.test(sql)));assert.equal(hook.after.length,1); }
  assert.equal(await filmExternalIdsDigest(withRoot),await filmExternalIdsDigest(bare));
  assert.equal((await planLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1'})).verdict,'pass');
 }
@@ -363,7 +364,7 @@ for(const state of ['pending','on']){
  const writers=sources.filter(name=>/INSERT INTO identity_evidence_writer_change/.test(fs.readFileSync(name,'utf8')));
  assert.deepEqual(writers,['src/identity-evidence-writer.js'],'only the operator helper writes the transitions, and nothing in the Worker calls it');
  const readers=sources.filter(name=>/FROM film_identity_evidence/.test(fs.readFileSync(name,'utf8')));
- assert.deepEqual(readers,['src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js'],'no reader of the ledger outside the three ledger modules (their own key lookups, the assertion and the dormant import path), ADR 0213 decision 8: the claim unit, the Diary and the facts modules never read it');
+ assert.deepEqual(readers,['src/identity-evidence-family-a.js','src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js'],'no reader of the ledger outside the ledger modules and the fence (their own key lookups, the assertion and the dormant import path and its family (a) dry-run comparison), ADR 0213 decision 8: the claim unit, the Diary and the facts modules never read it');
  const backfill=fs.readFileSync('src/letterboxd-claim-backfill.js','utf8');
  assert.ok(!/\broot\b/.test(backfill.replace(/\/\/.*$/gm,'')),'the owner backfill hands over no root: its writes are ineligible for bridge evidence');
  const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');
@@ -459,6 +460,49 @@ for(const retryRoot of [ROOT_A,undefined]){
  assert.deepEqual(claims(file),['AAA1']);
  assert.equal(ledger(file).length,retryRoot?1:0,'the replan reads the schema again: rooted with the hand-over, rootless without');
  assert.equal(plan.claimBatches,2,'one refused batch, one committed batch');
+}
+
+// ===== 14. AIR-702 / ADR 0227: an older (witness-less) claim batch is refused at the database, in both active states, and the next compatible run recovers by itself =====
+{
+ // An older invocation sends neither the witness insert nor the consume assertion; the parameter count of every other statement is kept.
+ const olderText=text=>/^INSERT INTO identity_evidence_commit_witness|NOT EXISTS \(SELECT 1 FROM identity_evidence_commit_witness WHERE effect_kind=/.test(text)?'SELECT '+(Array.from({length:(text.match(/\?/g)||[]).length},()=>'?').join(',')||'1'):text;
+ for(const state of ['pending','on']){
+  for(const rooted of [true,false]){
+   const file=proved(),env=envOf(file);
+   await setState(env,state);
+   const older={DB:d1Standin(file,{rewrite:olderText})};
+   const input={...REQ,lid:'AAA1',tmdb:'1',...(rooted?{root:ROOT_A}:{})};
+   const out=await attempt(()=>applyLetterboxdClaim(older,input));
+   assert.notEqual(out.state,'written',state+' '+rooted+': the older batch writes nothing');
+   assert.deepEqual(claims(file),[],'no claim row');
+   assert.equal(ledger(file).length,0,'no evidence row');
+   assert.equal(revision(file),0,'no Film revision');
+   assert.equal(one(file,'SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'no witness survives');
+   const stranded=receipts(file);
+   assert.ok(stranded.every(row=>row.state!=='applied'),'no receipt claims the write: '+JSON.stringify(stranded));
+   // The next compatible run (same event) is the natural recovery: no reset, the claim is written under the same receipt protocol.
+   const done=await applyLetterboxdClaim(env,{...input,now:()=>'2026-11-20T10:05:00.000Z'});// past the receipt's attempt window (120 s): the existing protocol's own retry
+   assert.equal(done.state,'written',state+' '+rooted+': natural recovery');
+   assert.deepEqual(claims(file),['AAA1']);
+   assert.equal(ledger(file).length,rooted?1:0);
+   assert.deepEqual(receipts(file).map(row=>row.state),['applied']);
+  }
+ }
+ // The real merge path across two distinct Films with a previously bridged LID and an existing UNTRUSTED target row is a transfer: it is never gated, whatever the claim writer state.
+ for(const state of ['pending','on']){
+  const file=proved(full,'AAA1',1),env=envOf(file);
+  seedFilm(file,2);
+  await setState(env,state);
+  const claimed=await applyLetterboxdClaim(env,{...REQ,lid:'AAA1',tmdb:'1',root:ROOT_A});
+  assert.equal(claimed.state,'written');
+  assert.equal(sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(2)+"','letterboxd','AAA1',0,0,NULL)").status,0,'an existing untrusted target row');
+  const evidenceBefore=ledger(file).length;
+  const merged=await mergeFilms(env,{from:FID(1),to:FID(2),expected:{from:revision(file,1),to:revision(file,2)},at:T,evidence:{verified:true}});
+  assert.equal(merged.merged,true,state+': the merge commits');
+  assert.equal(one(file,'SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'the merge leaves no witness');
+  assert.equal(ledger(file).length,evidenceBefore,'the merge writes no bridge evidence row');
+  assert.equal(one(file,"SELECT film_id FROM film_external_id WHERE scheme='letterboxd' AND value='AAA1' AND trusted=1 AND conflicting=0"),FID(2),'trust returns to the survivor by UPDATE, not by a gated claim insert');
+ }
 }
 
 console.log('identity evidence claim bridge writer: ok');

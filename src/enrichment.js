@@ -411,7 +411,7 @@ function cloneJSON(value){return JSON.parse(JSON.stringify(value));}
 async function mergeStoredJSON(env,key,empty,apply){
  if(auxKeyKind(key)==='stage'){
   const aux=await auxAuthority(env);
-  if(aux)return PredictionAux.mergeStage(auxDb(env),aux,apply,{measure:item=>new TextEncoder().encode(JSON.stringify(heldItemBody(item))).length,guard:auxGuardOf(env),writer:env?.[WRITER_OWNER]||null});
+  return PredictionAux.mergeStage(auxDb(env),aux,apply,{measure:item=>new TextEncoder().encode(JSON.stringify(heldItemBody(item))).length,guard:auxGuardOf(env),writer:env?.[WRITER_OWNER]||null});
  }
  if(typeof RatingsD1!=='undefined'&&RatingsD1.ratingsMutableKey(key)){try{const owned=await RatingsD1.casOwned(env,key,empty,async current=>apply(current));if(owned.owned)return owned.result.value;}catch(error){if(error.code==='write_contention')throw new Error('Stored JSON changed during write');throw error;}}
  for(let attempt=0;attempt<5;attempt++){
@@ -770,6 +770,7 @@ async function ratingsBackfill(env,body){
 }
 function eligibleEnrichmentFilms(report){const ids=new Set();return (report.films||[]).filter(f=>{const id=String(f.id);if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id)||ids.has(id))return false;ids.add(id);return true;}).sort((a,b)=>String(a.id).localeCompare(String(b.id),'en'));}
 function policyExcludedEnrichmentFilm(film){
+ if(film?.queuePolicyExcluded===true)return true;
  return typeof policyExcludedPresentedFilm==='function'?policyExcludedPresentedFilm(film):false;
 }
 function allEnrichmentFilms(report,catalog){const watchlist=eligibleEnrichmentFilms(report),seen=new Set(),films=[];for(const film of [...watchlist,...Object.values(catalog||{}).sort((a,b)=>String(a.id).localeCompare(String(b.id),'en'))]){if(policyExcludedEnrichmentFilm(film))continue;const identity=film.tmdbId?'tmdb:'+String(film.tmdbId):'legacy:'+String(film.id);if(seen.has(identity))continue;seen.add(identity);films.push(film);}return films.sort((a,b)=>String(a.id).localeCompare(String(b.id),'en'));}
@@ -1011,68 +1012,45 @@ async function runnerProgress(env,run,queue,final=false){
  await savePredictionRun(env,run);
 }
 // ---- AIR-553 / ADR 0194 (Accepted): the batch_v2 auxiliary state (held stage, run sources, persisted manifest, event outbox) in D1, behind its OWN marker `prediction_aux_authority`. ----
-// DORMANT: while the marker is `r2` (or the schema is older than migration 0034) `auxAuthority` answers null and every function below keeps its R2 code unchanged. When the marker is `d1` the four
-// families are served from D1 only: an unavailable authority throws (never a read of the R2 object). The Events journal (`events/items/*`) and the deferred-start receipts stay R2.
+// AIR-591 (retirement; ADR 0194, ADR 0196, ADR 0162): D1 is the ONLY store of the four families. There is no R2 arm: `auxAuthority` answers only while the marker `prediction_aux_authority` proves `d1` and throws a typed
+// error in every other state (`prediction_aux_closed` for `closed`, `prediction_aux_unavailable` for marker r2, a missing or invalid marker, schema or table errors, a binding error, a domain marker that is not d1).
+// The Events journal (`events/items/*`) and the deferred-start receipts stay R2 objects owned by their existing writers.
 const WRITER_OWNER=Symbol.for('iptv.prediction.writerOwner');
 // Worker modules never name the database binding; the auxiliary-state module owns it (tests/d1-backfill.mjs).
 const auxDb=env=>PredictionAux.databaseOf(env);
 // The fence class of an outbox write is explicit: the writer lease the caller holds (owner threaded from `predictionWriter`), else the target row's own state.
 const auxFence=env=>({writer:env?.[WRITER_OWNER]||null,fence:env?.[WRITER_OWNER]?'writer':'target'});
 async function auxAuthority(env){
- if(typeof PredictionAux==='undefined'||typeof PredictionD1==='undefined')return null;
+ if(typeof PredictionD1==='undefined'||typeof PredictionAux==='undefined'){const error=new Error('prediction_aux_unavailable');error.code='prediction_aux_unavailable';error.detail='module_absent';throw error;}
  const base=await PredictionD1.readPredictionAuthority(env?.DB??null,env);
- if(base.mode!=='d1')return null;
- return PredictionAux.auxD1(auxDb(env),env,{version:base.version});
+ if(base.mode!=='d1'){const error=new Error('prediction_aux_unavailable');error.code='prediction_aux_unavailable';error.detail='domain_not_d1';throw error;}
+ return PredictionAux.requireAuxD1(auxDb(env),env,{version:base.version});
 }
-// ---- ADR 0196 (amends ADR 0194 decision 1): the admission gate of the cutover. While the marker reads `closed` NO request of any origin (Task, manual MCP or HTTP, Workflow step, the lease-free skipped, delivery
-// and acknowledgement paths) may write one of the four R2 families, and the routes that would make one answer a typed refusal before they start. `closed` is not an authority and not unavailable: reads keep
-// serving the R2 objects, which stay the data until d1. The gate is the bucket the request holds: every put or delete of a key of those families first reads the marker FRESH (never the request scope), so a
-// request that read r2 at its start still refuses at its own write. What it cannot do is recall a PUT already past that read: that residual is one object-store operation, bounded by the drain wait of the
-// cutover plan, never "none". ----
-const AUX_BUCKET_GUARDED=Symbol.for('iptv.prediction.auxGuardedBucket');
-const auxR2Family=key=>typeof key==='string'&&(key===BATCH_STAGE_KEY||key===EVENT_OUTBOX_KEY||key.startsWith(ENRICHMENT_KEY+'sources/')||key.startsWith(ENRICHMENT_KEY+'batch-manifest/')||key.startsWith(START_EVENT_PREFIX)||key.startsWith(STOP_EVENT_PREFIX));
-async function auxR2WriteGate(env,keys){
- if(!(Array.isArray(keys)?keys:[keys]).some(auxR2Family))return;
- if(typeof PredictionAux==='undefined')return;
- // The proof is read AT the PUT, from the database, and nothing from the request scope is used: not the marker, not the schema version (a request that read schema 33 at its start must not carry that
- // negative proof across the apply of 0034 and a close; review of PR 893). Before 0034 the guard is one `schema_contract` read, once installed two; the cost is stated in ADR 0196.
- await PredictionAux.guardR2Write(auxDb(env),env);
-}
-function auxGuardedEnv(env){
- if(!env?.BUCKET||typeof PredictionAux==='undefined'||typeof PredictionD1==='undefined'||env.BUCKET[AUX_BUCKET_GUARDED])return env;
- const bucket=env.BUCKET;
- const guarded=new Proxy(bucket,{get(target,prop){
-  if(prop===AUX_BUCKET_GUARDED)return true;
-  const value=target[prop];
-  if(typeof value!=='function')return value;
-  if(prop==='put')return async(key,...rest)=>{await auxR2WriteGate(env,key);return bucket.put(key,...rest);};
-  if(prop==='delete')return async keys=>{await auxR2WriteGate(env,keys);return bucket.delete(keys);};
-  return value.bind(target);
- }});
- return {...env,BUCKET:guarded};
-}
-// The typed refusal of a route that would write one of the families. null when the marker is not closed (r2, d1, not installed); an unavailable marker throws as it does for every aux read.
-async function auxClosedRefusal(env){
- if(typeof PredictionAux==='undefined'||typeof PredictionD1==='undefined')return null;
- const base=await PredictionD1.readPredictionAuthority(env?.DB??null,env);
- if(base.mode!=='d1')return null;
- const authority=await PredictionAux.readAuxAuthority(auxDb(env),env,{version:base.version});
- if(!PredictionAux.auxClosed(authority))return null;
- return json({status:'blocked',error:'The prediction auxiliary state is closed for a cutover',code:'prediction_aux_closed',reason:'prediction_aux_closed',retryable:false},503,{'Retry-After':'60'});
+// The typed refusal of a route that needs the state before it starts: null while the marker proves d1; `closed` and any other state answer 503 with their own code. An unreadable marker throws as it does for every aux read.
+async function auxRouteGate(env){
+ if(typeof PredictionD1==='undefined'||typeof PredictionAux==='undefined')return null;
+ // A domain that is not d1 is refused by the route's own typed answer (batch_runner_requires_d1, 404 for an unknown run); a step that would still reach the families throws prediction_aux_unavailable.
+ if((await PredictionD1.readPredictionAuthority(env?.DB??null,env)).mode!=='d1')return null;
+ try{await auxAuthority(env);return null;}
+ catch(error){
+  if(error?.code!=='prediction_aux_closed'&&error?.code!=='prediction_aux_unavailable')throw error;
+  const closed=error.code==='prediction_aux_closed';
+  return json({status:'blocked',error:closed?'The prediction auxiliary state is closed for a cutover':'The prediction auxiliary state is not available',code:error.code,reason:error.code,retryable:false},503,{'Retry-After':'60'});
+ }
 }
 const AUX_SOURCE_KEY=/^enrichment\/sources\/([A-Za-z0-9_-]{1,100})\.json$/,AUX_MANIFEST_KEY=/^enrichment\/batch-manifest\/([A-Za-z0-9_-]{1,100})\.json$/;
 const auxKeyKind=key=>typeof key!=='string'?null:key===ENRICHMENT_KEY+'batch-stage.json'?'stage':AUX_SOURCE_KEY.test(key)?'source':AUX_MANIFEST_KEY.test(key)?'manifest':null;
 const auxGuardOf=env=>env?.[BATCH_COMMIT_GUARD]||null;
 async function auxRouteRead(env,key){
  const kind=auxKeyKind(key);if(!kind)return {handled:false};
- const aux=await auxAuthority(env);if(!aux)return {handled:false};
+ const aux=await auxAuthority(env);
  if(kind==='stage'){const stage=await PredictionAux.readStage(auxDb(env));return {handled:true,value:{items:stage.items,updatedAt:stage.updatedAt}};}
  if(kind==='source'){const got=await PredictionAux.readSource(auxDb(env),AUX_SOURCE_KEY.exec(key)[1]);return {handled:true,value:got?got.value:null};}
  return {handled:true,value:await PredictionAux.readManifest(auxDb(env),AUX_MANIFEST_KEY.exec(key)[1])};
 }
 async function auxRouteWrite(env,key,value){
  const kind=auxKeyKind(key);if(!kind)return {handled:false};
- const aux=await auxAuthority(env);if(!aux)return {handled:false};
+ const aux=await auxAuthority(env);
  const options={guard:auxGuardOf(env),writer:env?.[WRITER_OWNER]||null};
  if(kind==='source')await PredictionAux.writeSource(auxDb(env),aux,AUX_SOURCE_KEY.exec(key)[1],value,{...options,create:options.guard?.create===true});
  else if(kind==='manifest')await PredictionAux.writeManifest(auxDb(env),aux,AUX_MANIFEST_KEY.exec(key)[1],value,options);
@@ -1125,45 +1103,26 @@ async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
   return await auxFlushRow(env,aux,out.row);
  }catch{return false;}
 }
-const START_EVENT_PREFIX=ENRICHMENT_KEY+'start-events/';
-// The batch start's checkpoint of the coverage it began from. v2 writes no start Event (ADR 0146); the start Events of the retired v5 runner stay deliverable from START_EVENT_PREFIX.
+// The batch start's checkpoint of the coverage it began from. v2 writes no start Event (ADR 0146).
 async function runnerStarted(env,run,queue,inputs=null){
  const snapshot=await predictionEventSnapshot(env,queue,run.batchSize,inputs);
  run.coverageStartCurrentPredictions=snapshot.coverage?.currentPredictionsTotal??null;await savePredictionRun(env,run);
 }
-const STOP_EVENT_PREFIX=ENRICHMENT_KEY+'stop-events/';
 function systemicReason(reason){
  const text=String(reason||'');if(['quota','model_unavailable','api_error','storage_error','lease_lost','format_error_storm','profile_changed','lease_expired','external_termination','model_error','runner_aborted','time_budget','priority_changed','client_state_lost','manifest_unusable'].includes(text))return text;
  if(/quota|usage|limit/i.test(text))return 'quota';if(/lease/i.test(text))return 'lease_lost';if(/profile|model/i.test(text))return 'model_unavailable';return 'storage_error';
 }
-async function flushStopEvent(env,record,key){
- if(record.delivered)return true;
- for(let attempt=0;attempt<3;attempt++){try{await writeEvent(env,record.event);if(key){record.delivered=true;await saveJSON(env,key,record);}return true;}catch{}}
- return false;
-}
 async function parkAndFlushRunEvent(env,event,runId){
  if(!event||!runId)return false;
  const aux=await auxAuthority(env);
- if(aux){try{return await auxFlushRow(env,aux,await auxPark(env,aux,'stop',runId,event,runId));}catch{return false;}}
- const key=STOP_EVENT_PREFIX+runId+'.json';
- try{
-  let record=await loadJSON(env,key);
-  if(!record){record={event};const saved=await env.BUCKET.put(key,JSON.stringify(record),{onlyIf:{etagDoesNotMatch:'*'}});if(saved===null)record=await loadJSON(env,key)||record;}
-  const written=await flushStopEvent(env,record,key);if(!written)await noteEventOutbox(env,key);return written;
- }catch{return false;}
-}
-async function reconstructMissingBatchV2StopRecord(env,latest,pending){
- if(!isBatchV2Run(latest)||!isText(latest?.runId,100)||!latest.event||!['complete','partial'].includes(latest.status))return;
- const key=STOP_EVENT_PREFIX+latest.runId+'.json';
- if(pending[key]?.quarantined)return;
- try{if(await loadJSON(env,key))return;await env.BUCKET.put(key,JSON.stringify({event:latest.event}),{onlyIf:{etagDoesNotMatch:'*'}});}catch{}
+ try{return await auxFlushRow(env,aux,await auxPark(env,aux,'stop',runId,event,runId));}catch{return false;}
 }
 async function recordRunStop(env,id,reason,fallback={}){
  const aux=await auxAuthority(env);
  let run=await checkedRun(env,id)||{runId:id,mode:'queued',trigger:fallback.trigger==='scheduled'?'scheduled':'manual',createdAt:new Date().toISOString(),selectedIds:[],results:{},failures:{}};
  if(fallback.protocol===BATCH_PROTOCOL&&run.protocol!==BATCH_PROTOCOL)run.protocol=BATCH_PROTOCOL;
- if(run.recoveredByRunId){if(aux){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});}else{const pending=await loadJSON(env,STOP_EVENT_PREFIX+id+'.json');if(pending&&!pending.delivered)await saveJSON(env,STOP_EVENT_PREFIX+id+'.json',{...pending,delivered:true,superseded:true});}return {status:'superseded',runId:id,continuedByRunId:run.recoveredByRunId,mustComplete:false};}
- const settled=await settleRunRetries(env,run,'stop_retries'),key=STOP_EVENT_PREFIX+id+'.json',existing=aux?auxStopRecord(await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),run):await loadJSON(env,key);let record=existing;
+ if(run.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:run.recoveredByRunId,mustComplete:false};}
+ const settled=await settleRunRetries(env,run,'stop_retries'),existing=auxStopRecord(await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),run);let record=existing;
  if(!record){let queue=null;try{queue=await loadJSON(env,predictionQueueKey);}catch{}const summary=runSummary(run),at=run.event?.at||run.completedAt||new Date().toISOString();
  const snapshot=await predictionEventSnapshot(env,queue,run.batchSize),delta=predictionEventDelta(run,summary,snapshot),v2=batchV2EventFields(run);
  let sources=null;try{sources=await loadJSON(env,ENRICHMENT_KEY+'sources/'+id+'.json');}catch{}
@@ -1173,12 +1132,11 @@ async function recordRunStop(env,id,reason,fallback={}){
  const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
  // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
  // the run was not recovered by a successor meanwhile), so a run is never terminal without its durable outbox row. The journal delivery follows and is retried independently.
- if(aux)record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event,journalKey:auxJournalKey(event),runId:id,writer:env?.[WRITER_OWNER]||null})};
- else{record={event};const saved=await env.BUCKET.put(key,JSON.stringify(record),{onlyIf:{etagDoesNotMatch:'*'}});if(saved===null)record=await loadJSON(env,key);}
+ record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event,journalKey:auxJournalKey(event),runId:id,writer:env?.[WRITER_OWNER]||null})};
  }
  run.status='partial';run.reason=record.event.reason;run.stopReason=record.event.reason;run.completedAt=record.event.at;run.event=record.event;run.counts={created:record.event.added,recalculated:record.event.updated,failed:record.event.failed,pending:(record.event.hotRemaining||0)+(record.event.coldRemaining||0)};
  if(fallback.callerFault&&!run.callerFault)run.callerFault=fallback.callerFault;
- if(aux){
+ {
   try{await saveJSON({...env,[COMMIT_EXTRA_KEY]:{runId:id,pre:[PredictionAux.runNotSupersededGuard(id)],statements:record.admission?.statements||[]}},runKey(id),run);}
   catch(error){
    // The CAS refused: a successor recovered this run meanwhile. The decision is made against the run's own row now, not against the earlier read.
@@ -1186,80 +1144,23 @@ async function recordRunStop(env,id,reason,fallback={}){
    throw error;
   }
   if(record.admission)record=auxStopRecord(await PredictionAux.readOutboxRow(auxDb(env),record.admission.eventKey),run);
- }else await saveJSON(env,runKey(id),run);
+ }
  await diagnosticCheckpoint(env,run);const latest=await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');if(!latest||latest.runId===id||fallback.start)await saveJSON(env,ENRICHMENT_KEY+'latest-run.json',run);
- const written=aux?await auxFlushRow(env,aux,record.row):await flushStopEvent(env,record,key);if(!written&&!aux&&!fallback.outbox)await noteEventOutbox(env,key);await runnerLease(env,id,'release');return {...record.event,status:'partial',mustComplete:true,eventPending:!written,counts:run.counts,...(settled?{}:{retryHeal:'pending'})};
+ const written=await auxFlushRow(env,aux,record.row);await runnerLease(env,id,'release');return {...record.event,status:'partial',mustComplete:true,eventPending:!written,counts:run.counts,...(settled?{}:{retryHeal:'pending'})};
 }
-// AIR-416 (ADR 0107): delivery of a run's start and stop events to the Events Log belongs to the Predictions writer, never to a read. The durable record of an
-// event is its `start-events/` or `stop-events/` object (`delivered` says whether the journal has it); the journal key is derived from the event's id and time,
-// so a repeated delivery rewrites the same item and cannot duplicate it. `deliverPendingEvents` runs inside the writer lease of an authorized prediction start:
-// it looks at the records of the latest run (an interrupted delivery leaves them undelivered) and at the small outbox index of earlier failures, delivers what
-// is undelivered, and keeps what still fails in the index with an attempt count. After EVENT_OUTBOX_ATTEMPTS failures an entry is quarantined: it is no longer
-// retried, stays visible in the status read, and its record is kept. Nothing here lists a prefix, so the cost of a start does not grow with history.
-const EVENT_OUTBOX_KEY=ENRICHMENT_KEY+'event-outbox.json',EVENT_OUTBOX_LIMIT=20,EVENT_OUTBOX_ATTEMPTS=8;
-const eventOutboxKey=key=>typeof key==='string'&&key.length<=200&&(key.startsWith(STOP_EVENT_PREFIX)||key.startsWith(START_EVENT_PREFIX))&&key.endsWith('.json');
+// AIR-416 (ADR 0107) / AIR-591: delivery of a run's terminal Event to the Events Log belongs to the Predictions writer, never to a read. The durable record is the D1 outbox row (`prediction_event_outbox`; ADR 0194
+// decisions 6 and 7); the journal key is derived from the event's id and time, so a repeated delivery rewrites the same item and cannot duplicate it. `deliverPendingEvents` runs inside the writer lease of an authorized
+// prediction start. After EVENT_OUTBOX_ATTEMPTS failures a row is quarantined: it is no longer retried and stays visible in the status read.
+const EVENT_OUTBOX_ATTEMPTS=8;
 function logEventOutbox(fields){try{console.log(JSON.stringify({event:'prediction_event_outbox',...fields}));}catch{}}
-// Records one failed delivery at the moment it fails, so the next start retries it even when a newer run has become the latest one by then.
-async function noteEventOutbox(env,key,now=Date.now()){
- if(!eventOutboxKey(key))return false;
- try{await mergeStoredJSON(env,EVENT_OUTBOX_KEY,{pending:{}},index=>{const pending=isObject(index?.pending)?index.pending:{};if(pending[key])return null;return {pending:{...pending,[key]:{since:new Date(now).toISOString(),attempts:0,lastAttemptAt:null,quarantined:false}},updatedAt:new Date(now).toISOString()};});return true;}catch{return false;}
-}
 async function deliverPendingEvents(env,now=Date.now()){
- {const aux=await auxAuthority(env);if(aux)return auxDeliverPending(env,aux,now);}
- const report={checked:0,delivered:0,failed:0,quarantined:0};
- try{
-  const [index,latest]=await Promise.all([loadJSON(env,EVENT_OUTBOX_KEY),loadJSON(env,ENRICHMENT_KEY+'latest-run.json')]);
-  const pending=isObject(index?.pending)?index.pending:{},indexed=Object.keys(pending).filter(eventOutboxKey);
-  await reconstructMissingBatchV2StopRecord(env,latest,pending);
-  // Quarantined entries stay in the index and in the status read; they are counted here and never take a delivery slot, so any number of them cannot keep a
-  // later event from being delivered. The budget of one start goes, in this order, to the two records of the latest run (not yet noted anywhere when a
-  // process ended between the record and the journal), then to the pending index entries, oldest first.
-  report.quarantined=indexed.filter(key=>pending[key]?.quarantined).length;
-  const latestKeys=isText(latest?.runId,100)?[START_EVENT_PREFIX+latest.runId+'.json',STOP_EVENT_PREFIX+latest.runId+'.json'].filter(key=>!pending[key]?.quarantined):[];
-  const waiting=indexed.filter(key=>!pending[key]?.quarantined&&!latestKeys.includes(key)).sort((a,b)=>String(pending[a]?.since||'').localeCompare(String(pending[b]?.since||''))||a.localeCompare(b));
-  const outcome={};
-  for(const key of [...latestKeys,...waiting].slice(0,EVENT_OUTBOX_LIMIT)){
-   let result='failed';
-   try{
-    const record=await loadJSON(env,key);
-    if(!record?.event)result='absent';
-    else if(record.delivered)result='delivered';
-    else{
-     report.checked++;
-     // A stop is completed as a whole (run record, diagnostic row, journal item): the same idempotent path the stop itself took.
-     if(key.startsWith(STOP_EVENT_PREFIX)){
-      if(record.event.presentation===BATCH_V2_SKIPPED||record.event.stage==='complete')result=await flushStopEvent(env,record,key)?'delivered':'failed';
-      else{const stop=await recordRunStop(env,record.event.runId,record.event.reason,{outbox:true});result=stop.status==='superseded'||stop.eventPending===false?'delivered':'failed';}
-     }
-     else result=await flushStopEvent(env,record,key)?'delivered':'failed';
-     if(result==='delivered')report.delivered++;
-    }
-   }catch{}
-   if(result==='failed')report.failed++;
-   outcome[key]=result;
-  }
-  // The index changes only when an entry leaves it or a delivery failed; a start with nothing pending writes nothing here.
-  const changed=Object.keys(outcome).some(key=>outcome[key]==='failed'||pending[key]);
-  if(changed)await mergeStoredJSON(env,EVENT_OUTBOX_KEY,{pending:{}},stored=>{
-   const next={...(isObject(stored?.pending)?stored.pending:{})};
-   for(const [key,result] of Object.entries(outcome)){
-    if(result!=='failed'){delete next[key];continue;}
-    const attempts=(Number.isInteger(next[key]?.attempts)?next[key].attempts:0)+1;
-    next[key]={since:next[key]?.since||new Date(now).toISOString(),attempts,lastAttemptAt:new Date(now).toISOString(),quarantined:attempts>=EVENT_OUTBOX_ATTEMPTS};
-    if(next[key].quarantined)report.quarantined++;
-   }
-   return {pending:next,updatedAt:new Date(now).toISOString()};
-  });
- }catch{report.failed++;}
- if(report.checked||report.failed||report.quarantined)logEventOutbox(report);
- return report;
+ return auxDeliverPending(env,await auxAuthority(env),now);
 }
 // AIR-548 (ADR 0180): a real `batch_start` that a live runner lease turns away leaves ONE neutral Event of the refused request, `presentation: "batch_v2_skipped"`. It is not a run: no runId of its own, no
 // counts, no lease, queue or film is touched for it. Its identity is the request's `X-Request-Id` (the id is stable under replay and different for another request, so no two requests are merged by time or
-// guess), and it is parked create-only in `enrichment/stop-events/skipped-<requestId>.json`, so a repeated write reads the first record back (same `at`, same journal key) and a failed journal write is retried
-// by the existing outbox. Best-effort by construction: it never throws and never changes the `already_running` answer. `already_running` and (AIR-575, ADR 0190) `catalog_held` are recorded; `409` refusals, `noop` and the rest are not.
+// guess), and it is parked create-only in the D1 outbox (kind `skipped`), so a repeated write reads the first record back (same `at`, same journal key) and a failed journal write is retried
+// by the outbox delivery. Best-effort by construction: it never throws and never changes the `already_running` answer. `already_running` and (AIR-575, ADR 0190) `catalog_held` are recorded; `409` refusals, `noop` and the rest are not.
 const BATCH_V2_SKIPPED='batch_v2_skipped';
-const SKIPPED_EVENT_PREFIX=STOP_EVENT_PREFIX+'skipped-';
 // AIR-575 (ADR 0190): the same neutral Event also records a real start the Worker refused with `prediction_catalog_held` (`reason: "catalog_held"`, `cause` the Discovery code that refused the read). It has no holder.
 function skippedStartEvent({requestId,body,holder,at,reason='already_running',cause=null}){
  const held=reason==='catalog_held';
@@ -1271,57 +1172,18 @@ function skippedStartEvent({requestId,body,holder,at,reason='already_running',ca
  if(holder){const age=leaseAgeMs(holder,Date.parse(at));if(Number.isFinite(age)&&age>=0&&age<=7*86400000)event.holderAgeMs=age;}
  return event;
 }
-// Removes one delivered entry from the outbox index at once (best effort: an entry that stays is removed by the next sweep, which finds its record delivered).
-async function clearEventOutbox(env,key){
- try{await mergeStoredJSON(env,EVENT_OUTBOX_KEY,{pending:{}},index=>{const pending=isObject(index?.pending)?index.pending:{};if(!pending[key])return null;const next={...pending};delete next[key];return {pending:next,updatedAt:new Date().toISOString()};});}catch{/* the next sweep settles it */}
-}
-// Order is the guarantee (review of PR #805): the outbox index entry is written BEFORE the record is parked, so a parked record never exists without an entry that finds it and a failure of both the
-// journal and the index cannot orphan a stored record. The parked record is also the request's idempotency identity (it holds `at`, which is part of the journal key): no journal item is ever written for
-// a request whose record is not parked, and a record whose journal outcome is not KNOWN to be absent is never deleted, so a replay of one request id always reuses the same `at` and can never create a second
-// item. The journal write and the `delivered` marker are separate steps: a journal item that exists counts as delivered even when the marker cannot be written (the next sweep or a replay rewrites the same
-// item and marks it). If the index cannot be written the record is parked and delivered once; it is deleted again only when a `head` of the journal key proves the item absent. An unknown outcome
-// (the head fails too) keeps the record, which is replay-safe. The Event is lost only when the journal AND the index are both down (a stated limitation, ADR 0180). A park that fails after the index entry writes
-// nothing: the entry, whose record is `absent`, leaves the index at the next sweep.
+// A skipped start is parked create-only in the D1 outbox under the request's identity (the replay reuses the first row: same `at`, same journal key); best-effort, it never throws.
 async function recordSkippedStart(env,{requestId,body,holder,reason,cause}){
  try{
   const aux=await auxAuthority(env);
-  if(aux)return await auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause});
- }catch{return false;}
- try{
-  const id=safeRequestId(requestId)||crypto.randomUUID(),key=SKIPPED_EVENT_PREFIX+id+'.json';
-  let record=await loadJSON(env,key);
-  if(record?.delivered)return true;
-  const indexed=await noteEventOutbox(env,key),created=!record;
-  if(!record){
-   record={event:skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()})};
-   try{const saved=await env.BUCKET.put(key,JSON.stringify(record),{onlyIf:{etagDoesNotMatch:'*'}});if(saved===null)record=await loadJSON(env,key)||record;}
-   catch{return false;}
-  }
-  if(record.delivered){if(indexed)await clearEventOutbox(env,key);return true;}
-  let journaled=false;
-  for(let attempt=0;attempt<3&&!journaled;attempt++){try{await writeEvent(env,record.event);journaled=true;}catch{/* tried again, then probed below */}}
-  if(!journaled&&created&&!indexed){
-   let present=null;try{present=!!await env.BUCKET.head(removalEventKey(record.event));}catch{present=null;}
-   if(present===false){try{await env.BUCKET.delete(key);}catch{/* an unindexed record that cannot be removed is replay-safe: it keeps its `at` */}}
-   else if(present===true)journaled=true;
-  }
-  if(!journaled)return false;
-  let marked=false;
-  for(let attempt=0;attempt<3&&!marked;attempt++){try{record.delivered=true;await saveJSON(env,key,record);marked=true;}catch{/* the item exists; a sweep or a replay marks it */}}
-  if(marked&&indexed)await clearEventOutbox(env,key);
-  return true;
+  return await auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause});
  }catch{return false;}
 }
 // The read side of the outbox: counts only, one small object, no write.
 async function eventOutboxStatus(env){
  try{
-  const aux=await auxAuthority(env);
-  if(aux){const status=await PredictionAux.outboxStatus(auxDb(env));return {pending:status.states.pending||0,quarantined:status.states.quarantined||0,oldestSince:status.oldestPendingSince,maxAttempts:EVENT_OUTBOX_ATTEMPTS,skippedActivePending:status.skippedActivePending,skippedCap:status.skippedCap,capRefusals:status.capRefusals};}
- }catch{return {pending:null,quarantined:null,oldestSince:null,maxAttempts:EVENT_OUTBOX_ATTEMPTS};}
- try{
-  const index=await loadJSON(env,EVENT_OUTBOX_KEY),entries=Object.entries(isObject(index?.pending)?index.pending:{}).filter(([key])=>eventOutboxKey(key));
-  const since=entries.map(([,entry])=>entry?.since).filter(value=>typeof value==='string').sort()[0]||null;
-  return {pending:entries.filter(([,entry])=>!entry?.quarantined).length,quarantined:entries.filter(([,entry])=>entry?.quarantined).length,oldestSince:since,maxAttempts:EVENT_OUTBOX_ATTEMPTS};
+  await auxAuthority(env);
+  const status=await PredictionAux.outboxStatus(auxDb(env));return {pending:status.states.pending||0,quarantined:status.states.quarantined||0,oldestSince:status.oldestPendingSince,maxAttempts:EVENT_OUTBOX_ATTEMPTS,skippedActivePending:status.skippedActivePending,skippedCap:status.skippedCap,capRefusals:status.capRefusals};
  }catch{return {pending:null,quarantined:null,oldestSince:null,maxAttempts:EVENT_OUTBOX_ATTEMPTS};}
 }
 const PREDICTION_STEP_NAMES=['start','next','submit','heartbeat','complete','validate','manifest','hold'];
@@ -1694,9 +1556,20 @@ async function refreshPredictionQueue(env,report,trigger='reconcile',{beforeWrit
 // A rebuild reads the whole catalog as one admission snapshot (ADR 0147). A continuation or status write that only
 // bumps the Discovery generation does not fence it. A held cutover, a non-seal load, or an EPG pin change still
 // throws `discovery_fence` / `discovery_incomplete`; those are retried a few times, then raised.
+// AIR-630: the rebuild and the coverage summary read each catalog film for its identity, genres, hot/cold start and tie-break time only; the admission policy is the one reader of the descriptive fields. The policy verdict is taken
+// as the row is parsed and carried as `queuePolicyExcluded`, so the whole-catalog payload (people, synopsis, posters, every showing field) is never held. The film stays in the catalog: coverage counts it as before.
+const QUEUE_FILM_FIELDS=['id','tmdbId','canonicalIdentity','catalogOnly','genres','epgLastAiring','discoveredAt'];
+function queueFilmProjection(film){
+ if(!film||typeof film!=='object'||Array.isArray(film))return film;
+ const out={};
+ if(policyExcludedEnrichmentFilm(film))out.queuePolicyExcluded=true;
+ for(const field of QUEUE_FILM_FIELDS)if(Object.hasOwn(film,field))out[field]=film[field];
+ if(Object.hasOwn(film,'shows'))out.shows=footerShows(film.shows);
+ return out;
+}
 async function loadCatalogForQueue(pinned){
  for(let attempt=1;;attempt++){
-  try{return await loadJSON(pinned,'epg/discovered-films.json');}
+  try{return await loadJSON(pinned,'epg/discovered-films.json',{project:queueFilmProjection});}
   catch(error){if(error?.code!=='discovery_fence'||attempt>=CATALOG_FENCE_ATTEMPTS)throw error;}
  }
 }
@@ -1753,7 +1626,7 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
  const lidDeferred=await lidOnlyDeferredIds(env,admittedFilms.map(film=>String(film.id)));
  const films=lidDeferred.size?admittedFilms.filter(film=>!lidDeferred.has(String(film.id))):admittedFilms;
  const watchlistIds=new Set(eligibleEnrichmentFilms(membership).map(f=>String(f.id)));
- if(capture)capture.films=films;
+ if(capture)Object.assign(capture,{films,lidDeferred:[...lidDeferred]});
  let priorityBasis='completed',priorityProgrammeRunId=safeSource.runId;
  const priority=Object.fromEntries(films.map(f=>{
   const id=String(f.id);
@@ -1808,8 +1681,10 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
   work[id]={class:chosen.requiredWork,requiredWork:chosen.requiredWork,migration,reason:chosen.reason,...(fv.fields?{fields:fv.fields}:{})};
  }
  const missing=films.filter(f=>!fresh.get(String(f.id)));
+ if(capture)capture.work=work;
  // ADR 0142 decision 13: the late tie-break uses the earliest start of the Film's completed (or, outside D1, record) showings, then discoveredAt, then the id. hotEnteredAt is not read.
- const earliestStart=film=>{const starts=(film.shows||[]).map(show=>Number(show.start)).filter(Number.isFinite);return starts.length?Math.min(...starts):0;};
+ // AIR-630: a scan without temporary arrays (the comparator calls it for every comparison); same value as the min of the finite Number(start) values, 0 when there is none.
+ const earliestStart=film=>{let least=Infinity;for(const show of film.shows||[]){const at=Number(show.start);if(Number.isFinite(at)&&at<least)least=at;}return least===Infinity?0:least;};
  missing.sort((a,b)=>{const x=priority[a.id],y=priority[b.id];return x.rank-y.rank||(x.rank===0?x.expiresInMs-y.expiresInMs:0)||Number(y.availableNow||y.availableToday)-Number(x.availableNow||x.availableToday)||Number(!!index?.[a.id]?.prediction)-Number(!!index?.[b.id]?.prediction)||Number(!!work[a.id]?.migration)-Number(!!work[b.id]?.migration)||earliestStart(a)-earliestStart(b)||(Date.parse(b.discoveredAt)||0)-(Date.parse(a.discoveredAt)||0)||String(a.id).localeCompare(String(b.id),'en');});
  const currentIds=new Set(missing.map(f=>String(f.id))),retries=boundRetryRecords(previous?.retries||{},currentIds),exhausted=id=>retryBudgetExhausted(retries[id]);
  const hotPending=missing.filter(f=>priority[f.id].hot&&!exhausted(String(f.id))).map(f=>String(f.id)),coldPending=missing.filter(f=>!priority[f.id].hot&&!exhausted(String(f.id))).map(f=>String(f.id)),pending=[...hotPending,...coldPending.filter(id=>watchlistIds.has(id))];
@@ -2126,7 +2001,7 @@ async function predictionEventSnapshot(env,queue,batchSize=null,inputs=null){
  const unreadable=new Set();
  let pinned=env;
  try{pinned=await pinEpg(env);}catch{pinned=env;}
- const safe=async key=>{try{return await loadJSON(pinned,key);}catch{unreadable.add(key);return null;}},given=inputs?.report&&inputs.profile&&inputs.index!==undefined&&inputs.catalog!==undefined,[profile,index,report,catalog,persistedQueue]=await Promise.all([given?inputs.profile:safe(profileKey),given?inputs.index:safe(ENRICHMENT_KEY+'view-index.json'),given?inputs.report:safe('programme.json'),given?inputs.catalog:safe('epg/discovered-films.json'),queue===undefined||queue===null?safe(predictionQueueKey):queue]);
+ const safe=async(key,options)=>{try{return await loadJSON(pinned,key,options);}catch{unreadable.add(key);return null;}},given=inputs?.report&&inputs.profile&&inputs.index!==undefined&&inputs.catalog!==undefined,[profile,index,report,catalog,persistedQueue]=await Promise.all([given?inputs.profile:safe(profileKey),given?inputs.index:safe(ENRICHMENT_KEY+'view-index.json'),given?inputs.report:safe('programme.json'),given?inputs.catalog:safe('epg/discovered-films.json',{project:queueFilmProjection}),queue===undefined||queue===null?safe(predictionQueueKey):queue]);
  // AIR-431. A source that could not be read (a held or failing catalog) makes the coverage unknown: it is never computed from a missing catalog
  // and reported as a drop. The run, the queue slices and the delta (predictionGain null) do not depend on it.
  const coverage=unreadable.has('epg/discovered-films.json')||unreadable.has('programme.json')||unreadable.has(ENRICHMENT_KEY+'view-index.json')?null:canonicalCoverageSummary(report,catalog,index,profile,Date.now(),await predictionFreshness(env,profile),pinned?.epgPin?.authority==='d1');
@@ -2414,9 +2289,9 @@ function producerIntegration(view){
   return PRODUCER_STOP_REASONS.includes(klass)?klass:'fail_closed';
  };
  const passing=run?.passState==='passing';
- const mapped={current:['healthy','producer_current'],waiting:[passing?'running':'waiting',facts?.label?(passing?'producer_running':'producer_waiting'):'producer_no_publication'],
-  lagging:[passing?'running':'waiting','producer_lagging'],stalled:['degraded','producer_stalled'],failed:['failed','producer_failed'],blocked:['failed','producer_blocked'],
-  held_by_delivery:['degraded','producer_held'],unconfirmed:['unknown','producer_unconfirmed'],unreadable:['unknown','producer_unreadable']}[status]||['unknown','producer_unreadable'];
+ const mapped={current:['healthy','producer_current'],partial:['waiting','producer_partial'],waiting:[passing?'running':'waiting',facts?.label?(passing?'producer_running':'producer_waiting'):'producer_no_publication'],
+  lagging:[passing?'running':'waiting','producer_lagging'],stalled:['degraded','producer_stalled'],repair_exhausted:['degraded','producer_repair_exhausted'],repair_stalled:['degraded','producer_repair_stalled'],failed:['failed','producer_failed'],blocked:['failed','producer_blocked'],
+  held_by_delivery:['degraded','producer_held'],unconfirmed:['unknown','producer_unconfirmed'],coverage_unknown:['unknown','producer_coverage_unknown'],unreadable:['unknown','producer_unreadable']}[status]||['unknown','producer_unreadable'];
  const readable=status!=='unreadable'&&status!=='held_by_delivery';
  const lastSuccessAt=status==='current'?integrationTime(run?.completedAt):null;
  const reason=readable?reasonOf():null;
@@ -2424,6 +2299,8 @@ function producerIntegration(view){
   generation:readable&&Number.isInteger(facts?.generation)?facts.generation:null,publishedAt:readable?integrationTime(facts?.publishedAt):null,
   progressAt:readable?integrationTime(facts?.progressAt):null,processed:readable?count(run?.processed):null,unitCount:readable?count(run?.unitCount):null,failedUnits:readable?count(run?.failed):null,
   clockState:facts&&!facts.error&&typeof facts.clockState==='string'?facts.clockState:null,
+  coverage:readable?count(facts?.coverage):null,repair:readable&&facts?.repair?.open===true?facts.repair.state:null,phaseA:readable?count(facts?.repair?.phaseA):null,phaseB:readable?count(facts?.repair?.phaseB):null,
+  recoveredSources:readable?count(facts?.settlement?.recoveredSources):null,recoveredFilms:readable?count(facts?.settlement?.recoveredFilms):null,unannounced:readable?count(facts?.settlement?.unannounced):null,unannouncedOlder:readable?count(facts?.settlement?.unannouncedOlder):null,
   reason,nextAttemptAt:reason&&status==='failed'?integrationTime(chain?.nextAttemptAt):null,noProgressHours:status==='stalled'&&Number.isFinite(verdict?.facts?.noProgressHours)?verdict.facts.noProgressHours:null};
 }
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
@@ -3726,17 +3603,12 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
     if(!await held())return superseded();
     const sources=Object.fromEntries(selected.map(item=>[item.filmId,modelMetadata(item.film)]));
     // ADR 0194 decision 4: with the sources in D1 the first revision, its head and the run's binding (`sourceRevision`, `sourceHash`) commit in the run's OWN batch, under the runner-lease fence; a crash
-    // between "source" and "run" cannot leave one without the other. The legacy path writes the R2 source object and then the run, as before.
+    // between "source" and "run" cannot leave one without the other.
     const auxSource=await auxAuthority(env);
-    if(auxSource){
-     const plan=await PredictionAux.planSource(auxDb(env),auxSource,run.runId,sources,{create:true});
-     run.sourceRevision=plan.revision;run.sourceHash=plan.hash;
-     const fenced=PredictionAux.guardsFor(auxSource,{runId:run.runId,epoch:lease.epoch,token:claimed?token:null},{fence:'run'});
-     await atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...plan.statements]}},run)));
-    }else{
-    await saveJSON({...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:lease.epoch,token:claimed?token:null,create:true}},ENRICHMENT_KEY+'sources/'+run.runId+'.json',sources);
-    await atStage('run_save',()=>fence(()=>savePredictionRun(wenv,run)));
-    }
+    const sourcePlan=await PredictionAux.planSource(auxDb(env),auxSource,run.runId,sources,{create:true});
+    run.sourceRevision=sourcePlan.revision;run.sourceHash=sourcePlan.hash;
+    const fenced=PredictionAux.guardsFor(auxSource,{runId:run.runId,epoch:lease.epoch,token:claimed?token:null},{fence:'run'});
+    await atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements]}},run)));
     await atStage('runner_started',()=>fence(()=>runnerStarted(wenv,run,queue,null)));
     let drained={committed:[],dropped:[]};
     if(!await held())return superseded();
@@ -3752,19 +3624,14 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
     const droppedIds=drained.dropped.map(row=>typeof row==='string'?row:row.filmId);
     const startAnswer=drained.committed.length||droppedIds.length?{...answer,drained:{committed:drained.committed.length,dropped:droppedIds.length,committedIds:drained.committed,droppedIds,droppedReasons:drained.dropped.filter(row=>row&&typeof row==='object')}}:answer;
     if(!await held())return superseded();
-    const auxMarker=claim?.deferred?await auxAuthority(env):null;
-    if(auxMarker){
-     // ADR 0194 decision 5: with the auxiliary state in D1 the manifest rows and the readiness edit are ONE guarded batch, so `ready` is never declared before a durable, readable manifest.
+    if(claim?.deferred){
+     // ADR 0194 decision 5: the manifest rows and the readiness edit are ONE guarded batch, so `ready` is never declared before a durable, readable manifest.
+     const auxMarker=await auxAuthority(env);
      const ready=await timedStage(env,'manifest_ready',()=>auxStartReadyWithManifest(env,auxMarker,claim,token,startAnswer));
      if(ready.status!=='owned')return ready.status==='lease_lost'||ready.status==='gate_lost'?superseded():storageError();
     }else{
-    await timedStage(env,'manifest_ready',()=>saveJSON({...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:lease.epoch,token:claimed?token:null}},ENRICHMENT_KEY+'batch-manifest/'+run.runId+'.json',startAnswer));
-    if(claim?.deferred){
-     // The readiness boundary: one owner-fenced edit ends the preparation (gate and `prep` removed, short expiry kept unless the client already renewed). It is the last write; the manifest is not served
-     // before it. If it does not happen the start fails typed and the lease is released, never left on a longer TTL.
-     const ready=await startReady(env,claim,token);
-     if(ready.status!=='owned')return ready.status==='lease_lost'||ready.status==='gate_lost'?superseded():storageError();
-    }else await clearGate();
+     await timedStage(env,'manifest_ready',()=>saveJSON({...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:lease.epoch,token:claimed?token:null}},ENRICHMENT_KEY+'batch-manifest/'+run.runId+'.json',startAnswer));
+     await clearGate();
     }
     const delivered=body.answer==='envelope'?batchStartEnvelope(startAnswer):startAnswer;
     noteStep(env,()=>({manifestFilms:manifest.films,manifestBytes:batchBytes(startAnswer),answerBytes:batchBytes(delivered),...(delivered!==startAnswer?{envelopeAnswer:1}:{}),drainedCommitted:drained.committed.length,drainedDropped:drained.dropped.length}));
@@ -4106,7 +3973,7 @@ async function batchSubmitLocked(env,body,run,requestId,token){
  const ctx={run,freshness,change,source,epoch:body.epoch,token,requestId,guarded:{...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:body.epoch,token}}};
  const saveRun=()=>batchGuardedCommit(env,ctx,()=>savePredictionRun(ctx.guarded,run));
  // ADR 0194 decision 3: with the stage in D1 the held rows this submit may settle are the ones it OBSERVES now (film, digest, holder); a hold that arrives later is never deleted by this submit.
- const observedStage=await (async()=>{const a=await auxAuthority(env);if(!a)return null;return new Map((await PredictionAux.readStage(auxDb(env))).items.map(item=>[item.filmId,item]));})();
+ const observedStage=await (async()=>{await auxAuthority(env);return new Map((await PredictionAux.readStage(auxDb(env))).items.map(item=>[item.filmId,item]));})();
  const results=[],regenerate=[];let stop=null;
  const lost=()=>stop==='gate_lost'||stop==='lease_lost';
  // A progress Event that an earlier holder checkpointed but did not publish is published first.
@@ -4164,7 +4031,7 @@ async function batchSubmitLocked(env,body,run,requestId,token){
  if(stop&&['gate_lost','lease_lost'].includes(stop))return json({...answer,status:stop},409);
  // A storage failure after processing began carries the results and is recoverable by replaying the same body: it is not a stop of the run (a persistent failure is ended by `complete`).
  if(stop==='storage_error')return json({...answer,error:'storage_error',recoverable:true},502);
- if(!lost()){const settledIds=results.filter(r=>SETTLED_STATUSES.includes(r.status)||r.status==='validation_failure').map(r=>r.filmId);if(observedStage)await dropStagedRows(ctx.guarded,settledIds.map(id=>observedStage.get(id)));else await dropStagedFilmIds(ctx.guarded,settledIds);}
+ if(!lost()){const settledIds=results.filter(r=>SETTLED_STATUSES.includes(r.status)||r.status==='validation_failure').map(r=>r.filmId);await dropStagedRows(ctx.guarded,settledIds.map(id=>observedStage.get(id)));}
  return json(answer);
 }
 // A dry run reads and writes nothing: no lease, gate, run, queue or storage write. It validates each item with the same validators against the current contract and profile, and reports
@@ -4202,8 +4069,6 @@ async function timedBatchStep(env,step,body,requestId,work){
  try{timer=createStepTimer();timed=stepTimedEnv(env,timer);}catch{timer=null;timed=env;}
  // The authority marker only, never the object scope: reads in this request reuse the marker until the request's own database writes (the lease acquire is the first), so the post-lease preflight reads it afresh.
  try{if(typeof PredictionD1!=='undefined'&&typeof PredictionD1.scopeRequest==='function')timed=PredictionD1.scopeRequest(timed);}catch{/* an unscoped start reads the marker every time */}
- // ADR 0196: the bucket every writer of this request holds refuses a write of the four families while the marker is closed (built AFTER the scope so its marker reads share the request's).
- timed=auxGuardedEnv(timed);
  let status=null;
  try{const response=await work(timed);status=response&&typeof response.status==='number'?response.status:null;return response;}
  catch(error){status=0;throw error;}
@@ -4262,17 +4127,7 @@ async function dropStagedRows(env,rows){
  const list=(rows||[]).filter(Boolean);
  if(!list.length)return;
  const aux=await auxAuthority(env);
- if(aux){await PredictionAux.dropStageRows(auxDb(env),aux,list.map(row=>({filmId:row.filmId,itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null})),{guard:auxGuardOf(env),writer:env?.[WRITER_OWNER]||null});return;}
- await dropStagedFilmIds(env,list.map(row=>row.filmId));
-}
-async function dropStagedFilmIds(env,ids){
- const remove=new Set((ids||[]).filter(Boolean));
- if(!remove.size)return;
- await mergeStoredJSON(env,BATCH_STAGE_KEY,{items:[]},current=>{
-  const items=(Array.isArray(current.items)?current.items:[]).filter(item=>!remove.has(item.filmId));
-  if(items.length===(Array.isArray(current.items)?current.items.length:0))return null;
-  return {items,updatedAt:new Date().toISOString()};
- });
+ {await PredictionAux.dropStageRows(auxDb(env),aux,list.map(row=>({filmId:row.filmId,itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null})),{guard:auxGuardOf(env),writer:env?.[WRITER_OWNER]||null});}
 }
 const stagedFilmInputHash=async(filmId,plan,metadata,fingerprint)=>(await contentHash({filmId,plan,modelMetadata:batchCompact(metadata||{}),fingerprintHash:fingerprint?.fingerprintHash||null})).slice(0,24);
 function stageOriginStale(item,profile,registry){
@@ -4298,7 +4153,6 @@ async function drainBatchStage(env,run,gate,profile){
  // With the sources in D1 a new revision commits WITH the run write (the run's binding moves in the same batch); the legacy path writes the R2 object.
  const saveSources=async()=>{
   const a=await auxAuthority(env);
-  if(!a){await saveJSON(ctx.guarded,ENRICHMENT_KEY+'sources/'+run.runId+'.json',source);return;}
   const plan=await PredictionAux.planSource(auxDb(env),a,run.runId,source);
   if(!plan.written)return;
   run.sourceRevision=plan.revision;run.sourceHash=plan.hash;
@@ -4449,7 +4303,16 @@ async function auxManifestPart(env,aux,run,runId,part,filmId,preparing){
  return {status:200,body:{kind:part,runId,manifestHash:got.manifestHash,[part]:got.value}};
 }
 // A part readback writes nothing, so it runs as a timed step with the per-request authority marker scope (the markers are read once for the request, not once per key) and its own `prediction_step_timing` line.
-async function ownedBatchManifest(env,runId,opts={}){return timedBatchStep(env,'batch_manifest',{runId},null,timed=>ownedBatchManifestRead(timed,runId,opts));}
+// A refusal of the auxiliary D1 authority (closed, unavailable, a moved generation) is a typed answer, never a pending wait and never the raw error text: the durable store, not the run, is the cause.
+async function ownedBatchManifest(env,runId,opts={}){
+ try{return await timedBatchStep(env,'batch_manifest',{runId},null,timed=>ownedBatchManifestRead(timed,runId,opts));}
+ catch(error){
+  const code=typeof error?.code==='string'?error.code:'';
+  if(!code.startsWith('prediction_aux_'))throw error;
+  const typed=code==='prediction_aux_closed'||code==='prediction_aux_cas'?code:'prediction_aux_unavailable';
+  return {status:503,body:{...PredictionAux.auxRefusal(typed),code:typed}};
+ }
+}
 async function ownedBatchManifestRead(env,runId,{part='envelope',filmId,taskId}={}){
  if(!isText(runId,100))return {status:400,body:{error:'Invalid runId',code:'invalid_run_id'}};
  if(taskId!==undefined&&!isTaskId(taskId))return {status:400,body:{error:'Invalid taskId',code:'invalid_task_id'}};
@@ -4486,13 +4349,7 @@ async function ownedBatchManifestRead(env,runId,{part='envelope',filmId,taskId}=
   if(held==null)return {status:404,body:{error:'Unknown held film',code:'unknown_film'}};
   return {status:200,body:held};
  }
- {const aux=await auxAuthority(env);if(aux)return auxManifestPart(env,aux,run,runId,part,filmId,Boolean(lease?.prep||lease?.submitGate));}
- const stored=await loadJSON(env,ENRICHMENT_KEY+'batch-manifest/'+runId+'.json');
- if(stored==null)return {status:409,body:{error:'manifest_pending',code:'manifest_pending',retryAfterMs:START_POLL_MS}};
- if(!usableBatchManifest(stored))return {status:409,body:{error:'manifest_unavailable',code:'manifest_unavailable'}};
- const body=batchManifestPartBody(stored,part,filmId);
- if(body==null)return {status:404,body:{error:'Unknown film',code:'unknown_film'}};
- return {status:200,body};
+ return auxManifestPart(env,await auxAuthority(env),run,runId,part,filmId,Boolean(lease?.prep||lease?.submitGate));
 }
 // A run is bound to the fingerprint schema, both prompt versions and the registry it started with (ADR-0035 section 6);
 // a deploy that changes any of them ends it, as a profile publication does. A run from before the prompt version was
@@ -4588,10 +4445,77 @@ async function loadGenreCatalog(env){
  }
  return projectGenreCatalog(await loadJSON(env,'epg/discovered-films.json'));
 }
-async function enrichmentView(env){const [profile,stored]=await Promise.all([loadJSON(env,profileKey),readViewIndex(env)]),index=stored,freshness=await predictionFreshness(env,profile);
- // Genres feed only the selective rules, so the programme and catalog are read only when one of them is on.
- const films=freshness.needsGenres?await (async()=>{const pinned=await pinEpg(env),[report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));})():null;return {moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,films?.get(id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};}
-
+// AIR-697: a Watchlist member keyed by its Letterboxd id shows the forecast already stored under the verified canonical movie spelling. Read-time only. The copy is the whole immutable tuple (prediction, fingerprint, hash, impact facet) or nothing: a member that already has a prediction or a fingerprint keeps its own facts, and a partial source is not reused. actualRating and watched stay the member's. The membership is the composed Watchlist, so an addition after the last EPG publication is included.
+function forecastTuple(item){
+ const hash=item?.fingerprintHash;
+ const impact=item?.impactFeatures;
+ if(!item?.prediction||!hash||!item.fingerprint||item.fingerprint.fingerprintHash!==hash||!impact||impact.fingerprintHash!==hash)return null;
+ if(item.prediction.fingerprintHash!=null&&item.prediction.fingerprintHash!==hash)return null;
+ return item;
+}
+function filmContext(films,holders,id){
+ const spec=holders.get(id);
+ if(!spec)return films?.get(id)||null;
+ const own=films?.get(spec.genreId)||null,holder=films?.get(spec.holder)||null;
+ return {...(holder||{}),...(own||{}),id:spec.holder,genres:own?.genres||holder?.genres};
+}
+async function watchlistPredictionAliases(env,index){
+ const source=index&&typeof index==='object'&&!Array.isArray(index)?index:{};
+ const box={};
+ let raw=[],films=[];
+ try{
+  const pinned=await pinEpg(env);
+  const [programme,watchlist]=await Promise.all([loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json')]);
+  raw=[...(Array.isArray(programme?.films)?programme.films:[]),...(Array.isArray(watchlist?.films)?watchlist.films:[])];
+  const composed=await composeWatchlistRead(pinned,watchlist,programme,box);
+  films=Array.isArray(composed?.films)?composed.films:[];
+ }catch(error){if(error?.code==='watchlist_authority_moved')throw error;return {index:source,box:null};}
+ const typed=new Map();
+ for(const film of films)if(film&&film.id!=null)typed.set(String(film.id),{movie:null,refuse:false});
+ const note=film=>{
+  if(!film||film.id==null)return;
+  const id=String(film.id),row=typed.get(id);
+  if(!row)return;
+  const link=film.tmdbLink;
+  if(link?.status==='resolved'&&link.link?.type==='tv')row.refuse=true;
+  if(link?.status==='resolved'&&link.link?.type==='movie'){
+   const mid=String(link.link.id);
+   if(row.movie&&row.movie!==mid)row.refuse=true;
+   if(film.tmdbId!=null&&String(film.tmdbId)!==mid)row.refuse=true;
+   row.movie=mid;
+  }
+ };
+ for(const film of raw)note(film);
+ for(const film of films)note(film);
+ const lids=[...typed.keys()].filter(id=>id&&!id.startsWith('tmdb_')&&!typed.get(id).refuse&&!source[id]?.prediction&&!source[id]?.fingerprint&&!source[id]?.fingerprintHash);
+ if(!lids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.verifiedLetterboxdMovies!=='function')return {index:source,box};
+ let verified=[];
+ try{verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);}
+ catch(error){const code=String(error?.code||'');if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;return {index:source,box};}
+ const next={...source};
+ for(const [lid,tmdb] of verified){
+  if(!/^[1-9]\d{0,11}$/.test(String(tmdb)))continue;
+  const row=typed.get(lid);
+  if(!row||row.refuse||(row.movie&&row.movie!==String(tmdb)))continue;
+  const owned=forecastTuple(source['tmdb_'+tmdb]);
+  if(!owned||next[lid]?.prediction||next[lid]?.fingerprint)continue;
+  const base={...(next[lid]||{})};
+  base.prediction=owned.prediction;base.fingerprint=owned.fingerprint;base.fingerprintHash=owned.fingerprintHash;base.impactFeatures=owned.impactFeatures;base.aliasHolder='tmdb_'+tmdb;
+  next[lid]=base;
+ }
+ return {index:next,box};
+}
+async function enrichmentView(env){
+ const pinned=await pinEpg(env);
+ const [profile,stored]=await Promise.all([loadJSON(pinned,profileKey),readViewIndex(pinned)]);
+ const alias=await watchlistPredictionAliases(pinned,stored),index=alias.index,freshness=await predictionFreshness(pinned,profile);
+ const films=freshness.needsGenres?await (async()=>{const [report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));})():null;
+ const holders=new Map();
+ for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
+ const body={moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,filmContext(films,holders,id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
+ if(alias.box)await watchlistStill(pinned,alias.box);
+ return body;
+}
 const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent(id)+'.json';
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
@@ -4979,9 +4903,9 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/runner'&&request.method==='GET')return json(predictionRunnerContract());
  if(path==='/api/enrichment/heartbeat'&&request.method==='POST')return timedBatchStep(env,'batch_heartbeat',body,requestId,timed=>taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,()=>runnerHeartbeat(timed,body)),'heartbeat',requestId)));
  // batchSubmit takes the gate, then the step recorder and the writer lease, for a real call; a dry run takes none of them and writes nothing at all.
- if(path==='/api/enrichment/batch/submit'&&request.method==='POST')return timedBatchStep(env,'batch_submit',body,requestId,async timed=>(body?.dryRun===true?null:await auxClosedRefusal(timed))||batchSubmit(timed,body,requestId));
- if(path==='/api/enrichment/batch/hold'&&request.method==='POST')return timedBatchStep(env,'batch_hold',body,requestId,async timed=>(await auxClosedRefusal(timed))||batchHold(timed,body));
- if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxClosedRefusal(timed))||batchStartRoute(timed,body,requestId));
+ if(path==='/api/enrichment/batch/submit'&&request.method==='POST')return timedBatchStep(env,'batch_submit',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||batchSubmit(timed,body,requestId));
+ if(path==='/api/enrichment/batch/hold'&&request.method==='POST')return timedBatchStep(env,'batch_hold',body,requestId,async timed=>(await auxRouteGate(timed))||batchHold(timed,body));
+ if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||batchStartRoute(timed,body,requestId));
  if(path==='/api/enrichment/runs'&&request.method==='GET'){const text=url.searchParams.get('limit')||'10';if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>100)return json({error:'Invalid limit (1–100)'},400);return json(await diagnosticHistory(env,Number(text)));}
  if(path==='/api/enrichment/queue/reconcile'&&request.method==='POST'){const report=await loadJSON(env,'programme.json');let queue;try{queue=await refreshPredictionQueue(env,report,'manual_reconcile');}catch(e){if(e?.name==='PredictionQueueConflictError')return json({error:'Prediction queue changed during write; read it again',code:e.code},409);throw e;}return queue?json(await queueStatus(env)):json({error:'Programme or taste profile unavailable'},409);}
  if(path==='/api/enrichment/queue/status'&&request.method==='GET')return json(await queueStatus(env)||{status:'not_initialized',pendingCount:null,...scheduledRunFields()});
@@ -4989,13 +4913,15 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
   try{return json(await footerStatus(env));}
   catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
  }
- if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxClosedRefusal(timed))||taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)));
+ if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxRouteGate(timed))||taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)));
  if(path==='/api/enrichment/status'&&request.method==='GET')return json(await enrichmentStatus(env));
  if(path==='/api/enrichment/moods/diagnostics'&&request.method==='GET')return json(moodDiagnostics(await loadJSON(env,ENRICHMENT_KEY+'view-index.json')));
  if(path==='/api/enrichment/schema'&&request.method==='GET')return json(enrichmentSchemaDocument());
  if(path==='/api/enrichment/view'&&request.method==='GET'){
   try{return json(await enrichmentView(env));}
   catch(error){
+   const moved=typeof watchlistRouteFault==='function'?watchlistRouteFault(error):null;
+   if(moved)return moved;
    if(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative','discovery_bounded'].includes(error?.code)){
     return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
    }

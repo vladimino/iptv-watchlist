@@ -27,8 +27,8 @@ const app = fs.readFileSync('public/app.js', 'utf8');
   assert.deepEqual(buttons, [
     ['all', 'true', 'Все события'], ['watchlist', 'false', 'Watchlist и просмотр'], ['epg', 'false', 'Программа'], ['discovery', 'false', 'Находки'],
     ['ratings', 'false', 'Оценки'], ['enrichment', 'false', 'Прогнозы'], ['taste_profile', 'false', 'Модель вкуса'], ['catalog_posters', 'false', 'Постеры'],
-    ['canonical_producer', 'false', 'Обогащение каталога'],
-  ], 'nine buttons (AIR-594 adds «Обогащение каталога» last), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
+    ['canonical_producer', 'false', 'Каталог'],
+  ], 'nine buttons (AIR-594 adds «Каталог» last), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
   assert.doesNotMatch(html, /data-event-type="skipped"|Пропущенные/, 'AIR-584: the skipped presentation has no type button anywhere in the markup');
 }
 
@@ -52,8 +52,8 @@ vm.runInContext(fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.re
 const pureRun = code => vm.runInContext(code, pure);
 {
   const mapping = {
-    all: ['watchlist', 'started', 'unstarted', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile', 'canonical_producer', 'diary_viewing', 'some_future_type', undefined, ''],
-    canonical_producer: ['canonical_producer'],
+    all: ['watchlist', 'started', 'unstarted', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile', 'canonical_producer', 'catalog_enrichment', 'diary_viewing', 'some_future_type', undefined, ''],
+    canonical_producer: ['canonical_producer', 'catalog_enrichment'],
     watchlist: ['watchlist', 'started', 'unstarted'], epg: ['epg'], discovery: ['discovery'], ratings: ['ratings'], enrichment: ['enrichment'], taste_profile: ['taste_profile'],
   };
   const everything = mapping.all;
@@ -162,7 +162,7 @@ const settle = async () => {await sleep(0); for (let i = 0; i < 600 && (run('eve
 const reset = async (pages, first = 'first') => {
   run('cancelEventSearch()');
   archive = pages; requests = []; inFlight = 0; maxInFlight = 0; failures = new Set(); gates = new Map(); tick = 0;
-  run("loadedEvents.clear();eventCursor=null;eventsReady=false;eventTypeFilterId='all';eventResultFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear()");
+  run("loadedEvents.clear();eventCursor=null;eventsReady=false;eventTypeFilterId='all';eventResultFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear();toastSeen.clear();toastBaselined=false");
   win.history.replaceState(null, '', 'https://iptv.example/?q=x');
   run('eventsScreen=false;applyEventsScreen(false)');
   void first;
@@ -188,7 +188,7 @@ const chain = (ratingsPerPage, size = 6) => {
 await reset({first: {events: [ev('e1', 'epg'), ev('d1', 'discovery'), ev('r1', 'ratings'), ev('s1', 'started'), ev('t1', 'taste_profile'), ev('p1', 'enrichment'), ev('w1', 'watchlist'), ev('u1', 'unstarted'), ev('x1', 'some_future_type')], cursor: 'c1'}, c1: {events: [ev('e0', 'epg')], cursor: null}});
 assert.equal(await run('loadEvents(false)'), true);
 assert.equal(requests.length, 1, 'one request loads the feed');
-assert.deepEqual(shownTypes(), ['epg', 'discovery', 'ratings', 'started', 'taste_profile', 'enrichment', 'watchlist', 'unstarted', 'some_future_type'], 'the compact feed shows every event, unknown types included');
+assert.deepEqual(shownTypes(), ['epg', 'discovery', 'ratings', 'started', 'taste_profile', 'enrichment', 'watchlist', 'unstarted'], 'AIR-700: the compact feed shows every known event; an unknown type is not drawn as a date-only card');
 assert.equal(more.hidden, true, 'AIR-530: older events load by scrolling, there is no button in the successful flow');
 await onEvents();
 assert.equal(new URL(win.location.href).pathname, '/events');
@@ -198,7 +198,7 @@ assert.equal(filters.children.includes(activity), false, 'and no longer in the s
 assert.equal(typePanel.hidden, false);
 assert.equal(eventsMain.hidden, false);
 assert.deepEqual(pressed(), ['true', 'false', 'false', 'false', 'false', 'false', 'false']);
-assert.equal(shownIds().length, 9);
+assert.equal(shownIds().length, 8, 'AIR-700: the unknown type is not drawn');
 assert.equal(requests.length, 1, '«Все события» does not scan the archive');
 await sleep(30);
 assert.equal(requests.length, 1, 'and nothing happens by itself later');
@@ -221,7 +221,7 @@ assert.equal(maxInFlight, 1, 'never two requests at once');
 run("selectEventType('all')");
 await settle();
 assert.equal(new URL(win.location.href).searchParams.has('type'), false, 'back to the default removes the parameter');
-assert.equal(shownIds().length, 10, 'every loaded event, nothing duplicated');
+assert.equal(shownIds().length, 9, 'every loaded event, nothing duplicated');
 run("selectEventType('nonsense')");
 assert.equal(run('eventTypeFilterId'), 'all', 'an unknown button value changes nothing');
 

@@ -23,6 +23,7 @@
 //   never commits an owner step without its row; `off` is unchanged.
 import {evidenceKeyOf,normalizeEvidence} from './identity-evidence.js';
 import {ABSENT,domainEvidenceStatements,identityEvidenceControlStatus,planDomainEvidence} from './identity-evidence-writer.js';
+import {HISTORY_WRITER_CONTROL,historyFence,readFenceStatus} from './identity-evidence-fence.js';
 
 export const OWNER_WRITER='discovery_owner';
 const KIND_EFFECT=Object.freeze({identity_assign:'assign',identity_reject:'reject',identity_revoke:'revoke'});
@@ -92,4 +93,32 @@ export async function ownerEvidenceStatements(env,{plan,key,requestId,at,revisio
  for(const item of plan.plans)statements.push(...await domainEvidenceStatements(env,item,{requestId,at,assertSql}));
  statements.push([assertSql('NOT '+ACTIVE+' OR (SELECT MAX(revision) FROM discovery_decision_history WHERE observation_key=?)=?'),[OWNER_WRITER,key,revision]]);
  return statements;
+}
+
+// AIR-702 (ADR 0227): the statements of one owner write around its `discovery_decision_history` insert, as {before, after}. `before` goes immediately before the history insert (the evidence rows the
+// witness names, then the single-use witness), `after` where `ownerEvidenceStatements` always went (after the decision CAS, before the intent receipt). Before the commit-time fence schema
+// (migration 0056): `before` is empty and `after` is exactly `ownerEvidenceStatements`. With it, while `discovery_owner` is `pending` or `on` the witness is inserted in-statement:
+// - an eligible identity step names its ONE key (assign, reject, revoke) or TWO keys (a replacement: the new row and the withdrawal of the superseded one) and carries the revision binding through
+//   the history effect tuple (the trigger compares the witness's revision with the row's), with the unconditional per-row `SAME` assertions and the revision assertion kept;
+// - a step that states no identity (`reconsider`, any other writer of `commitOwnerWrite`) is `exempt/ineligible`;
+// - an eligible step that cannot yield a valid row gets no witness and a commit-time guard that fails the batch while the writer is active (it is also refused before the batch, as before).
+// `historyWriter` is the `discovery_decision_history.writer` value the batch writes, `payload` its exact payload_json, `historyWhen` the condition the history insert is written under.
+export async function ownerFenceStatements(env,{plan,key,requestId,at,revision,historyWriter,payload,historyWhen}){
+ const status=await readFenceStatus(env);
+ const legacy=()=>ownerEvidenceStatements(env,{plan,key,requestId,at,revision});
+ if(!status.fence||status.control!=='ready')return {before:[],after:await legacy()};
+ if(HISTORY_WRITER_CONTROL[historyWriter]!==OWNER_WRITER)throw unplannable();
+ const witness=(options)=>historyFence({controlWriter:OWNER_WRITER,historyWriter,key,payload,historyWhen,assertSql,...options});
+ if(!plan?.eligible){
+  const fence=witness({exempt:true});
+  return {before:fence.before,after:fence.after};
+ }
+ if(plan.plans===null)return {before:await legacy(),after:[]};
+ const rows=[];
+ for(const item of plan.plans)rows.push(...await domainEvidenceStatements(env,item,{requestId,at,assertSql}));
+ const fence=witness({evidenceKeys:plan.plans.map(item=>item.evidenceKey)});
+ return {
+  before:[...rows,...fence.before],
+  after:[[assertSql('NOT '+ACTIVE+' OR (SELECT MAX(revision) FROM discovery_decision_history WHERE observation_key=?)=?'),[OWNER_WRITER,key,revision]],...fence.after],
+ };
 }

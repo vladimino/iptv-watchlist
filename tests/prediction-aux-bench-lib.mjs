@@ -1,11 +1,6 @@
 // AIR-553 / ADR 0194: the paired whole-cycle measurement of the batch_v2 auxiliary state, shared by the deterministic budget test (core) and the wall-clock benchmark script (non-functional).
 // One cycle is the cycle a Scheduled Task runs (ADR 0193), counted ONCE from its first call to its last: key issuance, the deferred start (receipt), the Workflow preparation, the bounded readback of every
-// manifest part (each film part once: it also tells the plan of the film), the submits in groups of five, one heartbeat and the owned complete (which delivers the terminal Event). Four arms run the SAME
-// revision over the SAME seeded queue, profile and catalog:
-//   legacy    schema 33, the PredictionAux module absent: what production runs today (R2 stage, sources, manifest, outbox)
-//   shipped33 schema 33, the module PRESENT (the Worker of this revision before migration 0034 is applied): the real "no overhead before the migration" arm
-//   r2marker  schema 34 applied, marker r2: the same R2 code plus the marker read (the dormant overhead)
-//   d1        marker d1: the four families in D1, no R2 object of them
+// manifest part (each film part once: it also tells the plan of the film), the submits in groups of five, one heartbeat and the owned complete (which delivers the terminal Event). The measurement has ONE arm since AIR-591: `d1`, the marker at d1 with the four families in D1 and no R2 object of them (the legacy R2 arms were retired with the legacy code).
 // Counts are exact and deterministic. Rows read are the rows RETURNED (a lower bound of what D1 bills as scanned) and rows written are sqlite's changes including triggers: estimates, not billed telemetry.
 // Wall time is the local stand-in (a sqlite process per statement, an in-memory R2) and is NOT Cloudflare latency.
 import fs from 'node:fs';
@@ -16,13 +11,13 @@ labelStarts();// ADR 0195: the runs of this test are started as a standing Task 
 
 const AUX_R2=key=>key.startsWith('enrichment/sources/')||key.startsWith('enrichment/batch-manifest/')||key==='enrichment/batch-stage.json'||key.startsWith('enrichment/stop-events/')||key.startsWith('enrichment/start-events/')||key==='enrichment/event-outbox.json';
 const WRITE=/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i;
-export const ARMS=['legacy','shipped33','r2marker','d1'];
+export const ARMS=['d1'];
 export const AUX_TABLES=['prediction_batch_stage','prediction_batch_stage_head','prediction_run_source_head','prediction_run_source_revision','prediction_run_source_piece','prediction_run_manifest','prediction_run_manifest_piece','prediction_event_outbox'];
 // Illustrative list prices as recalled, NOT billed telemetry and not an acceptance threshold; the real conversion uses the account's plan (AIR-554). USD per million.
 export const PRICES={d1RowsReadPerMillion:0.001,d1RowsWrittenPerMillion:1.00,r2ClassAPerMillion:4.50,r2ClassBPerMillion:0.36};
 const blank=()=>({ms:0,requests:0,d1:{calls:0,batches:0,statements:0,readStatements:0,writeStatements:0,writeBytes:0,maxStatementBytes:0,rowsRead:0,rowsWritten:0},r2:{get:0,head:0,put:0,list:0,delete:0,putBytes:0,auxOps:0}});
 const add=(into,from)=>{into.ms+=from.ms;into.requests+=from.requests;for(const k of Object.keys(into.d1))into.d1[k]=k==='maxStatementBytes'?Math.max(into.d1[k],from.d1[k]):into.d1[k]+from.d1[k];for(const k of Object.keys(into.r2))into.r2[k]+=from.r2[k];};
-const archFor=name=>({legacy:{aux:null,schema:33},shipped33:{aux:'r2',schema:33},r2marker:{aux:'r2',schema:Infinity},d1:{aux:'d1',schema:Infinity}}[name]);
+const archFor=name=>({d1:{aux:'d1',schema:Infinity}}[name]);
 
 export async function arm(name,{films=40,seed=null}={}){
  const rowStats={read:0,written:0};

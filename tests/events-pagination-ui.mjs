@@ -110,7 +110,7 @@ const tail = () => ({loading: !loader.hidden, end: !end.hidden, retry: !more.hid
 const reset = (pages) => {
   run('cancelEventSearch()');
   archive = pages; requests = []; inFlight = 0; maxInFlight = 0; failures = new Set(); gates = new Map(); tick = 0;
-  run("resetEventPrefetch();loadedEvents.clear();eventCursor=null;eventsReady=false;eventLoading=false;eventLoadingMore=false;eventTypeFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear()");
+  run("resetEventPrefetch();loadedEvents.clear();eventCursor=null;eventsReady=false;eventLoading=false;eventLoadingMore=false;eventTypeFilterId='all';activityNote='Загружаем события…';eventPaging.error=null;eventPaging.stuck=false;eventPaging.seen.clear();toastSeen.clear();toastBaselined=false");
   win.history.replaceState(null, '', 'https://iptv.example/');
   run('eventsScreen=false;applyEventsScreen(false)');
   scroll.scrollTop = 0;
@@ -258,6 +258,29 @@ run('eventsScreen=false;applyEventsScreen(true)');
 await settle();
 assert.equal(run('eventSearch.state'), 'exhausted', 'only 8 matches in the whole archive: it was walked to the end');
 assert.equal(end.hidden, false);
+
+// 9b. AIR-700: a page of unknown types only is not drawn, is not a visible match, does not end the archive, and the cursor, the scroll and the refresh stay intact.
+reset(chain(3, 4, (n, k) => n === 0 ? 'future_x' : n === 1 ? (k === 0 ? 'ratings' : 'future_x') : 'epg'));
+await run('loadEvents(false)');
+assert.deepEqual(shownIds(), [], 'nothing is drawn for unknown types');
+assert.equal(run('eventMatchCount("all")'), 0, 'unknown types are not visible matches, even under «Все события»');
+assert.equal(run('eventCursor'), 'c1', 'the cursor is kept');
+assert.equal(end.hidden, true, 'an unknown-only page is not the end');
+const before9b = requests.length;
+await settle();
+assert.ok(requests.length <= before9b + 3, 'the prefetch stays bounded');
+scrollToEnd(); await settle();
+assert.ok(shownIds().includes('p1-0'), 'the known event of the mixed page is drawn');
+assert.ok(!shownIds().some(id => id === 'p1-1' || id.startsWith('p0-')), 'and the unknown ones are not');
+const cursor9b = run('eventCursor'), size9b = run('loadedEvents.size');
+await run('loadEvents(false,{quiet:true})');
+assert.equal(run('eventCursor'), cursor9b, 'a refresh keeps the paging cursor');
+assert.equal(run('loadedEvents.size'), size9b, 'and adds no duplicate');
+win.history.replaceState(null, '', 'https://iptv.example/events?type=ratings');
+run('eventsScreen=false;applyEventsScreen(true)');
+await settle();
+assert.equal(run('eventMatchCount("ratings")'), 1, 'only the known ratings event matches');
+assert.equal(maxInFlight, 1, 'one request at a time');
 
 // 10. Aborts: a type or screen change while the scroll's page is in flight leaves one consistent state and no extra request.
 reset(chain(4));

@@ -18,6 +18,26 @@ Before proposing a material design or presenting owner choices, the Coordinator 
 
 Blocking findings include an unjustified material constraint, hidden product compromise, unnecessary material duplication, or a conflict with approved direction. Return these to the Executor for correction before presenting a design for final owner disposition; where a material choice is necessary, present the actual trade-off and recommendation. Apply this as part of the existing independent review and decision facilitation, proportionate to impact, not as a new ceremony, separate approval or automated CI gate. Routine reversible details do not need a separate ADR or owner decision. Existing accepted contracts may only be changed through their established amendment/supersession process.
 
+### Research purpose before cost
+
+Before commissioning or undertaking non-trivial research (including a census, audit, experiment or feasibility study), the Coordinator owns the explanation to the Product Owner, not merely the later review of its results. This applies when the work consumes material time or resources, expands an approved investigation materially, or is intended to inform a material product, architecture or risk choice. It also applies when the Coordinator performs the research personally.
+
+First use existing evidence and agreed product intent to determine whether a decision is genuinely unresolved. If a direct product question can settle it, ask that question first. Do not measure the population affected by an unapproved product constraint merely to decide whether the constraint is acceptable. Establish the need for the constraint before investing in its quantification.
+
+Agree a concise brief with the owner before committing the substantial effort. Explain in plain language:
+
+- **Problem:** what is unknown and why it matters to the product or delivery.
+- **Hypothesis:** what assumption is being tested and what existing evidence supports or challenges it.
+- **Decision value:** which decision could change for the plausible results, including whether existing evidence or an owner decision would make the research unnecessary.
+- **Cost and scope:** approximate effort, resource use, dependencies and the smallest useful method; distinguish estimates from hard limits.
+- **Sufficient evidence:** what result is enough to make the decision, when to stop, and how an inconclusive result will be handled.
+
+Use the existing card or decision discussion, with a durable link or short summary in the card. Integrate the brief into Concept Review or an existing approved investigation plan rather than creating a parallel approval process. An already approved brief covering the same purpose and scope is sufficient; no repeated approval is needed. Brief approval is not ADR acceptance, implementation approval for an unresolved design, or production authorization.
+
+Routine debugging of a known defect, inspection of code or logs, normal tests, bounded feasibility checks needed to frame a brief, and reversible engineering decisions within approved scope remain autonomous under existing authorization. Do not ask the owner to choose a SQL query, fixture or other routine implementation detail. If the investigation becomes a different question or requires materially greater effort or resources, report what is already known and agree the revised purpose and scope before expanding it. Stop once the agreed decision can be made; do not continue research just because additional measurements are possible.
+
+The Coordinator verifies this discipline when assigning and reviewing work. The Executor flags an unexplained objective, unnecessary investigation or material scope expansion before spending that effort. Do not create a new card, approval ceremony, fixed numerical threshold or automated CI gate merely to satisfy this rule.
+
 ### Conditional Concept Review
 
 Choose the architectural direction while changing it is still cheap. This is an early part of the existing decision facilitation protocol, not a separate delivery phase for every ADR.

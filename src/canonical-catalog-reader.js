@@ -64,7 +64,7 @@ const RETIREMENT_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.mo
 // when Discovery holds no record: a retained Film (programme, watchlist, rated archive or none of them any more) is a Film because D1 holds it, never because Discovery or
 // a rated-archive admission names it. Nothing is written or scanned: one typed id, one trusted claim, one Film, its metadata and credits. The rated-archive admission, when
 // it exists, only fills the title and year the canonical rows leave empty. Called only when the marker is open; any other state throws before a statement.
-export async function catalogCanonicalFilmFromD1(env,tmdbId){
+export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  if(typeof tmdbId!=='string'||!MOVIE_ID.test(tmdbId))throw failed('canonical_read_invalid');
@@ -81,7 +81,7 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId){
    if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))result={state:'conflict'};
    else if(owner===null)result={state:'absent'};
    else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))result={state:'retired'};
-   else result=await canonicalFilmPage(env,db,owner,tmdbId);
+   else result=await canonicalFilmPage(env,db,owner,tmdbId,options);
   }
  }catch(error){
   if(error?.code)throw error;
@@ -94,11 +94,11 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId){
 
 // AIR-656: a bounded, ordered display read. Past the cap the page is honestly partial (creditsPartial), never refused: cast size must not make a whole Film unavailable.
 const CREDIT_READ_CAP=200;// per role: a large director range never hides every actor
-const PAGE_FILM_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year,m.runtime AS runtime,m.poster AS poster,m.url AS url,m.genres_json AS genres_json,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
+const PAGE_FILM_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year,m.runtime AS runtime,m.poster AS poster,m.url AS url,m.genres_json AS genres_json,m.synopsis AS synopsis,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
 // The credit selection is the shared bounded one (film-person-authority.js): per-role indexed probes, no sort of the whole stored cast.
 const PAGE_CREDIT_SQL=CREDIT_SELECTION_SQL;
 // The full catalog entry of one owner Film (the shape of a Discovery film payload, no shows: the Worker adds shows only from the pinned EPG generation).
-async function canonicalFilmPage(env,db,owner,tmdbId){
+async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  const identity='tmdb:'+tmdbId;
  const row=await one(db,PAGE_FILM_SQL,[owner]);
  // A claim without its Film row cannot be: the foreign key forbids it. If it is read, the store is inconsistent, not absent.
@@ -121,7 +121,40 @@ async function canonicalFilmPage(env,db,owner,tmdbId){
  const people=role=>credits.filter(item=>item.role===role&&text(item.name)).map(item=>({id:String(item.role_id),name:item.name}));
  const creditsUnnamed=credits.filter(item=>!text(item.name)).length;
  const original=text(row.original_title);
- return {state:'found',film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
+ return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
+}
+
+// AIR-697. The single authoritative owner decision for the Watchlist members whose identity is being established (a stored placeholder or a newly admitted member). Each requested Letterboxd id is decided by the verified
+// identity bridge (one trusted, non-conflicting owner of that id, not a redirect source, unique claims); the bridge's TMDB id is then read with the SAME read as the permanent catalog Film (retirement ledger, redirects,
+// canonical identity, one trusted owner) with the stored synopsis added for this projection only, and the page's actual owner must equal the bridge's owner. The thin metadata read is NOT used: it may fall back to a
+// direct Film row. A structural verdict (`absent`, `retired`, `conflict`, `no_claim`) and a temporary failure (`unavailable`, including a moved generation or an owner that moved between the reads) are different answers;
+// only `found` is proof. The cost is serial and linear in the affected subset (about 26 statements per member on the route) and there is no cap.
+// -> Map lid -> {state:'found',tmdbId,filmId,film}|{state:'absent'|'retired'|'conflict'|'unavailable'|'no_claim'}
+export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=null){
+ const out=new Map();
+ const wanted=[...new Set((lids||[]).map(String).filter(Boolean))];
+ if(!wanted.length)return out;
+ const decided=new Map();
+ for(const lid of wanted){
+  // The requested id's own ownership decision: the verified identity bridge (one trusted, non-conflicting owner of THIS Letterboxd id, not a redirect source, its tmdb and letterboxd claims unique across all Films).
+  // The thin metadata read is never identity proof: it may fall back to a direct Film row of the same name.
+  let bridge;
+  try{bridge=await catalogFilmIdentityBridge(env,lid);}catch{out.set(lid,{state:'unavailable'});continue;}
+  if(bridge.state!=='ok'){out.set(lid,{state:bridge.state});continue;}
+  if(bridge.tmdb==null||bridge.lid!==lid){out.set(lid,{state:'no_claim'});continue;}
+  const tmdbId=String(bridge.tmdb);
+  if(!decided.has(tmdbId)){
+   let verdict;
+   try{const page=await catalogCanonicalFilmFromD1(env,tmdbId,{synopsis:true});verdict=page?.state==='found'?{state:'found',owner:page.owner,film:page.film}:{state:page?.state||'unavailable'};}
+   catch{verdict={state:'unavailable'};}
+   decided.set(tmdbId,verdict);
+  }
+  const verdict=decided.get(tmdbId);
+  // The page's actual owner must be the bridge's owner: if ownership moved between the two reads the composite is refused, never mixed.
+  if(verdict.state==='found'&&verdict.owner!==bridge.filmId){out.set(lid,{state:'unavailable'});continue;}
+  out.set(lid,verdict.state==='found'?{state:'found',tmdbId,film:verdict.film,filmId:bridge.filmId}:{state:verdict.state});
+ }
+ return out;
 }
 
 // AIR-475. The verified identity bridge behind the film history: one stored spelling of a Film (a Letterboxd lid or tmdb_<n>) -> the storage ids its predictions can lie under.
@@ -207,7 +240,34 @@ const TITLE_SQL=`SELECT d.film_id AS film_id,d.value AS value,d.provenance_json 
 // The film id the canonical writers give a stored spelling (the rule of canonicalFilmId in src/domain/film-person.js, repeated here: this module imports nothing else).
 const titleFilmId=id=>{const tmdb=/^tmdb_(\d+)$/.exec(id);return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};
 
+// AIR-697. A Watchlist member keyed by its Letterboxd id (`21io`) whose record carries the typed movie link of its TMDB id owns no `film:21io` row: the canonical Film is `film:tmdb:<n>`. Its localization is read
+// only from the owner of the verified identity bridge (catalogFilmIdentityBridge: same refusal semantics), whose one trusted movie claim equals the typed link, with no active retirement and no canonical_identity
+// disagreement. A direct spelling row is never proof of ownership; a refusal yields no title and never a foreign row.
+// The bulk form of that proof, one statement per chunk of [lid,tmdb] pairs: the same predicates as catalogFilmIdentityBridge (one trusted, non-conflicting owner of the Letterboxd id and of the TMDB id, no other Film or untrusted/conflicting claim of either value, the owner not a redirect source, only one trusted value of each scheme on the owner, no untrusted or conflicting claim of it), the owner's open retirement ledger and canonical_identity, and the owner's own localization.
+const OWNER_TITLES_SQL=`SELECT d.film_id AS film_id,d.value AS value,d.provenance_json AS provenance_json,json_extract(j.value,'$[0]') AS lid,json_extract(j.value,'$[1]') AS tmdb FROM json_each(?) j INNER JOIN film_external_id l ON l.scheme='letterboxd' AND l.value=json_extract(j.value,'$[0]') AND l.trusted=1 AND l.conflicting=0 INNER JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' AND t.value=json_extract(j.value,'$[1]') AND t.trusted=1 AND t.conflicting=0 INNER JOIN film f ON f.id=l.film_id INNER JOIN film_dimension d ON d.film_id=l.film_id AND d.dimension='localization' AND d.status='provisional' AND d.value IS NOT NULL AND d.value<>'' WHERE NOT EXISTS (SELECT 1 FROM film_external_id o WHERE ((o.scheme='letterboxd' AND o.value=l.value) OR (o.scheme='tmdb' AND o.value=t.value)) AND (o.film_id<>l.film_id OR o.trusted<>1 OR o.conflicting<>0)) AND NOT EXISTS (SELECT 1 FROM film_external_id w WHERE w.film_id=l.film_id AND w.scheme IN ('tmdb','letterboxd') AND (w.trusted<>1 OR w.conflicting<>0 OR (w.scheme='letterboxd' AND w.value<>l.value) OR (w.scheme='tmdb' AND w.value<>t.value))) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=l.film_id) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision x WHERE x.movie_id=t.value AND x.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision y WHERE y.supersedes_seq=x.seq)) AND (f.canonical_identity IS NULL OR f.canonical_identity='tmdb:'||t.value) ORDER BY d.film_id DESC LIMIT ?`;
+const typedMovieTmdb=film=>{const id=film?.tmdbId==null?'':String(film.tmdbId),link=film?.tmdbLink;return /^[1-9]\d{0,11}$/.test(id)&&link?.status==='resolved'&&link.link?.type==='movie'&&String(link.link.id)===id?id:null;};
+
 // After the reads: the marker is read again. The answer stands only if it is the state and the generation the gate saw (a move to open or held refuses).
+// AIR-697 serving: the verified movie of each Letterboxd id, in one statement per chunk. Same predicates as catalogFilmIdentityBridge plus the open retirement ledger and canonical_identity. Returns [lid,tmdb] pairs. No writes. A gate that is not d1 returns nothing.
+const VERIFIED_MOVIE_SQL=`SELECT j.value AS lid,t.value AS tmdb FROM json_each(?) j INNER JOIN film_external_id l ON l.scheme='letterboxd' AND l.value=j.value AND l.trusted=1 AND l.conflicting=0 INNER JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' AND t.trusted=1 AND t.conflicting=0 AND t.value GLOB '[1-9]*' INNER JOIN film f ON f.id=l.film_id WHERE NOT EXISTS (SELECT 1 FROM film_external_id o WHERE ((o.scheme='letterboxd' AND o.value=l.value) OR (o.scheme='tmdb' AND o.value=t.value)) AND (o.film_id<>l.film_id OR o.trusted<>1 OR o.conflicting<>0)) AND NOT EXISTS (SELECT 1 FROM film_external_id w WHERE w.film_id=l.film_id AND w.scheme IN ('tmdb','letterboxd') AND (w.trusted<>1 OR w.conflicting<>0 OR (w.scheme='letterboxd' AND w.value<>l.value) OR (w.scheme='tmdb' AND w.value<>t.value))) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=l.film_id) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision x WHERE x.movie_id=t.value AND x.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision y WHERE y.supersedes_seq=x.seq)) AND (f.canonical_identity IS NULL OR f.canonical_identity='tmdb:'||t.value) LIMIT ?`;
+export async function verifiedLetterboxdMovies(env,lids){
+ const gate=await catalogReaderGate(env);
+ if(gate.mode!=='d1')return [];
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((lids||[]).map(String).filter(id=>LID.test(id)&&!id.startsWith('tmdb_')))];
+ const out=[];
+ for(let at=0;at<wanted.length;at+=TITLE_READ_CHUNK){
+  const chunk=wanted.slice(at,at+TITLE_READ_CHUNK);
+  let rows;
+  try{rows=await many(db,VERIFIED_MOVIE_SQL,[JSON.stringify(chunk),chunk.length]);}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  for(const row of rows)if(row.lid&&row.tmdb)out.push([String(row.lid),String(row.tmdb)]);
+ }
+ await catalogReaderStill(env,gate);
+ return out;
+}
+
 export async function catalogReaderStill(env,gate){
  const again=await readAuthority(env);
  if(again.state!==gate.state||again.generation!==gate.generation)throw failed('film_person_generation_moved');
@@ -221,7 +281,7 @@ export async function catalogTitlesFromD1(env,films,gate){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  const byId=new Map();
- for(const film of Array.isArray(films)?films:[]){if(film&&film.id!=null&&!byId.has(String(film.id)))byId.set(String(film.id),film);}
+ for(const film of Array.isArray(films)?films:[]){if(!film||film.id==null)continue;const key=String(film.id);if(!byId.has(key)||(typedMovieTmdb(byId.get(key))===null&&typedMovieTmdb(film)!==null))byId.set(key,film);}
  if(byId.size>TITLE_READ_MAX_FILMS)throw failed('canonical_read_unavailable');
  const out={};
  if(byId.size){
@@ -233,15 +293,30 @@ export async function catalogTitlesFromD1(env,films,gate){
    try{rows.push(...await many(db,TITLE_SQL,[JSON.stringify(chunk),chunk.length]));}
    catch(error){throw failed('canonical_read_unavailable',error);}
   }
-  for(const row of rows){
-   const id=wanted.get(row.film_id);
-   // The id's own spelling wins over its tmdb spelling when both Films exist (the rows come own spelling first: ORDER BY film_id DESC).
-   if(id===undefined||(out[id]&&row.film_id!=='film:'+id))continue;
+  const ownerRows=[],decided=new Set(),pairs=[];
+  for(const [id,film] of byId){
+   if(/^tmdb_/.test(id)||!LID.test(id))continue;
+   const tmdb=typedMovieTmdb(film);
+   if(tmdb){decided.add(id);pairs.push([id,tmdb]);}
+  }
+  for(let at=0;at<pairs.length;at+=TITLE_READ_CHUNK){
+   const chunk=pairs.slice(at,at+TITLE_READ_CHUNK);
+   try{for(const row of await many(db,OWNER_TITLES_SQL,[JSON.stringify(chunk),chunk.length]))ownerRows.push({row,id:row.lid});}
+   catch(error){throw failed('canonical_read_unavailable',error);}
+  }
+  const put=(row,id)=>{
    let sources=null;
    try{const provenance=row.provenance_json==null?null:JSON.parse(row.provenance_json);sources=provenance&&Object.prototype.hasOwnProperty.call(provenance,'sources')?provenance.sources:null;}catch{throw failed('canonical_read_unavailable');}
    const tmdb=row.tmdb==null?undefined:typeof byId.get(id).tmdbId==='number'?Number(row.tmdb):String(row.tmdb);
    out[id]={title:row.value,tmdbId:tmdb,status:'provisional',sources};
+  };
+  for(const row of rows){
+   const id=wanted.get(row.film_id);
+   // The id's own spelling wins over its tmdb spelling when both Films exist (the rows come own spelling first: ORDER BY film_id DESC).
+   if(id===undefined||decided.has(id)||(out[id]&&row.film_id!=='film:'+id))continue;
+   put(row,id);
   }
+  for(const {row,id} of ownerRows)if(!out[id])put(row,id);
  }
  await catalogReaderStill(env,gate);
  return out;

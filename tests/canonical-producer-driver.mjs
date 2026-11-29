@@ -18,6 +18,7 @@ const D=await load('canonical-producer-driver.js');
 const S=await load('canonical-producer-store.js');
 const {writerRoute}=await load('canonical-writer-route.js');
 const {RETRY_POLICY}=await load('canonical-receipts.js');
+const {applyEpgUnits}=await load('canonical-epg-producer.js');
 const {runEpgProducerPass,retryEpgProducerResults,runDictionaryProducerPass,readCanonicalFreshness,readerDecision,MAX_DEADLINE_MS}=D;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-driver-'));
@@ -1023,5 +1024,136 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.deepEqual(importers,['src/canonical-producer-workflow.js'],'only the Producer Workflow imports the driver');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('canonical-producer-driver'),'the Workflow bundle scopes the driver');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('canonical-producer-driver'),'the Worker does not name it');
+}
+// 8c. AIR-701: counts.provenance (ADR 0214 D13) is structured metrics, not an outcome count (scripted shape tests, supplemental to 8d).
+{
+ const prov=over=>({fills:2,refusals:{hold:1,owner_kept:0},...over});
+ const withProv=(kind,p)=>({skipped:false,cursor:1,done:true,counts:{...ZERO,[kind]:1,provenance:p},failures:[],stoppedBy:null});
+ for(const [kind,outcome] of [['applied','applied'],['noop','noop'],['absent','kept']]){
+  assert.deepEqual(D.interpretApply(withProv(kind,prov())),{type:'done',outcome});
+ }
+ const INVALID={type:'stop',code:'canonical_producer_invalid'};
+ for(const bad of [null,'x',[],{fills:-1},{fills:1.5},{fills:'1'},{surprise:1},{refusals:[]},{refusals:{hold:-1}},{refusals:{hold:'1'}},{refusals:{constructor:1}},{refusals:JSON.parse('{"__proto__":1}')},{refusals:{unknown_reason:1}},{fills:Number.MAX_SAFE_INTEGER+2}])assert.deepEqual(D.interpretApply(withProv('applied',bad)),INVALID,JSON.stringify(bad));
+ assert.deepEqual(D.interpretApply(withProv('already',prov())),INVALID,'an already-applied replay never carries measurements');
+ assert.deepEqual(D.interpretApply(withProv('already',{refusals:{}})),INVALID);
+ assert.deepEqual(D.interpretApply({...OK('applied'),counts:{...ZERO,provenance:prov()}}),INVALID,'provenance alone is not an outcome');
+ assert.deepEqual(D.interpretApply(withProv('failed',prov())),{type:'stop',code:'receipt_state_conflict'},'failed without a failure is still a receipt conflict');
+ const file=database('open');
+ const film=scripted({[ID(1)]:()=>withProv('applied',prov()),[ID(2)]:()=>withProv('noop',prov({fills:0,agreed:3}))});
+ const out=await runEpgProducerPass(envOf(file),params({film,films:films(4),sliceSize:2}));
+ assert.equal(out.state,'complete');
+ assert.equal(out.provenance,undefined,'the driver does not aggregate D13 metrics (durable accounting is a separate design)');
+}
+// 8d. AIR-701: the REAL default applier (applyEpgUnits) through runEpgProducerPass under actual provenance modes.
+{
+ const EMPTY8='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ const BASELINE8="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY8+"','"+EMPTY8+"','2026-11-11T09:00:01.000Z');";
+ const META=(over={})=>({schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.jpg',url:'https://example.test/m',genres:['g'],peopleVersion:2,payload:{k:'v'},r2Key:null,contentSha256:null,updatedAt:T,...over});
+ const real=(runtime,id=ID(40))=>[{id,facts:{film:{contractVersion:1,originalTitle:'Title A',source:'tmdb'},metadata:META({runtime}),sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true}}];
+ const control=(file,mode,revision)=>assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='"+mode+"',revision="+revision+",updated_at='"+T+"',updated_by='test'").status,0);
+ const at=ms=>new Date(Date.parse(T)+ms).toISOString();
+ const pass=(file,gen,runtime,ms,over={})=>runEpgProducerPass(envOf(file),{...params({films:real(runtime),sliceSize:2,sourceGeneration:gen,runId:'R-'+gen,at:at(ms),now:mkNow(at(ms))}),appliers:{},...over});
+ const receipts=file=>rows(file,'SELECT request_id,operation,target_id,state,applied_revision FROM canonical_write_receipt ORDER BY request_id');
+ const revisions=file=>rows(file,'SELECT id,revision FROM canonical_revision WHERE kind="film" ORDER BY id');
+ const fresh=(file,gen)=>readCanonicalFreshness(envOf(file),{publishedGeneration:gen});
+ const file=database('open');
+ assert.equal(sqlite(file,BASELINE8).status,0);
+ const seen=[];
+ const spy=async(env,args)=>{const reply=await applyEpgUnits(env,args);seen.push(reply);return reply;};
+ const off=await pass(file,'gen-1',100,0);
+ assert.equal(off.state,'complete','mode off');
+ control(file,'enforce',2);
+ const enforced=await pass(file,'gen-2',101,60000,{appliers:{film:spy}});
+ assert.equal(enforced.state,'complete','a valid nested provenance reply is not canonical_producer_invalid');
+ assert.equal(enforced.counts.applied,1);
+ // the original defect: the real reply holds a nested provenance object that the old integer-only rule rejected
+ const reply=seen.at(-1);
+ assert.equal(reply.counts.provenance.replacements,1);assert.equal(reply.counts.provenance.history,1);
+ assert.ok(!Object.values(reply.counts).every(Number.isInteger),'the real reply is not integer-only');
+ assert.deepEqual(rows(file,"SELECT pass_state,source_generation,applied_generation FROM canonical_producer_run WHERE run_key='epg:R-gen-2'").map(row=>[row.pass_state,row.source_generation,row.applied_generation]),[['passed','gen-2','gen-2']],'exact source = applied generation');
+ assert.equal((await fresh(file,'gen-2')).freshness,'current','the enforced pass itself is current');
+ // the SAME run and generation again: already complete, nothing moves
+ const receiptsBefore=receipts(file),revisionsBefore=revisions(file),seenBefore=seen.length;
+ const again=await pass(file,'gen-2',101,60000,{appliers:{film:spy}});
+ assert.equal(again.state,'already_complete');
+ assert.equal(seen.length,seenBefore,'the applier is not called again');
+ assert.deepEqual(receipts(file),receiptsBefore,'identical receipt identities, states and count');
+ assert.deepEqual(revisions(file),revisionsBefore,'no revision moves');
+ assert.equal((await fresh(file,'gen-2')).freshness,'current');
+ // resume at a durable boundary: a pass killed after its first slice continues with the same run and applies the rest once
+ const two=[...real(110,ID(50)),...real(111,ID(51))];
+ let killed=false;
+ const killing=async(env,args)=>{if(args.plan.units[0].id===ID(51)&&!killed){killed=true;throw Object.assign(new Error('x'),{code:'film_person_held'});}return applyEpgUnits(env,args);};
+ const partial=await pass(file,'gen-3',0,120000,{films:two,sliceSize:1,appliers:{film:killing}});
+ assert.notEqual(partial.state,'complete','the first run stops at a durable boundary');
+ const resumed=await pass(file,'gen-3',0,120000,{films:two,sliceSize:1,appliers:{film:spy}});
+ assert.equal(resumed.state,'complete','resumed with the same pass');
+ assert.deepEqual(receipts(file).filter(row=>row.target_id===ID(50)).length,1,'the unit before the boundary is not applied twice');
+ // hold (the other real D11 mode there is; there is no observe mode)
+ control(file,'hold',3);
+ const held=await pass(file,'gen-4',102,180000,{appliers:{film:spy}});
+ assert.equal(held.state,'complete','hold');
+ // refusal-only verified noop through the driver: a declared write attributes the runtime, the undeclared EPG value that differs is refused in a no-op pre-plan
+ const nf=database('open');
+ assert.equal(sqlite(nf,BASELINE8).status,0);
+ const first=await pass(nf,'gen-5',100,0,{films:real(100,ID(60)),appliers:{film:spy}});
+ assert.equal(first.state,'complete');
+ control(nf,'enforce',2);
+ sqlite(nf,"INSERT INTO film_external_id VALUES ('"+ID(60)+"','tmdb','60',1,0,NULL)");
+ const {writeFilmFacts,readFilmSnapshot}=await import(pathToFileURL(path.join(SRC,'canonical-film-writers.js')).href);
+ const env8=envOf(nf);
+ await writeFilmFacts(env8,{id:ID(60),at:at(70000),requestId:'declared-1',expectedRevision:(await readFilmSnapshot(env8,ID(60))).revision,film:{contractVersion:1},metadata:{updatedAt:at(70000),runtime:99,declared:{runtime:{source:'tmdb',anchor:{scheme:'tmdb',value:'60'},observedAt:at(70000),agreedAnchorDigest:null}}},requireExisting:true});
+ const noopReceipts=receipts(nf),noopRevisions=revisions(nf);
+ const refused=await pass(nf,'gen-6',123,360000,{films:real(123,ID(60)),appliers:{film:spy}});
+ assert.equal(refused.state,'complete');
+ const noopReply=seen.at(-1);
+ assert.deepEqual([noopReply.counts.noop,noopReply.counts.applied],[1,0],'a refusal-only unit is a no-op');
+ assert.ok(noopReply.counts.provenance.refusals.attributed_kept>=1,'the real refusal metric: '+JSON.stringify(noopReply.counts.provenance));
+ assert.deepEqual(receipts(nf).filter(row=>row.target_id===ID(60)).length,noopReceipts.filter(row=>row.target_id===ID(60)).length,'no receipt for the no-op');
+ assert.deepEqual(revisions(nf),noopRevisions,'no mutation');
+ assert.equal((await fresh(nf,'gen-6')).freshness,'current');
+ // fault injection (NOT a naturally malformed real reply): provenance the driver must not believe
+ const bad=await pass(file,'gen-7',104,420000,{films:real(104),appliers:{film:async(env,args)=>{const result=await applyEpgUnits(env,args);return {...result,counts:{...result.counts,provenance:{surprise:1}}};}}});
+ assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid'],'malformed provenance fails closed (fault injection)');
+}
+// AIR-708 / ADR 0228 Stage 0: film_identity counts in coverage, is invisible to the general retry, and is not left_plan by the sweep.
+{
+ const file=database('open'),env=envOf(file);
+ const done=await runEpgProducerPass(env,params({film:scripted()}));
+ assert.equal(done.state,'complete');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:GEN})).freshness,'current');
+ const identity="INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) SELECT 'epg','epg:OLD','gen-old',1,plan_version,fingerprint,0,'passing',marker_generation,1,created_at,updated_at FROM canonical_producer_run LIMIT 1;"
+  +"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at) VALUES ('epg','epg:OLD',1,'film_identity','src-1','"+hex('b')+"','"+hex('c')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL);";
+ assert.equal(sqlite(file,identity).status,0,identity);
+ const fresh=await readCanonicalFreshness(env,{publishedGeneration:GEN});
+ assert.equal(fresh.freshness,'partial');
+ assert.equal(fresh.liveCoverageObligations,1);
+ assert.equal(await S.liveMembershipCount(env),0,'film_facts membership is unchanged');
+ assert.equal((await S.dueResults(env,{now:LATER,limit:10,origin:'epg'})).some(row=>row.kind==='film_identity'),false);
+ const next=await runEpgProducerPass(env,params({runId:'R2',sourceGeneration:'gen-286',film:scripted(),now:mkNow('2026-11-14T10:00:00.000Z')}));
+ assert.equal(next.state,'complete');
+ assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE kind='film_identity'")[0].state,'open','the sweep does not settle film_identity');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:'gen-286'})).freshness,'partial');
+ const covered=await S.epgRunForGeneration(env,{sourceGeneration:'gen-286',coverage:true});
+ assert.equal(covered.liveCoverage,1);
+ assert.equal(covered.repairOpen,0,'the identity row belongs to another generation');
+ assert.equal(covered.recoveredSources,0);
+ assert.equal(covered.recoveredFilms,null);
+ const {canonicalFreshness}=await import('../src/canonical-producer-run.js');
+ const passedRun=rows(file,"SELECT * FROM canonical_producer_run WHERE source_generation='"+GEN+"' AND pass_state='passed'")[0];
+ assert.equal(canonicalFreshness({publishedGeneration:GEN,run:passedRun,liveCoverageObligations:null}),'unknown');
+ assert.equal(canonicalFreshness({publishedGeneration:GEN,run:passedRun,liveCoverageObligations:0}),'current');
+ assert.equal(canonicalFreshness({publishedGeneration:GEN,run:passedRun,liveCoverageObligations:1}),'partial');
+ sqlite(file,"ALTER TABLE canonical_producer_unit_result ADD COLUMN resolved_target TEXT; ALTER TABLE canonical_producer_unit_result ADD COLUMN repair_outcome_id TEXT;");
+ const runKey=rows(file,"SELECT run_key FROM canonical_producer_run WHERE source_generation='gen-286' LIMIT 1")[0].run_key;
+ const inserted=sqlite(file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at,resolved_target,repair_outcome_id) VALUES ('epg','"+runKey+"',1,'film_identity','src-a','"+hex('e')+"','"+hex('f')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL,'film:tmdb:9',NULL),('epg','"+runKey+"',1,'film_identity','src-b','"+hex('3')+"','"+hex('4')+"','open','unit',NULL,'producer_identity_ambiguous',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL,'film:tmdb:9','outcome-1'),('epg','epg:OLD',1,'film_identity','src-old','"+hex('1')+"','"+hex('2')+"','open','unit',NULL,'producer_identity_redirect_chain',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL,'film:tmdb:8',NULL);");
+ assert.equal(inserted.status,0,inserted.stderr);
+ const settled=sqlite(file,"UPDATE canonical_producer_unit_result SET state='settled',settled_by='prerequisite_resolved',settled_at='"+T+"',updated_at='"+T+"',next_attempt_at=NULL WHERE unit_id IN ('src-a','src-b','src-old');");
+ assert.equal(settled.status,0,settled.stderr);
+ const migrated=await S.epgRunForGeneration(env,{sourceGeneration:'gen-286',coverage:true,columns:{target:true,outcome:true}});
+ assert.equal(migrated.recoveredSources,2,'two settled sources of this generation');
+ assert.equal(migrated.recoveredFilms,1,'those two sources name one film');
+ assert.equal(migrated.unannounced,1,'one of them has no outcome id');
+ assert.equal(migrated.unannouncedOlder,1,'the older generation rolls over as unannounced');
 }
 console.log('canonical-producer-driver: ok');

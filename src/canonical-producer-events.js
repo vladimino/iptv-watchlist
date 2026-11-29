@@ -43,7 +43,7 @@ export function programmeToken(programmeRunId){
 }
 // `n` is the input generation for `passed` and the owner epoch otherwise.
 export function outcomeId(programmeRunId,outcome,n){
- if(!PRODUCER_EVENT_OUTCOMES.includes(outcome)||!Number.isInteger(n)||n<0)return null;
+ if((!PRODUCER_EVENT_OUTCOMES.includes(outcome)&&outcome!=='repaired')||!Number.isInteger(n)||n<0)return null;
  return 'canonical_producer-'+programmeToken(programmeRunId)+(outcome==='passed'?'-g'+n+'-passed':'-e'+n+'-'+outcome);
 }
 export function producerEventKey(event){return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
@@ -121,7 +121,10 @@ export async function readOutcomeSchema(env){
 
 // ---- the event of one row (frozen: built only from the immutable columns) ------------------------------------------------------
 export function outcomeEvent(row){
- if(!row||typeof row!=='object'||!PRODUCER_EVENT_OUTCOMES.includes(row.outcome)||typeof row.id!=='string'||!isTime(row.at))return null;
+ if(!row||typeof row!=='object'||typeof row.id!=='string'||!isTime(row.at))return null;
+ if(!PRODUCER_EVENT_OUTCOMES.includes(row.outcome)&&row.outcome!=='repaired'){
+  return {id:row.id,type:PRODUCER_EVENT_TYPE,at:iso(Date.parse(row.at)),outcome:'unknown',hold:'unknown_outcome',rawOutcome:String(row.outcome??'').slice(0,40)};
+ }
  const recorded=Number(row.run_recorded)===1;
  const applied=recorded?count(row.n_applied):null,noop=recorded?count(row.n_noop):null,kept=recorded?count(row.n_kept):null,failed=recorded?count(row.n_failed):null;
  const parts=[applied,noop,kept,failed];
@@ -146,6 +149,7 @@ export function outcomeEvent(row){
   ...(row.outcome==='superseded'&&IN_FLIGHT_STATES.includes(row.prior_state)?{priorState:row.prior_state}:{}),
   chain:{epoch:count(row.owner_epoch),handoffs:count(row.handoff_count),takeovers:count(row.takeover_count),relaunches:count(row.relaunch_count),
    reopens:count(row.reopen_count),rebases:count(row.rebase_count),recoveryAttempts:count(row.recovery_attempts)},
+  ...(row.outcome==='repaired'?{recoveredSources:count(row.n_recovered_sources),recoveredFilms:count(row.n_recovered_films),remainingSources:count(row.n_remaining_sources),remainingChildBlocked:count(row.n_remaining_child_blocked),coverageOpen:count(row.n_coverage_open)}:{}),
  };
 }
 

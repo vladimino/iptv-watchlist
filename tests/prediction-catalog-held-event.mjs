@@ -3,7 +3,7 @@
 // Covered: both causes, one Event per request id, a replay is one journal item, two request ids are two Events, dry run / 409 / a genuine `already_running` / a successful start
 // write no catalog_held Event, a journal outage never changes the 503 and the outbox recovers the Event, the answer body is unchanged. Local stand-ins only.
 import vm from 'node:vm';import assert from 'node:assert/strict';
-import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,sql,outboxRow,outboxRows} from './prediction-d1-flow-lib.mjs';
 const w=await flowWorld({films:8});assert.equal((await w.api('queue/reconcile',{})).status,200);
 const records=w.records,env=w.env,ctx=w.ctx;ctx.env=env;
 let blocked=()=>false;
@@ -13,13 +13,11 @@ let blocked=()=>false;
  bucket.list=async({prefix=''})=>({objects:[...records.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key})),truncated:false});}
 const call=code=>vm.runInContext(code,ctx);
 const api=async(path,body,{requestId=null}={})=>{const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(requestId?{'X-Request-Id':requestId}:{})},body:JSON.stringify(body)}),env);return {status:response.status,data:await response.json()};};
-const STOP=call('STOP_EVENT_PREFIX'),OUTBOX=call('EVENT_OUTBOX_KEY');
 const journal=()=>[...records].filter(([key])=>key.startsWith('events/items/')).map(([,value])=>value);
 const skipped=()=>journal().filter(event=>event.presentation==='batch_v2_skipped');
 const held=()=>skipped().filter(event=>event.reason==='catalog_held');
 const start=(requestId,extra={})=>api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:2,...extra},{requestId});
 const tables=()=>JSON.stringify(sql(w.file,'SELECT * FROM prediction_run'))+JSON.stringify(sql(w.file,'SELECT * FROM prediction_lease'))+JSON.stringify(sql(w.file,'SELECT * FROM prediction_queue'));
-const orphans=()=>[...records].filter(([k,v])=>k.startsWith(STOP+'skipped-')&&!v.delivered&&!(records.get(OUTBOX)?.pending||{})[k]).map(([k])=>k);
 const Authority=ctx.DiscoveryAuthority;
 const withGate=async(gate,work)=>{ctx.DiscoveryAuthority={...Authority,readAuthority:async()=>gate};try{return await work();}finally{ctx.DiscoveryAuthority=Authority;}};
 const GATES=[[{held:true,ready:true,transfer:'idle'},'discovery_fence'],[{held:false,ready:true,transfer:'loading'},'discovery_incomplete']];
@@ -33,12 +31,11 @@ for(const [gate,cause] of GATES){
  assert.equal(e.id,'enrichment-skipped-'+id);assert.equal(e.type,'enrichment');assert.equal(e.stage,'skipped');assert.equal(e.protocol,'batch_v2');assert.equal(e.presentation,'batch_v2_skipped');
  assert.equal(e.reason,'catalog_held');assert.equal(e.cause,cause);assert.equal(e.trigger,'scheduled');assert.ok(Number.isFinite(Date.parse(e.at)));
  for(const field of ['runId','holderRunId','holderAgeMs','added','updated','failed','processed','details','queueSchemaVersion','films','filmId'])assert.ok(!(field in e),'no '+field+' on a refused attempt');
- assert.equal(records.get(STOP+'skipped-'+id+'.json').delivered,true,'the durable record is delivered');
+ assert.equal(outboxRow(w,'skipped:'+id).state,'delivered','the durable D1 row is delivered');
 }
 assert.equal(tables(),state0,'a catalog_held start changes no run, lease or queue');
 assert.equal(journal().filter(e=>e.type==='enrichment'&&e.presentation!=='batch_v2_skipped').length,0,'no run, stop or terminal Event');
-assert.deepEqual(Object.keys(records.get(OUTBOX)?.pending||{}),[],'delivered Events leave nothing in the outbox');
-assert.deepEqual(orphans(),[]);
+assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'delivered Events leave nothing pending');
 {// GET /api/events returns the Events and writes nothing
  const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env),body=await read.json(),list=body.events||body;
  assert.equal(read.status,200);for(const cause of ['discovery_fence','discovery_incomplete'])assert.ok(list.some(x=>x.id==='enrichment-skipped-req-held-'+cause&&x.reason==='catalog_held'&&x.cause===cause));
@@ -119,17 +116,16 @@ assert.deepEqual(orphans(),[]);
  assert.equal(held().filter(e=>e.requestId==='req-held-keyed-ok').length,0,'a successful keyed start writes no catalog_held Event');
  assert.equal((await api('complete',{runId:ok.data.runId,reason:'quota'})).status,200);}
 
-// 5. The journal is down: the 503 is unchanged, the record is parked and noted, a later start delivers it once; the index and the journal both down lose only this one Event.
+// 5. The journal is down: the 503 is unchanged, the record is parked and noted, a later start delivers it once; an unwritable D1 row loses only this one Event.
 {blocked=key=>key.startsWith('events/items/');
  const out=await withGate(GATES[1][0],()=>start('req-held-outage'));assert.equal(out.status,503);assert.equal(out.data.code,'prediction_catalog_held','a journal outage never changes the answer');
  blocked=()=>false;assert.equal(held().some(e=>e.requestId==='req-held-outage'),false,'not in the journal yet');
- const record=records.get(STOP+'skipped-req-held-outage.json');assert.ok(record&&record.event.reason==='catalog_held'&&record.delivered===undefined,'parked, undelivered');
- assert.ok(records.get(OUTBOX)?.pending?.[STOP+'skipped-req-held-outage.json'],'noted in the outbox');assert.deepEqual(orphans(),[]);
+ const record=outboxRow(w,'skipped:req-held-outage');assert.ok(record&&record.event.reason==='catalog_held'&&record.state==='pending','parked, undelivered, pending in D1');
  const next=await start('req-held-recover');assert.equal(next.data.status,'running');
  const recovered=held().filter(e=>e.requestId==='req-held-outage');assert.equal(recovered.length,1,'recovered through the outbox');assert.equal(recovered[0].at,record.event.at);assert.equal(recovered[0].cause,'discovery_incomplete');
- assert.equal(records.get(OUTBOX)?.pending?.[STOP+'skipped-req-held-outage.json'],undefined,'it left the outbox');
+ assert.equal(outboxRow(w,'skipped:req-held-outage').state,'delivered','it left the pending set');
  assert.equal((await api('complete',{runId:next.data.runId,reason:'quota'})).status,200);
- blocked=key=>key.startsWith('events/items/')||key===OUTBOX;const dual=await withGate(GATES[0][0],()=>start('req-held-dual'));blocked=()=>false;
- assert.equal(dual.status,503);assert.equal(held().some(e=>e.requestId==='req-held-dual'),false,'the stated limitation: both down loses this one Event, never the answer');assert.deepEqual(orphans(),[]);}
+ w.hooks.write=statements=>{if(statements.some(item=>/INSERT .*prediction_event_outbox\b/is.test(item.text)))throw new Error('d1 unavailable');};const dual=await withGate(GATES[0][0],()=>start('req-held-dual'));w.hooks.write=null;
+ assert.equal(dual.status,503);assert.equal(held().some(e=>e.requestId==='req-held-dual'),false,'the stated limitation: a row that cannot be written loses this one Event, never the answer');assert.equal(outboxRow(w,'skipped:req-held-dual'),null);}
 
 console.log('Catalog-held start (AIR-575): one neutral Event per refused request on the gate, preflight and lease paths, replay is one item, another request id is another, dry run / 409 / already_running / success write none, journal outage recovered by the outbox, no run, lease or queue change');

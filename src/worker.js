@@ -74,7 +74,7 @@ const loadJSON=async(env,key,options=null)=>{
   else{const pointer=await env.BUCKET.get(EPG_GENERATION_KEY);if(pointer){const generation=await pointer.json();if(generation?.phase==='published'&&generation.programmeRunId){const object=await env.BUCKET.get(epgGenerationKey(generation.programmeRunId,staged));if(object)return storedJSON(object,key,options);}}}
  }
  if(typeof PredictionD1!=='undefined'){const routed=await PredictionD1.routeRead(env,key,options);if(routed.handled)return routed.value;}
- if(typeof PredictionAux!=='undefined'){const routed=await auxRouteRead(env,key);if(routed.handled)return routed.value;}
+ if(typeof auxKeyKind==='function'&&auxKeyKind(key)){const routed=await auxRouteRead(env,key);if(routed.handled)return routed.value;}
  if(typeof RatingsD1!=='undefined'){const routed=await RatingsD1.routeRead(env,key);if(routed.handled)return routed.value;}
  if(key===VIEW_INDEX_KEY)return derivedViewIndex(env);
  const o=await env.BUCKET.get(key);
@@ -968,7 +968,7 @@ const saveJSON=async(env,key,value,context=undefined)=>{
   const routed=await PredictionD1.saveMutable(env,key,value);
   if(routed?.handled)return {etag:'d1'};
  }
- if(typeof PredictionAux!=='undefined'){const routed=await auxRouteWrite(env,key,value);if(routed.handled)return {etag:'d1'};}
+ if(typeof auxKeyKind==='function'&&auxKeyKind(key)){const routed=await auxRouteWrite(env,key,value);if(routed.handled)return {etag:'d1'};}
  const saved=await putStoredJson(env,key,JSON.stringify(value));
  if(saved?.skipped==='canonical_mirror_frozen')return saved;
  return saved;
@@ -1260,18 +1260,25 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
   throw watchlistError('watchlist_unavailable',{temporary:out.reason==='unavailable'});
  }
  const stored=new Set((legacy?.films||[]).map(film=>String(film.id)));
- const added=out.snapshot.films.filter(film=>!stored.has(film.lid)).map(film=>film.lid);
- const identity=new Map();
+ const placeholders=new Set((legacy?.films||[]).filter(film=>WatchlistComposition.isPlaceholder(film)).map(film=>String(film.id)));
+ const added=out.snapshot.films.filter(film=>!stored.has(film.lid)||placeholders.has(film.lid)).map(film=>film.lid);
+ const identity=new Map(),enrichment=new Map();
  if(added.length){
   try{
    const read=await catalogMetadataRead(env,added);
    if(read.gate?.mode==='d1'){
-    for(const lid of added){const record=read.records?.[lid];if(record?.tmdbId!=null&&record.identityBlocked!==true)identity.set(lid,record.tmdbId);}
+    // One authoritative owner decision per affected member (see catalogMemberProjectionsFromD1); only a `found` verdict is identity proof, a refusal or a temporary failure leaves the member unknown.
+    const decisions=await CanonicalCatalogReader.catalogMemberProjectionsFromD1(env,added,read.gate,read.records);
+    for(const [lid,decision] of decisions){
+     if(decision.state!=='found')continue;
+     identity.set(lid,decision.tmdbId);
+     enrichment.set(lid,{...Object.fromEntries(Object.entries(decision.film).filter(([key,value])=>value!=null&&!['id','title','url','shows'].includes(key)))});
+    }
     await catalogMetadataFinish(env,read.gate);
    }
-  }catch{identity.clear();}
+  }catch{identity.clear();enrichment.clear();}
  }
- const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity}).doc;
+ const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity,enrichmentByLid:enrichment}).doc;
  await watchlistStill(env,{gate});
  return doc;
 }

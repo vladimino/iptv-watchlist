@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {flowWorld, sql,labelStarts} from './prediction-d1-flow-lib.mjs';
+import {flowWorld, sql,labelStarts,auxManifest,hideManifest,onceOnManifestRead,onceOnWrite,seedStage} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
@@ -67,19 +67,19 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 // 4. A repeat while the owner request is still persisting: the stored answer when it appears, else a bounded wait and `start_pending`, and the read-only manifest tool answers pending.
 {
  const w=await world();
- const first=await batch(w,{invocationKey:KEY});const stored=w.records.get(manifestKey(first.data.runId));assert.ok(stored,'the owner request stored its answer');
+ const first=await batch(w,{invocationKey:KEY});const stored=await auxManifest(w,first.data.runId);assert.ok(stored,'the owner request stored its answer');
  // Re-create the in-flight state: a claim phase lease, the answer not stored yet.
- const lease=leaseDoc(w);w.records.delete(manifestKey(first.data.runId));setLease(w,{...lease,phase:'claim',expiresAt:Date.now()+180000});
- setTimeout(()=>w.records.set(manifestKey(first.data.runId),stored),1500);
+ const lease=leaseDoc(w);let restore=hideManifest(w,first.data.runId);setLease(w,{...lease,phase:'claim',expiresAt:Date.now()+180000});
+ setTimeout(()=>restore(),1500);
  let t=Date.now();const joined=await batch(w,{invocationKey:KEY});
  assert.equal(joined.status,200);assert.equal(joined.data.runId,first.data.runId);assert.equal(joined.data.status,'running','the stored answer is returned once it exists');const joinedMs=Date.now()-t;
- w.records.delete(manifestKey(first.data.runId));
+ await new Promise(resolve=>setTimeout(resolve,1700));restore=hideManifest(w,first.data.runId);
  t=Date.now();const pending=await batch(w,{invocationKey:KEY});const waited=Date.now()-t;
  assert.equal(pending.status,200,JSON.stringify(pending.data).slice(0,200));assert.equal(pending.data.status,'start_pending');assert.equal(pending.data.runId,first.data.runId);assert.equal(pending.data.epoch,first.data.lease.epoch);assert.equal(pending.data.retryAfterMs,2000);
  // Runner-clock checks (ADR 0188: the join answers within JOIN_WAIT_MS, 10 s; the traces do not prove 10 s safe, natural runs do): the non-functional suite only.
  nonFunctional('prediction-batch-start-keyed-join-bound',()=>{assert.ok(joinedMs<6000,'returned as soon as the answer appeared: '+joinedMs);assert.ok(waited>=9000&&waited<13000,'bounded by JOIN_WAIT_MS (10 s): '+waited);});
  // the same keyed start again after the owner stored its answer is a join
- w.records.set(manifestKey(first.data.runId),stored);
+ restore();
  const recovered=await batch(w,{invocationKey:KEY});assert.equal(recovered.data.status,'running');assert.equal(recovered.data.runId,first.data.runId);
 }
 
@@ -139,14 +139,16 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
  const foreign=epoch=>({owner:'foreign-run',runId:'foreign-run',heartbeatAt:new Date().toISOString(),expiresAt:Date.now()+15*60000,epoch,phase:'run',keyHash:'f'.repeat(64),argsHash:'e'.repeat(64)});
  const boundary=async(name,match,expect)=>{
   const w=await world();const other=foreign(9);let done=false,seen=0;const put=w.env.BUCKET.put.bind(w.env.BUCKET);
-  w.env.BUCKET.put=async(key,...a)=>{const result=await put(key,...a);if(!done&&match(w,String(key),++seen)){done=true;setLease(w,other);}return result;};
+  if(match instanceof RegExp){const fired=onceOnWrite(w,match,()=>setLease(w,other));Object.defineProperty(w,'__done',{get:fired,configurable:true});}
+  else w.env.BUCKET.put=async(key,...a)=>{const result=await put(key,...a);if(!done&&match(w,String(key),++seen)){done=true;setLease(w,other);}return result;};
   const r=await batch(w,{invocationKey:KEY});
-  assert.ok(done,name+': the takeover was injected');
+  assert.ok(done||w.__done,name+': the takeover was injected');
   assert.equal(r.status,409,name+' '+JSON.stringify(r.data).slice(0,200));assert.equal(r.data.code,'start_claim_lost',name);
   assert.deepEqual(leaseDoc(w),other,name+': the new holder\'s lease is untouched (not released, not converted, no gate)');
   const keys=[...w.records.keys()];
   assert.ok(!keys.some(k=>k.startsWith('enrichment/stop-events/')),name+': no stop Event');
   assert.ok(!keys.some(k=>k.startsWith('enrichment/batch-manifest/')),name+': the manifest was never published');
+  assert.equal(sql(w.file,'SELECT count(*) AS n FROM prediction_run_manifest')[0].n,0,name+': no manifest row in D1');assert.equal(sql(w.file,"SELECT count(*) AS n FROM prediction_event_outbox WHERE event_key LIKE 'stop:%'")[0].n,0,name+': no stop Event row in D1');
   expect(w,keys);
  };
  const gateLive=w=>{const d=leaseDoc(w);return d.phase==='run'&&!!d.submitGate;};
@@ -159,7 +161,7 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
   assert.equal(runs(w),0);assert.ok(!keys.some(k=>k.startsWith('enrichment/sources/')||k==='enrichment/latest-run.json'),'B1: no source, no latest-run');
  });
  // B2: right after the sources, before the run save: the guarded run commit rolls back (no run row, no latest-run).
- await boundary('B2 run save',(w,key)=>key.startsWith('enrichment/sources/'),(w,keys)=>{
+ await boundary('B2 run save',/INSERT INTO prediction_run_source_revision/,(w,keys)=>{
   assert.equal(runs(w),0,'B2: the guarded run save committed nothing');assert.ok(!keys.includes('enrichment/latest-run.json'),'B2: no latest-run overwrite');
  });
  // B3: right after the run was saved and started (while it still owned the lease), before the drain and the manifest: no manifest, and no stop Event for the run.
@@ -168,11 +170,10 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
  });
  // B4: a staged row is drained (here dropped as stale) under the start's own gate; the takeover comes right after the drain wrote, before the manifest write: still no manifest.
  {
-  const w=await world();w.records.set('enrichment/batch-stage.json',{items:[{filmId:'stale-film-1'}]});
-  const other=foreign(11);let done=false;const put=w.env.BUCKET.put.bind(w.env.BUCKET);
-  w.env.BUCKET.put=async(key,...a)=>{const result=await put(key,...a);if(!done&&String(key)==='enrichment/batch-stage.json'){done=true;setLease(w,other);}return result;};
+  const w=await world();seedStage(w,[{filmId:'stale-film-1'}]);
+  const other=foreign(11);const fired=onceOnWrite(w,/prediction_batch_stage/,()=>setLease(w,other));const done=true;
   const r=await batch(w,{invocationKey:KEY});
-  assert.ok(done,'B4: the staged row was drained and the takeover injected');assert.equal(r.status,409,JSON.stringify(r.data).slice(0,200));assert.equal(r.data.code,'start_claim_lost');
+  assert.ok(fired(),'B4: the staged row was drained and the takeover injected');assert.equal(r.status,409,JSON.stringify(r.data).slice(0,200));assert.equal(r.data.code,'start_claim_lost');
   assert.deepEqual(leaseDoc(w),other,'B4: the new holder is untouched');assert.ok(![...w.records.keys()].some(k=>k.startsWith('enrichment/batch-manifest/')||k.startsWith('enrichment/stop-events/')),'B4: no manifest, no stop Event');
  }
 }
@@ -183,27 +184,26 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 {
  const foreign=()=>({owner:'foreign-run',runId:'foreign-run',heartbeatAt:new Date().toISOString(),expiresAt:Date.now()+15*60000,epoch:13,phase:'run',keyHash:'f'.repeat(64),argsHash:'e'.repeat(64)});
  const faulty=async(name,match,takeover,expect)=>{
-  const w=await world();const other=foreign();let hit=false;const put=w.env.BUCKET.put.bind(w.env.BUCKET);
-  w.env.BUCKET.put=async(key,...a)=>{if(!hit&&match(String(key))){hit=true;if(takeover)setLease(w,other);throw new Error('r2 unavailable');}return put(key,...a);};
+  const w=await world();const other=foreign();const wasHit=onceOnWrite(w,match,()=>{if(takeover)setLease(w,other);throw new Error('d1 unavailable');});
   const r=await batch(w,{invocationKey:KEY});
-  assert.ok(hit,name+': the fault was injected');
+  assert.ok(wasHit(),name+': the fault was injected');
   const keys=[...w.records.keys()];
   assert.ok(!keys.some(k=>k.startsWith('enrichment/stop-events/')),name+': no stop Event or stop record');assert.ok(!keys.some(k=>k.startsWith('enrichment/batch-manifest/')),name+': no manifest');
   expect(w,r,other);
  };
  const latest=w=>{const row=sql(w.file,'SELECT document_json AS d FROM prediction_run WHERE latest=1')[0];return row?JSON.parse(row.d):null;};
  // run record does not exist yet (the sources write fails)
- await faulty('F1 takeover, no run record',k=>k.startsWith('enrichment/sources/'),true,(w,r,other)=>{
+ await faulty('F1 takeover, no run record',/INSERT INTO prediction_run_source_revision/,true,(w,r,other)=>{
   assert.equal(r.status,409);assert.equal(r.data.code,'start_claim_lost');assert.deepEqual(leaseDoc(w),other);assert.equal(runs(w),0);assert.equal(latest(w),null,'no latest-run');
  });
- await faulty('F2 real owner, no run record',k=>k.startsWith('enrichment/sources/'),false,(w,r)=>{
+ await faulty('F2 real owner, no run record',/INSERT INTO prediction_run_source_revision/,false,(w,r)=>{
   assert.equal(r.status,502);assert.equal(r.data.code,'start_storage_error');assert.equal(r.data.recoverable,true);assert.equal(leaseDoc(w).expiresAt,0,'the owner released its own lease');assert.equal(runs(w),0);assert.equal(latest(w),null);
  });
  // run record exists (the manifest write fails): it stays exactly as committed while owned, never marked stopped
- await faulty('F3 takeover, run exists',k=>k.startsWith('enrichment/batch-manifest/'),true,(w,r,other)=>{
+ await faulty('F3 takeover, run exists',/INSERT INTO prediction_run_manifest\b/,true,(w,r,other)=>{
   assert.equal(r.status,409);assert.equal(r.data.code,'start_claim_lost');assert.deepEqual(leaseDoc(w),other);assert.equal(runs(w),1);assert.equal(latest(w).status,'running','the run record was not rewritten as stopped');
  });
- await faulty('F4 real owner, run exists',k=>k.startsWith('enrichment/batch-manifest/'),false,(w,r)=>{
+ await faulty('F4 real owner, run exists',/INSERT INTO prediction_run_manifest\b/,false,(w,r)=>{
   assert.equal(r.status,502);assert.equal(r.data.code,'start_storage_error');assert.equal(leaseDoc(w).expiresAt,0);assert.equal(latest(w).status,'running');
  });
 }
@@ -264,7 +264,7 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 {
  const w=await world();
  const first=await batch(w,{invocationKey:KEY});assert.equal(first.data.status,'running');
- const lease=leaseDoc(w),stored=w.records.get(manifestKey(first.data.runId)),joined=await batch(w,{invocationKey:KEY});
+ const lease=leaseDoc(w),stored=await auxManifest(w,first.data.runId),joined=await batch(w,{invocationKey:KEY});
  assert.ok(first.data.lease.expiresAt>Date.now()+11*60000,'the original answer carries the run expiry, not the 180 s claim expiry');
  assert.equal(stored.lease.expiresAt,first.data.lease.expiresAt,'the stored answer is the one the owner returned');assert.equal(joined.data.lease.expiresAt,first.data.lease.expiresAt,'a joined answer carries the same expiry');
  assert.ok(Math.abs(lease.expiresAt-first.data.lease.expiresAt)<60000,'consistent with the authoritative lease in D1 (later gate and heartbeat renewals only extend it)');
@@ -278,31 +278,31 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 {
  const w=await world();
  const first=await batch(w,{invocationKey:KEY});assert.equal(first.data.status,'running');
- let done=false;const get=w.env.BUCKET.get.bind(w.env.BUCKET);
- w.env.BUCKET.get=async(key,...a)=>{if(!done&&String(key)===manifestKey(first.data.runId)){done=true;setLease(w,{...leaseDoc(w),clientSubmitAt:new Date().toISOString()});}return get(key,...a);};
+ const wasFired=onceOnManifestRead(w,first.data.runId,()=>setLease(w,{...leaseDoc(w),clientSubmitAt:new Date().toISOString()}));
  const raced=await batch(w,{invocationKey:KEY});
- assert.ok(done,'the submit was injected between the lease read and the manifest read');assert.equal(raced.data.status,'already_running','the closed window is refused even though the manifest was stored');
- w.env.BUCKET.get=get;
+ assert.ok(wasFired(),'the submit was injected between the lease read and the manifest read');assert.equal(raced.data.status,'already_running','the closed window is refused even though the manifest was stored');
  // a takeover between the same two reads
- const w2=await world();const f2=await batch(w2,{invocationKey:KEY});let done2=false;const get2=w2.env.BUCKET.get.bind(w2.env.BUCKET);
- w2.env.BUCKET.get=async(key,...a)=>{if(!done2&&String(key)===manifestKey(f2.data.runId)){done2=true;setLease(w2,{owner:'foreign-run',runId:'foreign-run',heartbeatAt:new Date().toISOString(),expiresAt:Date.now()+15*60000,epoch:5});}return get2(key,...a);};
- const raced2=await batch(w2,{invocationKey:KEY});assert.ok(done2);assert.notEqual(raced2.data.status,'running','a join never returns a manifest of a run whose lease changed hands');
+ const w2=await world();const f2=await batch(w2,{invocationKey:KEY});const fired2=onceOnManifestRead(w2,f2.data.runId,()=>setLease(w2,{owner:'foreign-run',runId:'foreign-run',heartbeatAt:new Date().toISOString(),expiresAt:Date.now()+15*60000,epoch:5}));
+ const raced2=await batch(w2,{invocationKey:KEY});assert.ok(fired2());assert.notEqual(raced2.data.status,'running','a join never returns a manifest of a run whose lease changed hands');
 }
 
 // 11. The read-only manifest tool answers `manifest_pending`, never unknown, while the start is preparing, and `invocationKey` is accepted (and validated) by prediction_batch_start itself.
 {
  const w=await world();
- const first=await batch(w,{invocationKey:KEY});const stored=w.records.get(manifestKey(first.data.runId));
+ const first=await batch(w,{invocationKey:KEY});
  vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
  const tool=async(name,args)=>{w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
- w.records.delete(manifestKey(first.data.runId));
+ const restoreManifest=hideManifest(w,first.data.runId);
+ // a ready run whose durable manifest is gone is lost state, never a wait; only a live preparation mark makes the same read pending
+ const lost=await tool('prediction_batch_manifest',{runId:first.data.runId});assert.match(JSON.stringify(lost),/manifest_unavailable/);
+ setLease(w,{...leaseDoc(w),prep:true});
  const pending=await tool('prediction_batch_manifest',{runId:first.data.runId});
  // the synchronous keyed variant: the same normal wait (a successful tool result of kind pending), never unknown_run and never an error
  assert.equal(pending.isError,undefined,JSON.stringify(pending).slice(0,300));assert.match(JSON.stringify(pending),/manifest_pending/,JSON.stringify(pending).slice(0,300));assert.match(JSON.stringify(pending),/kind.{1,8}pending/);assert.doesNotMatch(JSON.stringify(pending),/unknown_run|manifest_unavailable/);
  // the run is not saved yet either: the claim holds the lease under the future run id
  sql(w.file,"DELETE FROM prediction_run WHERE run_id='"+first.data.runId+"'");w.records.delete('enrichment/runs/'+first.data.runId+'.json');
  const preparing=await tool('prediction_batch_manifest',{runId:first.data.runId});assert.match(JSON.stringify(preparing),/manifest_pending/,JSON.stringify(preparing).slice(0,300));
- w.records.set(manifestKey(first.data.runId),stored);
+ restoreManifest();
  const bad=await tool('prediction_batch_start',{trigger:'scheduled',invocationKey:'short'});assert.equal(bad.isError,true);assert.match(JSON.stringify(bad),/invocationKey/);
 }
 console.log('prediction-batch-start-keyed: ok');

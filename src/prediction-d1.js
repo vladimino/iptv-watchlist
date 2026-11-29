@@ -359,8 +359,8 @@ const QUEUE_PREFIX=QUEUE_ENCODING+':';
 const QUEUE_LISTS=['pending','hotPending','coldPending'];
 const QUEUE_MAPS=['priority','work'];
 const isPlainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
-function encodeQueueDocument(plain){
- const doc=JSON.parse(plain);
+// `plain` is the JSON text the encoded document must expand back to. Encoding the object that produced it skips parsing that text back into the same object.
+function finishQueueEncoding(doc,plain){
  if(!isPlainObject(doc)||Object.hasOwn(doc,'$queueEncoding'))throw failed('prediction_domain_budget',undefined,'queue_chars');
  const ids=[],index=new Map(),table=[],tableIndex=new Map(),encoded=[];
  const ref=id=>{let at=index.get(id);if(at===undefined){at=ids.length;ids.push(id);index.set(id,at);}return at;};
@@ -372,16 +372,21 @@ function encodeQueueDocument(plain){
   if(!isPlainObject(doc[name]))continue;
   const keys=[],values=[];
   for(const [id,value] of Object.entries(doc[name])){
-   const text=JSON.stringify(value);let at=tableIndex.get(text);
-   if(at===undefined){at=table.length;table.push(value);tableIndex.set(text,at);}
+   // JSON.stringify drops an undefined, function or symbol property and writes Infinity and NaN as null. The same value has to be encoded, or the round trip adds a key the plain document never had.
+   if(value===undefined||typeof value==='function'||typeof value==='symbol')continue;
+   const normalized=typeof value==='number'&&!Number.isFinite(value)?null:value;
+   const text=JSON.stringify(normalized);
+   if(text===undefined)continue;
+   let at=tableIndex.get(text);
+   if(at===undefined){at=table.length;table.push(normalized);tableIndex.set(text,at);}
    keys.push(ref(id));values.push(at);
   }
   out[name]={k:keys,v:values};encoded.push(name);
  }
  out.$queueEncoding=QUEUE_ENCODING;out.$queueEncoded=encoded;out.$queueIds=ids;out.$queueTable=table;
  const body=JSON.stringify(out);
- // The encoding is accepted only when it expands to the identical document.
- if(JSON.stringify(decodeQueueDocument(JSON.parse(body)))!==JSON.stringify(doc))throw failed('prediction_domain_unavailable');
+ // The encoding is accepted only when it expands to the identical document. Compared with `plain` itself, so the source document is not serialized a second time.
+ if(JSON.stringify(decodeQueueDocument(JSON.parse(body)))!==plain)throw failed('prediction_domain_unavailable');
  return QUEUE_PREFIX+body;
 }
 function decodeQueueDocument(doc){
@@ -406,12 +411,17 @@ function decodeQueueDocument(doc){
  return rest;
 }
 // The text that is stored for a queue: plain when it fits, else the encoding; refused when even that exceeds the cap.
-function storedQueueText(queue){
+function queueTexts(queue){
  const plain=JSON.stringify(queue);
- if(plain.length<=PREDICTION_QUEUE_CHARS)return plain;
- const text=encodeQueueDocument(plain);
- if(text.length>PREDICTION_QUEUE_CHARS)throw failed('prediction_domain_budget',undefined,'queue_chars');
- return text;
+ if(typeof plain!=='string')throw failed('prediction_domain_budget',undefined,'queue_chars');
+ if(plain.length<=PREDICTION_QUEUE_CHARS)return {plain,stored:plain};
+ const withinCap=doc=>{const stored=finishQueueEncoding(doc,plain);if(stored.length>PREDICTION_QUEUE_CHARS)throw failed('prediction_domain_budget',undefined,'queue_chars');return stored;};
+ try{return {plain,stored:withinCap(queue)};}
+ catch(error){
+  // A value the fast path cannot encode the way JSON.stringify would is retried from the parsed document, which is what the previous encoder consumed. The guard still applies.
+  if(error?.code!=='prediction_domain_unavailable')throw error;
+  return {plain,stored:withinCap(JSON.parse(plain))};
+ }
 }
 function queueStatements(text,generation){
  if(text.length>PREDICTION_QUEUE_CHARS)throw failed('prediction_domain_budget',undefined,'queue_chars');
@@ -494,8 +504,8 @@ export async function routeRead(env,key,options=null){
  return {handled:false};
 }
 
-async function mirror(bucket,key,value){
- try{await bucket.put(key,JSON.stringify(value),{httpMetadata:{contentType:'application/json'}});}catch{/* the D1 commit stands; the mirror may lag */}
+async function mirror(bucket,key,value,text){
+ try{await bucket.put(key,text??JSON.stringify(value),{httpMetadata:{contentType:'application/json'}});}catch{/* the D1 commit stands; the mirror may lag */}
 }
 
 async function saveFingerprint(env,filmId,value,authority){
@@ -575,7 +585,7 @@ async function saveProfile(env,value,authority){
  await mirror(env.BUCKET,PROFILE_KEY,value);
 }
 async function saveQueueDocument(env,queue,authority){
- const text=storedQueueText(queue);
+ const {plain,stored:text}=queueTexts(queue);
  const next=authority.generation+1,queueNext=authority.queueGeneration+1;
  await fenced(env.DB,[
   ['UPDATE prediction_domain_authority SET generation=?, queue_generation=? WHERE id=1 AND mode=\'d1\' AND generation=? AND queue_generation=?',[next,queueNext,authority.generation,authority.queueGeneration]],
@@ -583,7 +593,7 @@ async function saveQueueDocument(env,queue,authority){
   ...guardStatements(env),
   ...queueStatements(text,queueNext),
  ]);
- await mirror(env.BUCKET,QUEUE_KEY,queue);
+ await mirror(env.BUCKET,QUEUE_KEY,queue,plain);
  return queueNext;
 }
 async function saveRun(env,run,authority,elect){
