@@ -410,6 +410,18 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
  assert.equal(out.identity.survivor,'film:new:9',JSON.stringify(out.identity));assert.ok(out.identity.redirectedFrom.includes('film:old:9')||out.identity.status!=='present',JSON.stringify(out.identity));
 }
 
+// 16i. Output projection corners: a partial record with both facts proved and no index row is unknown; an unreadable queue never reports a retry absence.
+{
+ const profile={version:1,profileHash:'p'};
+ const index=ctx.predictionDiagnosticIndex({indexStatus:'recorded',profileStatus:'recorded',profile,index:{}},'tmdb_1',{status:'recorded',partial:true,fingerprint:{},predictions:{current:{}}});
+ assert.equal(index,'unknown');
+ const whole=ctx.predictionDiagnosticIndex({indexStatus:'recorded',profileStatus:'recorded',profile,index:{}},'tmdb_1',{status:'recorded',fingerprint:{},predictions:{current:{}}});
+ assert.equal(whole,'not_recorded','a complete identity still proves the absence');
+ const snapshot=await ctx.loadPredictionDiagnosticSnapshot(env,'tmdb_1',null);
+ const view=plain(ctx.predictionFilmDiagnostic({...snapshot,queue:null,queueStatus:'unavailable'},'tmdb_1',Date.now()));
+ assert.equal(view.retry.classification,'unknown');assert.equal(view.identity.pointer.queue,'unknown');
+}
+
 // 16. The handler rejects a non-boolean flag and an unknown field before any read.
 {
  const q0=stats.queries+stats.batches;

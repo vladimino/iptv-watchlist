@@ -317,7 +317,7 @@ function predictionDiagnosticIndex(snapshot,filmId,record,context=undefined){
  if(snapshot.indexStatus==='unavailable'||snapshot.profileStatus==='unavailable'||!record||record.status==='unavailable'||(record.partial&&(!record.fingerprint||!record.predictions)))return 'unknown';
  if(snapshot.indexStatus!=='recorded'||!snapshot.profile)return 'unknown';
  const item=snapshot.index?.[filmId];
- if(!item)return 'not_recorded';
+ if(!item)return record.partial?'unknown':'not_recorded';
  const freshness=snapshot.freshness||strictFreshness(snapshot.profile),film=context??snapshot.filmsById?.get(filmId)??null;
  const indexCurrent=!!freshness.indexed(item,film);
  const fileCurrent=!!freshness.state(record.predictions?.current,record.fingerprint,film?.genres,film?.id==null?undefined:String(film.id));
@@ -418,7 +418,7 @@ function predictionFilmDiagnostic(snapshot,filmId,now){
   ...(snapshot.identity?{identity:{status:snapshot.identity.status,reason:snapshot.identity.reason??null,attribution:snapshot.identity.attribution,coverage:snapshot.identity.coverage??null,survivor:snapshot.identity.survivor??null,redirectedFrom:snapshot.identity.redirectedFrom||[],storageIds:snapshot.identity.storageIds||[],pointer:{record:storage?.holders?.length===1?storage.holders[0]:storage?.holders?.length?'multiple':(snapshot.identity.attribution==='canonical_partial'||storage?.unreadable?.length)?'unknown':'none',queue:storage?.inQueue?.length===1?storage.inQueue[0]:storage?.inQueue?.length?'multiple':unprovedNone||rawLane==='unknown'?'unknown':'none'}}}:{}),
   ...(snapshot.membership?{membership:snapshot.membership}:{}),
   fingerprint:predictionDiagnosticFingerprint(record,freshness,film),prediction:predictionDiagnosticPrediction(record,snapshot.profile,freshness,film),
-  index:predictionDiagnosticIndex(snapshot,recordId,record,film),retry:queueConflict||partial&&!snapshot.queue?.retries?.[queueId]?{...predictionDiagnosticRetry(null,queueId),classification:'unknown'}:predictionDiagnosticRetry(snapshot.queue,queueId),
+  index:predictionDiagnosticIndex(snapshot,recordId,record,film),retry:queueConflict||!snapshot.queue||partial&&!snapshot.queue?.retries?.[queueId]?{...predictionDiagnosticRetry(null,queueId),classification:'unknown'}:predictionDiagnosticRetry(snapshot.queue,queueId),
  };
 }
 function predictionDiagnosticDecodeCursor(cursor){
