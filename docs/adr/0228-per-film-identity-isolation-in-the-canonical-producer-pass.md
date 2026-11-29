@@ -1,9 +1,9 @@
 # ADR 0228: A local identity refusal of one source film is a durable per-unit obligation of the sealed plan, not a stop of the Canonical Producer chain; its repair is proof-gated and runs in the same published generation
 
-**Status:** Proposed
-**Original decision date:** unknown (not yet decided)
-**Recorded at:** 2026-11-28
-**Approval source:** not documented. Direction only: the Product Owner approved the architectural boundary and concept I with background repair, as [recorded by the Coordinator on the card](https://trello.com/c/P8EgUwlJ#comment-6b0b2a2537da42e227012221). That is permission to prepare this Proposed ADR, **not** an ADR-specific disposition. Acceptance needs the separate owner decision of the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate).
+**Status:** Accepted
+**Original decision date:** 2026-11-29 (concept I with proof-gated background repair and one aggregate repair Event per completed repair pass; [independent design PASS at `071762d0`](https://github.com/vladimino/iptv-watchlist/pull/1106#pullrequestreview-6102381366))
+**Recorded at:** 2026-11-29
+**Approval source:** [Product Owner final disposition of 29 Nov 2026, recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1106#issuecomment-7254338573). It authorizes finalizing this ADR, routine delivery and registration of implementation tasks. It grants **no** production GO: implementation, migration application and activation follow the reader-first staged gates of Decision 14, each with its own owner GO.
 **Related work:** [AIR-699](https://trello.com/c/P8EgUwlJ) (this decision); [AIR-698](https://trello.com/c/8JP73qby) (recovery of a chain stopped before the plan; its [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) is Accepted and merged in [PR #1104](https://github.com/vladimino/iptv-watchlist/pull/1104)); [AIR-697](https://trello.com/c/hgcBWBXg) (end-to-end 10-minute readiness, [PR #1105](https://github.com/vladimino/iptv-watchlist/pull/1105), merged as evidence/tests); [AIR-572](https://trello.com/c/ugyHjnc4)
 **Supersedes:** None
 **Superseded by:** None (qualifies in part [ADR 0141](0141-producer-workflow-chain-protocol.md), [ADR 0128](0128-epg-canonical-producer-durable-execution.md), [ADR 0137](0137-left-plan-settlement-from-sealed-newer-input.md) and the reading of [ADR 0208](0208-canonical-producer-outcome-events.md); see Decision 12)
@@ -60,8 +60,8 @@ Confirmed on `main` (2026-11-28):
 
 ## Not decided here
 
-- No implementation, tests, migration, flag, Scheduled Task, deploy or production action is authorized; no GO is granted. Implementation, stage order and activation impact need their own approved card.
-- Resolved by the Product Owner (2026-11-29, [recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1106#issuecomment-7253614859)): a successful repair must be visible in the Events Log as one aggregate report per completed repair pass (Decision 17). That is a decision on Events only, not acceptance of this ADR and not an implementation or production GO. There is no remaining owner choice in this draft.
+- Acceptance authorizes delivery of the implementation by the staged gates only. No migration application, flag, Scheduled Task, deploy-time activation or other production action is authorized; each needs its own owner GO. Implementation, stage order and activation impact need their own approved cards.
+- Resolved by the Product Owner (2026-11-29, [recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1106#issuecomment-7253614859)): a successful repair must be visible in the Events Log as one aggregate report per completed repair pass (Decision 17), then accepted with this ADR.
 
 ## Alternatives considered
 
