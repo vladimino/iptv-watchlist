@@ -117,3 +117,22 @@ Queue encoding, measured. The stored queue for 13,500 films is `dict1`-encoded: 
 Alternatives are not eliminated. (a) Projecting inside one SQL statement (`json_extract` of the needed fields) is a candidate if it can keep the full row validation (`canonicalIdentity` and `tmdbId` against the row), the admission-policy verdict, ordering and the fences; that has to be assessed, and it is not shown here to need a contract change. (b) A keyset-paged read does change the single-statement snapshot of ADR 0147 and must not be implemented without an owner gate. A proportional Concept Brief with a no-change option is the next step if a material fork remains after (a) and the encoding candidate are assessed.
 
 Still open: a real published generation, S5/S7 envelope, concurrency and isolate pressure, interruption/replay, any workerd bound, and the production OOM after #1124, which remains unexplained. The S10 natural experiment is a separate owner authorization; nothing here touches a Task, a flag or production.
+
+## Addendum 5: fewer copies in the queue encoding; SQL projection assessed (29 Nov 2026)
+
+Same probe, same 13,500-film fixture, compared on one checkout (`main` cd221fdd versus this change). Both sides passed the probe's assertions (200, one catalog pass, d1 queue pinned to `p1`, 13,500 unique pending). Forced GC, live set at entry of each JSON call over 100,000 characters. The plain document is 4,002,753 characters and the encoded body is 501,252; `tests/prediction-queue-budget.mjs` still requires the stored text to round-trip to the same object, the `dict1:` prefix, the cap refusal and the plain R2 mirror.
+
+| step | before (MiB) | after (MiB) |
+| --- | --- | --- |
+| stringify the plain document | 21 | 21 |
+| parse that plain text back | 24 | removed |
+| stringify the encoded body | 30 | 26 |
+| parse the encoded body (round-trip) | 31 | 26 |
+| stringify the decoded document (the guard) | 33 | 29 |
+| stringify the parsed source again | 36 | removed |
+| stringify the plain document again for the R2 mirror | 22 | removed |
+| parse of the 4.0 M-character mirror body | 25 | 26 |
+
+The last parse is the harness R2 stand-in (`records.set(key, JSON.parse(value))` in `tests/prediction-d1-flow-lib.mjs`), not Worker code. What remains in the Worker is one plain stringify, the encoded body, and one stringify of the decoded document: the guard still refuses the encoding unless that text equals the plain document exactly. Failure codes are unchanged (`prediction_domain_budget` / `queue_chars` for a document that is not a plain object, already encoded, or still over the cap; `prediction_domain_unavailable` when the round trip differs). Two fresh natural runs after the change read 83 and 84 MiB after the call; two forced runs both ended at 21 MiB. These are instrumented Node numbers, not a workerd bound.
+
+Single-statement SQL projection, assessed and not implemented. `queueFilmProjection` keeps the queue fields and `shows[].start`; `policyExcludedPresentedFilm` also reads title, original title, aliases, genres, genre ids, overview or synopsis, year, runtime and categories, and the catalog read still throws `discovery_unavailable` when `canonicalIdentity` or `tmdbId` disagrees with the row. On this fixture shape one film's payload is 1,966 characters and the fields those two readers use are 1,080, of which the overview is 600, so extracting them in the same `SELECT ... ORDER BY film_id` would still return on the order of 15 million characters for 13,500 films against about 26 million of payload. That select stays one snapshot statement (ADR 0147); it does not need keyset paging, and keyset paging stays behind an owner gate. It is not implemented: the policy verdict stays in JavaScript, and a change has to prove sqlite `json_extract` types and the mismatch throw before it can replace the payload parse. No-change remains the current behavior.
