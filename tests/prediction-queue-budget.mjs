@@ -260,4 +260,28 @@ function legacyEncode(plain){
  assert.equal((await read(env)).trigger,'kept');
 }
 
+// 11. A non-enumerable toJSON on a map changes the plain document and is invisible to Object.entries, so the fast path
+//     fails its round trip and the encoder retries from JSON.parse of that text. An own-property `$queueEncoding: undefined`
+//     is outside this compatibility claim: JSON.stringify omits it, and the previous encoder never saw it.
+{
+ const odd=queueOf({hot:4400,cold:1049,programmeRunId:'run-fallback'});
+ const id=odd.hotPending[0];
+ const replacement={...odd.priority,[id]:{...odd.priority[id],rank:9}};
+ Object.defineProperty(odd.priority,'toJSON',{enumerable:false,value(){return replacement;}});
+ const plain=JSON.stringify(odd);
+ assert.ok(plain.length>PREDICTION_QUEUE_CHARS);
+ assert.equal(JSON.parse(plain).priority[id].rank,9);
+ assert.notEqual(odd.priority[id].rank,9,'the live map still has the value Object.entries would encode');
+ const {db,env,bucket}=await start(old);
+ const original=JSON.parse;
+ let parsedPlain=0;
+ JSON.parse=function(text,...rest){if(text===plain)parsedPlain++;return original.call(JSON,text,...rest);};
+ try{assert.equal((await writeQueue(env,await openQueue(env),odd)).etag,'d1');}
+ finally{JSON.parse=original;}
+ assert.equal(parsedPlain,1,'the fast path failed and the encoder parsed the plain document once');
+ assert.equal(stored(db),legacyEncode(plain),'the stored bytes are the encoding of the parsed document');
+ assert.equal(bucket.objects.get(KEY).text,plain);
+ same(await read(env),JSON.parse(plain));
+}
+
 console.log('prediction queue budget tests passed');
