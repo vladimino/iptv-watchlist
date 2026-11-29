@@ -732,5 +732,24 @@ async function putPayload(env,runId,report){
  assert.ok(redirected.refusedDetail.some(row=>row.errorClass==='film_person_redirect'));
 }
 
+// AIR-734: a grouped read that cannot be read does not settle the slice. The same call after the read works, and nothing was written by the failed call.
+{
+ const file=database('open');
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:7',1,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:7','tmdb','7',1,0,NULL),('film:tmdb:7','letterboxd','lb7',1,0,NULL);");
+ let armed=false;
+ const db=d1Standin(file,{onQuery(text){if(armed&&/film_external_id/.test(text))throw Object.assign(new Error('unread'),{code:'film_person_unavailable'});}});
+ const env={DB:db};
+ const item={lid:'lb7',tmdbId:'7',watchlist:true,observedAt:T,evidence:{scanId:'s'}};
+ await applyRatedAdmissionRetention(env,{event:'unread:1',retentions:[item],now:()=>T});
+ const before=one(file,"SELECT observed_at FROM film_retention WHERE film_id='film:tmdb:7'");
+ armed=true;
+ await assert.rejects(()=>applyRatedAdmissionRetention(env,{event:'unread:2',retentions:[{...item,observedAt:T2,evidence:{scanId:'s2'}}],now:()=>T2}),error=>error.code==='film_person_unavailable');
+ assert.equal(one(file,"SELECT observed_at FROM film_retention WHERE film_id='film:tmdb:7'"),before,'an unreadable grouped read writes nothing');
+ armed=false;
+ const again=await applyRatedAdmissionRetention(env,{event:'unread:2',retentions:[{...item,observedAt:T2,evidence:{scanId:'s2'}}],now:()=>T2});
+ assert.equal(again.noop,1);assert.equal(again.applied,0);
+ assert.equal(one(file,"SELECT observed_at FROM film_retention WHERE film_id='film:tmdb:7'"),before);
+}
+
 console.log('canonical-rated-admission-producer: ok');
 void applyFilmAdmission;void ratedAdmissionRegistry;void UNIT_CAP;void resolveExistingRetentionFilm;void RATED_ADMISSION_ORIGIN;void FILM_ADMISSION_OPERATION;void FILM_RETENTION_OPERATION;void ratedAdmissionRecord;void departedWatchlistLids;void watchlistRetentionWork;void assertRatedAdmissionAccepted;void ratedAdmissionSliceSettled;
