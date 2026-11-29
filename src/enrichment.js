@@ -4469,7 +4469,7 @@ async function watchlistPredictionAliases(env,index){
   raw=[...(Array.isArray(programme?.films)?programme.films:[]),...(Array.isArray(watchlist?.films)?watchlist.films:[])];
   const composed=await composeWatchlistRead(pinned,watchlist,programme,box);
   films=Array.isArray(composed?.films)?composed.films:[];
- }catch{return {index:source,box:null};}
+ }catch(error){if(error?.code==='watchlist_authority_moved')throw error;return {index:source,box:null};}
  const typed=new Map();
  for(const film of films)if(film&&film.id!=null)typed.set(String(film.id),{movie:null,refuse:false});
  const note=film=>{
@@ -4920,6 +4920,8 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/view'&&request.method==='GET'){
   try{return json(await enrichmentView(env));}
   catch(error){
+   const moved=typeof watchlistRouteFault==='function'?watchlistRouteFault(error):null;
+   if(moved)return moved;
    if(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative','discovery_bounded'].includes(error?.code)){
     return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
    }
