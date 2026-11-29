@@ -14,7 +14,7 @@
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {applyFilmExternalIds} from './canonical-film-external-ids-producer.js';
 import {readOwned} from './ratings-d1.js';
-import {claimBridgeEvidence} from './identity-evidence-writer.js';
+import {claimFenceEvidence} from './identity-evidence-writer.js';
 
 export const LETTERBOXD_CLAIM_ORIGIN='letterboxd_claim';
 export const LETTERBOXD_CLAIM_SOURCE='ratings_alias_bridge';
@@ -167,7 +167,7 @@ export async function replanLetterboxdClaim(env,{lid,tmdb,filmId,now,extraGuards
 // The one external id a claim adds (AIR-653: also the content an operator recomputes to verify the receipt of a written claim; the same shape the unit's digest and request id are derived from).
 export const claimExternalIds=({lid,tmdb})=>[{scheme:'letterboxd',value:lid,trusted:true,conflicting:false,provenance:{source:LETTERBOXD_CLAIM_SOURCE,tmdb,adr:'0184'}}];
 function claimInput(plan,at,extraGuards=[],root=null,env=null){
- const evidence=root?claimBridgeEvidence(env,{filmId:plan.filmId,lid:plan.lid,root}):undefined;
+ const evidence=env?claimFenceEvidence(env,{filmId:plan.filmId,lid:plan.lid,root:root||undefined,tmdb:plan.tmdb}):undefined;
  return {id:plan.filmId,at,schemes:['letterboxd'],addOnly:true,guards:[...plan.guards,...extraGuards],...(evidence?{evidence}:{}),
   externalIds:claimExternalIds(plan)};
 }

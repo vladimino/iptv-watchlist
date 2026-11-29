@@ -148,7 +148,7 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  const programme={films:generation.films,catalogFilms:[{id:'tmdb_90',tmdbId:90,shows:[{start:5,end:6}]}]};
  // The verified canonical identity source (Film/Person reader in d1 mode); a record may carry `identityBlocked`.
  let metaRecords={lb9:{tmdbId:90}},metaMode='d1',stillCalls=0;
- context.CanonicalCatalogReader={catalogReaderGate:async()=>({mode:metaMode}),catalogMetadataFromD1:async()=>metaRecords,catalogReaderStill:async()=>{stillCalls++;}};
+ context.CanonicalCatalogReader={catalogReaderGate:async()=>({mode:metaMode}),catalogMetadataFromD1:async()=>metaRecords,catalogMemberProjectionsFromD1:async(_env,lids)=>new Map(lids.map(lid=>[lid,metaRecords?.[lid]?.tmdbId!=null&&metaRecords[lid].identityBlocked!==true?{state:'found',tmdbId:String(metaRecords[lid].tmdbId),film:{}}:{state:'no_claim'}])),catalogReaderStill:async()=>{stillCalls++;}};
  records.set('metadata.json',{lb9:{tmdbId:90}});
  const doc=await run('composeWatchlistRead')(env,generation,programme);
  assert.deepEqual(plain(doc.films.map(item=>item.id)),['lb2','lb9','lb1'],'membership and order from the snapshot');

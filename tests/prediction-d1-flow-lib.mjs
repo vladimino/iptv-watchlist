@@ -23,7 +23,7 @@ export function migrated(upTo=Infinity){
 // `extra(n)` adds fields to film n (for example genres or a synopsis that fingerprint evidence cites).
 // AIR-553: `aux:'closed'` sets the marker to closed (ADR 0196); `aux:'d1'` goes r2 -> closed -> d1 (the only chain the schema allows) and flips the auxiliary-state marker (stage, sources, manifest, outbox in D1) and gives the Worker scope the PredictionAux module; `aux:'r2'` gives the module with the marker at r2
 // (the production default before the activation); without the option the module is absent, as in every older test.
-export async function flowWorld({scope=true,films=40,extra=null,aux=null,schema=Infinity,rowStats=null}={}){
+export async function flowWorld({scope=true,films=40,extra=null,aux=null,schema=Infinity,rowStats=null,policy=false}={}){
  const hooks={write:null,query:null};
  const records=new Map(),etags=new Map();let revision=0;
  const bucket={
@@ -45,6 +45,7 @@ export async function flowWorld({scope=true,films=40,extra=null,aux=null,schema=
  const module=scope?PredictionD1:{...PredictionD1,scopeRequest:undefined};
  const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout,DiscoveryAuthority:Authority,PredictionD1:module,...(aux?{PredictionAux}:{}),encodeURIComponent,decodeURIComponent});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
+ if(policy)for(const f of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js'])vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
  for(const f of ['src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),ctx);
  installViewIndexFixture(ctx);vm.runInContext('derivedViewIndex=async function(env,options){return PredictionD1.derivedIndex(env,options?.moodFacet===undefined?canonicalMoodFacet:options.moodFacet);}',ctx);// AIR-558: the prediction domain is real D1 here, so the derived index is its own rows (no ratings overlay in this world)
  // ADR 0195: the plain call, exactly as sent (the ownership tests use it for calls without a label).

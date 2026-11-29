@@ -164,6 +164,7 @@ function head(gate,entities){
 //         credits?:{upsert?:[{personId,role,ordinal?}], remove?:[{personId,role}]}, requireExisting?:true, guards?:[{sql,params}]}
 // `guards` (AIR-559) are caller-supplied proof conditions asserted INSIDE the same fenced batch, after the redirect and presence assertions and before any write: each is one SQL boolean expression over rows of this database with its bound params (internal code only, never request input). A guard that does not hold fails the whole batch with the receipt tail and nothing is written. At most 12.
 // `evidence` (AIR-618, ADR 0215 decision 1, canonical path): at most 4 [sql,params] statements of the caller's identity evidence row (an insert and its assertion, built by src/identity-evidence-writer.js), appended INSIDE the same fenced batch after the Film's own writes and before the revision bump, so the evidence row and the canonical effect commit together or not at all. Absent: the batch is exactly as before.
+// AIR-702 (ADR 0227): `evidence` may instead be `{before, after}` (each at most 4 statements). `before` runs after the Film row upsert and BEFORE the `film_external_id` writes: the evidence row and the single-use commit witness that the database trigger consumes at the guarded insert; `after` runs right after those writes (the consume assertion), before the revision bump.
 // `requireExisting: true` (AIR-374 P3a, ADR 0126) adds ONE assertion INSIDE the same fenced batch, before the Film upsert: the Film row must exist when the batch runs. A Film that vanished after the caller's last read then fails the whole batch
 // (receipt tail included) with `film_person_precondition`, and this writer never recreates it. Without the option nothing changes (the upsert creates the Film, as every other caller relies on).
 function guardsOf(guards){
@@ -174,13 +175,20 @@ function guardsOf(guards){
   return {sql:guard.sql,params:guard.params};
  });
 }
-function evidenceOf(evidence){
- if(evidence===undefined)return [];
- if(!Array.isArray(evidence)||evidence.length>4)throw failed('film_person_invalid');
- return evidence.map(statement=>{
+function evidenceStatements(list){
+ if(!Array.isArray(list)||list.length>4)throw failed('film_person_invalid');
+ return list.map(statement=>{
   if(!Array.isArray(statement)||typeof statement[0]!=='string'||!statement[0]||!Array.isArray(statement[1])||statement[1].some(value=>value===undefined))throw failed('film_person_invalid');
   return [statement[0],statement[1]];
  });
+}
+// An array is the statements appended after the Film's own writes (the form before the commit-time fence); `{before,after}` (ADR 0227) places the witness and the evidence rows it names BEFORE the
+// `film_external_id` writes it authorizes, and its consume assertion right AFTER them.
+function evidenceOf(evidence){
+ if(evidence===undefined)return {before:[],after:[]};
+ if(Array.isArray(evidence))return {before:[],after:evidenceStatements(evidence)};
+ if(!evidence||typeof evidence!=='object'||Object.keys(evidence).some(key=>key!=='before'&&key!=='after'))throw failed('film_person_invalid');
+ return {before:evidenceStatements(evidence.before??[]),after:evidenceStatements(evidence.after??[])};
 }
 export async function mutateFilm(env,input){
  const id=filmId(input?.id),expected=revisionOf(input?.expectedRevision),at=text(input?.at),film=input?.film||{};
@@ -200,6 +208,7 @@ export async function mutateFilm(env,input){
  if(input.requireExisting===true)statements.push([assertSql('EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);
  for(const guard of guardsOf(input.guards))statements.push([assertSql(guard.sql),guard.params]);
  statements.push(['INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET contract_version=excluded.contract_version,canonical_identity=COALESCE(excluded.canonical_identity,film.canonical_identity),original_title=COALESCE(excluded.original_title,film.original_title),updated_at=excluded.updated_at',[id,film.contractVersion,film.canonicalIdentity??null,film.originalTitle??null,at]]);
+ statements.push(...evidence.before);
  for(const item of film.removeExternalIds||[])statements.push(['DELETE FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[id,text(item.scheme),String(item.value)]]);
  for(const item of film.externalIds||[])statements.push(['INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(film_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
  for(const item of film.aliases||[])statements.push(['INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(film_id,kind,value) DO NOTHING',[id,item.kind||'title',text(item.value),json(item.provenance)]]);
@@ -214,7 +223,7 @@ export async function mutateFilm(env,input){
   // An existing credit keeps its ordinal. A new one without an ordinal is appended after the highest of its role.
   statements.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,?,?,COALESCE(?,(SELECT COALESCE(MAX(ordinal),-1)+1 FROM film_person_credit WHERE film_id=? AND role=?)) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit WHERE film_id=? AND person_id=? AND role=?)',[id,person,item.role,item.ordinal??null,id,item.role,id,person,item.role]]);
  }
- statements.push(...evidence);
+ statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
  await commit(env,gate,statements,entities,tail);
  return {id,revision:expected+1};

@@ -9,7 +9,8 @@
 import {discoveryAdmission,pauseRowWrite,admissionBounds,DISCOVERY_EPG_PRIORITY_POLL_MS} from './domain/epg-priority-pause.js';
 import {revokeWriteMatches,originalStillEffective} from './domain/discovery-identity-review.js';
 import {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL} from './identity-evidence-writer.js';
-import {planOwnerEvidence,ownerEvidenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
+import {historyFence,openFence,readFenceStatus} from './identity-evidence-fence.js';
+import {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
 import {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT as SLOT_REVALIDATION_LIMIT} from './domain/slot-evidence.js';
 export const planRevalidation=revalidationPlan;
 export const REVALIDATION_LIMIT=SLOT_REVALIDATION_LIMIT;
@@ -69,33 +70,64 @@ async function decisionEvidenceStatements(env,key,decision,hash,at){
  let plan;
  try{plan=await planDomainEvidence('discovery_decision',decisionEvidenceInput(key,decision));}
  catch(error){
-  if(error?.code==='identity_evidence_invalid'||error?.code==='identity_evidence_out_of_slice')return [];
+  if(error?.code==='identity_evidence_invalid'||error?.code==='identity_evidence_out_of_slice')return {statements:[],evidenceKey:null,unplannable:true};
   throw failed('discovery_unavailable',error);
  }
  try{
-  return await domainEvidenceStatements(env,plan,{requestId:'discovery_decision:'+hash,at,assertSql:EVIDENCE_ASSERT,
+  const statements=await domainEvidenceStatements(env,plan,{requestId:'discovery_decision:'+hash,at,assertSql:EVIDENCE_ASSERT,
    when:{sql:'NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',params:[key,hash]}});
+  return {statements,evidenceKey:plan.evidenceKey};
  }catch(error){throw failed('discovery_unavailable',error);}
 }
 // Options. `check` (optional boolean) is the producer's explicit outcome (a revalidation that reconfirmed a duration, or not) and wins over the transition rule. `unknown` means the stored decision could
 // not be read or verified: that is NOT an absent decision, so no check is assumed; while the writer records, the batch fails closed (and the caller replans), while it is off nothing changes. `bind` (the
 // document path, whose predecessor is read outside the batch) asserts inside the batch that the stored decision is still the predecessor, again only while the writer records; `previousHash` is its hash.
-async function decisionEvidence(env,key,decision,hash,at,previous,{check,unknown=false,bind=false,previousHash=null}={}){
- if(!decisionEvidenceInput(key,decision))return [];
+async function fenceStatus(env){
+ try{return await readFenceStatus(env);}catch(error){throw failed('discovery_unavailable',error);}
+}
+// ADR 0227 section 4: while E2a records, every transfer OPENING carries a single-use `open` witness (the database refuses the opening update without it, so an invocation that predates the fence is refused at its
+// opening batch and can never strand a `loading` transfer). A resumed `loading` transfer is not an opening and carries none. `before` goes immediately before the opening update, `after` right after it.
+async function openingFence(env,gate){
+ if(gate?.transfer==='loading')return {before:[],after:[]};
+ const status=await fenceStatus(env);
+ if(!status.fence||status.control!=='ready')return {before:[],after:[]};
+ return openFence({assertSql:EVIDENCE_ASSERT});
+}
+async function decisionEvidenceRows(env,key,decision,hash,at,previous,{check,unknown=false,bind=false,previousHash=null}={}){
+ if(!decisionEvidenceInput(key,decision))return {statements:[],evidenceKey:null};
  if(unknown){
   // Before the batch opens anything: a recording writer refuses an unknown predecessor outright (nothing is written, the transfer is untouched). The in-batch assertion below still covers a writer
   // that starts recording after this read.
   let state;
   try{state=(await readWriter(env,'discovery_decision')).state;}catch(error){throw failed('discovery_unavailable',error);}
   if(state!=='off')throw failed('discovery_unavailable',new Error('discovery_evidence_predecessor_unknown'));
-  const guard=await decisionEvidenceStatements(env,key,decision,hash,at);
-  return guard.length===1?guard:guard.length?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[];
+  const planned=await decisionEvidenceStatements(env,key,decision,hash,at);
+  if(planned.unplannable)return {statements:[],evidenceKey:null,unplannable:true};
+  const guard=planned.statements;
+  return {statements:guard.length===1?guard:guard.length?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],evidenceKey:null};
  }
- if(!(typeof check==='boolean'?check:decisionCheckPerformed(previous,decision)))return [];
- const statements=await decisionEvidenceStatements(env,key,decision,hash,at);
- if(!bind||statements.length<2)return statements;
+ if(!(typeof check==='boolean'?check:decisionCheckPerformed(previous,decision)))return {statements:[],evidenceKey:null};
+ const built=await decisionEvidenceStatements(env,key,decision,hash,at);
+ if(!bind||built.statements.length<2)return built;
  const bound=previousHash==null?['NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=?)',[key]]:['EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,previousHash]];
- return [...statements,[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL+' OR '+bound[0]),['discovery_decision',...bound[1]]]];
+ return {statements:[...built.statements,[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL+' OR '+bound[0]),['discovery_decision',...bound[1]]]],evidenceKey:built.evidenceKey};
+}
+// ADR 0227: the statements of one decision write around its history insert. `before` goes immediately before the `discovery_decision_history` insert, `after` immediately after it. Before the commit-time
+// fence schema (migration 0056) `before` is exactly the evidence statements of ADR 0215 and `after` is empty. With the fence, a single-use witness joins `before` while the writer is `pending` or `on`:
+// `evidence` naming the row's key for an eligible check, `exempt/ineligible` for every other decision (it states no checked identity), none for the guard-only unknown-predecessor case (the writer is
+// `off` and the commit-time assertion fails the batch if it started recording). `payload` is the exact `payload_json` the history insert binds; `fenceState` an optional memo of readFenceStatus.
+async function decisionEvidence(env,key,decision,hash,at,previous,{payload,fenceState=null,...options}={}){
+ const rows=await decisionEvidenceRows(env,key,decision,hash,at,previous,options);
+ // ADR 0227: an eligible check whose evidence the ledger model cannot plan is NOT an exemption. While the writer records, the batch fails closed (the history trigger finds no witness and this assertion
+ // fails first); while it is off, nothing changes.
+ const status=fenceState??await readFenceStatus(env);
+ if(rows.unplannable)return {before:status.control==='ready'?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],after:[],unplannable:status.control==='ready'};
+ if(!status.fence||status.control!=='ready')return {before:rows.statements,after:[]};
+ if(rows.statements.length===1)return {before:rows.statements,after:[]};
+ const witness=historyFence({controlWriter:'discovery_decision',historyWriter:'resolver_chunk',key,payload,
+  ...(rows.statements.length>=2?{evidenceKeys:[rows.evidenceKey]}:{exempt:true}),
+  historyWhen:{sql:'NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',params:[key,hash]},assertSql:EVIDENCE_ASSERT});
+ return {before:[...rows.statements,...witness.before],after:witness.after};
 }
 export const LEASE_TTL_MS=90000;
 export const STATEMENT_CAP=40;
@@ -591,6 +623,7 @@ async function writeDecisions(env,map,gate,context){
  if(entries.length>READ_CAP)throw failed('discovery_bounded');
  if(!entries.length)return;
  const prepared=[];
+ const fenceState=await fenceStatus(env);
  for(const [key,decision] of entries){
   if(!decision||typeof decision!=='object'||Array.isArray(decision))throw failed('discovery_conflict');
   const hash=await decisionHash(decision);
@@ -601,17 +634,28 @@ async function writeDecisions(env,map,gate,context){
    const stored=await one(db,'SELECT payload_json, decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
    if(stored){previous=JSON.parse(stored.payload_json);previousHash=stored.decision_hash;if(!previous||typeof previous!=='object'||Array.isArray(previous)||await decisionHash(previous)!==previousHash)throw new Error('predecessor_unverified');}
   }catch{previous=null;previousHash=null;unknown=true;}
-  const evidence=await decisionEvidence(env,key,decision,hash,new Date().toISOString(),previous,{unknown,bind:true,previousHash});
+  const payload=JSON.stringify(decision);
+  const evidence=await decisionEvidence(env,key,decision,hash,new Date().toISOString(),previous,{unknown,bind:true,previousHash,payload,fenceState});
+  // Known before anything opens: an unplannable eligible check cannot be recorded while the writer records, so the load is refused whole BEFORE the transfer opens (the in-batch assertion still covers a flip).
+  if(evidence.unplannable){
+   let recording;try{recording=(await readWriter(env,'discovery_decision')).state!=='off';}catch(error){throw failed('discovery_unavailable',error);}
+   if(recording)throw failed('discovery_unavailable',new Error('discovery_evidence_unplannable'));
+  }
   const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
   if(!observation)throw failed('discovery_fence');
   if(decision.evidenceKey!=null&&observation.evidence_key!=null&&observation.evidence_key!==decision.evidenceKey)throw failed('discovery_fence');
-  prepared.push({key,decision,hash,kind,previous,evidence});
+  prepared.push({key,decision,hash,kind,previous,evidence,payload});
  }
  if(gate.transfer==='loading')throw failed('discovery_incomplete');
+ const opening=await openingFence(env,gate);
+ // The opening epoch comes from the fenced opening itself: the fence statement binds `gate.generation`, so the transfer is exactly as read and the update writes `batches + 1`.
+ const loadBatches=gate.transferBatches+1;
  await commit(db,[
   fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
   [FENCE_SQL,[]],
+  ...opening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],
+  ...opening.after,
  ]);
  let pending=[];
  const flush=async()=>{
@@ -624,8 +668,9 @@ async function writeDecisions(env,map,gate,context){
  try{
   for(const row of prepared){
    const addition=[
-    ...row.evidence,
-    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[row.key,row.key,gate.generation,new Date().toISOString(),'resolver_chunk',JSON.stringify(row.decision),row.key,row.hash]],
+    ...row.evidence.before,
+    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[row.key,row.key,gate.generation,new Date().toISOString(),'resolver_chunk',row.payload,row.key,row.hash]],
+    ...row.evidence.after,
     ['INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, attempts, evidence_key, terminal_reason, retry_at, tmdb_id, media_kind, film_id, decision_hash, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_key) DO UPDATE SET programme_run_id=excluded.programme_run_id, generation=excluded.generation, status=excluded.status, attempts=excluded.attempts, evidence_key=excluded.evidence_key, terminal_reason=excluded.terminal_reason, retry_at=excluded.retry_at, tmdb_id=excluded.tmdb_id, media_kind=excluded.media_kind, film_id=excluded.film_id, decision_hash=excluded.decision_hash, payload_json=excluded.payload_json',[row.key,gate.programmeRunId,gate.generation+1,row.decision.status??null,Number.isInteger(row.decision.attempts)?row.decision.attempts:null,row.decision.evidenceKey??null,row.decision.terminalReason??null,row.decision.retryAt??null,row.decision.tmdbId==null?null:String(row.decision.tmdbId),row.decision.tmdbId==null?null:row.kind,row.decision.filmId??null,row.hash,JSON.stringify(row.decision)]],
     ...assignedRowsDelete(row.key,row.previous,row.decision),
    ];
@@ -638,7 +683,23 @@ async function writeDecisions(env,map,gate,context){
    ...loadingFence(end.generation,lease),
    ['UPDATE discovery_transfer SET state=\'committed\', batches=batches+1 WHERE id=1',[]],
   ]);
- }catch(error){throw error.code?error:failed('discovery_unavailable',error);}
+ }catch(error){
+  await releaseRefusedLoad(env,db,lease,loadBatches,error);
+  throw error.code?error:failed('discovery_unavailable',error);
+ }
+}
+// ADR 0227 section 4: a data batch the commit-time fence refused must not leave the transfer `loading` for an owner recovery. Only a DEFINITE refusal releases it: the database aborted the batch with
+// the fence's own error, so that batch changed nothing (an unknown outcome, such as a lost response, is never released). Every committed earlier batch holds whole decisions (decision, history and
+// evidence rows together) and a decision is independent of the others, so the decisions table is consistent. The release is pinned to THIS load: the same lease and generation fence and the `batches`
+// value this load opened, so another load or a late completion cannot be released by it. An invocation that predates this code never reaches here; see the evidence file for that case.
+async function releaseRefusedLoad(env,db,lease,loadBatches,error){
+ const text=String(error?.message||'')+' '+String(error?.cause?.message||'')+' '+String(error?.cause?.cause?.message||'');
+ if(!/identity_evidence_commit_witness_missing|discovery_cas|CHECK constraint failed/.test(text)||!Number.isInteger(loadBatches))return;
+ try{
+  const current=await readAuthority(env);
+  if(!current.ready||current.transfer!=='loading'||current.transferBatches!==loadBatches)return;
+  await commit(db,[...loadingFence(current.generation,lease),['UPDATE discovery_transfer SET state=\'idle\', batches=batches+1 WHERE id=1 AND state=\'loading\' AND batches=?',[loadBatches]]]);
+ }catch{/* the existing stalled-transfer behaviour applies */}
 }
 // AIR-386: the whole decisions document is read in keyset pages, never as one unbounded SELECT. A page is DECISION_PAGE rows, so one
 // query result and one array stay small however many decisions exist; the Map that old readers still need is the only whole copy,
@@ -718,7 +779,8 @@ async function writeScores(env,value,gate,context){
   ['DELETE FROM discovery_score',[]],
  ];
  if(opening.length+inserts.length<=STATEMENT_CAP){await commit(db,[...opening,...inserts]);return;}
- await commit(db,[...opening,['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]]]);
+ const openingWitness=await openingFence(env,current);
+ await commit(db,[...opening,...openingWitness.before,['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],...openingWitness.after]);
  let pending=[];
  const flush=async()=>{
   if(!pending.length)return;
@@ -786,11 +848,14 @@ async function beginLedgerSeal(env,run,lease){
    const holder=await one(db,'SELECT lease_id FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?',[lease.id,nowMs()]);
    if(!holder)throw failed('discovery_incomplete');
   }else assertOpen(gate);
+  const sealOpening=await openingFence(env,gate);
   await commit(db,[
    ['UPDATE discovery_lease SET expires_at=?, programme_run_id=COALESCE(programme_run_id,?) WHERE id=1 AND lease_id=? AND expires_at>?',[nowMs()+LEASE_TTL_MS,gate.programmeRunId,lease.id,nowMs()]],
    ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1',[gate.generation]],
    [FENCE_SQL,[]],
+   ...sealOpening.before,
    ['UPDATE discovery_transfer SET state=\'loading\', programme_run_id=?, batches=batches+1 WHERE id=1',[run]],
+   ...sealOpening.after,
    ['UPDATE discovery_observation SET residence=\'retiring\' WHERE source_key=\'active\' AND residence=\'active\'',[]],
   ]);
   let pending=[];
@@ -1249,10 +1314,13 @@ export async function sealBegin(env,spec){
   const holder=await one(db,'SELECT lease_id FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?',[lease.id,now]);
   if(!holder)throw failed('discovery_incomplete');
  }
+ const jobOpening=await openingFence(env,gate);
  await commit(db,[
   ...fenceStatements,
   ['UPDATE discovery_lease SET expires_at=?, programme_run_id=COALESCE(programme_run_id,?) WHERE id=1 AND lease_id=? AND expires_at>?',[now+LEASE_TTL_MS,gate.programmeRunId,lease.id,now]],
+  ...jobOpening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', programme_run_id=?, batches=batches+1 WHERE id=1',[run]],
+  ...jobOpening.after,
   ['UPDATE discovery_observation SET residence=\'retiring\' WHERE source_key=\'active\' AND residence=\'active\'',[]],
   ['UPDATE discovery_seal SET job_id=?, programme_run_id=?, source_key=?, source_etag=?, item_total=?, cursor_items=0, cursor_bytes=?, phase=\'items\', updated_at=? WHERE id=1',[spec.jobId,run,spec.sourceKey,spec.sourceEtag??null,spec.itemTotal,Number.isInteger(spec.startBytes)?spec.startBytes:0,updated]],
  ]);
@@ -1427,10 +1495,13 @@ export async function replaceCatalog(env,films,context={}){
  const db=database(env);
  const origin=(await transferHasOrigin(db))?transferOrigin(context,gate):null;
  const current=gate;
+ const catalogOpening=await openingFence(env,current);
  await commit(db,[
   fence(current,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
   [FENCE_SQL,[]],
+  ...catalogOpening.before,
   loadingTransfer(origin),
+  ...catalogOpening.after,
   ['UPDATE discovery_admission SET state=\'pending\' WHERE state=\'current\'',[]],
  ]);
  let pending=[];
@@ -1474,6 +1545,7 @@ export async function writeDecisionDelta(env,changes,context={}){
  let gate=await readAuthority(env);
  assertOpen(gate);
  const written=[],skipped=[];
+ const fenceState=entries.length?await fenceStatus(env):null;
  for(const [key,change] of entries){
   const next=change?.next;
   if(!next||typeof next!=='object'||Array.isArray(next))throw failed('discovery_conflict');
@@ -1485,13 +1557,15 @@ export async function writeDecisionDelta(env,changes,context={}){
   const cas=expected==null?'NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=?)':'EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)';
   const live=' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND EXISTS (SELECT 1 FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=? AND (? IS NULL OR evidence_key IS NULL OR evidence_key=?)) AND '+cas;
   const generation=gate.generation+1,at=new Date().toISOString();
-  const evidenceRows=await decisionEvidence(env,key,next,hash,at,previous,{check:typeof change.check==='boolean'?change.check:undefined});
+  const payload=JSON.stringify(next);
+  const evidenceRows=await decisionEvidence(env,key,next,hash,at,previous,{check:typeof change.check==='boolean'?change.check:undefined,payload,fenceState});
   try{
    await commit(db,[
     fence(gate,lease,live,[key,evidence,evidence,key,...(expected==null?[]:[expected])]),
     [FENCE_SQL,[]],
-    ...evidenceRows,
-    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,'resolver_chunk',JSON.stringify(next),key,hash]],
+    ...evidenceRows.before,
+    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,'resolver_chunk',payload,key,hash]],
+    ...evidenceRows.after,
     ['INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, attempts, evidence_key, terminal_reason, retry_at, tmdb_id, media_kind, film_id, decision_hash, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_key) DO UPDATE SET programme_run_id=excluded.programme_run_id, generation=excluded.generation, status=excluded.status, attempts=excluded.attempts, evidence_key=excluded.evidence_key, terminal_reason=excluded.terminal_reason, retry_at=excluded.retry_at, tmdb_id=excluded.tmdb_id, media_kind=excluded.media_kind, film_id=excluded.film_id, decision_hash=excluded.decision_hash, payload_json=excluded.payload_json',[key,gate.programmeRunId,generation,next.status??null,Number.isInteger(next.attempts)?next.attempts:null,evidence,next.terminalReason??null,next.retryAt??null,next.tmdbId==null?null:String(next.tmdbId),next.tmdbId==null?null:kind,next.filmId??null,hash,JSON.stringify(next)]],
     [FENCE_SQL,[]],
     ...assignedRowsDelete(key,previous,next),
@@ -1939,10 +2013,13 @@ export async function importSegment(env,segment){
  const run=segment.programmeRunId||gate.programmeRunId;
  if(!run)throw failed('discovery_fence');
  const chunks=[];
+ const segmentOpening=await openingFence(env,gate);
  let current=[
   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+windowHeldGuard(gate)[0]+priorityGuard(gate,admissionBounds(nowMs()),run,null)[0],[gate.generation,nowMs(),...windowHeldGuard(gate)[1],...priorityGuard(gate,admissionBounds(nowMs()),run,null)[1]]],
   [FENCE_SQL,[]],
+  ...segmentOpening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],
+  ...segmentOpening.after,
   ['INSERT INTO discovery_segment (source_key, programme_run_id, residence, r2_key, content_sha256, item_count) VALUES (?,?,\'archive\',?,?,?)',[segment.sourceKey,run,segment.r2Key??null,sha,segment.items.length]],
  ];
  const push=()=>{chunks.push(current);current=[];};
@@ -2505,7 +2582,7 @@ export async function ownerDecision(env,spec){
  if(!lease)return {outcome:'lease'};
  // ADR 0215 decision 6 (E2c): the evidence statements of this owner step are prepared BEFORE the intent turns `running`, so a failure here leaves the intent approved.
  let evidence;
- try{evidence=await ownerEvidence(env,{intent:existing.intent,superseded,key,next:spec.next});}
+ try{evidence=await ownerEvidence(env,{intent:existing.intent,superseded,key,next:spec.next,historyWriter:spec.writer||'owner',expectedHash});}
  catch(error){throw failed('discovery_unavailable',error);}
  if(evidence.refused)return {outcome:'conflict'};
  bound.evidence=evidence;
@@ -2596,14 +2673,15 @@ export async function ownerPolicyExclude(env,spec={}){
 // The `discovery_owner` evidence of one owner step (src/discovery-owner-evidence.js): the history revision the batch will write, the planned rows and the statements to splice
 // into the batch. `refused` is an eligible step that cannot yield a valid row while the writer is active: it is refused before anything is written. When the writer is `off`
 // or absent the statements insert nothing and the step commits exactly as before.
-async function ownerEvidence(env,{intent,superseded,key,next}){
+async function ownerEvidence(env,{intent,superseded,key,next,historyWriter,expectedHash}){
  const row=await one(database(env),'SELECT COALESCE(MAX(revision),0)+1 AS revision FROM discovery_decision_history WHERE observation_key=?',[key]);
  const revision=Number(row?.revision);
  if(!Number.isSafeInteger(revision)||revision<1)throw failed('discovery_unavailable');
  const plan=await planOwnerEvidence({intent,superseded,key,next,revision});
- if(plan.eligible&&plan.plans===null&&(await readWriter(env,OWNER_WRITER)).state!=='off')return {refused:true,statements:[]};
- const statements=await ownerEvidenceStatements(env,{plan,key,requestId:intent.idempotencyKey,at:new Date().toISOString(),revision});
- return {refused:false,statements};
+ if(plan.eligible&&plan.plans===null&&(await readWriter(env,OWNER_WRITER)).state!=='off')return {refused:true,before:[],after:[]};
+ const statements=await ownerFenceStatements(env,{plan,key,requestId:intent.idempotencyKey,at:new Date().toISOString(),revision,historyWriter,payload:JSON.stringify(next),
+  historyWhen:{sql:'EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',params:[key,expectedHash]}});
+ return {refused:false,...statements};
 }
 async function commitOwnerWrite(env,spec,previous){
  const gate=await readAuthority(env);
@@ -2614,10 +2692,11 @@ async function commitOwnerWrite(env,spec,previous){
  await commit(database(env),[
   fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?) AND EXISTS (SELECT 1 FROM discovery_intent WHERE idempotency_key=? AND state=\'running\')',[spec.key,spec.expectedHash,spec.idempotencyKey]),
   [FENCE_SQL,[]],
+  ...(spec.evidence?.before||[]),
   ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[spec.key,spec.key,gate.generation,new Date().toISOString(),spec.writer||'owner',JSON.stringify(spec.next),spec.key,spec.expectedHash]],
   ['UPDATE discovery_decision SET programme_run_id=?, generation=?, status=?, attempts=?, evidence_key=?, terminal_reason=?, retry_at=?, tmdb_id=?, media_kind=?, film_id=?, decision_hash=?, payload_json=? WHERE observation_key=? AND decision_hash=?',[gate.programmeRunId,gate.generation+1,spec.next.status??null,Number.isInteger(spec.next.attempts)?spec.next.attempts:null,spec.next.evidenceKey??null,spec.next.terminalReason??null,spec.next.retryAt??null,spec.next.tmdbId==null?null:String(spec.next.tmdbId),spec.next.tmdbId==null?null:kind,spec.next.filmId??null,nextHash,JSON.stringify(spec.next),spec.key,spec.expectedHash]],
   [FENCE_SQL,[]],
-  ...(spec.evidence?.statements||[]),
+  ...(spec.evidence?.after||[]),
   ...assignedRowsDelete(spec.key,previous,spec.next),
   ['UPDATE discovery_intent SET state=\'receipt\', receipt_json=?, generation=? WHERE idempotency_key=? AND state=\'running\'',[JSON.stringify(receipt),gate.generation+1,spec.idempotencyKey]],
   [FENCE_SQL,[]],

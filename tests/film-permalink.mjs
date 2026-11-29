@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {composeWatchlist} from '../src/domain/watchlist-composition.js';
 
 const source=fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
 const nodes=new Map(),classes=new Set(),stack=[],fetches=[];let index=-1;
@@ -289,6 +290,50 @@ reset();
  assert.ok(!rendered.includes('tmdb_80'));
  assert.equal(fetches.filter(f=>!/\/api\/catalog\/film\//.test(f.url)).length,0,'ranking makes no further request');
 }
+// ---- AIR-697: the composed upgrade of a sealed placeholder (the server emits the typed movie-link proof of the verified sole owner) ----
+reset();
+{
+ const upgraded={id:'new1',title:'New Film',tmdbId:90,tmdbLink:{status:'resolved',link:{type:'movie',id:'90'}},genres:['Drama'],directors:[],actors:[],shows:[],scheduleKnown:false};
+ const bare={...upgraded};delete bare.tmdbLink;
+ setFilms([bare]);
+ assert.equal(run('filmPermalinkId(listFilms[0])'),'new1','without the typed proof the Letterboxd id stays');
+ setFilms([upgraded]);
+ assert.equal(run('filmPermalinkId(listFilms[0])'),'tmdb_90','with the typed proof the member earns the permalink');
+ assert.equal(run('resolveFilm("new1").film.id'),'new1');
+ const alias=run('resolveFilm("tmdb_90")');
+ assert.deepEqual([alias.film.id,alias.status,alias.alias],['new1','ready',true],'the permalink opens the same member, not a second card');
+ setFilms([upgraded,{...upgraded,id:'other'}]);
+ assert.equal(run('resolveFilm("tmdb_90").status'),'conflict','two members claiming the number keep the conflict');
+}
+
+// The composed server result (not a hand-built record) drives the real canonicalisation, history and return, and the permalink opens the same member.
+{
+ reset();
+ const placeholder={id:'new1',title:'New Film',url:'https://letterboxd.com/film/new1/',poster:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false};
+ const composed=composeWatchlist({snapshot:{version:1,snapshotId:'s',lastSuccessAt:null,stale:false,films:[{lid:'new1',title:'New Film',url:placeholder.url}]},generation:{watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['new1',90]]),enrichmentByLid:new Map([['new1',{tmdbId:90,poster:'/p.jpg',genres:['Drama'],synopsis:'S',runtime:118}]])}).doc.films;
+ setFilms(JSON.parse(JSON.stringify(composed)));
+ window.history.replaceState(null,'','https://iptv.example/film/new1?return=%2F%3Fq%3Dnew');
+ const before=stack.length;
+ run('filmScreen=null;applyFilmScreen("new1")');
+ assert.equal(new URL(window.location.href).pathname,'/film/tmdb_90','the visible URL becomes the permanent one');
+ assert.equal(new URL(window.location.href).searchParams.get('return'),'/?q=new','the return target survives');
+ assert.equal(stack.length,before,'no new history entry');
+ assert.equal(query('#film-screen').dataset.filmId,'tmdb_90');
+ reset();
+ setFilms(JSON.parse(JSON.stringify(composed)));
+ window.history.replaceState(null,'','https://iptv.example/film/tmdb_90');
+ run('filmScreen=null;applyFilmScreen("tmdb_90")');
+ assert.equal(run('resolveFilm("tmdb_90").film.id'),'new1','the permalink opens the same member');
+ assert.equal(run('films.filter(item=>String(item.tmdbId)==="90").length'),1,'no duplicate card');
+ // The canonical-keyed enrichment (score, fingerprint) reaches the member under both permalinks, through the existing view-key path.
+ run('enrichment={profile:null,films:{tmdb_90:{score:77,fingerprint:"fp-90"}}}');
+ for(const id of ['new1','tmdb_90']){
+  run(`filmScreen=null;applyFilmScreen("${id}")`);
+  const item=run('filmEnrichmentItem(resolveFilm(filmScreen).film)');
+  assert.deepEqual([item.score,item.fingerprint],[77,'fp-90'],id+': the same enrichment identity');
+ }
+}
+
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));
 assert.ok(!fetches.some(f=>/themoviedb|letterboxd\.com/.test(f.url)));

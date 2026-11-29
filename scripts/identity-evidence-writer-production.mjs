@@ -20,6 +20,7 @@
 //   The pins are compared with the live state BEFORE the call: wrong schema, generation, or a state the action does not start from is a refusal and nothing is written. `activate` is refused while the writer is
 //   already `pending` (a repeat is a separate decision, never a silent no-op); `deactivate` and `break` are the explicit recovery and are never automatic. A lost or unreadable response ends the run as
 //   `writeState: unknown`: reconcile with `--status` before anything else; the write is never repeated by this operator.
+import {FENCED_WRITERS,readFenceDefinitions} from '../src/identity-evidence-fence.js';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -32,7 +33,7 @@ import {changeWriter,identityEvidenceControlStatus,CHANGE_KINDS,WRITER_STATES} f
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes that run: this operator, the writer module and the strict adapter wiring. A changed module changes the digest the owner approved.
-export const PINNED_FILES=Object.freeze(['scripts/identity-evidence-writer-production.mjs','src/identity-evidence-writer.js','src/film-person-authority.js','scripts/d1-backfill.mjs','scripts/published-epg-production.mjs']);
+export const PINNED_FILES=Object.freeze(['scripts/identity-evidence-writer-production.mjs','src/identity-evidence-writer.js','src/identity-evidence-fence.js','src/film-person-authority.js','scripts/d1-backfill.mjs','scripts/published-epg-production.mjs']);
 export const IN_SCOPE=Object.freeze(['discovery_decision','discovery_owner','claim_alias_bridge']);
 export const ACTIONS=Object.freeze({activate:{kind:'activate',from:'off',to:'pending'},'drain-complete':{kind:'drain_complete',from:'pending',to:'on'},deactivate:{kind:'deactivate',from:['pending','on'],to:'off'},break:{kind:'break',from:['pending','on'],to:'off'}});
 export const COMMANDS=['status',...Object.keys(ACTIONS)];
@@ -107,7 +108,11 @@ export async function observe(binding){
   const changeRows=(await binding.prepare(CHANGE_SQL).bind(writer).all()).results;
   writers[writer]=validateWriter(writer,controlRows,changeRows);
  }
- return {schema,control:status,writers};
+ // Fence diagnostics are separate from the strict control/history observation: a damaged or missing enforcement object is REPORTED (not ready) and never blocks a safe transition.
+ let fence;
+ try{const d=await readFenceDefinitions(binding);fence={schema:d.schema,ready:d.ready,missing:d.missing,altered:d.altered,witnessRows:d.witnessRows,pinsOk:d.pinsOk,gate:d.gate,error:null};}
+ catch(error){fence={schema:null,ready:false,missing:[],altered:[],witnessRows:null,pinsOk:false,gate:false,error:error?.code||'fence_unreadable'};}
+ return {schema,control:status,fence,writers};
 }
 
 // The refusals of the pins against one observation (pure). Nothing is written when any problem is returned.
@@ -116,6 +121,12 @@ export function pinProblems(action,params,view){
  if(!IN_SCOPE.includes(params.writer))return ['writer_not_in_scope'];
  if(view.control!=='ready')problems.push('control_not_ready');
  if(view.schema!==params.expectedSchema)problems.push('schema_pin_mismatch');
+ // ADR 0227: activate and drain_complete of a fenced writer need the commit-time fence installed with its exact definitions and an empty witness table; break and deactivate never do.
+ if((action==='activate'||action==='drain-complete')&&FENCED_WRITERS.includes(params.writer)){
+  if(view.fence?.schema===false)problems.push('fence_schema_absent');
+  else if(view.fence?.schema!==true)problems.push('fence_unreadable');
+  else if(!view.fence.ready)problems.push('fence_definition');
+ }
  const live=view.writers[params.writer]?.control;
  if(!live)return [...problems,'writer_unreadable'];
  if(live.generation!==params.expectedGeneration)problems.push('generation_pin_mismatch');
@@ -143,6 +154,8 @@ export function readbackProblems(action,params,before,after,transitionAt){
  if(control.coverageFrom!==(rule.to==='on'?transitionAt:null))problems.push('coverage_from');
  for(const writer of IN_SCOPE)if(writer!==params.writer&&JSON.stringify(after.writers[writer])!==JSON.stringify(before.writers[writer]))problems.push('other_writer_changed');
  if(after.schema!==before.schema||after.control!==before.control)problems.push('schema_changed');
+ // ADR 0227: an activation that left the fence not exactly healthy (it drifted between the transition and the readback) is stopped for reconciliation, never reported as verified.
+ if((action==='activate'||action==='drain-complete')&&FENCED_WRITERS.includes(params.writer)&&after.fence?.ready!==true)problems.push('fence_not_ready_after');
  return problems;
 }
 
@@ -157,7 +170,7 @@ export async function execute(command,{binding,now,ctx={},params={}}){
  const clock=()=>new Date(typeof now==='function'?now():now).toISOString();
  const at=clock();
  const before=await observe(binding);
- if(command==='status')return {operation:'status',writes:false,writeState:'none',at,operatorSha256:operatorSha256(),files:fileDigests(),checkout:(ctx.checkout||checkout)(),schema:before.schema,control:before.control,writers:before.writers};
+ if(command==='status')return {operation:'status',writes:false,writeState:'none',at,operatorSha256:operatorSha256(),files:fileDigests(),checkout:(ctx.checkout||checkout)(),schema:before.schema,control:before.control,fence:before.fence,writers:before.writers};
  if(!ACTIONS[command])throw new OperatorStop('usage',2);
  if(params.operatorSha256!==operatorSha256())throw new OperatorStop('operator_digest_mismatch',3);
  if(params.checkoutCommit!==undefined){const here=(ctx.checkout||checkout)();if(!here.clean||here.commit!==params.checkoutCommit)throw new OperatorStop('checkout_mismatch',3);}
@@ -185,7 +198,7 @@ export async function execute(command,{binding,now,ctx={},params={}}){
  const bad=readbackProblems(command,params,before,after,transitionAt);
  if(bad.length)throw new OperatorStop('readback_mismatch',3,{attempted:true,transitionAt,problems:bad});
  const row=after.writers[params.writer].latest;
- return {operation:command,outcome:'applied',at,operatorSha256:operatorSha256(),writer:params.writer,kind:row.kind,from:row.from_state,state:after.writers[params.writer].control.state,generation:after.writers[params.writer].control.generation,coverageFrom:after.writers[params.writer].control.coverageFrom,seq:row.seq,recordedAt:row.recorded_at,bounds:{transitionAt,calledAt,readbackAt},verified:true};
+ return {operation:command,outcome:'applied',fence:after.fence,at,operatorSha256:operatorSha256(),writer:params.writer,kind:row.kind,from:row.from_state,state:after.writers[params.writer].control.state,generation:after.writers[params.writer].control.generation,coverageFrom:after.writers[params.writer].control.coverageFrom,seq:row.seq,recordedAt:row.recorded_at,bounds:{transitionAt,calledAt,readbackAt},verified:true};
 }
 
 // ---- CLI ----
