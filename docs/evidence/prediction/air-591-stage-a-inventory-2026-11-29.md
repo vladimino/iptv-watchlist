@@ -16,7 +16,9 @@ The count and the bytes match the historical sanity check. The digest is the SHA
 
 ## Stage B, not started
 
-The plan's delete credential is a new short-lived bucket token, not `R2_SNAPSHOT_*` and not the install writer. Creating that temporary S3 credential through the D1 API token returned HTTP 401. The same token also returned HTTP 401 for a D1 query. The install writer was not used for a delete, and the account REST delete was not called. No key was removed. The temporary credential was not created, so there was nothing to revoke.
+The environment already holds `R2_SNAPSHOT_*` (Object Read) and `R2_INSTALL_*` (the standing Object Read and Write pair). No other R2 credential is set. A first attempt asked the D1 API token to create a temporary S3 credential. That token is not an R2 credential, and the call returned HTTP 401. That attempt created nothing.
+
+At 2026-11-29T20:51Z the pinned allowlist was re-listed with `R2_SNAPSHOT_*` and still matched, count and bytes included. A HEAD of the first pinned key with `R2_INSTALL_*` was refused by the bucket before any `DeleteObject`. No receipt was written. The account REST delete was not called. `R2_INSTALL_*` was not revoked. `R2_SNAPSHOT_*` cannot delete and was not asked to.
 
 A separate read at 2026-11-29T20:45:01Z still has `prediction_aux_authority` at `d1`, generation 2, `activated_at` 2026-11-24T08:22:18.521Z, and `prediction_domain_authority.mode` at `d1`. The newest Worker deployment at that moment was `2285652b-cff8-4b49-80df-d46485f0ca7d`, created 2026-11-29T20:44:41Z, source wrangler, message for PR #1160. It was not used as a delete pin, because no delete started.
 
