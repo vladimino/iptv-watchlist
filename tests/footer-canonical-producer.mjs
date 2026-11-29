@@ -26,7 +26,7 @@ function setup({hold=false,monitor='on'}={}){
   const current=world.P+':'+world.generation;
   // AIR-692: the conditional lookup of an earlier generation (a durably passed run is immutable), answered from `world.runs`.
   const prove=prior&&prior!==current?{label:prior,run:world.runs?.[prior]||null}:null;
-  return {ready:true,programmeRunId:world.P,generation:world.generation,label:current,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:prove};}};
+  return {ready:true,programmeRunId:world.P,generation:world.generation,label:current,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:prove,liveCoverage:world.liveCoverage===undefined?0:world.liveCoverage,repair:world.repair===undefined?{open:0,phaseA:0,oldest:null,settled:null}:world.repair,settlement:world.settlement||{recoveredSources:0,recoveredFilms:null,unannounced:null,unannouncedOlder:null}};}};
  const env=baseEnv(bucket,{MONITOR:monitor,MONITOR_WEBHOOK_URL:'https://hooks.example/alert',DB:{}});
  bucket.set('sync.json',{runId:world.P,stage:'complete',updatedAt:at(T0-3*H),failures:[]});
  bucket.set('enrichment/prediction-queue.json',{pending:[],refreshedAt:at(T0-3*H),lastBatch:null});
@@ -359,5 +359,26 @@ async function agree(t,now,expected){
  w.ready=false;t.clock.now=T0+H;await t.M.run(t.env,{now:T0+H});
  w.ready=true;w.generation=11;w.publishedAt=at(T0+3*H);w.run=null;
  await agree(t,T0+4*H,'stalled');
+}
+// 14. AIR-708: missing coverage is not current; a real zero is; a positive count is partial; a global stop wins and still shows the repair counts.
+{
+ const t=setup(),w=t.world;
+ w.chain=chain({owner_state:'complete'});w.run=run(w,{pass_state:'passed',applied_generation:label(w),completed_at:at(T0+40*MIN)});
+ w.liveCoverage=null;
+ const unknown=await agree(t,T0+H,'coverage_unknown');
+ assert.equal(unknown.source.coverage,null);
+ assert.match(unknown.line,/неизвестно|не прочитано/);
+ w.liveCoverage=0;
+ const zero=await agree(t,T0+2*H,'current');
+ assert.equal(zero.source.coverage,0);
+ w.liveCoverage=2;w.repair={open:2,phaseA:1,oldest:at(T0+3*H),settled:at(T0+3*H)};w.settlement={recoveredSources:4,recoveredFilms:null,unannounced:null,unannouncedOlder:1};
+ const partial=await agree(t,T0+3*H,'partial');
+ assert.match(partial.line,/открыто покрытие: 2/);
+ assert.match(partial.line,/разных фильмов: неизвестно/);
+ assert.match(partial.line,/не объявлено из прежних поколений: 1/);
+ w.chain=chain({owner_state:'stopped',stopped_by:'producer_identity_unresolved',recovery_class:'identity'});
+ const stopped=await agree(t,T0+4*H,'blocked');
+ assert.equal(stopped.source.coverage,2);
+ assert.equal(stopped.source.repair,'open');
 }
 console.log('footer canonical_producer source: ok');

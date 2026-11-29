@@ -172,12 +172,12 @@ const MUTANTS=[
  // freshness
  ["a lagging pass is current", "if(applied!==publishedGeneration)return 'lagging';", ""],
  ["a backwards generation is current", "if(applied!==publishedGeneration)return 'lagging';", "if(applied>publishedGeneration)return 'lagging';"],
- ["a live film_facts result is current", "return liveFilmFactsResults>0?'partial':'current';", "return 'current';"],
- ["every result is partial", "return liveFilmFactsResults>0?'partial':'current';", "return 'partial';"],
+ ["a live film_facts result is current", "return open>0?'partial':'current';", "return 'current';"],
+ ["every result is partial", "return open>0?'partial':'current';", "return 'partial';"],
  ["a missing run is unknown", "if(run===null)return 'lagging';", "if(run===null)return 'unknown';"],
  ["a missing run is current", "if(run===null)return 'lagging';", "if(run===null)return 'current';"],
  ["an unreadable store is lagging", "if(typeof publishedGeneration!=='string'||!publishedGeneration||run===undefined)return 'unknown';", "if(typeof publishedGeneration!=='string'||!publishedGeneration)return 'unknown';\n if(run===undefined)return 'lagging';"],
- ["an unreadable count is zero", "if(!Number.isInteger(liveFilmFactsResults)||liveFilmFactsResults<0)return 'unknown';", ""],
+ ["an unreadable count is zero", "if(!Number.isInteger(open)||open<0)return 'unknown';", ""],
  ["an inconsistent run row is trusted", "if(applied!==null&&applied!==undefined&&(run.pass_state!=='passed'||applied!==run.source_generation))return 'unknown';", ""],
  // cursor and minting
  ["the cursor passes a failed unit", "if(!unit||unit.kind!==item.kind||unit.id!==item.id||!DURABLE_OUTCOMES.includes(item.outcome))break;", "if(!unit||unit.kind!==item.kind||unit.id!==item.id)break;"],
