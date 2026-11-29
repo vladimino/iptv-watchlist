@@ -305,14 +305,16 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
    extend=null;
   }
   let bodyGets=0;
-  while(legacyBuf[0]?.unreadable&&bodyGets<FEED_WINDOW){
-   const event=await readStoredEvent(env,legacyBuf[0].key);
+  for(const item of legacyBuf){
+   if(!item.unreadable)continue;
+   if(bodyGets>=FEED_WINDOW)break;
+   const event=await readStoredEvent(env,item.key);
    bodyGets++;
    if(!event)throw feedFault('event_payload_unreadable');
-   legacyBuf[0].unreadable=false;
-   legacyBuf[0].id=event.id==null?'':String(event.id);
-   legacyBuf[0].time=feedStamp(event.at);
-   legacyBuf[0].event=event;
+   item.unreadable=false;
+   item.id=event.id==null?'':String(event.id);
+   item.time=feedStamp(event.at);
+   item.event=event;
   }
   const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))],head);
   while(emitted.length<FEED_WINDOW){
