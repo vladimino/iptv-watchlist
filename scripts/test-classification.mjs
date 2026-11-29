@@ -1618,6 +1618,9 @@ export const FILES={
  "prediction-batch-start-budget.mjs": {
   "suite": "core"
  },
+ "prediction-queue-catalog-projection.mjs": {
+  "suite": "core"
+ },
  "prediction-batch-start-parity-lib.mjs": {
   "suite": "core"
  },
