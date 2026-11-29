@@ -28,16 +28,16 @@ const KEYS=['a|2001','b|2002','c|2003','d|2004'];
 const CHECKED='2026-11-20T10:00:00.000Z';
 const rejects=(promise,pattern)=>assert.rejects(promise,error=>{assert.match(String(error.code||error.message),pattern,String(error.stack||error));return true;});
 
-async function world(){
+async function world(extra=0,role='epg'){
  const file=path.join(root,'w-'+(databases++)+'.sqlite');
  const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
  if(result.status!==0)throw new Error(result.stderr||'migration failed');
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
- const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});
+ const taken=await Authority.acquireLease(env,{programmeRunId:null,role});
  env.discoveryLease=taken.lease;
  await Authority.ingestLedger(env,{programmeRunId:RUN,handoff:true,lease:taken.lease,items:(async function*(){
-  for(const [index,key] of KEYS.entries())yield {key,title:key.split('|')[0].toUpperCase(),normalizedTitle:key.split('|')[0],year:Number(key.split('|')[1]),durations:[100],duration:100,
+  for(const [index,key] of [...KEYS,...Array.from({length:extra},(_,n)=>'x'+n+'|2005')].entries())yield {key,title:key.split('|')[0].toUpperCase(),normalizedTitle:key.split('|')[0],year:Number(key.split('|')[1]),durations:[100],duration:100,
    shows:[{channelId:'c'+index,channel:'C'+index,start:START+index*4*3600000,end:START+index*4*3600000+100*MIN}],seenInLatestSnapshot:true,lastAiring:START};
  })()});
  return {file,env,lease:taken.lease};
@@ -362,6 +362,165 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
  const gen=await generationOf(w,'discovery_decision');
  const orphan=await batch(w.file,[[WITNESS,['open','transfer','1','open','','discovery_decision',gen,'open',null,null,null]]]);
  assert.equal(orphan.ok,false);assert.equal(witnesses(w.file),0);
+}
+
+// ===== 10. liveness: every compatible transfer opener works with E2a active (the actual entrypoints, not bare SQL) =====
+const ledgerItem=(key,index)=>({key,title:'T '+key,normalizedTitle:'t '+key,year:2001,durations:[100],duration:100,shows:[{channelId:'c',channel:'C',start:START+index*4*3600000,end:START+index*4*3600000+100*MIN},{channelId:'d',channel:'D',start:START+index*4*3600000+5*MIN,end:START+index*4*3600000+110*MIN}],seenInLatestSnapshot:true,lastAiring:START});
+const asEntries=list=>list.map((key,index)=>({item:ledgerItem(key,index),bytes:JSON.stringify(ledgerItem(key,0)).length+1}));
+const feed=list=>(async function*(){for(const [index,key] of list.entries())yield ledgerItem(key,index);})();
+const transferRow=file=>sql(file,'SELECT state,batches FROM discovery_transfer WHERE id=1')[0];
+const scoreItems=n=>({items:Object.fromEntries(Array.from({length:n},(_,i)=>['s'+i,{observationKey:'s'+i,outcome:'resolved',reason:'r',payload:i}]))});
+const filmsOf=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['tmdb_'+(500+i),{id:'tmdb_'+(500+i),tmdbId:String(500+i),canonicalIdentity:'tmdb:'+(500+i),title:'F'+i}]));
+const segmentItems=Array.from({length:30},(_,i)=>({key:'arch-'+i,title:'A'+i,normalizedTitle:'a'+i,year:2000,durations:[80],shows:[{channelId:'c',start:i}]}));
+
+// The archive segment import is admitted by the EPG priority predicate (a published day, the database clock). A frozen Madrid clock and the published pointer make that predicate deterministic, as in tests/epg-priority-gate.mjs.
+const DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const FROZEN=Date.UTC(2026,10,13,11,0,0);
+async function segmentFixture(target,extraRewrite=text=>text){
+ const w=await world();
+ await setWriter(w.env,'discovery_decision',target);
+ await Authority.releaseLease(w.env,w.lease);
+ sql(w.file,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='run-j', madrid_run_key='2026-11-12', finalized_run_id='run-j' WHERE id=1;UPDATE discovery_authority SET published_programme_run_id='run-j' WHERE id=1;UPDATE discovery_epg_priority SET state='clear' WHERE id=1");
+ const envOf=rewrite=>({DB:d1Standin(w.file,{rewrite:text=>rewrite(text.split(DB_NOW).join('('+String(FROZEN)+')'))}),BUCKET:new MemoryBucket(),discoveryLease:null});
+ return {w,env:envOf(extraRewrite),envOf};
+}
+const frozenClock=async fn=>{const real=Date.now;Date.now=()=>FROZEN;try{return await fn();}finally{Date.now=real;}};
+const takeover=async(w)=>{
+ sql(w.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');
+ const env={...w.env};
+ const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});
+ assert.ok(taken.lease,'a new lease is taken over the expired one');
+ return {...w,env:{...env,discoveryLease:taken.lease},lease:taken.lease};
+};
+for(const target of ['pending','on']){
+ const w=await world();
+ await setWriter(w.env,'discovery_decision',target);
+ const list=Array.from({length:6},(_,i)=>'i'+i+'|2006');
+ const state=()=>transferRow(w.file).state;
+ // the inline EPG seal (handoff) and the resumable seal job
+ await Authority.ingestLedger(w.env,{programmeRunId:'run-i',handoff:true,lease:w.lease,items:feed(list)});
+ assert.equal(state(),'committed',target+': inline seal');
+ assert.equal(count(w.file,"SELECT COUNT(*) FROM discovery_observation WHERE source_key='active' AND residence='active'"),list.length);
+ const job=Authority.sealBegin(w.env,{programmeRunId:'run-j',jobId:'job-1',sourceKey:'k',itemTotal:list.length,lease:w.lease});
+ const begun=await job;assert.equal(begun.resumed,false,target+': seal job opens');
+ assert.equal(state(),'loading');
+ const written=await Authority.sealWrite(w.env,{jobId:'job-1',expectedCursor:0,items:asEntries(list.slice(0,3)),lease:w.lease});
+ assert.equal(written.cursorItems,3);
+ // a killed worker: the next compatible lease resumes the same job (no owner reset, no opener) and finishes it
+ const next=await takeover(w);
+ const resumed=await Authority.sealBegin(next.env,{programmeRunId:'run-j',jobId:'job-1',sourceKey:'k',itemTotal:list.length,lease:next.lease});
+ assert.equal(resumed.resumed,true,target+': resume needs no opening witness');
+ await Authority.sealWrite(next.env,{jobId:'job-1',expectedCursor:3,items:asEntries(list.slice(3)),lease:next.lease});
+ let done;do{done=await Authority.sealArchive(next.env,{jobId:'job-1',lease:next.lease,limit:4});}while(!done.committed);
+ assert.equal(state(),'committed',target+': seal job done');
+ assert.equal(witnesses(w.file),0);
+ // catalog replace, then with the resolver origin, then multi-batch scores
+ await Authority.replaceCatalog(next.env,filmsOf(3),{lease:next.lease});
+ assert.equal(state(),'committed',target+': catalog');
+ await Authority.replaceCatalog(next.env,filmsOf(4),{lease:next.lease,admission:{origin:'resolver',programmeRunId:'run-j'}});
+ assert.equal(state(),'committed',target+': resolver catalog');
+ assert.equal(count(w.file,"SELECT COUNT(*) FROM discovery_admission WHERE state='current'"),4);
+ const batchesBefore=transferRow(w.file).batches;
+ await Authority.routeWrite(next.env,'epg/discovery-score-preview.json',scoreItems(45),{lease:next.lease});
+ assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_score'),45,target+': multi-batch scores');
+ assert.ok(transferRow(w.file).batches>batchesBefore+1&&state()==='committed');
+ assert.equal(witnesses(w.file),0);
+ // an archive segment import (a non-EPG lease holder, as the existing segment fixture)
+ const sha=await Authority.segmentContentSha(segmentItems);
+ const sw=await segmentFixture(target);
+ await frozenClock(()=>Authority.importSegment(sw.env,{sourceKey:'archive:seg-1',programmeRunId:'run-j',contentSha256:sha,items:segmentItems,r2Key:'epg/archive/seg-1.json'}));
+ assert.equal(count(sw.w.file,"SELECT COUNT(*) FROM discovery_observation WHERE source_key='archive:seg-1'"),30,target+': segment import');
+ assert.equal(transferRow(sw.w.file).state,'committed');assert.equal(witnesses(sw.w.file),0);
+}
+
+// ===== 11. an OLD refused opener leaves nothing behind and the next compatible lease works (no owner reset, no planned pause) =====
+{
+ const snapshot=file=>JSON.stringify([transferRow(file),...['discovery_observation','discovery_observation_show','discovery_score','discovery_admission','discovery_decision','discovery_decision_history','discovery_seal','identity_evidence_commit_witness'].map(t=>count(file,'SELECT COUNT(*) FROM '+t)),sql(file,'SELECT generation FROM discovery_authority WHERE id=1')[0],sql(file,'SELECT state,phase FROM discovery_transfer, discovery_seal')[0]]);
+ const openers={
+  inline:(env,l)=>Authority.ingestLedger(env,{programmeRunId:'run-o',handoff:true,lease:l,items:feed(['o0|2007','o1|2007'])}),
+  sealJob:(env,l)=>Authority.sealBegin(env,{programmeRunId:'run-o',jobId:'job-o',sourceKey:'k',itemTotal:2,lease:l}),
+  catalog:(env,l)=>Authority.replaceCatalog(env,filmsOf(3),{lease:l}),
+  scores:(env,l)=>Authority.routeWrite(env,'epg/discovery-score-preview.json',scoreItems(45),{lease:l}),
+  segment:(env)=>frozenClock(()=>Authority.importSegment(env,{sourceKey:'archive:seg-9',programmeRunId:'run-j',contentSha256:segmentSha,items:segmentItems,r2Key:'epg/archive/seg-9.json'})),
+ };
+ var segmentSha=await Authority.segmentContentSha(segmentItems);
+ for(const target of ['pending','on'])for(const [name,run] of Object.entries(openers)){
+  const fixture=name==='segment'?await segmentFixture(target):null;
+  const w=fixture?fixture.w:await world();
+  if(!fixture)await setWriter(w.env,'discovery_decision',target);
+  const before=snapshot(w.file);
+  const older=fixture?fixture.envOf(olderBatch):{...w.env,DB:d1Standin(w.file,{rewrite:olderBatch})};
+  const refused=await run(older,w.lease).then(()=>null,error=>error);
+  assert.ok(refused,target+' '+name+': the old opener is refused');
+  assert.match(String(refused.cause?.message||'')+String(refused.message),MISSING,target+' '+name+': refused by the fence, for no other reason');
+  assert.equal(snapshot(w.file),before,target+' '+name+': a refused opening leaves no partial change (transfer, ledger, scores, catalog, seal, history)');
+  // existing retry/takeover: a new compatible lease over the expired one succeeds
+  const next=fixture?{env:fixture.env,lease:null}:await takeover(w);
+  await run(next.env,next.lease);
+  assert.equal(transferRow(w.file).state,name==='sealJob'?'loading':'committed',target+' '+name+': the compatible retry works');
+  assert.equal(witnesses(w.file),0);
+ }
+}
+
+// ===== 12. a compatible document load: an earlier data batch committed, a later one is DEFINITELY refused; a lost response is never released; a stranger epoch is never released =====
+{
+ const manyKeys=Array.from({length:12},(_,n)=>'x'+n+'|2005');
+ const document=(env,lease,keys)=>Authority.routeWrite(env,'epg/discovery-resolution.json',Object.fromEntries(keys.map((k,i)=>[k,detail({tmdbId:String(700+i),filmId:'tmdb_'+(700+i)})])),{lease});
+ const hist=file=>history(file);
+ for(const target of ['pending','on']){
+  // definite refusal at the 2nd data batch -> released to idle, the committed whole decisions stay consistent, the retry completes
+  const w=await world(12);
+  await setWriter(w.env,'discovery_decision',target);
+  const stripAfter={on:false,seen:0};
+  const refusing={...w.env,DB:d1Standin(w.file,{rewrite:text=>stripAfter.on?olderBatch(text):text,onBatch:async b=>{if(b.some(x=>/INSERT INTO discovery_decision_history/.test(x.text))&&++stripAfter.seen===1)stripAfter.on=true;}})};
+  await rejects(document(refusing,w.lease,manyKeys),/discovery_/);
+  const decided=count(w.file,'SELECT COUNT(*) FROM discovery_decision');
+  assert.ok(decided>0&&decided<manyKeys.length,target+': an earlier data batch committed ('+decided+' decisions) and a later one was refused');
+  assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision_history'),decided,target+': history and decisions committed together');
+  assert.equal(count(w.file,'SELECT COUNT(*) FROM film_identity_evidence'),decided,target+': so did the evidence rows');
+  assert.equal(transferRow(w.file).state,'idle',target+': the definite refusal released this load');
+  assert.equal(witnesses(w.file),0);
+  await document(w.env,w.lease,manyKeys);
+  assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision'),manyKeys.length,target+': the retry completes the document');
+  assert.equal(transferRow(w.file).state,'committed');
+ }
+ // a lost response (the outcome of the batch is unknown): never released
+ {
+  const w=await world(12);
+  await setWriter(w.env,'discovery_decision','pending');
+  let data=0;
+  const base=d1Standin(w.file);
+  const lossy={...w.env,DB:{...base,prepare:base.prepare,batch:async statements=>{const out=await base.batch(statements);if(statements.some(x=>/INSERT INTO discovery_decision_history/.test(x.text))&&++data===2)throw new Error('D1_ERROR: network connection lost');return out;}}};
+  await rejects(document(lossy,w.lease,manyKeys),/discovery_/);
+  assert.equal(transferRow(w.file).state,'loading','an unproven outcome is not released');
+ }
+ // the release is pinned to its own epoch: another batch counter value (a different load) is never touched
+ {
+  const w=await world(12);
+  await setWriter(w.env,'discovery_decision','pending');
+  const state={on:false,seen:0};
+  const racing={...w.env,DB:d1Standin(w.file,{rewrite:text=>state.on?olderBatch(text):text,onBatch:async b=>{if(b.some(x=>/INSERT INTO discovery_decision_history/.test(x.text))){state.seen++;if(state.seen===1)state.on=true;if(state.seen===2)sql(w.file,'UPDATE discovery_transfer SET batches=batches+5 WHERE id=1');}}})};
+  await rejects(document(racing,w.lease,manyKeys),/discovery_/);
+  assert.equal(transferRow(w.file).state,'loading','a transfer with another epoch is not released by this load');
+ }
+ // observed maximum effects per batch under the cap on a multi-effect document, and an orphan + unrelated write at COMMIT
+ {
+  const w=await world(12);
+  await setWriter(w.env,'discovery_decision','pending');
+  const sizes=[];
+  const watching={...w.env,DB:d1Standin(w.file,{onBatch:async b=>{if(b.some(x=>/INSERT INTO discovery_decision_history/.test(x.text)))sizes.push([b.length,b.filter(x=>/^INSERT INTO identity_evidence_commit_witness/.test(x.text)).length]);}})};
+  await document(watching,w.lease,manyKeys);
+  const max=Math.max(...sizes.map(x=>x[0])),effects=Math.max(...sizes.map(x=>x[1]));
+  console.log('multi-effect document: batches',sizes.length,'max statements',max,'max effects (witnesses) per batch',effects,'cap',Authority.STATEMENT_CAP);
+  assert.ok(max<=Authority.STATEMENT_CAP&&sizes.length>1&&effects>=3);
+  // a batch with an unrelated write plus an orphan witness (no guarded statement): the whole batch fails at COMMIT, the unrelated write rolls back too
+  const gen=await generationOf(w,'discovery_decision');
+  const before=count(w.file,'SELECT COUNT(*) FROM discovery_decision');
+  const out=await batch(w.file,[["UPDATE discovery_transfer SET batches=batches+1 WHERE id=1"],[WITNESS,['history','z|1','1','resolver_chunk','{}','discovery_decision',gen,'exempt','ineligible',null,null]]]);
+  assert.equal(out.ok,false);assert.doesNotMatch(out.message,MISSING,'a COMMIT-time failure, not the trigger abort');
+  assert.equal(witnesses(w.file),0);assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision'),before);
+  assert.equal(transferRow(w.file).state,'committed');
+ }
 }
 
 console.log('identity evidence commit fence ok');

@@ -40,6 +40,10 @@ An older invocation that opened a decision load and was then refused at its data
 | E2b claim, schema without control tables | 19 rooted / 18 rootless | |
 | E2b claim, full 0056, off/pending/on | 22 rooted / 20 rootless | cap 60; identical across writer states |
 
+| E2a multi-effect document (12 decisions, offline) | 34 max, 3 batches | max 4 effects (witness inserts) per batch; cap 40; a batch holding an orphan witness plus an unrelated write fails whole at COMMIT (not the trigger abort) |
+
+Liveness and refusal on the actual entrypoints with E2a `pending` and `on` (sections 10-12 of `tests/identity-evidence-commit-fence.mjs`): inline EPG seal, seal job with resume under a new lease, `replaceCatalog` (also with the resolver origin), multi-batch scores and archive segment import complete normally; an older (witness-less) opener of each is refused whole at its opening batch, leaves no partial change and the next compatible lease succeeds. Retry is the existing platform step retry or the next scheduled attempt; this change adds no failure budget. A compatible document load whose earlier data batch committed and a later one is definitely refused is released to `idle` (committed decisions, history and evidence agree); a lost response and a transfer with another epoch are never released.
+
 Tests: `tests/identity-evidence-commit-fence.mjs`, `tests/identity-evidence-fence-paths.mjs` (code-derived enumeration of history, `film_external_id` and transfer-opener sites against the trigger lists), `tests/discovery-owner-evidence.mjs` and `tests/identity-evidence-claim-bridge.mjs` (old-shaped writers refused in `pending` and `on`, then natural recovery).
 
 ## Not done (owner-gated)

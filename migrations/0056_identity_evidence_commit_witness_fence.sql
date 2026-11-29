@@ -4,7 +4,7 @@
 --     no hash function), and `identity_evidence_commit_guard`, an EMPTY table. A witness carries `unconsumed = 1 REFERENCES identity_evidence_commit_guard (id) DEFERRABLE INITIALLY
 --     DEFERRED`, so a witness row ALWAYS violates a deferred foreign key and the violation is checked AT COMMIT: a transaction (a D1 batch) that ends holding any witness fails and
 --     rolls back whole. The witness is therefore empty outside a transaction; it is not a second ledger and it is not a queue.
---  2. The two boundary triggers, each INERT while the writer of its boundary is `off` or absent (the control row is the only input):
+--  2. The three boundary triggers (history insert, bridge claim insert, transfer opening), each INERT while the writer of its boundary is `off` or absent (the control row is the only input):
 --     - `discovery_decision_history_commit_fence`, BEFORE INSERT on `discovery_decision_history`, routed by its `writer` column to the control writer it belongs to
 --       (`resolver_chunk` -> `discovery_decision`; `owner`, `discovery_identity_correct`, `discovery_identity_revoke`, `discovery_reconsider` -> `discovery_owner`). The history writers
 --       `catalog_policy_exclude` (it states no identity, ADR 0215 decision 5) and `import` (the historical R2 copy, never written by a Worker path) are deliberately NOT gated.
@@ -217,5 +217,5 @@ END;
 
 UPDATE schema_contract
 SET version = 56,
-    note = 'Schema v56: the commit-time compatibility fence of the three identity evidence writers (identity_evidence_commit_witness, two boundary triggers, the activation gate, ADR 0227). No data change, every writer stays off. Version 56 follows a complete version 55.'
+    note = 'Schema v56: the commit-time compatibility fence of the three identity evidence writers (identity_evidence_commit_witness, three boundary triggers, the activation gate, ADR 0227). No data change, every writer stays off. Version 56 follows a complete version 55.'
 WHERE id = 1 AND version = 55;
