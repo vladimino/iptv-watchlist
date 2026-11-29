@@ -96,6 +96,8 @@ Owned initial starts take 17.0 to 88.8 s with identical operation counts (46 R2 
 
 Measured operations across all 293 night step lines (HTTP 200 and not), per successful result (65): 65 R2 calls, 129 D1 queries, 244 D1 statements, about 94,000 D1 rows read, 98 D1 rows written and about 1.07 MB read from and 0.06 MB written to R2. These are counts and byte volumes from the lines, not billing. The lines do carry R2 classes and verbs (293 lines, 16 flagged truncated, class operation sum 4,234 equal to the line `r2.n` sum): `get` 1,197 (diagnostics 496, `film_other` 588, `profile_version` 113), `put` 1,840 (`lease` 529, `diagnostics` 367, `run` 339, `film_other` 256, `run_latest` 169, `film_state` 128, `queue` 39, `events` 13), `list` 13, plus 1,184 `body` consumptions that count as calls in `r2.n` but are not storage API operations; no `head` or `delete`. Excluding body consumption that is 3,050 storage operations over 65 results, about 18.4 gets, 28.3 puts and 0.2 lists per result; by R2's published operation classes puts and lists fall in class A (1,853) and gets in class B (1,197). D1 `rowsRead` and `rowsWritten` are per-line sums from the same lines. Billed units, free allowances and the account's current usage are not in the lines, so no charge is estimated and billing stays OPEN.
 
+Scope note (owner, 29 Nov): AIR-591 accepts the auxiliary-state migration, not research, prompt or model quality, which another coordinator owns. The quality observations below are descriptive, non-causal and non-gating; they are not a migration acceptance criterion and are not to be expanded here.
+
 Quality (stored `confidenceAssessment`, the contract of `docs/reference/domain/prediction-confidence.md`; all assessments have status `evidenced`):
 
 | Cohort | n | high | medium | low |
@@ -135,7 +137,7 @@ Concrete key dimensions are 49.7% of applicable ones in the evening and 60.2% at
 | Lineage of the 25 recalculations | PASS for the time-joined replaced versions listed; display fields not compared |
 | Runs left without a manifest | Correlated with the memory-limit error at the initial start; causal phase, allocation and older runs OPEN; tracked in AIR-630 |
 | Raw bytes, submitted-payload equality, the 142 historical identities | OPEN, unchanged (no frozen inventory available, no credential created) |
-| Research-access and coverage quality readback | Done for the 12 complete night and 8 complete evening runs (caller-reported projection, confounded across prompts); the 5 results of the raw-running run OPEN |
+| Descriptive quality observations (access projection, coverage) | Retained as non-causal and non-gating; outside AIR-591 acceptance, owned by another coordinator |
 | Billing, lease headroom, accuracy against ratings; owner acceptance; retirement | OPEN, owner-gated |
 
 No acceptance is implied and no production data was changed.
