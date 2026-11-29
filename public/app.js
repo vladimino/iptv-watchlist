@@ -3103,45 +3103,50 @@ function pumpToasts(){
 }
 function validToastEvent(event){return !!event&&typeof event==='object'&&typeof event.id==='string'&&event.id!==''&&typeof event.type==='string';}
 // Everything below `toastPlan` only READS; loadEvents commits journal state first and toast state last, so a failed read changes nothing.
-// A first page that shares no seen id means more events arrived than one page holds. The older pages are then read through the same cursor, in order, and the scan stops at the
-// first seen id: that id and everything after it is archive, never new. The scan reads at most TOAST_GAP_MAX_PAGES pages per refresh; when it ends before reaching a seen id
-// `toastPendingCursor` keeps the place and the next refresh (ordinary or not) continues from it, so a long gap is delivered over several refreshes instead of being dropped.
-let toastPendingCursor=null;
-async function toastScan(events,cursor,signal){
- const found=[];let pages=0;
+// A first page that shares no seen id means more events arrived than one page holds. The older pages are then read through the same cursor, in order, and a scan stops at the
+// first seen id: that record and everything after it is archive, never new. One refresh reads at most TOAST_GAP_MAX_PAGES pages in total; a scan that ends before its boundary
+// leaves its cursor in `toastPending` (newest gap first), and the next refresh, ordinary or not, continues them in that order, so a long gap, or several, are delivered over
+// several refreshes instead of being dropped. Journal paging and type search only observe the archive: they never mark a record as seen, so they cannot hide a pending gap.
+let toastPending=[];
+async function toastScan(events,cursor,budget,signal){
+ const found=[];
  for(;;){
   for(const event of events){
    if(validToastEvent(event)&&toastSeen.has(event.id))return {events:found,pending:null};
    found.push(event);
   }
-  pages++;
   if(!cursor)return {events:found,pending:null};
-  if(pages>=TOAST_GAP_MAX_PAGES)return {events:found,pending:cursor};
+  if(budget.left<=0)return {events:found,pending:cursor};
+  budget.left--;
   const response=await fetch('/api/events?cursor='+encodeURIComponent(cursor),signal?{signal}:undefined);
   if(!response.ok)throw new Error();
   const next=await response.json();
   if(!next||!Array.isArray(next.events))throw new Error();
-  events=next.events.filter(e=>e&&typeof e==='object');cursor=next.cursor;
+  events=next.events.filter(validEventRecord);cursor=next.cursor;
  }
 }
 async function toastPlan(data,more,signal){
- if(more)return {events:data.events,pending:toastPendingCursor};
- if(!toastBaselined)return {events:data.events,pending:null};
+ if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending};
+ const budget={left:TOAST_GAP_MAX_PAGES-1},events=[],pending=[];
  const noSeen=data.cursor&&data.events.length&&!data.events.some(e=>validToastEvent(e)&&toastSeen.has(e.id));
- if(noSeen){const scan=await toastScan(data.events,data.cursor,signal);return {events:scan.events,pending:scan.pending};}
- if(toastPendingCursor){const scan=await toastScan([],toastPendingCursor,signal);return {events:[...data.events,...scan.events],pending:scan.pending};}
- return {events:data.events,pending:null};
+ if(noSeen){const scan=await toastScan(data.events,data.cursor,budget,signal);events.push(...scan.events);if(scan.pending)pending.push(scan.pending);}
+ else events.push(...data.events);
+ for(const cursor of toastPending){
+  const scan=await toastScan([],cursor,budget,signal);
+  events.push(...scan.events);if(scan.pending)pending.push(scan.pending);
+ }
+ return {events,pending};
 }
-function noteEventsForToasts(events,more){
+function validEventRecord(e){return !!e&&typeof e==='object'&&typeof e.id==='string'&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at));}
+function noteEventsForToasts(events){
  const fresh=[];
  for(const event of events){
   if(!validToastEvent(event)||toastSeen.has(event.id))continue;
   toastSeen.add(event.id);
-  if(toastBaselined&&!more&&KNOWN_EVENT_TYPES.has(event.type))fresh.push(event);
+  if(toastBaselined&&KNOWN_EVENT_TYPES.has(event.type))fresh.push(event);
  }
- if(!more)toastBaselined=true;
- const time=e=>{const t=Date.parse(e.at);return Number.isFinite(t)?t:0;};
- fresh.sort((a,b)=>time(a)-time(b)||a.id.localeCompare(b.id));
+ toastBaselined=true;
+ fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.id.localeCompare(b.id));
  toastQueue.push(...fresh);
  if(fresh.length)pumpToasts();
 }
@@ -3157,7 +3162,7 @@ async function loadEvents(more=false,options={}){
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.events))throw new Error();
-  data.events=data.events.filter(e=>e&&typeof e==='object'&&typeof e.id==='string');
+  data.events=data.events.filter(validEventRecord);
   const plan=await toastPlan(data,more,options.signal);
   // AIR-538: a background refresh of the first page that shares no event with what is already loaded means more events arrived than one page holds (a sleeping
   // tab, a busy hour). Merging it would leave the events between the new page and the old list in no page the cursor will ever visit, so the list restarts from
@@ -3166,7 +3171,7 @@ async function loadEvents(more=false,options={}){
   const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
   for(const event of data.events)loadedEvents.set(event.id,event);
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
-  try{noteEventsForToasts(plan.events,more);toastPendingCursor=plan.pending;}catch{}
+  if(!more)try{noteEventsForToasts(plan.events);toastPending=plan.pending;}catch{}
   if(more&&cursor){
    // A cursor that was already requested, or that comes back unchanged, is not progress: the scroll stops and offers the retry. The type search keeps its own check.
    eventPaging.seen.add(cursor);

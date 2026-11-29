@@ -29,8 +29,9 @@ const ctx = {
 };
 let renders = 0;
 vm.createContext(ctx);
-vm.runInContext(production + '\n' + block + '\nthis.api={loadEvents,toastQueue,toastActive,eventToastDetail,pending:()=>toastPendingCursor,seen:toastSeen};', ctx);
-const {loadEvents, toastQueue, toastActive, eventToastDetail, pending, seen} = ctx.api;
+vm.runInContext(production + '\n' + block + '\nthis.api={loadEvents,toastQueue,toastActive,eventToastDetail,pending:()=>[...toastPending],seen:toastSeen};', ctx);
+const {loadEvents, toastQueue, toastActive, eventToastDetail, seen} = ctx.api;
+const pending = () => Array.from(ctx.api.pending());
 const advance = ms => {now += ms; for (const [id, t] of [...timers]) if (t.at <= now) {timers.delete(id); t.f();}};
 const ev = (id, at, type = 'epg', extra = {}) => ({id, at: new Date(at).toISOString(), type, ...extra});
 const page = (events, cursor = null) => ({events, cursor});
@@ -64,17 +65,18 @@ assert.equal(region.children.length, 2, 'dedup survives a loadedEvents reset');
 // Older pages and malformed records never toast and never poison the queue or dedup.
 script = [page([ev('old1', 5), ev('old2', 4)])]; ctx.eventCursor = 'k'; await loadEvents(true, {});
 assert.equal(region.children.length, 2, 'older page is silent');
-await refresh(page([{id: '', type: 'epg'}, {type: 'epg', at: 'x'}, {id: 'nt', type: 'epg', at: 'not a date'}, {id: 'u', type: 'mystery', at: new Date(9000).toISOString()}, null, ev('d', 3000, 'started')]));
-assert.equal(region.children.length, 3, 'a known type with a bad timestamp still shows; unknown, empty id and null do not');
-await refresh(page([{id: 'nt', type: 'epg'}, ev('d', 3000)]));
-assert.equal(region.children.length, 3, 'the malformed id was recorded once');
+assert.equal(await refresh(page([{id: '', type: 'epg', at: new Date(8000).toISOString()}, {type: 'epg', at: 'x'}, {id: 'nt', type: 'epg', at: 'not a date'}, {id: 'na', type: 'epg'}, {id: 'u', type: 'mystery', at: new Date(9000).toISOString()}, null, ev('d', 3000, 'started')])), true, 'malformed records never fail the refresh');
+assert.equal(region.children.length, 2, 'invalid timestamp, missing id, null and unknown type do not toast');
+assert.ok(!ctx.loadedEvents.has('nt') && !ctx.loadedEvents.has('na') && !seen.has('nt'), 'and never reach the journal or the dedup set')
+await refresh(page([{id: 'nt', type: 'epg', at: 'x'}, ev('d', 3000)]));
+assert.equal(region.children.length, 2);
 assert.equal(toastQueue.length, 0);
 
 // Timers: independent 10 s, click closes one, Escape closes one.
-advance(9999); assert.equal(region.children.length, 3);
-region.children[0].click(); assert.equal(region.children.length, 2);
-region.children[0].keydown({key: 'Enter'}); assert.equal(region.children.length, 2);
-region.children[0].keydown({key: 'Escape'}); assert.equal(region.children.length, 1);
+advance(9999); assert.equal(region.children.length, 2);
+region.children[0].click(); assert.equal(region.children.length, 1);
+region.children[0].keydown({key: 'Enter'}); assert.equal(region.children.length, 1);
+region.children[0].keydown({key: 'Escape'}); assert.equal(region.children.length, 0);
 advance(10000); assert.equal(region.children.length, 0);
 assert.equal(timers.size, 0, 'no timers left'); assert.equal(toastActive.size, 0);
 
@@ -131,16 +133,47 @@ advance(10000);
   script = [page(pages[0], 'p1'), page(pages[1], 'p2'), page(pages[2], 'p3'), page(pages[3], 'p4'), page(pages[4], 'p5')];
   assert.equal(await loadEvents(false, {quiet: true}), true);
   assert.equal(requests.length, 5, 'first page plus four more');
-  assert.equal(pending(), 'p5', 'the unread gap keeps its place');
+  assert.deepEqual(pending(), ['p5'], 'the unread gap keeps its place');
   assert.equal(seen.size - seenBefore, 10);
   requests.length = 0;
   script = [page(pages[0], 'p1'), page(pages[5], 'p6'), page(pages[6], 'p7'), page([ev('e', 10000), ev('archive-1', 5)], null)];
   assert.equal(await loadEvents(false, {quiet: true}), true);
   assert.deepEqual(requests, ['/api/events', '/api/events?cursor=p5', '/api/events?cursor=p6', '/api/events?cursor=p7']);
-  assert.equal(pending(), null, 'the gap is closed');
+  assert.deepEqual(pending(), [], 'the gap is closed');
   assert.equal(seen.size - seenBefore, 14, 'all fourteen delivered, no more');
   assert.ok(!seen.has('archive-1'), 'the archive after the boundary is not delivered');
   toastQueue.length = 0; for (let i = 0; i < 6; i++) advance(10000);
+}
+
+// Two interleavings of a pending gap (pages of 20 under the Worker limit, scaled to pages of 2).
+{
+  const mk = (tag, n) => ev(tag + n, 300000 + n);
+  const chain = (tag, from, to) => { const out = []; for (let n = from; n > to; n -= 2) out.push([mk(tag, n), mk(tag, n - 1)]); return out; };
+  // (a) a second burst arrives while the first gap is still pending: both gaps are delivered.
+  const first = chain('r', 14, 0);                        // r14..r1 -> 7 pages, one refresh reads five
+  script = [page(first[0], 'r1'), page(first[1], 'r2'), page(first[2], 'r3'), page(first[3], 'r4'), page(first[4], 'r5')];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), ['r5']);
+  const second = chain('s', 40, 36);                      // s40..s37 arrived meanwhile, then the page we already handled
+  script = [page(second[0], 's1'), page(second[1], 's2'), page(first[0], 'r1'), page(first[5], 'r6'), page(first[6], null)];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), [], 'the older gap was not replaced by the newer one');
+  for (let n = 14; n >= 1; n--) assert.ok(seen.has('r' + n), 'r' + n + ' delivered');
+  for (const id of ['s40', 's39', 's38', 's37']) assert.ok(seen.has(id), id + ' delivered');
+  toastQueue.length = 0; for (let i = 0; i < 12; i++) advance(10000);
+  // (b) journal paging reaches into a pending gap: observing is not notifying.
+  const third = chain('t', 14, 0);
+  script = [page(third[0], 't1'), page(third[1], 't2'), page(third[2], 't3'), page(third[3], 't4'), page(third[4], 't5')];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), ['t5']);
+  script = [page(third[5], 't6')]; ctx.eventCursor = 't5'; await loadEvents(true, {});
+  assert.ok(!seen.has('t4') && !seen.has('t2'), 'paging marks nothing as seen');
+  assert.ok(ctx.loadedEvents.has('t4'), 'the journal still shows the page it was given');
+  script = [page(third[0], 't1'), page(third[5], 't6'), page(third[6], null)];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), []);
+  for (let n = 14; n >= 1; n--) assert.ok(seen.has('t' + n), 't' + n + ' delivered despite the paging');
+  toastQueue.length = 0; for (let i = 0; i < 12; i++) advance(10000);
 }
 
 // A failed gap read changes nothing: journal, cursor, render and dedup stay; the retry delivers.
