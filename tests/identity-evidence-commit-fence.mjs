@@ -83,7 +83,7 @@ const MISSING=/identity_evidence_commit_witness_missing/;
  assert.equal(defs.ready,true);
  assert.deepEqual(defs.missing,[]);
  assert.deepEqual(defs.altered,[]);
- assert.equal(count(w.file,'SELECT COUNT(*) FROM identity_evidence_fence_pin'),4);
+ assert.equal(count(w.file,'SELECT COUNT(*) FROM identity_evidence_fence_pin'),5);
  assert.equal(count(w.file,"SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ("+FENCE_TRIGGERS.map(name=>"'"+name+"'").join(',')+')'),FENCE_TRIGGERS.length);
  assert.equal(count(w.file,"SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='"+FENCE_GATE_TRIGGER+"'"),1);
  assert.equal(count(w.file,'SELECT COUNT(*) FROM identity_evidence_commit_guard'),0,'the guard is always empty');
@@ -294,7 +294,7 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
   for(const table of ['discovery_decision','discovery_decision_history','film_identity_evidence'])assert.equal(count(w.file,'SELECT COUNT(*) FROM '+table),0,target+': '+table+' untouched');
   await rejects(Authority.routeWrite(w.env,'epg/discovery-resolution.json',{'a|2001':bad},{lease:w.lease}),/discovery_/);
   assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision'),0,target+': document path refused too');
-  sql(w.file,"UPDATE discovery_transfer SET state='idle' WHERE id=1");
+  assert.equal(sql(w.file,'SELECT state FROM discovery_transfer WHERE id=1')[0].state,'committed',target+': no transfer is left loading');
  }
  // off -> pending between plan and commit: the unplannable eligible write fails at commit, nothing is written.
  const race=await world();
@@ -313,7 +313,7 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
  assert.equal(count(unknown.file,'SELECT COUNT(*) FROM discovery_decision_history'),before);
 }
 
-// ===== 8. the document path: a data batch the database refuses must not strand the transfer `loading` =====
+// ===== 8. old-shaped transfer openers (ADR 0227 section 4): prevention at the OPENING, no recovery guess =====
 {
  const w=await world();
  await setWriter(w.env,'discovery_decision','pending');
@@ -321,13 +321,47 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
  await document(w.env,'a|2001',detail());
  assert.equal(history(w.file),1,'the compatible document write records its history row under pending');
  assert.equal(witnesses(w.file),0);
- const strip=olderBatch;
- const older={...w.env,DB:d1Standin(w.file,{rewrite:strip})};
- await rejects(document(older,'b|2002',detail({tmdbId:'604',filmId:'tmdb_604'})),/discovery_/);
- assert.equal(history(w.file),1,'the refused data batch wrote nothing');
- assert.equal(sql(w.file,'SELECT state FROM discovery_transfer WHERE id=1')[0].state,'idle','the transfer is released: no owner recovery is needed');
+ const transfer=()=>sql(w.file,'SELECT state,batches FROM discovery_transfer WHERE id=1')[0];
+ const settled=transfer();
+ // An older invocation (no witness statements, and no catch of the new code: the refusal happens at its OPENING batch) opens nothing.
+ const older={...w.env,DB:d1Standin(w.file,{rewrite:olderBatch})};
+ const refused=await document(older,'b|2002',detail({tmdbId:'604',filmId:'tmdb_604'})).then(()=>null,error=>error);
+ assert.ok(refused,'the older opener is refused');
+ assert.deepEqual(transfer(),settled,'the transfer is exactly as before: never loading, no batch counted');
+ assert.equal(history(w.file),1);assert.equal(witnesses(w.file),0);
+ // The next compatible entry is the natural one: it proceeds with no reset of any kind.
  await document(w.env,'b|2002',detail({tmdbId:'604',filmId:'tmdb_604'}));
- assert.equal(history(w.file),2,'the next compatible run proceeds');
+ assert.equal(history(w.file),2);
+ // The same holds for every other opener shape: the opening update itself is refused without a witness (catalog, scores, seal and segment openers share it).
+ for(const text of ["UPDATE discovery_transfer SET state='loading', batches=batches+1 WHERE id=1","UPDATE discovery_transfer SET state='loading', programme_run_id='x', batches=batches+1 WHERE id=1"]){
+  const out=await batch(w.file,[[text]]);
+  assert.equal(out.ok,false,text);assert.match(out.message,MISSING);
+  assert.equal(transfer().state,settled.state);
+ }
+ // A resumed loading transfer is not an opening (no witness needed, and none is orphaned): loading -> loading passes only after an authorised opening.
+}
+
+// ===== 9. activation never goes over an outstanding loading transfer; an old opener that won the race before the flip is not stranded by it =====
+{
+ const w=await world();
+ // The old opener commits `loading` BEFORE activation (writer off: no gate), then a partial data batch commits.
+ sql(w.file,"UPDATE discovery_transfer SET state='loading', batches=batches+1 WHERE id=1");
+ await rejects(setWriter(w.env,'discovery_decision','pending'),/identity_evidence_fence_transfer_loading|fence/);
+ assert.equal((await readWriter(w.env,'discovery_decision')).state,'off','activation is refused over a loading transfer');
+ // The gate is atomic with the change row: the other writers are not blocked by it.
+ await setWriter(w.env,'claim_alias_bridge','pending');
+ // Once the transfer is no longer loading (the old load finished, or the owner recovery ran), activation proceeds.
+ sql(w.file,"UPDATE discovery_transfer SET state='committed' WHERE id=1");
+ await setWriter(w.env,'discovery_decision','pending');
+ assert.equal((await readWriter(w.env,'discovery_decision')).state,'pending');
+ // After activation an old opener is refused at its opening update, so activation between open and data cannot create the stranded state.
+ const out=await batch(w.file,[["UPDATE discovery_transfer SET state='loading', batches=batches+1 WHERE id=1"]]);
+ assert.equal(out.ok,false);assert.match(out.message,MISSING);
+ assert.equal(sql(w.file,'SELECT state FROM discovery_transfer WHERE id=1')[0].state,'committed');
+ // An orphan open witness fails the batch at COMMIT and a compatible opening consumes its own.
+ const gen=await generationOf(w,'discovery_decision');
+ const orphan=await batch(w.file,[[WITNESS,['open','transfer','1','open','','discovery_decision',gen,'open',null,null,null]]]);
+ assert.equal(orphan.ok,false);assert.equal(witnesses(w.file),0);
 }
 
 console.log('identity evidence commit fence ok');

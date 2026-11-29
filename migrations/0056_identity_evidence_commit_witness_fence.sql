@@ -48,7 +48,8 @@ WHERE NOT (
   WHERE name IN (
    'identity_evidence_commit_guard', 'identity_evidence_commit_witness', 'identity_evidence_fence_pin',
    'discovery_decision_history_commit_fence', 'film_external_id_bridge_claim_commit_fence',
-   'identity_evidence_commit_witness_no_update', 'identity_evidence_commit_guard_no_insert', 'identity_evidence_writer_change_fence_gate'
+   'identity_evidence_commit_witness_no_update', 'identity_evidence_commit_guard_no_insert', 'identity_evidence_writer_change_fence_gate',
+   'discovery_transfer_open_commit_fence'
   )
  )
 );
@@ -60,29 +61,32 @@ CREATE TABLE identity_evidence_commit_guard (
 
 -- The effect tuple, in separate columns:
 --  history: ref1 = observation_key, ref2 = revision (decimal text), ref3 = the `discovery_decision_history.writer` value, payload = payload_json;
+--  open:    ref1 = 'transfer', ref2 = the `discovery_transfer.batches` value before the opening update (decimal text), ref3 = 'open', payload = '' (ADR 0227 section 4: the OPENING of a transfer is fenced while E2a records);
 --  claim:   ref1 = film_id, ref2 = the Letterboxd lid (`film_external_id.value`), ref3 = the `tmdb` of provenance_json, payload = ''.
 -- `writer` is the CONTROL writer that gates the effect. `control_generation` is that writer's control generation at the time the witness is written; the trigger compares it with the
 -- control row at the moment of the guarded statement. `mode = 'evidence'` names the evidence key(s) that must exist (`key1`, and `key2` only for an owner replacement, which writes the new
 -- row and the withdrawal of the superseded one); `mode = 'exempt'` names no key and carries one of the two closed reasons: `ineligible` (a history effect that states no checked identity)
 -- or `rootless` (a claim handed over without its page-check root, ADR 0215 decision 5). `duplicate` and `no_op` are not reasons: a valid duplicate names its existing key as proof.
 CREATE TABLE identity_evidence_commit_witness (
- effect_kind TEXT NOT NULL CHECK (effect_kind IN ('history', 'claim')),
+ effect_kind TEXT NOT NULL CHECK (effect_kind IN ('history', 'claim', 'open')),
  ref1 TEXT NOT NULL CHECK (length(ref1) BETWEEN 1 AND 500),
  ref2 TEXT NOT NULL CHECK (length(ref2) BETWEEN 1 AND 500),
  ref3 TEXT NOT NULL CHECK (length(ref3) BETWEEN 1 AND 500),
  payload TEXT NOT NULL,
  writer TEXT NOT NULL CHECK (writer IN ('discovery_decision', 'discovery_owner', 'claim_alias_bridge')),
  control_generation INTEGER NOT NULL CHECK (control_generation >= 1),
- mode TEXT NOT NULL CHECK (mode IN ('evidence', 'exempt')),
+ mode TEXT NOT NULL CHECK (mode IN ('evidence', 'exempt', 'open')),
  exempt_reason TEXT CHECK (exempt_reason IS NULL OR exempt_reason IN ('ineligible', 'rootless')),
  key1 TEXT CHECK (key1 IS NULL OR length(key1) = 64),
  key2 TEXT CHECK (key2 IS NULL OR length(key2) = 64),
  unconsumed INTEGER NOT NULL DEFAULT 1 CHECK (unconsumed = 1) REFERENCES identity_evidence_commit_guard (id) DEFERRABLE INITIALLY DEFERRED,
  PRIMARY KEY (effect_kind, ref1, ref2, ref3),
- CHECK ((mode = 'evidence' AND key1 IS NOT NULL AND exempt_reason IS NULL) OR (mode = 'exempt' AND key1 IS NULL AND key2 IS NULL AND exempt_reason IS NOT NULL)),
+ CHECK ((mode = 'evidence' AND key1 IS NOT NULL AND exempt_reason IS NULL) OR (mode = 'exempt' AND key1 IS NULL AND key2 IS NULL AND exempt_reason IS NOT NULL) OR (mode = 'open' AND key1 IS NULL AND key2 IS NULL AND exempt_reason IS NULL)),
+ CHECK ((effect_kind = 'open') = (mode = 'open')),
  CHECK (key2 IS NULL OR (key1 IS NOT NULL AND writer = 'discovery_owner')),
  CHECK ((effect_kind = 'history' AND writer IN ('discovery_decision', 'discovery_owner') AND (exempt_reason IS NULL OR exempt_reason = 'ineligible'))
-  OR (effect_kind = 'claim' AND writer = 'claim_alias_bridge' AND (exempt_reason IS NULL OR exempt_reason = 'rootless')))
+  OR (effect_kind = 'claim' AND writer = 'claim_alias_bridge' AND (exempt_reason IS NULL OR exempt_reason = 'rootless'))
+  OR (effect_kind = 'open' AND writer = 'discovery_decision' AND ref1 = 'transfer' AND ref3 = 'open' AND payload = ''))
 ) STRICT;
 
 -- 3. The mechanism protects itself.
@@ -147,6 +151,25 @@ BEGIN
   AND ref3 = CASE WHEN json_valid(NEW.provenance_json) THEN CAST(json_extract(NEW.provenance_json, '$.tmdb') AS TEXT) END;
 END;
 
+-- The transfer opening (ADR 0227 section 4, prevention). While `discovery_decision` is `pending` or `on`, ANY update that moves `discovery_transfer` into `loading` needs an `open` witness for the exact
+-- pre-update `batches` value under the current control generation. An invocation that predates the fence cannot send one, so it is refused at its OPENING batch and can never leave a `loading` transfer
+-- behind (an old decision-document load would otherwise be refused at a later data batch, stranded). Every compatible opener (decision, scores, catalog, ledger seal, segment import) sends the witness.
+CREATE TRIGGER discovery_transfer_open_commit_fence
+BEFORE UPDATE ON discovery_transfer
+FOR EACH ROW
+WHEN NEW.state = 'loading' AND OLD.state <> 'loading'
+ AND EXISTS (SELECT 1 FROM identity_evidence_writer AS control WHERE control.writer = 'discovery_decision' AND control.state IN ('pending', 'on'))
+BEGIN
+ SELECT RAISE(ABORT, 'identity_evidence_commit_witness_missing')
+ WHERE NOT EXISTS (
+  SELECT 1 FROM identity_evidence_commit_witness AS w
+  JOIN identity_evidence_writer AS control ON control.writer = w.writer
+  WHERE w.effect_kind = 'open' AND w.ref1 = 'transfer' AND w.ref2 = CAST(OLD.batches AS TEXT) AND w.ref3 = 'open'
+   AND w.writer = 'discovery_decision' AND w.control_generation = control.generation
+ );
+ DELETE FROM identity_evidence_commit_witness WHERE effect_kind = 'open' AND ref1 = 'transfer' AND ref2 = CAST(OLD.batches AS TEXT) AND ref3 = 'open';
+END;
+
 -- 4. The pins and the activation gate. The pin is the definition text of this very file, read back from sqlite_master at apply time; the gate compares it with the live definition.
 CREATE TABLE identity_evidence_fence_pin (
  name TEXT PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 100),
@@ -157,7 +180,8 @@ INSERT INTO identity_evidence_fence_pin (name, definition)
 SELECT name, sql FROM sqlite_master
 WHERE type = 'trigger' AND name IN (
  'discovery_decision_history_commit_fence', 'film_external_id_bridge_claim_commit_fence',
- 'identity_evidence_commit_witness_no_update', 'identity_evidence_commit_guard_no_insert'
+ 'identity_evidence_commit_witness_no_update', 'identity_evidence_commit_guard_no_insert',
+ 'discovery_transfer_open_commit_fence'
 );
 
 CREATE TRIGGER identity_evidence_fence_pin_no_update
@@ -180,12 +204,15 @@ BEGIN
  SELECT RAISE(ABORT, 'identity_evidence_fence_definition')
  WHERE COALESCE((SELECT version FROM schema_contract WHERE id = 1), 0) < 56
   OR (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('identity_evidence_commit_witness', 'identity_evidence_commit_guard')) <> 2
-  OR (SELECT COUNT(*) FROM identity_evidence_fence_pin) <> 4
+  OR (SELECT COUNT(*) FROM identity_evidence_fence_pin) <> 5
   OR (
    SELECT COUNT(*) FROM sqlite_master AS m
    JOIN identity_evidence_fence_pin AS p ON p.name = m.name AND p.definition = m.sql
    WHERE m.type = 'trigger'
-  ) <> 4;
+  ) <> 5;
+ -- An outstanding `loading` transfer is ambiguous (its opener is unknown and cannot be fenced after the fact): E2a is not activated over it.
+ SELECT RAISE(ABORT, 'identity_evidence_fence_transfer_loading')
+ WHERE NEW.writer = 'discovery_decision' AND NEW.kind = 'activate' AND EXISTS (SELECT 1 FROM discovery_transfer WHERE state = 'loading');
 END;
 
 UPDATE schema_contract

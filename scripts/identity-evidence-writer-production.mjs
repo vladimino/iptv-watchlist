@@ -108,8 +108,11 @@ export async function observe(binding){
   const changeRows=(await binding.prepare(CHANGE_SQL).bind(writer).all()).results;
   writers[writer]=validateWriter(writer,controlRows,changeRows);
  }
- const fence=await readFenceDefinitions(binding);
- return {schema,control:status,fence:{schema:fence.schema,ready:fence.ready,missing:fence.missing,altered:fence.altered,witnessRows:fence.witnessRows,gate:fence.gate},writers};
+ // Fence diagnostics are separate from the strict control/history observation: a damaged or missing enforcement object is REPORTED (not ready) and never blocks a safe transition.
+ let fence;
+ try{const d=await readFenceDefinitions(binding);fence={schema:d.schema,ready:d.ready,missing:d.missing,altered:d.altered,witnessRows:d.witnessRows,pinsOk:d.pinsOk,gate:d.gate,error:null};}
+ catch(error){fence={schema:null,ready:false,missing:[],altered:[],witnessRows:null,pinsOk:false,gate:false,error:error?.code||'fence_unreadable'};}
+ return {schema,control:status,fence,writers};
 }
 
 // The refusals of the pins against one observation (pure). Nothing is written when any problem is returned.
@@ -120,7 +123,8 @@ export function pinProblems(action,params,view){
  if(view.schema!==params.expectedSchema)problems.push('schema_pin_mismatch');
  // ADR 0227: activate and drain_complete of a fenced writer need the commit-time fence installed with its exact definitions and an empty witness table; break and deactivate never do.
  if((action==='activate'||action==='drain-complete')&&FENCED_WRITERS.includes(params.writer)){
-  if(!view.fence?.schema)problems.push('fence_schema_absent');
+  if(view.fence?.schema===false)problems.push('fence_schema_absent');
+  else if(view.fence?.schema!==true)problems.push('fence_unreadable');
   else if(!view.fence.ready)problems.push('fence_definition');
  }
  const live=view.writers[params.writer]?.control;
@@ -150,6 +154,8 @@ export function readbackProblems(action,params,before,after,transitionAt){
  if(control.coverageFrom!==(rule.to==='on'?transitionAt:null))problems.push('coverage_from');
  for(const writer of IN_SCOPE)if(writer!==params.writer&&JSON.stringify(after.writers[writer])!==JSON.stringify(before.writers[writer]))problems.push('other_writer_changed');
  if(after.schema!==before.schema||after.control!==before.control)problems.push('schema_changed');
+ // ADR 0227: an activation that left the fence not exactly healthy (it drifted between the transition and the readback) is stopped for reconciliation, never reported as verified.
+ if((action==='activate'||action==='drain-complete')&&FENCED_WRITERS.includes(params.writer)&&after.fence?.ready!==true)problems.push('fence_not_ready_after');
  return problems;
 }
 
@@ -192,7 +198,7 @@ export async function execute(command,{binding,now,ctx={},params={}}){
  const bad=readbackProblems(command,params,before,after,transitionAt);
  if(bad.length)throw new OperatorStop('readback_mismatch',3,{attempted:true,transitionAt,problems:bad});
  const row=after.writers[params.writer].latest;
- return {operation:command,outcome:'applied',at,operatorSha256:operatorSha256(),writer:params.writer,kind:row.kind,from:row.from_state,state:after.writers[params.writer].control.state,generation:after.writers[params.writer].control.generation,coverageFrom:after.writers[params.writer].control.coverageFrom,seq:row.seq,recordedAt:row.recorded_at,bounds:{transitionAt,calledAt,readbackAt},verified:true};
+ return {operation:command,outcome:'applied',fence:after.fence,at,operatorSha256:operatorSha256(),writer:params.writer,kind:row.kind,from:row.from_state,state:after.writers[params.writer].control.state,generation:after.writers[params.writer].control.generation,coverageFrom:after.writers[params.writer].control.coverageFrom,seq:row.seq,recordedAt:row.recorded_at,bounds:{transitionAt,calledAt,readbackAt},verified:true};
 }
 
 // ---- CLI ----

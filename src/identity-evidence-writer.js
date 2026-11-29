@@ -267,6 +267,7 @@ export async function changeWriter(env,input={}){
   const message=String(error?.message||error);
   if(/identity_evidence_writer_change_stale|identity_evidence_writer_change_taken|UNIQUE constraint failed: identity_evidence_writer_change/i.test(message))throw failed('identity_evidence_writer_stale',error);
   if(/identity_evidence_fence_definition/i.test(message))throw failed('identity_evidence_fence_definition',error);
+  if(/identity_evidence_fence_transfer_loading/i.test(message))throw failed('identity_evidence_fence_transfer_loading',error);
   if(/identity_evidence_writer_transition|CHECK constraint failed/i.test(message))throw failed('identity_evidence_writer_transition',error);
   throw failed('identity_evidence_writer_unavailable',error);
  }

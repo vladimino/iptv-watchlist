@@ -9,7 +9,7 @@
 import {discoveryAdmission,pauseRowWrite,admissionBounds,DISCOVERY_EPG_PRIORITY_POLL_MS} from './domain/epg-priority-pause.js';
 import {revokeWriteMatches,originalStillEffective} from './domain/discovery-identity-review.js';
 import {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL} from './identity-evidence-writer.js';
-import {historyFence,readFenceStatus} from './identity-evidence-fence.js';
+import {historyFence,openFence,readFenceStatus} from './identity-evidence-fence.js';
 import {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
 import {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT as SLOT_REVALIDATION_LIMIT} from './domain/slot-evidence.js';
 export const planRevalidation=revalidationPlan;
@@ -85,6 +85,14 @@ async function decisionEvidenceStatements(env,key,decision,hash,at){
 async function fenceStatus(env){
  try{return await readFenceStatus(env);}catch(error){throw failed('discovery_unavailable',error);}
 }
+// ADR 0227 section 4: while E2a records, every transfer OPENING carries a single-use `open` witness (the database refuses the opening update without it, so an invocation that predates the fence is refused at its
+// opening batch and can never strand a `loading` transfer). A resumed `loading` transfer is not an opening and carries none. `before` goes immediately before the opening update, `after` right after it.
+async function openingFence(env,gate){
+ if(gate?.transfer==='loading')return {before:[],after:[]};
+ const status=await fenceStatus(env);
+ if(!status.fence||status.control!=='ready')return {before:[],after:[]};
+ return openFence({assertSql:EVIDENCE_ASSERT});
+}
 async function decisionEvidenceRows(env,key,decision,hash,at,previous,{check,unknown=false,bind=false,previousHash=null}={}){
  if(!decisionEvidenceInput(key,decision))return {statements:[],evidenceKey:null};
  if(unknown){
@@ -113,7 +121,7 @@ async function decisionEvidence(env,key,decision,hash,at,previous,{payload,fence
  // ADR 0227: an eligible check whose evidence the ledger model cannot plan is NOT an exemption. While the writer records, the batch fails closed (the history trigger finds no witness and this assertion
  // fails first); while it is off, nothing changes.
  const status=fenceState??await readFenceStatus(env);
- if(rows.unplannable)return {before:status.control==='ready'?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],after:[]};
+ if(rows.unplannable)return {before:status.control==='ready'?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],after:[],unplannable:status.control==='ready'};
  if(!status.fence||status.control!=='ready')return {before:rows.statements,after:[]};
  if(rows.statements.length===1)return {before:rows.statements,after:[]};
  const witness=historyFence({controlWriter:'discovery_decision',historyWriter:'resolver_chunk',key,payload,
@@ -628,20 +636,28 @@ async function writeDecisions(env,map,gate,context){
   }catch{previous=null;previousHash=null;unknown=true;}
   const payload=JSON.stringify(decision);
   const evidence=await decisionEvidence(env,key,decision,hash,new Date().toISOString(),previous,{unknown,bind:true,previousHash,payload,fenceState});
+  // Known before anything opens: an unplannable eligible check cannot be recorded while the writer records, so the load is refused whole BEFORE the transfer opens (the in-batch assertion still covers a flip).
+  if(evidence.unplannable){
+   let recording;try{recording=(await readWriter(env,'discovery_decision')).state!=='off';}catch(error){throw failed('discovery_unavailable',error);}
+   if(recording)throw failed('discovery_unavailable',new Error('discovery_evidence_unplannable'));
+  }
   const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
   if(!observation)throw failed('discovery_fence');
   if(decision.evidenceKey!=null&&observation.evidence_key!=null&&observation.evidence_key!==decision.evidenceKey)throw failed('discovery_fence');
   prepared.push({key,decision,hash,kind,previous,evidence,payload});
  }
  if(gate.transfer==='loading')throw failed('discovery_incomplete');
+ const opening=await openingFence(env,gate);
+ // The opening epoch comes from the fenced opening itself: the fence statement binds `gate.generation`, so the transfer is exactly as read and the update writes `batches + 1`.
+ const loadBatches=gate.transferBatches+1;
  await commit(db,[
   fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
   [FENCE_SQL,[]],
+  ...opening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],
+  ...opening.after,
  ]);
  let pending=[];
- const openedLoad=await readAuthority(env);
- const loadBatches=openedLoad.transferBatches;
  const flush=async()=>{
   if(!pending.length)return;
   const current=await readAuthority(env);
@@ -678,7 +694,7 @@ async function writeDecisions(env,map,gate,context){
 // value this load opened, so another load or a late completion cannot be released by it. An invocation that predates this code never reaches here; see the evidence file for that case.
 async function releaseRefusedLoad(env,db,lease,loadBatches,error){
  const text=String(error?.message||'')+' '+String(error?.cause?.message||'')+' '+String(error?.cause?.cause?.message||'');
- if(!/identity_evidence_commit_witness_missing|discovery_evidence_fence/.test(text)||!Number.isInteger(loadBatches))return;
+ if(!/identity_evidence_commit_witness_missing|discovery_cas|CHECK constraint failed/.test(text)||!Number.isInteger(loadBatches))return;
  try{
   const current=await readAuthority(env);
   if(!current.ready||current.transfer!=='loading'||current.transferBatches!==loadBatches)return;
@@ -763,7 +779,8 @@ async function writeScores(env,value,gate,context){
   ['DELETE FROM discovery_score',[]],
  ];
  if(opening.length+inserts.length<=STATEMENT_CAP){await commit(db,[...opening,...inserts]);return;}
- await commit(db,[...opening,['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]]]);
+ const openingWitness=await openingFence(env,current);
+ await commit(db,[...opening,...openingWitness.before,['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],...openingWitness.after]);
  let pending=[];
  const flush=async()=>{
   if(!pending.length)return;
@@ -831,11 +848,14 @@ async function beginLedgerSeal(env,run,lease){
    const holder=await one(db,'SELECT lease_id FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?',[lease.id,nowMs()]);
    if(!holder)throw failed('discovery_incomplete');
   }else assertOpen(gate);
+  const sealOpening=await openingFence(env,gate);
   await commit(db,[
    ['UPDATE discovery_lease SET expires_at=?, programme_run_id=COALESCE(programme_run_id,?) WHERE id=1 AND lease_id=? AND expires_at>?',[nowMs()+LEASE_TTL_MS,gate.programmeRunId,lease.id,nowMs()]],
    ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1',[gate.generation]],
    [FENCE_SQL,[]],
+   ...sealOpening.before,
    ['UPDATE discovery_transfer SET state=\'loading\', programme_run_id=?, batches=batches+1 WHERE id=1',[run]],
+   ...sealOpening.after,
    ['UPDATE discovery_observation SET residence=\'retiring\' WHERE source_key=\'active\' AND residence=\'active\'',[]],
   ]);
   let pending=[];
@@ -1294,10 +1314,13 @@ export async function sealBegin(env,spec){
   const holder=await one(db,'SELECT lease_id FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?',[lease.id,now]);
   if(!holder)throw failed('discovery_incomplete');
  }
+ const jobOpening=await openingFence(env,gate);
  await commit(db,[
   ...fenceStatements,
   ['UPDATE discovery_lease SET expires_at=?, programme_run_id=COALESCE(programme_run_id,?) WHERE id=1 AND lease_id=? AND expires_at>?',[now+LEASE_TTL_MS,gate.programmeRunId,lease.id,now]],
+  ...jobOpening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', programme_run_id=?, batches=batches+1 WHERE id=1',[run]],
+  ...jobOpening.after,
   ['UPDATE discovery_observation SET residence=\'retiring\' WHERE source_key=\'active\' AND residence=\'active\'',[]],
   ['UPDATE discovery_seal SET job_id=?, programme_run_id=?, source_key=?, source_etag=?, item_total=?, cursor_items=0, cursor_bytes=?, phase=\'items\', updated_at=? WHERE id=1',[spec.jobId,run,spec.sourceKey,spec.sourceEtag??null,spec.itemTotal,Number.isInteger(spec.startBytes)?spec.startBytes:0,updated]],
  ]);
@@ -1472,10 +1495,13 @@ export async function replaceCatalog(env,films,context={}){
  const db=database(env);
  const origin=(await transferHasOrigin(db))?transferOrigin(context,gate):null;
  const current=gate;
+ const catalogOpening=await openingFence(env,current);
  await commit(db,[
   fence(current,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
   [FENCE_SQL,[]],
+  ...catalogOpening.before,
   loadingTransfer(origin),
+  ...catalogOpening.after,
   ['UPDATE discovery_admission SET state=\'pending\' WHERE state=\'current\'',[]],
  ]);
  let pending=[];
@@ -1987,10 +2013,13 @@ export async function importSegment(env,segment){
  const run=segment.programmeRunId||gate.programmeRunId;
  if(!run)throw failed('discovery_fence');
  const chunks=[];
+ const segmentOpening=await openingFence(env,gate);
  let current=[
   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+windowHeldGuard(gate)[0]+priorityGuard(gate,admissionBounds(nowMs()),run,null)[0],[gate.generation,nowMs(),...windowHeldGuard(gate)[1],...priorityGuard(gate,admissionBounds(nowMs()),run,null)[1]]],
   [FENCE_SQL,[]],
+  ...segmentOpening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],
+  ...segmentOpening.after,
   ['INSERT INTO discovery_segment (source_key, programme_run_id, residence, r2_key, content_sha256, item_count) VALUES (?,?,\'archive\',?,?,?)',[segment.sourceKey,run,segment.r2Key??null,sha,segment.items.length]],
  ];
  const push=()=>{chunks.push(current);current=[];};

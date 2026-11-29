@@ -154,6 +154,29 @@ assert.ok(SCHEMA>=55,'the chain under test reaches the current schema');
  assert.ok((await Op.execute('status',{binding:d1Standin(missing),now:NOW,ctx:{checkout:checkoutOf}})).fence.missing.includes('film_external_id_bridge_claim_commit_fence'));
  const stale=migrated();
  rows(stale,"INSERT INTO identity_evidence_commit_witness (effect_kind,ref1,ref2,ref3,payload,writer,control_generation,mode,exempt_reason) VALUES ('claim','f','l','1','','claim_alias_bridge',1,'exempt','rootless')");
+ for(const [label,statement] of [['witness table','DROP TABLE identity_evidence_commit_witness'],['guard table','DROP TABLE identity_evidence_commit_guard'],['pin table','DROP TRIGGER identity_evidence_fence_pin_no_delete;DROP TABLE identity_evidence_fence_pin']]){
+  const damaged=migrated();
+  rows(damaged,statement);
+  const view=await Op.execute('status',{binding:d1Standin(damaged),now:NOW,ctx:{checkout:checkoutOf}});
+  assert.equal(view.fence.ready,false,label+': reported not ready, status still answers');
+  assert.ok(view.fence.missing.length>=1,label);
+  const refusal=await Op.execute('activate',{binding:d1Standin(damaged),now:NOW,ctx:{checkout:checkoutOf},params:params()});
+  assert.ok(refusal.problems.includes('fence_definition'),label+': activation refused');
+ }
+ {
+  // a pin row whose content differs from the expected definition is not accepted (a count is not enough)
+  const forged=migrated();
+  rows(forged,'DROP TRIGGER identity_evidence_fence_pin_no_update');
+  rows(forged,"UPDATE identity_evidence_fence_pin SET definition=definition||' ' WHERE name='discovery_transfer_open_commit_fence'");
+  const view=await Op.execute('status',{binding:d1Standin(forged),now:NOW,ctx:{checkout:checkoutOf}});
+  assert.deepEqual([view.fence.ready,view.fence.pinsOk],[false,false]);
+  // a damaged fence never blocks a safe transition: activate on a healthy copy, damage, then deactivate.
+  const safe=migrated();
+  await run(d1Standin(safe),'activate',{});
+  rows(safe,'DROP TABLE identity_evidence_commit_witness');
+  const out=await Op.execute('deactivate',{binding:d1Standin(safe),now:NOW,ctx:{checkout:checkoutOf},params:params({expectedGeneration:1})});
+  assert.equal(out.outcome,'applied');assert.equal(out.fence.ready,false);assert.equal(out.state,'off');
+ }
  const dirty=await Op.execute('activate',{binding:d1Standin(stale),now:NOW,ctx:{checkout:checkoutOf},params:params()});
  assert.ok(dirty.problems.includes('fence_definition'),'a surviving witness row blocks activation');
  // the safe direction is never blocked by a damaged fence: pinProblems for deactivate/break carries no fence problem.
@@ -193,7 +216,8 @@ const W='discovery_decision';
  assert.equal(on.control.coverageFrom,'2026-11-28T18:05:00.000Z');
 }
 {
- const mk=()=>({schema:SCHEMA,control:'ready',writers:Object.fromEntries(Op.IN_SCOPE.map(w=>[w,Op.validateWriter(w,[],[])]))});
+ const HEALTHY={schema:true,ready:true,missing:[],altered:[],witnessRows:0,pinsOk:true,gate:true,error:null};
+ const mk=()=>({schema:SCHEMA,control:'ready',fence:HEALTHY,writers:Object.fromEntries(Op.IN_SCOPE.map(w=>[w,Op.validateWriter(w,[],[])]))});
  const before=mk(),after=mk();
  after.writers[W]=Op.validateWriter(W,[C()],[H({reason:'r',deployed_version:'v'})]);
  const p=params({reason:'r',deployedVersion:'v'});
@@ -211,6 +235,8 @@ const W='discovery_decision';
  bad(a=>{a.writers[W].control.state='on';},'control_mismatch');
  bad(a=>{a.writers.claim_alias_bridge=Op.validateWriter('claim_alias_bridge',[C({writer:'claim_alias_bridge'})],[H({writer:'claim_alias_bridge'})]);},'other_writer_changed');
  bad(a=>{a.schema=SCHEMA+1;},'schema_changed');
+ bad(a=>{a.fence={...HEALTHY,ready:false,witnessRows:1};},'fence_not_ready_after');
+ bad(a=>{a.fence={...HEALTHY,ready:false,altered:['identity_evidence_writer_change_fence_gate']};},'fence_not_ready_after');
  // history that already existed must be unchanged, byte for byte
  const priorBefore=structuredClone(after);
  const next=Op.validateWriter(W,[C({generation:2,state:'on',coverage_from:'2026-11-28T18:05:00.000Z',updated_at:'2026-11-28T18:05:00.000Z'})],[H({reason:'r',deployed_version:'v'}),H({seq:2,generation:2,kind:'drain_complete',from_state:'pending',to_state:'on',reason:'r',deployed_version:'v',drain_evidence:'e',recorded_at:'2026-11-28T18:05:00.000Z'})]);
