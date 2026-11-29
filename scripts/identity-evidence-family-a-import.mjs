@@ -67,6 +67,8 @@ export async function readManifest(file,digest){
 }
 
 const isCount=value=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+// A stored count is an integer, never a coerced null, blank or boolean (the dry-run refusal contract).
+const intCount=value=>typeof value==='number'&&Number.isInteger(value)&&value>=0&&Number.isSafeInteger(value)?value:null;
 const WRITE_ALLOWED=/^(?:INSERT INTO (?:film_identity_evidence|identity_evidence_import_(?:cas|chunk|receipt|row|run|seal|source)) |UPDATE identity_evidence_import_run SET )/;
 const READ_ONLY=/^(?:SELECT|WITH)\b/i;
 export const isAllowedWrite=sql=>{const text=String(sql).trim().replace(/;+$/,'');return WRITE_ALLOWED.test(text)&&!/;/.test(text.replace(/'(?:[^']|'')*'/g,"''"));};
@@ -142,30 +144,42 @@ export async function markerState(env){
  return row&&row.mode==='d1'&&isCount(row.generation)?{mode:row.mode,generation:row.generation}:null;
 }
 
-// The historical cohort against the approved manifest. A D1-native row is ignored. Returns closed failure labels.
+// The historical cohort against the approved manifest. Rows bind by `sourceOrdinal` (the ER link), and family (a) is one row per source. A D1-native row stays outside. Any other receipt origin is a refusal, as in the dry run. Returns closed failure labels.
 export async function bindingFailures(env,manifest){
- const pairs=manifest.chunks.flatMap(chunk=>chunk.sources.map((source,index)=>({record:source.record,filmId:chunk.rows[index]?.filmId??null})));
  const expected=new Map();
- for(const pair of pairs){
-  const match=RECORD.exec(String(pair.record??''));
-  if(!match||expected.has(match[1])||typeof pair.filmId!=='string')return ['manifest_record_unreadable'];
-  expected.set(match[1],{record:pair.record,filmId:pair.filmId});
+ for(const chunk of manifest.chunks){
+  if(chunk.sources.length!==chunk.rows.length)return ['manifest_not_one_row_per_source'];
+  const used=new Set();
+  for(const row of chunk.rows){
+   const ordinal=intCount(row.sourceOrdinal);
+   const source=ordinal&&chunk.sources[ordinal-1];
+   if(!source||used.has(ordinal))return ['manifest_record_unreadable'];
+   used.add(ordinal);
+   const match=RECORD.exec(String(source.record??''));
+   if(!match||expected.has(match[1])||typeof row.filmId!=='string')return ['manifest_record_unreadable'];
+   expected.set(match[1],{record:source.record,filmId:row.filmId});
+  }
+ }
+ const origins=await all(env,'SELECT receipt_key,COUNT(*) AS n FROM film_rated_admission GROUP BY receipt_key');
+ const failures=new Set();
+ for(const origin of origins){
+  if(typeof origin?.receipt_key!=='string'||intCount(origin.n)===null)return ['receipt_count_malformed'];
+  if(origin.receipt_key!==ADMISSIONS_KEY&&origin.receipt_key!==D1_NATIVE_RECEIPT)failures.add('unknown_receipt_origin');
  }
  const rows=await all(env,BINDING_SQL,[ADMISSIONS_KEY]);
  const seen=new Set();
- const failures=new Set();
  for(const row of rows){
-  const id=String(row?.tmdb??'');
-  const want=expected.get(id);
+  if(typeof row?.tmdb!=='string'||typeof row.film_id!=='string'||typeof row.receipt_film_key!=='string'){failures.add('binding_malformed');continue;}
+  const exists=intCount(row.film_exists),redirected=intCount(row.redirected),tmdbRows=intCount(row.tmdb_rows),own=intCount(row.own_trusted);
+  if(exists===null||redirected===null||tmdbRows===null||own===null){failures.add('binding_malformed');continue;}
+  const want=expected.get(row.tmdb);
   if(!want){failures.add('historical_outside_manifest');continue;}
-  if(seen.has(id))failures.add('historical_duplicate');
-  seen.add(id);
-  const healthy=row.receipt_film_key===want.record&&row.film_id===want.filmId&&Number(row.film_exists)===1&&Number(row.redirected)===0&&Number(row.tmdb_rows)===1&&Number(row.own_trusted)===1;
+  if(seen.has(row.tmdb))failures.add('historical_duplicate');
+  seen.add(row.tmdb);
+  const healthy=row.receipt_key===ADMISSIONS_KEY&&row.receipt_film_key===want.record&&row.film_id===want.filmId&&exists===1&&redirected===0&&tmdbRows===1&&own===1;
   if(!healthy)failures.add('binding_mismatch');
  }
  if(seen.size!==expected.size)failures.add('historical_missing');
- const native=await countOf(env,'SELECT COUNT(*) AS n FROM film_rated_admission WHERE receipt_key=?',[D1_NATIVE_RECEIPT]);
- if(native===null)failures.add('native_unreadable');
  return [...failures].sort();
 }
 
@@ -221,6 +235,21 @@ export async function acceptance(env,manifest,digest){
  const totals=report?.totals;
  if(!totals||totals.stagedKeys!==sumOf(manifest,'rows')||FOUR.reduce((n,field)=>n+totals[field],0)!==totals.stagedKeys)failures.push('totals');
  if(report?.equivalentsMatchReceipts!==true)failures.push('equivalents_match_receipts');
+ const expectedObjects=new Map();
+ for(const chunk of manifest.chunks)for(const source of chunk.sources){
+  const entry=expectedObjects.get(source.key)||{etag:source.etag,records:0,chunks:[]};
+  if(entry.etag!==source.etag)failures.push('r2_etag_not_uniform');
+  entry.records++;
+  if(!entry.chunks.includes(chunk.chunkNo))entry.chunks.push(chunk.chunkNo);
+  expectedObjects.set(source.key,entry);
+ }
+ const reported=Array.isArray(report?.r2Objects)?report.r2Objects:[];
+ if(reported.length!==expectedObjects.size)failures.push('r2_object_coverage');
+ for(const object of reported){
+  const want=expectedObjects.get(object.key);
+  const chunks=[...(object.chunks||[])].sort((a,b)=>a-b).join(),receipted=[...(object.receiptedChunks||[])].sort((a,b)=>a-b).join();
+  if(!want||object.etag!==want.etag||object.records!==want.records||chunks!==want.chunks.sort((a,b)=>a-b).join()||receipted!==chunks||typeof object.window!=='string'||!object.window)failures.push('r2_object_mismatch');
+ }
  let stagedDigest=null;
  try{stagedDigest=await ER.manifestDigest(await ER.readStagedManifest(env,manifest.runId));}catch{stagedDigest=null;}
  if(stagedDigest!==digest)failures.push('staging_digest');
@@ -228,7 +257,7 @@ export async function acceptance(env,manifest,digest){
  if(present!==sumOf(manifest,'rows'))failures.push('ledger_has_every_staged_key');
  const inserted=await countOf(env,"SELECT COUNT(*) AS n FROM film_identity_evidence WHERE origin='reconstruction' AND reconstruction_run=?",[manifest.runId]);
  if(totals&&inserted!==totals.inserted)failures.push('ledger_inserted_by_this_run');
- return {accepted:failures.length===0,settled:true,failures,totals:totals?Object.fromEntries(['stagedKeys',...FOUR].map(field=>[field,totals[field]])):null,receiptedChunks:receipts.length};
+ return {accepted:failures.length===0,settled:true,failures,equivalentsMatchReceipts:report?.equivalentsMatchReceipts===true,r2Objects:reported.map(object=>({key:object.key,etag:object.etag,records:object.records,chunks:object.chunks,receiptedChunks:object.receiptedChunks})),totals:totals?Object.fromEntries(['stagedKeys',...FOUR].map(field=>[field,totals[field]])):null,receiptedChunks:receipts.length};
 }
 
 const countsOf=totals=>Object.fromEntries(['stagedKeys',...FOUR].map(name=>[name,Number(totals?.[name]??0)]));
@@ -252,7 +281,10 @@ export async function run({argv=process.argv,env=process.env,fetchImpl=globalThi
   report.readback=verdict;
   return finish(verdict.accepted?0:1);
  }
- const etag=await etagOf(ADMISSIONS_KEY);
+ let r2Heads=0;
+ const countedEtag=async key=>{r2Heads++;return etagOf(key);};
+ const etag=await countedEtag(ADMISSIONS_KEY);
+ report.r2Heads=r2Heads;
  const gate=await preconditions(db,manifest,args.digest,{etag});
  report.preconditions=gate;
  if(args.mode==='check')return finish(gate.pass?0:1);
@@ -261,13 +293,17 @@ export async function run({argv=process.argv,env=process.env,fetchImpl=globalThi
  let loaded=null,imported=null,failure=null;
  try{
   if(gate.readiness==='absent'||gate.readiness==='staging')loaded=await ER.loadAndSealManifest(db,{manifest,approvedDigest:args.digest});
-  if(gate.readiness!=='stopped')imported=await ER.importRun(db,{runId:manifest.runId,approvedDigest:args.digest,owner:args.owner,leaseMs,retries:0,readEtag:etagOf,...(args.maxChunks?{maxChunks:args.maxChunks}:{})});
+  if(gate.readiness!=='stopped')imported=await ER.importRun(db,{runId:manifest.runId,approvedDigest:args.digest,owner:args.owner,leaseMs,retries:0,readEtag:countedEtag,...(args.maxChunks?{maxChunks:args.maxChunks}:{})});
  }catch(error){failure=error?.code&&/^[a-z0-9_]{1,80}$/.test(error.code)?error.code:describeError(error);}
  const after=await ER.readImportRun(db,manifest.runId).catch(()=>null);
  const markerAfter=await markerState(db).catch(()=>null);
  const markerUnmoved=Boolean(markerAfter)&&markerAfter.generation===gate.generation;
- report.apply={loaded:loaded?{state:loaded.state,chunks:loaded.chunks,sources:loaded.sources,rows:loaded.rows}:null,leaseMs,state:after?.state??null,stopReason:after?.stopReason??null,receiptedChunks:imported?.chunks?.length??null,totals:imported?countsOf(imported.totals):null,failure,markerUnmoved};
+ const unknown=!after&&stats.writeRequests>0;
+ report.r2Heads=r2Heads;
+ report.apply={loaded:loaded?{state:loaded.state,chunks:loaded.chunks,sources:loaded.sources,rows:loaded.rows}:null,leaseMs,state:after?.state??null,attempt:after?.attempt??null,leaseExpiresAt:after?.leaseExpiresAt??null,stopReason:after?.stopReason??null,receiptedChunks:imported?.chunks?.length??null,totals:imported?countsOf(imported.totals):null,failure,markerUnmoved,outcome:unknown?'unknown':null};
+ if(unknown){report.refused='settlement_unknown';return finish(2);}
  if(after?.state==='complete')report.apply.acceptance=await acceptance(db,manifest,args.digest);
+ // Exit 1 is only a planned bound: the run is readable and still running. A stop, a failure, an unreadable settlement or a moved marker is exit 2.
  return finish(failure||after?.state==='stopped'||!markerUnmoved||(after?.state==='complete'&&!report.apply.acceptance.accepted)?2:after?.state==='complete'?0:1);
 }
 
