@@ -3,13 +3,14 @@
 // Same fixture and start as scripts/prediction-queue-benchmark.mjs (13,500 films, D1 prediction + auxiliary authority, programme run replaced before the start, a labelled scheduled start with taskId).
 // Every D1 statement and R2 get/put is a sampling point (identical in both modes). `forced` runs gc() at each point (the retained set); `natural` samples without it (what V8 had not yet collected).
 // Units are MiB. Samples carry no stage label: a D1 batch fires the hook once per statement while the stage telemetry counts the batch as one call, so the two cannot be matched. Stage timing and call counts come from the telemetry alone.
-// The start is the labelled (taskId) FULL-MANIFEST variant, not the production answer:'envelope' path. Synchronous code between two sampling points is not sampled, so neither mode is a transient-peak or workerd measurement.
+// `--answer full` is the labelled (taskId) full-manifest start; `--answer envelope` is the production compact start. Sampling covers the START ONLY (the MCP part readback of `envelope` runs after sampling stops and is excluded). Synchronous code between two sampling points is not sampled, so neither mode is a transient-peak or workerd measurement.
 import assert from 'node:assert/strict';
 import {flowWorld,labelStarts} from '../tests/prediction-d1-flow-lib.mjs';
 import {startBody,checkStart} from './prediction-start-probe-lib.mjs';
 const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);return i>=0?process.argv[i+1]:fallback;};
 const scenario=arg('scenario','generation'),answer=arg('answer','full'),mode=arg('mode','natural'),films=Number(arg('films',13500)),shows=Number(arg('shows',6));
-assert.ok(['natural','forced'].includes(mode)&&typeof globalThis.gc==='function','run with --expose-gc and --mode natural|forced');
+assert.ok(typeof globalThis.gc==='function','run with --expose-gc');
+assert.ok(['natural','forced'].includes(mode),'--mode natural|forced');assert.ok(['full','envelope'].includes(answer),'--answer full|envelope');assert.ok(['generation','current'].includes(scenario),'--scenario generation|current');
 const T=Date.now();
 const rich=n=>({genres:['Drama','Crime','Thriller'],actors:Array.from({length:12},(_,i)=>'Actor Name '+n+' '+i),directors:['Director '+n],overview:'x'.repeat(600),
  shows:Array.from({length:shows},(_,i)=>({start:T+(n%9-3)*36e5*(i+1),end:T+i*36e5+72e5,channel:'Channel '+i,channelId:'ch'+i,title:'Film title '+n,programmeId:'prog'+n+'_'+i}))});
@@ -31,7 +32,6 @@ const start=await w.api('batch/start',startBody(answer));
 const ms=Date.now()-started;console.log=log;
 sampling=false;
 const check=await checkStart(w,start,answer,scenario==='generation'?1:0);
-const line={r2:{n:check.r2},d1:{n:check.d1},notes:{answerBytes:check.answerBytes,manifestBytes:check.manifestBytes,refreshRounds:check.refreshRounds}};
 const rows=samples.map((s,i)=>({...s,i,sum:s.heap+s.external}));
 const round=x=>Math.round(x*10)/10;
 const top=[...rows].sort((a,b)=>b.sum-a.sum).slice(0,5).map(r=>({sum:round(r.sum),heap:round(r.heap),external:round(r.external),ordinal:r.i,point:r.tag}));

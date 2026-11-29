@@ -7,6 +7,7 @@ import {flowWorld,labelStarts} from '../tests/prediction-d1-flow-lib.mjs';
 import {startBody,checkStart} from './prediction-start-probe-lib.mjs';
 const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);return i>=0?process.argv[i+1]:fallback;};
 const answer=arg('answer','full'),films=Number(arg('films',13500)),shows=Number(arg('shows',6)),interval=Number(arg('interval',4096)),topN=Number(arg('top',25));
+if(!['full','envelope'].includes(answer))throw new Error('--answer full|envelope');
 const T=Date.now();
 const rich=n=>({genres:['Drama','Crime','Thriller'],actors:Array.from({length:12},(_,i)=>'Actor Name '+n+' '+i),directors:['Director '+n],overview:'x'.repeat(600),
  shows:Array.from({length:shows},(_,i)=>({start:T+(n%9-3)*36e5*(i+1),end:T+i*36e5+72e5,channel:'Channel '+i,channelId:'ch'+i,title:'Film title '+n,programmeId:'prog'+n+'_'+i}))});
