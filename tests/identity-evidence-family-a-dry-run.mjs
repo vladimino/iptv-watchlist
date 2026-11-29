@@ -34,7 +34,7 @@ const template=path.join(root,'template.sqlite');
 sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(template,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-20T10:00:00.000Z' WHERE id=1");
 for(const [key,entry] of Object.entries(films))sqlite(template,"INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:"+entry.tmdb+"',1,'tmdb:"+entry.tmdb+"','"+VERIFIED+"');INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ("+
- ['film:tmdb:'+entry.tmdb,entry.tmdb,entry.sourceCode,entry.archiveSha256,entry.title,entry.year,ADMISSIONS_KEY,key,entry.verifiedAt,'req',entry.verifiedAt].map(lit).join(',')+')');
+ ['film:tmdb:'+entry.tmdb,entry.tmdb,entry.sourceCode,entry.archiveSha256,entry.title,entry.year,ADMISSIONS_KEY,key,entry.verifiedAt,'req',entry.verifiedAt].map(lit).join(',')+");INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+entry.tmdb+"','tmdb','"+entry.tmdb+"',1,0,'{}')");
 let n=0;
 const copy=()=>{const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(template,file);return file;};
 const watch=(file,statements)=>({prepare(sql){return {bind(...params){return {all:async()=>{statements.push(sql);return d1Standin(file).prepare(sql).bind(...params).all();}};}};}});
@@ -114,7 +114,7 @@ for(const [name,opts,reason] of [
  const file=copy();
  const acquired=await acquireAndPlan({db:watch(file,[]),source:source(),runId:'run-a',acceptR2Residual:true});
  const written=new Map();
- const capture=JSON.stringify({generatedAt:'x',cohortAt:acquired.cohortAt,listedAt:acquired.listedAt,coverage:acquired.result.coverage,sources:acquired.sources});
+ const capture=JSON.stringify({generatedAt:'x',cohortAt:acquired.cohortAt,listedAt:acquired.listedAt,coverage:acquired.result.coverage,sources:acquired.sources,ledger:acquired.ledger});
  const capturePath=path.join(dir,'cap.json');fs.writeFileSync(capturePath,capture);
  const report=await run({argv:['node','x','--out',path.join(dir,'rep'),'--replay',capturePath,'--accept-r2-residual'],write:(p,t)=>written.set(path.basename(p),t),log:()=>{}});
  assert.equal(report.mode,'replay');assert.equal(report.network,false);assert.equal(report.decision,'manifest_candidate');
@@ -128,6 +128,13 @@ for(const [name,opts,reason] of [
  assert.deepEqual([...wrote2.keys()],[],'no manifest and no plan when nothing was plannable');
  const replayed=await replayCapture({capture:readCapture(capturePath),runId:'again',acceptR2Residual:true});
  assert.equal(replayed.result.digest!==undefined,true);
+ // A capture without its ledger comparison, or with another key set, can never be a candidate.
+ const noLedger=path.join(dir,'noledger.json');fs.writeFileSync(noLedger,JSON.stringify({...JSON.parse(capture),ledger:undefined}));
+ const blocked=await run({argv:['node','x','--out',path.join(dir,'rep3'),'--replay',noLedger,'--accept-r2-residual'],write:()=>{},log:()=>{}});
+ assert.equal(blocked.decision,'no_import');assert.equal(blocked.reasons.includes('ledger_not_compared'),true);assert.equal(blocked.coverage.ledger.reason,'ledger_not_captured');
+ const otherKeys=path.join(dir,'otherkeys.json');fs.writeFileSync(otherKeys,JSON.stringify({...JSON.parse(capture),ledger:{keys:['x'],rows:[]}}));
+ assert.equal((await run({argv:['node','x','--out',path.join(dir,'rep4'),'--replay',otherKeys,'--accept-r2-residual'],write:()=>{},log:()=>{}})).coverage.ledger.reason,'ledger_capture_differs');
+ assert.equal(report.coverage.ledger.counts.missing,3);
  // A capture inside the repository, or malformed, is refused.
  assert.throws(()=>readCapture('package.json'),UsageError);
  fs.writeFileSync(path.join(dir,'bad.json'),'{}');

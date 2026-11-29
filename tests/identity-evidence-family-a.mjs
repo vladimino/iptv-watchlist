@@ -14,7 +14,7 @@ import {evidenceKeyOf,normalizeEvidence} from '../src/identity-evidence.js';
 import {loadAndSealManifest,importRun,readImportReport,planManifest} from '../src/identity-evidence-import.js';
 import * as FamilyA from '../src/identity-evidence-family-a.js';
 
-const {mapAdmission,reconstructFamilyA,readFamilyASources,dryRunFamilyA,ADMISSIONS_KEY}=FamilyA;
+const {readExistingLedger,mapAdmission,reconstructFamilyA,readFamilyASources,dryRunFamilyA,ADMISSIONS_KEY}=FamilyA;
 
 const NEW='0046_letterboxd_admission_authority.sql';
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -44,13 +44,13 @@ const inferred=(tmdb,lid,over={})=>[ 'tmdb_'+tmdb,{tmdb:String(tmdb),sourceCode:
 const diary=(tmdb,lid,over={})=>['tmdb_'+tmdb,{tmdb:String(tmdb),sourceCode:lid,archiveSha256:hex('b'),title:'T'+tmdb,year:2001,filmPath:'/film/t'+tmdb+'/',verifiedAt:VERIFIED,identity:'diary_page',...over}];
 const rated=(tmdb,code2,over={})=>['tmdb_'+tmdb,{tmdb:String(tmdb),sourceCode:code2,archiveSha256:hex('c'),title:'T'+tmdb,year:2002,filmPath:'/film/t'+tmdb+'/',verifiedAt:VERIFIED,...over}];
 const objectOf=(pairs,etag='etag-1')=>({key:ADMISSIONS_KEY,etag,record:{schemaVersion:1,films:Object.fromEntries(pairs)}});
-const admissionRow=([key,entry])=>({film_id:'film:tmdb:'+entry.tmdb,film_exists:1,redirected:0,tmdb:entry.tmdb,source_code:entry.sourceCode,archive_sha256:entry.archiveSha256,verified_at:entry.verifiedAt,receipt_key:ADMISSIONS_KEY,receipt_film_key:key});
+const admissionRow=([key,entry])=>({film_id:'film:tmdb:'+entry.tmdb,film_exists:1,redirected:0,tmdb_rows:1,own_trusted:1,tmdb:entry.tmdb,source_code:entry.sourceCode,archive_sha256:entry.archiveSha256,verified_at:entry.verifiedAt,receipt_key:ADMISSIONS_KEY,receipt_film_key:key});
 const ACQ={coherent:true,reason:null,acquiredAt:at(-60000),generationBefore:2,generationAfter:2,mode:'d1'};
 const LISTING=(etag='etag-1')=>({complete:true,listedAt:at(-61000),objects:[{key:ADMISSIONS_KEY,etag}]});
 const PAIRS=[inferred(101,'lidAAA'),inferred(102,'lidBBB'),diary(103,'lidCCC'),rated(104,'abc123')];
 const sourcesOf=(pairs=PAIRS,over={})=>({object:objectOf(pairs),listing:LISTING(),admissions:pairs.map(admissionRow),acquisition:ACQ,...over});
 const manifestRows=manifest=>manifest?manifest.chunks.flatMap(chunk=>chunk.rows):[];
-const plan=(sources,over={})=>dryRunFamilyA({runId:'run-a',cohortAt:COHORT,sources,acceptR2Residual:true,planManifest,...over});
+const plan=(sources,over={})=>dryRunFamilyA({runId:'run-a',cohortAt:COHORT,sources,acceptR2Residual:true,planManifest,readLedger:async()=>[],...over});
 const reconciled=coverage=>Object.values(coverage.reconciled).every(Boolean);
 const keyOfInput=input=>evidenceKeyOf(normalizeEvidence({...input,origin:'reconstruction',reconstructionRun:'r',reconstructedFrom:'x'}));
 
@@ -128,8 +128,28 @@ assert.equal(mapAdmission('tmdb_1',null).none,'entry_unreadable');
  assert.equal(other.coverage.dispositions.d1_parity.d1_mismatch,1);assert.equal(other.coverage.complete,false);
  const time=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===1?{...admissionRow(pair),verified_at:at(5)}:admissionRow(pair))}));
  assert.equal(time.coverage.dispositions.d1_parity.d1_mismatch,1);
- const extra=await plan(sourcesOf(PAIRS,{admissions:[...PAIRS.map(admissionRow),admissionRow(inferred(140,'lidE'))]}));
- assert.equal(extra.coverage.unresolved.d1OnlyAdmissions,1);assert.equal(extra.coverage.complete,false,'an admission row the frozen object does not have breaks the freeze claim');
+ const native=admissionRow(inferred(140,'lidE'));native.receipt_key='d1';
+ const arrival=await plan(sourcesOf(PAIRS,{admissions:[...PAIRS.map(admissionRow),native]}));
+ assert.equal(arrival.coverage.complete,true,'a healthy post-A2 admission is outside the cohort, not a freeze violation');
+ assert.equal(arrival.coverage.d1Native.arrivals,1);assert.equal(arrival.digest,(await plan(sourcesOf())).digest,'a D1-native arrival never changes the manifest');
+ assert.equal(manifestRows(arrival.manifest).length,4);
+ const extra=await plan(sourcesOf(PAIRS,{admissions:[...PAIRS.map(admissionRow),admissionRow(inferred(141,'lidF'))]}));
+ assert.equal(extra.coverage.unresolved.historicalOnlyAdmissions,1);assert.equal(extra.coverage.unresolvedCount,1);assert.equal(extra.coverage.complete,false,'a historical receipt the frozen object does not list is a failure');
+ const strange=admissionRow(inferred(142,'lidG'));strange.receipt_key='other';
+ const unknownOrigin=await plan(sourcesOf(PAIRS,{admissions:[...PAIRS.map(admissionRow),strange]}));
+ assert.equal(unknownOrigin.coverage.unresolved.unknownReceiptAdmissions,1);assert.equal(unknownOrigin.coverage.complete,false);
+ const occupied=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===0?{...admissionRow(pair),receipt_key:'d1'}:admissionRow(pair))}));
+ assert.equal(occupied.coverage.dispositions.d1_parity.d1_native_occupies_entry,1);assert.equal(occupied.coverage.complete,false);assert.equal(manifestRows(occupied.manifest).length,3);
+ const origin=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===0?{...admissionRow(pair),receipt_key:'elsewhere'}:admissionRow(pair))}));
+ assert.equal(origin.coverage.dispositions.d1_parity.receipt_origin_unknown,1);assert.equal(origin.coverage.complete,false);
+ const logical=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===0?{...admissionRow(pair),receipt_film_key:'tmdb_999'}:admissionRow(pair))}));
+ assert.equal(logical.coverage.dispositions.d1_parity.receipt_key_mismatch,1);assert.equal(logical.coverage.complete,false,'fields match but the logical receipt key does not');
+ for(const [name,patch] of [['no TMDB owner',{tmdb_rows:0,own_trusted:0}],['another Film owns the movie id',{tmdb_rows:1,own_trusted:0}],['two TMDB rows',{tmdb_rows:2,own_trusted:1}]]){
+  const bad=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===0?{...admissionRow(pair),...patch}:admissionRow(pair))}));
+  assert.equal(bad.coverage.dispositions.d1_parity.film_binding_inconsistent,1,name);assert.equal(bad.coverage.complete,false,name);
+ }
+ const both=await plan(sourcesOf([...PAIRS,inferred(150,'lidH',{identity:'future_kind'})],{admissions:[...PAIRS.map(admissionRow)]}));
+ assert.equal(both.coverage.unresolvedCount,1,'one logical record in two problems counts once');assert.equal(both.coverage.unresolved.issueCount,2,'issue counts are labelled apart');
  const gone=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===0?{...admissionRow(pair),film_exists:0}:admissionRow(pair))}));
  assert.equal(gone.coverage.dispositions.d1_parity.film_missing,1);assert.equal(gone.coverage.complete,false);
  const merged=await plan(sourcesOf(PAIRS,{admissions:PAIRS.map((pair,index)=>index===0?{...admissionRow(pair),redirected:1}:admissionRow(pair))}));
@@ -163,7 +183,7 @@ for(const [name,over,reason] of [
  const file=copy();
  const pairs=[...PAIRS];
  for(const pair of pairs)ok(file,"INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:"+pair[1].tmdb+"',1,'tmdb:"+pair[1].tmdb+"','"+at(0)+"');INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ("+
-  ['film:tmdb:'+pair[1].tmdb,pair[1].tmdb,pair[1].sourceCode,pair[1].archiveSha256,pair[1].title,pair[1].year,ADMISSIONS_KEY,pair[0],pair[1].verifiedAt,'req',pair[1].verifiedAt].map(lit).join(',')+')');
+  ['film:tmdb:'+pair[1].tmdb,pair[1].tmdb,pair[1].sourceCode,pair[1].archiveSha256,pair[1].title,pair[1].year,ADMISSIONS_KEY,pair[0],pair[1].verifiedAt,'req',pair[1].verifiedAt].map(lit).join(',')+");INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+pair[1].tmdb+"','tmdb','"+pair[1].tmdb+"',1,0,'{}')");
  const statements=[];
  const watched={prepare(sql){return {bind(...params){return {all:async()=>{statements.push(sql);return d1Standin(file).prepare(sql).bind(...params).all();}};}};}};
  const sources=await readFamilyASources(watched,{pageSize:3});
@@ -228,8 +248,29 @@ const seedFilms=file=>{for(const [,entry] of PAIRS)ok(file,"INSERT INTO film (id
  const [k1,e1]=PAIRS[0],mapped=mapAdmission(k1,e1);
  const keyOf=await keyOfInput(mapped.input);
  ok(file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) VALUES ('"+keyOf+"','film:tmdb:101','letterboxd_lid','lidAAA','same_work','tmdb_movie','101','restricts','letterboxd_export_import','title_year_search','"+hex('a')+"','"+at(-5000)+"','live','live-request','"+at(-4000)+"')");
+ const reads=[];
+ const spy={prepare(sql){return {bind(...params){return {all:async()=>{reads.push(sql);return d1Standin(file).prepare(sql).bind(...params).all();}};}};}};
+ const observed=await plan(sourcesOf(),{readLedger:keys=>readExistingLedger(spy,keys)});
+ assert.equal(reads.length>0&&reads.every(sql=>/^SELECT /.test(sql)),true,'the ledger comparison only SELECTs');
+ assert.deepEqual({missing:observed.ledger.counts.missing,live:observed.ledger.counts.live_covered,conflict:observed.ledger.counts.existing_conflict},{missing:3,live:1,conflict:0},'the live row is coverage before the import');
+ assert.equal(observed.coverage.complete,true);assert.equal(one(file,'SELECT COUNT(*) FROM film_identity_evidence'),1,'the comparison wrote nothing');
+ assert.equal(observed.ledger.counts.rootUnknown.missing,1,'the unknown-root row is reported apart');
+ // The same key with another source_order, and with another route, is an existing-key conflict that blocks the candidate.
+ const keys=observed.ledger.keys;
+ const liveRow=(await readExistingLedger(spy,keys))[0];
+ const ordered=await plan(sourcesOf(),{readLedger:async()=>[{...liveRow,source_order:7}]});
+ assert.equal(ordered.ledger.counts.existing_conflict,1);assert.equal(ordered.ledger.counts.conflictReasons.source_order,1);assert.equal(ordered.coverage.complete,false,'an existing-key conflict blocks the candidate');
+ const routed=await plan(sourcesOf(),{readLedger:async()=>[{...liveRow,route:'unknown'}]});
+ assert.equal(routed.ledger.counts.conflictReasons.route_method,1,'an unknown route is never equated with a known one');
+ const unreadable=await plan(sourcesOf(),{readLedger:async()=>{throw new Error('boom');}});
+ assert.equal(unreadable.coverage.ledger.reason,'ledger_unreadable');assert.equal(unreadable.coverage.complete,false,'an unreadable comparison blocks the candidate');
+ const absent=await dryRunFamilyA({runId:'run-a',cohortAt:COHORT,sources:sourcesOf(),acceptR2Residual:true,planManifest});
+ assert.equal(absent.coverage.ledger.reason,'not_provided');assert.equal(absent.coverage.complete,false);
+ await assert.rejects(()=>readExistingLedger({prepare(){return {bind(){return {all:async()=>({results:[{evidence_key:'stranger'}]})};}};}},keys),/ledger_malformed/);
  await loadAndSealManifest(env,{manifest:result.manifest,approvedDigest:result.digest,now:at(1000)});
  await importRun(env,{runId:'run-a',approvedDigest:result.digest,owner:'operator-a',now:at(2000),readEtag:async()=>'etag-1'});
+ const after=await plan(sourcesOf(),{runId:'run-a2',readLedger:keys2=>readExistingLedger(spy,keys2)});
+ assert.deepEqual({live:after.ledger.counts.live_covered,again:after.ledger.counts.already_imported,missing:after.ledger.counts.missing},{live:1,again:3,missing:0},'imported rows are replays, never independent proof');
  const totals=(await readImportReport(env,'run-a')).receipts.reduce((sum,item)=>({inserted:sum.inserted+item.inserted,live:sum.live+item.liveCovered}),{inserted:0,live:0});
  assert.deepEqual(totals,{inserted:3,live:1});
  assert.equal(one(file,"SELECT origin FROM film_identity_evidence WHERE evidence_key='"+keyOf+"'"),'live','the live row is kept as it was');

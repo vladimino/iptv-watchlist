@@ -18,13 +18,22 @@
 //
 // THE COHORT (ADR 0215 decision 7, step 1). The frozen list is the exact entry list of the object at the pinned ETag. The D1 side (`film_rated_admission`, read through `readFamilyASources` under the
 // admission authority marker read before and after) is a PARITY check, not a second source: every entry must agree with its admission row on movie id, short code, archive digest and verification time,
-// and no admission row may lack an entry; its Film must exist and not be redirected. A disagreement is reported and keeps the dry run incomplete. Late arrivals cannot exist once the object is frozen; a changed ETag between the listing
-// and the read is a moved source (the operator reports it, the import re-reads the ETag before every chunk).
+// and no HISTORICAL admission row may lack an entry. Rows are partitioned by their durable receipt provenance, never by time: `receipt_key` = the frozen object's key is the historical cohort, `d1`
+// (D1_RECEIPT_KEY, a NEW admission after the A2 flip, ADR 0207, whose evidence the admission batch itself writes) is a D1-native arrival, counted apart and NEVER in the manifest, and any other value is
+// an unknown receipt origin (a failure). Per entry, a parity check (it is not consumed into a row, except `film_id`): the receipt key, the logical record key (`receipt_film_key` = the entry key), movie id,
+// short code, archive digest and verification time agree, the Film exists, is not redirected, and owns the movie id as the unique trusted non-conflicting TMDB id (the invariants of
+// the pre-cutover freeze audit operator, not its whole-table equality). A D1-native row occupying a frozen entry is a failure. Consumed binding: `film_rated_admission.film_id` only.
+// A changed ETag between the listing and the read is a moved source (the import re-reads the ETag before every chunk).
+//
+// THE LEDGER (ADR 0213 decision 6, scenario 15). After the plan, a bounded SELECT-only comparison of the manifest keys with `film_identity_evidence` classifies each row with the import's own semantic
+// identity (`classifyLedger`): missing, live_covered (the only coverage), already_imported / reconstructed_equivalent (never independent proof), or existing_conflict (blocks the candidate), and an
+// unreadable comparison blocks it too. An observation is not a reservation: the transactional checks of the import stay the final authority.
 import {normalizeEvidence} from './identity-evidence.js';
 
 export const FAMILY='a';
 export const ADMISSIONS_KEY='letterboxd/admissions/verified-films.json';
 export const R2_SOURCE='verified_films_after_a2';
+export const D1_NATIVE_RECEIPT='d1';
 const ENTRY_KEY=/^tmdb_([1-9]\d{0,11})$/;
 const SHORT=/^[A-Za-z0-9_-]{1,40}$/;
 const HEX64=/^[0-9a-f]{64}$/;
@@ -93,14 +102,17 @@ export function reconstructFamilyA({cohortAt,sources={},acceptR2Residual=false}=
  const r2Acquisition=objectProblem?{established:false,reason:objectProblem}:{established:true,reason:null,listedAt:listing.listedAt,objects:1};
 
  const entries=objectProblem?[]:Object.entries(object.record.films).sort(([a],[b])=>Buffer.compare(Buffer.from(a,'utf8'),Buffer.from(b,'utf8')));
- const admissions=new Map();
+const admissions=new Map();
  const duplicateAdmissions=new Set();
  for(const row of sources.admissions||[]){
   const id=String(row?.tmdb);
   if(admissions.has(id))duplicateAdmissions.add(id);
   admissions.set(id,row);
  }
+ const receiptOf=row=>row.receipt_key===ADMISSIONS_KEY?'historical':row.receipt_key===D1_NATIVE_RECEIPT?'native':'unknown';
  const records=[],disp=new Map(),parity=new Map(),noRow=new Map(),unrecordable=new Map();
+ const unresolvedRecords=new Set();
+ let issueCount=0;
  const counts={a1:{rows:0},a2:{rows:0},a3:{rows:0},timeUnknown:0,rootUnknown:0,routeUnknown:0};
  const seenAdmissions=new Set();
  for(const [key,entry] of entries){
@@ -108,15 +120,20 @@ export function reconstructFamilyA({cohortAt,sources={},acceptR2Residual=false}=
   const tmdb=ENTRY_KEY.exec(key)?.[1];
   const row=tmdb===undefined?undefined:admissions.get(tmdb);
   if(row)seenAdmissions.add(tmdb);
-  // The D1 parity of this entry, whatever its mapping: the frozen object and the canonical admission row must say the same thing about the entry.
   let state='agree';
   if(tmdb===undefined||!row)state='d1_missing';
   else if(duplicateAdmissions.has(tmdb))state='d1_duplicate';
+  else if(receiptOf(row)==='native')state='d1_native_occupies_entry';
+  else if(receiptOf(row)==='unknown')state='receipt_origin_unknown';
+  else if(String(row.receipt_film_key)!==key)state='receipt_key_mismatch';
   else if(Number(row.film_exists)!==1)state='film_missing';
   else if(Number(row.redirected)!==0)state='film_redirected';
+  else if(Number(row.tmdb_rows)!==1||Number(row.own_trusted)!==1)state='film_binding_inconsistent';
   else if(String(row.source_code)!==entry?.sourceCode||String(row.archive_sha256)!==entry?.archiveSha256||instantOf(row.verified_at)!==instantOf(entry?.verifiedAt))state='d1_mismatch';
   bump(parity,state);
+  if(state!=='agree'){issueCount++;unresolvedRecords.add('entry:'+key);}
   if(!mapped.input){
+   issueCount++;unresolvedRecords.add('entry:'+key);
    bump(noRow,mapped.none);
    if(mapped.none==='unrecordable'){bump(unrecordable,mapped.reason);bump(disp,'unrecordable');}
    else bump(disp,'no_row:'+mapped.none);
@@ -130,13 +147,21 @@ export function reconstructFamilyA({cohortAt,sources={},acceptR2Residual=false}=
   records.push({source:{kind:'r2_object',key:ADMISSIONS_KEY,record:key,etag:object.etag,r2:R2_SOURCE,residualAccepted:acceptR2Residual===true},rows:[{evidence:mapped.input,filmId:String(row.film_id)}]});
   bump(disp,'mapped:'+mapped.class);
  }
- const d1Only=[...admissions.keys()].filter(id=>!seenAdmissions.has(id)).length;
- const unresolved={unrecordable:obj(unrecordable),noRowEntries:sum(noRow),parityFailed:sum(parity)-(parity.get('agree')||0),d1OnlyAdmissions:d1Only};
- const unresolvedCount=unresolved.noRowEntries+unresolved.parityFailed+unresolved.d1OnlyAdmissions;
+ let nativeArrivals=0,historicalOnly=0,unknownReceipt=0;
+ if(!objectProblem)for(const [id,row] of admissions){
+  if(seenAdmissions.has(id))continue;
+  const kind=receiptOf(row);
+  if(kind==='native')nativeArrivals++;
+  else if(kind==='historical'){historicalOnly++;issueCount++;unresolvedRecords.add('admission:'+id);}
+  else{unknownReceipt++;issueCount++;unresolvedRecords.add('admission:'+id);}
+ }
+ const unresolved={unrecordable:obj(unrecordable),noRowEntries:sum(noRow),parityFailed:sum(parity)-(parity.get('agree')||0),historicalOnlyAdmissions:historicalOnly,unknownReceiptAdmissions:unknownReceipt,issueCount};
+ const unresolvedCount=unresolvedRecords.size;
  const reconciled={entries:sum(disp)===entries.length,parity:sum(parity)===entries.length};
  const complete=acquisition.established&&r2Acquisition.established&&unresolvedCount===0&&Object.values(reconciled).every(Boolean)&&entries.length>0;
  const coverage={family:FAMILY,cohortAt:cohortAt??null,complete,unresolvedCount,acquisition:{d1:acquisition,r2:r2Acquisition},reconciled,
   sizes:{entries:entries.length,admissionRows:admissions.size},
+  d1Native:{arrivals:nativeArrivals,note:'new admissions after the A2 flip (receipt d1): outside the frozen cohort, never in the manifest'},
   dispositions:{entries:obj(disp),d1_parity:obj(parity)},
   counts:{rowsMapped:counts.a1.rows+counts.a2.rows+counts.a3.rows,timeUnknown:counts.timeUnknown,rootUnknown:counts.rootUnknown,routeUnknown:counts.routeUnknown,a1:counts.a1,a2:counts.a2,a3:counts.a3},
   excluded:{noRow:obj(noRow)},unresolved,
@@ -155,7 +180,7 @@ export async function readFamilyASources(db,{pageSize=500,maxPages=1000}={}){
  const admissions=[];
  let cursor=null,done=false;
  for(let i=0;i<maxPages&&!done;i++){
-  const batch=await all('SELECT a.film_id,a.tmdb,a.source_code,a.archive_sha256,a.verified_at,a.receipt_key,a.receipt_film_key,(SELECT COUNT(*) FROM film f WHERE f.id=a.film_id) AS film_exists,(SELECT COUNT(*) FROM film_redirect r WHERE r.from_id=a.film_id) AS redirected FROM film_rated_admission a WHERE '+(cursor===null?'1=1':'a.film_id > ?')+' ORDER BY a.film_id LIMIT ?',[...(cursor===null?[]:[cursor]),pageSize]);
+  const batch=await all('SELECT a.film_id,a.tmdb,a.source_code,a.archive_sha256,a.verified_at,a.receipt_key,a.receipt_film_key,(SELECT COUNT(*) FROM film f WHERE f.id=a.film_id) AS film_exists,(SELECT COUNT(*) FROM film_redirect r WHERE r.from_id=a.film_id) AS redirected,(SELECT COUNT(*) FROM film_external_id e WHERE e.scheme=\'tmdb\' AND e.value=a.tmdb) AS tmdb_rows,(SELECT COUNT(*) FROM film_external_id e WHERE e.scheme=\'tmdb\' AND e.value=a.tmdb AND e.film_id=a.film_id AND e.trusted=1 AND e.conflicting=0) AS own_trusted FROM film_rated_admission a WHERE '+(cursor===null?'1=1':'a.film_id > ?')+' ORDER BY a.film_id LIMIT ?',[...(cursor===null?[]:[cursor]),pageSize]);
   if(batch.length>pageSize)throw new Error('identity_evidence_family_a_page_over_limit');
   let previous=cursor;
   for(const row of batch){
@@ -180,16 +205,85 @@ export async function readFamilyASources(db,{pageSize=500,maxPages=1000}={}){
 // D1 acquisition is not proven coherent, unless the caller states `unfenced: true` (offline mapping tests only). The manifest's own conflicts and exclusions (an R2 record whose residual window the
 // owner has not accepted, a conflict) are eligible propositions that did not reach the manifest: they keep `complete` false. A redundant exclusion (every row covered by a retained record's key of the
 // same identity) is allowed, exactly as in family (b), and re-checked per row against the keys of the manifest actually produced.
-export async function dryRunFamilyA({runId,cohortAt,sources,acceptR2Residual=false,planManifest,unfenced=false}={}){
+export async function dryRunFamilyA({runId,cohortAt,sources,acceptR2Residual=false,planManifest,readLedger,unfenced=false}={}){
  if(typeof planManifest!=='function')throw new Error('identity_evidence_family_a_plan_manifest_required');
  const {records,coverage}=reconstructFamilyA({cohortAt,sources,acceptR2Residual});
  if(unfenced!==true&&coverage.acquisition.d1.established!==true){
-  return {manifest:null,digest:null,report:{disposition:'acquisition_not_coherent',reason:coverage.acquisition.d1.reason||'not_established'},coverage};
+   return {manifest:null,digest:null,report:{disposition:'acquisition_not_coherent',reason:coverage.acquisition.d1.reason||'not_established'},coverage};
  }
  const plan=await planManifest({runId,family:FAMILY,cohortAt,records});
  const retained=new Set((plan.manifest?.chunks||[]).flatMap(chunk=>chunk.rows.map(row=>row.key)));
  const redundantExcluded=item=>item.reason==='no_rows_after_keys'&&item.redundant===true&&Array.isArray(item.coveredKeys)&&item.coveredKeys.length>0&&item.coveredKeys.length===item.rows&&item.coveredKeys.every(key=>retained.has(key));
  const redundant=plan.report.excluded.filter(redundantExcluded).length;
  const manifest={conflicts:plan.report.conflicts.length,excluded:plan.report.excluded.length,redundantExcluded:redundant,blockingExcluded:plan.report.excluded.length-redundant,duplicates:plan.report.duplicates.length};
- return {...plan,coverage:{...coverage,manifest,complete:coverage.complete&&manifest.conflicts===0&&manifest.blockingExcluded===0}};
+ let ledger={compared:false,reason:plan.manifest?'not_provided':'no_manifest',keys:[],rows:[],counts:null};
+ if(plan.manifest){
+  const keys=[...retained].sort(compare);
+  if(typeof readLedger==='function'){
+   try{
+    const rows=await readLedger(keys);
+    if(!Array.isArray(rows))throw new Error('ledger_malformed');
+    ledger={compared:true,reason:null,keys,rows,counts:classifyLedger({manifest:plan.manifest,existing:rows})};
+   }catch(error){ledger={compared:false,reason:String(error?.message||'').startsWith('ledger_')?String(error.message):'ledger_unreadable',keys,rows:[],counts:null};}
+  }
+ }
+ const ledgerClear=plan.manifest===null||(ledger.compared===true&&ledger.counts.existing_conflict===0);
+ return {...plan,ledger,coverage:{...coverage,manifest,ledger:{compared:ledger.compared,reason:ledger.reason,counts:ledger.counts},complete:coverage.complete&&manifest.conflicts===0&&manifest.blockingExcluded===0&&ledgerClear}};
+}
+
+// ---- the existing ledger (SELECT only, bounded) ----
+const LEDGER_COLUMNS='evidence_key,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,source_order,origin,reconstruction_run,reconstructed_from';
+// Rows of `film_identity_evidence` for the given keys, in batches of `batch` keys (a key is unique, so a batch never returns more rows than keys). Fails on a malformed answer, a row of another key or a key twice.
+export async function readExistingLedger(db,keys,{batch=50}={}){
+ const rows=[],asked=new Set(keys),seen=new Set();
+ for(let i=0;i<keys.length;i+=batch){
+  const part=keys.slice(i,i+batch);
+  const answer=await db.prepare('SELECT '+LEDGER_COLUMNS+' FROM film_identity_evidence WHERE evidence_key IN ('+part.map(()=>'?').join(',')+')').bind(...part).all();
+  if(!Array.isArray(answer?.results)||answer.results.length>part.length)throw new Error('ledger_malformed');
+  for(const row of answer.results){
+   if(typeof row?.evidence_key!=='string'||!asked.has(row.evidence_key)||seen.has(row.evidence_key))throw new Error('ledger_malformed');
+   seen.add(row.evidence_key);rows.push(row);
+  }
+ }
+ return rows;
+}
+
+// The semantic identity of the import (identity-evidence-import.js SAME_IDENTITY) between a manifest row `s` and a ledger row `l` of its key: proposition, polarity, route, method, root (or, for a null
+// root, `reconstructed_from`), scope, scoped and superseded rows, and `source_order`. An unknown route is never equal to a known one; nothing is guessed.
+const nul=value=>value===undefined?null:value;
+const eq=(a,b)=>nul(a)===nul(b);
+function identityDiff(s,l){
+ const proposition=eq(l.subject_kind,s.subjectKind)&&eq(l.subject_value,s.subjectValue)&&eq(l.relation,s.relation)&&eq(l.object_kind,s.objectKind)&&eq(l.object_value,s.objectValue)&&eq(l.polarity,s.polarity);
+ if(!proposition)return 'proposition';
+ if(!eq(l.route,s.route)||!eq(l.method,s.method))return 'route_method';
+ const root=s.sourceRoot!==null&&s.sourceRoot!==undefined?eq(l.source_root,s.sourceRoot):(nul(l.source_root)===null&&eq(l.reconstructed_from,s.reconstructedFrom));
+ if(!root)return 'root';
+ if(!eq(l.source_scope,s.sourceScope)||!eq(l.scope_evidence_key,s.scopeEvidenceKey)||!eq(l.supersedes_key,s.supersedesKey))return 'scope';
+ if(!eq(l.source_order,s.sourceOrder))return 'source_order';
+ return null;
+}
+// Pure. -> closed counts over the manifest rows: missing (would insert), live_covered (the ONLY coverage), already_imported (a reconstruction row of the same source) and reconstructed_equivalent
+// (a reconstruction row of another source: neither is independent proof), existing_conflict (the key exists with another identity or origin: blocks the candidate). `conflictReasons` names the first
+// differing group; `rootUnknown` repeats the split for rows whose root is unknown, which are never equated with a known-root row.
+export function classifyLedger({manifest,existing}){
+ const byKey=new Map(existing.map(row=>[row.evidence_key,row]));
+ const empty=()=>({missing:0,live_covered:0,already_imported:0,reconstructed_equivalent:0,existing_conflict:0});
+ const total=empty(),unknown=empty(),reasons=new Map();
+ let rows=0;
+ for(const chunk of manifest.chunks)for(const s of chunk.rows){
+  rows++;
+  const l=byKey.get(s.key);
+  let label;
+  if(!l)label='missing';
+  else{
+   const diff=identityDiff(s,l);
+   if(diff){label='existing_conflict';bump(reasons,diff);}
+   else if(l.origin==='live')label='live_covered';
+   else if(l.origin==='reconstruction')label=l.reconstructed_from===s.reconstructedFrom?'already_imported':'reconstructed_equivalent';
+   else{label='existing_conflict';bump(reasons,'origin');}
+  }
+  total[label]++;
+  if(s.sourceRoot===null||s.sourceRoot===undefined)unknown[label]++;
+ }
+ return {rows,...total,conflictReasons:obj(reasons),rootUnknown:unknown};
 }

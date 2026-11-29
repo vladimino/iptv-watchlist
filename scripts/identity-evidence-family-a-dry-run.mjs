@@ -7,8 +7,8 @@
 //   node scripts/identity-evidence-family-a-dry-run.mjs --out <fresh private path prefix> [--run-id <id>] [--accept-r2-residual] [--replay <capture>]
 //
 // RUNNING IT AGAINST PRODUCTION NEEDS THE OWNER'S SEPARATE READ GO. The exact authorized acquisition is: HEAD, GET (If-Match the HEAD's ETag) and a closing HEAD of the single object
-// `letterboxd/admissions/verified-films.json`, and the D1 SELECTs of `readFamilyASources` (`letterboxd_admission_authority` before and after, paged `film_rated_admission` with its Film existence
-// and redirect counts), no retry. The R2 target is pinned to the production account, the bucket `iptv` and the canonical account endpoint, and both targets are validated before the first request.
+// `letterboxd/admissions/verified-films.json`, and the D1 SELECTs of `readFamilyASources` (`letterboxd_admission_authority` before and after, paged `film_rated_admission` with its receipt columns, Film existence,
+// redirect and TMDB-owner counts) and of `readExistingLedger` (`film_identity_evidence` rows of the manifest keys only, in batches of 50 keys, after the plan), no retry. The R2 target is pinned to the production account, the bucket `iptv` and the canonical account endpoint, and both targets are validated before the first request.
 // `--accept-r2-residual` states the owner's acceptance of the residual window and is never implied; without it every R2 record stays an exclusion and the dry run reports it.
 //
 // Acquisition order (each step fails CLOSED):
@@ -30,7 +30,7 @@ import {createReadOnlyClient} from './r2-snapshot-export.mjs';
 import {ExportError} from './migration-export.mjs';
 import {ControlledError,UsageError,controlled,describeError,privatePath,writePrivate,readOnlyTransport} from './letterboxd-claim-cohort-preflight-production.mjs';
 import {r2Credentials,strictBinding} from './identity-evidence-family-b-dry-run.mjs';
-import {readFamilyASources,dryRunFamilyA,ADMISSIONS_KEY,FAMILY} from '../src/identity-evidence-family-a.js';
+import {readFamilyASources,readExistingLedger,dryRunFamilyA,ADMISSIONS_KEY,FAMILY} from '../src/identity-evidence-family-a.js';
 import {planManifest} from '../src/identity-evidence-import.js';
 
 const RUN_ID=/^[\x21-\x7e]{1,150}$/;
@@ -82,8 +82,8 @@ export async function acquireAndPlan({db,source,runId='family-a-dry-run',acceptR
  const acquiredAt=d1.acquisition.acquiredAt;
  const cohortAt=new Date(Math.max(Date.parse(listedAt),Date.parse(acquiredAt))).toISOString();
  const sources={...d1,object,listing:{complete:stable,listedAt,objects:first?[{key:ADMISSIONS_KEY,etag:first.etag}]:[]}};
- const result=await dryRunFamilyA({runId,cohortAt,sources,acceptR2Residual,planManifest:planImpl});
- return {result,sources,cohortAt,listedAt,objectStable:stable};
+ const result=await dryRunFamilyA({runId,cohortAt,sources,acceptR2Residual,planManifest:planImpl,readLedger:keys=>readExistingLedger(db,keys)});
+ return {result,sources,cohortAt,listedAt,objectStable:stable,ledger:{keys:result.ledger?.keys||[],rows:result.ledger?.rows||[]}};
 }
 
 // ---- the sanitized report: an allowlist of fields and CLOSED labels ----
@@ -97,6 +97,9 @@ export function sanitize({result,objectStable,cohortAt,listedAt},{transport=null
  const reasons=[];
  if(!result.manifest)reasons.push(controlled(result.report?.disposition??'no_manifest'));
  if(coverage.complete!==true)reasons.push('coverage_not_complete');
+ const ledgerState=coverage.ledger||{};
+ if(result.manifest&&ledgerState.compared!==true)reasons.push('ledger_not_compared');
+ if(ledgerState.counts?.existing_conflict>0)reasons.push('ledger_existing_conflict');
  if(!objectStable)reasons.push('r2_object_moved_or_unread');
  const a=coverage.acquisition||{},c=coverage.counts||{};
  return {
@@ -110,6 +113,9 @@ export function sanitize({result,objectStable,cohortAt,listedAt},{transport=null
     r2:{established:a.r2?.established===true,reason:a.r2?.reason==null?null:controlled(a.r2.reason),objects:number(a.r2?.objects)}},
    sizes:counted(coverage.sizes),dispositions:Object.fromEntries(Object.entries(coverage.dispositions||{}).map(([key,map])=>[controlled(key),labelMap(map)])),
    unresolved:{...counted(coverage.unresolved),unrecordable:labelMap(coverage.unresolved?.unrecordable)},
+   d1Native:{arrivals:number(coverage.d1Native?.arrivals)},
+   ledger:{compared:ledgerState.compared===true,reason:ledgerState.reason==null?null:controlled(ledgerState.reason),
+    counts:ledgerState.counts?{...counted(ledgerState.counts),conflictReasons:labelMap(ledgerState.counts.conflictReasons),rootUnknown:counted(ledgerState.counts.rootUnknown)}:null},
    excluded:{noRow:labelMap(coverage.excluded?.noRow)},
    counts:{rowsMapped:number(c.rowsMapped),timeUnknown:number(c.timeUnknown),rootUnknown:number(c.rootUnknown),routeUnknown:number(c.routeUnknown),a1:counted(c.a1),a2:counted(c.a2),a3:counted(c.a3)}},
   transport,r2Calls,
@@ -132,7 +138,13 @@ export function readCapture(file){
  return capture;
 }
 export async function replayCapture({capture,runId,acceptR2Residual=false,planImpl=planManifest}){
- const result=await dryRunFamilyA({runId,cohortAt:capture.cohortAt,sources:capture.sources,acceptR2Residual,planManifest:planImpl});
+ const frozen=capture.ledger;
+ const readLedger=async keys=>{
+  if(!frozen||!Array.isArray(frozen.keys)||!Array.isArray(frozen.rows))throw new Error('ledger_not_captured');
+  if(frozen.keys.length!==keys.length||frozen.keys.some((key,index)=>key!==keys[index]))throw new Error('ledger_capture_differs');
+  return frozen.rows;
+ };
+ const result=await dryRunFamilyA({runId,cohortAt:capture.cohortAt,sources:capture.sources,acceptR2Residual,planManifest:planImpl,readLedger});
  return {result,sources:capture.sources,cohortAt:capture.cohortAt,listedAt:capture.listedAt??capture.sources.listing.listedAt??null,objectStable:capture.sources.listing.complete===true};
 }
 
@@ -163,7 +175,7 @@ export async function run({argv=process.argv,env=process.env,fetchImpl=globalThi
  const client=createReadOnlyClient({credentials,fetchImpl,retries:0,strictListing:true});
  const acquired=await acquireAndPlan({db:strictBinding(adapter),source:r2Source(client),runId:args.runId||'family-a-'+now().toISOString().replace(/[^0-9]/g,'').slice(0,14),acceptR2Residual:args.acceptR2Residual,now});
  const report=sanitize(acquired,{transport,r2Calls:{...client.calls}});
- write(capturePath,JSON.stringify({generatedAt:now().toISOString(),cohortAt:acquired.cohortAt,listedAt:acquired.listedAt,coverage:acquired.result.coverage,sources:acquired.sources},null,1));
+ write(capturePath,JSON.stringify({generatedAt:now().toISOString(),cohortAt:acquired.cohortAt,listedAt:acquired.listedAt,coverage:acquired.result.coverage,sources:acquired.sources,ledger:acquired.ledger},null,1));
  artifacts({report,result:acquired.result,write,manifestPath,diagnosticPath});
  log(JSON.stringify(report,null,1));
  return report;
