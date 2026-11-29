@@ -171,8 +171,10 @@ The held stage, the run sources, the persisted manifest and the event outbox liv
 flowchart LR
   req["Runner request or Workflow preparation"] --> marker{"Domain marker d1 and aux marker, read once per request"}
   marker -->|"d1"| rows["D1 rows: stage and head, source revisions, manifest and pieces, event outbox"]
-  marker -->|"closed"| shut["Typed refusal prediction_aux_closed. No R2 access"]
-  marker -->|"r2, missing or invalid marker, schema or table error, binding error, stale generation, domain marker not d1"| unavail["Typed refusal or error prediction_aux_unavailable: fail closed. No R2 access"]
+  marker -->|"closed"| shut["Typed refusal prediction_aux_closed. No access to the retired R2 families"]
+  marker -->|"r2, missing or invalid marker, schema or table error, binding error"| unavail["Typed refusal prediction_aux_unavailable: fail closed. No access to the retired R2 families"]
+  marker -->|"write generation moved during the request"| cas["Guarded batch refused: prediction_aux_cas, nothing committed"]
+  marker -->|"domain marker not d1"| dom["Ordinary domain refusal prediction_domain_unavailable"]
   rows --> journal[("Events journal in R2: events/items")]
   rows -. "same D1 batch" .-> lease["Runner lease guard and prediction marker"]
   rows -. "stay in R2" .-> receipts[("Deferred-start receipts and run diagnostics in R2")]

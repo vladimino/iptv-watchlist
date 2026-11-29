@@ -27,7 +27,7 @@ function seed(w){
  const assertUntouched=label=>{assert.deepEqual(touched(),[],label+': no traced R2 call names a legacy auxiliary key');assert.equal(JSON.stringify(SENTINELS.map(key=>w.records.get(key))),before,label+': the sentinel objects are byte-identical');};
  return {traced,assertUntouched};
 }
-const mcp=async(w,name,args)=>{vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
+const mcp=async(w,name,args)=>{if(!w.__mcp){w.__mcp=true;vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);}w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
 const get=async(w,path)=>{const r=await w.ctx.worker.fetch(new Request('https://site.example'+path),w.env);return {status:r.status,text:await r.text()};};
 const startBody={scope:'watchlist_all',mode:'queued',trigger:'scheduled',capacity:{remainingPercent:100},manifestSize:3};
 
@@ -47,42 +47,67 @@ const startBody={scope:'watchlist_all',mode:'queued',trigger:'scheduled',capacit
  assert.equal(JSON.stringify([...w.records.entries()].filter(([key])=>!legacyKey(key))),before,'GET writes no R2 object');
  t.assertUntouched('d1 lifecycle');
  assert.equal(Number(sql(w.file,'SELECT count(*) AS n FROM prediction_run_manifest')[0].n),1,'the manifest is a D1 row');
- assert.ok(outboxRows(w).some(row=>row.key==='stop:'+runId||row.key.startsWith('skipped:')),'the stop and skipped registrations are D1 rows');
+ const rows=outboxRows(w),stop=rows.find(row=>row.key==='stop:'+runId),skipped=rows.filter(row=>row.key.startsWith('skipped:'));
+ assert.equal(stop?.state,'delivered','the stop registration is a delivered D1 row');assert.equal(skipped.length,1,'exactly one skipped registration');assert.equal(skipped[0].state,'delivered');
+ const journalOf=pattern=>[...w.records.entries()].filter(([key,value])=>key.startsWith('events/items/')&&pattern(value));
+ assert.equal(journalOf(event=>event?.id==='enrichment-'+runId).length,1,'the stop Event is in the journal once');
+ assert.equal(journalOf(event=>event?.presentation==='batch_v2_skipped').length,1,'the skipped Event is in the journal once');
+ assert.equal((await w.api('complete',{runId,reason:'external_termination'})).status,200,'a completion replay answers');
+ assert.equal(journalOf(event=>event?.id==='enrichment-'+runId).length,1,'the replay adds no second journal item');
 }
 
-// 2. Every state other than a complete d1 marker fails closed with a typed answer and no legacy R2 access. The hold, submit, complete and manifest entrypoints are checked as well as the start.
-const states={
- 'marker r2':()=>flowWorld({films:8,aux:'r2'}),
- 'marker closed':()=>flowWorld({films:8,aux:'closed'}),
- 'schema before the aux marker (v33)':()=>flowWorld({films:8,aux:'r2',schema:33}),
- 'marker row missing':async()=>{const w=await flowWorld({films:8});sql(w.file,'DROP TRIGGER prediction_aux_authority_keep');sql(w.file,'DELETE FROM prediction_aux_authority');return w;},
- 'aux table missing':async()=>{const w=await flowWorld({films:8});sql(w.file,'DROP TABLE prediction_batch_stage');return w;},
- 'domain authority not d1':async()=>{const w=await flowWorld({films:8});sql(w.file,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1");return w;}
+// 2. Every state other than a complete d1 marker fails closed. A real owned run (lease, source, manifest and a held item created under a valid d1 marker) is faulted afterwards; the real routed reads
+// (the manifest envelope, hold and item parts) and writes (hold, submit, complete, start) then answer the exact typed refusal, mutate no D1 row and touch no legacy R2 key.
+// Limitation: the deferred (Workflow) preparation path is covered by prediction-batch-start-deferred.mjs under a valid marker only; it shares `auxAuthority` with the entrypoints below.
+const dropTriggers=(w,table)=>{for(const trigger of sql(w.file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='"+table+"'"))sql(w.file,'DROP TRIGGER '+trigger.name);};
+const faults={
+ 'marker r2':{code:'prediction_aux_unavailable',apply:w=>{dropTriggers(w,'prediction_aux_authority');sql(w.file,"UPDATE prediction_aux_authority SET mode='r2', activated_at=NULL");}},
+ 'marker closed':{code:'prediction_aux_closed',apply:w=>{dropTriggers(w,'prediction_aux_authority');sql(w.file,"UPDATE prediction_aux_authority SET mode='closed', activated_at=NULL");}},
+ 'schema before the aux marker (v33)':{code:'prediction_aux_unavailable',apply:w=>{dropTriggers(w,'schema_contract');sql(w.file,'UPDATE schema_contract SET version=33');}},
+ 'marker row missing':{code:'prediction_aux_unavailable',apply:w=>{dropTriggers(w,'prediction_aux_authority');sql(w.file,'DELETE FROM prediction_aux_authority');}},
+ 'aux table missing':{code:'prediction_aux_unavailable',apply:w=>sql(w.file,'DROP TABLE prediction_event_outbox_diag')},
+ 'D1 binding failure on the marker read':{code:'prediction_aux_unavailable',apply:w=>{const real=w.env.DB;w.env.DB=new Proxy(real,{get:(target,key)=>key==='prepare'?text=>{if(/prediction_aux_authority/.test(text))throw new Error('binding down');return real.prepare(text);}:target[key]});}},
 };
+const AUX_TABLES=['prediction_run','prediction_lease','prediction_queue','prediction_batch_stage','prediction_batch_stage_head','prediction_run_source_head','prediction_run_source_revision','prediction_run_source_piece','prediction_run_manifest','prediction_run_manifest_piece','prediction_event_outbox','prediction_aux_authority'];
+const dumpTables=w=>JSON.stringify(AUX_TABLES.map(table=>{try{return sql(w.file,'SELECT * FROM '+table);}catch{return null;}}));
+const nonLegacyR2=w=>JSON.stringify([...w.records.entries()].filter(([key])=>!legacyKey(key)).sort());
 const exercised=[];
-for(const [name,make] of Object.entries(states)){
- let w;try{w=await make();}catch(error){console.error('fixture not buildable: '+name+': '+error.message.slice(0,120));continue;}
- exercised.push(name);
- const t=seed(w);
- const built=await w.api('queue/reconcile',{});
- const start=await w.api('batch/start',startBody);
- assert.ok(start.status>=400,name+': start refused: '+start.status+' '+JSON.stringify(start.data).slice(0,160));
- if(start.status===503&&start.data.code)assert.ok(TYPED.has(start.data.code)||/prediction_|batch_runner_requires_d1|domain/.test(start.data.code),name+': typed code '+start.data.code);
- const runId='00000000-0000-4000-8000-000000000001';
- const results=[
-  await w.api('batch/hold',{runId,epoch:1,items:[{filmId:'tmdb_1',fingerprint:w.fingerprint,prediction:w.prediction}]}),
-  await w.api('batch/submit',{runId,epoch:1,items:[{filmId:'tmdb_1',fingerprint:w.fingerprint,prediction:w.prediction}]}),
-  await w.api('complete',{runId,reason:'external_termination'})
- ];
- for(const r of results)assert.ok(r.status>=400,name+': refused '+r.status+' '+JSON.stringify(r.data).slice(0,160));
- const part=await mcp(w,'prediction_batch_manifest',{runId,part:'envelope'});assert.equal(part.isError,true,name+': the manifest tool refuses');
+for(const [name,fault] of Object.entries(faults)){
+ const w=await flowWorld({films:8});
+ const {start}=await w.reconcileAndStart({manifestSize:3});assert.equal(start.status,200,name+': '+JSON.stringify(start.data).slice(0,160));
+ const runId=start.data.runId,epoch=start.data.lease.epoch;
+ const item=film=>({filmId:film.filmId,...(film.plan==='prediction_only'?{}:{fingerprint:w.fingerprint}),prediction:w.prediction});
+ const held=start.data.films.slice(1,2).map(item);
+ assert.equal((await w.api('batch/hold',{runId,epoch,items:held})).status,200);
+ // the same read before the fault proves the entrypoint reaches the aux store for a real owned run
+ assert.equal((await mcp(w,'prediction_batch_manifest',{runId,part:'envelope'})).isError,undefined,name+': readable under a valid marker');
+ fault.apply(w);
+ const t=seed(w),tablesBefore=dumpTables(w),r2Before=nonLegacyR2(w);
+ const typed=(label,status,body)=>{assert.equal(status,503,name+' '+label+': '+JSON.stringify(body).slice(0,200));assert.equal(body.code,fault.code,name+' '+label);assert.ok(!/binding down|SQLITE|no such table|Error:/.test(JSON.stringify(body)),name+' '+label+': no internal error text leaks');};
+ for(const [label,args] of [['envelope',{part:'envelope'}],['hold',{part:'hold'}],['item',{part:'item',filmId:held[0].filmId}]]){
+  const r=await mcp(w,'prediction_batch_manifest',{runId,...args});assert.equal(r.isError,true,name+' '+label);
+  const body=JSON.parse(r.content[0].text);assert.notEqual(body.kind,'pending',name+' '+label+': a missing durable store is never a wait');typed('manifest '+label,body.httpStatus,body);
+ }
+ for(const [label,route,body] of [
+  ['hold','batch/hold',{runId,epoch,items:held}],
+  ['submit','batch/submit',{runId,epoch,items:[item(start.data.films[0])]}],
+  ['complete','complete',{runId,reason:'external_termination'}],
+  ['start','batch/start',{...startBody,taskId:'task15'}]
+ ]){const r=await w.api(route,body);typed(label,r.status,r.data);}
  for(const path of ['/api/enrichment/status','/api/events'])assert.ok(!(await get(w,path)).text.includes('sentinel'),name+' '+path+': no sentinel content');
- void built;
+ assert.equal(dumpTables(w),tablesBefore,name+': no run, lease, queue, source, stage, manifest, outbox or marker row changed');
+ assert.equal(nonLegacyR2(w),r2Before,name+': no retained R2 object changed either');
  t.assertUntouched(name);
- for(const table of ['prediction_run_manifest','prediction_run_source_head','prediction_event_outbox'])try{assert.equal(Number(sql(w.file,'SELECT count(*) AS n FROM '+table)[0].n),0,name+': '+table+' stays empty');}catch(error){if(!/no such table/.test(String(error.message)))throw error;}
+ exercised.push(name);
 }
-
-assert.deepEqual(exercised,Object.keys(states),'every marker state was exercised');
+assert.deepEqual(exercised,Object.keys(faults),'every fault was exercised');
+// The domain marker is a different gate: its own refusal applies (not an auxiliary code), and the legacy keys are still never named.
+{
+ const w=await flowWorld({films:8});const {start}=await w.reconcileAndStart({manifestSize:3});
+ sql(w.file,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1");const t=seed(w);
+ const f=start.data.films[1];const r=await w.api('batch/hold',{runId:start.data.runId,epoch:start.data.lease.epoch,items:[{filmId:f.filmId,...(f.plan==='prediction_only'?{}:{fingerprint:w.fingerprint}),prediction:w.prediction}]});assert.equal(r.status,502,JSON.stringify(r.data).slice(0,160));assert.equal(r.data.error,'prediction_domain_unavailable');
+ assert.ok(!/prediction_aux_/.test(JSON.stringify(r.data)),'the domain refusal is not an auxiliary code');t.assertUntouched('domain authority not d1');
+}
 
 // 3. A stale generation: the marker moves between the request's read and its guarded write. The write refuses (the batch guard compares the generation) and names no legacy key.
 {

@@ -4300,7 +4300,16 @@ async function auxManifestPart(env,aux,run,runId,part,filmId,preparing){
  return {status:200,body:{kind:part,runId,manifestHash:got.manifestHash,[part]:got.value}};
 }
 // A part readback writes nothing, so it runs as a timed step with the per-request authority marker scope (the markers are read once for the request, not once per key) and its own `prediction_step_timing` line.
-async function ownedBatchManifest(env,runId,opts={}){return timedBatchStep(env,'batch_manifest',{runId},null,timed=>ownedBatchManifestRead(timed,runId,opts));}
+// A refusal of the auxiliary D1 authority (closed, unavailable, a moved generation) is a typed answer, never a pending wait and never the raw error text: the durable store, not the run, is the cause.
+async function ownedBatchManifest(env,runId,opts={}){
+ try{return await timedBatchStep(env,'batch_manifest',{runId},null,timed=>ownedBatchManifestRead(timed,runId,opts));}
+ catch(error){
+  const code=typeof error?.code==='string'?error.code:'';
+  if(!code.startsWith('prediction_aux_'))throw error;
+  const typed=code==='prediction_aux_closed'||code==='prediction_aux_cas'?code:'prediction_aux_unavailable';
+  return {status:503,body:{...PredictionAux.auxRefusal(typed),code:typed}};
+ }
+}
 async function ownedBatchManifestRead(env,runId,{part='envelope',filmId,taskId}={}){
  if(!isText(runId,100))return {status:400,body:{error:'Invalid runId',code:'invalid_run_id'}};
  if(taskId!==undefined&&!isTaskId(taskId))return {status:400,body:{error:'Invalid taskId',code:'invalid_task_id'}};

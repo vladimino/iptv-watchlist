@@ -126,7 +126,7 @@ export async function requireAuxD1(db,env,hint={}){
  if(authority.mode==='closed')throw failed('prediction_aux_closed',undefined,'closed');
  throw failed('prediction_aux_unavailable',undefined,authority.proof||authority.mode);
 }
-export const auxRefusal=code=>code==='prediction_aux_closed'?{code:'prediction_aux_closed',error:'The prediction auxiliary state is closed for a cutover'}:{code:'prediction_aux_unavailable',error:'The prediction auxiliary state is not available'};
+export const auxRefusal=code=>code==='prediction_aux_cas'?{code:'prediction_aux_cas',error:'The prediction auxiliary state moved during the request'}:code==='prediction_aux_closed'?{code:'prediction_aux_closed',error:'The prediction auxiliary state is closed for a cutover'}:{code:'prediction_aux_unavailable',error:'The prediction auxiliary state is not available'};
 
 // ---- Guards (ADR 0194 decision 2). Every guard is a statement of the SAME batch as the data: ok <> 1 aborts all of it. ----
 const FENCE_SQL='UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_aux_authority WHERE id=1 AND mode=? AND generation=?) WHERE id=1';
