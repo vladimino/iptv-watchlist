@@ -15,10 +15,13 @@ Fixture in production order (`saveCandidate`): Discovery's own non-member `tmdb_
 
 The clock models a window in which the scheduled handlers run. It is **not** time elapsed after a Sync, and this evidence does not conclude that the replay is the only readiness blocker.
 
+## Integrated route (separate file, same branch)
+
+`tests/discovery-air697-branch2-route.mjs` is the half the clock file does not run. It reuses the open-authority scenario and the real snapshot writer: a canonical Film `film:tmdb:90` owns Letterboxd `new1`, and `publishSnapshot` admits it. `GET /api/watchlist` identifies the member and leaves it unknown (`scheduleKnown: false`, no shows) while the verified Discovery target has no slot. A terminal fast tick answers `stopped` and the route stays unknown. A runnable fast tick creates one Workflow instance and still does not assign the slot. The guarded replay then assigns the exact channel and start, and the same route shows that one show. The route writes nothing. This is not time after a Sync and not SLA proof.
+
 ## Not covered (still open)
 
-- **Integrated branch-2 acceptance (outstanding).** The real Watchlist admission on the current canonical authority and the real `/api/watchlist` route (unknown until assignment), with this terminal scheduler state and a runnable-chunk contrast. Here `identityByLid` and the snapshot are supplied by the test, which is not a causal admission event.
-- **Watchlist-only path on current canonical authority.** No Letterboxd admission or canonical Film is created here, and the serving route is not called (only `composeWatchlist` on the real completed read). Reusing the open-authority harness with the Discovery authority open, and asserting the exact slot and decision fences on the real route, remains.
+- **The replay lap rest.** It lives inside a chunk; the contrast of a runnable chunk under `replayResting`, and an admission immediately after a completed lap, are not exercised.
 - **The replay lap rest.** It lives inside a chunk; the contrast of a runnable chunk under `replayResting`, and an admission immediately after a completed lap, are not exercised.
 - **Branch 3 (unverified)** and a real chunk with the resolver, the real runner output, latency and SLA-breach visibility, the lost wake. A harness with an advancing clock reproduces the structural barrier; it is not production latency and not SLA proof.
 - No concept is proposed here. The barrier in result 2 is the evidence a later reuse-first brief on ADR 0142 and ADR 0174 would start from (no new writer or scheduler).
