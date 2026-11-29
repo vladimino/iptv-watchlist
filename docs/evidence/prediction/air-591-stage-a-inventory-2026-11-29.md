@@ -23,3 +23,11 @@ At 2026-11-29T20:51Z the pinned allowlist was re-listed with `R2_SNAPSHOT_*` and
 A separate read at 2026-11-29T20:45:01Z still has `prediction_aux_authority` at `d1`, generation 2, `activated_at` 2026-11-24T08:22:18.521Z, and `prediction_domain_authority.mode` at `d1`. The newest Worker deployment at that moment was `2285652b-cff8-4b49-80df-d46485f0ca7d`, created 2026-11-29T20:44:41Z, source wrangler, message for PR #1160. It was not used as a delete pin, because no delete started.
 
 Private AIR-554/AIR-591 trees were not on this machine and were not deleted. `R2_SNAPSHOT_*` was not revoked. [AIR-622](https://trello.com/c/cOVFfEYd) is still the open consumer of that read interface.
+
+## Continuation at 22:06Z, still no delete
+
+The owner confirmed that a compatible successor deployment may be pinned without a new GO. At 2026-11-29T22:06Z `prediction_aux_authority` was still `d1`, generation 2, `activated_at` 2026-11-24T08:22:18.521Z, and `prediction_domain_authority.mode` was still `d1`. The serving deployment was `eb1cbe1f-d432-4a6a-8b1c-021fa52a3fab`, created 2026-11-29T21:42:32Z, message for PR #1161. That deployment is the pin for a later delete. It was not used, because the write credential failed first.
+
+The private allowlist from 20:44Z was still on disk, mode `0600`. Its SHA-256 was still `b7c299d85f08a5423786c499aafda84bfb4fe7223ff156331366902e210e3e61`. A fresh strict list and head with `R2_SNAPSHOT_*` (`list` 4, `head` 2, `get` 0) reproduced the same canonical JSON: 2,286 objects, 41,322,440 bytes, the same digest, and no key outside `inAuxScope`.
+
+`R2_RW_ACCESS_KEY_ID` and `R2_RW_ACCESS_KEY_VALUE` were set. The account id was the same value as `R2_SNAPSHOT_ACCOUNT_ID`. Bucket `iptv`, no endpoint override. A HEAD of the first allowlist key with that pair returned HTTP 403. No `DeleteObject` was sent. `R2_INSTALL_*`, `R2_SNAPSHOT_*` and `D1_BACKFILL_API_TOKEN` were not used for that HEAD. Nothing was deleted or revoked. `R2_RW_ACCESS_KEY_VALUE` is 53 characters and is a different value from `R2_RW_ACCESS_SECRET_ACCESS_KEY`, which is 64 characters and was not used.
