@@ -213,6 +213,8 @@ A separately delivered indexed reverse lookup may replace the walk only with pro
 
 **Promotion.** A candidate becomes authorized only when the existing [ADR 0184](0184-ratings-confirmed-letterboxd-claim-on-existing-film.md) writer materializes a trusted claim after its entire fresh proof at write time, never on `links.json` alone. That proof includes the projection check of ADR 0184 decision 2(b) (a `ratings_view` row carrying another key is a conflict) and allows a null or exactly matching `canonical_identity`. A candidate that fails the proof stays a candidate and coverage stays incomplete. Any production promotion needs its own owner L3 GO. This ADR widens neither ADR 0184, ADR 0201, ADR 0215 nor any write authorization.
 
+**Later write-path qualification.** [ADR 0229](0229-ordinary-prediction-work-uses-the-proven-storage-key.md), Accepted 2026-11-30, qualifies the prediction **write** path only. An ordinary first prediction may proceed when identity is proven, the ratings-link index was read, every bound seed is absent and every authorized key is empty at commit (D6-A). That write is not a G1 `complete` coverage verdict and does not relabel incomplete read attribution. The read contract in this section, and the 2026-11-25 disposition of this ADR, stay as recorded.
+
 ### 7. Budgets and failure on overflow
 
 Each limit is per request. Overflow never truncates to a negative.

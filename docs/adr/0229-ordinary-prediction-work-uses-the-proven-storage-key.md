@@ -1,12 +1,12 @@
 # ADR 0229: Ordinary prediction work for a Film uses the one proven existing storage key; every multi-holder or unproven state is deferred with explicit diagnostics
 
-**Status:** Proposed  
-**Original decision date:** Not decided. Concept direction A selected by the Product Owner 2026-11-29 ([direction](https://github.com/vladimino/iptv-watchlist/pull/1130#issuecomment-7259592689)). Decision 6 option A selected by the Product Owner 2026-11-30 ([D6-A](https://github.com/vladimino/iptv-watchlist/pull/1140#issuecomment-7264792621)). This record is not an acceptance.  
-**Recorded at:** 2026-11-29  
-**Approval source:** not documented (final owner disposition pending; see the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate))  
-**Related work:** [AIR-712](https://trello.com/c/pL31RhTn), [PR #1130](https://github.com/vladimino/iptv-watchlist/pull/1130) (suppression-only rule, on HOLD), [Concept Brief](https://trello.com/c/pL31RhTn#comment-6b0c5c25b8d098f871e64959); done prerequisites on the card: [AIR-647](https://trello.com/c/WKSwJOwm), [AIR-648](https://trello.com/c/zh0cfDWK); diagnostics [AIR-657](https://trello.com/c/PGdhP4Ci)  
+**Status:** Accepted  
+**Original decision date:** 2026-11-30. Concept direction A selected by the Product Owner 2026-11-29 ([direction](https://github.com/vladimino/iptv-watchlist/pull/1130#issuecomment-7259592689)). Decision 6 option A selected by the Product Owner 2026-11-30 ([D6-A](https://github.com/vladimino/iptv-watchlist/pull/1140#issuecomment-7264792621)).  
+**Recorded at:** 2026-11-29; Accepted 2026-11-30  
+**Approval source:** [Final Product Owner disposition, 2026-11-30 Europe/Madrid](https://github.com/vladimino/iptv-watchlist/pull/1140#issuecomment-7264865644), recorded by the Delivery Controller: «Утверждаю ADR 0229. Переводи в Accepted, доводи до доставки и передавай исполнителю реализацию AIR-712. Production GO отдельно.» Independent design PASS on `749a12f1`: [review](https://github.com/vladimino/iptv-watchlist/pull/1140#pullrequestreview-6105502657). Architecture acceptance only. It does not authorize a production write, flag, schedule, lease or migration.  
+**Related work:** [AIR-712](https://trello.com/c/pL31RhTn), [PR #1130](https://github.com/vladimino/iptv-watchlist/pull/1130) (suppression-only rule, on HOLD until this record is delivered and the implementation is handed off), [Concept Brief](https://trello.com/c/pL31RhTn#comment-6b0c5c25b8d098f871e64959); done prerequisites on the card: [AIR-647](https://trello.com/c/WKSwJOwm), [AIR-648](https://trello.com/c/zh0cfDWK); diagnostics [AIR-657](https://trello.com/c/PGdhP4Ci)  
 **Supersedes:** None  
-**Amends (only if accepted):** [ADR 0201](0201-recovery-admits-stored-letterboxd-id-via-catalog-film.md) is extended from owner recovery cohorts to ordinary work (the meaning of its recovery text does not change). [ADR 0216](0216-canonical-film-lifecycle-and-unified-read-contract.md) G1 identity and coverage **read** contract is applied unchanged; decision 6, if this ADR is accepted, is the selected **write-specific qualification** of its 6b attribution claim for the prediction write path (D6-A). The qualification waits on acceptance of this record, not on another selection. Eventual implementation owes updates to [prediction-runner](../reference/api/prediction-runner.md), the MCP reference, [prediction operations](../runbooks/prediction-operations.md) and, if the flow changes, the [prediction pipeline diagram](../architecture/prediction-pipeline.md); none are changed by this design-only record.
+**Amends:** [ADR 0201](0201-recovery-admits-stored-letterboxd-id-via-catalog-film.md) is extended from owner recovery cohorts to ordinary work. The meaning of its recovery text and its 2026-11-22 disposition do not change. [ADR 0216](0216-canonical-film-lifecycle-and-unified-read-contract.md) G1 identity and coverage **read** contract is applied unchanged. Decision 6 is the **write-specific qualification** of its 6b attribution claim for the prediction write path (D6-A). The implementation owes updates to [prediction-runner](../reference/api/prediction-runner.md), the MCP reference, [prediction operations](../runbooks/prediction-operations.md) and, if the flow changes, the [prediction pipeline diagram](../architecture/prediction-pipeline.md). None of those are changed by this design record.
 **Superseded by:** None
 
 ## Context
@@ -15,7 +15,7 @@ One canonical Film can hold prediction facts under either typed spelling of its 
 
 How the existing code commits a pointer (`src/prediction-d1.js` `savePredictions`): one D1 batch containing a compare-and-swap of the **global** `prediction_domain_authority.generation` (every prediction-domain write moves it), the `prediction_domain_cas` check, the runner commit guard (lease name, run id, epoch, submit-gate token, expiry), the delete and insert of that key's pointer and lineage, and optional extra statements supplied through the commit-extra hook (as the staged-row deletion already does, and as [ADR 0227](0227-commit-time-compatibility-fence-for-identity-evidence-writers.md) does with a single-use witness for the identity writers).
 
-## Decision (proposed)
+## Decision
 
 ### A. Work key
 
@@ -48,19 +48,19 @@ A spelling is classified from its own stored facts, never from queue membership:
 
 ### D. Eligibility impact and G1 coverage
 
-6. **Evidence states for a first prediction write. The selected rule is D6-A, conditional on acceptance of this ADR.** ADR 0216 6b stands as a read contract: ratings-link coverage is `complete` only with a non-empty seed set whose every seed is present in a successfully read index, and **one authorized spelling does not prove that no other key holds facts** (the AIR-627 audit found 15 historical pointer keys reachable only through the ratings link, eleven with a second pointer). The write path distinguishes these states, which must not be conflated:
+6. **Evidence states for a first prediction write. The accepted rule is D6-A.** ADR 0216 6b stands as a read contract: ratings-link coverage is `complete` only with a non-empty seed set whose every seed is present in a successfully read index, and **one authorized spelling does not prove that no other key holds facts** (the AIR-627 audit found 15 historical pointer keys reachable only through the ratings link, eleven with a second pointer). The write path distinguishes these states, which must not be conflated:
 
    | State | Meaning | First prediction write |
    | --- | --- | --- |
    | verified complete absence | the link index was read, the seed set is non-empty and every seed is present, every candidate is settled, every authorized spelling is proven empty | proceeds |
-   | authorized seeds absent from a **successfully read** index | nonempty authorized keys, the index was read, and no seed of them is in it | **D6-A, if this ADR is accepted:** the first write proceeds when every authorized key is empty at commit. The read attribution stays incomplete |
+   | authorized seeds absent from a **successfully read** index | nonempty authorized keys, the index was read, and no seed of them is in it | **D6-A:** the first write proceeds when every authorized key is empty at commit. The read attribution stays incomplete |
    | truly empty authorized set | no authorized spelling at all | nothing to write: not a Film for this purpose |
    | known unresolved candidate | the traversal found a candidate that is not settled | deferred |
    | unreadable or held index, moved token, partial traversal | the evidence cannot be read or changed | deferred, never absence |
 
    A **stale unique holder** is not unproven: it is ordinary work on the holder's key (decision 4), subject to the commit invariant of decision 8. The multi-holder deferral is unchanged.
 
-   **Selected direction D6-A, 2026-11-30** ([recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1140#issuecomment-7264792621)): «По ADR 0229 выбираю D6-A. Разрешаем прогнозирование без истории личных оценок при подтверждённой идентичности.» Ordinary first prediction is allowed for a positively proven canonical Film with nonempty authorized keys, a successfully read ratings-link index, every bound seed absent, and every authorized key empty at commit. This is a write-specific qualification of ADR 0216 6b. The residual risk is an undiscovered historical alias of the AIR-627 class, which is then diagnosed and deferred, never merged. It is not a reason to require a personal-rating history. G1 read verdicts stay as they are. Incomplete read attribution is not relabeled complete. This direction is not the final Accepted disposition.
+   **Selected direction D6-A, 2026-11-30** ([recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1140#issuecomment-7264792621)): «По ADR 0229 выбираю D6-A. Разрешаем прогнозирование без истории личных оценок при подтверждённой идентичности.» Ordinary first prediction is allowed for a positively proven canonical Film with nonempty authorized keys, a successfully read ratings-link index, every bound seed absent, and every authorized key empty at commit. This is a write-specific qualification of ADR 0216 6b. The residual risk is an undiscovered historical alias of the AIR-627 class, which is then diagnosed and deferred, never merged. It is not a reason to require a personal-rating history. G1 read verdicts stay as they are. Incomplete read attribution is not relabeled complete. The final disposition of 2026-11-30 accepts this direction with the rest of the record.
 
    **Census scale, 2026-11-29 20:13 UTC** ([evidence](../evidence/prediction/air-712-census-2026-11-29.md)). One claims-known proxy of 13,629 Films, not the eligible population and not a G1 coverage verdict. The operator's seed class (empty seed list, or no seed string in the link index) is not complete G1 evidence. `someSeedAbsent` is 0 on this cut. That is a measured empty partial-absence bucket, not a read failure, and it is not the unresolved-candidate bucket (1,459). `filmsWithOnlySettledCandidates` is 0 because films with an empty candidate list are counted in `filmsWithNoCandidates` (12,170). Verified complete absence is unknown, not measured. No-seed Films are 11,707 (85.9% of the proxy only). Of those, 4,569 already have one holder. The open class, no holder and no seed, is 7,138, all one spelling and admission-only; dual-spelling no-holder no-seed is 0. The 4 unproven Films and the 26 multi-holder Films (all 26 with a different stored hash) stay in the deferral of concept A. A unique holder (5,875) is not labeled stale: currentness was not read. Eighteen Films have a holder and a pending key on the other spelling; that is not a count of spare model calls.
 
@@ -90,7 +90,7 @@ A spelling is classified from its own stored facts, never from queue membership:
 
    **Minimal close.** Both fact saves carry the bound identity, work-key and coverage predicates of this decision in the same batch, composed with the existing generation compare-and-swap, the commit guard and the stage extras. A missing or mismatched proof or guard aborts in D1. A presence test of `COMMIT_GUARD` alone is not that predicate.
 
-   **Recommendation (a proportionate default, not an owner decision).** The proof carried into the batch is the invariant, with the lease-epoch handover for invocations that carry a guard. No schema trigger.
+   **Chosen contract.** The proof carried into the batch is the invariant, with the lease-epoch handover for invocations that carry a guard. No schema trigger.
 9. **Work semantics on the work key.** Currentness, profile and fingerprint freshness, fingerprint reuse, recovery denial (fingerprint and prediction, with mode), retry budget and record/lease guards are evaluated on the work key's stored version. Rebuild, `batch/start`, dry-run and `batch/submit` derive the same `requiredWork`. A new version is written under the work key and continues its lineage.
 10. **Bounded reads.** Identity, alias and pointer reads are set-based, chunked within D1 bind limits, with no per-Film statements, no full FilmAggregate per queue member and no catalogue ceiling; the AIR-630 allocation profile is not regressed (measured on a production-shaped offline fixture).
 
@@ -107,7 +107,7 @@ D6-A first write with no personal-rating seeds (index read, every bound seed abs
 
 ## Consequences
 
-One work item and one continuing lineage per Film for the authorized keys proven at commit. An undiscovered historical key admitted by D6-A is outside that guarantee and, if it later conflicts, is diagnosed and deferred. a visible deferral state; extra proof reads at selection and submit; the commit invariant of decision 8 (proof carried into the batch, and a lease-epoch handover for a guard that is already present). No schema trigger. Films with several holders wait until a later decision rather than receiving fresh work.
+One work item and one continuing lineage per Film for the authorized keys proven at commit. An undiscovered historical key admitted by D6-A is outside that guarantee and, if it later conflicts, is diagnosed and deferred. A deferred Film stays visible. The design adds extra proof reads at selection and submit, and the commit invariant of decision 8 (proof carried into the batch, and a lease-epoch handover for a guard that is already present). No schema trigger. Films with several holders wait until a later decision rather than receiving fresh work.
 
 ## Recovery and migration boundary
 
@@ -118,8 +118,8 @@ Design only. No data write, flag, schedule, migration or regeneration is authori
 - **Original decision:** owner direction A on PR #1130 (above); Concept Brief on AIR-712.
 - **Implementation:** none for this record.
 - **Dated verification:** [census](../evidence/prediction/air-712-census-2026-11-29.md), 2026-11-29 20:13 UTC, one Read GO. Proxy counts only.
-- **Uncertainty:** final Accepted disposition of this record (D6-A is selected direction, not that disposition); verified complete absence (not measured; `filmsWithOnlySettledCandidates` 0 is not that count); current versus stale among the 5,875 unique holders; whether the 26 different stored hashes are different prediction content; whether the 18 other-spelling pending keys were spare model calls. The decision 8 audit does not find a fact writer that needs a schema trigger. Outbreak as a named row was not identified by this aggregate.
+- **Uncertainty:** verified complete absence (not measured; `filmsWithOnlySettledCandidates` 0 is not that count); current versus stale among the 5,875 unique holders; whether the 26 different stored hashes are different prediction content; whether the 18 other-spelling pending keys were spare model calls. The decision 8 audit does not find a fact writer that needs a schema trigger. Outbreak as a named row was not identified by this aggregate.
 
 ## Follow-ups
 
-Implementation (a rework of PR #1130 or a new card) only after the owner disposition of this ADR, which includes decision 6. Decision 6 is not a later follow-up. Consolidation of equivalent holders and any canonical-key migration stay separate owner decisions.
+The owner authorized implementation of AIR-712 after this Accepted record is delivered. That handoff is a code change under the reviewed design. It is not a production operation, activation, lease or epoch reset, task or migration. PR #1130 stays on HOLD until that handoff. Consolidation of equivalent holders and any canonical-key migration stay separate owner decisions.
