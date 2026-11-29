@@ -353,5 +353,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | Catalog Enrichment Producer Discovery scope acceptance for AIR-684 (scenario to test map, offline measurements of the Discovery path) | [catalog-enrichment/air-684-discovery-scope-acceptance-2026-11-27.md](catalog-enrichment/air-684-discovery-scope-acceptance-2026-11-27.md) |
 | AIR-697 title localization read fix and read-only production report | [d1-migration/air-697-title-localization-2026-11-29.md](d1-migration/air-697-title-localization-2026-11-29.md) |
 | AIR-697 stored forecast served on the Letterboxd member | [d1-migration/air-697-prediction-alias-2026-11-29.md](d1-migration/air-697-prediction-alias-2026-11-29.md) |
+| AIR-712 census question set (the alias slice ran once; this page is not that measurement) | [prediction/air-712-census-plan-2026-11-29.md](prediction/air-712-census-plan-2026-11-29.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
