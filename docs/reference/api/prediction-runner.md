@@ -68,6 +68,10 @@ Which films are outstanding after a taste-profile change is decided by the queue
 Tests: node tests/continuous-drain.mjs; node tests/queue-compatibility.mjs; node tests/fingerprint-migration-queue.mjs; node tests/throughput.mjs; node tests/enrichment.mjs. The multi-batch integration test uses an isolated R2 implementation and deterministic validated model outputs; it is not a production LLM throughput benchmark.
 
 
+## Alias-current suppression (AIR-712)
+
+`batch/start` and `batch/submit` apply the queue rebuild's rule: a Film whose own key holds no current prediction is `already_current` (skipped at selection, `already_current` at submit, no write) when the set-based identity proof (`catalogStoredIdentities`) shows exactly one other spelling of the same Film holds a prediction that is current under the ordinary rule and is not recovery-denied. A stale, denied, conflicting, retired or ambiguous alias changes nothing; `requiredWork` and `plan` always derive from the queue key's own state. See [prediction operations](../../runbooks/prediction-operations.md).
+
 ## Step timing line
 
 Every `batch/start`, `batch/submit` and `batch/hold` writes one log line `{"event":"prediction_step_timing", ...}` after it answers (`step` is `batch_start`, `batch_submit` or `batch_hold`); `heartbeat` and `complete` do not. Each holds the request's authority-marker scope (below) only until its own first database write. It is observation only: the Worker's environment is replaced for the length of the step by a copy whose R2 bucket and D1 database time each call and forward it unchanged, so no call is added, reordered, retried or awaited differently and the answer, the leases and the compare-and-swap writes are those of an uninstrumented step ([evidence](../../evidence/prediction/air-438-step-latency-and-batch-sizing-2026-11-11.md)). A failure of the timing code is swallowed and never changes the outcome.

@@ -1598,6 +1598,47 @@ async function consistentQueueReport(pinned,report){
 // AIR-536: `options.now` pins the evaluation instant (the parity read evaluates at its own cutoff); every caller that omits it keeps the wall clock.
 // AIR-673 / ADR 0217 decision 9 (M1): the ONE predicate of the three enforcement points (queue rebuild, manifest build, `submit`). Absent module (a legacy bundle) excludes nothing.
 async function lidOnlyDeferredIds(env,ids){return typeof PredictionLidOnly==='undefined'?new Set():PredictionLidOnly.readLidOnlyDeferred(env,ids);}
+// AIR-712 (ADR 0201, ADR 0216). One Film can hold its prediction under the other spelling of its identity (a Letterboxd id or `tmdb_<n>`) than the key the queue uses. A prediction under that other spelling
+// can only ever SUPPRESS work for the key: when it is proven by the set-based identity read (one trusted, non-conflicting, non-redirected, non-retired owner, no rival claims) to be the same Film and it is current
+// under the ordinary rule, the Film is not outstanding. Any other outcome (no proof, conflicting, retired, several holders, a stale or denied alias) leaves the key's own answer, so the queue, the manifest
+// and the strict submit keep one requiredWork and no storage key, pointer or lineage is renamed, copied or chosen between. Reads are chunked JSON statements over the set, never one statement per Film.
+function aliasSpellingsOf(identity,id){return [identity?.lid,/^[1-9]\d{0,11}$/.test(String(identity?.tmdb??''))?'tmdb_'+identity.tmdb:null].filter(key=>key&&key!==id);}
+async function storedIdentities(env,ids){
+ if(!ids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogStoredIdentities!=='function')return new Map();
+ try{return await CanonicalCatalogReader.catalogStoredIdentities(env,ids);}
+ catch(error){if(error?.code==='canonical_read_not_authoritative'||error?.code==='canonical_read_invalid')return new Map();throw error;}
+}
+// Queue rebuild: the stored pointers that no queue Film uses (the only possible alias holders) are resolved as one set; a queue Film without its own prediction gets the one proven alias that holds one.
+async function predictionAliasPointers(env,films,index){
+ const queueIds=new Set(films.map(film=>String(film.id))),ownMissing=new Set([...queueIds].filter(id=>!index?.[id]?.prediction));
+ const found=new Map();
+ if(!ownMissing.size||!index)return found;
+ const orphans=Object.keys(index).filter(key=>index[key]?.prediction&&!queueIds.has(key)&&(STORED_ALIAS_ID.test(key)||/^tmdb_[1-9]\d{0,11}$/.test(key)));
+ if(!orphans.length)return found;
+ const identities=await storedIdentities(env,orphans),holders=new Map();
+ for(const [orphan,identity] of identities){
+  if(identity?.state!=='ok')continue;
+  for(const spelling of aliasSpellingsOf(identity,orphan))if(ownMissing.has(spelling)){if(!holders.has(spelling))holders.set(spelling,[]);holders.get(spelling).push(orphan);}
+ }
+ for(const [id,keys] of holders)if(keys.length===1)found.set(id,{alias:keys[0],item:index[keys[0]]});
+ return found;
+}
+// Selection and submit: of `entries` ({id,genres}) whose own key holds no current prediction, the ids whose one proven alias holds a prediction that is current under `freshness`.
+async function aliasCurrentIds(env,freshness,entries){
+ const current=new Set();
+ if(!entries.length)return current;
+ const identities=await storedIdentities(env,entries.map(entry=>entry.id));
+ for(const entry of entries){
+  const identity=identities.get(entry.id);
+  if(identity?.state!=='ok')continue;
+  const states=await Promise.all(aliasSpellingsOf(identity,entry.id).map(async key=>({key,state:await readFilmStateCurrent(env,key)})));
+  const holders=states.filter(item=>item.state?.predictions?.current);
+  if(holders.length!==1)continue;
+  const {key,state}=holders[0];
+  if(freshness.state(state.predictions.current,state.fingerprint,entry.genres,entry.id)&&freshness.state(state.predictions.current,state.fingerprint,entry.genres,key))current.add(entry.id);
+ }
+ return current;
+}
 async function buildPredictionQueue(env,report,trigger,previous,capture=null,options={}){
  const pinned=await queuePin(env,report);
  // AIR-529: read BEFORE the programme and catalog are used, so an assignment landing during the rebuild leaves the stored signature older than the data and costs one more refresh, never a missed one.
@@ -1625,6 +1666,7 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
  // AIR-673 / ADR 0217 decision 9 (M1): a lid-only Film with no trusted `tmdb` claim is not admitted to the queue (temporary, ends on attach). An unreadable answer fails the rebuild closed.
  const lidDeferred=await lidOnlyDeferredIds(env,admittedFilms.map(film=>String(film.id)));
  const films=lidDeferred.size?admittedFilms.filter(film=>!lidDeferred.has(String(film.id))):admittedFilms;
+ const aliasPointers=await predictionAliasPointers(env,films,index);
  const watchlistIds=new Set(eligibleEnrichmentFilms(membership).map(f=>String(f.id)));
  if(capture)Object.assign(capture,{films,lidDeferred:[...lidDeferred]});
  let priorityBasis='completed',priorityProgrammeRunId=safeSource.runId;
@@ -1658,6 +1700,12 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
    const f=fingerprintCompatibilityBlock,strictFresh=predictionCompatibilityFresh(verdicts.strict),selectiveFresh=predictionCompatibilityFresh(verdicts.selective),fv=verdicts.selective.fingerprint;
    f.strict[strictFresh?'current':'stale']++;f.selective[verdicts.selective.outcome]++;f.reasons[verdicts.selective.reason]=(f.reasons[verdicts.selective.reason]||0)+1;f.fingerprintReasons[fv.reason]=(f.fingerprintReasons[fv.reason]||0)+1;f.migration[fv.migration]++;
    if(!strictFresh&&selectiveFresh)f.wouldKeep++;if(strictFresh&&!selectiveFresh)f.wouldRequeue++;
+  }
+  if(!item?.prediction&&aliasPointers.has(id)){
+   const held=aliasPointers.get(id),aliasVerdicts=held.item.fingerprintHash?judge(held.item,film):null;
+   if(aliasVerdicts&&predictionCompatibilityFresh(aliasVerdicts.selective)&&!recovery.deniesPrediction(id,held.item.prediction)&&!recovery.deniesPrediction(held.alias,held.item.prediction)){
+    compatibility.aliasCurrent=(compatibility.aliasCurrent||0)+1;fresh.set(id,true);fingerprintCompatibilityBlock.classes.unchanged++;continue;
+   }
   }
   if(!item?.prediction){compatibility.missing++;fresh.set(id,false);fingerprintCompatibilityBlock.classes.missing++;work[id]={class:'missing',requiredWork:item?.fingerprintHash&&predictionCompatibilityFresh(verdicts.selective.fingerprint)?'prediction_only':'fingerprint_and_prediction',migration:null,reason:null};continue;}
   const strict=indexedPredictionCurrent(item,profile),selective=indexedPredictionCompatibility(item,film,profile,'selective',digest),strictEvaluated=predictionCompatibilityFresh(indexedPredictionCompatibility(item,film,profile,'strict',digest));
@@ -2892,11 +2940,12 @@ async function batchSelection(env,{profile,report,queue,pin=null,limit=BATCH_RUN
   const found=await readFilmsById(env,report,chunk),states=await Promise.all(chunk.map(id=>found.has(id)?readFilmStateCurrent(env,id):null));
   // AIR-673 (M1): a stale queue may still name a lid-only Film; it is never put in a manifest and costs no slot.
   const lidDeferred=await lidOnlyDeferredIds(env,chunk);
+  const aliasCurrent=await aliasCurrentIds(env,freshness,chunk.map((id,i)=>({id,genres:found.get(id)?.genres,state:states[i]})).filter(entry=>found.has(entry.id)&&!lidDeferred.has(entry.id)&&!entry.state?.predictions?.current).map(({id,genres})=>({id,genres})));
   let added=0;const deferred=[];
   chunk.forEach((id,i)=>{
    const film=found.get(id);if(!film){skipped.missingAdmission.push(id);return;}
    if(lidDeferred.has(id)){notEligible.push({filmId:id,reason:'lid_only_deferred'});return;}
-   const state=states[i];if(freshness.state(state.predictions?.current,state.fingerprint,film.genres,id)){skipped.alreadyCurrent.push(id);return;}
+   const state=states[i];if(freshness.state(state.predictions?.current,state.fingerprint,film.genres,id)||aliasCurrent.has(id)){skipped.alreadyCurrent.push(id);return;}
    if(recoverySlot&&!(state.predictions?.current&&overlay.deniesPrediction(id,state.predictions.current))){deferred.push(id);return;}
    const plan=freshness.fingerprintUsable(state.fingerprint,film.genres,id)?'prediction_only':'fingerprint_and_prediction';
    items.push({filmId:id,lane:queue.priority?.[id]?.hot?'hot':'cold',plan,film,state,recoverySlot});added++;
@@ -3838,6 +3887,10 @@ async function batchSubmitItem(env,ctx,item){
    const outcome=run.baseline?.[id]?'recalculated':'created';run.results[id]=outcome;delete run.failures[id];run.submitted[id]={outcome,inputDigest:digest,assessment:assessmentStatus,committedAt:new Date().toISOString()};
    rememberBatchEventFilm(run,id,source,{group:'success',status:outcome,rating:stored?.predictedRating,source:compactEventSource(item.assessment)});
    return {result:{filmId:id,status:outcome,assessment:assessmentStatus,replayed:true},settled:true};
+  }
+  if(!stored&&(await aliasCurrentIds(env,freshness,[{id,genres}])).has(id)){
+   run.results[id] ||= 'already_current';delete run.failures[id];run.submitted[id]={outcome:'already_current',inputDigest:digest,assessment:item.assessment!==undefined?'not_applicable':'not_sent',committedAt:new Date().toISOString()};
+   return {result:{filmId:id,status:'already_current',assessment:item.assessment!==undefined?'not_applicable':'not_sent'},settled:true};
   }
   if(item.failure&&!freshness.state(stored,fingerprint,genres,id)){failureStage='parse_error';validationStage='caller_reported';reportedBy='caller';issues=[];claimed=callerFailureClaim(item.failure);throw new Error('Reported malformed model response');}
   const usable=f=>freshness.fingerprintUsable(f,genres,id);

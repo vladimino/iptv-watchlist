@@ -554,3 +554,49 @@ console.log('prediction recovery intent: ok');
  assert.equal((await w.api('queue/reconcile',{})).status,200);
  assert.ok([...queueDoc(w).hotPending,...queueDoc(w).coldPending].includes('tmdb_3'),'a conflicting identity is not proof: the film stays outstanding under its own key');
 }
+// AIR-712: selection and strict submit use the same proof as the rebuild.
+{
+ const w=await lidWorld();
+ const unprove=()=>sql(w.file,"UPDATE film_external_id SET conflicting=1 WHERE film_id='film:LIDX' AND scheme='letterboxd'");
+ const prove=()=>sql(w.file,"UPDATE film_external_id SET conflicting=0 WHERE film_id='film:LIDX' AND scheme='letterboxd'");
+ unprove();
+ assert.equal((await w.api('queue/reconcile',{})).status,200);
+ assert.ok(outstanding(w).includes('tmdb_3'),'unproven alias: outstanding under its own key');
+ const stale=await start(w);
+ assert.deepEqual(stale.films.map(f=>f.filmId),['tmdb_3'],'unproven alias: it is selected as today');
+ prove();
+ const s=await w.api('batch/submit',{runId:stale.runId,epoch:stale.lease.epoch,items:[{filmId:'tmdb_3',fingerprint:w.fingerprint,prediction:w.prediction}]});
+ assert.equal(s.status,200,JSON.stringify(s.data).slice(0,300));
+ assert.deepEqual(s.data.results.map(x=>[x.filmId,x.status]),[['tmdb_3','already_current']],'an alias that became current is not written under the queue key');
+ assert.equal(sql(w.file,"SELECT count(*) n FROM prediction_pointer WHERE film_id='tmdb_3'")[0].n,0,'no second pointer');
+ await complete(w,stale);
+ // A stale stored queue naming the now-proven alias selects nothing.
+ unprove();assert.equal((await w.api('queue/reconcile',{})).status,200);prove();
+ const again=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled'});
+ assert.ok(!(again.data.films||[]).some(f=>f.filmId==='tmdb_3'),'selection rechecks the alias: a now-current alias is never selected');
+}
+// A retired owner is not proof (redirect source), and a retired TMDB movie is not proof (retirement ledger).
+{
+ const w=await lidWorld();
+ sql(w.file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:LIDX','film:tmdb:1','${T}')`);
+ assert.equal((await w.api('queue/reconcile',{})).status,200);
+ assert.ok(outstanding(w).includes('tmdb_3'),'a redirect source owner is not identity proof');
+}
+// AIR-712: the identity read over a set is a constant number of statements, not one per Film.
+{
+ const w=await lidWorld();
+ const ids=Array.from({length:6},(_,i)=>'tmdb_'+(i+1)).concat(Array.from({length:200},(_,i)=>'LIDN'+i));
+ const before=w.stats.queries;
+ const found=await w.ctx.CanonicalCatalogReader.catalogStoredIdentities(w.env,ids);
+ const used=w.stats.queries-before;
+ assert.equal(found.size,ids.length,'every candidate is answered');
+ assert.ok(used<=12,'constant statements for the whole set, got '+used);
+ assert.equal(found.get('LIDX')?.state??found.get('tmdb_3')?.state,'ok');
+ assert.equal(found.get('LIDN7').state,'absent');
+}
+{
+ const w=await lidWorld();
+ sql(w.file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('d1','film:LIDX','retire','LIDX','3','5','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
+ assert.equal((await w.api('queue/reconcile',{})).status,200);
+ assert.ok(outstanding(w).includes('tmdb_3'),'a retired TMDB movie is not identity proof');
+}

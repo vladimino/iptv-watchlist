@@ -331,5 +331,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | Catalog Enrichment Producer ADR 0219 acceptance matrix for AIR-605 (scenario to test map, explicit gaps) | [catalog-enrichment/air-605-acceptance-matrix-2026-11-27.md](catalog-enrichment/air-605-acceptance-matrix-2026-11-27.md) |
 | Catalog Enrichment writers: before/after statement profile of the time-bounded writer gate reuse (AIR-688; synthetic catalog, scratch database, no production operation) | [catalog-enrichment/air-688-gate-reuse-2026-11-27.md](catalog-enrichment/air-688-gate-reuse-2026-11-27.md) |
 | Catalog Enrichment Producer Discovery scope acceptance for AIR-684 (scenario to test map, offline measurements of the Discovery path) | [catalog-enrichment/air-684-discovery-scope-acceptance-2026-11-27.md](catalog-enrichment/air-684-discovery-scope-acceptance-2026-11-27.md) |
+| Prediction alias-current suppression for AIR-712 (offline cases, statement bound, open census) | [prediction/air-712-alias-current-queue-2026-11-29.md](prediction/air-712-alias-current-queue-2026-11-29.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.

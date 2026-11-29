@@ -197,6 +197,81 @@ export async function catalogFilmIdentityBridge(env,id){
  return found;
 }
 
+// AIR-712. The set-based form of the verified identity bridge above for a stored-id set: the same rule per id (one trusted, non-conflicting owner of the typed claim, not a redirect source, its own tmdb and
+// letterboxd claims one trusted value each, no other Film claiming either value) plus the TMDB retirement ledger (the owner's movie id must not be retired). Reads are chunked JSON statements (never one
+// statement per Film), the marker generation is read before and after, and an unreadable or moved read throws: it is never an absence. -> Map id -> {state:'ok',filmId,tmdb,lid}|{state:'absent'|'conflict'|'retired'}.
+export const PREDICTION_ALIAS_MAX_IDS=20000;
+const CLAIMS_BY_VALUE_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?)))";
+const CLAIMS_BY_FILM_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))";
+const REDIRECTS_SQL="SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))";
+const RETIRED_SQL="SELECT r.movie_id AS movie_id FROM tmdb_retirement_decision r WHERE r.kind='retire' AND r.movie_id IN (SELECT value FROM json_each(?)) AND r.seq NOT IN (SELECT s.supersedes_seq FROM tmdb_retirement_decision s WHERE s.supersedes_seq IS NOT NULL)";
+export async function catalogStoredIdentities(env,ids){
+ const wanted=[...new Set((ids||[]).map(String))];
+ const out=new Map();
+ if(!wanted.length)return out;
+ if(wanted.length>PREDICTION_ALIAS_MAX_IDS)throw failed('canonical_read_unavailable');
+ const gate=await readAuthority(env);
+ if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
+ const db=database(env);
+ const typed=new Map();
+ for(const id of wanted){
+  const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id);
+  if(tmdb)typed.set(id,{scheme:'tmdb',value:tmdb[1]});
+  else if(LID.test(id)&&!id.startsWith('tmdb_'))typed.set(id,{scheme:'letterboxd',value:id});
+  else out.set(id,{state:'absent'});
+ }
+ const chunks=(list)=>{const parts=[];for(let at=0;at<list.length;at+=TITLE_READ_CHUNK)parts.push(list.slice(at,at+TITLE_READ_CHUNK));return parts;};
+ const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
+ try{
+  const tmdbValues=[...new Set([...typed.values()].filter(t=>t.scheme==='tmdb').map(t=>t.value))],lidValues=[...new Set([...typed.values()].filter(t=>t.scheme==='letterboxd').map(t=>t.value))];
+  const claims=[];
+  for(let at=0;at<Math.max(tmdbValues.length,lidValues.length);at+=TITLE_READ_CHUNK)claims.push(...await many(db,CLAIMS_BY_VALUE_SQL,[JSON.stringify(tmdbValues.slice(at,at+TITLE_READ_CHUNK)),JSON.stringify(lidValues.slice(at,at+TITLE_READ_CHUNK))]));
+  const byValue=new Map();
+  for(const row of claims){const key=row.scheme+':'+row.value;if(!byValue.has(key))byValue.set(key,[]);byValue.get(key).push(row);}
+  const owners=new Map();
+  for(const [id,t] of typed){
+   const rows=byValue.get(t.scheme+':'+t.value)||[],owner=rows.find(isOwn)?.film_id??null;
+   if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))out.set(id,{state:'conflict'});
+   else if(owner===null)out.set(id,{state:'absent'});
+   else owners.set(id,owner);
+  }
+  const ownerIds=[...new Set(owners.values())];
+  const redirected=new Set(),ownClaims=new Map();
+  for(const part of chunks(ownerIds)){
+   for(const row of await many(db,REDIRECTS_SQL,[JSON.stringify(part)]))redirected.add(row.from_id);
+   for(const row of await many(db,CLAIMS_BY_FILM_SQL,[JSON.stringify(part)])){if(!ownClaims.has(row.film_id))ownClaims.set(row.film_id,[]);ownClaims.get(row.film_id).push(row);}
+  }
+  const shape=new Map(),otherTmdb=new Set(),otherLid=new Set();
+  for(const owner of ownerIds){
+   if(redirected.has(owner)){shape.set(owner,{state:'retired'});continue;}
+   const own=ownClaims.get(owner)||[],trusted=name=>own.filter(row=>row.scheme===name&&isOwn(row)).map(row=>String(row.value));
+   const tmdbIds=trusted('tmdb'),lids=trusted('letterboxd');
+   if(own.some(row=>!isOwn(row))||tmdbIds.length>1||lids.length>1){shape.set(owner,{state:'conflict'});continue;}
+   shape.set(owner,{state:'ok',filmId:owner,tmdb:tmdbIds[0]??null,lid:lids[0]&&LID.test(lids[0])?lids[0]:null});
+   if(tmdbIds[0])otherTmdb.add(tmdbIds[0]);if(lids[0])otherLid.add(lids[0]);
+  }
+  const rivals=new Map();
+  const tmdbList=[...otherTmdb],lidList=[...otherLid];
+  for(let at=0;at<Math.max(tmdbList.length,lidList.length);at+=TITLE_READ_CHUNK)for(const row of await many(db,CLAIMS_BY_VALUE_SQL,[JSON.stringify(tmdbList.slice(at,at+TITLE_READ_CHUNK)),JSON.stringify(lidList.slice(at,at+TITLE_READ_CHUNK))])){const key=row.scheme+':'+row.value;if(!rivals.has(key))rivals.set(key,[]);rivals.get(key).push(row);}
+  const retiredMovies=new Set(),movieList=tmdbList;
+  for(const part of chunks(movieList))for(const row of await many(db,RETIRED_SQL,[JSON.stringify(part)]))retiredMovies.add(String(row.movie_id));
+  for(const [id,owner] of owners){
+   const verdict=shape.get(owner);
+   if(verdict.state!=='ok'){out.set(id,{state:verdict.state});continue;}
+   const rows=[...(verdict.tmdb?rivals.get('tmdb:'+verdict.tmdb)||[]:[]),...(verdict.lid?rivals.get('letterboxd:'+verdict.lid)||[]:[])];
+   if(rows.some(row=>row.film_id!==owner||!isOwn(row)))out.set(id,{state:'conflict'});
+   else if(verdict.tmdb&&retiredMovies.has(verdict.tmdb))out.set(id,{state:'retired'});
+   else out.set(id,verdict);
+  }
+ }catch(error){
+  if(error?.code)throw error;
+  throw failed('canonical_read_unavailable',error);
+ }
+ const again=await readAuthority(env);
+ if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
+ return out;
+}
+
 // AIR-516. The canonical Film behind the id of POST /api/started (a Letterboxd lid or tmdb_<n>, the spelling the mark is stored under): {state:'found',film:{filmId,title,year,tmdb}}
 // | {state:'absent'|'conflict'|'retired'}. The identity is the verified bridge above (never a title, a year or a slug), so a Film with a trusted Letterboxd id and no TMDB claim is found with
 // `tmdb:null`; `tmdb` is the Film's one trusted, non-conflicting movie claim and nothing else. The title is the reviewed, then provisional localization, then the original title; the year is the
