@@ -1,6 +1,6 @@
 // AIR-697 (fifth slice, branch 2): a Watchlist Film whose broadcast Discovery has VERIFIED but not yet ASSIGNED. Offline: sqlite stand-ins, the real Discovery authority and the real completed programme read, the real read-time
 // Watchlist composition and the real recovery plan with an explicit clock. Nothing is seeded that the Watchlist-only path would not have: the decision exists (Discovery verified the broadcast earlier), the catalog Film
-// `tmdb_<id>` does not (the Watchlist admission does not create it), and no slot row exists. It reproduces the known barriers; it is NOT a production latency measurement.
+// `tmdb_<id>` is written by Discovery before the decision, and no slot row exists. It reproduces the known barriers; it is NOT a production latency measurement.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -96,10 +96,11 @@ for(const reason of ['complete','backlog_empty']){
     fast.push(outcome);
     assert.equal(outcome.started,false,reason+' +'+minute+': '+JSON.stringify(outcome));
     assert.equal(outcome.reason,'stopped',reason+' +'+minute+': the typed answer is the terminal stop, not a refusal or an error: '+JSON.stringify(outcome));
+    if(minute===0){
+      const hourly=json(await run('reconcileDiscoveryWorkflow(__env,{scheduled:true,now:'+clock+'})'));
+      assert.equal(hourly.started,false);assert.equal(hourly.reason,'stopped',reason+': the hourly reconcile at :00 answers the typed terminal stop: '+JSON.stringify(hourly));
+    }
   }
-  clock=Date.parse('2026-11-29T20:00:00Z');
-  const hourly=json(await run('reconcileDiscoveryWorkflow(__env,{scheduled:true,now:'+clock+'})'));
-  assert.equal(hourly.started,false);assert.equal(hourly.reason,'stopped',reason+': the hourly reconcile answers the typed terminal stop: '+JSON.stringify(hourly));
   assert.deepEqual(created,[],reason+': no Workflow instance was created inside the window');
   assert.deepEqual(workflowOf(),workflowBefore,'the workflow record is unchanged apart from the hourly period report');
   assert.deepEqual(continuationOf(),continuationBefore,'the continuation is unchanged');

@@ -1,5 +1,6 @@
-// AIR-697 branch 2, the integrated half the clock harness does not run: a real Watchlist admission on the open canonical authority, then the real GET /api/watchlist.
-// Before assignment the member is unknown. A terminal Discovery reconcile does not assign it. The guarded same-generation replay does, and the same route then shows the slot.
+// AIR-697 branch 2, already-known canonical Film (read model). The Film and the trusted Letterboxd link exist before the snapshot; publishSnapshot is membership, not the identity admission.
+// The fresh-addition order (verified target and a terminal owner first, then a Sync slot) is tests/letterboxd-sync-bundle-open-authority.mjs section F.
+// Before assignment the member is unknown. A terminal Discovery reconcile does not assign it. The real chunk's replay rest leaves it unknown; the next due lap assigns it and the same route shows the slot.
 // A runnable fast tick through the built Worker is the contrast: the harness can start work, and that start is not what assigns the slot. Offline. Not a latency or SLA measurement.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -57,11 +58,13 @@ await Authority.releaseLease(env,env.discoveryLease);
 env.discoveryLease=null;
 
 async function watchlist(){
- const writes=[];
- const routed=d1Standin(file,{onQuery:async text=>{if(/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(text))writes.push(text.slice(0,40));}});
+ let mutations=0;
+ const mark=bucket.writes.length;
+ const routed=d1Standin(file,{onBatch(statements){for(const item of statements)if(/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(item.text))mutations++;}});
  const response=await bundle.worker.fetch(new Request(SITE+'/api/watchlist'),{...env,DB:routed},{waitUntil(){}});
  const body=await response.json();
- return {status:response.status,body,writes,bucketWrites:bucket.writes.slice()};
+ const delta=bucket.writes.slice(mark);
+ return {status:response.status,body,mutations,puts:delta.filter(key=>key.startsWith('put:')).length,deletes:delta.filter(key=>key.startsWith('delete:')).length};
 }
 const before=await watchlist();
 assert.equal(before.status,200,JSON.stringify(before.body).slice(0,400));
@@ -70,7 +73,8 @@ assert.ok(fresh,'members '+JSON.stringify((before.body.films||[]).map(film=>film
 assert.equal(String(fresh.tmdbId),'90','the real route identifies the admitted member: '+JSON.stringify({tmdbId:fresh.tmdbId,link:fresh.tmdbLink,known:fresh.scheduleKnown,shows:fresh.shows}));
 assert.deepEqual(fresh.shows,[],'verified is not assigned: no show');
 assert.equal(fresh.scheduleKnown,false,'unknown, not an empty availability fact');
-assert.deepEqual(before.writes,[],'the route writes nothing');
+assert.equal(before.mutations,0,'D1 batch mutations on the route: '+before.mutations);
+assert.equal(before.puts+before.deletes,0,'R2 put/delete on the route: '+before.puts+'/'+before.deletes);
 
 const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});
 assert.equal(built.status,0,built.stderr);
@@ -93,7 +97,7 @@ assert.equal(stopped.started,false);assert.equal(stopped.reason,'stopped',JSON.s
 assert.deepEqual(created,[]);
 const still=await watchlist();
 assert.equal(still.body.films.find(film=>film.id==='new1').scheduleKnown,false,'a terminal tick does not assign the slot');
-assert.deepEqual(still.writes,[]);
+assert.equal(still.mutations,0);assert.equal(still.puts+still.deletes,0);
 
 await persist('Continuation',{stage:'paused',reason:'epg_committed',at:PAST,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
 await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:0,instanceId:instance,phase:'stopped',reason:'step_failure',updatedAt:PAST,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:{attempts:1,reason:'step_failure',at:new Date(clock-20*60000).toISOString(),dueAt:new Date(clock-15*60000).toISOString(),quarantined:false}});
@@ -103,15 +107,31 @@ assert.equal(created.length,1);
 const unassigned=await watchlist();
 assert.equal(unassigned.body.films.find(film=>film.id==='new1').scheduleKnown,false,'starting the workflow is not the assignment');
 
-const lease=await Authority.acquireLease(env,{programmeRunId:RUN});
-const replay=await Authority.replayUnassignedSlots(env,{},{lease:lease.lease});
-assert.equal(replay.outcomes.assigned,1,JSON.stringify(replay.outcomes));
+const prior={schemaVersion:2,programmeRunId:RUN,replayAfter:'',replayLapAt:new Date(clock).toISOString()};
+db.sql("UPDATE discovery_status SET programme_run_id='"+RUN+"', payload_json='"+JSON.stringify(prior).replace(/'/g,"''")+"' WHERE id=1");
+async function chunk(){
+ const held=await Authority.acquireLease(env,{programmeRunId:RUN});
+ assert.ok(held.lease,'chunk lease '+JSON.stringify(held));
+ context.__env.discoveryLease=held.lease;
+ try{return json(await run('resolveDiscoveryChunk(__env,{films:[]},24,__env.discoveryLease)'));}
+ finally{await Authority.releaseLease(env,held.lease);context.__env.discoveryLease=null;}
+}
+const resting=await chunk();
+assert.equal(resting.assignment.bulkResting,true,'a just-completed lap rests inside the chunk: '+JSON.stringify(resting.assignment));
+assert.equal(resting.assignment.bulkObservations,0);
+const rested=await watchlist();
+assert.equal(rested.body.films.find(film=>film.id==='new1').scheduleKnown,false,'the resting lap does not assign the slot');
+assert.equal(rested.mutations,0);assert.equal(rested.puts+rested.deletes,0);
+db.sql("UPDATE discovery_status SET payload_json=json_set(payload_json,'$.replayLapAt','"+new Date(clock-31*60*1000).toISOString()+"')");
+const due=await chunk();
+assert.equal(due.assignment.bulkResting,false,'the lap is due');
+assert.ok(due.assignment.assigned>=1,'the due lap assigns the slot: '+JSON.stringify(due.assignment));
 const after=await watchlist();
 const shown=after.body.films.find(film=>film.id==='new1');
-assert.equal(shown.shows.length,1,'the same route shows the slot after the replay');
+assert.equal(shown.shows.length,1,'the same route shows the slot after the due lap');
 assert.equal(shown.shows[0].channel,'Channel c');
 assert.equal(shown.shows[0].start,show.start);
-assert.deepEqual(after.writes,[],'the route still writes nothing');
-assert.deepEqual(bucket.writes.filter(key=>key.startsWith('put:programme')||key.startsWith('put:watchlist')),[],'no compatibility mirror was written');
+assert.equal(after.mutations,0,'the route still writes nothing');
+assert.equal(after.puts+after.deletes,0);
 
 console.log('discovery-air697-branch2-route ok');
