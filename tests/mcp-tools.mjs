@@ -128,6 +128,7 @@ const forbidden=[
  ['prediction_queue_overview',{key:'enrichment/prediction-queue.json'}],
  ['prediction_film_diagnostics',{filmId:'../secret'}],
  ['prediction_film_diagnostics',{filmId:'film-zz-1',path:'enrichment/films'}],
+ ['prediction_film_diagnostics',{filmId:'film-zz-1',queueMembership:'yes'}],
  ['prediction_pending',{limit:100}],
  ['prediction_pending',{limit:1,cursor:'not-a-cursor'}],
  ['prediction_pending',{limit:1,prefix:'enrichment/'}],
