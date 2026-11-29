@@ -135,6 +135,30 @@ assert.ok(SCHEMA>=55,'the chain under test reaches the current schema');
  assert.ok(out.problems.includes('control_not_ready'),'absent control is not ready, nothing written');
  assert.equal(rows(old,"SELECT COUNT(*) AS n FROM sqlite_master")[0].n,oldBefore);
 }
+{
+ // ADR 0227: the operator refuses activation and drain_complete before the fence, with an altered or dropped enforcement object (the gate included, by definition and not by name), a non-empty witness table or a
+ // pin mismatch; break and deactivate stay available when the protection is damaged.
+ const before55=migrated(55);
+ const old=await Op.execute('activate',{binding:d1Standin(before55),now:NOW,ctx:{checkout:checkoutOf},params:params({expectedSchema:55})});
+ assert.ok(old.problems.includes('fence_schema_absent'),'no activation on a pre-fence schema');
+ const sameName=migrated();
+ rows(sameName,'DROP TRIGGER identity_evidence_writer_change_fence_gate');
+ rows(sameName,"CREATE TRIGGER identity_evidence_writer_change_fence_gate BEFORE INSERT ON identity_evidence_writer_change BEGIN SELECT 1; END");
+ const altered=await Op.execute('activate',{binding:d1Standin(sameName),now:NOW,ctx:{checkout:checkoutOf},params:params()});
+ assert.deepEqual([altered.outcome,altered.problems.includes('fence_definition')],['refused',true],'an altered same-name gate is not accepted');
+ const status=await Op.execute('status',{binding:d1Standin(sameName),now:NOW,ctx:{checkout:checkoutOf}});
+ assert.deepEqual(status.fence.altered,['identity_evidence_writer_change_fence_gate']);
+ const missing=migrated();
+ rows(missing,'DROP TRIGGER film_external_id_bridge_claim_commit_fence');
+ assert.ok((await Op.execute('activate',{binding:d1Standin(missing),now:NOW,ctx:{checkout:checkoutOf},params:params()})).problems.includes('fence_definition'));
+ assert.ok((await Op.execute('status',{binding:d1Standin(missing),now:NOW,ctx:{checkout:checkoutOf}})).fence.missing.includes('film_external_id_bridge_claim_commit_fence'));
+ const stale=migrated();
+ rows(stale,"INSERT INTO identity_evidence_commit_witness (effect_kind,ref1,ref2,ref3,payload,writer,control_generation,mode,exempt_reason) VALUES ('claim','f','l','1','','claim_alias_bridge',1,'exempt','rootless')");
+ const dirty=await Op.execute('activate',{binding:d1Standin(stale),now:NOW,ctx:{checkout:checkoutOf},params:params()});
+ assert.ok(dirty.problems.includes('fence_definition'),'a surviving witness row blocks activation');
+ // the safe direction is never blocked by a damaged fence: pinProblems for deactivate/break carries no fence problem.
+ for(const view of [{...status}])assert.equal(Op.pinProblems('deactivate',params(),{schema:status.schema,control:'ready',fence:status.fence,writers:status.writers}).some(item=>item.startsWith('fence_')),false);
+}
 
 // ===== 4. the strict validation of the RAW rows and the pure readback judgement =====
 const C=(over={})=>({writer:'discovery_decision',state:'pending',generation:1,coverage_from:null,updated_at:AT,...over});

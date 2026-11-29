@@ -61,7 +61,7 @@ const batch=async(file,statements)=>{
  catch(error){return {ok:false,message:String(error?.message||error)};}
 };
 // An older version sends neither the witness insert nor the consume assertion.
-const olderBatch=text=>/^INSERT INTO identity_evidence_commit_witness|NOT EXISTS \(SELECT 1 FROM identity_evidence_commit_witness WHERE effect_kind=/.test(text)?'SELECT 1':text;
+const olderBatch=text=>/^INSERT INTO identity_evidence_commit_witness|NOT EXISTS \(SELECT 1 FROM identity_evidence_commit_witness WHERE effect_kind=/.test(text)?'SELECT '+(Array.from({length:(text.match(/\?/g)||[]).length},()=>'?').join(',')||'1'):text;
 const HISTORY_INSERT='INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) VALUES (?,?,?,?,?,?)';
 const WITNESS='INSERT INTO identity_evidence_commit_witness (effect_kind,ref1,ref2,ref3,payload,writer,control_generation,mode,exempt_reason,key1,key2) VALUES (?,?,?,?,?,?,?,?,?,?,?)';
 const generationOf=async(w,writer)=>(await readWriter(w.env,writer)).generation;
@@ -183,12 +183,12 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
  const w=await world();
  sql(w.file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"+BASELINE+"UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;");
  const seeded=await batch(w.file,[["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:1',2,'tmdb:1','Kept Title','2026-11-01T00:00:00.000Z')"],["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:1','tmdb','1',1,0,NULL)"]]);
- if(!seeded.ok)console.log('claim boundary: film seed needs the Film authority; using the pre-authority state',seeded.message);
+ assert.equal(seeded.ok,true,'the claim boundary setup must not be skipped: '+seeded.message);
  const claim=(over={})=>["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?)",patch(['film:tmdb:1','letterboxd','AAA1',1,0,JSON.stringify({source:'ratings_alias_bridge',tmdb:'1',adr:'0184'})],over)];
  const claimWitness=(over={})=>[WITNESS,patch(['claim','film:tmdb:1','AAA1','1','','claim_alias_bridge',1,'exempt','rootless',null,null],over)];
  await setWriter(w.env,'claim_alias_bridge','pending');
  const gen=await generationOf(w,'claim_alias_bridge');
- if(seeded.ok){
+ {
   let result=await batch(w.file,[claim()]);
   assert.equal(result.ok,false);assert.match(result.message,MISSING);
   assert.equal(count(w.file,"SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd'"),0);
@@ -200,6 +200,16 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
   result=await batch(w.file,[claimWitness({6:gen}),claim()]);
   assert.equal(result.ok,true,result.message);
   assert.equal(witnesses(w.file),0);
+  // the real upsert shape (ON CONFLICT on an existing key) is the same insert and needs its own witness.
+  const upsert=['INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(film_id,scheme,value) DO UPDATE SET trusted=excluded.trusted, conflicting=excluded.conflicting, provenance_json=excluded.provenance_json',claim()[1]];
+  result=await batch(w.file,[upsert]);
+  assert.equal(result.ok,false,'an upsert on an existing key without a witness is refused');assert.match(result.message,MISSING);
+  result=await batch(w.file,[claimWitness({6:gen}),upsert]);
+  assert.equal(result.ok,true,'an upsert with its witness commits: '+result.message);
+  // an unrelated write in the same batch rolls back with a refused guarded effect.
+  const unrelated=["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:1','imdb','tt9',0,0,NULL)"];
+  result=await batch(w.file,[unrelated,claim({2:'ZZZ9'})]);
+  assert.equal(result.ok,false);assert.equal(count(w.file,"SELECT COUNT(*) FROM film_external_id WHERE value='tt9'"),0,'the unrelated write rolled back');
   sql(w.file,"DELETE FROM film_external_id WHERE scheme='letterboxd'");
   // not a bridge claim: a transfer (trusted=0), another source, a conflicting claim and another scheme are not fenced.
   for(const [label,over] of [['transfer',{3:0}],['other source',{5:JSON.stringify({source:'merge',tmdb:'1',adr:'0184'})}],['conflicting',{4:1}],['other scheme',{1:'imdb',2:'tt1'}]]){
@@ -268,6 +278,39 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
  await delta(w,'a|2001',detail(),flip);
  assert.equal(witnesses(w.file),0,'no witness survives a flip');
  assert.equal(history(w.file),1,'the write is atomic with the flip');
+}
+
+// ===== 7b. an eligible check the ledger model cannot plan is never an exemption (P1-A) =====
+{
+ const bad=detail({tmdbId:'604',filmId:'tmdb_604',checkedAt:'yesterday'});
+ // writer off: the domain step is unchanged (decision written, no evidence).
+ const off=await world();
+ await delta(off,'a|2001',bad);
+ assert.equal(count(off.file,"SELECT COUNT(*) FROM discovery_decision WHERE observation_key='a|2001'"),1);
+ for(const target of ['pending','on']){
+  const w=await world();
+  await setWriter(w.env,'discovery_decision',target);
+  await rejects(delta(w,'a|2001',bad),/discovery_/);
+  for(const table of ['discovery_decision','discovery_decision_history','film_identity_evidence'])assert.equal(count(w.file,'SELECT COUNT(*) FROM '+table),0,target+': '+table+' untouched');
+  await rejects(Authority.routeWrite(w.env,'epg/discovery-resolution.json',{'a|2001':bad},{lease:w.lease}),/discovery_/);
+  assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision'),0,target+': document path refused too');
+  sql(w.file,"UPDATE discovery_transfer SET state='idle' WHERE id=1");
+ }
+ // off -> pending between plan and commit: the unplannable eligible write fails at commit, nothing is written.
+ const race=await world();
+ let flipped=false;
+ const flip={...race.env,DB:d1Standin(race.file,{onBatch:async()=>{if(!flipped){flipped=true;await setWriter(race.env,'discovery_decision','pending');}}})};
+ await rejects(delta(race,'a|2001',bad,flip),/discovery_/);
+ assert.equal(count(race.file,'SELECT COUNT(*) FROM discovery_decision'),0);
+ assert.equal(witnesses(race.file),0);
+ // an unknown predecessor with no evidence plan is refused while recording.
+ const unknown=await world();
+ await delta(unknown,'a|2001',detail());
+ sql(unknown.file,"UPDATE discovery_decision SET decision_hash='bad' WHERE observation_key='a|2001'");
+ await setWriter(unknown.env,'discovery_decision','pending');
+ const before=count(unknown.file,'SELECT COUNT(*) FROM discovery_decision_history');
+ await rejects(Authority.routeWrite(unknown.env,'epg/discovery-resolution.json',{'a|2001':bad},{lease:unknown.lease}),/discovery_/);
+ assert.equal(count(unknown.file,'SELECT COUNT(*) FROM discovery_decision_history'),before);
 }
 
 // ===== 8. the document path: a data batch the database refuses must not strand the transfer `loading` =====

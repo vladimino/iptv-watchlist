@@ -192,11 +192,16 @@ for(const state of ['pending','on']){
  await delta(w,'g|2007',detail({identitySource:'owner',tmdbId:'606',filmId:'tmdb_606',ownerIdentity:{requestId:'req-owner-1',at:CHECKED}}));
  for(const key of ['d|2004','e|2005','f|2006','g|2007'])assert.ok(stored(w.file,key),key+' committed');
  assert.equal(ledger(w.file).length,before,'no other decision writes a row');
- // A decision whose id or time the ledger model refuses states no recordable check: no row, the domain step is unchanged.
- await delta(w,'h|2008',detail({tmdbId:'0',filmId:'tmdb_0'}));
- await Authority.routeWrite(w.env,'epg/discovery-resolution.json',{'h|2008':detail({tmdbId:'not-a-number',filmId:'tmdb_x',checkedAt:'yesterday'})},{lease:w.lease});
- assert.ok(stored(w.file,'h|2008'));
+ // ADR 0227: a verified decision whose id or time the ledger model refuses is an ELIGIBLE check the evidence cannot record. While the writer records it fails closed, with no decision, history, evidence or
+ // partial mutation; it is never turned into an exemption. While the writer is off the domain step is unchanged.
+ const historyBefore=count(w.file,'SELECT COUNT(*) FROM discovery_decision_history'),decisionsBefore=count(w.file,'SELECT COUNT(*) FROM discovery_decision');
+ await rejects(delta(w,'h|2008',detail({tmdbId:'0',filmId:'tmdb_0'})),/discovery_/);
+ await rejects(Authority.routeWrite(w.env,'epg/discovery-resolution.json',{'h|2008':detail({tmdbId:'not-a-number',filmId:'tmdb_x',checkedAt:'yesterday'})},{lease:w.lease}),/discovery_/);
+ assert.equal(stored(w.file,'h|2008'),null);
+ assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision_history'),historyBefore);
+ assert.equal(count(w.file,'SELECT COUNT(*) FROM discovery_decision'),decisionsBefore);
  assert.equal(ledger(w.file).length,before);
+ sql(w.file,"UPDATE discovery_transfer SET state='idle' WHERE id=1");
  // The Film is never touched: no Film revision and no canonical receipt (a domain row names no Film).
  assert.ok(ledger(w.file).every(row=>row.film_id===null));
  assert.equal(count(w.file,'SELECT COUNT(*) FROM canonical_write_receipt'),0);

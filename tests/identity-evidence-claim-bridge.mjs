@@ -364,7 +364,7 @@ for(const state of ['pending','on']){
  const writers=sources.filter(name=>/INSERT INTO identity_evidence_writer_change/.test(fs.readFileSync(name,'utf8')));
  assert.deepEqual(writers,['src/identity-evidence-writer.js'],'only the operator helper writes the transitions, and nothing in the Worker calls it');
  const readers=sources.filter(name=>/FROM film_identity_evidence/.test(fs.readFileSync(name,'utf8')));
- assert.deepEqual(readers,['src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js'],'no reader of the ledger outside the three ledger modules (their own key lookups, the assertion and the dormant import path), ADR 0213 decision 8: the claim unit, the Diary and the facts modules never read it');
+ assert.deepEqual(readers,['src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js'],'no reader of the ledger outside the ledger modules and the fence (their own key lookups, the assertion and the dormant import path), ADR 0213 decision 8: the claim unit, the Diary and the facts modules never read it');
  const backfill=fs.readFileSync('src/letterboxd-claim-backfill.js','utf8');
  assert.ok(!/\broot\b/.test(backfill.replace(/\/\/.*$/gm,'')),'the owner backfill hands over no root: its writes are ineligible for bridge evidence');
  const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');

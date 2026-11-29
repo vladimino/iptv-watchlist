@@ -15,7 +15,21 @@ Scope: offline implementation of [ADR 0227](../../adr/0227-commit-time-compatibi
 
 ## Resource measurement (caps unchanged)
 
-Each scoped effect adds exactly two statements: the witness insert and the consume assertion. The caps are not relaxed: Discovery `STATEMENT_CAP` 40, `MUTATION_STATEMENT_CAP` 60, `SLICE_STATEMENT_CAP` 48. The decision document path keeps its flush rule (`pending.length + addition.length + 2 > STATEMENT_CAP`), so a batch of N decisions is split exactly as before with the larger per-decision addition; the E2a statement-cap test and the E2c range test (updated to the new per-effect count) pass under the unchanged caps.
+Each scoped effect adds exactly two statements: the witness insert and the consume assertion. The caps are not relaxed: Discovery `STATEMENT_CAP` 40, `MUTATION_STATEMENT_CAP` 60, `SLICE_STATEMENT_CAP` 48. The decision document path keeps its flush rule (`pending.length + addition.length + 2 > STATEMENT_CAP`), so a batch of N decisions is split exactly as before with the larger per-decision addition.
+
+Offline measurement on the sqlite3-CLI stand-in (`writeDecisionDelta`, one fresh verified decision per key, recorded batches; the stand-in measures statement counts, not D1 latency, rows read or rows written, which were NOT measured here and need the real scratch D1 proof of AIR-703/704/705):
+
+| Case | Statements per decision batch | Batches for N = 1 / 5 / 10 keys |
+| --- | --- | --- |
+| Before 0056 (schema 55), writer off | 8 | 1 / 5 / 10 |
+| After 0056, writer off | 10 | 1 / 5 / 10 |
+| After 0056, writer pending | 10 | 1 / 5 / 10 |
+
+So the maximum effect per batch is one scoped effect (two extra statements, 8 to 10 of the cap 40) on the chunk path; the witness insert binds 11 values, the largest bind of the fence, far below the 100-bind cap. The fence adds one small `sqlite_master`/`schema_contract` status read per write call (memoised per call). Wall-clock times on the stand-in (a few ms per batch) are not a throughput claim. Paid-plan baseline; no SLA is invented.
+
+## Residual: an invocation that predates the fence
+
+An older invocation that opens a decision document load (`discovery_transfer` `loading`) and is then refused at its data batch never runs the new release (it is old code). The next compatible entry rejects `loading` (`discovery_incomplete`). The decisions load is indistinguishable from a catalog or status load in `discovery_transfer` (no origin marker for it exists), so resetting an arbitrary `loading` is unsafe and is NOT done. The release in `writeDecisions` therefore covers only the new code's own load: a definite fence refusal, pinned to the `batches` value this load opened, under the same lease and generation fence; an unknown outcome is never released. The old-invocation residual is controlled by the order in the runbook (compatible code deployed and older instances drained before any writer is `pending`) and, if it still occurs, by the existing owner recovery of a stalled transfer. This is raised to the reviewer in the PR.
 
 ## Not done (owner-gated)
 

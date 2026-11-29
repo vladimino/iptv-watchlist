@@ -70,7 +70,7 @@ async function decisionEvidenceStatements(env,key,decision,hash,at){
  let plan;
  try{plan=await planDomainEvidence('discovery_decision',decisionEvidenceInput(key,decision));}
  catch(error){
-  if(error?.code==='identity_evidence_invalid'||error?.code==='identity_evidence_out_of_slice')return {statements:[],evidenceKey:null};
+  if(error?.code==='identity_evidence_invalid'||error?.code==='identity_evidence_out_of_slice')return {statements:[],evidenceKey:null,unplannable:true};
   throw failed('discovery_unavailable',error);
  }
  try{
@@ -93,7 +93,9 @@ async function decisionEvidenceRows(env,key,decision,hash,at,previous,{check,unk
   let state;
   try{state=(await readWriter(env,'discovery_decision')).state;}catch(error){throw failed('discovery_unavailable',error);}
   if(state!=='off')throw failed('discovery_unavailable',new Error('discovery_evidence_predecessor_unknown'));
-  const guard=(await decisionEvidenceStatements(env,key,decision,hash,at)).statements;
+  const planned=await decisionEvidenceStatements(env,key,decision,hash,at);
+  if(planned.unplannable)return {statements:[],evidenceKey:null,unplannable:true};
+  const guard=planned.statements;
   return {statements:guard.length===1?guard:guard.length?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],evidenceKey:null};
  }
  if(!(typeof check==='boolean'?check:decisionCheckPerformed(previous,decision)))return {statements:[],evidenceKey:null};
@@ -108,7 +110,10 @@ async function decisionEvidenceRows(env,key,decision,hash,at,previous,{check,unk
 // `off` and the commit-time assertion fails the batch if it started recording). `payload` is the exact `payload_json` the history insert binds; `fenceState` an optional memo of readFenceStatus.
 async function decisionEvidence(env,key,decision,hash,at,previous,{payload,fenceState=null,...options}={}){
  const rows=await decisionEvidenceRows(env,key,decision,hash,at,previous,options);
+ // ADR 0227: an eligible check whose evidence the ledger model cannot plan is NOT an exemption. While the writer records, the batch fails closed (the history trigger finds no witness and this assertion
+ // fails first); while it is off, nothing changes.
  const status=fenceState??await readFenceStatus(env);
+ if(rows.unplannable)return {before:status.control==='ready'?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],after:[]};
  if(!status.fence||status.control!=='ready')return {before:rows.statements,after:[]};
  if(rows.statements.length===1)return {before:rows.statements,after:[]};
  const witness=historyFence({controlWriter:'discovery_decision',historyWriter:'resolver_chunk',key,payload,
@@ -635,6 +640,8 @@ async function writeDecisions(env,map,gate,context){
   ['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],
  ]);
  let pending=[];
+ const openedLoad=await readAuthority(env);
+ const loadBatches=openedLoad.transferBatches;
  const flush=async()=>{
   if(!pending.length)return;
   const current=await readAuthority(env);
@@ -661,18 +668,21 @@ async function writeDecisions(env,map,gate,context){
    ['UPDATE discovery_transfer SET state=\'committed\', batches=batches+1 WHERE id=1',[]],
   ]);
  }catch(error){
-  await releaseStrandedLoad(env,db,lease);
+  await releaseRefusedLoad(env,db,lease,loadBatches,error);
   throw error.code?error:failed('discovery_unavailable',error);
  }
 }
-// ADR 0227 section 4: a data batch the commit-time fence (or any other guard) refuses must not strand the transfer `loading`, which only an owner recovery
-// could reset. Every committed batch holds whole decisions (decision, history and evidence rows together), so the decisions table is consistent, and the
-// transfer returns to `idle` under the same lease and generation fence. A lost lease or a failed release leaves the existing stalled-transfer behaviour.
-async function releaseStrandedLoad(env,db,lease){
+// ADR 0227 section 4: a data batch the commit-time fence refused must not leave the transfer `loading` for an owner recovery. Only a DEFINITE refusal releases it: the database aborted the batch with
+// the fence's own error, so that batch changed nothing (an unknown outcome, such as a lost response, is never released). Every committed earlier batch holds whole decisions (decision, history and
+// evidence rows together) and a decision is independent of the others, so the decisions table is consistent. The release is pinned to THIS load: the same lease and generation fence and the `batches`
+// value this load opened, so another load or a late completion cannot be released by it. An invocation that predates this code never reaches here; see the evidence file for that case.
+async function releaseRefusedLoad(env,db,lease,loadBatches,error){
+ const text=String(error?.message||'')+' '+String(error?.cause?.message||'')+' '+String(error?.cause?.cause?.message||'');
+ if(!/identity_evidence_commit_witness_missing|discovery_evidence_fence/.test(text)||!Number.isInteger(loadBatches))return;
  try{
   const current=await readAuthority(env);
-  if(!current.ready||current.transfer!=='loading')return;
-  await commit(db,[...loadingFence(current.generation,lease),['UPDATE discovery_transfer SET state=\'idle\', batches=batches+1 WHERE id=1 AND state=\'loading\'',[]]]);
+  if(!current.ready||current.transfer!=='loading'||current.transferBatches!==loadBatches)return;
+  await commit(db,[...loadingFence(current.generation,lease),['UPDATE discovery_transfer SET state=\'idle\', batches=batches+1 WHERE id=1 AND state=\'loading\' AND batches=?',[loadBatches]]]);
  }catch{/* the existing stalled-transfer behaviour applies */}
 }
 // AIR-386: the whole decisions document is read in keyset pages, never as one unbounded SELECT. A page is DECISION_PAGE rows, so one
