@@ -262,6 +262,8 @@ A D1 chunk has three clocks that must all fit: the MCP client's timeout, the 90 
 
 ## A stalled D1 ledger seal (`discovery_transfer` is `loading`)
 
+While identity evidence writer E2a is `pending` or `on`, an older invocation cannot leave the transfer `loading` (it is refused at its opening batch), and E2a cannot be activated over a `loading` transfer; resolve a stalled transfer here first ([activation runbook](identity-evidence-writer-activation.md)).
+
 **Symptoms.** `epg_status` shows `stage: epg` with `error: discovery_incomplete`; `epg_pipeline_status` and every ledger reader fail with `discovery_incomplete`; no new EPG generation is published. Telemetry shows an EPG commit step (`generation_publish`) with outcome `canceled` after about two minutes and a high CPU time.
 
 **Read-only L0 preflight (SELECT only).** `discovery_transfer` (`state`, `programme_run_id`, `batches`), `discovery_lease` (is it expired), `discovery_authority` (marker and programme), `discovery_observation` grouped by `residence` and `programme_run_id` (`retiring` against `active`), and the counts of decisions, admissions and history. A stalled seal has `retiring` rows of the previous run and a few `active` rows of the new one, and no decision, admission or history row changes.
