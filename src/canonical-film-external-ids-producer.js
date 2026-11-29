@@ -121,7 +121,8 @@ async function writeUnit(env,input,requestId,ctx,clock,approvedPins=null){
  if(plan.noop)return {id:input.id,revision:plan.revision,already:true};
  if(input.evidence!==undefined&&typeof input.evidence!=='function')throw failed('film_person_invalid');
  const evidence=input.evidence?await input.evidence({requestId,at:input.at}):[];
- return mutateFilm(env,{id:input.id,expectedRevision:ctx.currentRevision,at:input.at,requireExisting:true,...(approvedPins?{approvedPins}:{}),...(input.guards!==undefined?{guards:input.guards}:{}),...(evidence.length?{evidence}:{}),
+ const carried=Array.isArray(evidence)?evidence.length>0:!!evidence&&(evidence.before?.length>0||evidence.after?.length>0);
+ return mutateFilm(env,{id:input.id,expectedRevision:ctx.currentRevision,at:input.at,requireExisting:true,...(approvedPins?{approvedPins}:{}),...(input.guards!==undefined?{guards:input.guards}:{}),...(carried?{evidence}:{}),
   film:{contractVersion:plan.contractVersion,
    removeExternalIds:plan.remove.map(({scheme,value})=>({scheme,value})),
    externalIds:plan.add.map(({scheme,value,trusted,conflicting,provenance})=>({scheme,value,trusted,conflicting,provenance}))},

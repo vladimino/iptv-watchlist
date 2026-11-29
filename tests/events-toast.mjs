@@ -1,0 +1,198 @@
+// AIR-707: toasts over the REAL loadEvents (extracted verbatim from public/app.js) with fake timers, a recording DOM and a scripted /api/events.
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const src = fs.readFileSync('public/app.js', 'utf8');
+const grab = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+const production = grab('const EVENT_STATUS_BADGES', 'function eventResultFrom') + grab('const PRESENTATION_ERROR_CODES', 'function eventMatchesResult') + src.match(/^const NORMAL_RUN_REASONS=.*$/m)[0];
+const block = src.slice(src.indexOf('// AIR-707'), src.indexOf('function initFilmCompare('));
+const css = fs.readFileSync('public/styles.css', 'utf8');
+assert.match(css, /\.toast-region\{position:fixed;top:12px;right:12px/);
+assert.match(css, /max-height:calc\(100dvh - 24px\)/);
+assert.match(css, /prefers-reduced-motion:reduce\)\{\.toast\{animation:none/);
+assert.match(block, /node\.addEventListener\('keydown'/);
+
+const timers = new Map(); let tid = 0, now = 0;
+const region = {children: [], appendChild(n) {n.parentNode = region; region.children.push(n); return n;}, removeChild(n) {region.children.splice(region.children.indexOf(n), 1); n.parentNode = null;}, setAttribute() {}};
+const requests = []; let script = [];
+const ctx = {
+  document: {getElementById: () => region, body: {}, createElement: () => ({attrs: {}, setAttribute(k, v) {this.attrs[k] = v;}, addEventListener(t, f) {this[t] = f;}})},
+  setTimeout: (f, ms) => {timers.set(++tid, {f, at: now + ms}); return tid;}, clearTimeout: id => timers.delete(id),
+  fetch: async url => {requests.push(url); const next = script.shift(); if (!next || next === 'fail') return {ok: false}; return {ok: true, json: async () => next};},
+  escapeHTML: v => String(v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])),
+  KNOWN_EVENT_TYPES: new Set(['epg', 'watchlist', 'started', 'unstarted', 'enrichment', 'ratings', 'catalog_enrichment', 'canonical_producer', 'discovery']),
+  // loadEvents' own collaborators
+  eventLoading: false, eventLoadingMore: false, eventCursor: null, eventsReady: false, activityNote: '', eventsScreen: false, loadedEvents: new Map(),
+  eventPaging: {error: null, stuck: false, seen: new Set()}, eventSearch: {controller: null, state: 'idle'},
+  syncActivityTail() {}, resetEventPrefetch() {}, cancelEventSearch() {}, renderActivity() {renders++;}, eventFilterActive: () => false, startEventSearch() {}, $: () => null,
+};
+let renders = 0;
+vm.createContext(ctx);
+vm.runInContext(production + '\n' + block + '\nthis.api={loadEvents,toastQueue,toastActive,eventToastDetail,pending:()=>[...toastPending],seen:toastSeen};', ctx);
+const {loadEvents, toastQueue, toastActive, eventToastDetail, seen} = ctx.api;
+const pending = () => Array.from(ctx.api.pending());
+const advance = ms => {now += ms; for (const [id, t] of [...timers]) if (t.at <= now) {timers.delete(id); t.f();}};
+const ev = (id, at, type = 'epg', extra = {}) => ({id, at: new Date(at).toISOString(), type, ...extra});
+const page = (events, cursor = null) => ({events, cursor});
+const refresh = async (data, opts = {quiet: true}) => {script = [data]; return loadEvents(false, opts);};
+const labels = () => region.children.map(n => n.attrs['aria-label']);
+
+// Baseline: the archive is silent, even after a failed first read.
+script = ['fail']; assert.equal(await loadEvents(false, {quiet: true}), false);
+assert.equal(region.children.length, 0);
+assert.equal(await refresh(page([ev('b', 2000), ev('a', 1000)])), true);
+assert.equal(region.children.length, 0, 'initial archive: no toast');
+requests.length = 0;
+await refresh(page([ev('b', 2000), ev('a', 1000)]));
+assert.equal(region.children.length, 0, 'same ids again: no toast');
+assert.equal(requests.length, 1, 'an ordinary refresh is exactly one request');
+
+// Failed refresh keeps baseline and dedup; the next success shows what was missed, once.
+script = ['fail']; assert.equal(await loadEvents(false, {quiet: true}), false);
+await refresh(page([ev('d', 3000, 'started', {film: {title: '<i>Дюна</i>', year: 2021}}), ev('c', 2500, 'watchlist', {added: [{}, {}], removed: [{}]}), ev('b', 2000)]));
+assert.equal(region.children.length, 2);
+assert.match(labels()[0], /Обновлён watchlist: добавлено 2, удалено 1/, 'oldest first, with what changed');
+assert.match(labels()[1], /Начал смотреть: <i>Дюна<\/i> \(2021\)/);
+assert.equal(region.children[1].innerHTML.includes('<i>'), false, 'film title is escaped in markup');
+
+// Repeated/updated records and AIR-538-style reset do not toast again.
+await refresh(page([ev('d', 3000, 'started', {film: {title: 'x'}, updated: true})]));
+ctx.loadedEvents.clear();
+await refresh(page([ev('d', 3000, 'started'), ev('c', 2500, 'watchlist')]));
+assert.equal(region.children.length, 2, 'dedup survives a loadedEvents reset');
+
+// Older pages and malformed records never toast and never poison the queue or dedup.
+script = [page([ev('old1', 5), ev('old2', 4)])]; ctx.eventCursor = 'k'; await loadEvents(true, {});
+assert.equal(region.children.length, 2, 'older page is silent');
+assert.equal(await refresh(page([{id: '', type: 'epg', at: new Date(8000).toISOString()}, {type: 'epg', at: 'x'}, {id: 'nt', type: 'epg', at: 'not a date'}, {id: 'na', type: 'epg'}, {id: 'u', type: 'mystery', at: new Date(9000).toISOString()}, null, ev('d', 3000, 'started')])), true, 'malformed records never fail the refresh');
+assert.equal(region.children.length, 2, 'invalid timestamp, missing id, null and unknown type do not toast');
+assert.ok(!ctx.loadedEvents.has('nt') && !ctx.loadedEvents.has('na') && !seen.has('nt'), 'and never reach the journal or the dedup set')
+await refresh(page([{id: 'nt', type: 'epg', at: 'x'}, ev('d', 3000)]));
+assert.equal(region.children.length, 2);
+assert.equal(toastQueue.length, 0);
+
+// Timers: independent 10 s, click closes one, Escape closes one.
+advance(9999); assert.equal(region.children.length, 2);
+region.children[0].click(); assert.equal(region.children.length, 1);
+region.children[0].keydown({key: 'Enter'}); assert.equal(region.children.length, 1);
+region.children[0].keydown({key: 'Escape'}); assert.equal(region.children.length, 0);
+advance(10000); assert.equal(region.children.length, 0);
+assert.equal(timers.size, 0, 'no timers left'); assert.equal(toastActive.size, 0);
+
+// Queue: more than four are shown four at a time, none lost.
+await refresh(page(['e', 'f', 'g', 'h', 'i', 'j'].map((id, i) => ev(id, 10000 + i)).reverse()));
+assert.equal(region.children.length, 4); assert.equal(toastQueue.length, 2);
+advance(10000); assert.equal(region.children.length, 2, 'the queue fills the freed room');
+advance(10000); assert.equal(region.children.length, 0);
+
+// Gap: a first page that shares nothing with the session is followed through the cursor until a seen id appears.
+requests.length = 0;
+script = [page([ev('n5', 25000), ev('n4', 24000)], 'c1'), page([ev('n3', 23000), ev('n2', 22000)], 'c2'), page([ev('n1', 21000), ev('e', 10000)], 'c3')];
+assert.equal(await loadEvents(false, {quiet: true}), true);
+assert.deepEqual(requests, ['/api/events', '/api/events?cursor=c1', '/api/events?cursor=c2'], 'gap recovery uses the existing cursor, only on the gap path');
+assert.equal(region.children.length, 4 + 0, 'visible is capped at four'); assert.equal(toastQueue.length, 1, 'all five unseen events are kept (4 shown + 1 queued)');
+advance(10000); advance(10000);
+assert.equal(region.children.length, 0);
+
+// Gap recovery failure fails the refresh and records nothing; the retry then delivers them.
+script = [page([ev('m2', 31000), ev('m1', 30000)], 'x1'), 'fail'];
+assert.equal(await loadEvents(false, {quiet: true}), false);
+assert.equal(region.children.length, 0);
+await refresh(page([ev('m2', 31000), ev('m1', 30000), ev('e', 10000)]));
+assert.equal(region.children.length, 2, 'missed events appear on recovery');
+advance(10000);
+
+// Summaries come from the journal's own fields; unknown outcomes stay honest.
+const d = (e) => eventToastDetail({at: 'x', id: 'i', ...e});
+assert.equal(d({type: 'enrichment', presentation: 'batch_v2_skipped', reason: 'already_running'}), 'запуск пропущен: уже выполняется');
+assert.equal(d({type: 'enrichment', presentation: 'batch_v2_skipped', reason: 'catalog_held'}), 'запуск пропущен');
+assert.equal(d({type: 'enrichment', stage: 'complete', delta: {added: 0, updated: 0, failed: 0}}), 'очередь проверена');
+assert.equal(d({type: 'enrichment', stage: 'partial'}), '', 'no counts, no invented progress');
+assert.equal(d({type: 'discovery', kind: 'report_failed', reason: 'epg_priority'}), 'приостановлен на время обновления программы');
+assert.equal(d({type: 'discovery', kind: 'report_failed', status: 'failed'}), 'отчёт за час не удалось сформировать');
+assert.equal(d({type: 'catalog_enrichment', outcome: 'finished', stop: 'handover', counts: {units: 7, errors: 0}}), 'обработан пакет, единиц: 7');
+assert.equal(d({type: 'catalog_enrichment', outcome: 'finished', stop: 'weird'}), '', 'no raw codes');
+assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 0, openResults: 0, processed: 12}), 'завершено, обработано: 12');
+assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 2, openResults: 0, processed: 12}), 'завершено с ошибками, обработано: 12, ошибок: 2');
+assert.equal(d({type: 'canonical_producer', outcome: 'held'}), 'нужно решение владельца');
+assert.equal(d({type: 'watchlist'}), '', 'missing arrays are not an unchanged composition');
+assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав без изменений');
+// The badge comes from the production classification.
+await refresh(page([ev('cp', 40000, 'canonical_producer', {outcome: 'stopped', reason: 'storage_error'}), ev('cq', 39000, 'enrichment', {stage: 'complete', delta: {added: 1, updated: 0, failed: 0}}), ev('e', 10000)]));
+assert.equal(region.children.length, 2);
+assert.match(region.children[0].innerHTML, /Успех/, 'complete enrichment is a success (oldest first)');
+assert.match(region.children[1].attrs['aria-label'], /Обогащение: производитель/);
+advance(10000);
+
+// Cap and continuation: 14 new events, pages of two, five pages per refresh; the rest is read by the next refresh and stops at the seen boundary.
+{
+  const mk = n => ev('z' + n, 100000 + n);
+  const pages = []; for (let n = 14; n >= 1; n -= 2) pages.push([mk(n), mk(n - 1)]);
+  requests.length = 0; const seenBefore = seen.size;
+  script = [page(pages[0], 'p1'), page(pages[1], 'p2'), page(pages[2], 'p3'), page(pages[3], 'p4'), page(pages[4], 'p5')];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.equal(requests.length, 5, 'first page plus four more');
+  assert.deepEqual(pending(), ['p5'], 'the unread gap keeps its place');
+  assert.equal(seen.size - seenBefore, 10);
+  requests.length = 0;
+  script = [page(pages[0], 'p1'), page(pages[5], 'p6'), page(pages[6], 'p7'), page([ev('e', 10000), ev('archive-1', 5)], null)];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.deepEqual(requests, ['/api/events', '/api/events?cursor=p5', '/api/events?cursor=p6', '/api/events?cursor=p7']);
+  assert.deepEqual(pending(), [], 'the gap is closed');
+  assert.equal(seen.size - seenBefore, 14, 'all fourteen delivered, no more');
+  assert.ok(!seen.has('archive-1'), 'the archive after the boundary is not delivered');
+  toastQueue.length = 0; for (let i = 0; i < 6; i++) advance(10000);
+}
+
+// Two interleavings of a pending gap (pages of 20 under the Worker limit, scaled to pages of 2).
+{
+  const mk = (tag, n) => ev(tag + n, 300000 + n);
+  const chain = (tag, from, to) => { const out = []; for (let n = from; n > to; n -= 2) out.push([mk(tag, n), mk(tag, n - 1)]); return out; };
+  // (a) a second burst arrives while the first gap is still pending: both gaps are delivered.
+  const first = chain('r', 14, 0);                        // r14..r1 -> 7 pages, one refresh reads five
+  script = [page(first[0], 'r1'), page(first[1], 'r2'), page(first[2], 'r3'), page(first[3], 'r4'), page(first[4], 'r5')];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), ['r5']);
+  const second = chain('s', 40, 36);                      // s40..s37 arrived meanwhile, then the page we already handled
+  script = [page(second[0], 's1'), page(second[1], 's2'), page(first[0], 'r1'), page(first[5], 'r6'), page(first[6], null)];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), [], 'the older gap was not replaced by the newer one');
+  for (let n = 14; n >= 1; n--) assert.ok(seen.has('r' + n), 'r' + n + ' delivered');
+  for (const id of ['s40', 's39', 's38', 's37']) assert.ok(seen.has(id), id + ' delivered');
+  toastQueue.length = 0; for (let i = 0; i < 12; i++) advance(10000);
+  // (b) journal paging reaches into a pending gap: observing is not notifying.
+  const third = chain('t', 14, 0);
+  script = [page(third[0], 't1'), page(third[1], 't2'), page(third[2], 't3'), page(third[3], 't4'), page(third[4], 't5')];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), ['t5']);
+  script = [page(third[5], 't6')]; ctx.eventCursor = 't5'; await loadEvents(true, {});
+  assert.ok(!seen.has('t4') && !seen.has('t2'), 'paging marks nothing as seen');
+  assert.ok(ctx.loadedEvents.has('t4'), 'the journal still shows the page it was given');
+  script = [page(third[0], 't1'), page(third[5], 't6'), page(third[6], null)];
+  await loadEvents(false, {quiet: true});
+  assert.deepEqual(pending(), []);
+  for (let n = 14; n >= 1; n--) assert.ok(seen.has('t' + n), 't' + n + ' delivered despite the paging');
+  toastQueue.length = 0; for (let i = 0; i < 12; i++) advance(10000);
+}
+
+// A failed gap read changes nothing: journal, cursor, render and dedup stay; the retry delivers.
+{
+  ctx.loadedEvents.clear(); ctx.loadedEvents.set('keep', ev('keep', 1)); ctx.eventCursor = 'old-cursor';
+  const size = seen.size, rendersBefore = renders;
+  script = [page([ev('q2', 200002), ev('q1', 200001)], 'qc'), 'fail'];
+  assert.equal(await loadEvents(false, {quiet: true}), false);
+  assert.deepEqual([...ctx.loadedEvents.keys()], ['keep'], 'journal untouched');
+  assert.equal(ctx.eventCursor, 'old-cursor'); assert.equal(renders, rendersBefore); assert.equal(seen.size, size);
+  assert.equal(region.children.length, 0);
+  script = [page([ev('q2', 200002), ev('q1', 200001)], 'qc'), page([ev('e', 10000)], null)];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.equal(region.children.length, 2); assert.ok(ctx.loadedEvents.has('q2'));
+  advance(10000);
+}
+
+// Rendering of the journal is untouched by toasts; a malformed body fails the read.
+const before = renders;
+script = [{events: 'nope'}]; assert.equal(await loadEvents(false, {quiet: true}), false);
+assert.equal(renders, before);
+console.log('events-toast ok');

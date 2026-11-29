@@ -1084,6 +1084,9 @@ export const FILES={
  "events-screen.mjs": {
   "suite": "core"
  },
+ "events-toast.mjs": {
+  "suite": "core"
+ },
  "events-type-filter.mjs": {
   "suite": "core"
  },
@@ -1300,6 +1303,12 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-fence-paths.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-commit-fence.mjs": {
   "suite": "core"
  },
  "identity-evidence-claim-bridge.mjs": {
@@ -1616,6 +1625,9 @@ export const FILES={
   "suite": "core"
  },
  "prediction-batch-start-budget.mjs": {
+  "suite": "core"
+ },
+ "prediction-queue-catalog-projection.mjs": {
   "suite": "core"
  },
  "prediction-batch-start-parity-lib.mjs": {
