@@ -14,7 +14,7 @@ function world({link='ok',queue}={}){
  const file=path.join(dir,'w'+Math.random().toString(36).slice(2)+'.sqlite');
  const db=d1Standin(file,{});
  for(const name of fs.readdirSync('migrations').filter(n=>/^\d{4}_.*\.sql$/.test(n)).sort())db.sql(fs.readFileSync('migrations/'+name,'utf8'));
- db.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1' WHERE id=1");
+ db.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1' WHERE id=1;UPDATE discovery_authority SET mode='d1' WHERE id=1;UPDATE watchlist_authority SET mode='d1' WHERE id=1");
  const film=(n,tm,lid,extra='')=>db.sql(`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:${n}',1,'t');INSERT INTO film_external_id VALUES ('film:${n}','tmdb','${tm}',1,0,NULL);INSERT INTO film_external_id VALUES ('film:${n}','letterboxd','${lid}',1,0,NULL);${extra}`);
  const pointer=(id,hash)=>db.sql(`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('${id}','k/${id}','${hash}','t','{}')`);
  film(1,'100','aaa');film(2,'200','bbb');film(3,'300','ccc');
@@ -43,7 +43,11 @@ const asQuery=db=>async(sql,params)=>(await db.prepare(sql).bind(...params).all(
  assert.equal(c.seeds.filmsSomeSeedAbsent,1);
  assert.equal(c.seeds.filmsWithUnresolvedOrUnknownCandidates,1);
  assert.equal(c.decision.population.includes('not eligibleEnrichmentFilms'),true);
- assert.ok(c.decision.intersections.admissionOnly?.two?.someSeedAbsent||c.decision.intersections.both);
+ assert.equal(c.decision.intersections.admissionOnly.two.several.allSeedsPresent,1);
+ assert.equal(c.decision.intersections.admissionOnly.two.none.someSeedAbsent,1);
+ assert.equal(c.decision.intersections.historicalHolderOnly.two.one.noSeedPresent,1);
+ assert.equal(c.decision.unmappedKeys,0);
+ assert.equal(out.basis.queue.digest,out.basis.queue.digestAfter);
  assert.equal(c.keys.bySource.catalog,2);
  assert.equal(out.basis.link.state,'ok');
  assert.match(out.completeness.linkIndex,/NOT read/);
@@ -63,6 +67,7 @@ for(const link of ['absent','bad']){
  const out=await runCensus({query:asQuery(world({queue:{}})),scriptSha256:'t'});
  assert.equal(out.counts.queue.verified,false);
  assert.equal(out.counts.queue.pendingKeys,null);
+ assert.equal(out.counts.holders.retryKeysOnly,null);
 }
 // 3. The transport boundary: not on the allowlist, a write, a second statement, budgets.
 {
@@ -102,6 +107,15 @@ for(const link of ['absent','bad']){
  await assert.rejects(runCensus({query}),/moved/);
  const held=world();held.sql("UPDATE ratings_domain_authority SET cutover='held'");
  await assert.rejects(runCensus({query:asQuery(held)}),/ratings/);
+ const discoveryHeld=world();discoveryHeld.sql("UPDATE discovery_authority SET cutover='held'");
+ await assert.rejects(runCensus({query:asQuery(discoveryHeld)}),/discovery/);
+ const watchHeld=world();watchHeld.sql("UPDATE watchlist_authority SET writes='held'");
+ await assert.rejects(runCensus({query:asQuery(watchHeld)}),/Watchlist/);
+ const watchMissing=world();watchMissing.sql('DELETE FROM watchlist_current');
+ await assert.rejects(runCensus({query:asQuery(watchMissing)}),/Watchlist/);
+ let discoveryReads=0;
+ const movedDiscovery=asQuery(world());
+ await assert.rejects(runCensus({query:async(sql,p)=>{if(/FROM discovery_authority WHERE id=1$/.test(sql)&&++discoveryReads===2)return [{mode:'d1',cutover:'open',generation:9}];return movedDiscovery(sql,p);}}),/moved/);
 }
 // 7. Output validation: outside the repository, never overwritten, never a link; pins checked before any read.
 {
@@ -124,6 +138,24 @@ for(const link of ['absent','bad']){
  r=await run(['--output',path.join(dir,'l.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,2);
  assert.equal(called,0);
  r=await run(['--output',path.join(dir,'q.json'),'--database',env.D1_BACKFILL_DATABASE_ID,...pin,'--script-sha256',self]);assert.equal(r.code,3);assert.equal(called,1);
- assert.ok(!fs.existsSync(path.join(dir,'q.json')));
+ const stopped=JSON.parse(fs.readFileSync(path.join(dir,'q.json'),'utf8'));
+ assert.equal(stopped.complete,false);assert.equal(stopped.counts,null);assert.ok(stopped.cost&&Number.isInteger(stopped.cost.statements));
+ assert.doesNotMatch(stopped.reason,/SELECT|secret|Bearer/);
+}
+{
+ const db=world();
+ db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:9',1,'t'),('film:4',1,'t')");
+ db.sql("INSERT INTO film_external_id VALUES ('film:9','tmdb','999',1,0,NULL),('film:4','tmdb','400',1,0,NULL),('film:4','letterboxd','ddd',1,0,NULL)");
+ db.sql("INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_400','400','movie','z',1,'current','{}')");
+ db.sql("INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r1','film:9','retire','ddd','999','1','{}','{\"by\":\"owner\",\"at\":\"t\",\"source\":\"t\"}','owner_request','{}','t')");
+ const index={'letterboxd:ddd':'f4','tmdb:400':'f4','tmdb:999':'f4'};
+ const body=JSON.stringify(index);
+ db.sql('DELETE FROM ratings_document');
+ db.sql(`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/facts/links.json',0,${quote(body)},'${sha(body)}','t')`);
+ const out=await runCensus({query:asQuery(db),scriptSha256:'t'});
+ assert.equal(out.counts.films.total,4);
+ assert.equal(out.counts.seeds.filmsWithOnlySettledCandidates,0);
+ assert.equal(out.counts.decision.intersections.admissionOnly.two.none.allSeedsPresent,1);
+ assert.equal(out.counts.seeds.filmsWithUnresolvedOrUnknownCandidates>=1,true);
 }
 console.log('prediction-alias-census: ok');
