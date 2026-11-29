@@ -304,7 +304,7 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
    if(extend==='legacy')legacyBuf.push(...items);else legacyBuf=items;
    extend=null;
   }
-  let bodyGets=0;
+  let bodyGets=0,heldForBudget=false;
   for(const item of legacyBuf){
    if(!item.unreadable)continue;
    if(bodyGets>=FEED_WINDOW)break;
@@ -327,7 +327,7 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
    const other=pick==='index'?legacyBuf:indexBuf;
    const otherDone=pick==='index'?legacyDone:indexDone;
    if(!safeAgainst(item,other,otherDone))break;
-   if((pick==='index'||!item.event)&&bodyGets>=FEED_WINDOW)break;
+   if((pick==='index'||!item.event)&&bodyGets>=FEED_WINDOW){heldForBudget=true;break;}
    if(pick==='index'){
     const event=indexedEvent(await readStoredEvent(env,item.key),item);
     if(!event)throw feedFault('event_payload_unreadable');
@@ -353,6 +353,7 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
   if(indexBuf[0]&&!safeAgainst(indexBuf[0],legacyBuf,legacyDone)&&!legacyDone){extend='legacy';continue;}
   if(!indexBuf.length&&!indexDone){extend='index';continue;}
   if(!legacyBuf.length&&!legacyDone){extend='legacy';continue;}
+  if(heldForBudget)continue;
   break;
  }
  const exhausted=!indexBuf.length&&!legacyBuf.length&&indexDone&&legacyDone;

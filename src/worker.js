@@ -1106,11 +1106,10 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
   const object=await env.BUCKET.get(key);
   if(expected&&!object){const error=new Error('event_missing');error.code='event_missing';throw error;}
   let stored=null;
-  if(object){
-   if(expected){try{stored=await object.json();}catch{const error=new Error('event_identity');error.code='event_identity';throw error;}}
-   else stored=await object.json();
-  }
-  if(expected&&stored&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
+  if(expected){
+   try{stored=await object.json();}catch{const error=new Error('event_identity');error.code='event_identity';throw error;}
+   if(!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
+  }else if(object) stored=await object.json();
   const next=stored?mergeRemovalEvent(stored,event):event;
   if(expected&&!sameRemovalIdentity(next,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
   const saved=await env.BUCKET.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});

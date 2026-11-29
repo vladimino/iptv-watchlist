@@ -99,6 +99,26 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  assert.ok(odd.events.some(event=>event.id==='local-fixture-epg'),'a nonstandard key is still read, not dropped');
 }
 
+{// a full window of keys outside the parsed alphabet spends the body budget, then the next round emits the newer index row
+ const records=new Map(),file=fresh('plus');
+ const rows=[{id:'newer',type:'epg',occurred:AT,published:LATER,key:pubKey('newer'),event:eventOf('newer',AT)}];
+ for(let i=0;i<20;i++)records.set(legacyKey(new Date(Date.parse(AT)-i*1000).toISOString(),'plus+'+i),eventOf('plus+'+i,AT));
+ const inner=plant(file,rows,records);
+ let idLookups=0,gets=0;
+ const db={prepare(sql){if(/ id IN \(/.test(sql))idLookups++;return inner.prepare(sql);}};
+ const bucket=bucketOf(records);
+ const counting={...bucket,async get(key){gets++;return bucket.get(key);}};
+ const first=await Publication.readMergedEventPage({DB:db,BUCKET:counting});
+ assert.equal(first.events[0].id,'newer');
+ assert.equal(first.events.length,20);
+ assert.equal(gets,21,'twenty legacy bodies, then one index body in the next round');
+ assert.equal(idLookups,2,'each round looks up ids once and does not list again');
+ const second=await Publication.readMergedEventPage({DB:db,BUCKET:counting},{cursor:first.cursor});
+ assert.equal(second.events.length,1);
+ assert.equal(second.events[0].id.startsWith('plus+'),true);
+ assert.equal(second.cursor,null);
+}
+
 {// an indexed twin later in the same legacy window is consumed, not emitted after the ordinary row in front of it
  const records=new Map(),file=fresh('interleave');
  const twinAt='2026-11-29T13:00:00.000Z',ordinaryAt='2026-11-29T12:55:00.000Z',oldAt='2026-11-29T12:26:00.000Z';
@@ -259,6 +279,21 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  assert.equal(records.get(queueKey).films['film-9'].refs[0].issue,'event_missing');
  assert.equal(records.get(queueKey).films['film-9'].refs[0].resolved,false);
  assert.equal(records.has(lost),false);
+ const blank=pubKey('blank-pub');
+ records.set(blank,{id:'blank-pub',type:'watchlist',at:AT,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
+ records.set(queueKey,{schemaVersion:2,films:{'film-9':{state:'rated',rating:4,checkedAt:LATER,refs:[{eventKey:blank,at:AT,resolved:false}]}}});
+ let blankPuts=0;
+ bucket.put=async(key,value,options)=>{
+  if(key===blank){blankPuts++;records.set(blank,null);return null;}
+  return realPut(key,value,options);
+ };
+ summary=await ctx.settleRemovalRefs({DB:db,BUCKET:bucket});
+ bucket.put=realPut;
+ assert.equal(summary.mismatched,1);
+ assert.equal(records.get(queueKey).films['film-9'].refs[0].issue,'event_identity');
+ assert.equal(records.get(queueKey).films['film-9'].refs[0].resolved,false);
+ assert.equal(records.get(blank),null);
+ assert.equal(blankPuts,1,'the conflicting put does not store the caller body');
  const opaque=await ctx.worker.fetch(new Request('https://site.example/api/events?cursor=opaque-r2-cursor'),{DB:db,BUCKET:bucket});
  assert.equal(opaque.status,400);
  const gone=pubKey('gone');
