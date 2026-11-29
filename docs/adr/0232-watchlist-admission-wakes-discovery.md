@@ -1,11 +1,11 @@
 # ADR 0232: A new Watchlist membership wakes the existing Discovery owner for that generation
 
-**Status:** Proposed
-**Original decision date:** 2026-11-29
+**Status:** Accepted
+**Original decision date:** 2026-11-30
 **Recorded at:** 2026-11-29
-**Approval source:** Concept B was approved by the Product Owner on [AIR-697](https://trello.com/c/hgcBWBXg#comment-6b0c9a9896bef1f69f56a8fc) («утверждаю»). This record is Proposed. That approval is not the ADR-specific disposition this record needs before merge, and it is not an implementation or production GO.
+**Approval source:** [Product Owner final disposition recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1165#issuecomment-7264795424) («ок, утверждаю», concept B, 2026-11-30 Europe/Madrid), after the [technical PASS](https://github.com/vladimino/iptv-watchlist/pull/1165#pullrequestreview-6105464220) on `ff6b4abe`. The earlier concept approval on [AIR-697](https://trello.com/c/hgcBWBXg#comment-6b0c9a9896bef1f69f56a8fc) is not this disposition. Acceptance is not a migration, activation or production GO.
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg); concept review [comment](https://trello.com/c/hgcBWBXg#comment-6b0c99c8e93ddcf1bc62ed75); hold [review](https://github.com/vladimino/iptv-watchlist/pull/1165#pullrequestreview-6104959979); accepted offline evidence [PR #1112](https://github.com/vladimino/iptv-watchlist/pull/1112); [ADR 0174](0174-discovery-only-fast-recovery-cron.md); [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md)
-**Supersedes:** None. On acceptance it qualifies decision 3 and decision 4 of ADR 0174 and the "no maximum latency" clause of ADR 0142 decision 5 and owner decision R2. Those records stay Accepted and are not rewritten.
+**Supersedes:** None. It qualifies decision 3 and decision 4 of ADR 0174 and the "no maximum latency" clause of ADR 0142 decision 5 and owner decision R2. Those records stay Accepted and are not rewritten.
 **Superseded by:** None
 
 ## Context
@@ -45,7 +45,7 @@ Not decided: the column layout of the acknowledgement, any production Discovery,
 
 ## Recovery and migration boundary
 
-Code rollback of the consumer stops new wakes and leaves the acknowledgement and any assigned rows in place. It does not by itself make a pre-capture producer safe. Applying the acknowledgement's migration is a separate owner decision. This record authorizes no production operation. The ADR-specific owner disposition is required before merge. Implementation follows only after this record is Accepted.
+Code rollback of the consumer stops new wakes and leaves the acknowledgement and any assigned rows in place. It does not by itself make a pre-capture producer safe. Applying the acknowledgement's migration is a separate owner decision. This record authorizes no production operation. The ADR-specific disposition is the approval source above. Implementation follows this Accepted record. It is a separate delivery and is not started here.
 
 ## Evidence
 
