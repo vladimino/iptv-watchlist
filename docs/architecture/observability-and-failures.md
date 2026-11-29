@@ -143,7 +143,19 @@ flowchart LR
 
 ## Catalog Enrichment user events (AIR-733, proposed)
 
-The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0232](../adr/0232-catalog-enrichment-episode-report.md) is Proposed and not in force. It keeps the Monitor stream on the same D1 facts and moves the user-visible event to one logical busy episode. A long drain stays quiet in the journal until that episode closes or a warning, error or recovery class changes. No second detector and no hourly report are added.
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Proposed and not in force. The diagram below is the target, not the deployed topology. The Monitor stream stays on the same D1 facts. No second detector and no hourly report are added. Choice R (a distinct transition event, or a replacement that does not toast again) is not selected; the final report is owed either way.
+
+```mermaid
+flowchart LR
+    admit["Run record CAS<br/>attemptSeq before effects"] --> work["Drain effects<br/>not blocked by reporting"]
+    work --> gap["Missing terminal counts<br/>coverage unknown"]
+    work --> close["Confirmed quiescence<br/>or control stop"]
+    close --> final["Immutable final report<br/>one owed identity"]
+    work --> transition["First warning, error<br/>or recovery"]
+    transition --> choice["Choice R open<br/>new id or replacement"]
+    final --> pub["Shared publication<br/>events/pub or legacy key"]
+    choice --> pub
+```
 
 ## Catalog poster weekly retry: one fact source, three surfaces
 
