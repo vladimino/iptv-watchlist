@@ -4,11 +4,11 @@
 
 **Delivering this page and its operator change authorizes nothing.** Moving `upstream_coordination.mode` from `observe` to `enforce` is an owner production operation (L2/L3) that needs its **own, separate GO** on AIR-610. The GO names the operator digest and the revision `--status` printed. This page is the activation plan that GO approves; it is not the GO.
 
-The switch is **one mode for every adopting caller** (Discovery, poster routes, Letterboxd Sync, metadata sync, EPG localization, identity checks, removal lookups). It is not split per producer. No Scheduled Task, flag, Access rule, R2 object, migration or manual upstream request is part of this rollout. Other producers' own failure budgets are unchanged: a cooldown skip still consumes no attempt, failure or quarantine charge.
+The switch is **one mode for every adopting caller** (Discovery, poster routes, Letterboxd Sync, metadata sync, EPG localization, identity checks, removal lookups, and the Catalog Enrichment producer). The activation of 29 Nov 2026 is the dated evidence [AIR-610](../evidence/catalog-enrichment/air-610-enforce-2026-11-29.md); this page stays the procedure. It is not split per producer. No Scheduled Task, flag, Access rule, R2 object, migration or manual upstream request is part of this rollout. Other producers' own failure budgets are unchanged: a cooldown skip still consumes no attempt, failure or quarantine charge.
 
 ## What `enforce` does
 
-While a scope's cooldown is active, every adopting caller of that scope takes its existing not-now path and **does not send the request**. A 429, a Cloudflare challenge or a 403 still extends that scope's cooldown (monotonic: a later write never shortens `until_at`). An expired row is inert and the caller resumes on its next natural decision. A cooldown of one scope never suppresses another. The mode is read once per coordinator, so the change takes effect on the **next run** of each caller. A run that already cached `observe` keeps sending requests until it ends, including after the mode has become `enforce`.
+While a scope's cooldown is active, every adopting caller of that scope, including Catalog Enrichment, takes its existing not-now path and **does not send the request**. For Catalog Enrichment the tick records that as `bySource.<source>.cooldownSkips`. `requests` on the same entry counts only fetches that were sent. `transport` counts every transport outcome, so a cooldown skip is inside `transport` and is also its own counter; `transport` is not a request count. A 429, a Cloudflare challenge or a 403 still extends that scope's cooldown (monotonic: a later write never shortens `until_at`). An expired row is inert and the caller resumes on its next natural decision. A cooldown of one scope never suppresses another. The mode is read once per coordinator, so the change takes effect on the **next run** of each caller. A run that already cached `observe` keeps sending requests until it ends, including after the mode has become `enforce`.
 
 ## What the reviewed UC2 evidence does and does not cover
 
@@ -63,6 +63,10 @@ Stop and return to the owner, with no second `--set`, when any of these is true:
 ## Rollback
 
 `--set --mode off --expect-revision <n> --confirm set --operator-sha256 <digest>` under the approved operation. The next run of every caller behaves as today. Runs that cached `enforce` or `observe` finish in the mode they cached. Cooldown rows stay until they expire; with `off` nothing reads them. There is no `enforce -> observe` transition. Restoring a Time Travel bookmark is not the rollback and needs a separate GO.
+
+## How to read the evidence
+
+`scripts/upstream-cooldown-evidence-report.mjs` is the UC2 aggregator. It flags `actual_skips` for any `skipped` log line and does not know the mode that coordinator had cached. Do not treat that flag as an enforce defect, and do not infer a cached `observe` or `enforce` from the wall clock. Judge UC3 from the control row, the cooldown expiry, and the callers' own outcomes (Catalog Enrichment `bySource.requests` / `cooldownSkips` / `transport`, and the other callers' run records). A log export with no `upstream_cooldown` events is not proof that no request was sent and not proof that no false block happened. Say which runs were not in the logs.
 
 ## Acceptance
 
