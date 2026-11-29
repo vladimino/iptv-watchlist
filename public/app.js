@@ -3062,7 +3062,17 @@ function eventToastDetail(event){
    const parts=[int(added)&&added?`новых ${added}`:'',int(updated)&&updated?`пересчитано ${updated}`:'',int(failed)&&failed?`не удалось ${failed}`:''].filter(Boolean);
    return parts.length?parts.join(', '):(counted&&['complete','completed'].includes(event.stage)?'очередь проверена':'');
   }
-  case 'discovery':return event.kind==='report_failed'?(event.reason==='epg_priority'?'приостановлен на время обновления программы':'отчёт за час не удалось сформировать'):event.kind==='hour'?'отчёт за час':'';
+  case 'discovery':{
+   const num=v=>v.toLocaleString('ru'),state={failed:'Discovery остановлен после повторных ошибок',stalled:'Discovery остановлен: восстановление просрочено',waiting:'Discovery ждёт повтора',blocked:'Discovery не запустился: временный отказ'}[event.status],pause=event.reason==='epg_priority'?'приостановлен на время обновления программы':'';
+   if(event.kind==='report_failed')return [pause||'отчёт за час не удалось сформировать',state||'',event.fault==='queue_unreadable'?'очередь не прочитана':''].filter(Boolean).join(' · ');
+   if(event.kind!=='hour')return '';
+   if(event.incomplete===true||!int(event.checked)||!int(event.added))return 'отчёт за час неполный';
+   const empty=event.queueEmpty===true,work=event.checked>0||event.added>0,left=int(event.remaining)&&event.remaining>0?event.remaining:0;
+   const head=event.status==='blocked'&&pause?pause:state||(work?'':empty?'Очередь пуста':event.status==='idle'?'запуска не требовалось':event.status==='running'?'полезного прогресса за час нет':'');
+   const counters=work?`Проверено ${num(event.checked)}, ${event.added>0?`найдено ${num(event.added)}`:'новых нет'}`:'';
+   const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':'';
+   return [head,counters,queue].filter(Boolean).join(' · ');
+  }
   case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'?event.counts:{},stops={handover:'обработан пакет',idle:'работы нет',parked:'остальное отложено',yield:'уступило публикации программы',paused:'приостановлено',error_backoff:'остановлено из-за ошибок',error:'запуск завершился ошибкой',not_active:'управление неактивно'};
@@ -3098,6 +3108,8 @@ function pumpToasts(){
   node.addEventListener('click',()=>closeToast(event.id));
   node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});
   region.appendChild(node);
+  // Never show a toast the region would clip: it waits at the head of the queue (nothing is dropped) until room is freed. One toast is always shown.
+  if(toastActive.size>0&&region.scrollHeight>region.clientHeight+1){region.removeChild(node);toastQueue.unshift(event);return;}
   toastActive.set(event.id,{node,timer:setTimeout(()=>closeToast(event.id),TOAST_LIFETIME_MS)});
  }
 }
