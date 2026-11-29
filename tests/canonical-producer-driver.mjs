@@ -18,6 +18,7 @@ const D=await load('canonical-producer-driver.js');
 const S=await load('canonical-producer-store.js');
 const {writerRoute}=await load('canonical-writer-route.js');
 const {RETRY_POLICY}=await load('canonical-receipts.js');
+const {applyEpgUnits}=await load('canonical-epg-producer.js');
 const {runEpgProducerPass,retryEpgProducerResults,runDictionaryProducerPass,readCanonicalFreshness,readerDecision,MAX_DEADLINE_MS}=D;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-driver-'));
@@ -1048,5 +1049,37 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.equal(out.counts.applied+out.counts.noop+out.counts.kept,4);
  const bad=await runEpgProducerPass(envOf(database('open')),params({film:scripted({[ID(1)]:()=>withProv('applied',{nope:1})}),films:films(4)}));
  assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid']);
+}
+// 8d. AIR-701: the REAL default applier (applyEpgUnits) through runEpgProducerPass under actual provenance modes.
+{
+ const META=(over={})=>({schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.jpg',url:'https://example.test/m',genres:['g'],peopleVersion:2,payload:{k:'v'},r2Key:null,contentSha256:null,updatedAt:T,...over});
+ const real=runtime=>[{id:ID(40),facts:{film:{contractVersion:1,originalTitle:'Title A',source:'tmdb'},metadata:META({runtime}),sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true}}];
+ const control=(file,mode,revision)=>assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='"+mode+"',revision="+revision+",updated_at='"+T+"',updated_by='test'").status,0);
+ const at=ms=>new Date(Date.parse(T)+ms).toISOString();
+ const pass=(file,gen,runtime,ms,over={})=>runEpgProducerPass(envOf(file),{...params({films:real(runtime),sliceSize:2,sourceGeneration:gen,runId:'R-'+gen,at:at(ms),now:mkNow(at(ms))}),appliers:{},...over});
+ const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
+ const file=database('open');
+ assert.equal(sqlite(file,BASELINE).status,0);
+ const off=await pass(file,'gen-1',100,0);
+ assert.equal(off.state,'complete');assert.equal(off.provenance,undefined,'mode off: the writer reports no per-field metrics');
+ control(file,'enforce',2);
+ const enforced=await pass(file,'gen-2',101,60000);
+ assert.equal(enforced.state,'complete','a valid nested provenance reply is not canonical_producer_invalid');
+ assert.equal(enforced.counts.applied,1);assert.equal(enforced.provenance.replacements,1);assert.equal(enforced.provenance.history,1);
+ const seen=[];
+ const spy=async(env,args)=>{const reply=await applyEpgUnits(env,args);seen.push(reply);return reply;};
+ assert.equal((await pass(file,'gen-2b',102,90000,{films:real(101),appliers:{film:spy}})).provenance?.replacements??0,0,'the same value again is a plain no-op');
+ control(file,'hold',3);
+ const held=await pass(file,'gen-3',102,120000);
+ assert.equal(held.state,'complete','hold');
+ // the original defect: the real reply carries a nested provenance object that the old integer-only rule rejected
+ const withMetrics=await pass(file,'gen-3b',103,150000,{films:real(103),appliers:{film:spy}});
+ assert.equal(withMetrics.state,'complete');
+ assert.ok(seen.some(reply=>reply.counts.provenance&&typeof reply.counts.provenance==='object'&&!Object.values(reply.counts).every(Number.isInteger)),'a real reply holds a nested provenance object');
+ assert.deepEqual(rows(file,"SELECT pass_state,source_generation,applied_generation FROM canonical_producer_run WHERE run_key='epg:R-gen-3b'").map(row=>[row.pass_state,row.source_generation,row.applied_generation]),[['passed','gen-3b','gen-3b']],'durable progress: exact source = applied generation');
+ assert.ok(rows(file,'SELECT COUNT(*) AS n FROM canonical_write_receipt')[0].n>=2,'real receipts exist');
+ const bad=await pass(file,'gen-4',104,200000,{films:real(104),appliers:{film:async(env,args)=>{const reply=await applyEpgUnits(env,args);return {...reply,counts:{...reply.counts,provenance:{surprise:1}}};}}});
+ assert.deepEqual([bad.state,bad.code],['stopped','canonical_producer_invalid'],'malformed provenance from the real applier fails closed');
 }
 console.log('canonical-producer-driver: ok');
