@@ -108,13 +108,32 @@ export async function buildEpgPlan(env,{runId,at,films=[],departed=[],persons=[]
 // (`absent`, `kept`, `identity_mismatch`); a redirected Film is a refusal; `unknown`, `pending` or a receipt `failed` is an unresolved receipt (a stop, the receipt owns it); a thrown unit error is a failure of the unit (`failed` with one failure).
 const MALFORMED=Object.freeze({type:'stop',code:'canonical_producer_invalid'});
 const KEPT_COUNTS=Object.freeze(['absent','kept','identity_mismatch']);
+// ADR 0214 decision 13 (AIR-701): the EPG applier reports the writer's per-field metrics as `counts.provenance`, a structured object that is NOT an outcome count. It is validated strictly (D13 vocabulary, safe non-negative integers, no unknown key, never beside `already`) and then ignored by the driver: it is not aggregated or stored here (durable D13 accounting is a separate design).
+const PROVENANCE_METRICS=Object.freeze(['offered','fills','adoptions','replacements','agreed','source_absent','superseded_kept','same_rank_conflict','agreement_stale','provenance_mismatch','history','owner_actions','upgrades_waiting']);
+const PROVENANCE_REFUSALS=Object.freeze(['owner_kept','stored_differs','disagreement','anchor_changed','attributed_kept','hold','language_kept']);
+const count=value=>Number.isSafeInteger(value)&&value>=0;
+function checkProvenance(raw){
+ if(!plain(raw))return null;
+ const out={refusals:{}};
+ for(const [key,value] of Object.entries(raw)){
+  if(key==='refusals'){
+   if(!plain(value))return null;
+   for(const [reason,n] of Object.entries(value)){if(!PROVENANCE_REFUSALS.includes(reason)||!count(n))return null;out.refusals[reason]=n;}
+  }else if(PROVENANCE_METRICS.includes(key)&&count(value))out[key]=value;
+  else return null;
+ }
+ return out;
+}
 export function interpretApply(result){
  if(!plain(result))return MALFORMED;
  if(result.skipped===true)return {type:'stop',code:'film_person_not_open'};
  if(result.skipped!==false)return MALFORMED;
  if(result.stoppedBy!==null&&result.stoppedBy!==undefined)return typeof result.stoppedBy==='string'&&result.stoppedBy?{type:'stop',code:codeOf(result.stoppedBy)}:MALFORMED;
  if(!plain(result.counts)||!Array.isArray(result.failures)||result.cursor!==1||result.done!==true)return MALFORMED;
- const entries=Object.entries(result.counts);
+ const {provenance:provenanceRaw,...outcomeCounts}=result.counts;
+ const provenance=provenanceRaw===undefined?null:checkProvenance(provenanceRaw);
+ if(provenanceRaw!==undefined&&!provenance)return MALFORMED;
+ const entries=Object.entries(outcomeCounts);
  if(entries.some(([,value])=>!Number.isInteger(value)||value<0))return MALFORMED;
  const named=entries.filter(([,value])=>value>0);
  if(named.length!==1||named[0][1]!==1)return MALFORMED;
@@ -123,9 +142,11 @@ export function interpretApply(result){
  const key=named[0][0];
  if(key==='failed')return failures.length===1?{type:'failed',error:{code:failures[0].code}}:{type:'stop',code:'receipt_state_conflict'};
  if(failures.length)return MALFORMED;
- if(key==='applied'||key==='already')return {type:'done',outcome:'applied'};
- if(key==='noop')return {type:'done',outcome:'noop'};
- if(KEPT_COUNTS.includes(key))return {type:'done',outcome:'kept'};
+ const done=outcome=>({type:'done',outcome});
+ if(key==='already'&&provenance)return MALFORMED;
+ if(key==='applied'||key==='already')return done('applied');
+ if(key==='noop')return done('noop');
+ if(KEPT_COUNTS.includes(key))return done('kept');
  if(key==='redirected')return {type:'failed',error:{code:'film_person_redirect'}};
  if(key==='unknown'||key==='pending')return {type:'stop',code:'receipt_state_conflict'};
  return MALFORMED;
@@ -255,6 +276,7 @@ async function runSlices(env,ctx){
  let run=ctx.run,index=ctx.startIndex,slices=0,deadlineHit=false,budgetHit=false,commitFailed=false;
  let folded=runFields(run);
  const total=emptyCounts();
+ 
  let pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null};
  const reset=()=>{pending={writes:[],cost:SLICE_BASE_STATEMENTS,counts:emptyCounts(),last:null};};
  const base=()=>({state:'',origin:ctx.origin,runKey:run.run_key,passNo:run.pass_no,slices,counts:{...total},cursor:folded.cursor_id===null?null:{kind:folded.cursor_kind,id:folded.cursor_id}});

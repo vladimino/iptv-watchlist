@@ -73,7 +73,7 @@ const MUTANTS=[
  ["a reply with an invalid count is believed", DRIVER, "if(entries.some(([,value])=>!Number.isInteger(value)||value<0))return MALFORMED;", ""],
  ["a reply with no or several outcomes is believed", DRIVER, "if(named.length!==1||named[0][1]!==1)return MALFORMED;", ""],
  ["a reply with contradictory failures is believed", DRIVER, "if(failures.length>1||failures.some(item=>!plain(item)||typeof item.code!=='string'||!item.code))return MALFORMED;", ""],
- ["a failure listed beside a success is believed", DRIVER, "if(failures.length)return MALFORMED;\n if(key==='applied'", "if(key==='applied'"],
+ ["a failure listed beside a success is believed", DRIVER, "if(failures.length)return MALFORMED;\n const done=", "const done="],
  ["an unknown outcome counts as kept", DRIVER, "if(key==='unknown'||key==='pending')return {type:'stop',code:'receipt_state_conflict'};\n return MALFORMED;", "if(key==='unknown'||key==='pending')return {type:'stop',code:'receipt_state_conflict'};\n return {type:'done',outcome:'kept'};"],
  ["a named kept outcome is refused", DRIVER, "const KEPT_COUNTS=Object.freeze(['absent','kept','identity_mismatch']);", "const KEPT_COUNTS=Object.freeze([]);"],
  ["a malformed stop code is believed", DRIVER, "return typeof result.stoppedBy==='string'&&result.stoppedBy?{type:'stop',code:codeOf(result.stoppedBy)}:MALFORMED;", "return {type:'stop',code:codeOf(result.stoppedBy)};"],
