@@ -80,6 +80,17 @@ assert.match(plain,/<a class="film-open" href="\/film\/plain" data-film-id="plai
 }
 assert.equal(fetches.filter(entry=>/themoviedb|letterboxd\.com/.test(entry.url)).length,0);
 
+// AIR-697: a composed Watchlist member whose canonical Film is localized (response of the bundled GETs: Russian title, separate original, the Letterboxd title as alias) opens under both permalinks and is found by every name.
+setFilms([lid('21io','6950',movie(6950),{title:'Эпидемия',original:'Outbreak',aliases:['Outbreak (Letterboxd)']})]);
+{
+ const viaTmdb=run('resolveFilm("tmdb_6950")'),viaLid=run('resolveFilm("21io")');
+ assert.deepEqual([viaTmdb.film.id,viaTmdb.film.title,viaLid.film.id,viaLid.film.title],['21io','Эпидемия','21io','Эпидемия'],'both permalinks show the localized title');
+ assert.match(run('card(listFilms[0])'),/Эпидемия/);
+ const names=run('searchEntry(listFilms[0]).names');
+ for(const name of ['эпидемия','outbreak','outbreak letterboxd'])assert.ok(names.includes(name),'searchable by '+name);
+ assert.equal(run('listFilms.length'),1,'one card, no duplicate');
+}
+
 // Opening by the alias moves the URL to the permalink in place: same entry, same `return`, nothing new in the history.
 reset();
 setFilms([lid('heat-1995','42',movie(42))]);
