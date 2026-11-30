@@ -28,12 +28,36 @@ async function world(){
 
 const leaseDoc=w=>{const row=sql(w.file,"SELECT document_json AS d FROM prediction_lease WHERE name='runner'")[0];return row?JSON.parse(row.d):null;};
 const setLease=(w,doc)=>sql(w.file,"UPDATE prediction_lease SET expires_at="+Number(doc.expiresAt)+", document_json='"+JSON.stringify(doc).replace(/'/g,"''")+"' WHERE name='runner'");
+const leaseNamed=(w,name)=>{const row=sql(w.file,"SELECT document_json AS d FROM prediction_lease WHERE name='"+name+"'")[0];return row?JSON.parse(row.d):null;};
+const expireLease=(w,name)=>{const doc=leaseNamed(w,name);if(!doc)return;const next={...doc,expiresAt:Date.now()-1};sql(w.file,"UPDATE prediction_lease SET expires_at="+next.expiresAt+", document_json='"+JSON.stringify(next).replace(/'/g,"''")+"' WHERE name='"+name+"'");};
 const runs=w=>sql(w.file,'SELECT COUNT(*) AS n FROM prediction_run')[0].n;
 const sources=w=>sql(w.file,'SELECT COUNT(*) AS n FROM prediction_run_source_head')[0].n;
 const manifestsOf=(w,id)=>sql(w.file,"SELECT COUNT(*) AS n FROM prediction_run_manifest WHERE run_id='"+id+"'")[0].n;
 const startBody=taskId=>({scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:5,taskId,capacity:{remainingPercent:100}});
 const start=(w,taskId='task00')=>w.api('batch/start',startBody(taskId));
 const tool=async(w,args)=>{w.ctx.__a={name:'prediction_batch_manifest',args};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
+const mcpBody=result=>JSON.parse(result.content[0].text);
+async function livePending(w,lease){
+ const repeat=await start(w,lease.taskId);
+ assert.equal(repeat.status,200,JSON.stringify(repeat.data).slice(0,300));
+ assert.equal(repeat.data.status,'start_pending');
+ assert.equal(repeat.data.runId,lease.runId);
+ assert.equal(repeat.data.epoch,lease.epoch);
+ assert.equal(repeat.data.read.tool,'prediction_batch_manifest');
+ assert.equal(repeat.data.read.pendingCode,'manifest_pending');
+ const pending=await tool(w,{taskId:lease.taskId,runId:lease.runId});
+ assert.equal(pending.isError,undefined,JSON.stringify(pending).slice(0,300));
+ const body=mcpBody(pending);
+ assert.equal(body.kind,'pending');
+ assert.equal(body.code,'manifest_pending');
+}
+function boundSource(w,runId){
+ const source=sql(w.file,"SELECT current_revision AS revision, source_hash AS hash FROM prediction_run_source_head WHERE run_id='"+runId+"'")[0];
+ const run=JSON.parse(sql(w.file,"SELECT document_json AS d FROM prediction_run WHERE run_id='"+runId+"'")[0].d);
+ assert.equal(run.sourceRevision,source.revision);
+ assert.equal(run.sourceHash,source.hash);
+ return run;
+}
 const waitFor=async(check,label)=>{const until=Date.now()+20000;for(;;){if(check())return;if(Date.now()>until)throw new Error('timeout waiting for '+label);await new Promise(r=>setTimeout(r,25));}};
 
 async function pauseAt(w,pattern){
@@ -62,32 +86,34 @@ async function selection(w){
  assert.equal(runs(w),0);
  assert.equal(sources(w),0);
  assert.equal(manifestsOf(w,lease.runId),0);
- const repeat=await start(w);
- assert.equal(repeat.status,200,JSON.stringify(repeat.data).slice(0,300));
- assert.equal(repeat.data.status,'start_pending');
- assert.equal(repeat.data.runId,lease.runId);
- assert.equal(repeat.data.epoch,lease.epoch);
- const pending=await tool(w,{taskId:'task00',runId:lease.runId});
- const text=JSON.stringify(pending);
- assert.equal(pending.isError,undefined,text.slice(0,300));
- assert.match(text,/unknown_run|manifest_pending/);
- cut.release();
- const done=await cut.started;
- assert.equal(done.status,200,JSON.stringify(done.data).slice(0,300));
- assert.equal(done.data.runId,lease.runId);
- assert.equal(runs(w),1);
- assert.equal(manifestsOf(w,lease.runId),1);
- assert.ok(await auxManifest(w,lease.runId));
- setLease(w,{...leaseDoc(w),expiresAt:Date.now()-1});
+ await livePending(w,lease);
+ setLease(w,{...lease,expiresAt:Date.now()-1});
+ expireLease(w,'writer');
  const next=await start(w,'task15');
  assert.equal(next.status,200,JSON.stringify(next.data).slice(0,300));
+ assert.equal(next.data.status,'running');
  assert.notEqual(next.data.runId,lease.runId);
  assert.equal(next.data.lease.epoch,lease.epoch+1);
- const late=await w.api('batch/submit',{taskId:'task00',runId:lease.runId,epoch:lease.epoch,items:[{filmId:done.data.films[0].filmId,fingerprint:w.fingerprint,prediction:w.prediction}]});
- assert.notEqual(late.status,200,'a stale epoch commits nothing');
- const once=await w.api('batch/submit',{taskId:'task15',runId:next.data.runId,epoch:next.data.lease.epoch,items:[{filmId:next.data.films[0].filmId,fingerprint:w.fingerprint,prediction:w.prediction}]});
- assert.equal(once.status,200,JSON.stringify(once.data).slice(0,300));
+ assert.equal(leaseDoc(w).taskId,'task15');
+ assert.equal(manifestsOf(w,lease.runId),0,'the interrupted start still has no manifest');
+ assert.ok(await auxManifest(w,next.data.runId));
+ const lost=await tool(w,{taskId:'task00',runId:lease.runId});
+ assert.equal(mcpBody(lost).code,'unknown_run');
+ const owner=leaseDoc(w);
+ cut.release();
+ const late=await cut.started;
+ assert.notEqual(late.status,200,'the interrupted insert does not finish as a ready start');
+ const kept=leaseDoc(w);
+ assert.equal(kept.runId,owner.runId);
+ assert.equal(kept.taskId,'task15');
+ assert.ok(kept.expiresAt>Date.now(),'the late handler does not release the new lease');
+ assert.equal(manifestsOf(w,lease.runId),0);
+ assert.equal(manifestsOf(w,next.data.runId),1);
+ const stale=await w.api('batch/submit',{taskId:'task00',runId:lease.runId,epoch:lease.epoch,items:[{filmId:next.data.films[0].filmId,fingerprint:w.fingerprint,prediction:w.prediction}]});
+ assert.notEqual(stale.status,200,'a stale epoch commits nothing');
  const filmId=next.data.films[0].filmId;
+ const once=await w.api('batch/submit',{taskId:'task15',runId:next.data.runId,epoch:next.data.lease.epoch,items:[{filmId,fingerprint:w.fingerprint,prediction:w.prediction}]});
+ assert.equal(once.status,200,JSON.stringify(once.data).slice(0,300));
  const twice=await w.api('batch/submit',{taskId:'task15',runId:next.data.runId,epoch:next.data.lease.epoch,items:[{filmId,fingerprint:w.fingerprint,prediction:w.prediction}]});
  assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM prediction_pointer WHERE film_id='"+filmId+"'")[0].n,1,'a repeated submit leaves one forecast');
  assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM prediction_lineage WHERE film_id='"+filmId+"'")[0].n,0,'and no replaced copy');
@@ -103,23 +129,27 @@ async function selection(w){
  assert.equal(runs(w),1);
  assert.equal(sources(w),1);
  assert.equal(manifestsOf(w,lease.runId),0);
- const repeat=await start(w);
- assert.equal(repeat.data.status,'start_pending');
- assert.equal(repeat.data.runId,lease.runId);
- assert.equal(repeat.data.epoch,lease.epoch);
- const pending=await tool(w,{taskId:'task00',runId:lease.runId});
- assert.equal(pending.isError,undefined,JSON.stringify(pending).slice(0,300));
- assert.match(JSON.stringify(pending),/manifest_pending/);
+ await livePending(w,lease);
+ setLease(w,{...leaseDoc(w),expiresAt:Date.now()-1});
+ expireLease(w,'writer');
+ const next=await start(w,'task15');
+ assert.equal(next.status,200,JSON.stringify(next.data).slice(0,300));
+ assert.equal(next.data.status,'running');
+ assert.notEqual(next.data.runId,lease.runId);
+ assert.equal(next.data.lease.epoch,lease.epoch+1);
+ assert.equal(manifestsOf(w,lease.runId),0,'the interrupted run stays without a manifest');
+ assert.equal(manifestsOf(w,next.data.runId),1);
+ boundSource(w,next.data.runId);
+ const owner=leaseDoc(w);
  cut.release();
- const done=await cut.started;
- assert.equal(done.status,200,JSON.stringify(done.data).slice(0,300));
- assert.equal(done.data.runId,lease.runId);
- assert.equal(manifestsOf(w,lease.runId),1);
- assert.equal(runs(w),1);
- const source=sql(w.file,"SELECT current_revision AS revision, source_hash AS hash FROM prediction_run_source_head WHERE run_id='"+lease.runId+"'")[0];
- const run=JSON.parse(sql(w.file,"SELECT document_json AS d FROM prediction_run WHERE run_id='"+lease.runId+"'")[0].d);
- assert.equal(run.sourceRevision,source.revision);
- assert.equal(run.sourceHash,source.hash);
+ const late=await cut.started;
+ assert.notEqual(late.status,200,'the interrupted manifest insert does not finish as a ready start');
+ const kept=leaseDoc(w);
+ assert.equal(kept.runId,owner.runId);
+ assert.equal(kept.taskId,'task15');
+ assert.ok(kept.expiresAt>Date.now());
+ assert.equal(manifestsOf(w,lease.runId),0,'the late handler does not store the abandoned manifest');
+ assert.equal(runs(w),2);
 }
 
 {
@@ -144,6 +174,8 @@ async function selection(w){
  assert.equal(notes?.refreshRounds,0,'the start drains the held stage without a queue refresh round');
  assert.equal(after,generation+1,'the drain commits the next queue generation and is not a programme rollover');
  assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM prediction_batch_stage WHERE film_id='"+film.filmId+"'")[0].n,0,'the next start drains the held row');
+ const successor=boundSource(w,second.data.runId);
+ assert.equal(successor.results?.[film.filmId],'created','the drained film is the successor run result, once');
  const pointers=sql(w.file,"SELECT film_id,updated_at,r2_key FROM prediction_pointer WHERE film_id='"+film.filmId+"'");
  assert.equal(pointers.length,1,'and leaves one forecast: '+JSON.stringify(pointers));
  assert.equal(sql(w.file,"SELECT COUNT(*) AS n FROM prediction_lineage WHERE film_id='"+film.filmId+"'")[0].n,0,'the first forecast has no replaced copy');
