@@ -202,6 +202,12 @@ const table = [
   [{type: 'watchlist', status: 'warning', outcome: 'no_change'}, 'warning', 'conflict: no_change is not proven'],
   [{type: 'watchlist', outcome: 'bogus'}, null, 'unknown outcome confirms nothing'],
   [{type: 'watchlist', status: 'mystery'}, null, 'unknown status confirms nothing'],
+  [{type: 'watchlist', outcome: null, status: null}, null, 'null result fields are present and not a legacy success'],
+  [{type: 'watchlist', outcome: 'error', status: null, reason: 'effect_failed'}, 'error', 'a known error stays visible beside a null status'],
+  [{type: 'watchlist', outcome: null, status: 'error'}, 'error', 'a known error status stays visible beside a null outcome'],
+  [{type: 'watchlist', outcome: 'committed', status: null}, null, 'a success outcome does not survive a malformed status'],
+  [{type: 'watchlist', outcome: 'constructor'}, null, 'an inherited map name is not a known outcome'],
+  [{type: 'watchlist', status: 'toString'}, null, 'an inherited map name is not a known status'],
   [{type: 'started', film: {id: 'a'}}, 'success', 'started'], [{type: 'unstarted', film: {id: 'a'}}, 'success', 'unstarted'],
   [{type: 'taste_profile', scope: 'identity', changedFields: []}, 'success', 'taste profile, identity scope'],
   [{type: 'taste_profile', scope: 'global', toVersion: 4}, 'success', 'taste profile, global'],
@@ -344,5 +350,14 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  assert.equal(run("eventToastDetail("+JSON.stringify(failed)+")"),'Не завершена обработка предыдущего обновления');
  assert.equal(run("watchlistEventTitle("+JSON.stringify(failed)+")"),'Не удалось обновить watchlist');
  assert.equal(run("eventToastDetail({type:'watchlist',outcome:'no_change',status:'noop',added:[],removed:[]})"),'состав без изменений');
+ const oneSided=card({id:'wl-one',type:'watchlist',at:'2026-11-30T09:32:00Z',total:3,added:[]});
+ assert.doesNotMatch(oneSided,/Состав без изменений/);
+ assert.equal(run("eventToastDetail({type:'watchlist',added:[]})"),'');
+ assert.equal(run("eventToastDetail({type:'watchlist',removed:[{id:'a'}]})"),'удалено 1');
+ assert.equal(run("eventToastDetail({type:'watchlist',outcome:'no_change',status:'noop'})"),'состав без изменений');
+ const inherited=card({id:'wl-inh',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'error',outcome:'error',reason:'toString',added:[],removed:[]});
+ assert.match(inherited,/Причина не из известного списка/);assert.doesNotMatch(inherited,/function/);
+ const nulled=card({id:'wl-null',type:'watchlist',at:'2026-11-30T09:32:00Z',outcome:null,status:null,added:[],removed:[]});
+ assert.doesNotMatch(nulled,/event-status-success|Состав без изменений/);
 }
 console.log('events-result-status: ok');

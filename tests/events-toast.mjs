@@ -155,11 +155,23 @@ assert.equal(d({type: 'watchlist'}), '', 'missing arrays are not an unchanged co
 assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав без изменений');
 assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: 'effect_failed', total: null, added: [], removed: []}), 'Не завершена обработка предыдущего обновления');
 assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: '<img>', added: [], removed: []}), 'Причина не из известного списка.');
+assert.equal(d({type: 'watchlist', added: []}), '', 'one empty array is not an unchanged composition');
+assert.equal(d({type: 'watchlist', removed: [{}, {}]}), 'удалено 2');
+assert.equal(d({type: 'watchlist', outcome: null, status: null, added: [], removed: []}), '');
+assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: 'constructor', added: [], removed: []}), 'Причина не из известного списка.');
 // The badge comes from the production classification.
 await refresh(page([ev('cp', 40000, 'canonical_producer', {outcome: 'stopped', reason: 'storage_error'}), ev('cq', 39000, 'enrichment', {stage: 'complete', delta: {added: 1, updated: 0, failed: 0}}), ev('e', 10000)]));
 assert.equal(region.children.length, 2);
 assert.match(region.children[0].innerHTML, /Успех/, 'complete enrichment is a success (oldest first)');
 assert.match(region.children[1].attrs['aria-label'], /Обновление каталога/);
+advance(10000);
+
+// A one-sided legacy diff must not throw inside the toast pump, and the next event still appears.
+await refresh(page([ev('side', 60000, 'watchlist', {added: []}), ev('next', 61000, 'started', {film: {title: 'Дальше', year: 2001}}), ev('e', 10000)]));
+assert.equal(region.children.length, 2, 'the one-sided watchlist toast does not stop the queue');
+assert.match(labels().join('\n'), /Обновлён watchlist/);
+assert.match(labels().join('\n'), /Начал смотреть: Дальше/);
+assert.doesNotMatch(labels().join('\n'), /состав без изменений/);
 advance(10000);
 
 // Cap and continuation: 14 new events, pages of two, five pages per refresh; the rest is read by the next refresh and stops at the seen boundary.
