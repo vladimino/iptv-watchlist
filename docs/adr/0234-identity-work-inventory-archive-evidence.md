@@ -23,7 +23,7 @@ Those five reconstructed rows are the same archives the admission join already p
 
 ## Decision
 
-Two open choices. The matrix below is the contract both plug into. This record does not switch the reader. `GET /api/admin/identity-work` still confirms a candidate only through `admissionProof`. `archiveEvidenceVerdict` in `src/domain/identity-work-inventory.js` is the dormant matrix, covered by `tests/identity-work-archive-evidence.mjs`, and the route does not call it.
+Two open choices. The matrix below is the contract both plug into. This record is the disposition only. It adds no reader, no helper and no test. `GET /api/admin/identity-work` keeps confirming a candidate only through `admissionProof`, the exact archive-and-code join with a typed movie id and the stored `film_id`. That function is not given a redirect pass.
 
 ### What a row must be before it enters the matrix
 
@@ -37,11 +37,11 @@ A row is eligible only when all of these hold:
 
 These never enter the matrix: route `unknown`, `ratings_diary`, `watchlist_admission`, any `restricts` row, any other method, a null `source_scope`, a lid-only subject, a movie id that is not a typed movie. A null `source_root` is not a second root. This reader does not count independence.
 
-The admission side is held to the same Film rule. The exact archive-and-code join still has to name a typed movie, and `resolveFilm` of that `film_id` must return a survivor whose current movie id is that movie. A stale admission `film_id` confirms the survivor, not the retired id.
+The admission proof is not put through `resolveFilm`. Doing that would change candidates that evidence never touches, including while no live archive row exists, and it would make a failed redirect read fail a proof that today succeeds. The stored admission `film_id` stays the link, as ADR 0170 states it. Only an evidence row is resolved. A redirect read that fails is not a mismatch: that row neither confirms nor contradicts, and the admission result is unchanged. A redirect read that succeeds and does not yield a survivor whose current movie id equals the movie the row states is `film_unresolved`: the row neither confirms nor counts as another movie.
 
 ### P1 — which origins may enter the matrix
 
-- **A (recommended).** Only `origin = live`. A reconstructed row is excluded. Exclusion is not absence of a commit: the coverage flag `reconstructedExcluded` says a reconstructed row of this predicate was present. The five imported a3 rows are that case. They do not prove under A.
+- **A (recommended).** Only `origin = live`. A reconstructed row is excluded. The coverage flag `reconstructedExcluded` means a reconstruction record of this predicate was inserted. It does not mean the original page check committed, and it is not "no qualifying evidence recorded". The five imported a3 rows are that case. They do not prove under A.
 - **B.** Live and `origin = reconstruction` rows that meet the predicate, including a null `source_root`. The five a3 rows would then qualify. They name the archive the admission already names, so they do not close the keep-first gap. The precedent is that a null-root reconstruction of this route is proof.
 - **C.** No evidence predicate. The ledger stays unread by this route. P2 does not arise.
 
@@ -49,24 +49,29 @@ The admission side is held to the same Film rule. The exact archive-and-code joi
 
 This is a real change to the ADR 0170 proof, not a note under it. Today the admission join is sufficient by itself. If a qualifying evidence row names another current Film or another movie, one of these has to give:
 
-- **Regress (recommended).** The candidate leaves `resolved` and becomes `needs_owner_review` / `evidence_conflict`. The admission join is sufficient only when no qualifying row disagrees with it. A previously resolved row can regress. Two qualifying movies, or two current Film ids, are the same conflict even when one of them matches the admission.
-- **Admission wins.** The admission link stays `resolved`. The disagreement is recorded (`coverage.disagrees`) and does not change the disposition. A row the owner already treats as done stays done. The conflict is then invisible on the default unresolved list.
+- **Regress (recommended).** Any qualifying set that is not exactly one current Film and movie, agreeing with the admission when the admission confirms, is `needs_owner_review` / `evidence_conflict`. That includes one disagreeing link and two or more distinct links, even when one of those links matches the admission. A confirmed admission regresses. The admission join is sufficient only when no qualifying row disagrees and the qualifying set is not itself a conflict.
+- **Admission wins.** Whenever the admission proof confirms, the disposition stays `resolved` by that stored link. One disagreeing link and two or more conflicting links are the same case: `coverage.disagrees` is set and the disposition does not change. The conflict stays off the default unresolved list. Admission-wins has nothing to preserve when the admission does not confirm, so two or more distinct links are then `evidence_conflict` under both choices.
 
 ### The matrix (given P1 and P2)
 
-| Admission, after `resolveFilm` | Evidence read | Result |
-| --- | --- | --- |
-| Confirmed | Unreadable | Stays `resolved` by the admission. Coverage says the evidence read failed. An unread ledger does not cancel a confirmed admission. |
-| None | Unreadable | `waiting` / `evidence_unreadable`. Not absence. |
-| Unreadable | Unreadable | `waiting` / `admission_unreadable`. |
-| Unreadable or none | One qualifying movie | `resolved` by `identity_evidence`, linked to the current Film. |
-| Same current Film and movie | One qualifying movie | `resolved` by `film_rated_admission`. |
-| Different movie or different current Film | One or more qualifying rows | P2. Regress: `evidence_conflict`, and `regression` is true when the admission had confirmed. Admission wins: stay `resolved` by the admission. |
-| Any | Two qualifying movies, or two current Film ids | `evidence_conflict`. Under regress, a confirmed admission regresses. |
-| Confirmed | No qualifying row | Stays `resolved` by the admission. A withdrawn row, an unresolved withdrawal, a `film_unresolved` row and a reconstructed row excluded by P1 A do not cancel it. |
-| None | No qualifying row, and at least one `film_unresolved` | `needs_owner_review` / `evidence_film_unresolved`. |
-| None | No qualifying row | `admission_unconfirmed`. |
-| Unreadable | No qualifying row | `waiting` / `admission_unreadable`. |
+The admission column is the current `admissionProof` result. It is not re-resolved.
+
+| Admission proof | Qualifying evidence, after `resolveFilm` | Regress | Admission wins |
+| --- | --- | --- | --- |
+| Confirmed | Unreadable read | Stays `resolved`. Coverage `unreadable`. | Same. |
+| None | Unreadable read | `waiting` / `evidence_unreadable`. | Same. |
+| Unreadable | Unreadable read | `waiting` / `admission_unreadable`. | Same. |
+| Confirmed | Redirect read failed | Stays `resolved`. That failure is not a disagreement. | Same. |
+| None | Redirect read failed, no other qualifying row | `admission_unconfirmed`. Not a film mismatch. | Same. |
+| Confirmed | Exactly one link, same stored film id and same movie | `resolved` by `film_rated_admission`. | Same. |
+| None or unreadable | Exactly one link | `resolved` by `identity_evidence`, current Film. | Same. |
+| Confirmed | Exactly one link naming another movie or another current Film | `evidence_conflict`, regression. | Stays `resolved`, `disagrees`. |
+| Confirmed | Two or more distinct movies or current Film ids, whether or not one matches the admission | `evidence_conflict`, regression. | Stays `resolved`, `disagrees`. |
+| None or unreadable | Two or more distinct movies or current Film ids | `evidence_conflict`. No regression, because nothing was confirmed. | Same. Admission-wins does not apply. |
+| Confirmed | No qualifying row | Stays `resolved`. A withdrawal, an unresolved withdrawal, a `film_unresolved` row, a failed redirect read and a reconstructed row excluded by P1 A do not cancel it. | Same. |
+| None | No qualifying row, and at least one `film_unresolved` | `needs_owner_review` / `evidence_film_unresolved`. | Same. |
+| None | No qualifying row | `admission_unconfirmed`. | Same. |
+| Unreadable | No qualifying row | `waiting` / `admission_unreadable`. | Same. |
 
 `coverage.negative` is always false.
 
@@ -75,18 +80,19 @@ This is a real change to the ADR 0170 proof, not a note under it. Today the admi
 ADR 0215 section 8 rule 5 allows one negative: if no row with deterministic key K exists, no eligible commit of K happened in an unbroken `on` interval of that writer. This reader does not draw it.
 
 - The rated-archive page check is the initial-slice admission writer. It has no `identity_evidence_writer` row, no `coverage_from` and no break record. The A2 flip `2026-11-28T13:30:58.952Z` is the admission marker's activation time. It is not an unbroken evidence-coverage interval, and this record does not treat it as one.
-- The evidence key is the ADR 0213 key: normalized proposition (symmetric `same_work`), polarity, route, method, root or, when the root is null, the reconstruction source record, and `source_scope`. Filtering to live rows does not change that key. A reconstructed row of K means K was committed. Under P1 A the filter excludes it. That is `reconstructedExcluded`, not "no commit of K" and not "no qualifying evidence recorded".
+- The evidence key is the ADR 0213 key: normalized proposition (symmetric `same_work`), polarity, route, method, root or, when the root is null, the reconstruction source record, and `source_scope`. Filtering to live rows does not change that key. A reconstructed row stored under that key proves that a reconstruction record was inserted. It does not prove that the original page check committed. Under P1 A the filter excludes it (`reconstructedExcluded`). That is not "no qualifying evidence recorded" and not a negative about an eligible commit.
 - A missing live row outside a recorded unbroken interval is unknown. `admission_unconfirmed` means this read did not confirm the candidate. It does not mean the candidate was checked and rejected, and it does not mean no commit happened.
 - A failed evidence read is `unreadable`, which is a third state beside present and absent.
 - Duplicate keys cannot occur. Two archives stay two scopes and two rows. Film and EPG lanes are unchanged.
 
-### Gates this record does not cross
+### Four separate gates
 
-Design feasibility is this Proposed record plus the dormant matrix and its tests. Accepting P1 (A or B) and P2 authorizes the reader switch as a later change on AIR-623: the route calls the matrix, the reference `docs/reference/domain/identity-work-inventory.md` is updated, and the evidence read is one indexed lookup for the page archive, added to `tests/get-write-audit.mjs` as a read. That change is not in this revision.
+1. **ADR disposition.** P1 and P2, on this Proposed record. Acceptance authorizes no code.
+2. **Implementation GO.** A later, explicit authorization to write the reader, its tests and the reference note. It is not implied by accepting the ADR, and this revision does not contain that code. A rejection of the ADR stays documentation only.
+3. **Reader activation.** The owner gate of 25 Nov 2026 applies here, before the route starts using the matrix. The matching writer is the admission path at marker `d1`, which is active. The needed evidence is the evidence the accepted P1 actually reads. Under A that is a live qualifying row, and the read of 30 Nov 2026 found none, so activation is not available. Under B the five reconstructed rows exist, and activation still needs its own GO. Accepting the ADR does not move this gate to a check after the switch.
+4. **Natural acceptance.** After activation, a readback of the switched reader on a real candidate. It is not a substitute for gate 3.
 
-The owner gate of 25 Nov 2026 stays. The matching writer for this route is the admission path at marker `d1`, which is active. The evidence a positive natural read needs is a live qualifying row, and the read of 30 Nov 2026 found zero. Natural acceptance of a confirmed evidence link is therefore still unproven. It waits for a real live row after the reader switch, on `Верификация`, and is not substituted by this design or by a green deploy. Option C closes the reader outcome without that wait.
-
-No migration, flag, import or production write follows from acceptance.
+No migration, flag, import or production write follows from any of these except an operation named in its own GO.
 
 ## Alternatives considered
 
@@ -94,23 +100,22 @@ P1 A, B and C, and P2 regress and admission-wins, above. Extending `film_rated_a
 
 ## Consequences
 
-- Under P1 A and P2 regress, the inventory's answers match today until a live qualifying row exists. The first visible change is then either a later archive becoming `resolved` by evidence, or a confirmed admission regressing when that row disagrees.
-- Under P1 B the five reconstructed rows also qualify. They do not confirm a candidate the admission join, after `resolveFilm`, does not already confirm, and they treat a null root as proof.
-- Under P2 admission-wins a disagreement never returns a resolved candidate to the unresolved list.
+- While no qualifying evidence is read, the inventory answer stays the current admission proof, including its stored `film_id`. That is true for both P2 choices. The first visible change under A and regress is a live qualifying row that either confirms a candidate the admission does not, or regresses a confirmed admission. Under admission-wins a confirmed admission never regresses, including when two evidence links conflict.
+- Under P1 B the five reconstructed rows also qualify. Where the admission already confirms, they do not add a link. Where it does not, they can, and a null root is then proof. They prove an inserted reconstruction record, not the original page check.
 - Under P1 C the card's reader outcome is declined.
-- The dormant function and `tests/identity-work-archive-evidence.mjs` lock the matrix, both P2 branches, either endpoint order, redirect resolution, a withdrawn row, an unreadable read, and a reconstructed row under both P1 settings. They do not change the route.
+- There is no code and no test in this record. The matrix, including admission plus two conflicting links under both P2 choices, is the table above. Tests belong to the implementation GO.
 
 ## Recovery and migration boundary
 
-Accepting this record authorizes no deploy behaviour and no data write. The route stays on `admissionProof` until the later reader change. Code rollback of that later change restores the admission-only proof and does not revert ledger rows. Rejecting the record is documentation only. The dormant function should be removed or left unwired if P1 C is chosen; it must not be called while this record is Proposed.
+Accepting this record authorizes no code, no deploy behaviour and no data write. Rejecting it is documentation only. Reader activation is gate 3, not a consequence of acceptance. Code rollback of a later implementation restores `admissionProof` and does not revert ledger rows.
 
 ## Evidence
 
-- **Original decision:** not yet recorded. Review hold: [PR #1185](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6106064545).
-- **Implementation:** dormant `archiveEvidenceVerdict` only. The route is unchanged.
+- **Original decision:** not yet recorded. Holds: [first](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6106064545), [second](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6108391703).
+- **Implementation:** none.
 - **Dated verification:** the D1 read in Context, 2026-11-30, `rows_written` 0; family (a) import [record](../evidence/identity-evidence/air-621-e3a-import-2026-11-29.md).
-- **Uncertainty:** no live `letterboxd_rated_archive` row exists to show a positive evidence confirmation. The five reconstructed rows were not re-joined to current Film ids in this session beyond the import's parity (agree 735, unresolved 0).
+- **Uncertainty:** no live `letterboxd_rated_archive` row exists. The five reconstructed rows were not re-joined to current Film ids in this session beyond the import's parity (agree 735, unresolved 0).
 
 ## Follow-ups
 
-After Accepted P1 (A or B) and P2: wire the matrix into the route and update `docs/reference/domain/identity-work-inventory.md` on AIR-623. Natural acceptance stays open until a live qualifying row is read back. No reconstruction card is required for P1 A. ADR 0170 and ADR 0207 gain their amendment clauses only in that finalization, when the selected options and the approval source exist. Until then their Accepted text is unchanged.
+Implementation waits for an Accepted P1 and P2 and for a separate implementation GO. Reader activation waits for gate 3, which under P1 A is blocked until a live qualifying row exists. Natural acceptance is gate 4. No reconstruction card is required for P1 A. ADR 0170 and ADR 0207 gain their amendment clauses only when the selected options and the approval source exist. Until then their Accepted text is unchanged.
