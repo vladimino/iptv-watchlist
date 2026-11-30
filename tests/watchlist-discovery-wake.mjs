@@ -11,6 +11,7 @@ import * as PublishedEpg from '../src/published-epg.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Authority from '../src/discovery-authority.js';
+import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 
 const scenario=await buildScenario('d1');
 const file=root+'/wake.sqlite';
@@ -36,7 +37,7 @@ const snap=await Watchlist.publishSnapshot(db,[{id:'lb1',title:'Film',year:2000,
 assert.equal(snap.ok,true,JSON.stringify(snap));
 const summary=await Ack.readHandoffSummary(db);
 assert.equal(summary.sourceAhead,true,JSON.stringify(summary));
-const madridKey=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const madridKey=candidateOwedDay(Date.now());
 db.sql("UPDATE published_epg_authority SET madrid_run_key='"+madridKey+"', finalized_run_id='"+RUN+"' WHERE id=1");
 db.sql("UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1");
 
@@ -47,7 +48,7 @@ const finished=new Set();
 const attempts=[];
 let loseNext=false,loseCommitted=false,unreadable=false;
 const binding={async create(request){attempts.push(request.id);if(loseCommitted){loseCommitted=false;created.push(request);throw new Error('network');}if(loseNext){loseNext=false;throw new Error('network');}if(finished.has(request.id)||created.some(item=>item.id===request.id))throw new Error('already exists');created.push(request);return {id:request.id};},async get(id){if(unreadable)return {status:async()=>({status:'unknown'})};if(finished.has(id))return {status:async()=>({status:'complete'})};if(!created.some(item=>item.id===id))throw new Error('not found');return {status:async()=>({status:'running'})};}};
-let clock=NOW;
+let clock=Date.now();
 const ClockDate=class extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date:ClockDate,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(){},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('x',{status:404})});
 vm.runInContext(source.replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace(/^export /gm,''),context);
@@ -66,7 +67,6 @@ await persist('Continuation',terminal);
 await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:2,instanceId:instance,phase:'stopped',reason:'complete',updatedAt:PAST,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover});
 const before=json(await run('DiscoveryAuthority.readWorkflow(__env)'));
 const cont=json(await run('DiscoveryAuthority.readContinuation(__env)'));
-clock=Date.now();
 const successor='discovery_'+RUN.replace(/[^0-9A-Za-z]/g,'').slice(0,32)+'_3';
 const owner={schemaVersion:1,ownerKind:'watchlist',programmeRunId:RUN,series:3,instanceId:successor,phase:'starting',updatedAt:PAST,waitingUntil:null,reason:null,chunksThisInstance:0,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover};
 const next={...cont.record,stage:'scheduled',reason:'watchlist_admission',programmeRunId:RUN,remainingChunks:1,retryAt:null,nextCatchUpAt:null};

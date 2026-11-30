@@ -83,16 +83,20 @@ function discoveryReportState(outcome,record,emptyOrQueue,now=Date.now()){
  if(outcome?.started===true||reason==='in_progress')return {status:'running',reason:reason==='in_progress'||reason==='started'?null:reason};
  if(reason==='recovery_exhausted')return {status:'failed',reason};
  if(reason==='recovery_waiting')return {status:'waiting',reason};
+ // A terminal reason or an `interrupted` stop counts only for the generation this report is about. Another generation's executor record is a publication race, not this hour's healthy idle.
+ const reported=typeof outcome?.programmeRunId==='string'&&outcome.programmeRunId?outcome.programmeRunId:(typeof record?.programmeRunId==='string'?record.programmeRunId:null);
+ const sameRecord=!record?.programmeRunId||!reported||record.programmeRunId===reported;
+ const terminalStop=sameRecord&&record?.phase==='stopped'&&DISCOVERY_WORKFLOW_TERMINAL.has(record.reason);
  // AIR-534: a stopped series that is not terminal and still has a queue is not idle. Its recovery is waiting (not yet due) or overdue (due, and no successor has started): both need the owner's eyes.
- if(reason==='stopped'&&!empty&&record?.phase==='stopped'&&!DISCOVERY_WORKFLOW_TERMINAL.has(record.reason)&&record.recovery?.dueAt){
+ if(reason==='stopped'&&!empty&&sameRecord&&record?.phase==='stopped'&&!DISCOVERY_WORKFLOW_TERMINAL.has(record.reason)&&record.recovery?.dueAt){
   const due=Date.parse(record.recovery.dueAt);
   if(Number.isFinite(due))return due<=now?{status:'stalled',reason:'recovery_overdue'}:{status:'waiting',reason:'recovery_waiting'};
  }
- // AIR-745: a confirmed interruption (the continuation is paused on it, or the executor stopped for that reason) with no automatic recovery is an interruption. A terminal stop and a scheduled recovery keep their own status.
- const terminalStop=DISCOVERY_WORKFLOW_TERMINAL.has(record?.reason);
- if(reason==='stopped'&&!empty&&(queue?.reason==='interrupted'||record?.reason==='interrupted')&&!terminalStop&&!Number.isFinite(Date.parse(record?.recovery?.dueAt||'')))return {status:'interrupted',reason:'interrupted'};
- // No continuation of this generation, or a queue that could not be read, is not a healthy idle. A terminal stop and a proven empty queue stay as they are.
- if(reason==='stopped'&&!empty&&!terminalStop&&queue&&(queue.unconfirmed===true||queue.incomplete===true))return {status:'blocked',reason:'unknown'};
+ // AIR-745: a confirmed interruption of this generation, with no automatic recovery, is an interruption. A same-generation terminal stop and a scheduled recovery keep their own status.
+ const recordInterrupted=sameRecord&&record?.phase==='stopped'&&record.reason==='interrupted';
+ if(reason==='stopped'&&!empty&&(queue?.reason==='interrupted'||recordInterrupted)&&!terminalStop&&!Number.isFinite(Date.parse(record?.recovery?.dueAt||'')))return {status:'interrupted',reason:'interrupted'};
+ // A stopped executor is idle only when this generation's stop is terminal or the queue is proven empty. A present continuation that does not prove that, a missing one and a foreign executor record are not a healthy idle.
+ if(reason==='stopped'&&!empty&&!terminalStop&&(record?.phase==='stopped'||!sameRecord))return {status:'blocked',reason:'unknown'};
  if(reason==='stopped')return empty?{status:'empty',reason:'queue_empty'}:{status:'idle',reason:terminalStop?record.reason:null};
  if(reason&&DISCOVERY_REPORT_BLOCKED.has(reason))return {status:'blocked',reason};
  return {status:'blocked',reason:reason?'other':'unknown'};
@@ -146,12 +150,16 @@ async function discoveryReportQueue(env,report,programmeRunId,record=null){
  // writer. The period's accumulated reading is shown as the report's numbers but never proves an empty queue. The status and the lease are read only when the
  // continuation is complete or the series has the drained shape, so they are the deciding facts.
  // AIR-745: a paused interrupted series is named here from the continuation already read. It is not an empty queue and not a ledger scan; an unknown remainder stays null.
- if(!continuation||!(continuation.stage==='complete'||discoveryDrainedSeries(record,continuation,programmeRunId)))return {remaining,cheapRemaining,error,empty:false,incomplete:false,unconfirmed:!continuation,reason:continuation?.stage==='paused'&&continuation?.reason==='interrupted'?'interrupted':null};
+ if(!continuation||!(continuation.stage==='complete'||discoveryDrainedSeries(record,continuation,programmeRunId))){
+  const interrupted=continuation?.stage==='paused'&&continuation?.reason==='interrupted';
+  // A continuation that is merely present is not backlog evidence. `unconfirmed` stays true unless this generation is paused on `interrupted`.
+  return {remaining,cheapRemaining,error,empty:false,incomplete:false,unconfirmed:!interrupted,reason:interrupted?'interrupted':null};
+ }
  let status=null,lease=null;
  try{[status,lease]=await Promise.all([readStatus(),readDiscoveryLeaseValue(env)]);}catch{return unreadable;}
  const proof=discoveryQueueProof({programmeRunId,continuation,workflow:record,status,lease,now:Date.now()});
- if(proof.empty)return {remaining:0,cheapRemaining:0,error:null,empty:true,incomplete:false,reason:null};
- return {remaining,cheapRemaining,error,empty:false,incomplete:false,reason:null};
+ if(proof.empty)return {remaining:0,cheapRemaining:0,error:null,empty:true,incomplete:false,unconfirmed:false,reason:null};
+ return {remaining,cheapRemaining,error,empty:false,incomplete:false,unconfirmed:true,reason:null};
 }
 // Delivers every pending report: the events of the outbox and a legacy per-chain tick that was settled and not yet delivered. An entry leaves
 // the record only after its create-only put is confirmed. The record is written back with its `updatedAt` untouched, so delivery never hides a

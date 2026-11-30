@@ -801,6 +801,18 @@ resetAll();seed({count:3});elect();
   await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
   const [event]=reports();assert.equal(event.status,'blocked',label);assert.equal(event.reason,'unknown',label);assert.equal(event.queueEmpty,false,label);assert.notEqual(event.status,'idle',label);
  };
+ // A same-generation continuation that does not prove an empty queue, with a non-terminal stop and no recovery, is not a success.
+ resetAll();seed({stage:'complete',remaining:0,reason:null,count:3});
+ set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+ set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:GENERATION,hopId:'other-hop',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null,at:iso});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:1,instanceId:INSTANCE,phase:'stopped',reason:'step_failure',updatedAt:iso,waitingUntil:null,recovery:null});
+ await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
+ assert.equal(reports()[0].status,'blocked');assert.equal(reports()[0].reason,'unknown');assert.equal(reports()[0].queueEmpty,false);assert.notEqual(reports()[0].status,'idle');
+ // The executor reason of another generation is not this report's interruption or terminal idle.
+ resetAll();seed({stage:'paused',remaining:12,count:3});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:OTHER,series:1,instanceId:INSTANCE,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:null,recovery:null});
+ await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
+ assert.notEqual(reports()[0].status,'interrupted');assert.equal(reports()[0].status,'blocked');assert.equal(reports()[0].reason,'unknown');
  await unconfirmed('missing continuation',()=>{records.delete('epg/resolver-continuation.json');});
  await unconfirmed('foreign continuation',()=>{set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,programmeRunId:OTHER});});
  const realGet=bucket.get;
@@ -868,7 +880,8 @@ resetAll();seed({count:3});elect();
   await idle('continuation: '+label,()=>drained({continuation:patch}))();
  // A terminal stop for another reason is a real idle with whatever backlog it read; the executor record of another generation proves nothing for this one.
  const stale=await idle('record: stale_generation',()=>drained({record:{reason:'stale_generation'}}))();assert.equal(stale.reason,'stale_generation');
- await idle('record: another generation',()=>drained({record:{programmeRunId:OTHER}}))();
+ // Another generation's terminal reason is not this hour's healthy idle.
+ drained({record:{programmeRunId:OTHER}});const foreign=await hourOf();assert.equal(foreign.status,'blocked');assert.equal(foreign.reason,'unknown');assert.notEqual(foreign.status,'idle');
  // A non-terminal stop with a recovery due is not idle and never empty.
  drained({record:{reason:'step_failure',recovery:{attempts:1,reason:'step_failure',at:iso,dueAt:new Date(BASE-60000).toISOString(),quarantined:false}}});
  const overdue=await hourOf();assert.equal(overdue.status,'stalled');assert.equal(overdue.queueEmpty,false);
