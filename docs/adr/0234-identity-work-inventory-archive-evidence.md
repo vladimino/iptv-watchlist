@@ -1,10 +1,10 @@
 # ADR 0234: The identity-work inventory may confirm a rated-archive candidate from per-archive page-check evidence
 
-**Status:** Proposed
-**Original decision date:** not yet decided
+**Status:** Accepted
+**Original decision date:** 2026-11-30
 **Recorded at:** 2026-11-30
-**Approval source:** not documented (awaiting an explicit Product Owner decision on choices P1 and P2)
-**Related work:** [AIR-623](https://trello.com/c/ogwMreGD) (E4a). Amends the proof sentence of [ADR 0170](0170-unified-identity-work-inventory.md) section 1 and the inventory bullet of [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 5, only after this record is Accepted. Uses [ADR 0213](0213-film-identity-evidence-ledger.md) decision 8 and [ADR 0215](0215-identity-evidence-full-model.md) section 8.
+**Approval source:** [Product Owner decision on PR #1185](https://github.com/vladimino/iptv-watchlist/pull/1185#issuecomment-7272097878). Selected P1-A (live evidence only) and P2-A (regress). Technical PASS on `c079d32f`: [review](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6108428463). This acceptance authorizes delivery of the ADR only. It is not an implementation GO and not a reader activation.
+**Related work:** [AIR-623](https://trello.com/c/ogwMreGD) (E4a). Amends the proof sentence of [ADR 0170](0170-unified-identity-work-inventory.md) section 1 and the inventory bullet of [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 5, as a later reader rule. The current route is unchanged until a separate implementation GO and a separate activation. Uses [ADR 0213](0213-film-identity-evidence-ledger.md) decision 8 and [ADR 0215](0215-identity-evidence-full-model.md) section 8.
 **Supersedes:** None
 **Superseded by:** None
 
@@ -23,7 +23,7 @@ Those five reconstructed rows are the same archives the admission join already p
 
 ## Decision
 
-Two open choices. The matrix below is the contract both plug into. This record is the disposition only. It adds no reader, no helper and no test. `GET /api/admin/identity-work` keeps confirming a candidate only through `admissionProof`, the exact archive-and-code join with a typed movie id and the stored `film_id`. That function is not given a redirect pass.
+**Selected: P1-A and P2-A (regress), 2026-11-30.** P1-B, P1-C and admission-wins were not selected. The matrix below is the accepted contract. It is not implemented. This record is the disposition only. It adds no reader, no helper and no test. `GET /api/admin/identity-work` keeps confirming a candidate only through `admissionProof`, the exact archive-and-code join with a typed movie id and the stored `film_id`. That function is not given a redirect pass.
 
 ### What a row must be before it enters the matrix
 
@@ -118,4 +118,6 @@ Accepting this record authorizes no code, no deploy behaviour and no data write.
 
 ## Follow-ups
 
-Implementation waits for an Accepted P1 and P2 and for a separate implementation GO. Reader activation waits for gate 3, which under P1 A is blocked until a live qualifying row exists. Natural acceptance is gate 4. No reconstruction card is required for P1 A. ADR 0170 and ADR 0207 gain their amendment clauses only when the selected options and the approval source exist. Until then their Accepted text is unchanged.
+Implementation waits for a separate implementation GO. Reader activation waits for gate 3, which under the selected P1-A is blocked until a live qualifying row exists. Natural acceptance is gate 4. No reconstruction card follows from P1-A.
+
+When that implementation is written, conflict detection compares canonical Film identities: two `film_id` values that resolve to the same survivor are one link, and a redirect by itself is not a disagreement. The admission-only answer, with its stored `film_id`, stays the output whenever no qualifying live evidence is applied. That comparison is not a change to today's route.
