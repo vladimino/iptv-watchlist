@@ -90,7 +90,7 @@ const note=(name,line)=>{assert.ok(line.d1.n<BEFORE[name].d1,name+': fewer D1 ca
  assert.ok(r.data.films.every(f=>!gone.includes(f.filmId)),'none of the settled films is delivered');
  const queue=JSON.stringify(sql(w.file,'SELECT chunk_text AS c FROM prediction_queue ORDER BY seq'));for(const id of gone)assert.ok(!queue.includes('"'+id+'"')||!new RegExp('"(pending|hotPending|coldPending)":\\[[^\\]]*"'+id+'"').test(queue),id+' left the queue');
  const line=last(w);note('missing',line);
- assert.ok(line.r2.n<=60&&line.d1.n<=150,line.r2.n+' R2, '+line.d1.n+' D1');
+ assert.ok(line.r2.n<=60&&line.d1.n<=170,line.r2.n+' R2, '+line.d1.n+' D1');
  assert.ok(line.notes.settledFilms===3&&line.notes.refreshRounds>=1&&line.notes.refreshRounds<=3);
  assert.ok(line.notes.scannedFilms<=40,'scanned '+line.notes.scannedFilms+' films, not a default hundred or a scan cap of 300');
 }

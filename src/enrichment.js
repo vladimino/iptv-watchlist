@@ -2925,7 +2925,7 @@ async function batchSelection(env,{profile,report,queue,pin=null,limit=BATCH_RUN
  // and left to the ordinary queue.
  const take=async(chunk,recoverySlot)=>{
   const found=await readFilmsById(env,report,chunk),states=await Promise.all(chunk.map(id=>found.has(id)?readFilmStateCurrent(env,id):null));
-  const workPlan=typeof PredictionD1!=='undefined'&&typeof PredictionD1.predictionWorkKeyPlan==='function'?await PredictionD1.predictionWorkKeyPlan(env,chunk,queue?.retries||{},Date.now(),'submit'):null;
+  const workPlan=typeof PredictionD1!=='undefined'&&typeof PredictionD1.predictionWorkKeyPlan==='function'?await PredictionD1.predictionWorkKeyPlan(env,chunk,queue?.retries||{},Date.now()):null;
   // AIR-673 (M1): a stale queue may still name a lid-only Film; it is never put in a manifest and costs no slot.
   const lidDeferred=await lidOnlyDeferredIds(env,chunk);
   let added=0;const deferred=[];
