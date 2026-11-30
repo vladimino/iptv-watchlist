@@ -220,6 +220,13 @@ let profileGets=0;
 const profileCap=await createFilmHistorySources({DB:d1Standin(profileFile),BUCKET:{head(){return {size:100000,etag:'p'};},get(){profileGets++;throw new Error('get');}}}).profile({},{budget:budget(),limits:HISTORY_SOURCE_LIMITS.profile});
 assert.equal(profileCap.status,'over_cap');
 assert.equal(profileGets,0);
+let movedText=0;
+const movedBody=await createFilmHistorySources({DB:d1Standin(profileFile),BUCKET:{
+ head(){return {size:20,etag:'p'};},
+ get(){return {size:200000,etag:'p',text(){movedText++;throw new Error('text');}};},
+}}).profile({},{budget:budget(),limits:{maxBytes:1000,maxScanned:1}});
+assert.equal(movedBody.status,'over_cap');
+assert.equal(movedText,0);
 
 // Integrated reader: a real version key, two pages, and the same events from the D1 diary and the R2 diary.
 const bodyA={predictedRating:4,generatedAt:'2026-11-01T00:00:00.000Z'};
@@ -248,29 +255,31 @@ sqlite(world,`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,
 sqlite(world,`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_5',${q(keyA)},${q(hashA)},${q(at)},${q('{"mood":"x"}')})`);
 sqlite(world,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES ('tmdb_5',${q('2026-10-02T00:00:00.000Z')},${q(keyB)},${q(hashB)},${q('{"mood":"y"}')})`);
 sqlite(world,`INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,'p',1,${q(at)},'profiles/p',${q(canonical({profileHash:'p',version:1}))},${q('null')})`);
-const calls=d1Standin(world);
+const stages={};
+let stage='identity';
+const calls=d1Standin(world,{onQuery:()=>{stages[stage]=(stages[stage]||0)+1;}});
 const texts=new Map([[keyA,JSON.stringify(bodyA)],[keyB,JSON.stringify(bodyB)],['profiles/p','{"profileHash":"p","version":1}'],[HISTORY_SOURCE_KEYS.legacyLog,'[{"filmId":"tmdb_5","after":4,"at":"2026-09-01T10:00:00.000Z"}]']]);
 const integratedBucket={
  head(key){const text=texts.get(key)??'[]';return {size:new TextEncoder().encode(text).length,etag:'e:'+key};},
  async get(key,options){const head=integratedBucket.head(key);if(options?.onlyIf?.etagMatches!==head.etag)return null;return {size:head.size,etag:head.etag,async text(){return texts.get(key)??'[]';}};},
 };
 const env={DB:calls,BUCKET:integratedBucket};
-const page=await readFilmHistory(env,'tmdb_5',{sources:createFilmHistorySources(env),budgetLimit:80,limit:1});
-assert.ok(calls.calls.queries<=80,String(calls.calls.queries));
+const rawSources=createFilmHistorySources(env);
+const staged=new Proxy(rawSources,{get(target,prop){const fn=target[prop];return typeof fn!=='function'?fn:(...args)=>{stage=String(prop);return fn.apply(target,args);};}});
+const page=await readFilmHistory(env,'tmdb_5',{sources:staged,budgetLimit:REQUEST_STATEMENT_BUDGET,limit:1});
+assert.ok(calls.calls.queries<=REQUEST_STATEMENT_BUDGET,JSON.stringify({queries:calls.calls.queries,stages}));
 assert.equal(page.http,200,JSON.stringify(page.body.history&&{status:page.body.history.status,reason:page.body.history.reason}));
 assert.equal(page.body.history.events?.length,1,JSON.stringify(page.body.history&&{status:page.body.history.status,reason:page.body.history.reason,notes:page.body.history.notes,sources:page.body.history.sources}));
 assert.equal(page.body.history.events[0].version?.status??'not-prediction',page.body.history.events[0].type==='prediction'?'linked':'not-prediction');
 assert.ok(page.body.history.page.nextCursor);
 const calls2=d1Standin(world);
 const env2={DB:calls2,BUCKET:integratedBucket};
-const page2=await readFilmHistory(env2,'tmdb_5',{sources:createFilmHistorySources(env2),budgetLimit:80,limit:1,cursor:page.body.history.page.nextCursor});
+const page2=await readFilmHistory(env2,'tmdb_5',{sources:createFilmHistorySources(env2),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:1,cursor:page.body.history.page.nextCursor});
 assert.equal(page2.http,200,JSON.stringify(page2.body).slice(0,300));
 assert.notEqual(page2.body.history.events[0].identity,page.body.history.events[0].identity);
 assert.ok([page.body.history.events[0],page2.body.history.events[0]].some(event=>event.type==='prediction'&&event.version.status==='linked'));
-const cappedCalls=d1Standin(world);
-const capped=await readFilmHistory({DB:cappedCalls,BUCKET:integratedBucket},'tmdb_5',{sources:createFilmHistorySources({DB:cappedCalls,BUCKET:integratedBucket}),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:1});
-assert.equal(capped.body.history.reason,'budget_exceeded');
-assert.ok(cappedCalls.calls.queries<=REQUEST_STATEMENT_BUDGET);
+assert.deepEqual(stages,{identity:8,predictionBundle:4,profile:1,diaryHistory:5,diaryState:1,recheck:8});
+assert.equal(calls.calls.queries,27);
 const r2Diary=createFilmHistorySources({DB:null,BUCKET:{
  head(key){const text=key.endsWith('history.json')?JSON.stringify(diaryJson):'{"lastOutcome":"complete","coverage":{"reachedEnd":true}}';return {size:new TextEncoder().encode(text).length,etag:'r2'};},
  async get(key,options){if(options?.onlyIf?.etagMatches!=='r2')return null;const text=key.endsWith('history.json')?JSON.stringify(diaryJson):'{"lastOutcome":"complete","coverage":{"reachedEnd":true}}';return {size:new TextEncoder().encode(text).length,etag:'r2',async text(){return text;}};},

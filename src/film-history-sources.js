@@ -84,21 +84,29 @@ function unreadable(token='unreadable:r2:measure'){return {status:'unreadable',t
  const size=head.size,etag=etagOf(head.etag);
  if(!integer(size)||!etag)return unreadable();
  if(size>limits.maxBytes||!admit(size))return {status:'over_cap',token:etag,bytes:size,scanned:0};
- const object=await bucket.get(key,{onlyIf:{etagMatches:etag}});
+ return readAdmitted(bucket,key,{etag,size},limits,kind);
+}
+// The get is conditioned on the etag and size already admitted. A missing object or a different size is refused before text().
+async function readAdmitted(bucket,key,admitted,limits,kind){
+ if(!binding(bucket))return unreadable('unreadable:r2:binding');
+ if(!integer(admitted.size)||!etagOf(admitted.etag))return unreadable();
+ if(admitted.size>limits.maxBytes)return {status:'over_cap',token:admitted.etag,bytes:admitted.size,scanned:0};
+ const object=await bucket.get(key,{onlyIf:{etagMatches:admitted.etag}});
  if(!object)return unreadable('unreadable:r2:moved');
- if(!integer(object.size)||object.size!==size||etagOf(object.etag)!==etag)return unreadable(etagOf(object.etag)||'unreadable:r2:measure');
- if(object.size>limits.maxBytes)return {status:'over_cap',token:etag,bytes:object.size,scanned:0};
+ if(!integer(object.size)||object.size!==admitted.size||etagOf(object.etag)!==admitted.etag)return unreadable(etagOf(object.etag)||'unreadable:r2:measure');
  const text=await object.text();
- if(typeof text!=='string'||utf8(text)!==size)return unreadable(etag);
- return {status:'text',token:etag,bytes:size,text};
+ if(typeof text!=='string'||utf8(text)!==admitted.size)return unreadable(admitted.etag);
+ return {status:'text',token:admitted.etag,bytes:admitted.size,text};
 }
 
 export function createFilmHistorySources(env){
  let acceptedBytes=0;
+ const bodies=new Map();
+ const rememberBody=(key,opened,hash)=>{if(opened.status==='text')bodies.set(key,{etag:opened.token,size:opened.bytes,text:opened.text,hash});};
  const ceiling=historyRequestByteCeiling();
  const admit=bytes=>{if(!integer(bytes)||acceptedBytes+bytes>ceiling)return false;acceptedBytes+=bytes;return true;};
  const dbOf=budget=>{if(!budget||typeof budget.take!=='function')throw budgetError();return countedDatabase(env.DB,budget);};
- let ratingsCache=null,predictionCache=null;
+ let ratingsCache=null,predictionCache=null,ratingsMeta=null;
  const ratingsAuthority=async(budget,reuse)=>{
   if(reuse&&ratingsCache)return ratingsCache;
   if(!env?.DB)return {db:null,authority:await readRatingsAuthority(null,env)};
@@ -115,9 +123,14 @@ export function createFilmHistorySources(env){
  };
 
  async function ratingsFacts(db,key){
-  const meta=await one(db,`SELECT COUNT(*) AS parts, COALESCE(SUM(${OCTETS}),0) AS bytes, MIN(etag) AS etagMin, MAX(etag) AS etagMax, COUNT(DISTINCT etag) AS etags, MIN(part) AS minPart, MAX(part) AS maxPart, COALESCE(SUM(part),0) AS partSum FROM ratings_document WHERE key=?`,[key]);
-  const parts=Number(meta?.parts)||0;
-  return {parts,bytes:Number(meta?.bytes)||0,etagMin:meta?.etagMin??null,etagMax:meta?.etagMax??null,etags:Number(meta?.etags)||0,contiguous:parts>0&&Number(meta?.minPart)===0&&Number(meta?.maxPart)===parts-1&&Number(meta?.partSum)===parts*(parts-1)/2};
+  if(!ratingsMeta){
+   const rows=await all(db,`SELECT key, COUNT(*) AS parts, COALESCE(SUM(${OCTETS}),0) AS bytes, MIN(etag) AS etagMin, MAX(etag) AS etagMax, COUNT(DISTINCT etag) AS etags, MIN(part) AS minPart, MAX(part) AS maxPart, COALESCE(SUM(part),0) AS partSum FROM ratings_document WHERE key IN (?,?) GROUP BY key`,[HISTORY_SOURCE_KEYS.diaryHistory,HISTORY_SOURCE_KEYS.diaryState]);
+   ratingsMeta=new Map(rows.map(row=>{
+    const parts=Number(row.parts)||0;
+    return [row.key,{parts,bytes:Number(row.bytes)||0,etagMin:row.etagMin??null,etagMax:row.etagMax??null,etags:Number(row.etags)||0,contiguous:parts>0&&Number(row.minPart)===0&&Number(row.maxPart)===parts-1&&Number(row.partSum)===parts*(parts-1)/2}];
+   }));
+  }
+  return ratingsMeta.get(key)||{parts:0,bytes:0,etagMin:null,etagMax:null,etags:0,contiguous:false};
  }
  async function ratingsDocument(kind,key,budget,limits,project){
   const {db,authority}=await ratingsAuthority(budget,true);
@@ -149,15 +162,14 @@ export function createFilmHistorySources(env){
  }
 
  async function predictionMeasure(db,storageId,limits){
-  const current=await one(db,'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) AS bytes FROM prediction_pointer WHERE film_id=?',[storageId]);
-  const history=await one(db,'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) AS bytes FROM prediction_lineage WHERE film_id=?',[storageId]);
-  const scanned=(Number(current?.n)||0)+(Number(history?.n)||0),displayBytes=(Number(current?.bytes)||0)+(Number(history?.bytes)||0);
-  if(!scanned)return {empty:true,scanned:0,displayBytes:0,current:null,lineage:[]};
+  const snap=await one(db,'SELECT (SELECT COUNT(*) FROM prediction_pointer WHERE film_id=?)+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id=?) AS n, (SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_pointer WHERE film_id=?)+(SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_lineage WHERE film_id=?) AS bytes',[storageId,storageId,storageId,storageId]);
+  const scanned=Number(snap?.n)||0,displayBytes=Number(snap?.bytes)||0;
+  if(!scanned)return {empty:true,scanned:0,displayBytes:0,rows:[]};
   if(!integer(displayBytes)||scanned>limits.maxScanned||displayBytes>limits.maxBytes)return {over:true,scanned,displayBytes};
-  const currentRow=Number(current?.n)?await one(db,'SELECT r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(display_json AS BLOB)) AS displayBytes FROM prediction_pointer WHERE film_id=?',[storageId]):null;
-  const lineage=await all(db,'SELECT replaced_at AS replacedAt, r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(display_json AS BLOB)) AS displayBytes FROM prediction_lineage WHERE film_id=? ORDER BY replaced_at LIMIT ?',[storageId,limits.maxScanned+1]);
-  if(lineage.length>limits.maxScanned)return {over:true,scanned:lineage.length,displayBytes};
-  return {current:currentRow,lineage,scanned,displayBytes};
+  const rows=await all(db,'SELECT role, replaced_at AS replacedAt, r2_key AS r2Key, content_sha256 AS contentSha256, display_bytes AS displayBytes FROM (SELECT \'current\' AS role, NULL AS replaced_at, r2_key, content_sha256, LENGTH(CAST(display_json AS BLOB)) AS display_bytes FROM prediction_pointer WHERE film_id=? UNION ALL SELECT \'history\', replaced_at, r2_key, content_sha256, LENGTH(CAST(display_json AS BLOB)) FROM prediction_lineage WHERE film_id=?) ORDER BY role DESC, replaced_at LIMIT ?',[storageId,storageId,limits.maxScanned+1]);
+  const listedBytes=rows.reduce((sum,row)=>sum+(Number(row.displayBytes)||0),0);
+  if(rows.length!==scanned||listedBytes!==displayBytes)return {stale:true,scanned,displayBytes};
+  return {rows,scanned,displayBytes};
  }
  async function displayText(db,sql,params,limits){
   const row=await one(db,sql,params);
@@ -169,7 +181,8 @@ export function createFilmHistorySources(env){
   const measured=await predictionMeasure(db,storageId,limits);
   if(measured.empty)return {status:'missing',token:absence('predictions','prediction',authority.generation),bytes:0,scanned:0,value:null};
   if(measured.over)return {status:'over_cap',token:'over:prediction:'+authority.generation+':'+measured.displayBytes,bytes:measured.displayBytes,scanned:measured.scanned};
-  const listed=[measured.current,...measured.lineage].filter(Boolean);
+  if(measured.stale)return unreadable('unreadable:prediction:measure');
+  const listed=measured.rows;
   let bodyBytes=0;const heads=[];
   for(const row of listed){
    if(!etagOf(row.r2Key)||!etagOf(row.contentSha256)||!integer(Number(row.displayBytes)))return unreadable('unreadable:prediction:measure');
@@ -181,24 +194,30 @@ export function createFilmHistorySources(env){
   }
   if(withText&&!admit(measured.displayBytes+bodyBytes))return {status:'over_cap',token:'over:prediction:'+authority.generation,bytes:measured.displayBytes+bodyBytes,scanned:measured.scanned};
   const parts=[];const texts=[];
-  for(const item of heads){
-   const sql=item.replacedAt
-    ?['SELECT display_json AS display FROM prediction_lineage WHERE film_id=? AND LENGTH(CAST(display_json AS BLOB))=? AND replaced_at=? AND r2_key=? AND content_sha256=?',[storageId,Number(item.displayBytes),item.replacedAt,item.r2Key,item.contentSha256]]
-    :['SELECT display_json AS display FROM prediction_pointer WHERE film_id=? AND LENGTH(CAST(display_json AS BLOB))=? AND r2_key=? AND content_sha256=?',[storageId,Number(item.displayBytes),item.r2Key,item.contentSha256]];
-   const display=await displayText(db,sql[0],sql[1],limits);
-   const parsed=display==null?undefined:parsedJson(display);
+  const displays=await all(db,'SELECT role, replacedAt, display FROM (SELECT \'current\' AS role, NULL AS replacedAt, display_json AS display FROM prediction_pointer WHERE film_id=? UNION ALL SELECT \'history\', replaced_at, display_json FROM prediction_lineage WHERE film_id=?) AS src WHERE (SELECT COUNT(*) FROM prediction_pointer WHERE film_id=?)+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id=?)=? AND (SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_pointer WHERE film_id=?)+(SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_lineage WHERE film_id=?)=?',[storageId,storageId,storageId,storageId,measured.scanned,storageId,storageId,measured.displayBytes]);
+  if(displays.length!==measured.scanned)return unreadable('unreadable:prediction:display');
+  let shown=0;
+  for(const row of displays){
+   if(typeof row.display!=='string')return unreadable('unreadable:prediction:display');
+   shown+=utf8(row.display);
+   const parsed=parsedJson(row.display);
    if(parsed===undefined)return unreadable('unreadable:prediction:display');
-   parts.push([item.replacedAt?'history':'current',item.replacedAt??null,item.r2Key,item.contentSha256,canonicalHash(parsed)]);
-   texts.push({replacedAt:item.replacedAt??null,display:parsed});
+   const item=heads.find(head=>(head.replacedAt??null)===(row.replacedAt??null)&&head.role===row.role);
+   if(!item)return unreadable('unreadable:prediction:display');
+   parts.push([row.role,row.replacedAt??null,item.r2Key,item.contentSha256,canonicalHash(parsed)]);
+   texts.push({role:row.role,replacedAt:row.replacedAt??null,display:parsed});
   }
+  if(shown!==measured.displayBytes)return unreadable('unreadable:prediction:display');
   const token=sha256Hex(JSON.stringify({generation:authority.generation,parts,objects:heads.map(item=>[item.r2Key,item.etag,item.bytes])}));
   if(!withText)return {status:'recorded',token,bytes:measured.displayBytes,scanned:measured.scanned};
   let current=null;const history=[];
   for(const item of heads){
-   const opened=await openObject(env.BUCKET,item.r2Key,limits,()=>true,'predictions');
-   if(opened.status!=='text'||opened.token!==item.etag||opened.bytes!==item.bytes)return unreadable('unreadable:r2:moved');
+   const opened=await readAdmitted(env.BUCKET,item.r2Key,{etag:item.etag,size:item.bytes},limits,'predictions');
+   if(opened.status!=='text')return opened.status==='over_cap'?opened:unreadable('unreadable:r2:moved');
    let parsed;try{parsed=JSON.parse(opened.text);}catch{return unreadable(opened.token);}
-   if(canonicalHash(parsed)!==item.contentSha256)throw domainError('prediction_domain_body_mismatch');
+   const hash=canonicalHash(parsed);
+   if(hash!==item.contentSha256)throw domainError('prediction_domain_body_mismatch');
+   rememberBody(item.r2Key,opened,hash);
    const display=texts.find(text=>(text.replacedAt??null)===(item.replacedAt??null))?.display;
    const record={...parsed,...display,r2Key:item.r2Key,contentSha256:item.contentSha256,...(item.replacedAt?{replacedAt:item.replacedAt}:{})};
    if(item.replacedAt)history.push(record);else current=record;
@@ -239,7 +258,7 @@ export function createFilmHistorySources(env){
    if(head.status!=='recorded')return {...head,scanned:1,value:null};
    const bytes=lineageBytes+head.size;
    if(bytes>limits.maxBytes||!admit(bytes))return {status:'over_cap',token:head.token,bytes,scanned:1};
-   const opened=await openObject(env.BUCKET,row.r2Key,limits,()=>true,'profile');
+   const opened=await readAdmitted(env.BUCKET,row.r2Key,{etag:head.token,size:head.size},limits,'profile');
    if(opened.status!=='text'||opened.bytes!==head.size)return unreadable('unreadable:r2:moved');
    let parsed;try{parsed=JSON.parse(opened.text);}catch{return unreadable(opened.token);}
    if(canonicalHash(parsed)!==row.contentSha256)throw domainError('prediction_domain_body_mismatch');
@@ -251,21 +270,26 @@ export function createFilmHistorySources(env){
   async predictionVersion({record},{limits}){return paid(async()=>{
    const key=record?.r2Key;
    if(typeof key!=='string'||!key)return unreadable('unreadable:version:pointer');
+   const cached=bodies.get(key);
+   if(cached)return {status:cached.hash===record.contentSha256?'linked':'mismatch',token:cached.etag,bytes:0,scanned:1,r2Key:key,contentSha256:record.contentSha256??null};
    const opened=await openObject(env.BUCKET,key,limits,admit,'predictionVersion');
    if(opened.status!=='text')return {...opened,scanned:opened.status==='missing'?0:1,r2Key:key,contentSha256:record.contentSha256??null};
    let parsed;try{parsed=JSON.parse(opened.text);}catch{return {...unreadable(opened.token),scanned:1,r2Key:key,contentSha256:record.contentSha256??null};}
    const hash=canonicalHash(parsed);
+   rememberBody(key,opened,hash);
    return {status:hash===record.contentSha256?'linked':'mismatch',token:opened.token,bytes:opened.bytes,scanned:1,r2Key:key,contentSha256:record.contentSha256??null};
   });},
   async recheck(list,{budget,limits}){return paid(async()=>{
-   ratingsCache=null;predictionCache=null;
+   ratingsMeta=null;
    const tokens=[];let bytes=0,scanned=0;
    for(const item of list){
+    const remain={maxBytes:Math.max(0,limits.maxBytes-bytes),maxScanned:Math.max(0,limits.maxScanned-scanned)};
+    if(remain.maxBytes<1&&bytes>0||remain.maxScanned<1)return {tokens,bytes,scanned};
     const again=await (async()=>{
      if(item.source==='predictions'){
       const {db,authority}=await predictionAuthority(budget,true);
       if(authority.mode!=='d1')return sameObject('predictions',predictionsKey(item.key),item);
-      const live=await predictionToken(db,authority,item.key,{maxBytes:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxBytes,limits.maxBytes),maxScanned:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxScanned,limits.maxScanned)},false);
+      const live=await predictionToken(db,authority,item.key,{maxBytes:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxBytes,remain.maxBytes),maxScanned:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxScanned,remain.maxScanned)},false);
       return {status:live.status,token:live.token,bytes:live.bytes,scanned:live.scanned};
      }
      if(item.source==='profile'){
