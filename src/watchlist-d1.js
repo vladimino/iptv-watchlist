@@ -21,6 +21,9 @@ export const EFFECTS=['scan_facts','retention','removal_enqueue'];
 // ADR 0203 (AIR-582): the fourth, OPTIONAL causal effect. It exists only for a snapshot promoted while the membership marker (schema 37) says `sync`; below that state every promotion has exactly the three effects above.
 export const MEMBERSHIP_EFFECT='membership';
 export const ALL_EFFECTS=[...EFFECTS,MEMBERSHIP_EFFECT];
+// ADR 0232: one retention row per promotion that changed membership. It is not an ordinary effect. Absent table or mode off writes nothing.
+export const HANDOFF_EFFECT='discovery_handoff';
+const ORDINARY_PENDING="status='pending' AND effect<>'"+HANDOFF_EFFECT+"'";
 export const LIMITS={inChunk:90,stageBatch:50,maxFilms:5000,keepSnapshots:8,stagingGuardMs:30*60000,gcBatch:200,pendingCap:500,staleMs:24*3600000,textChars:500,pruneBatch:200};
 // The marker read also proves the singleton fence row exists: without it the domain is closed.
 const MARKER_SQL='SELECT mode, generation, writes, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas FROM watchlist_authority WHERE id=1';
@@ -323,6 +326,27 @@ export const pointerGuard=pin=>[GUARD("CASE WHEN (SELECT COUNT(*) FROM watchlist
 // `scan` = {scanId, observedAt, runId?, slotKey?, completedAt?}; `ctx` = {now?, guards?, attemptId?, snapshotId?}. `films` = the ordered list of the scan.
 // -> {ok:true,outcome:'committed',version,snapshotId,added,removed} | {ok:true,outcome:'no_change',version}
 //  | {ok:false,reason:'closed'|'writes_held'|'shape'|'effects_pending'|'conflict'|'indeterminate'|'unavailable'|'admission_ledger_full'|'malformed'}
+const WAKE_OBJECTS=['watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete'];
+const WAKE_ABSENT_GUARD="(SELECT version FROM schema_contract WHERE id=1)<58 AND (SELECT COUNT(*) FROM sqlite_master WHERE name='watchlist_discovery_wake')=0";
+async function readDiscoveryWake(db){
+ let version,names;
+ try{
+  version=Number((await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version);
+  names=await many(db,"SELECT name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(()=>'?').join(',')+")",WAKE_OBJECTS);
+ }catch{return {ok:false};}
+ if(!Number.isInteger(version))return {ok:false};
+ const installed=new Set(names.map(row=>row.name));
+ if(version<58){
+  if(installed.size)return {ok:false};
+  return {ok:true,present:false,mode:'off',generation:0};
+ }
+ if(installed.size!==WAKE_OBJECTS.length)return {ok:false};
+ let row;
+ try{row=await one(db,'SELECT mode, generation, (SELECT COUNT(*) FROM watchlist_discovery_wake) AS n FROM watchlist_discovery_wake WHERE id=1');}catch{return {ok:false};}
+ if(!row||Number(row.n)!==1||(row.mode!=='off'&&row.mode!=='capture')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0)return {ok:false};
+ return {ok:true,present:true,mode:row.mode,generation:Number(row.generation)};
+}
+
 export async function publishSnapshot(source,films,scan,ctx={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -390,10 +414,15 @@ export async function publishSnapshot(source,films,scan,ctx={}){
  if(!marker.ok)return {ok:false,reason:'unavailable'};
  const effectsFor=marker.present&&marker.mode==='sync'?ALL_EFFECTS:EFFECTS;
  const markerGuard=marker.present?[[GUARD("(SELECT COUNT(*) FROM watchlist_membership_authority WHERE id=1 AND mode=? AND generation=?)"),[marker.mode,marker.generation]]]:[];
+ const wake=await readDiscoveryWake(db);
+ if(!wake.ok)return {ok:false,reason:'unavailable'};
+ const capture=wake.present&&wake.mode==='capture';
+ const wakeGuard=wake.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode=? AND generation=?)=1'),[wake.mode,wake.generation]]]:[[GUARD(WAKE_ABSENT_GUARD),[]]];
  const statements=[
   authorityGuard(gate.generation),
   ...extra,
   ...markerGuard,
+  ...wakeGuard,
   // The pointer: compare-and-swap on (version, revision). This is where the next version number is assigned.
   ['UPDATE watchlist_current SET version=?, snapshot_id=?, list_sha256=?, film_count=?, last_success_at=CASE WHEN last_success_at IS NULL OR last_success_at<? THEN ? ELSE last_success_at END, last_success_run=?, last_success_slot=?, last_attempt_at=?, last_attempt_outcome=\'committed\', revision=revision+1, updated_at=? WHERE id=1 AND version=? AND revision=?',[version,snapshotId,digest,count,scan.completedAt??stamp,scan.completedAt??stamp,scan.runId??null,scan.slotKey??null,scan.completedAt??stamp,stamp,pointer.version,pointer.revision]],
   [FENCE,[]],
@@ -403,6 +432,7 @@ export async function publishSnapshot(source,films,scan,ctx={}){
   ...added.map(item=>['INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES (?,\'added\',?,?,NULL)',[snapshotId,item.lid,item.ordinal]]),
   ...removed.map(item=>['INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES (?,\'removed\',?,NULL,?)',[snapshotId,item.lid,item.prevOrdinal]]),
   ...effectsFor.map(effect=>['INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES (?,?,\'pending\',NULL,0,NULL)',[snapshotId,effect]]),
+  ...(capture?[['INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES (?,?,\'pending\',NULL,0,NULL)',[snapshotId,HANDOFF_EFFECT]]]:[]),
   // A new id enters the ledger once; a returning id continues its row as pending (a superseded or resolved row is re-opened by the new addition).
   ...added.map(item=>['INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES (?,?,?,\'pending\',0,NULL,NULL,NULL,?) ON CONFLICT(lid) DO UPDATE SET state=\'pending\', first_seen_snapshot_id=excluded.first_seen_snapshot_id, first_seen_version=excluded.first_seen_version, attempts=0, next_retry_at=NULL, last_reason=NULL, resolved_by=NULL, updated_at=excluded.updated_at WHERE state IN (\'superseded\')',[item.lid,snapshotId,version,stamp]]),
  ];
@@ -422,7 +452,7 @@ export async function pendingEffects(source,{limit=ALL_EFFECTS.length*4}={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
  let rows;
- try{rows=await many(db,"SELECT e.snapshot_id AS snapshotId, s.version AS version, e.effect AS effect, e.attempts AS attempts, e.receipt AS progress FROM watchlist_effect e JOIN watchlist_snapshot s ON s.snapshot_id=e.snapshot_id WHERE e.status='pending' ORDER BY s.version, CASE e.effect WHEN 'scan_facts' THEN 1 WHEN 'retention' THEN 2 WHEN 'removal_enqueue' THEN 3 ELSE 4 END LIMIT ?",[Math.max(1,Math.min(200,limit))]);}
+ try{rows=await many(db,"SELECT e.snapshot_id AS snapshotId, s.version AS version, e.effect AS effect, e.attempts AS attempts, e.receipt AS progress FROM watchlist_effect e JOIN watchlist_snapshot s ON s.snapshot_id=e.snapshot_id WHERE e."+ORDINARY_PENDING+" ORDER BY s.version, CASE e.effect WHEN 'scan_facts' THEN 1 WHEN 'retention' THEN 2 WHEN 'removal_enqueue' THEN 3 ELSE 4 END LIMIT ?",[Math.max(1,Math.min(200,limit))]);}
  catch{return {ok:false,reason:'unavailable'};}
  return {ok:true,effects:rows.map(row=>({snapshotId:row.snapshotId,version:Number(row.version),effect:row.effect,attempts:Number(row.attempts),progress:typeof row.progress==='string'&&row.progress?row.progress:null}))};
 }
@@ -443,13 +473,13 @@ export async function completeEffect(source,{snapshotId,effect,receipt},ctx={}){
  if(!snapshot)return {ok:false,reason:'shape'};
  const version=Number(snapshot.version),order=ALL_EFFECTS.indexOf(effect),earlier=ALL_EFFECTS.slice(0,order);
  const stamp=iso(ctx.now??Date.now());
- const lowerPending='(SELECT COUNT(*) FROM watchlist_effect e JOIN watchlist_snapshot s ON s.snapshot_id=e.snapshot_id WHERE e.status=\'pending\' AND s.version<?)';
+ const lowerPending='(SELECT COUNT(*) FROM watchlist_effect e JOIN watchlist_snapshot s ON s.snapshot_id=e.snapshot_id WHERE e.'+ORDINARY_PENDING+' AND s.version<?)';
  const earlierPending=earlier.length?'(SELECT COUNT(*) FROM watchlist_effect WHERE snapshot_id=? AND status=\'pending\' AND effect IN ('+earlier.map(()=>'?').join(',')+'))':'0';
  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
   [GUARD('CASE WHEN '+lowerPending+'=0 AND '+earlierPending+'=0 THEN 1 ELSE 0 END'),[version,...(earlier.length?[snapshotId,...earlier]:[])]],
   ['UPDATE watchlist_effect SET status=\'done\', receipt=?, attempts=attempts+1, done_at=? WHERE snapshot_id=? AND effect=? AND status=\'pending\'',[receipt,stamp,snapshotId,effect]],
   [FENCE,[]],
-  ['UPDATE watchlist_current SET effects_drained_version=?, revision=revision+1, updated_at=? WHERE id=1 AND effects_drained_version<? AND (SELECT COUNT(*) FROM watchlist_effect e JOIN watchlist_snapshot s ON s.snapshot_id=e.snapshot_id WHERE e.status=\'pending\' AND s.version<=?)=0',[version,stamp,version,version]],
+  ['UPDATE watchlist_current SET effects_drained_version=?, revision=revision+1, updated_at=? WHERE id=1 AND effects_drained_version<? AND (SELECT COUNT(*) FROM watchlist_effect e JOIN watchlist_snapshot s ON s.snapshot_id=e.snapshot_id WHERE e.'+ORDINARY_PENDING+' AND s.version<=?)=0',[version,stamp,version,version]],
  ]);
  if(outcome==='conflict')return {ok:false,reason:'out_of_order'};
  if(outcome!=='ok')return {ok:false,reason:'unavailable'};
