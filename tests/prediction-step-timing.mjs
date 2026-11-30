@@ -5,7 +5,7 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import {nonFunctional} from './suite-gate.mjs';
-import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,onceOnWrite,sql} from './prediction-d1-flow-lib.mjs';
 import os from 'node:os';import path from 'node:path';
 
 function world({timing=true,logger='capture'}={}){
@@ -180,5 +180,30 @@ await nonFunctional('prediction-step-timing-overhead',async()=>{
  vm.runInContext(scoped('src/prediction-d1.js','PredictionD1'),w.ctx);
  assert.notEqual(w.call('stepTimedEnv({DB:fakeDb,BUCKET:env.BUCKET},timer).DB'),fake,'with the module the binding is the timed one');
  assert.equal(w.call('stepTimedEnv({BUCKET:env.BUCKET},timer).DB'),undefined,'no binding, no wrapper');
+}
+// 11. AIR-630: a stage logs entry before its work and exit only after it returns. A pause inside the run insert keeps that entry and logs no exit for it.
+{
+ const w=await flow();
+ let release;const gate=new Promise(r=>{release=r;});let held=false;
+ onceOnWrite(w,/INSERT INTO prediction_run \(run_id/,async()=>{held=true;await gate;});
+ const started=w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',capacity:{remainingPercent:100},manifestSize:3});
+ const until=Date.now()+20000;for(;;){if(held)break;if(Date.now()>until)throw new Error('the run insert was not reached');await new Promise(r=>setTimeout(r,25));}
+ const mid=w.timingLogs.filter(l=>l.includes('prediction_stage_boundary')).map(l=>JSON.parse(l));
+ assert.deepEqual(mid.filter(b=>b.stage==='persist').map(b=>b.edge),['entry'],'persist has started and not finished');
+ assert.equal(mid.some(b=>b.stage==='run_save'&&b.edge==='exit'),false,'the interrupted run save has no exit');
+ assert.ok(mid.some(b=>b.stage==='run_save'&&b.edge==='entry'));
+ for(const b of mid){assert.equal(typeof b.requestId,'string');assert.ok(!JSON.stringify(b).includes('tmdb_'));}
+ release();
+ const done=await started;
+ assert.equal(done.status,200,JSON.stringify(done.data).slice(0,200));
+ const all=w.timingLogs.filter(l=>l.includes('prediction_stage_boundary')).map(l=>JSON.parse(l));
+ const counts=new Map();
+ for(const b of all){const row=counts.get(b.stage)||{entry:0,exit:0};row[b.edge]++;counts.set(b.stage,row);}
+ for(const [stage,row] of counts)assert.equal(row.entry,row.exit,stage);
+ const order=all.map(b=>b.stage+':'+b.edge);
+ assert.ok(order.indexOf('persist:entry')<order.indexOf('run_save:entry')&&order.indexOf('run_save:entry')<order.indexOf('run_save:exit')&&order.indexOf('run_save:exit')<order.lastIndexOf('persist:exit'));
+ const saved=all.find(b=>b.stage==='run_save'&&b.edge==='entry');
+ assert.equal(saved.runId,done.data.runId);
+ assert.equal(saved.epoch,done.data.lease.epoch);
 }
 console.log('prediction step timing tests passed');
