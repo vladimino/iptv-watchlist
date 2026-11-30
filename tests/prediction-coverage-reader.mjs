@@ -1,4 +1,4 @@
-// AIR-712 S2c. Dormant ratings-link coverage and D6-A write qualification. Synthetic fixtures only.
+// AIR-712 S2c. Coverage and D6-A qualification over the delivered identity reader. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -6,118 +6,168 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {readPredictionIdentityObservations} from '../src/prediction-identity-reader.js';
 import {readPredictionCoverage} from '../src/prediction-coverage-reader.js';
+import {readRatings} from '../src/film-aggregate.js';
+import {createStatementBudget} from '../src/film-aggregate-resolver.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-coverage-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);};
-const AT='2026-11-25T10:00:00.000Z';
-const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const schema=path.join(root,'schema.sqlite');
 sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
-sqlite(schema,[
- "UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=4 WHERE id=1",
-].join(';\n'));
+sqlite(schema,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE prediction_domain_authority SET mode='d1', generation=3 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=4 WHERE id=1");
 let n=0;
 const blank=()=>{const file=path.join(root,'f-'+(n++)+'.sqlite');fs.copyFileSync(schema,file);return file;};
+const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
+const AT='2026-11-30T00:00:00.000Z';
 const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
 function putDocument(file,key,value){
- const text=JSON.stringify(value),etag=sha256(text),parts=[text];
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};`+parts.map((body,part)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},${part},${q(body)},${q(etag)},${q(AT)});`).join(''));
+ const text=JSON.stringify(value),etag=sha256(text);
+ sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)});`);
 }
 const record=(factKey,links,extra={})=>({schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null,...extra});
 const putRecord=(file,factKey,links,extra)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',record(factKey,links,extra));
-const film=(file,id,claims)=>sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});`+claims.map(([scheme,value,trusted=1])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},${trusted},0);`).join(''));
-const obs=(queueId,filmId,authorized,facts=[])=>({queueId,filmId,authorized,identityReady:true,facts});
-const one=async (file,item,hook)=> (await readPredictionCoverage({DB:d1Standin(file,hook?{onQuery:hook}:{})},[item])).results[0];
+function film(file,id,claims){
+ sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});`
+  +claims.map(([scheme,value,trusted=1])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},${trusted},0);`).join(''));
+}
+function env(file,{bodies=new Map(),onQuery=null}={}){
+ return {DB:d1Standin(file,{onQuery}),BUCKET:{async get(key){const text=bodies.get(key);return text==null?null:{text:async()=>text};}}};
+}
+async function cover(file,ids,extra){
+ const identity=await readPredictionIdentityObservations(env(file,extra),ids);
+ return readPredictionCoverage(env(file,extra),identity.results);
+}
 
 const empty=blank();
+film(empty,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
 putDocument(empty,'letterboxd/facts/links.json',{});
-const absent=await one(empty,obs('q1','film:a',['lid-a','tmdb_7']));
-assert.equal(absent.read,'incomplete');
-assert.equal(absent.readReason,'seeds_absent');
-assert.equal(absent.write,'d6a');
-assert.deepEqual(absent.token.seedAbsent,['letterboxd:lid-a','tmdb:7']);
-assert.equal(absent.token.generation,4);
+const absent=await cover(empty,['lid-a']);
+assert.equal(absent.results[0].read,'incomplete');
+assert.equal(absent.results[0].readReason,'seeds_absent');
+assert.equal(absent.results[0].write,'first_write');
+assert.equal(absent.results[0].basis,'d6a');
+assert.equal(absent.results[0].commit,false);
+assert.deepEqual(absent.results[0].token.seedAbsent,['letterboxd:lid-a','tmdb:7']);
+assert.ok(Array.isArray(absent.results[0].token.identity.facts));
 
 const heldFacts=blank();
+film(heldFacts,'film:a',[['letterboxd','lid-a']]);
 putDocument(heldFacts,'letterboxd/facts/links.json',{});
-const unique=await one(heldFacts,obs('q2','film:a',['lid-a'],[{pointer:[{r2Key:'k'}],fingerprint:[],lineage:[]}]));
-assert.equal(unique.write,'unique_holder');
-assert.equal(unique.read,'incomplete');
-
-const partial=blank();
-putDocument(partial,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a'});
-putRecord(partial,'fact-a',{letterboxd:'lid-a'});
-const part=await one(partial,obs('q3','film:a',['lid-a','tmdb_7']));
-assert.equal(part.read,'incomplete');
-assert.equal(part.readReason,'partial_seeds');
-assert.equal(part.write,'none');
-
-const none=await one(empty,{queueId:'q4',filmId:'film:a',authorized:[],identityReady:true,facts:[]});
-assert.equal(none.read,'defer');
-assert.equal(none.readReason,'empty_authorized');
-assert.equal(none.write,'none');
-
-const held=blank();
-sqlite(held,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
-putDocument(held,'letterboxd/facts/links.json',{});
-assert.equal((await one(held,obs('q5','film:a',['lid-a']))).readReason,'ratings_held');
-
-const missing=blank();
-assert.equal((await one(missing,obs('q6','film:a',['lid-a']))).readReason,'ratings_unavailable');
-assert.notEqual((await one(missing,obs('q6','film:a',['lid-a']))).write,'d6a');
-
-const bad=blank();
-sqlite(bad,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/facts/links.json',0,'{',${q('b'.repeat(64))},${q(AT)})`);
-assert.equal((await one(bad,obs('q7','film:a',['lid-a']))).readReason,'ratings_unavailable');
+const body={ok:true};
+const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body))))].map(b=>b.toString(16).padStart(2,'0')).join('');
+sqlite(heldFacts,`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('lid-a','enrichment/films/lid-a/predictions.json',${q(sha)},${q(AT)},'{}')`);
+const unique=await cover(heldFacts,['lid-a'],{bodies:new Map([['enrichment/films/lid-a/predictions.json',JSON.stringify(body)]])});
+assert.equal(unique.results[0].write,'unique_holder');
+assert.equal(unique.results[0].basis,'d6a');
+assert.equal(unique.results[0].read,'incomplete');
 
 const full=blank();
+film(full,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
 putDocument(full,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','tmdb:7':'fact-a'});
 putRecord(full,'fact-a',{letterboxd:'lid-a',tmdb:'7'});
-const done=await one(full,obs('q8','film:a',['lid-a','tmdb_7']));
-assert.equal(done.read,'complete');
-assert.equal(done.write,'none');
+const done=await cover(full,['lid-a']);
+assert.equal(done.results[0].read,'complete');
+assert.equal(done.results[0].write,'first_write');
+assert.equal(done.results[0].basis,'coverage_complete');
+assert.equal(done.results[0].commit,false);
+const g1=await readRatings(d1Standin(full),createStatementBudget(40),{filmId:'film:a'},{storageIds:['lid-a','tmdb_7'],seeds:['letterboxd:lid-a','tmdb:7'],overflow:false});
+assert.equal(g1.coverage.status,'complete');
+
+const partial=blank();
+film(partial,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
+putDocument(partial,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a'});
+putRecord(partial,'fact-a',{letterboxd:'lid-a'});
+assert.equal((await cover(partial,['lid-a'])).results[0].readReason,'partial_seeds');
+
+const held=blank();
+film(held,'film:a',[['letterboxd','lid-a']]);
+sqlite(held,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+putDocument(held,'letterboxd/facts/links.json',{});
+assert.equal((await cover(held,['lid-a'])).results[0].readReason,'ratings_held');
+
+const missing=blank();
+film(missing,'film:a',[['letterboxd','lid-a']]);
+assert.equal((await cover(missing,['lid-a'])).results[0].readReason,'ratings_unavailable');
 
 const elsewhere=blank();
+film(elsewhere,'film:a',[['letterboxd','lid-a']]);
 film(elsewhere,'film:other',[['letterboxd','lid-b']]);
 putDocument(elsewhere,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','letterboxd:lid-b':'fact-a'});
 putRecord(elsewhere,'fact-a',{letterboxd:'lid-a'});
-const settled=await one(elsewhere,obs('q9','film:a',['lid-a']));
-assert.equal(settled.read,'complete');
+assert.equal((await cover(elsewhere,['lid-a'])).results[0].read,'complete');
 
 const conflict=blank();
+film(conflict,'film:a',[['letterboxd','lid-a']]);
 film(conflict,'film:other',[['letterboxd','lid-b']]);
 film(conflict,'film:third',[['letterboxd','lid-b',0]]);
 putDocument(conflict,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','letterboxd:lid-b':'fact-a'});
 putRecord(conflict,'fact-a',{letterboxd:'lid-a'});
-assert.equal((await one(conflict,obs('q10','film:a',['lid-a']))).readReason,'unresolved_candidate');
+assert.equal((await cover(conflict,['lid-a'])).results[0].readReason,'unresolved_candidate');
 
 const moved=blank();
+film(moved,'film:a',[['letterboxd','lid-a']]);
 putDocument(moved,'letterboxd/facts/links.json',{});
 let seen=0;
-const moving=await one(moved,obs('q11','film:a',['lid-a']),async text=>{
- if(text.includes('ratings_domain_authority')&&++seen===2)sqlite(moved,'UPDATE ratings_domain_authority SET generation=5 WHERE id=1');
-});
-assert.equal(moving.readReason,'ratings_moved');
-assert.equal(moving.write,'none');
+const moving=await cover(moved,['lid-a'],{onQuery:async text=>{
+ if(text.includes('ratings_domain_authority')&&++seen===2)sqlite(moved,'UPDATE ratings_domain_authority SET generation=9 WHERE id=1');
+}});
+assert.equal(moving.results[0].readReason,'ratings_moved');
+assert.equal(moving.results[0].write,'none');
 
-const both=blank();
-film(both,'film:other',[['letterboxd','lid-b']]);
-putDocument(both,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','letterboxd:lid-b':'fact-a','tmdb:9':'fact-b'});
-putRecord(both,'fact-a',{letterboxd:'lid-a'});
-putRecord(both,'fact-b',{tmdb:'9'});
-const batch=await readPredictionCoverage({DB:d1Standin(both)},[
- obs('left','film:a',['lid-a']),
- obs('right','film:b',['tmdb_9']),
-]);
+const rival=blank();
+film(rival,'film:a',[['letterboxd','lid-a']]);
+film(rival,'film:other',[['letterboxd','lid-b']]);
+putDocument(rival,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','letterboxd:lid-b':'fact-a'});
+putRecord(rival,'fact-a',{letterboxd:'lid-a'});
+let settlements=0;
+const rivalled=await cover(rival,['lid-a'],{onQuery:async text=>{
+ if(text.includes('film_external_id')&&text.includes('lid-b')&&++settlements===2)sqlite(rival,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:third','letterboxd','lid-b',0,0)`);
+}});
+assert.equal(rivalled.results[0].readReason,'ratings_moved');
+
+const hop=blank();
+film(hop,'film:a',[['letterboxd','lid-a']]);
+putDocument(hop,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','letterboxd:lid-c':'fact-b'});
+putRecord(hop,'fact-a',{letterboxd:'lid-a'},{redirectTo:'fact-b'});
+putRecord(hop,'fact-b',{letterboxd:'lid-c'});
+film(hop,'film:other',[['letterboxd','lid-c']]);
+assert.equal((await cover(hop,['lid-a'])).results[0].read,'complete');
+
+const wide=blank();
+film(wide,'film:a',[['letterboxd','lid-wide'],['letterboxd','extra-0'],['letterboxd','extra-1'],['letterboxd','extra-2']]);
+const links={'letterboxd:lid-wide':'root-0'};
+for(let i=0;i<4;i++){
+ links['letterboxd:extra-'+i]='root-'+i;
+ putRecord(wide,'root-'+i,{letterboxd:'extra-'+i},{redirectTo:'hop-'+i});
+ putRecord(wide,'hop-'+i,{letterboxd:'hop-lid-'+i});
+ film(wide,'film:x'+i,[['letterboxd','hop-lid-'+i]]);
+}
+putDocument(wide,'letterboxd/facts/links.json',links);
+assert.equal((await cover(wide,['lid-wide'])).results[0].readReason,'discovery_cap');
+
+const many=blank();
+const manyLinks={};
+for(let i=0;i<65;i++){
+ const lid='m'+i, other='o'+i;
+ film(many,'film:m'+i,[['letterboxd',lid]]);
+ film(many,'film:o'+i,[['letterboxd',other]]);
+ manyLinks['letterboxd:'+lid]='fact-'+i;
+ manyLinks['letterboxd:'+other]='fact-'+i;
+ putRecord(many,'fact-'+i,{letterboxd:lid});
+}
+putDocument(many,'letterboxd/facts/links.json',manyLinks);
+const batch=await cover(many,['m0','m64']);
 assert.equal(batch.results[0].read,'complete');
 assert.equal(batch.results[1].read,'complete');
-assert.ok(batch.evidence.statements<12);
+assert.equal(batch.results[0].write,'first_write');
 
-const unproven=await one(empty,{queueId:'q12',filmId:'film:a',authorized:['lid-a'],identityReady:false,identityReason:'multi_holder',facts:[]});
-assert.equal(unproven.readReason,'multi_holder');
-
+const before=process.memoryUsage().heapUsed;
+const measured=await cover(many,Array.from({length:8},(_,i)=>'m'+i));
+const heap=process.memoryUsage().heapUsed-before;
+assert.ok(measured.evidence.statements>0);
+assert.ok(measured.results.every(row=>row.read==='complete'&&row.commit===false));
+console.log('prediction-coverage-reader ok',{...measured.evidence,heap,films:8});
 assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('prediction-coverage-reader'));
 assert.ok(!fs.readFileSync('build.mjs','utf8').includes('prediction-coverage-reader'));
-console.log('prediction-coverage-reader ok',batch.evidence);

@@ -48,7 +48,7 @@ export const LOCALIZATION_SOURCES_MAX=10;
 export const FILM_AGGREGATE_ROUTE='/api/internal/film-aggregate';
 export const LINKS_KEY='letterboxd/facts/links.json';
 export const RECORD_PREFIX='letterboxd/facts/films/';
-const FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
+export const FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/,TMDB=/^[1-9]\d{0,11}$/;
 
 export const digestOf=value=>'sha256:'+sha256Hex(JSON.stringify(value));
@@ -146,7 +146,7 @@ const SETTLEMENT_COLUMNS="(SELECT json_group_array(json_array(film_id,scheme,val
  +'(SELECT json_group_array(json_array(seq,kind,movie_id,supersedes_seq)) FROM (SELECT seq,kind,movie_id,supersedes_seq FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each(?)) LIMIT ?)) AS retired';
 export const SETTLEMENT_SQL='SELECT '+SETTLEMENT_COLUMNS;
 // The after-statement of the ratings sections: the marker, the etag of every document read (part 0), the ratings_view rows and the settlement rows.
-const RATINGS_AFTER_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
+export const RATINGS_AFTER_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
  +'(SELECT json_group_array(json_array(key,etag)) FROM ratings_document WHERE part=0 AND key IN (SELECT value FROM json_each(?))) AS etags,'
  +'(SELECT json_group_array(json_array(alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at)) FROM ratings_view WHERE alias_id IN (SELECT value FROM json_each(?))) AS view,'
  +SETTLEMENT_COLUMNS;
