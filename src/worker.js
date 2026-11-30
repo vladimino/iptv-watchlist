@@ -732,21 +732,57 @@ async function catalogFilmRoute(env,tmdbId){
  });
  // The forecast, the fingerprint and the owner's facts of exactly the two verified spellings come from the D1 domains that own them while those are d1 and open, whether or not the R2 view index holds the
  // keys (the index is only the seed and the fallback of a domain that is not d1). Two bounded reads per domain, nothing written; an unreadable domain is a 503, never a stale mirror.
+ // AIR-649 stays inert on a deployed Worker: `catalogFilmAggregateConsumer` is a test seam, unset in production, until a separate owner GO.
+ // The seam does not skip the prediction and ratings reads until Film/Person is open and the aggregate schema answered. Below open, and when the schema is absent, the page stays the legacy read, including its 503.
+ const aggregateSeam=globalThis.catalogFilmAggregateConsumer===true&&typeof FilmReadinessComposition!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined';
+ let aggregate=null,aggregateActive=false,aggregateFailed=false;
+ if(aggregateSeam){
+  try{
+   if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
+    const reader=typeof FilmReadinessBinding!=='undefined'&&typeof FilmReadinessBinding.workerPredictionReader==='function'?FilmReadinessBinding.workerPredictionReader():null;
+    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,reader?{predictionReader:reader}:{});
+    aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
+    aggregateActive=true;
+   }
+  }catch(error){
+   let current=error;
+   let schemaMissing=false;
+   for(let depth=0;depth<6&&current;depth++){
+    if(/no such table|no such column/i.test(String(current.message||''))){schemaMissing=true;break;}
+    current=current.cause;
+   }
+   if(!schemaMissing)aggregateFailed=true;
+  }
+ }
  let facts;
  try{
   const keys=[...new Set(['tmdb_'+tmdbId,alias].filter(Boolean))];
   facts=Object.fromEntries(keys.map(key=>[key,index?.[key]||{}]));
-  if(typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
-  if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
+  if(!aggregateActive){
+   if(typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
+   if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
+  }
  }catch(error){
   const code=String(error?.code||'');
   if(code.startsWith('prediction_')||code.startsWith('ratings_'))return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
   throw error;
  }
- const page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
+ let responseRunId=runId;
+ let page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
+ if(aggregateActive){
+  page=aggregate?CatalogFilmAggregate.applyProvedFacts(page,aggregate,{profile,freshness:freshness||{indexed:()=>false}}):CatalogFilmAggregate.withholdUnproved(page);
+  if(page.showsFromAggregate){
+   const life=catalogLifecycle(page.shows,page.runtime,now);
+   const future=life.shows.filter(show=>Number(show.start)>now);
+   if(page.aggregateProgrammeRunId)responseRunId=page.aggregateProgrammeRunId;
+   page={...page,...life,nextStart:future.length?Number(future[0].start):null};
+  }
+  delete page.showsFromAggregate;
+  delete page.aggregateProgrammeRunId;
+ }else if(aggregateFailed){degraded.push('aggregate');page=CatalogFilmAggregate.withholdUnproved(page);}
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
- return json({status:'found',programmeRunId:runId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),film:page});
+ return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
