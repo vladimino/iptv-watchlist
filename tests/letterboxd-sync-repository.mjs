@@ -113,8 +113,8 @@ const slotRows=(f,key)=>f.db.sql("SELECT watchlist_outcome,status FROM letterbox
 {
  const f=open(),b=bucket(),wf=workflow(),env={DB:f.db,BUCKET:b,LETTERBOXD_WORKFLOW:wf};
  const NOW0=T('2026-11-21T09:39:00Z');
- const effectsPort=async()=>{const row=f.db.sql("SELECT version, effects_drained_version AS drainedVersion, (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done') AS pending FROM watchlist_current WHERE id=1")[0];
-  return {drained:row.drainedVersion===row.version&&row.pending===0,pending:row.pending,version:row.version,drainedVersion:row.drainedVersion,guard:["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND effects_drained_version=version)=1 AND (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done')=0 THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",[row.version]]};};
+ const effectsPort=async()=>{const row=f.db.sql("SELECT version, effects_drained_version AS drainedVersion, (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done' AND effect<>'discovery_handoff') AS pending FROM watchlist_current WHERE id=1")[0];
+  return {drained:row.drainedVersion===row.version&&row.pending===0,pending:row.pending,version:row.version,drainedVersion:row.drainedVersion,guard:["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND effects_drained_version=version)=1 AND (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done' AND effect<>'discovery_handoff')=0 THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",[row.version]]};};
  const ports={...GOOD,effects:effectsPort};
  await Sync.switchMode(env,{action:'close_admission',target:'cloudflare'},ports,NOW0);await Sync.switchMode(env,{action:'complete'},ports,NOW0);
  // a slot with real guards: scanGuard on promotions, the scan gate on the phase

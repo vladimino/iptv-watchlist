@@ -84,7 +84,7 @@ export async function verifyCurrent(binding,state){
 // Mirror delivery, Events and pending identity admission are NOT part of this check. -> null | {drainedVersion,version,pending}
 export async function effectsPending(binding,state){
  const p=state.pointer;
- const pending=Number((await one(binding,"SELECT COUNT(*) AS n FROM watchlist_effect WHERE status<>'done'"))?.n);
+ const pending=Number((await one(binding,"SELECT COUNT(*) AS n FROM watchlist_effect WHERE status<>'done' AND effect<>'discovery_handoff'"))?.n);
  if(Number(p.effects_drained_version)===Number(p.version)&&pending===0)return null;
  return {drainedVersion:Number(p.effects_drained_version),version:Number(p.version),pending};
 }

@@ -13,6 +13,7 @@
 //   release-rolled-back  epg/held G -> epg/open G   the EPG owns the Watchlist again; backing out of nothing else is checked (the EPG may have published its own list since)
 // The rollback export itself writes the published generation through the EPG writer path (`PublishedEpg.saveWatchlist`, a staged commit compare-and-swapped on the EPG generation); it is not a marker transition.
 import {livenessGuard} from './watchlist-bootstrap.js';
+import {ORDINARY_UNDONE} from './watchlist-d1.js';
 
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
 const FENCE='UPDATE watchlist_cas SET ok=changes() WHERE id=1';
@@ -42,7 +43,7 @@ function buildParts(needs,from,generation,facts){
   // The pointer is the pinned one (same revision: nothing moved it) and its snapshot still has every member. The forward path pins the bootstrap import: version 1 with its effects drained.
   // The rollback path pins the current snapshot AND requires its durable causal effects to be done (below): once the writer is closed and the authority is `epg`, nothing could drain them.
   parts.push(["(SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND snapshot_id=? AND list_sha256=? AND film_count=? AND revision=?"+(need('snapshotImport')||need('snapshotCurrent')?' AND effects_drained_version=version':'')+")=1 AND (SELECT COUNT(*) FROM watchlist_member WHERE snapshot_id=?)=? AND (SELECT COUNT(*) FROM watchlist_snapshot WHERE snapshot_id=? AND version=? AND list_sha256=? AND film_count=?)=1",[snap.version,snap.snapshotId,snap.sha256,snap.count,snap.revision,snap.snapshotId,snap.count,snap.snapshotId,snap.version,snap.sha256,snap.count]]);
-  if(need('snapshotCurrent'))parts.push(["(SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done')=0",[]]);
+  if(need('snapshotCurrent'))parts.push(["(SELECT COUNT(*) FROM watchlist_effect WHERE "+ORDINARY_UNDONE+")=0",[]]);
   if(need('snapshotImport')){
    if(snap.version!==1)throw new Error('cutover_snapshot');
    // The import-only row invariants, at commit time: one staging receipt of the import, one snapshot, exactly the pinned members, and NO change, effect or pending-admission row. A scan journal
