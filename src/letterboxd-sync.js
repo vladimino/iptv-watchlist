@@ -170,6 +170,17 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt, pub = nul
     watchlist: {at: watchlistAt, payload: fitPayload({type: 'watchlist', slot: slot.key, status: WATCHLIST_STATUS[wOutcome] || 'error', outcome: wOutcome, at: watchlistAt, snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, total: watchlist?.total ?? null, baseline: watchlist?.baseline === true, added, removed, addedCount, removedCount, reason: watchlist?.reason ? String(watchlist.reason).slice(0, 60) : null})}
   };
 }
+async function readSlotPub(env, slotKey) {
+  const db = dbOf(env);
+  if (!db) throw Object.assign(new Error('d1 unavailable'), {code: 'd1_unavailable'});
+  try {
+    const mode = await db.prepare('SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key = ?').bind(slotKey).first();
+    return Number(mode?.mode) === 2 ? 2 : null;
+  } catch (error) {
+    if (/no such column/i.test(String(error?.message || error))) return null;
+    throw classifyStorage(error);
+  }
+}
 function withSlotPub(payloads, pub) {
   if (pub !== 2) return payloads;
   return {ratings: {...payloads.ratings, payload: {...payloads.ratings.payload, pub: 2}}, watchlist: {...payloads.watchlist, payload: {...payloads.watchlist.payload, pub: 2}}};
@@ -229,8 +240,7 @@ export function continuationGate(initial, facts, effects) {
 async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now}) {
   if (!TERMINAL.includes(status)) throw new Error('not terminal');
   const closedAt = iso(now);
-  let slotPub = null;
-  try { const mode = await first(env, 'SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key = ?', slot.key); slotPub = Number(mode?.mode) === 2 ? 2 : null; } catch { slotPub = null; }
+  const slotPub = await readSlotPub(env, slot.key);
   const payloads = withSlotPub(slotEventPayloads(slot, {ratings, watchlist, closedAt}), slotPub);
   const writeId = uuid();
   const db = dbOf(env);
@@ -288,8 +298,7 @@ export async function slotEventRef(env, slotKey, sourceRunId = null) {
   const at = row?.event_at || row?.phase_at;
   if (!at || !Number.isFinite(Date.parse(at))) return null;
   const id = slotEventKey(slotKey, 'watchlist');
-  let pub = null;
-  try { const mode = await first(env, 'SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key = ?', slotKey); pub = Number(mode?.mode) === 2 ? 2 : null; } catch { pub = null; }
+  const pub = await readSlotPub(env, slotKey);
   return {eventKey: pub === 2 ? 'events/pub/' + id + '.json' : eventObjectKey(at, id), sourceRunId, at};
 }
 

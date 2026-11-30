@@ -47,11 +47,41 @@ const again=await Publication.indexPublishedEvent(env,event);
 assert.equal(again.seq,row.seq);
 assert.equal(objects.size,1);
 
-let puts=0;
-const losing={
- DB:{prepare(){return {bind(){return {async run(){puts++;if(puts===1)return {success:true};throw new Error('lost');},async first(){return null;}};}};}},
+const lostEvent={...event,id:'epg-lost'};
+await env.BUCKET.put(Publication.eventObjectKey(lostEvent),JSON.stringify(lostEvent),{onlyIf:{etagDoesNotMatch:'*'}});
+let lostReads=0;
+const base=env.DB;
+const lostDb={
+ prepare(sql){
+  const statement=base.prepare(sql);
+  return {bind(...args){
+   const bound=statement.bind(...args);
+   return {
+    run:()=>bound.run(),
+    first:async()=>{
+     if(sql.includes('event_publication')&&lostReads++===0)throw new Error('lost reply');
+     return bound.first();
+    },
+   };
+  }};
+ },
 };
-await assert.rejects(()=>Publication.indexPublishedEvent(losing,event),error=>error.code==='event_publication_not_read_back');
+await assert.rejects(()=>Publication.indexPublishedEvent({DB:lostDb,BUCKET:bucket},lostEvent),error=>error.code==='event_publication_unavailable');
+const recovered=await Publication.indexPublishedEvent({DB:lostDb,BUCKET:bucket},lostEvent);
+const reread=await Publication.readPublicationRow(env,lostEvent.id);
+assert.equal(recovered.seq,reread.seq);
+assert.equal(recovered.occurred_at,at);
+
+const clash={...event,id:'clash',type:'epg'};
+await env.BUCKET.put(Publication.eventObjectKey(clash),JSON.stringify(clash));
+await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('clash','ratings','2026-11-29T12:26:58.000Z','2026-11-29T12:26:58.000Z','events/pub/clash.json')").run();
+const before=await Publication.readPublicationRow(env,'clash');
+await assert.rejects(()=>Publication.indexPublishedEvent(env,clash),error=>error.code==='event_publication_identity');
+const after=await Publication.readPublicationRow(env,'clash');
+assert.equal(after.seq,before.seq);
+assert.equal(after.type,'ratings');
+assert.equal(await Publication.publicationReady(env,clash),false);
+assert.equal(await Publication.publicationReady(env,{...event,pub:undefined}),true);
 assert.equal(await Publication.indexPublishedEvent(env,{...event,pub:undefined}),null);
 
-console.log('AIR-716 publication writer: flag off, intervals, stable key, readback, lost reply');
+console.log('AIR-716 publication writer: flag off, intervals, stable key, readback, lost reply, identity');

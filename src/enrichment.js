@@ -85,8 +85,9 @@ async function ensureTasteProfileEvent(env,current){
  try{
   const existing=await loadJSON(env,removalEventKey(event));
   if(existing){
+   if(existing.type!=='taste_profile'||existing.id!==event.id||existing.toVersion!==event.toVersion)return {recorded:false};
    if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await indexPublishedEvent(env,event);
-   return existing.type==='taste_profile'&&existing.id===event.id&&existing.toVersion===event.toVersion?{recorded:true}:{recorded:false};
+   return {recorded:true};
   }
   await writeEvent(env,event);
   const stored=await loadJSON(env,removalEventKey(event));
@@ -1085,7 +1086,7 @@ async function auxFlushRow(env,aux,row){
  if(!row)return false;
  if(row.compacted||row.state==='delivered'||row.state==='superseded')return true;
  for(let attempt=0;attempt<3;attempt++){
-  try{await writeEvent(env,row.event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
+  try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
  return false;
 }

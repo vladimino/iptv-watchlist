@@ -318,7 +318,7 @@ export async function deliverTicks(env,{nowMs=Date.now(),limit=DELIVERY_MAX}={})
  const handle=db(env);
  const now=new Date(nowMs).toISOString(),cap=Math.max(1,Math.min(DELIVERY_MAX,Number(limit)||DELIVERY_MAX));
  let rows;
- const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(typeof readPublicationSchema==='function'&&await readPublicationSchema(env).then(schema=>schema==='active').catch(()=>false)?",pub_mode":"");
+ const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(typeof readPublicationSchema==='function'&&await readPublicationSchema(env)==='active'?",pub_mode":"");
  try{rows=await many(handle,"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL ORDER BY finished_at LIMIT ?",[cap*4]);}
  catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);}
  // the retry schedule is the attempt counter: a row is due one hour after its end for each failed attempt

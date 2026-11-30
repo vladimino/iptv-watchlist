@@ -121,12 +121,36 @@ export const PUBLICATION_INSERT="INSERT INTO event_publication (id, type, occurr
 export const PUBLICATION_READBACK="SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE id=?";
 
 // The row read back is the only proof of publication. There is no caller clock: published_at is the database statement time.
+function publishedOccurred(value){
+ const text=String(value??'');
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text))return text;
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text))return text.slice(0,19)+'.000Z';
+ return null;
+}
+function publicationMatches(row,{id,type,occurredAt,payloadKey}){
+ const occurred=publishedOccurred(occurredAt);
+ return !!row&&String(row.id)===String(id)&&String(row.type)===String(type)&&row.payload_key===payloadKey&&row.occurred_at===occurred;
+}
+export async function readPublicationRow(env,id){
+ let row;
+ try{row=await env.DB.prepare(PUBLICATION_READBACK).bind(id).first();}
+ catch{throw publicationFault('event_publication_unavailable');}
+ return row??null;
+}
 export async function recordPublication(env,{id,type,occurredAt,payloadKey}){
  const occurred=[occurredAt,occurredAt,occurredAt,occurredAt,occurredAt,occurredAt,occurredAt];
  await env.DB.prepare(PUBLICATION_INSERT).bind(id,type,...occurred,payloadKey).run();
- const row=await env.DB.prepare(PUBLICATION_READBACK).bind(id).first();
+ const row=await readPublicationRow(env,id);
  if(!row)throw publicationFault('event_publication_not_read_back');
+ if(!publicationMatches(row,{id,type,occurredAt,payloadKey}))throw publicationFault('event_publication_identity');
  return row;
+}
+export async function publicationReady(env,event){
+ if(Number(event?.pub)!==2)return true;
+ const payloadKey=eventObjectKey(event);
+ if(!payloadKey)return false;
+ const row=await readPublicationRow(env,event.id);
+ return publicationMatches(row,{id:event.id,type:event.type,occurredAt:event.at,payloadKey});
 }
 
 // AIR-716. `EVENTS_PUBLICATION` admits every type except Discovery. Discovery's mode is the append-only hour-interval list in the
@@ -184,6 +208,12 @@ export async function indexPublishedEvent(env,event){
  if(Number(event?.pub)!==2)return null;
  const payloadKey=eventObjectKey(event);
  if(!payloadKey)throw publicationFault('event_publication_identity');
+ if(env?.BUCKET){
+  const object=await env.BUCKET.get(payloadKey);
+  if(!object)throw publicationFault('event_publication_identity');
+  let stored;try{stored=await object.json();}catch{throw publicationFault('event_payload_unreadable');}
+  if(!stored||String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type)||Number(stored.pub)!==2)throw publicationFault('event_publication_identity');
+ }
  return recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey});
 }
 

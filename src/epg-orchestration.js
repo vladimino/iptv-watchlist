@@ -337,7 +337,9 @@ function frozenDay(run){
   const event=(run.events||[]).find(item=>item?.type==='watchlist');
   const key=watchlistEventKey(event);
   if(!key)return false;
-  return !(await loadJSON(fe,key));
+  if(!(await loadJSON(fe,key)))return true;
+  if(Number(event.pub)===2&&typeof publicationReady==='function')return !(await publicationReady(fe,event));
+  return false;
  }
  // AIR-525: a Ratings hand-over still owed by a complete run (removal references or lookups not yet handed to the ratings queue, or a
  // ratings attempt still open). The `/api/sync/epg` continuation of the same run hands them over (idempotently, under the current
