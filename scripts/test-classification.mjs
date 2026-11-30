@@ -1864,6 +1864,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
  },
+ "prediction-coverage-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."
+ },
  "prediction-identity-reader.mjs": {
   "suite": "core",
   "note": "AIR-712 S2b: dormant identity and holder read binding. No coverage, runner call or commit fence."
