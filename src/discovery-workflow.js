@@ -656,7 +656,9 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
      await settleWorkflowIfOwner(env,instanceId,{phase:'stopped',reason:failure.quarantined?'recovery_exhausted':failure.reason,programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
      return {started:false,reason:failure.quarantined?'recovery_exhausted':'recovery_waiting',programmeRunId,instanceId,series,dueAt:failure.dueAt};
     }
-    return {started:false,uncertain:true,reason:'start_uncertain',programmeRunId,instanceId,series};
+    const failure=workflowFailure(recovery,'start_uncertain',Date.now());
+    await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+    return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
    }
    const failure=workflowFailure(recovery,'start_uncertain',Date.now());
    await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
