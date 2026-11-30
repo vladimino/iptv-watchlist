@@ -2218,6 +2218,34 @@ export async function readContinuation(env){
  if(row?.payload_json){try{record=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}}
  return {handled:true,record,etag:'d1:'+Number(row?.revision||0)};
 }
+// ADR 0232 decision 5. One batch admits a captured handoff: both selected revisions, the published programme triple,
+// an eligible terminal owner, no live lease, the existing window and priority guards, and capture with demand.
+// A continuation that is interrupted or waiting out a backoff is not eligible, so a complete owner cannot erase it.
+const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'')<>'interrupted' AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted') AND json_extract(payload_json,'$.retryAt') IS NULL AND json_extract(payload_json,'$.reason') IN ('complete','backlog_empty','watchlist_admission')";
+const REARM_WORKFLOW_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.phase')='stopped' AND json_extract(payload_json,'$.reason') IN ('complete','backlog_empty')";
+const REARM_DEMAND_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>?) AND EXISTS (SELECT 1 FROM watchlist_discovery_wake WHERE id=1 AND mode='capture') AND (EXISTS (SELECT 1 FROM watchlist_current c JOIN watchlist_discovery_watermark w ON w.id=1 WHERE c.id=1 AND c.version>w.version) OR EXISTS (SELECT 1 FROM watchlist_effect WHERE effect='discovery_handoff' AND status<>'done') OR EXISTS (SELECT 1 FROM watchlist_discovery_ack WHERE state='pending' AND due_at<=?))";
+export async function rearmWatchlistDiscovery(env,{programmeRunId,continuationEtag,workflowEtag,continuationRecord,workflowRecord,now}={}){
+ const gate=await readAuthority(env);
+ if(!gate.ready)return {handled:false,saved:false};
+ const continuationRevision=continuationEtag==null?NaN:String(continuationEtag).startsWith('d1:')?Number(String(continuationEtag).slice(3)):NaN;
+ const workflowRevision=workflowEtag==null?NaN:String(workflowEtag).startsWith('d1:workflow:')?Number(String(workflowEtag).slice('d1:workflow:'.length)):NaN;
+ if(!programmeRunId||!Number.isInteger(continuationRevision)||!Number.isInteger(workflowRevision)||!continuationRecord||!workflowRecord)return {handled:true,saved:false};
+ const at=Number.isFinite(now)?now:nowMs();
+ const bounds=admissionBounds(at);
+ const gatePriority=priorityGuard(gate,bounds,programmeRunId,null);
+ try{
+  await commit(database(env),[
+   [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${REARM_WORKFLOW_SQL}`,[workflowRecord.instanceId??null,programmeRunId,Number.isInteger(workflowRecord.series)?workflowRecord.series:null,JSON.stringify(workflowRecord),workflowRevision,programmeRunId,programmeRunId]],
+   [`UPDATE discovery_continuation SET programme_run_id=?, payload_json=?, revision=revision+1 WHERE ${REARM_CONTINUATION_SQL} AND changes()=1`,[programmeRunId,JSON.stringify(continuationRecord),continuationRevision,programmeRunId,programmeRunId]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+REARM_DEMAND_SQL+windowHeldGuard(gate,at)[0]+gatePriority[0],[gate.generation,programmeRunId,programmeRunId,programmeRunId,at,new Date(at).toISOString(),...windowHeldGuard(gate,at)[1],...gatePriority[1]]],
+   [FENCE_SQL,[]],
+  ]);
+ }catch(error){
+  if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
+  throw error;
+ }
+ return {handled:true,saved:true};
+}
 export async function writeContinuation(env,record,etag){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};

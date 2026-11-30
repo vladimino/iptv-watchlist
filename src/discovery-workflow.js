@@ -628,6 +628,24 @@ async function workflowInstanceStatus(binding,id){
   return /not found|does not exist|unknown instance/i.test(String(e?.message||''))?'absent':'unknown';
  }
 }
+// The admission batch already stored this starting owner. Create or attach that id, then settle it.
+// A lost settle leaves the admitted record in place; it does not write the continuation again.
+async function attachAdmittedInstance(env,programmeRunId,series,instanceId,recovery){
+ const binding=env.DISCOVERY_WORKFLOW;
+ try{
+  await binding.create({id:instanceId,params:{programmeRunId,series}});
+  const settled=await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'started',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
+  return {started:true,attached:false,reason:settled.saved?'started':'admitted',programmeRunId,instanceId,series};
+ }catch(error){
+  if(workflowCreateError(error)==='exists'){
+   const settled=await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'attached',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
+   return {started:true,attached:true,reason:settled.saved?'attached':'admitted',programmeRunId,instanceId,series};
+  }
+  const failure=workflowFailure(recovery,'start_uncertain',Date.now());
+  await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+  return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
+ }
+}
 async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous){
  const binding=env.DISCOVERY_WORKFLOW;
  const same=previous?.instanceId===instanceId;

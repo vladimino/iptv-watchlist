@@ -24,5 +24,7 @@ assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'uncertai
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'uncertain',recovery:{dueAt:later,quarantined:false}}}).reason,'recovery_waiting');
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,reason:'stale_generation'}}).reason,'owner_unreadable');
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,reason:'recovery_exhausted'}}).reason,'recovery_exhausted');
+assert.equal(classifyWatchlistWake({...base,continuation:{...continuation,stage:'interrupted',reason:'interrupted'}}).reason,'continuation_guard');
+assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'starting',series:5,instanceId:'discovery_prog-1_5'}}).action,'attach');
 assert.equal(classifyWatchlistWake({...base,watermark:3,current:2}).action,'fail_closed');
 assert.equal(classifyWatchlistWake({...base,nextDue:'not-a-time',sourceAhead:false,pendingHandoff:false,watermark:2,current:2}).action,'fail_closed');
