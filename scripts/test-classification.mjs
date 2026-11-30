@@ -225,6 +225,9 @@ export const FILES={
  "d1-migration-window-production.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v56.mjs": {
+  "suite": "core"
+ },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
