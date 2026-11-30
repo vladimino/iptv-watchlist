@@ -926,6 +926,9 @@ export const FILES={
  "watchlist-discovery-handoff.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-intent.mjs": {
+  "suite": "core"
+ },
  "watchlist-membership-0037-production.mjs": {
   "suite": "core"
  },

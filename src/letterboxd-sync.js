@@ -763,6 +763,7 @@ export async function run(env, payload, step, hooks = {}) {
     if (adm.slot.closedAt) return {closed: true, again: true};
     const status = [ratings.outcome, watchlist.outcome].includes('interrupted') ? 'interrupted' : (ratings.outcome === 'error' && ['error', 'unavailable'].includes(watchlist.outcome)) ? 'error' : 'finished';
     const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist: watchlistFinal, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
+    if (result.closed === true && typeof ensureWatchlistDiscovery === 'function') await ensureWatchlistDiscovery(env, now()).catch(() => null);
     return {closed: result.closed === true, status, reason: result.reason};
   });
   // Delivery follows the close but never gates it: a pending Event is delivered by this call, by a later run or by `ensure`.

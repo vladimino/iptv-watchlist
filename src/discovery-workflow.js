@@ -869,7 +869,12 @@ async function reconcileDiscoveryRecovery(env,options={}){
     else{
      plan={...fastRecoveryPlan(record,now),kind:'recovery'};
      delegate=plan.action==='delegate';
-     if(plan.action==='noop'){
+     if(plan.action==='noop'&&plan.reason==='stopped'&&typeof readWatchlistWakeFacts==='function'){
+      const demand=await readWatchlistWakeFacts(env,now);
+      if(demand?.action==='rearm'||demand?.action==='reconcile'){delegate=true;plan={...plan,action:'delegate',reason:demand.reason};}
+      else if(demand?.action==='fail_closed')outcome={started:false,reason:'watchlist_unreadable',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId};
+     }
+     if(!outcome&&plan.action==='noop'){
       outcome={started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
@@ -881,7 +886,8 @@ async function reconcileDiscoveryRecovery(env,options={}){
    }
   }
   if(delegate){
-   const handed=await reconcileDiscoveryWorkflowAttempt(env,{scheduled:false,now});
+   const watchlistWake=plan.reason==='source_ahead'||plan.reason==='due_retry'||plan.reason==='lost_create';
+   const handed=watchlistWake&&typeof ensureWatchlistDiscovery==='function'?await ensureWatchlistDiscovery(env,now):await reconcileDiscoveryWorkflowAttempt(env,{scheduled:false,now});
    const observed=recoveryObservation(plan.action==='liveness'?{kind:'recovery',dueAt:null}:plan,handed||{},Date.now());
    outcome={...handed,fast:true,...(observed?{recovery:observed}:{})};
   }
