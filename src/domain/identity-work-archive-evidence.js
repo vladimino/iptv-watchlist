@@ -9,21 +9,20 @@ const movieOf = row => row.subjectKind === 'tmdb_movie' ? String(row.subjectValu
 const shortOf = row => row.subjectKind === 'letterboxd_short_code' ? String(row.subjectValue) : row.objectKind === 'letterboxd_short_code' ? String(row.objectValue) : '';
 
 function shape(row, archive, code) {
-  if (!row || row.relation !== 'same_work' || row.route !== 'letterboxd_rated_archive' || row.method !== 'page_check') return false;
+  if (!row || row.relation !== 'same_work' || row.route !== 'letterboxd_rated_archive' || row.method !== 'page_check' || row.polarity !== 'asserts') return false;
   if (row.sourceScope !== archive || row.origin !== 'live') return false;
-  if (row.polarity !== 'asserts' && row.polarity !== 'refutes') return false;
   const movie = movieOf(row);
   const short = shortOf(row);
   return short === code && TYPED.test(movie);
 }
 
-// A later scoped refutes with a greater known source_order withdraws the asserts. Unknown order does not prove a withdrawal.
+// A scoped refutes names the asserts by evidence key, whatever route wrote the refutes.
+// source_order is comparable only when both sides have one. A page check has none, so the withdrawal stays unresolved: it neither confirms nor contradicts.
 function withdrawn(row, refutes) {
-  const hits = refutes.filter(item => item.scopeEvidenceKey && item.scopeEvidenceKey === row.evidenceKey);
+  const hits = refutes.filter(item => item && item.polarity === 'refutes' && item.scopeEvidenceKey === row.evidenceKey);
   if (!hits.length) return 'no';
   if (row.sourceOrder == null || hits.some(item => item.sourceOrder == null)) return 'unresolved';
-  const later = hits.some(item => item.sourceOrder > row.sourceOrder);
-  return later ? 'yes' : 'no';
+  return hits.some(item => item.sourceOrder > row.sourceOrder) ? 'yes' : 'no';
 }
 
 function linkOf(row, resolved) {
@@ -47,8 +46,8 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
   }
   const rows = Array.isArray(evidence) ? evidence : [];
   for (const row of rows) if (row && row.origin === 'reconstruction' && row.route === 'letterboxd_rated_archive' && row.sourceScope === archive && shortOf(row) === code) coverage.reconstructedExcluded = true;
-  const asserts = rows.filter(row => shape(row, archive, code) && row.polarity === 'asserts');
-  const refutes = rows.filter(row => shape(row, archive, code) && row.polarity === 'refutes');
+  const asserts = rows.filter(row => shape(row, archive, code));
+  const refutes = rows.filter(row => row && row.polarity === 'refutes' && row.scopeEvidenceKey);
   const links = new Map();
   for (const row of asserts) {
     const state = withdrawn(row, refutes);
@@ -65,7 +64,7 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
     const link = distinct[0];
     if (stored) {
       const admitted = resolved ? resolved.get(stored.filmId) : null;
-      if (!admitted || admitted.status === 'unreadable') return byAdmission();
+      if (!admitted || admitted.status === 'unreadable' || admitted.status === 'none') return byAdmission();
       const sameFilm = admitted.status === 'film' && admitted.filmId === link.filmId;
       const sameMovie = link.tmdb === stored.tmdb;
       if (sameFilm && sameMovie) return byAdmission();
