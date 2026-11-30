@@ -8,7 +8,9 @@ On 30 November 2026 the published programme run `c9e2365f-0e41-465f-b301-98f41bc
 
 ## What changed
 
-`discoveryReportQueue` names a paused `interrupted` continuation of the same generation (`reason: interrupted`) without treating the queue as empty and without scanning the ledger. `discoveryReportState` maps a reconcile `stopped` with that reading, a non-terminal executor stop and no `recovery.dueAt` to `status: interrupted`. A scheduled recovery stays `waiting` or `stalled`. A terminal stop and a proven empty queue stay `idle` or `empty`. `remaining: null` stays null.
+`discoveryReportQueue` names a paused `interrupted` continuation of the same generation (`reason: interrupted`) without treating the queue as empty and without scanning the ledger. `discoveryReportState` maps a reconcile `stopped` with that reading, or an executor stop whose own reason is `interrupted`, when the stop is not terminal and no `recovery.dueAt` is scheduled, to `status: interrupted`. A scheduled recovery stays `waiting` or `stalled`. A terminal stop and a proven empty queue stay `idle` or `empty`. A stopped hour with no continuation, a foreign continuation or an unreadable queue, and no terminal reason, is `blocked` / `unknown`, not `idle`. `remaining: null` stays null.
+
+A close that read the queue and then failed to persist the report keeps that confirmed status on the `report_failed` notice. A close that never read the queue does not invent an interruption. When the journal also refuses the notice, `interrupted` is stored as a six-element tuple in `events/discovery-report-faults-v3.json`. The Worker before this change decodes only four- and five-element tuples and rewrites the two older ledger objects without tuples it cannot decode, so this status does not share those objects. A rollback leaves the third object in place.
 
 The Events card, badge, result filter and toast use that stored status. Useful deltas stay on the card. Already stored `idle` events are not rewritten.
 
