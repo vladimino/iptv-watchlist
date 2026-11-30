@@ -15,6 +15,10 @@
 - `deliverDiscoveryReportFaults` is exercised. An event-object put failure and a later `event_publication` insert failure each leave both ledger tuples in place and insert no index row. The following call stores `pub: 2` at `events/pub/` for the v4 hour `T04` and the v5 hour `T03` and reads both rows back. An already rated watchlist pub payload whose index insert fails stays unresolved and is not rewritten; the next call inserts the matching row and resolves the reference. A pub payload that is already rated but has no `pub: 2` is refused without a write. A legacy key whose stored object has `pub: 2` is refused before the compare-and-swap.
 - Not exercised here: mode-2 fault, acknowledgement and retry for EPG, Started, Letterboxd slot, canonical producer, catalog tick, prediction batch_v2, posters and taste profile. Those writers call `commitPublishedPayload` on the pub path. A production database is not used.
 
+## S1
+
+`tests/event-publication-s1.mjs` calls `writeEvent` for an EPG event, a Watchlist event and a Started event, `LetterboxdRatings.reconcileEvent`, and `deliverEvents` for one pending slot ratings row. Each is `pub: 2`. The first `event_publication` insert throws. No index row is stored, the ratings pending list and the slot row stay owed, and the payload is not treated as delivered. The next call inserts one row at `events/pub/<id>.json` and a repeat keeps the same `seq`. A second type for the EPG id is refused and the stored payload stays `epg`. With the flag `off`, an EPG event stays off the pub key and inserts no row.
+
 ## Not claimed
 
 Production still has no publication index applied and the flag is not set. This note does not claim a production cutover. The writer stays inert: absent, empty and `off` do not admit, and this checkout does not set the flag or apply migration 0057. `npm ci` on the executor machine needs `--ignore-scripts` because `core.hooksPath` is already set, so the repository hooks were not installed there. The suite and the build were run on that checkout anyway.
