@@ -24,7 +24,6 @@ export const ALL_EFFECTS=[...EFFECTS,MEMBERSHIP_EFFECT];
 // ADR 0232: one retention row per promotion that changed membership. It is not an ordinary effect. Absent table or mode off writes nothing.
 export const HANDOFF_EFFECT='discovery_handoff';
 const ORDINARY_PENDING="status='pending' AND effect<>'"+HANDOFF_EFFECT+"'";
-export const ORDINARY_UNDONE="status<>'done' AND effect<>'"+HANDOFF_EFFECT+"'";
 export const LIMITS={inChunk:90,stageBatch:50,maxFilms:5000,keepSnapshots:8,stagingGuardMs:30*60000,gcBatch:200,pendingCap:500,staleMs:24*3600000,textChars:500,pruneBatch:200};
 // The marker read also proves the singleton fence row exists: without it the domain is closed.
 const MARKER_SQL='SELECT mode, generation, writes, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas FROM watchlist_authority WHERE id=1';
@@ -327,16 +326,25 @@ export const pointerGuard=pin=>[GUARD("CASE WHEN (SELECT COUNT(*) FROM watchlist
 // `scan` = {scanId, observedAt, runId?, slotKey?, completedAt?}; `ctx` = {now?, guards?, attemptId?, snapshotId?}. `films` = the ordered list of the scan.
 // -> {ok:true,outcome:'committed',version,snapshotId,added,removed} | {ok:true,outcome:'no_change',version}
 //  | {ok:false,reason:'closed'|'writes_held'|'shape'|'effects_pending'|'conflict'|'indeterminate'|'unavailable'|'admission_ledger_full'|'malformed'}
+const WAKE_OBJECTS=['watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete'];
+const WAKE_ABSENT_GUARD="(SELECT version FROM schema_contract WHERE id=1)<58 AND (SELECT COUNT(*) FROM sqlite_master WHERE name='watchlist_discovery_wake')=0";
 async function readDiscoveryWake(db){
+ let version,names;
  try{
-  const row=await one(db,'SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1');
-  if(!row)return {ok:true,present:false,mode:'off',generation:0};
-  if(row.mode!=='off'&&row.mode!=='capture')return {ok:false};
-  return {ok:true,present:true,mode:row.mode,generation:Number(row.generation)};
- }catch(error){
-  if(/no such table/i.test(String(error?.message||error)))return {ok:true,present:false,mode:'off',generation:0};
-  return {ok:false};
+  version=Number((await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version);
+  names=await many(db,"SELECT name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(()=>'?').join(',')+")",WAKE_OBJECTS);
+ }catch{return {ok:false};}
+ if(!Number.isInteger(version))return {ok:false};
+ const installed=new Set(names.map(row=>row.name));
+ if(version<58){
+  if(installed.size)return {ok:false};
+  return {ok:true,present:false,mode:'off',generation:0};
  }
+ if(installed.size!==WAKE_OBJECTS.length)return {ok:false};
+ let row;
+ try{row=await one(db,'SELECT mode, generation, (SELECT COUNT(*) FROM watchlist_discovery_wake) AS n FROM watchlist_discovery_wake WHERE id=1');}catch{return {ok:false};}
+ if(!row||Number(row.n)!==1||(row.mode!=='off'&&row.mode!=='capture')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0)return {ok:false};
+ return {ok:true,present:true,mode:row.mode,generation:Number(row.generation)};
 }
 
 export async function publishSnapshot(source,films,scan,ctx={}){
@@ -408,8 +416,8 @@ export async function publishSnapshot(source,films,scan,ctx={}){
  const markerGuard=marker.present?[[GUARD("(SELECT COUNT(*) FROM watchlist_membership_authority WHERE id=1 AND mode=? AND generation=?)"),[marker.mode,marker.generation]]]:[];
  const wake=await readDiscoveryWake(db);
  if(!wake.ok)return {ok:false,reason:'unavailable'};
- const capture=wake.mode==='capture'&&(added.length>0||removed.length>0);
- const wakeGuard=wake.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode=? AND generation=?)=1'),[wake.mode,wake.generation]]]:[];
+ const capture=wake.present&&wake.mode==='capture';
+ const wakeGuard=wake.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode=? AND generation=?)=1'),[wake.mode,wake.generation]]]:[[GUARD(WAKE_ABSENT_GUARD),[]]];
  const statements=[
   authorityGuard(gate.generation),
   ...extra,

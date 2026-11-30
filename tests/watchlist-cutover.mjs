@@ -152,7 +152,7 @@ const wrap=(env,mutate)=>({prepare:sql=>env.db.prepare(sql),batch:async statemen
  // the export commit guard: the marker, the pointer with its effects done, the publication, the Letterboxd mode and the liveness proof
  const guards=exportGuards({generation:3,facts});
  assert.equal(guards.length,2);assert.equal(guards.every(([sql,params])=>/^INSERT INTO watchlist_cas/.test(sql)&&params.length<=100),true);
- assert.match(guards[0][0],/effects_drained_version=version/);assert.match(guards[0][0],/watchlist_effect WHERE status<>'done' AND effect<>'discovery_handoff'/);assert.match(guards[0][0],/finalized_run_id=programme_run_id/);
+ assert.match(guards[0][0],/effects_drained_version=version/);assert.match(guards[0][0],/watchlist_effect WHERE status<>'done'/);assert.match(guards[0][0],/finalized_run_id=programme_run_id/);
  assert.throws(()=>exportGuards({generation:3,facts:{...facts,liveness:undefined}}),/bootstrap_liveness/);
 }
 
@@ -635,8 +635,8 @@ const wrap=(env,mutate)=>({prepare:sql=>env.db.prepare(sql),batch:async statemen
  const env=await imported();
  await run(env,'hold',{generation:0,...FORWARD});await run(env,'activate',{generation:1,...FORWARD});await run(env,'release',{generation:2,...RELEASE});
  const pass=['INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, 1 WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok',[]];
- const effects=async e=>{const row=rows(env.file,"SELECT version, effects_drained_version AS drainedVersion, (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done' AND effect<>'discovery_handoff') AS pending FROM watchlist_current WHERE id=1")[0];
-  return {drained:row.drainedVersion===row.version&&row.pending===0,pending:row.pending,version:row.version,drainedVersion:row.drainedVersion,guard:["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND effects_drained_version=version)=1 AND (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done' AND effect<>'discovery_handoff')=0 THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",[row.version]]};};
+ const effects=async e=>{const row=rows(env.file,"SELECT version, effects_drained_version AS drainedVersion, (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done') AS pending FROM watchlist_current WHERE id=1")[0];
+  return {drained:row.drainedVersion===row.version&&row.pending===0,pending:row.pending,version:row.version,drainedVersion:row.drainedVersion,guard:["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND effects_drained_version=version)=1 AND (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done')=0 THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",[row.version]]};};
  const ports={handover:async()=>({ratingsClosed:true,ratingsDrained:true,legacyFenced:true,watchlistRepository:true,ratingsPhase:true}),handoverGuards:async()=>[pass],effects};
  const lb=env.db?{DB:env.db}:null;const T0=NOW;
  const fenced=async()=>(await LbSync.writerFence(lb));

@@ -2806,12 +2806,11 @@ async function letterboxdHandoverGuards(env,handover){
 async function letterboxdEffectsState(env){
  const db=WatchlistD1.bindingOf(env);
  if(!db||typeof db.prepare!=='function')return {unproven:true};
- const undone=WatchlistD1.ORDINARY_UNDONE;
- const row=await db.prepare("SELECT version, effects_drained_version AS drainedVersion, (SELECT COUNT(*) FROM watchlist_effect WHERE "+undone+") AS pending FROM watchlist_current WHERE id=1").first();
+ const row=await db.prepare("SELECT version, effects_drained_version AS drainedVersion, (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done') AS pending FROM watchlist_current WHERE id=1").first();
  if(!row)return {unproven:true};
  const version=Number(row.version),drainedVersion=Number(row.drainedVersion),pending=Number(row.pending);
  const drained=drainedVersion===version&&pending===0;
- return {drained,pending,version,drainedVersion,guard:["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND effects_drained_version=version)=1 AND (SELECT COUNT(*) FROM watchlist_effect WHERE "+undone+")=0 THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",[version]]};
+ return {drained,pending,version,drainedVersion,guard:["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=? AND effects_drained_version=version)=1 AND (SELECT COUNT(*) FROM watchlist_effect WHERE status<>'done')=0 THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",[version]]};
 }
 function letterboxdPorts(env){
  const sources=sourceConfig(env);
