@@ -579,6 +579,9 @@ export const FILES={
  "film-history-sources.mjs": {
   "suite": "core"
  },
+ "film-history-work.mjs": {
+  "suite": "core"
+ },
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
