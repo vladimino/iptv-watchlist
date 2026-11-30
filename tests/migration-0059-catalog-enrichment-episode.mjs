@@ -117,6 +117,7 @@ assert.notEqual(run(seeded,"INSERT INTO catalog_enrichment_episode_report (id,lo
 assert.notEqual(run(seeded,"INSERT INTO catalog_enrichment_episode_report (id,lower_gen,kind,occurred_at,counts_json) VALUES ('ceep-1-final',1,'final','"+AT+"','{}');").status,0,'a final without a cutoff is refused');
 
 exec(seeded,"UPDATE projection_run SET lease_id=NULL, lease_until=NULL WHERE projection='catalog_enrichment';");
+const prepared=copyOf(seeded);
 assert.deepEqual(await acquired('lease-0013','2026-11-30T01:30:00.000Z','2026-11-30T01:08:00.000Z'),{changed:1,attempt:3});
 const counts='{"units":4}';
 const noWitness=await bind(Episode.episodeQuiescenceBatch({previousClosed:0,cutoff:2,revision:1,pubMode:2,at:AT,countsJson:counts}));
@@ -147,10 +148,21 @@ assert.equal(sql(rolled,"SELECT last_closed_gen FROM projection_run WHERE projec
 
 exec(seeded,"INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'paused',1,1,'"+AT+"','air-735');");
 exec(seeded,"UPDATE projection_run SET lease_id='lease-live', lease_until='2026-11-30T02:00:00.000Z' WHERE projection='catalog_enrichment';");
-await bind(Episode.episodeStoppedBatch({previousClosed:2,now:'2026-11-30T01:09:00.000Z',pubMode:null,at:AT,countsJson:counts}));
+await bind(Episode.episodeStoppedBatch({previousClosed:2,closedThrough:3,now:'2026-11-30T01:09:00.000Z',pubMode:null,at:AT,countsJson:counts}));
 assert.equal(sql(seeded,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,2,'a live lease blocks the stopped close');
 exec(seeded,"UPDATE projection_run SET lease_id=NULL, lease_until=NULL WHERE projection='catalog_enrichment';");
-await bind(Episode.episodeStoppedBatch({previousClosed:2,now:AT,pubMode:null,at:AT,countsJson:counts}));
-assert.equal(sql(seeded,"SELECT id,closed_through FROM catalog_enrichment_episode_report WHERE id='ceep-3-final'")[0].closed_through,3,'a stopped control closes the generations taken');
+await bind(Episode.episodeStoppedBatch({previousClosed:2,closedThrough:3,now:AT,pubMode:null,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT id,closed_through FROM catalog_enrichment_episode_report WHERE id='ceep-3-final'")[0].closed_through,3,'a stopped control closes the pinned generation');
+
+exec(prepared,"INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'paused',1,1,'"+AT+"','air-735');");
+const preparedEnv={DB:d1Standin(prepared)};
+await preparedEnv.DB.batch(Episode.episodeAcquireBatch('lease-moved','2026-11-30T01:30:00.000Z','2026-11-30T01:08:00.000Z').map(([text,params])=>preparedEnv.DB.prepare(text).bind(...params)));
+exec(prepared,"UPDATE projection_run SET lease_id=NULL, lease_until=NULL WHERE projection='catalog_enrichment';");
+const reportsBefore=sql(prepared,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_report")[0].n;
+await preparedEnv.DB.batch(Episode.episodeStoppedBatch({previousClosed:0,closedThrough:2,now:AT,pubMode:null,at:AT,countsJson:counts}).map(([text,params])=>preparedEnv.DB.prepare(text).bind(...params)));
+assert.equal(sql(prepared,"SELECT last_closed_gen,attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,0,'a stopped seal prepared through an earlier generation writes no cursor');
+assert.equal(sql(prepared,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_report")[0].n,reportsBefore,'and it writes no final');
+await preparedEnv.DB.batch(Episode.episodeStoppedBatch({previousClosed:0,closedThrough:3,now:AT,pubMode:null,at:AT,countsJson:counts}).map(([text,params])=>preparedEnv.DB.prepare(text).bind(...params)));
+assert.equal(sql(prepared,"SELECT id,closed_through FROM catalog_enrichment_episode_report WHERE kind='final'")[0].closed_through,3,'a fresh stopped seal uses the generation still held');
 
 console.log('AIR-735 migration 0059: inert schema, probe, frozen emission, generation, note, seal');

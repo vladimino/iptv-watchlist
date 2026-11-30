@@ -137,13 +137,13 @@ export function episodeAcquireBatch(leaseId,until,now){
 // Quiescence closes only to the stored cutoff of the expected revision, and only through a generation already taken.
 export const EPISODE_SEAL_QUIESCENCE="UPDATE projection_run SET last_closed_gen=(SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run' AND boundary_through=? AND boundary_revision=?) WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=? AND (SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run' AND boundary_through=? AND boundary_revision=?) BETWEEN last_closed_gen+1 AND COALESCE(attempt_gen,0)";
 // A stopped control closes through the generations taken, and only while no lease is live. It does not read the cutoff.
-export const EPISODE_SEAL_STOPPED="UPDATE projection_run SET last_closed_gen=attempt_gen WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=? AND attempt_gen IS NOT NULL AND attempt_gen>=last_closed_gen+1 AND (lease_id IS NULL OR lease_until<=?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state IN ('paused','inactive'))";
-// The final id is the interval the close just sealed. A zero-row update inserts nothing.
-export const EPISODE_SEAL_INSERT="INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json) SELECT 'ceep-'||(?+1)||'-final', ?+1, (SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'), 'final', NULL, ?, ?, ? WHERE changes()=1 AND (SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment')>=?+1";
+export const EPISODE_SEAL_STOPPED="UPDATE projection_run SET last_closed_gen=attempt_gen WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=? AND attempt_gen=? AND attempt_gen>=last_closed_gen+1 AND (lease_id IS NULL OR lease_until<=?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state IN ('paused','inactive'))";
+// The final names the interval this batch just sealed. A zero-row update inserts nothing.
+export const EPISODE_SEAL_INSERT="INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json) SELECT 'ceep-'||(?+1)||'-final', ?+1, ?, 'final', NULL, ?, ?, ? WHERE changes()=1 AND (SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment')=?";
 export function episodeQuiescenceBatch({previousClosed,cutoff,revision,pubMode,at,countsJson}){
- return [[EPISODE_SEAL_QUIESCENCE,[cutoff,revision,previousClosed,cutoff,revision]],[EPISODE_SEAL_INSERT,[previousClosed,previousClosed,pubMode,at,countsJson,previousClosed]]];
+ return [[EPISODE_SEAL_QUIESCENCE,[cutoff,revision,previousClosed,cutoff,revision]],[EPISODE_SEAL_INSERT,[previousClosed,previousClosed,cutoff,pubMode,at,countsJson,cutoff]]];
 }
-export function episodeStoppedBatch({previousClosed,now,pubMode,at,countsJson}){
- return [[EPISODE_SEAL_STOPPED,[previousClosed,now]],[EPISODE_SEAL_INSERT,[previousClosed,previousClosed,pubMode,at,countsJson,previousClosed]]];
+export function episodeStoppedBatch({previousClosed,closedThrough,now,pubMode,at,countsJson}){
+ return [[EPISODE_SEAL_STOPPED,[previousClosed,closedThrough,now]],[EPISODE_SEAL_INSERT,[previousClosed,previousClosed,closedThrough,pubMode,at,countsJson,closedThrough]]];
 }
 export const EPISODE_NOTE_INSERT="INSERT INTO catalog_enrichment_episode_note (attempt_gen, partial, units, film_steps, errors, failed_statements, by_source_json, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
