@@ -3,7 +3,7 @@
 // diagnostic and is not an active gate. The gate is active only when the schema is complete and the lease row holds both
 // reporting_baseline_gen and last_closed_gen. This file never sets those columns and never joins an effect batch.
 const episodeNorm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
-export const EPISODE_SCHEMA_VERSION=59;
+export const EPISODE_SCHEMA_VERSION=60;
 export const EPISODE_OBJECTS=Object.freeze([
  'catalog_enrichment_episode_note','catalog_enrichment_episode_report',
  'catalog_enrichment_attempt_gen','catalog_enrichment_baseline_once','catalog_enrichment_last_closed_forward','catalog_enrichment_boundary_forward','catalog_enrichment_boundary_revision_forward',
@@ -68,6 +68,8 @@ const EPISODE_PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1)
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_tick') AS tick_sql,"
  +"(SELECT type FROM sqlite_master WHERE type='table' AND name='event_publication') AS publication_kind,"
  +"(SELECT type FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_wake') AS wake_kind,"
+ +"(SELECT type FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_ack') AS ack_kind,"
+ +"(SELECT type FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_watermark') AS watermark_kind,"
  +"(SELECT type FROM pragma_table_info('catalog_enrichment_tick') WHERE name='emission') AS emission_type,"
  +"(SELECT \"notnull\" FROM pragma_table_info('catalog_enrichment_tick') WHERE name='emission') AS emission_notnull,"
  +"(SELECT dflt_value FROM pragma_table_info('catalog_enrichment_tick') WHERE name='emission') AS emission_default,"
@@ -89,7 +91,7 @@ export function episodeSchemaVerdict(row){
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
  const version=Number(row.version),reserved=Number(row.reserved);
- const predecessors=typeof row.lease_sql==='string'&&row.lease_sql.includes('CREATE TABLE projection_run')&&typeof row.tick_sql==='string'&&row.tick_sql.includes('catalog_enrichment_tick')&&row.publication_kind==='table'&&row.wake_kind==='table';
+ const predecessors=typeof row.lease_sql==='string'&&row.lease_sql.includes('CREATE TABLE projection_run')&&typeof row.tick_sql==='string'&&row.tick_sql.includes('catalog_enrichment_tick')&&row.publication_kind==='table'&&row.wake_kind==='table'&&row.ack_kind==='table'&&row.watermark_kind==='table';
  const leaseBare=LEASE_COLUMNS.every(name=>columnState(row,name)==='missing')&&emissionState(row)==='missing'&&!String(row.lease_sql||'').includes('attempt_gen');
  if(version<EPISODE_SCHEMA_VERSION)return reserved===0&&leaseBare&&predecessors?'absent':'invalid';
  if(reserved!==EPISODE_OBJECTS.length)return 'invalid';

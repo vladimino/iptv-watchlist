@@ -21,7 +21,7 @@ export const EFFECTS=['scan_facts','retention','removal_enqueue'];
 // ADR 0203 (AIR-582): the fourth, OPTIONAL causal effect. It exists only for a snapshot promoted while the membership marker (schema 37) says `sync`; below that state every promotion has exactly the three effects above.
 export const MEMBERSHIP_EFFECT='membership';
 export const ALL_EFFECTS=[...EFFECTS,MEMBERSHIP_EFFECT];
-// ADR 0232: one retention row per promotion that changed membership. It is not an ordinary effect. Absent table or mode off writes nothing.
+// ADR 0232: one retention row per captured promotion. It is not an ordinary effect. A proven schema below 58, or mode off, writes nothing.
 export const HANDOFF_EFFECT='discovery_handoff';
 const ORDINARY_PENDING="status='pending' AND effect<>'"+HANDOFF_EFFECT+"'";
 export const LIMITS={inChunk:90,stageBatch:50,maxFilms:5000,keepSnapshots:8,stagingGuardMs:30*60000,gcBatch:200,pendingCap:500,staleMs:24*3600000,textChars:500,pruneBatch:200};

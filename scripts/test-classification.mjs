@@ -432,7 +432,7 @@ export const FILES={
  "migration-0057-event-publication.mjs": {
   "suite": "core"
  },
- "migration-0059-catalog-enrichment-episode.mjs": {
+ "migration-0060-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
  "letterboxd-claim-cohort-preflight-production.mjs": {
@@ -912,6 +912,9 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-d1.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
  "watchlist-discovery-handoff.mjs": {
@@ -1754,6 +1757,10 @@ export const FILES={
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
  },
+ "prediction-published-interruption.mjs": {
+  "suite": "core",
+  "note": "Published-generation start boundaries. No wall-clock bound."
+ },
  "prediction-quality.mjs": {
   "suite": "core"
  },
@@ -1824,6 +1831,10 @@ export const FILES={
  },
  "prediction-versions.mjs": {
   "suite": "core"
+ },
+ "prediction-work-key.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
