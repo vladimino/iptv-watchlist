@@ -231,22 +231,22 @@ assert.equal(DEADLINE,300000);assert.equal(MIN,120000);
 {
  const source=fs.readFileSync('src/discovery-authority.js','utf8').split('\n');
  const bumps=source.map((line,index)=>({line,index})).filter(item=>item.line.includes('generation=generation+1'));
- assert.equal(bumps.length,9,'a new generation bump needs a decision here: lease fence or window predicate');
+ assert.equal(bumps.length,10,'a new generation bump needs a decision here: lease fence or window predicate');
  for(const {line,index} of bumps){
   // A bump is lease-fenced by its own `EXISTS (... lease_id=? ...)`, or by `changes()=1` straight after a statement that renews the
   // caller's own lease (`beginLedgerSeal`: its renewal changes no row unless `lease_id=? AND expires_at>?` holds).
   const renewal=/changes\(\)=1/.test(line)&&/UPDATE discovery_lease SET expires_at=.*lease_id=\? AND expires_at>\?/.test(source[index-1]);
   const leaseFenced=/discovery_lease WHERE id=1 AND lease_id=\?/.test(line)||renewal;
-  const windowGuarded=/windowHeldGuard\(/.test(line);
+  const windowGuarded=/windowHeldGuard\(|rearmWindowSql\(|windowSql\[0\]/.test(line);
   assert.ok(leaseFenced||windowGuarded,'line '+(index+1)+' bumps the generation without a lease fence or the window predicate');
  }
- const guarded=bumps.filter(item=>/windowHeldGuard\(/.test(item.line)).length;
- assert.equal(guarded,5,'writeContinuation, writeWorkflow and the three importSegment statements');
- // The three writers are exactly the lease-free ones.
- for(const name of ['writeContinuation','writeWorkflow','importSegment']){
+ const guarded=bumps.filter(item=>/windowHeldGuard\(|rearmWindowSql\(|windowSql\[0\]/.test(item.line)).length;
+ assert.equal(guarded,6,'writeContinuation, writeWorkflow, rearmWatchlistDiscovery and the three importSegment statements');
+ // These writers move the generation without holding the Discovery lease, so each carries the window predicate.
+ for(const name of ['writeContinuation','writeWorkflow','rearmWatchlistDiscovery','importSegment']){
   const start=source.findIndex(line=>line.startsWith('export async function '+name+'('));
   const end=source.findIndex((line,i)=>i>start&&line.startsWith('}'));
-  assert.ok(source.slice(start,end).some(line=>/windowHeldGuard\(/.test(line)),name+' has the window predicate');
+  assert.ok(source.slice(start,end).some(line=>/windowHeldGuard\(|rearmWindowSql\(/.test(line)),name+' has the window predicate');
  }
  // No other module writes the authority row, so no other statement can move the generation.
  for(const file of ['src/discovery.js','src/discovery-workflow.js','src/worker.js','src/d1-enrichment.js','src/published-epg.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/UPDATE discovery_authority/,file);

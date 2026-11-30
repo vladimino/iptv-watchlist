@@ -2218,6 +2218,57 @@ export async function readContinuation(env){
  if(row?.payload_json){try{record=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}}
  return {handled:true,record,etag:'d1:'+Number(row?.revision||0)};
 }
+// ADR 0232 decision 5. One batch admits a captured handoff: both selected revisions, the published programme triple,
+// an eligible terminal owner, no live lease, the existing window and priority guards, and capture with demand.
+// A continuation that is interrupted or waiting out a backoff is not eligible, so a complete owner cannot erase it.
+const REARM_DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const REARM_ZERO_STATUS="EXISTS (SELECT 1 FROM discovery_status WHERE id=1 AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.hopId')=json_extract(discovery_continuation.payload_json,'$.hopId') AND json_extract(payload_json,'$.error') IS NULL AND json_extract(payload_json,'$.remaining')=0 AND json_extract(payload_json,'$.cheapRemaining')=0 AND json_extract(payload_json,'$.deferred')=0 AND json_extract(payload_json,'$.waitingRetry')=0)";
+const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'') NOT IN ('interrupted','error') AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted','error') AND json_extract(payload_json,'$.retryAt') IS NULL AND ((json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='complete' AND json_extract(payload_json,'$.stage')='complete' AND json_extract(payload_json,'$.reason') IS NULL AND json_extract(payload_json,'$.remainingChunks')=0 AND "+REARM_ZERO_STATUS+") OR (json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='backlog_empty' AND json_extract(payload_json,'$.stage')='paused' AND json_extract(payload_json,'$.reason')='chunk_budget' AND json_extract(payload_json,'$.remainingChunks')=0 AND json_type(payload_json,'$.hopId')='text' AND length(json_extract(payload_json,'$.hopId'))>0 AND "+REARM_ZERO_STATUS+"))";
+const REARM_WORKFLOW_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.phase')='stopped' AND json_extract(payload_json,'$.reason') IN ('complete','backlog_empty')";
+const REARM_DEMAND_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state IN ('idle','committed')) AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+") AND EXISTS (SELECT 1 FROM watchlist_discovery_wake WHERE id=1 AND mode='capture' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_discovery_watermark w JOIN watchlist_current c ON c.id=1 WHERE w.id=1 AND w.version<=c.version) AND (EXISTS (SELECT 1 FROM watchlist_current c JOIN watchlist_discovery_watermark w ON w.id=1 WHERE c.id=1 AND c.version>w.version) OR EXISTS (SELECT 1 FROM watchlist_effect WHERE effect='discovery_handoff' AND status<>'done') OR EXISTS (SELECT 1 FROM watchlist_discovery_ack WHERE state='pending' AND due_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')))";
+function rearmWindowSql(gate){return gate?.windowTable?[" AND NOT EXISTS (SELECT 1 FROM projector_window WHERE state='held' AND expires_at>"+REARM_DB_NOW+")",[]]:[ '',[]];}
+export async function rearmWatchlistDiscovery(env,{programmeRunId,continuationEtag,workflowEtag,continuationRecord,workflowRecord,captureGeneration,now}={}){
+ const gate=await readAuthority(env);
+ if(!gate.ready)return {handled:false,saved:false};
+ const continuationRevision=continuationEtag==null?NaN:String(continuationEtag).startsWith('d1:')?Number(String(continuationEtag).slice(3)):NaN;
+ const workflowRevision=workflowEtag==null?NaN:String(workflowEtag).startsWith('d1:workflow:')?Number(String(workflowEtag).slice('d1:workflow:'.length)):NaN;
+ if(!programmeRunId||!Number.isInteger(continuationRevision)||!Number.isInteger(workflowRevision)||!Number.isInteger(captureGeneration)||!continuationRecord||!workflowRecord)return {handled:true,saved:false};
+ const at=Number.isFinite(now)?now:nowMs();
+ const bounds=admissionBounds(at);
+ const gatePriority=priorityGuard(gate,bounds,programmeRunId,null);
+ const windowSql=rearmWindowSql(gate);
+ try{
+  await commit(database(env),[
+   [`UPDATE discovery_continuation SET programme_run_id=?, payload_json=?, revision=revision+1 WHERE ${REARM_CONTINUATION_SQL}`,[programmeRunId,JSON.stringify(continuationRecord),continuationRevision,programmeRunId,programmeRunId,programmeRunId,programmeRunId]],
+   [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${REARM_WORKFLOW_SQL} AND changes()=1`,[workflowRecord.instanceId??null,programmeRunId,Number.isInteger(workflowRecord.series)?workflowRecord.series:null,JSON.stringify(workflowRecord),workflowRevision,programmeRunId,programmeRunId]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+REARM_DEMAND_SQL+windowSql[0]+gatePriority[0],[gate.generation,programmeRunId,programmeRunId,programmeRunId,captureGeneration,...windowSql[1],...gatePriority[1]]],
+   [FENCE_SQL,[]],
+  ]);
+ }catch(error){
+  if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
+  throw error;
+ }
+ return {handled:true,saved:true};
+}
+const ADMITTED_SQL="id=1 AND mode='d1' AND cutover='open' AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state IN ('idle','committed')) AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+") AND EXISTS (SELECT 1 FROM watchlist_discovery_wake WHERE id=1 AND mode='capture' AND generation=?) AND EXISTS (SELECT 1 FROM discovery_continuation WHERE id=1 AND programme_run_id=? AND json_extract(payload_json,'$.reason')='watchlist_admission' AND json_extract(payload_json,'$.programmeRunId')=?) AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND revision=? AND programme_run_id=? AND instance_id=? AND series=? AND json_extract(payload_json,'$.phase') IN ('starting','uncertain') AND json_extract(payload_json,'$.instanceId')=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.recovery.quarantined'),0)=0 AND (json_extract(payload_json,'$.recovery.dueAt') IS NULL OR json_extract(payload_json,'$.recovery.dueAt')<=strftime('%Y-%m-%dT%H:%M:%fZ','now')))";
+export async function confirmWatchlistAdmission(env,{programmeRunId,instanceId,series,captureGeneration,workflowRevision,now}={}){
+ const gate=await readAuthority(env);
+ if(!gate.ready)return {handled:false,saved:false};
+ if(!programmeRunId||typeof instanceId!=='string'||!instanceId||!Number.isInteger(series)||!Number.isInteger(captureGeneration)||!Number.isInteger(workflowRevision))return {handled:true,saved:false};
+ const at=Number.isFinite(now)?now:nowMs();
+ const gatePriority=priorityGuard(gate,admissionBounds(at),programmeRunId,null);
+ const windowSql=rearmWindowSql(gate);
+ try{
+  await commit(database(env),[
+   ['UPDATE discovery_authority SET generation=generation WHERE id=1 AND '+ADMITTED_SQL+windowSql[0]+gatePriority[0],[programmeRunId,programmeRunId,programmeRunId,captureGeneration,programmeRunId,programmeRunId,workflowRevision,programmeRunId,instanceId,series,instanceId,programmeRunId,...windowSql[1],...gatePriority[1]]],
+   [FENCE_SQL,[]],
+  ]);
+ }catch(error){
+  if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
+  throw error;
+ }
+ return {handled:true,saved:true};
+}
 export async function writeContinuation(env,record,etag){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};
