@@ -1,6 +1,6 @@
 # AIR-630 queue rebuild: catalog projection, first offline measurement
 
-Date: 29 Nov 2026 (UTC). Scope: offline only. The real Worker code over a sqlite D1 stand-in and an in-memory R2, with the D1 prediction and auxiliary authority (`aux: 'd1'`). No production read or write, Scheduled Task, flag or lease action.
+Date: 29 Nov 2026 (UTC). Scope: offline measurement, plus the bounded L0 reads in addendum 8 (Worker logs and two `SELECT` statements). The offline part is the real Worker code over a sqlite D1 stand-in and an in-memory R2, with the D1 prediction and auxiliary authority (`aux: 'd1'`). No production write, Scheduled Task, flag or lease action.
 
 ## What this does and does not establish
 
@@ -176,7 +176,7 @@ Not in this run: the three interruption and replay points, a seeded recovery ove
 
 ## Addendum 8: task45 start on 29 Nov 2026, 22:42–22:47 UTC (30 Nov 2026)
 
-Bounded read of the Worker `iptv` logs and three `SELECT` counts. No write, no Task change, no lease change. The invocation is the one recorded on the card: task45, reported run `63206c39-0827-4f7d-a1ac-bcc75610738b`, 22:42:51–22:46:36 UTC (23:42:51–23:46:36 Madrid).
+Bounded read of the Worker `iptv` logs and two `SELECT` statements. The second statement returns three counts. No write, no Task change, no lease change. The invocation is the one recorded on the card: task45, reported run `63206c39-0827-4f7d-a1ac-bcc75610738b`, 22:42:51–22:46:36 UTC (23:42:51–23:46:36 Madrid).
 
 The deployment current at 22:44 UTC was `7f2e22d4-8174-456c-9df6-81e2a272ddd9`, created 22:27:01 UTC. The next deployment is 22:56:56 UTC.
 
@@ -184,6 +184,6 @@ One log line at 22:44:04.186 UTC, `POST /mcp`, request `5026b094a87fb8d3f8cc9a9e
 
 A later `batch_start` timing line ends at 22:44:31.971 UTC: HTTP 200, wall 10,997 ms, `refreshRounds` 0, `startPending` 1, `joined` 1, no stages. That start did not refresh the queue and did not reach `manifest_ready`. It is a same-key join that answered `start_pending`, not a generation rollover. The queue refresh at 22:43:54.601 UTC named on the card is earlier than this line and is not this request.
 
-Manifest reads of the reported run then follow, each about 350–380 ms and 3 D1 calls: 409 from 22:44:39 through 22:46:14 UTC, then 404 at 22:46:20 UTC. D1, read with `SELECT` only: `prediction_run`, `prediction_run_source_head` and `prediction_run_manifest` each have 0 rows for that run id (`rows_written` 0). The run the caller read does not exist, which is `unknown_run`. Whether the killed request had already committed a lease is not visible now: a later run can replace the lease, and that table was not read.
+Manifest reads of the reported run then follow, each about 350–380 ms and 3 D1 calls: 409 from 22:44:39 through 22:46:14 UTC, then 404 at 22:46:20 UTC. D1, two `SELECT` statements, `rows_written` 0. The first reads the run row and returns null (`rows_read` 0). The second returns the three counts in one statement: `prediction_run`, `prediction_run_source_head` and `prediction_run_manifest` are each 0 for that run id. The run the caller read does not exist, which is `unknown_run`. Whether the killed request had already committed a lease is not visible now: a later run can replace the lease, and that table was not read.
 
-Still unknown: the allocation that crossed the limit, and whether the 22:43:54 queue refresh shared the killed request. The next evidence that would decide the allocation is a trace of that request id with its CPU and the last completed stage, if the platform still holds it. The offline boundaries for a lease without a run, a run without a manifest, a held stage and a same-generation repeat are `tests/prediction-published-interruption.mjs`. They are not a reproduction of the memory limit.
+Still unknown: the allocation that crossed the limit, and whether the 22:43:54 queue refresh shared the killed request. The next evidence that would decide the allocation is a trace of that request id with its CPU and the last completed stage, if the platform still holds it. The offline boundaries in `tests/prediction-published-interruption.mjs` pause the start on the run insert and on the manifest insert, so the lease stays. They check the same-owner pending repeat, the MCP pending or unknown answer, expiry into a new epoch, refusal of the old epoch, one durable forecast, a held stage that drains on the next start without a refresh round, and a recovery intent that keeps one current film outstanding while the same forecast on another film does not. They are not a reproduction of the memory limit. The trace of request `5026b094a87fb8d3f8cc9a9eaccd1eca` is not in the events view, so CPU and the last stage stay unknown.
