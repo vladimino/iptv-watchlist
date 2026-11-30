@@ -52,13 +52,13 @@ Code rollback leaves written claims in place. A claim written by mistake is corr
 
 Owner decision recorded above; the L3 plan and the backfill under [AIR-559](https://trello.com/c/733sRAxu); activation of the producer call sites; the owner's repeat acceptance of Started marks under [AIR-549](https://trello.com/c/BgwRv3uw).
 
-## Amendment (Proposed, AIR-624): the claim planner also reads ledger `restricts` rows
+## Amendment (Accepted, AIR-624): the claim planner also reads ledger `restricts` rows
 
-**Status of this amendment:** Proposed. It is not in force. Decisions 1–6 above stay as accepted. Accepting this amendment does not authorize the reader switch, a claim write, a migration, a flag or a production run.
+**Status of this amendment:** Accepted 2026-11-30 (design only; reader not activated). Decisions 1–6 above stay as accepted. Accepting this amendment does not authorize the reader switch, a claim write, a migration, a flag or a production run.
 
 **Problem.** [ADR 0213](0213-film-identity-evidence-ledger.md) decision 8 names this planner as a later reader: it may also read `restricts` rows. [ADR 0215](0215-identity-evidence-full-model.md) section 8 states the rules every such amendment follows. Today `planLetterboxdClaim` decides only from Ratings marks, canonical claims and the retirement ledger. A `restricts` or `refutes` row cannot stop a `pass`, and nothing in this record says how a row may or may not lift that block.
 
-**Decision (proposed).** `planLetterboxdClaim` keeps every proof in decision 2, including the authoritative Ratings marks (`identity`, `inferredPairs`) and the rule that an inferred or unverified Ratings link is `not_proved`. The ledger is an additional refusal of a candidate that decision 2 would newly pass. It is never a substitute for those marks and never a positive proof. Removing the Ratings marks is a later owner decision (the approved switch), not this amendment.
+**Decision (accepted, option B).** `planLetterboxdClaim` keeps every proof in decision 2, including the authoritative Ratings marks (`identity`, `inferredPairs`) and the rule that an inferred or unverified Ratings link is `not_proved`. The ledger is an additional refusal of a candidate that decision 2 would newly pass. It is never a substitute for those marks and never a positive proof. Removing the Ratings marks is a later owner decision (the approved switch), not this amendment.
 
 The planner asks one question, typed exactly: normalized `same_work(letterboxd_lid:<lid>, tmdb_movie:<n>)`. A row whose subject kind is `letterboxd_short_code` is a different proposition, even when the character string equals the lid. It does not restrict, refute or prove the lid pair. The same holds for Discovery `candidate_for`, retirement `same_work(tmdb_movie, tmdb_tv)`, `film_has_id` and every other relation. The proposition has no Film subject, so `film_redirect` does not retarget it. A Film that decision 2 already refuses as a redirect source stays refused for that existing reason. The read is a bounded indexed select. It writes nothing ([ADR 0107](0107-get-head-read-side-effect-boundary.md)).
 
@@ -116,6 +116,6 @@ The [ADR 0215](0215-identity-evidence-full-model.md) section 10 reader rows that
 
 **Consequences.** A pair that the Ratings marks would accept can become `not_proved` or `conflict` because of a ledger row. The opposite does not happen: the ledger cannot create a `pass`. Rollback of the later reader change is a code rollback; claims already written stay.
 
-**Selected option and decision date:** pending the Product Owner. **Approval source:** not yet recorded.
+**Selected option and decision date:** B, 2026-11-30 (ledger as additional veto; Ratings marks remain necessary positive proof). **Approval source:** [Product Owner decision recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1186#issuecomment-7271357310). Implementation GO and Production GO remain separate and are not granted.
 
 **Evidence used to draft, not a live readback.** The family (a) import record of 29 Nov 2026 ([AIR-621](../evidence/identity-evidence/air-621-e3a-import-2026-11-29.md)) is the history this reader may use for `letterboxd_lid` rows, and only as that dated record. The E2a, E2b and E2c activation records of the same day are not evidence that these `same_work` routes are covered. None of these records is a current A2 or import readback.
