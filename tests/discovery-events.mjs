@@ -778,6 +778,25 @@ resetAll();seed({count:3});elect();
  assert.equal(terminal.status,'idle','a terminal stop is not an overdue recovery');
 }
 
+// 16b. AIR-745: the 30 Nov 2026 shape. The continuation is paused on interrupted, the executor is stopped with no recovery, and the cheap-pass reading has no remainder.
+// The hour that still holds the last useful deltas and the next hour of zeros are both an interruption; the unknown remainder stays null.
+{
+ const shape=async(n,summary)=>{
+  resetAll();seed({stage:'paused',remaining:null,reason:'interrupted',count:3});
+  set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+  set('epg/discovery-status.json',{schemaVersion:2,stage:'partial',programmeRunId:GENERATION,hopId:'hop-cheap',checked:0,remaining:null,cheapRemaining:null,error:null,at:iso});
+  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:20,instanceId:INSTANCE,phase:'stopped',reason:'step_failure',updatedAt:iso,waitingUntil:null,recovery:null,report:call('newDiscoveryReport')(null)});
+  if(summary)await call('settleWorkflowIfOwner')(env,INSTANCE,record=>({report:call('addChunkToDiscoveryReport')(record.report,summary,INSTANCE+':20',GENERATION)}));
+  await closed({started:false,reason:'stopped',programmeRunId:GENERATION},n);
+  return reports()[0];
+ };
+ const busy=await shape(22,{checked:254,added:13,reused:0,screenedOut:0,touched:0,tmdbCalls:352,remaining:null,cheapRemaining:null,error:null});
+ assert.equal(busy.status,'interrupted');assert.equal(busy.reason,'interrupted');assert.equal(busy.queueEmpty,false);
+ assert.equal(busy.added,13);assert.equal(busy.checked,254);assert.equal(busy.tmdbCalls,352);assert.equal(busy.remaining,null);
+ const quiet=await shape(23);
+ assert.equal(quiet.status,'interrupted');assert.equal(quiet.added,0);assert.equal(quiet.checked,0);assert.equal(quiet.remaining,null);assert.equal(quiet.queueEmpty,false);
+}
+
 // 17. AIR-595: a series that drains with the legacy alias sweep still open (23 Nov 2026 22:00 UTC): the last chunk leaves no backlog, the continuation pauses on
 // `chunk_budget` (the sweep keeps it from `complete`), the executor stops for good on `backlog_empty`. The full evidence of that one chunk proves the queue empty;
 // anything missing, unknown, of another hop or of another generation does not, and a real idle stays idle.
