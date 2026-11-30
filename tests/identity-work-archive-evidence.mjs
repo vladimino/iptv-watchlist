@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {archiveEvidenceDisposition} from '../src/domain/identity-work-archive-evidence.js';
-import {CODE_ROW_CAP,MOVIE_SQL,PAGE_CODES,readArchiveEvidence,verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
+import {archiveEvidenceDisposition, evidenceBeforeFilter} from '../src/domain/identity-work-archive-evidence.js';
+import {filterRows, pageCandidateRows} from '../src/domain/identity-work-inventory.js';
+import {MOVIE_SQL, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
@@ -108,24 +109,33 @@ assert.equal(deep.regression, false);
 const unread = verdictFromRead({status: 'unreadable'}, {code: CODE, admission: confirmed});
 assert.equal(unread.film.proof, 'film_rated_admission');
 assert.equal((await readArchiveEvidence(env, SHA, {codes: []})).status, 'unreadable');
-assert.equal((await readArchiveEvidence(env, SHA, {codes: Array.from({length: PAGE_CODES + 1}, (_, i) => 'c' + i)})).reason, 'page');
+const outside = verdictFromRead(page, {code: 'not-requested', admission: null});
+assert.equal(outside.reason, 'evidence_unreadable');
+assert.equal(outside.coverage.negative, false);
 
 const manyFile = path.join(root, 'many.sqlite');
 fs.copyFileSync(file, manyFile);
 const manySql = text => {const result = sqliteSync(['-bail', manyFile], {input: text, encoding: 'utf8'}); assert.equal(result.status, 0, result.stderr);};
-for (let i = 0; i < CODE_ROW_CAP + 1; i++) {
+manySql(assertRow('f'.repeat(64), 'film:survivor', 'zz99', '42'));
+for (let i = 0; i < 101; i++) {
  const key = i.toString(16).padStart(64, 'e');
- const movie = String(1000 + i);
- manySql(filmRow('film:e' + i));
- manySql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:e${i}', 'tmdb', '${movie}', 1, 0)`);
- manySql(assertRow(key, 'film:e' + i, 'zz99', movie));
+ manySql(`INSERT INTO film_identity_evidence (evidence_key, film_id, subject_kind, subject_value, relation, object_kind, object_value, polarity, route, method, source_scope, observed_at, origin, reconstruction_run, reconstructed_from, request_id, recorded_at) VALUES ('${key}', 'film:survivor', 'letterboxd_short_code', 'zz99', 'same_work', 'tmdb_movie', '42', 'asserts', 'letterboxd_rated_archive', 'page_check', '${SHA}', NULL, 'reconstruction', 'run', 'row-${i}', 'req', '${AT}')`);
 }
 const extraIds = Array.from({length: 101}, (_, i) => 'film:extra' + i);
 const crowded = await readArchiveEvidence({DB: d1Standin(manyFile, {maxBinds: 100})}, SHA, {codes: ['zz99', 'cd34'], filmIds: ['film:stored', ...extraIds]});
 assert.equal(crowded.status, 'read');
 assert.equal(crowded.resolved.get('film:extra100').status, 'none');
-assert.equal(crowded.unreadableCodes.has('zz99'), true);
+const hidden = verdictFromRead(crowded, {code: 'zz99', admission: null});
+assert.equal(hidden.film.proof, 'identity_evidence');
+assert.equal(hidden.film.filmId, 'film:survivor');
+assert.equal(hidden.coverage.reconstructedExcluded, true);
+assert.equal(hidden.coverage.negative, false);
 assert.equal(verdictFromRead(crowded, {code: 'cd34', admission: {filmId: 'film:stored', tmdb: '42'}}).reason, 'evidence_conflict');
+const query = {disposition: null, includeResolved: false, q: null};
+const candidates = [{key: 'a', shortCode: 'aa', disposition: 'resolved', title: null}, {key: 'b', shortCode: 'bb', disposition: 'waiting', title: null}];
+assert.deepEqual(pageCandidateRows(filterRows(candidates, query), '', 25).rows.map(row => row.shortCode), ['bb']);
+const composed = evidenceBeforeFilter({rows: candidates, verdictFor: code => code === 'aa' ? {disposition: 'needs_owner_review', reason: 'evidence_conflict', film: null} : null, query, after: '', room: 25});
+assert.deepEqual(composed.rows.map(row => row.shortCode), ['aa', 'bb']);
 assert.equal(MOVIE_SQL.includes('json_each'), true);
 assert.equal(fs.readFileSync(new URL('../src/admin/identity-work.js', import.meta.url), 'utf8').includes('identity-work-archive-evidence'), false);
 console.log('identity-work-archive-evidence: ok');

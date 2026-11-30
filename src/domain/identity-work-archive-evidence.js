@@ -1,4 +1,5 @@
 // AIR-623 / ADR 0234 (Accepted, P1-A, P2-A regress). Inert: the live route does not call this.
+import {filterRows, pageCandidateRows} from './identity-work-inventory.js';
 // One archive page. Live `asserts same_work` `page_check` on `letterboxd_rated_archive` only.
 // The stored admission link is not replaced. Canonical Film identity is used only to decide agreement.
 // An unreadable redirect or evidence read is not a disagreement and is not a negative.
@@ -76,4 +77,16 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
   if (coverage.filmUnresolved > 0) return {disposition: 'needs_owner_review', reason: 'evidence_film_unresolved', film: null, coverage, regression: false};
   if (admission === 'unreadable') return {disposition: 'waiting', reason: 'admission_unreadable', film: null, coverage, regression: false};
   return {disposition: 'needs_owner_review', reason: 'admission_unconfirmed', film: null, coverage, regression: false};
+}
+
+// Activation contract, not the live route. The route filters and then slices, so a response page never contains a row
+// the admission-only filter already dropped. Evidence has to be applied to every candidate of the archive document
+// before that filter, or a regression of a previously resolved row stays off the page.
+export function evidenceBeforeFilter({rows, verdictFor, query, after, room}) {
+  const decided = rows.map(row => {
+    const verdict = verdictFor(row.shortCode);
+    if (!verdict) return row;
+    return {...row, disposition: verdict.disposition, reason: verdict.reason ?? row.reason, film: verdict.film};
+  });
+  return pageCandidateRows(filterRows(decided, query), after, room);
 }

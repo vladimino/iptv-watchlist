@@ -1,39 +1,33 @@
-// AIR-623. Inert read for one inventory page of rated-archive candidates. Nothing in the Worker imports this module.
-// One asserts statement, one scoped-withdrawal statement, one redirect chain, one trusted-movie statement.
-// Each uses json_each, so the bind count does not grow with the ids. A candidate past the per-code row cap is unreadable on its own.
-// The other codes on the page stay readable. A failed read is unreadable. It is not "no evidence".
+// AIR-623. Inert read of the short codes the caller is deciding. Nothing in the Worker imports this module.
+// Live page-check asserts are read to completion, in keyset pages. Reconstruction is a separate existence check and never
+// crowds out a live row. A scoped refutes is an existence check: a page check has no source_order, so any such refutes
+// leaves that asserts unresolved. Lists use json_each. A failed read is unreadable. It is not "no evidence".
 
 import {database, many} from './film-person-authority.js';
 import {archiveEvidenceDisposition} from './domain/identity-work-archive-evidence.js';
 
-// The identity-work route serves at most 25 rows. This reader decides that page, not the whole archive.
-export const PAGE_CODES = 25;
-// One more than this comes back as a sentinel. The candidate is unreadable; the page is not.
-export const CODE_ROW_CAP = 100;
+const ROUND = 100;
 const HOPS = 8;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-const ASSERTED = `WITH raw AS (
- SELECT evidence_key, film_id, relation, subject_kind, subject_value, object_kind, object_value, polarity, route, method, source_scope, origin, scope_evidence_key, source_order,
-  CASE
-   WHEN subject_kind='letterboxd_short_code' AND subject_value IN (SELECT value FROM json_each(?)) THEN subject_value
-   WHEN object_kind='letterboxd_short_code' AND object_value IN (SELECT value FROM json_each(?)) THEN object_value
-  END AS code
- FROM film_identity_evidence
- WHERE source_scope=? AND route='letterboxd_rated_archive' AND relation='same_work' AND method='page_check' AND polarity='asserts'
-)
-SELECT * FROM (
- SELECT raw.*, ROW_NUMBER() OVER (PARTITION BY code ORDER BY evidence_key) AS n FROM raw WHERE code IS NOT NULL
-) WHERE n<=${CODE_ROW_CAP + 1}`;
+const LIVE = `SELECT evidence_key, film_id, relation, subject_kind, subject_value, object_kind, object_value, polarity, route, method, source_scope, origin, scope_evidence_key, source_order
+FROM film_identity_evidence
+WHERE source_scope=? AND origin='live' AND route='letterboxd_rated_archive' AND relation='same_work' AND method='page_check' AND polarity='asserts' AND evidence_key>?
+AND ((subject_kind='letterboxd_short_code' AND subject_value IN (SELECT value FROM json_each(?)))
+ OR (object_kind='letterboxd_short_code' AND object_value IN (SELECT value FROM json_each(?))))
+ORDER BY evidence_key LIMIT ${ROUND}`;
 
-const WITHDRAWALS = `WITH raw AS (
- SELECT evidence_key, film_id, relation, subject_kind, subject_value, object_kind, object_value, polarity, route, method, source_scope, origin, scope_evidence_key, source_order
- FROM film_identity_evidence
- WHERE polarity='refutes' AND scope_evidence_key IN (SELECT value FROM json_each(?))
-)
-SELECT * FROM (
- SELECT raw.*, ROW_NUMBER() OVER (PARTITION BY scope_evidence_key ORDER BY evidence_key) AS n FROM raw
-) WHERE n<=${CODE_ROW_CAP + 1}`;
+const RECONSTRUCTED = `SELECT DISTINCT CASE
+ WHEN subject_kind='letterboxd_short_code' THEN subject_value
+ WHEN object_kind='letterboxd_short_code' THEN object_value
+ END AS code
+FROM film_identity_evidence
+WHERE source_scope=? AND origin='reconstruction' AND route='letterboxd_rated_archive' AND relation='same_work' AND method='page_check' AND polarity='asserts'
+AND ((subject_kind='letterboxd_short_code' AND subject_value IN (SELECT value FROM json_each(?)))
+ OR (object_kind='letterboxd_short_code' AND object_value IN (SELECT value FROM json_each(?))))`;
+
+const WITHDRAWN_KEYS = `SELECT DISTINCT scope_evidence_key AS evidence_key FROM film_identity_evidence
+WHERE polarity='refutes' AND scope_evidence_key IN (SELECT value FROM json_each(?))`;
 
 export const REDIRECT_SQL = 'WITH RECURSIVE seed(origin) AS (SELECT value FROM json_each(?)), chain(origin, cur, hops) AS (SELECT origin, origin, 0 FROM seed UNION ALL SELECT c.origin, r.to_film_id, c.hops+1 FROM chain c JOIN film_redirect r ON r.from_id=c.cur WHERE c.hops<' + HOPS + ') SELECT s.origin AS origin, c.cur AS cur, c.hops AS hops, EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.cur) AS open, EXISTS (SELECT 1 FROM film f WHERE f.id=c.cur) AS present FROM seed s JOIN chain c ON c.origin=s.origin';
 
@@ -43,47 +37,51 @@ const unreadable = reason => ({status: 'unreadable', reason, negative: false});
 
 export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
   if (!HEX64.test(archive || '')) return unreadable('archive');
-  if (!Array.isArray(codes) || codes.length < 1 || codes.length > PAGE_CODES) return unreadable('page');
+  if (!Array.isArray(codes) || codes.length < 1) return unreadable('page');
   const db = database(env);
   if (!db) return unreadable('database');
-  const wanted = JSON.stringify([...new Set(codes)]);
-  let asserted;
+  const codeSet = new Set(codes);
+  const wanted = JSON.stringify([...codeSet]);
+  let rows;
+  let reconstructed;
   try {
-    asserted = await many(db, ASSERTED, [wanted, wanted, archive]);
+    rows = [];
+    let after = '';
+    for (;;) {
+      const page = await many(db, LIVE, [archive, after, wanted, wanted]);
+      if (!Array.isArray(page)) return unreadable('evidence_read');
+      for (const row of page) rows.push(present(row));
+      if (page.length < ROUND) break;
+      const next = page[page.length - 1].evidence_key;
+      if (!next || next === after) return unreadable('evidence_read');
+      after = next;
+    }
+    const marks = await many(db, RECONSTRUCTED, [archive, wanted, wanted]);
+    if (!Array.isArray(marks)) return unreadable('evidence_read');
+    reconstructed = new Set(marks.map(row => row.code).filter(code => codeSet.has(code)));
   } catch {
     return unreadable('evidence_read');
   }
-  if (!Array.isArray(asserted)) return unreadable('evidence_read');
-  const overflow = new Set();
-  const rows = [];
-  for (const row of asserted) {
-    if (Number(row.n) > CODE_ROW_CAP) {overflow.add(row.code); continue;}
-    rows.push(present(row));
-  }
-  const kept = rows.filter(row => !overflow.has(shortOf(row)));
-  let withdrawals = [];
-  const keys = kept.map(row => row.evidenceKey);
+  const keys = rows.map(row => row.evidenceKey);
+  const withdrawn = new Set();
   try {
     if (keys.length) {
-      const found = await many(db, WITHDRAWALS, [JSON.stringify(keys)]);
+      const found = await many(db, WITHDRAWN_KEYS, [JSON.stringify(keys)]);
       if (!Array.isArray(found)) return unreadable('evidence_read');
-      for (const row of found) {
-        if (Number(row.n) > CODE_ROW_CAP) overflow.add(shortOf(kept.find(item => item.evidenceKey === row.scope_evidence_key) || {}));
-        else withdrawals.push(present(row));
-      }
+      for (const row of found) if (row.evidence_key) withdrawn.add(row.evidence_key);
     }
   } catch {
     return unreadable('evidence_read');
   }
-  const readable = kept.filter(row => !overflow.has(shortOf(row)));
-  const ids = [...new Set([...readable.map(row => row.filmId), ...(Array.isArray(filmIds) ? filmIds : [])].filter(id => typeof id === 'string' && id))];
+  const refutes = [...withdrawn].map(key => ({polarity: 'refutes', scopeEvidenceKey: key, sourceOrder: null}));
+  const ids = [...new Set([...rows.map(row => row.filmId), ...(Array.isArray(filmIds) ? filmIds : [])].filter(id => typeof id === 'string' && id))];
   let resolved;
   try {
     resolved = await resolveFilms(db, ids);
   } catch {
     return unreadable('redirect_read');
   }
-  return {status: 'read', archive, rows: [...readable, ...withdrawals.filter(row => readable.some(item => item.evidenceKey === row.scopeEvidenceKey))], resolved, unreadableCodes: overflow};
+  return {status: 'read', archive, codes: codeSet, rows: [...rows, ...refutes], reconstructed, resolved};
 }
 
 async function resolveFilms(db, ids) {
@@ -118,15 +116,6 @@ async function resolveFilms(db, ids) {
   return resolved;
 }
 
-function shortOf(row) {
-  if (!row) return '';
-  if (row.subjectKind === 'letterboxd_short_code') return String(row.subjectValue);
-  if (row.objectKind === 'letterboxd_short_code') return String(row.objectValue);
-  if (row.subject_kind === 'letterboxd_short_code') return String(row.subject_value);
-  if (row.object_kind === 'letterboxd_short_code') return String(row.object_value);
-  return row.code || '';
-}
-
 function present(row) {
   return {
     evidenceKey: row.evidence_key, filmId: row.film_id, relation: row.relation, subjectKind: row.subject_kind, subjectValue: row.subject_value,
@@ -135,10 +124,13 @@ function present(row) {
   };
 }
 
-// The map this returns is the one the read produced, including the admission film id.
+// A code that was not in this read is unreadable. It is not "no evidence".
 export function verdictFromRead(read, {code, admission} = {}) {
   const archive = read && read.archive;
-  if (!read || read.status !== 'read') return archiveEvidenceDisposition({admission, evidence: 'unreadable', archive, code, resolved: new Map()});
-  if (read.unreadableCodes && read.unreadableCodes.has(code)) return archiveEvidenceDisposition({admission, evidence: 'unreadable', archive, code, resolved: read.resolved});
-  return archiveEvidenceDisposition({admission, evidence: read.rows, archive, code, resolved: read.resolved});
+  const resolved = read && read.resolved instanceof Map ? read.resolved : new Map();
+  if (!read || read.status !== 'read' || !(read.codes instanceof Set) || !read.codes.has(code)) return archiveEvidenceDisposition({admission, evidence: 'unreadable', archive, code, resolved});
+  const evidence = read.reconstructed && read.reconstructed.has(code)
+    ? [...read.rows, {origin: 'reconstruction', route: 'letterboxd_rated_archive', sourceScope: archive, subjectKind: 'letterboxd_short_code', subjectValue: code}]
+    : read.rows;
+  return archiveEvidenceDisposition({admission, evidence, archive, code, resolved});
 }
