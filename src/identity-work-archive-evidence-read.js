@@ -65,11 +65,13 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
   if (!db) return unreadable('database');
   const codeSet = new Set(codes);
   const byCode = new Map();
+  const codeOfKey = new Map();
   const filmFromEvidence = [];
   const reconstructed = new Set();
-  const stats = {queries: 0, rows: 0, maxPayload: 0};
+  const stats = {queries: 0, liveQueries: 0, rows: 0, maxPayload: 0};
   const ask = async (sql, params) => {
     stats.queries += 1;
+    if (sql === LIVE) stats.liveQueries += 1;
     for (const param of params) if (typeof param === 'string' && param.startsWith('[')) stats.maxPayload = Math.max(stats.maxPayload, param.length);
     const page = await many(db, sql, params);
     if (Array.isArray(page)) stats.rows += page.length;
@@ -89,6 +91,7 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
           const list = byCode.get(code) || [];
           list.push(row);
           byCode.set(code, list);
+          if (row.evidenceKey) codeOfKey.set(row.evidenceKey, code);
           if (row.filmId) filmFromEvidence.push(row.filmId);
         }
         if (page.length < LIVE_PAGE) break;
@@ -109,12 +112,10 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
     for (const group of chunks(keys)) {
       const found = await ask(WITHDRAWN_KEYS, [JSON.stringify(group)]);
       if (!Array.isArray(found)) return unreadable('evidence_read');
-      const hit = new Set(found.map(row => row.evidence_key).filter(Boolean));
-      if (!hit.size) continue;
-      for (const list of byCode.values()) {
-        const marks = [];
-        for (const row of list) if (hit.has(row.evidenceKey)) marks.push({polarity: 'refutes', scopeEvidenceKey: row.evidenceKey, sourceOrder: null});
-        for (const mark of marks) list.push(mark);
+      for (const row of found) {
+        const code = row.evidence_key && codeOfKey.get(row.evidence_key);
+        const list = code && byCode.get(code);
+        if (list) list.push({polarity: 'refutes', scopeEvidenceKey: row.evidence_key, sourceOrder: null});
       }
     }
   } catch {

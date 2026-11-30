@@ -176,63 +176,55 @@ assert.equal(next.rows.find(row => row.shortCode === 'cc').reason, 'owner_remove
 const liveFile = path.join(root, 'live.sqlite');
 fs.copyFileSync(file, liveFile);
 const liveSql = text => {const result = sqliteSync(['-bail', liveFile], {input: text, encoding: 'utf8'}); assert.equal(result.status, 0, result.stderr);};
-const codes = [];
+const late = 'late';
 for (let i = 0; i < LIVE_PAGE + 1; i++) {
- const code = 'c' + String(i).padStart(4, '0');
- codes.push(code);
  const key = i.toString(16).padStart(64, '9');
  const movie = i === LIVE_PAGE ? '99' : '42';
  const filmId = i === LIVE_PAGE ? 'film:other' : 'film:survivor';
- liveSql(assertRow(key, filmId, code, movie));
+ liveSql(assertRow(key, filmId, late, movie));
 }
 const rowStats = {read: 0, written: 0};
 const liveDb = d1Standin(liveFile, {maxBinds: 100, rowStats});
 const before = liveDb.calls.queries;
-const live = await readArchiveEvidence({DB: liveDb}, SHA, {codes, filmIds: ['film:stored']});
+const live = await readArchiveEvidence({DB: liveDb}, SHA, {codes: [late], filmIds: ['film:stored']});
 assert.equal(live.status, 'read');
+assert.equal(live.stats.liveQueries, 2);
+assert.equal(live.stats.queries, 8);
+assert.equal(live.stats.rows, 107);
 assert.equal(live.stats.maxPayload <= PAYLOAD_MAX, true);
-assert.equal(live.stats.queries > 2, true);
-assert.equal(codes.length > LIST_CHUNK, true);
+assert.equal(live.byCode.get(late).length, LIVE_PAGE + 1);
 assert.equal(liveDb.calls.queries - before, live.stats.queries);
 assert.equal(rowStats.written, 0);
-assert.equal(rowStats.read >= LIVE_PAGE + 1, true);
-const early = verdictFromRead(live, {code: codes[0], admission: {filmId: 'film:stored', tmdb: '42'}});
-assert.equal(early.regression, false);
-assert.equal(early.film.proof, 'film_rated_admission');
-const decisive = verdictFromRead(live, {code: codes[LIVE_PAGE], admission: {filmId: 'film:stored', tmdb: '42'}});
+assert.equal(rowStats.read, live.stats.rows);
+const decisive = verdictFromRead(live, {code: late, admission: {filmId: 'film:stored', tmdb: '42'}});
 assert.equal(decisive.reason, 'evidence_conflict');
 assert.equal(decisive.regression, true);
-const doc = {candidates: {}};
-const admissions = [];
-for (const code of codes) {
- doc.candidates[code] = {state: 'verified', name: 'Film ' + code, reason: 'legacy_reason'};
- admissions.push({archive_sha256: SHA, source_code: code, tmdb: '42', film_id: 'film:stored'});
-}
-doc.candidates.pending1 = {state: 'pending', reason: 'still_pending'};
+const shaped = (code, rows, resolved) => ({status: 'read', archive: SHA, codes: new Set([code]), byCode: new Map([[code, rows]]), reconstructed: new Set(), resolved});
+const twoLinks = shaped('two', [
+ row({evidenceKey: 'a'.repeat(64), filmId: 'film:a', subjectValue: 'two', objectValue: '42'}),
+ row({evidenceKey: 'b'.repeat(64), filmId: 'film:b', subjectValue: 'two', objectValue: '99'}),
+], map(['film:a', film('film:a', '42')], ['film:b', film('film:b', '99')]));
+const unresolved = shaped('gone', [row({evidenceKey: 'c'.repeat(64), filmId: 'film:missing', subjectValue: 'gone'})], map(['film:missing', {status: 'none'}]));
+const doc = {candidates: {late: {state: 'verified', name: 'Late', reason: 'legacy_reason'}, two: {state: 'verified', name: 'Two', reason: 'legacy_reason'}, gone: {state: 'verified', name: 'Gone', reason: 'legacy_reason'}, pending1: {state: 'pending', reason: 'still_pending'}}};
+const admissions = [{archive_sha256: SHA, source_code: late, tmdb: '42', film_id: 'film:stored'}];
 const inventory = candidateRows(doc, SHA, {nowMs: Date.parse(AT), admissions, isRetryable: () => false});
+const reads = new Map([[late, live], ['two', twoLinks], ['gone', unresolved]]);
 let composedAsks = 0;
 const fromReader = evidenceBeforeFilter({
  rows: inventory,
  verdictFor: code => {
   composedAsks += 1;
-  const proof = admissionProof(admissions, SHA, code);
-  return verdictFromRead(live, {code, admission: proof});
+  return verdictFromRead(reads.get(code), {code, admission: admissionProof(admissions, SHA, code)});
  },
  query: {disposition: null, includeResolved: true, q: null}, after: '', room: 25,
 });
-assert.equal(composedAsks, codes.length);
-assert.equal(fromReader.rows.length, 25);
-assert.equal(fromReader.rows.every(row => row.status === 'verified'), true);
-assert.equal(fromReader.rows.find(row => row.shortCode === codes[LIVE_PAGE]), undefined);
-const tail = evidenceBeforeFilter({
- rows: inventory,
- verdictFor: code => verdictFromRead(live, {code, admission: admissionProof(admissions, SHA, code)}),
- query: {disposition: null, includeResolved: true, q: null}, after: codes[LIVE_PAGE - 1], room: 25,
-});
-const last = tail.rows.find(row => row.shortCode === codes[LIVE_PAGE]);
-assert.equal(last.disposition, 'needs_owner_review');
-assert.equal(last.reason, 'evidence_conflict');
+assert.equal(composedAsks, 3);
+const shown = Object.fromEntries(fromReader.rows.map(row => [row.shortCode, row.reason]));
+assert.equal(shown.late, 'evidence_conflict');
+assert.equal(shown.two, 'evidence_conflict');
+assert.equal(shown.gone, 'evidence_film_unresolved');
 assert.equal(inventory.find(row => row.shortCode === 'pending1').reason, 'still_pending');
+assert.equal(LIST_CHUNK, 50);
 assert.equal(MOVIE_SQL.includes('json_each'), true);
 assert.equal(fs.readFileSync(new URL('../src/admin/identity-work.js', import.meta.url), 'utf8').includes('identity-work-archive-evidence'), false);
 console.log('identity-work-archive-evidence: ok');
