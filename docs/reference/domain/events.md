@@ -14,7 +14,7 @@ While a probe of the bound database proves the publication index absent (schema 
 | `enrichment` | A prediction run's start, progress, stop or completion. A new `batch_v2` run writes only the terminal completion or stop ([ADR 0146](../../adr/0146-batch-v2-single-terminal-prediction-event.md)) | Queue progress of the retired v5 runner (historical Events); one packet result for a new batch v2 run |
 | `catalog_posters` | One weekly poster retry report, `deferred` or `final` ([below](#catalog-poster-weekly-report-catalog_posters)) | A compact weekly card: films checked, posters found, films still without a poster, and a retry time when deferred |
 | `taste_profile` | One committed move of the taste-profile current pointer | Version transition, a short category and selective or global scope |
-| `catalog_enrichment` | One terminal run of the Catalog Enrichment Producer (`catalog_enrichment_tick` outbox, [catalog-enrichment](catalog-enrichment.md#observability)): `outcome` `finished`/`stopped`, `stop`, `counts`, `bySource`, optional `provenance` (AIR-700) | A compact run card: units processed, films in this run, errors, deferrals and duration; stop reason, SQL counters, per-source and provenance counts in collapsed details |
+| `catalog_enrichment` | One terminal run of the Catalog Enrichment Producer (`catalog_enrichment_tick` outbox, [catalog-enrichment](catalog-enrichment.md#observability)): `outcome` `finished`/`stopped`, `stop`, `counts`, `bySource`, optional `provenance` (AIR-700). A payload with `report` is one episode transition or final ([ADR 0233](../../adr/0233-catalog-enrichment-episode-report.md), reader in AIR-736); production still emits the per-tick shape until that gate | A compact run card, or, when `report` is set, one episode card: units, film steps (not distinct films), errors, a partial observation, and the stop reason |
 | `canonical_producer` | One outcome row of the Canonical Producer, delivered by the hourly reconcile: a completed pass `P:g`, a recorded stop, an in-flight pass a newer publication superseded, or a held automatic recovery ([below](#canonical-producer-outcome-report-canonical_producer)) | «Обновление каталога»: units in the plan, processed, applied, no-op, kept, failed, remaining, and a closed technical group with the stop code, the recovery and the chain counts |
 
 ## Taste-profile publication
@@ -256,7 +256,7 @@ Delivery of the batch_v2 terminal Event and of the neutral skipped Events to the
 
 ## Catalog Enrichment run report (`catalog_enrichment`, AIR-700)
 
-One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This is the deployed contract. [ADR 0233](../../adr/0233-catalog-enrichment-episode-report.md) (Accepted 2026-11-30, not deployed) keeps this card for events stored before that slice. The accepted target adds `report` (`transition` or `final`) and `counts.filmSteps` (a whole number or `null`). A warning and an error are their own ids. The final keeps known historical totals. A Monitor recovery is not a second journal event. Legacy events keep `counts.films` and have no `report`. A gap is `null`, never 0. Historical events stay as stored. Until the slice is deployed, the Worker still emits one event per terminal tick.
+One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML` when the payload has no `report`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This remains the contract for objects already stored and for ticks published before the episode gate. A payload with `report` is drawn by the episode reader below. The Worker still emits one event per terminal tick until that gate.
 
 | Stored | Badge |
 |---|---|
@@ -268,6 +268,27 @@ One event per terminal run row, stored as written by `tickEvent`. The client dra
 | `finished` with a missing, null, negative, non-integer counter and no known positive counter; unknown `stop`; unknown `outcome`; no `counts` or non-object `counts` | none: nothing is confirmed |
 
 `units` are committed units; `films` counts film processing steps of this run (one per step report), not distinct Films. An unknown count is shown as «неизвестно», never as 0, and `films` of one run is not summed into a chain total. **Unknown types:** the client draws only the known types; an event of any other `type` is skipped in every view and never counts as a visible match for the type search (never a date-only card), so «Все события» means every known event. Nothing is deleted from the journal.
+
+## Catalog Enrichment episode report (reader, AIR-736, [ADR 0233](../../adr/0233-catalog-enrichment-episode-report.md))
+
+The same `catalog_enrichment` type also draws a payload that carries `report`. Production still publishes one event per terminal tick until the episode gate is activated; this reader does not emit, rewrite or delete those objects. A stored event with no `report` keeps the run card above, including `counts.films`. Chronology stays the publication order of [ADR 0230](../../adr/0230-events-publication-index-in-d1.md): the client sorts by the API `at`. Filters, the shared «Каталог» type, the toast title «Обогащение метаданных» and `toastSeen` (one toast per id) are unchanged. There is no mute control, and a counter never becomes a recovery event.
+
+| Stored | What the client shows |
+|---|---|
+| `report` `transition`, `transition` `sql_warning` | Warning. Title «Обогащение метаданных: неудачные SQL-операции». |
+| `report` `transition`, `transition` `enrichment_error` | Error. Title «Обогащение метаданных: ошибка обогащения». |
+| `report` `transition` with any other `transition` | No badge. |
+| `report` `final`, `counts.errors` or `counts.failedStatements` a known positive integer | Warning. The card says a warning and an error are separate events and that this final is a historical summary. It does not say that the separate event has already been published. |
+| `report` `final`, `units`, `filmSteps`, `errors` and `failedStatements` all whole numbers ≥ 0, and both error counters 0 | Success. |
+| `report` `final` while any of those four is null, missing or not a whole number, and neither error counter is a known positive | No badge. Null is «неизвестно», never 0. |
+| `report` any other value | No badge. The legacy run rules are not applied. |
+| `counts.failedStatements` a whole number, including 0 | Shown as that number. Zero stays a confirmed zero. |
+| `counts.failedStatements` null or absent | Shown as «неизвестно», including on the toast (`SQL: неизвестно`). A positive `observation.failedStatements` is added as an observation, not as that total. |
+| `observation.errors` a positive integer while `counts.errors` is null | Named as an observation of a partial step, on the card and on the toast, not as the episode total. |
+| `stop` `stopped`, `paused` or `not_active` on a final | Title «Обогащение метаданных: остановлено». The badge still comes only from the counters. |
+| `counts.filmSteps` | «Обработок фильма»: the sum of film steps in the episode, not distinct Films. The legacy `counts.films` row is not used once `report` is set. |
+
+Ids such as `ceep-<lower>-final`, `ceep-<lower>-sql_warning-1` and `ceep-<lower>-enrichment_error-1` are ordinary event ids: each appears once in the journal and at most once in the toast stack. A later publication of an older occurrence is ordered by its `at` among legacy run cards.
 
 ## In-app toasts for new events (AIR-707)
 
