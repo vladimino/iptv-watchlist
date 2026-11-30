@@ -432,6 +432,9 @@ export const FILES={
  "migration-0057-event-publication.mjs": {
   "suite": "core"
  },
+ "migration-0060-repair-outcome.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
