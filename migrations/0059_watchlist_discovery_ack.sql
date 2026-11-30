@@ -37,11 +37,12 @@ CREATE TABLE watchlist_discovery_ack (
  breach TEXT CHECK (breach IS NULL OR length(breach) BETWEEN 1 AND 60),
  metadata_state TEXT CHECK (metadata_state IS NULL OR metadata_state IN ('unknown', 'ready', 'absent', 'breach')),
  serving_state TEXT CHECK (serving_state IS NULL OR serving_state IN ('unknown', 'ready', 'absent', 'breach')),
+ revision INTEGER NOT NULL CHECK (revision >= 1),
  updated_at TEXT NOT NULL CHECK (length(updated_at) = 24),
  PRIMARY KEY (snapshot_id, kind, lid),
- CHECK (state <> 'failed' OR reason IS NOT NULL),
+ CHECK (state NOT IN ('failed', 'cancelled') OR reason IS NOT NULL),
  CHECK (state <> 'pending' OR due_at IS NOT NULL),
- CHECK (state = 'pending' OR (identity IS NOT NULL AND closed_at IS NOT NULL AND slot_status = 'finished'))
+ CHECK (state <> 'settled' OR (identity IS NOT NULL AND closed_at IS NOT NULL AND slot_status = 'finished' AND metadata_state = 'ready' AND serving_state IN ('ready', 'absent')))
 ) STRICT;
 
 CREATE INDEX watchlist_discovery_ack_due ON watchlist_discovery_ack (state, due_at);
@@ -63,6 +64,7 @@ BEGIN
     OR (OLD.closed_at IS NOT NULL AND NEW.slot_status <> OLD.slot_status)
     OR (OLD.identity IS NOT NULL AND NEW.identity IS NOT OLD.identity)
     OR NEW.identity IS NULL AND OLD.identity IS NOT NULL
+    OR NEW.revision <> OLD.revision + 1
     OR OLD.state <> 'pending'
     OR (NEW.state = 'pending' AND NEW.due_at IS NULL)
     OR (NEW.state <> 'pending' AND (NEW.programme_generation <> OLD.programme_generation OR (NEW.state = 'failed' AND NEW.reason IS NULL)));

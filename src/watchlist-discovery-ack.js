@@ -80,7 +80,7 @@ export async function installWatermark(source,ctx={}){
 }
 
 // One exact change becomes a durable receipt. Pending is a receipt. Settlement and a due re-pin both require the identity and programme pin the row already stores.
-export async function acknowledgeChange(source,{snapshotId,kind,lid,version,state,dueAt=null,programmeGeneration,identity=null,expectedIdentity=null,expectedProgramme=null,reason=null,breach=null,metadataState=null,servingState=null},ctx={}){
+export async function acknowledgeChange(source,{snapshotId,kind,lid,version,state,dueAt=null,programmeGeneration,identity=null,expectedIdentity=null,expectedProgramme=null,expectedRevision=null,reason=null,breach=null,metadataState=null,servingState=null},ctx={}){
  const db=database(source);
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
@@ -89,22 +89,24 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  if(!['pending','settled','cancelled','failed'].includes(state)||typeof programmeGeneration!=='string'||!programmeGeneration)return {ok:false,reason:'shape'};
  if(identity!==null&&(typeof identity!=='string'||!identity))return {ok:false,reason:'shape'};
  if(state==='pending'&&(typeof dueAt!=='string'||dueAt.length!==24))return {ok:false,reason:'shape'};
- if(state==='failed'&&(typeof reason!=='string'||!reason))return {ok:false,reason:'shape'};
- if(state!=='pending'&&identity===null)return {ok:false,reason:'shape'};
+ if((state==='failed'||state==='cancelled')&&(typeof reason!=='string'||!reason))return {ok:false,reason:'shape'};
+ if(state==='settled'&&(identity===null||metadataState!=='ready'||(servingState!=='ready'&&servingState!=='absent')))return {ok:false,reason:'shape'};
  if(typeof ctx.leaseId!=='string'||!ctx.leaseId)return {ok:false,reason:'shape'};
  const now=ctx.now??Date.now();
  const discovery=await one(db,"SELECT generation, programme_run_id, published_programme_run_id FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  const lease=await one(db,'SELECT lease_id, expires_at, programme_run_id FROM discovery_lease WHERE id=1');
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  if(!discovery||!lease||!published||lease.lease_id!==ctx.leaseId||Number(lease.expires_at)<=now||lease.programme_run_id!==programmeGeneration||discovery.published_programme_run_id!==programmeGeneration||published.programme_run_id!==programmeGeneration||discovery.programme_run_id!==programmeGeneration)return {ok:false,reason:'closed'};
- const existing=await one(db,'SELECT identity, programme_generation, state FROM watchlist_discovery_ack WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=?',[snapshotId,kind,lid,version]);
+ const existing=await one(db,'SELECT identity, programme_generation, state, revision FROM watchlist_discovery_ack WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=?',[snapshotId,kind,lid,version]);
  if(!existing&&state!=='pending')return {ok:false,reason:'shape'};
+ if(existing&&!Number.isInteger(expectedRevision))return {ok:false,reason:'shape'};
  const stamp=iso(now);
  const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,now,programmeGeneration,programmeGeneration]];
  const proved=[FENCE_SQL,[]];
+ const settledOk="(?<>'settled' OR (? IS NOT NULL AND ?='ready' AND ? IN ('ready','absent') AND COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key)) IS NOT NULL AND COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), CASE WHEN closed_at IS NOT NULL THEN slot_status END)='finished'))";
  const mutation=existing
-  ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=?, metadata_state=?, serving_state=?, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND ((identity IS NULL AND ? IS NULL) OR identity=? OR (identity IS NULL AND ? IS NOT NULL)) AND (?='pending' OR (identity IS NOT NULL OR ? IS NOT NULL) AND COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key)) IS NOT NULL AND COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), CASE WHEN closed_at IS NOT NULL THEN slot_status END)='finished')",[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedIdentity,identity,state,identity]]
-  :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=?",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
+  ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk,[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState]]
+  :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, 1, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? AND s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=?",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
  const outcome=await fenced(db,[fence,proved,mutation,[FENCE_SQL,[]]]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  return {ok:true};
