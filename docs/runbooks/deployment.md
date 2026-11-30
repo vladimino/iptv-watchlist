@@ -161,3 +161,7 @@ Read-only: `epg_pipeline_status` (`discoveryExecutor`), the instance steps in Cl
 - **Order.** (1) Deploy the code; it is dormant while `published_epg_authority.finalized_run_id` is absent. (2) A separate owner GO applies `0026` ([runbook](epg-run-certificate-0026-apply.md)). (3) Read-only preflight that the deployed version is the certificate code and no older instance is live. A deploy never applies the migration.
 - **Mixed versions.** A Worker without the code ignores the columns, lifts the pause at the pointer and never certifies. Do not roll back after the apply without an owner decision; the monitoring runbook has the signature.
 - **Absent vs unreadable.** A verified-absent column is today's behaviour. An unreadable inventory is the existing `discovery_unavailable` failure of the gate read: nothing is admitted for any role, the EPG role included, until it reads again (owner-accepted on 2026-11-19; the EPG lease already needed the same inventory).
+
+## Catalog Enrichment episode schema (AIR-735)
+
+`migrations/0059_catalog_enrichment_episode.sql` is in the repository and is **not applied by a deploy**. The drain does not call it. `reporting_baseline_gen` stays NULL, so the gate is off and publication stays one event per terminal tick. Applying the file, turning the gate on, and publishing episode reports are separate owner authorizations. Code rollback does not remove the columns once the file has been applied; the version never goes down.
