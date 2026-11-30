@@ -2,10 +2,16 @@
 // Absent mode keeps one explicit chunk. Workflow mode does not run that chunk in the request, renews a spent
 // series without the hourly gate, and fences a second writer. No production binding is read or written.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
+import * as RealAuthority from '../src/discovery-authority.js';
+import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 
 const records=new Map(),etags=new Map();let revision=0,puts=[],failWorkflowPuts=0;
 const bucket={
@@ -1363,13 +1369,149 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  assert.equal(records.get('epg/discovery-workflow.json').recovery.wait,'lease_live');
  assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
  failWorkflowPuts=1;
- set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:{attempts:1,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false}});
+ context.advanceDiscovery=async()=>({stage:'paused',checked:0,remaining:null,discovery:{state:'paused',reason:'interrupted',nextAction:'stop',remainingChunks:9},recovery:{permit:'refused',reason:'missing_secret',cause:'missing_secret',budget:null,proof:null},diagnostic:{saved:{owned:false},interruptedRecovery:{permit:'refused',reason:'missing_secret'}}});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:{attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false}});
  const lost=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
- assert.equal(lost.deferred,true,JSON.stringify(lost));
- assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,undefined);
- assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ assert.equal(lost.deferred,undefined,JSON.stringify(lost));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,'missing_secret');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4,'a retried refusal write does not spend the last attempt');
  failWorkflowPuts=0;
  context.advanceDiscovery=realAdvance;
+ clearWorkflowAdmission();
+}
+
+// AIR-744. Exhaustion at the chunk cap and at the invocation budget stops the same instance. No successor, no further chunk, including a second run.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const id=elect(0);
+ const prior={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:19,recovery:prior});
+ let ran=0;
+ context.advanceDiscovery=async()=>{ran++;return {stage:'paused',checked:0,discovery:{reason:'interrupted',remainingChunks:9},diagnostic:{saved:{owned:true}}};};
+ const capped=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0,chunkLimit:1},step);
+ assert.equal(ran,1,'the exhausting chunk is the last one');
+ assert.equal(creates.length,0,JSON.stringify(capped));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.quarantined,true);
+ assert.equal(records.get('epg/discovery-workflow.json').reason,'recovery_exhausted');
+ const replay=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0,chunkLimit:1},step);
+ assert.equal(ran,1,'a replay does not open a chunk');
+ assert.equal(creates.length,0,JSON.stringify(replay));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,5);
+ env.DB={prepare(){return {bind(){return this;},all:async()=>({results:[]}),run:async()=>({}),first:async()=>null};}};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:prior});
+ ran=0;
+ context.advanceDiscovery=async environment=>{for(let i=0;i<6000;i++)await environment.DB.prepare('select 1').all();ran++;return {stage:'paused',checked:0,discovery:{reason:'interrupted',remainingChunks:9},diagnostic:{saved:{owned:true}}};};
+ const budget=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
+ assert.equal(ran,1,'the invocation budget does not admit another chunk');
+ assert.equal(creates.length,0,JSON.stringify(budget));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.quarantined,true);
+ delete env.DB;
+ context.advanceDiscovery=realAdvance;
+ clearWorkflowAdmission();
+}
+
+// AIR-744. A completed instance whose refusal was not stored is re-read by the fast tick and does not spend attempt 4.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ set('epg/resolver-lease.json',{expiresAt:Date.now()+60000});
+ const id=elect(0);
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ const binding=env.DISCOVERY_WORKFLOW;
+ const previousGet=binding.get;
+ binding.get=async()=>({status:'complete'});
+ const originalPut=binding&&bucket.put;
+ let windows=0;
+ bucket.put=async(key,value,options)=>{
+  if(windows>0&&key==='epg/discovery-workflow.json'){windows--;throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:Date.now()+400}});}
+  return originalPut.call(bucket,key,value,options);
+ };
+ windows=1;
+ const refused=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(refused.reason,'projector_window',JSON.stringify(refused));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(creates.length,0);
+ const waited=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(waited.reason,'recovery_waiting',JSON.stringify(waited));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.wait,'lease_live');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(creates.length,0);
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ records.delete('epg/discovery-status.json');
+ records.delete('epg/resolver-lease.json');
+ const held=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(held.reason,'stopped',JSON.stringify(held));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,'owner_investigation');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(creates.length,0);
+ const again=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(again.reason,'stopped');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ binding.get=previousGet;
+ bucket.put=originalPut;
+ clearWorkflowAdmission();
+}
+
+// AIR-744. The same fast tick on the D1 authority: a lost workflow write and a held projector window do not spend attempt 4.
+{
+ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air744-'));
+ const file=path.join(root,'d1.sqlite');
+ const migrated=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
+ if(migrated.status!==0)throw new Error(migrated.stderr||'migration failed');
+ const db=d1Standin(file);
+ const day=candidateOwedDay(Date.now());
+ const quote=value=>"'"+String(value).replaceAll("'","''")+"'";
+ db.sql("UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id="+quote(GENERATION)+", published_programme_run_id="+quote(GENERATION)+" WHERE id=1");
+ db.sql("UPDATE discovery_transfer SET state='idle' WHERE id=1");
+ db.sql("UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1");
+ db.sql("UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id="+quote(GENERATION)+", madrid_run_key="+quote(day)+", finalized_run_id="+quote(GENERATION)+" WHERE id=1");
+ const continuation={stage:'paused',reason:'interrupted',at:iso,hopId:'4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',remainingChunks:9,programmeRunId:GENERATION,interruptions:2};
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ const workflow={schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:elect(0),phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4};
+ db.sql("UPDATE discovery_continuation SET revision=1, programme_run_id="+quote(GENERATION)+", payload_json="+quote(JSON.stringify(continuation))+" WHERE id=1");
+ db.sql("UPDATE discovery_workflow SET revision=1, instance_id="+quote(workflow.instanceId)+", programme_run_id="+quote(GENERATION)+", series=0, payload_json="+quote(JSON.stringify(workflow))+" WHERE id=1");
+ db.sql("UPDATE discovery_lease SET lease_id='11111111-2222-4333-8444-555555555555', expires_at="+(Date.now()+60000)+", programme_run_id="+quote(GENERATION)+" WHERE id=1");
+ const native=db.batch.bind(db);
+ let collide=true;
+ db.batch=async statements=>{
+  if(collide&&statements.some(item=>/discovery_workflow/.test(item.text)&&/payload_json/.test(item.text))){collide=false;db.sql('UPDATE discovery_workflow SET revision=revision+1 WHERE id=1');}
+  return native(statements);
+ };
+ seed({reason:'interrupted',remaining:9,count:1});
+ context.DiscoveryAuthority=RealAuthority;
+ context.PublishedEpg={currentGeneration:async()=>({authority:'d1',programmeRunId:GENERATION,phase:'published',generation:1}),readAuthority:async()=>({ready:true,mode:'d1',cutover:'open',programmeRunId:GENERATION})};
+ env.DB=db;
+ env.DISCOVERY_WORKFLOW.get=async()=>({status:'complete'});
+ const lost=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(lost.reason,'write_conflict',JSON.stringify(lost));
+ const stored=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
+ assert.equal(stored.recovery.attempts,4);
+ const waited=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(waited.reason,'recovery_waiting',JSON.stringify(waited));
+ const after=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
+ assert.equal(after.recovery.attempts,4);
+ assert.equal(after.recovery.wait,'authority_unavailable');
+ assert.equal(creates.length,0);
+ db.sql("UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");
+ const openedAt=Date.now();
+ db.sql("UPDATE projector_window SET state='held', owner='air744', requested_at="+openedAt+", expires_at="+(openedAt+60000)+" WHERE id=1");
+ const running={...after,phase:'running',recovery:attempts4};
+ db.sql("UPDATE discovery_workflow SET payload_json="+quote(JSON.stringify(running))+" WHERE id=1");
+ const windowed=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(windowed.reason,'projector_window',JSON.stringify(windowed));
+ const heldRow=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
+ assert.equal(heldRow.recovery.attempts,4);
+ assert.equal(creates.length,0);
+ delete env.DB;
  clearWorkflowAdmission();
 }
 

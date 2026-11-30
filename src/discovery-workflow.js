@@ -529,8 +529,15 @@ function interruptedRefusalRecord(recovery,verdict,now){
  if(recovery?.hold===reason)return recovery;
  return {attempts,reason:'ineligible',at,dueAt:null,quarantined:false,hold:reason};
 }
+function successorBlock(recovery){
+ if(recovery?.quarantined)return 'recovery_exhausted';
+ if(recovery?.hold)return 'interrupted';
+ return null;
+}
 function runningRecovery(recovery){
- if(!recovery||recovery.quarantined)return null;
+ if(!recovery)return null;
+ // A quarantined or held recovery is the bound. Dropping it here is what let a rollover start a clean instance and reset the four attempts.
+ if(recovery.quarantined)return {...recovery,quarantined:true,dueAt:null};
  if(recovery.hold)return recovery;
  const due=Date.parse(recovery.dueAt||'');
  // A rollover or successor keeps a backoff that has not elapsed. Clearing it would run the killing chunk in the new invocation immediately.
@@ -690,6 +697,8 @@ async function workflowInstanceStatus(binding,id){
  }
 }
 async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous,options={}){
+ const blocked=successorBlock(recovery);
+ if(blocked)return {started:false,reason:blocked,programmeRunId,instanceId,series};
  const binding=env.DISCOVERY_WORKFLOW;
  const same=previous?.instanceId===instanceId;
  // AIR-410: the period accumulator and the outbox of undelivered reports belong to the executor, not to a generation or an instance: they are
@@ -880,6 +889,10 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
  if(active){
   const status=await workflowInstanceStatus(binding,current.instanceId);
   if(status==='complete'||status==='errored'||status==='terminated'){
+   // A completed instance whose continuation is still interrupted did not store a chunk death. A refused proof is written here
+   // with the same attempt count. Only an eligible proof falls through to the ordinary instance-death charge.
+   const preserved=await reconcileInterruptedCompletion(env,current,state,programmeRunId);
+   if(preserved)return preserved;
    const failure=workflowFailure(current.recovery,'instance_'+status,Date.now());
    const next={...current,phase:'stopped',reason:failure.quarantined?'recovery_exhausted':failure.reason,recovery:failure,updatedAt:new Date().toISOString(),waitingUntil:failure.dueAt};
    {const w=await writeWorkflowStateSoft(env,next,state.etag);if(w.windowBusy)return {started:false,reason:'projector_window',windowUntil:w.window.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(w.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:w.window.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(!w.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
@@ -1014,8 +1027,28 @@ function finishFast(outcome,plan){
  logDiscoveryRecoveryTick(outcome);
  return outcome;
 }
+async function reconcileInterruptedCompletion(env,current,state,programmeRunId){
+ if(current?.recovery?.quarantined||current?.reason==='recovery_exhausted')return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(current?.recovery?.hold)return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ const continuation=(await readContinuation(env)).record;
+ if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted'))return null;
+ let verdict;
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+ if(verdict?.permit==='eligible')return null;
+ const recovery=interruptedRefusalRecord(current.recovery,verdict,Date.now());
+ const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:recovery.dueAt||null,updatedAt:new Date().toISOString()};
+ const written=await writeWorkflowStateSoft(env,next,state.etag);
+ if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(recovery.hold)return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:recovery.dueAt};
+}
 async function rolloverDiscoveryWorkflow(env,pinned,ownSeries){
  const state=await readWorkflowState(env);
+ const blocked=successorBlock(state.record?.recovery);
+ if(blocked)return {started:false,reason:blocked,programmeRunId:pinned,instanceId:state.record?.instanceId||null,series:ownSeries};
  if(state.record?.programmeRunId&&state.record.programmeRunId!==pinned)return {started:false,reason:'stale_generation'};
  if(state.record?.instanceId&&state.record.instanceId!==discoveryInstanceId(pinned,ownSeries))return {started:true,attached:true,reason:'attached',programmeRunId:pinned,instanceId:state.record.instanceId,series:state.record.series};
  const series=(ownSeries||0)+1,instanceId=discoveryInstanceId(pinned,series);
@@ -1385,6 +1418,16 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
    for(;;){
     const gate=await doStep('owner',()=>workflowOwnerGate(env,ownId,series));
     if(!gate.owned)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+    // Quarantine and hold are read before the plan. The plan would otherwise roll the instance over at the chunk cap or the
+    // invocation budget and the successor would start without the bound.
+    const bound=await doStep('recovery-bound',async()=>{
+     const state=await readWorkflowState(env);
+     if(state.record?.instanceId!==ownId)return {notOwner:true};
+     const blocked=successorBlock(state.record?.recovery);
+     return blocked?{stop:blocked}:null;
+    });
+    if(bound?.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+    if(bound?.stop)return finish('stop',bound.stop);
     if(steps>=DISCOVERY_WORKFLOW_STEP_CAP){
      return finish('cap','step_cap');
     }
@@ -1406,13 +1449,29 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
       if(verdict.permit==='eligible')return {run:true};
       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
-      if(settled.saved!==true)return {unsaved:true,cause:settled.reason||'write_conflict'};
-      return {exit:'interrupted'};
+      return settled.saved===true?{exit:'interrupted'}:{unsaved:true,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
      });
      if(gate.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
-     if(gate.unsaved)return deferredExit('interrupted_gate',isWindowBusy(gate.cause)?'window':'conflict');
-     if(!gate.run)return finish('stop',gate.exit||'interrupted');
-     recoverInterrupted=true;
+     if(gate.unsaved){
+      const retried=await persist('interrupted-gate',async()=>{
+       const owned=await workflowOwnerGate(env,ownId,series);
+       if(!owned.owned)return {notOwner:true};
+       const state=await readWorkflowState(env),recovery=state.record?.recovery;
+       if(successorBlock(recovery))return {saved:true,exit:successorBlock(recovery)};
+       const current=(await readContinuation(env)).record;
+       let verdict;
+       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+       if(verdict.permit==='eligible')return {saved:true,run:true};
+       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
+       return settled.saved===true?{saved:true,exit:'interrupted'}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
+      },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
+      if(retried.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+      if(retried.kind==='deferred')return deferredExit('interrupted_gate',retried.cause);
+      if(retried.result?.run){recoverInterrupted=true;}
+      else return finish('stop',retried.result?.exit||'interrupted');
+     }else if(!gate.run)return finish('stop',gate.exit||'interrupted');
+     else recoverInterrupted=true;
     }
     if(plan.action==='wait'){
      const until=Number.isFinite(plan.until)?plan.until:Date.now()+1000;
@@ -1432,6 +1491,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     if(plan.action==='rollover'){
      const rolled=await doStep('rollover',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {started:false,reason:'not_owner'};return rolloverDiscoveryWorkflow(env,pinned,series);});
      if(rolled.reason==='not_owner')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+     if(rolled.reason==='recovery_exhausted'||rolled.reason==='interrupted')return finish('stop',rolled.reason);
      if(isWindowBusy(rolled.reason)){await step.sleepUntil(stepName('window-sleep'),new Date(windowWakeAt(rolled)));continue;}
      if(!rolled.started)await finish('rollover-stop','rollover_uncertain');
      return {stopped:true,reason:rolled.started?'rollover':'rollover_uncertain',chunks,instanceId:ownId,successor:rolled};
@@ -1439,15 +1499,16 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted});});
     if(outcome.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(recoverInterrupted&&outcome.refused){
-     const persisted=await doStep('interrupted-refusal',async()=>{
+     const persisted=await persist('interrupted-refusal',async()=>{
       const owned=await workflowOwnerGate(env,ownId,series);
       if(!owned.owned)return {notOwner:true};
       const state=await readWorkflowState(env);
+      if(successorBlock(state.record?.recovery))return {saved:true};
       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(state.record?.recovery,outcome.refusal,Date.now())});
-      return settled.saved===true?{saved:true}:{unsaved:true,cause:settled.reason||'write_conflict'};
-     });
-     if(persisted.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
-     if(persisted.unsaved)return deferredExit('interrupted_refusal',isWindowBusy(persisted.cause)?'window':'conflict');
+      return settled.saved===true?{saved:true}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
+     },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
+     if(persisted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+     if(persisted.kind==='deferred')return deferredExit('interrupted_refusal',persisted.cause);
      return finish('stop','interrupted');
     }
     if(outcome.busy){
