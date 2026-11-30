@@ -153,6 +153,8 @@ assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 2, openRe
 assert.equal(d({type: 'canonical_producer', outcome: 'held'}), 'нужно решение владельца');
 assert.equal(d({type: 'watchlist'}), '', 'missing arrays are not an unchanged composition');
 assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав без изменений');
+assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: 'effect_failed', total: null, added: [], removed: []}), 'Не завершена обработка предыдущего обновления');
+assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: '<img>', added: [], removed: []}), 'Причина не из известного списка.');
 // The badge comes from the production classification.
 await refresh(page([ev('cp', 40000, 'canonical_producer', {outcome: 'stopped', reason: 'storage_error'}), ev('cq', 39000, 'enrichment', {stage: 'complete', delta: {added: 1, updated: 0, failed: 0}}), ev('e', 10000)]));
 assert.equal(region.children.length, 2);

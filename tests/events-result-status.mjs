@@ -188,6 +188,20 @@ const table = [
   [{type: 'watchlist', total: 3, baseline: true, added: [], removed: []}, 'success', 'watchlist baseline'],
   [{type: 'watchlist', total: 4, added: [{id: 'x'}], removed: []}, 'success', 'watchlist with additions'],
   [{type: 'watchlist'}, 'success', 'watchlist, bare'],
+  [{type: 'watchlist', status: 'error', outcome: 'error', reason: 'effect_failed', total: null, added: [], removed: []}, 'error', 'AIR-741 production effect_failed'],
+  [{type: 'watchlist', status: 'success', outcome: 'committed', total: 12, added: [{id: 'a'}], removed: []}, 'success', 'committed sync'],
+  [{type: 'watchlist', status: 'noop', outcome: 'no_change', total: 0, added: [], removed: []}, 'success', 'confirmed no_change, genuine zero'],
+  [{type: 'watchlist', status: 'warning', outcome: 'incomplete', reason: 'page_limit', total: null}, 'warning', 'incomplete'],
+  [{type: 'watchlist', status: 'warning', outcome: 'rate_limited', reason: 'http_429'}, 'warning', 'rate limited'],
+  [{type: 'watchlist', status: 'warning', outcome: 'skipped_missed'}, 'warning', 'skipped missed'],
+  [{type: 'watchlist', status: 'warning', outcome: 'disabled', reason: 'draining'}, 'warning', 'disabled'],
+  [{type: 'watchlist', status: 'error', outcome: 'interrupted', reason: 'window_elapsed'}, 'interrupted', 'interrupted stored as status error'],
+  [{type: 'watchlist', status: 'error', outcome: 'unavailable', reason: 'http_403'}, 'error', 'unavailable'],
+  [{type: 'watchlist', status: 'success', outcome: 'error', reason: 'effect_failed'}, 'error', 'conflict: error beats a success status'],
+  [{type: 'watchlist', status: 'error', outcome: 'committed', total: 4}, 'error', 'conflict: a success outcome does not override status error'],
+  [{type: 'watchlist', status: 'warning', outcome: 'no_change'}, 'warning', 'conflict: no_change is not proven'],
+  [{type: 'watchlist', outcome: 'bogus'}, null, 'unknown outcome confirms nothing'],
+  [{type: 'watchlist', status: 'mystery'}, null, 'unknown status confirms nothing'],
   [{type: 'started', film: {id: 'a'}}, 'success', 'started'], [{type: 'unstarted', film: {id: 'a'}}, 'success', 'unstarted'],
   [{type: 'taste_profile', scope: 'identity', changedFields: []}, 'success', 'taste profile, identity scope'],
   [{type: 'taste_profile', scope: 'global', toVersion: 4}, 'success', 'taste profile, global'],
@@ -303,5 +317,32 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  assert.match(err,/event-status-error/);assert.doesNotMatch(err,/Проверка рейтингов прервана/);
  const ok=card({id:'d',type:'ratings',at:'2026-11-27T21:34:54Z',state:'finished',diary:{pages:1,rows:3,added:0,updated:0,written:1,unchanged:2,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0}});
  assert.match(ok,/Рейтинги обновлены/);assert.match(ok,/Удалений обработано/);
+}
+// AIR-741: the stored Watchlist Sync error is an error in the journal, the toast title and the result filter. Counts stay unknown; no-change is not invented.
+{
+ const card=event=>{ctx.ev=event;return run('eventHTML(ev)');};
+ const failed={id:'wl-err',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'error',outcome:'error',reason:'effect_failed',total:null,added:[],removed:[]};
+ const html=card(failed);
+ assert.match(html,/Не удалось обновить watchlist/);assert.match(html,/Не завершена обработка предыдущего обновления/);assert.match(html,/event-status-error/);
+ assert.doesNotMatch(html,/null|Состав без изменений|Обновлён watchlist/);
+ assert.equal(run(`eventMatchesFilters(${JSON.stringify(failed)},'watchlist','error')`),true);
+ assert.equal(run(`eventMatchesFilters(${JSON.stringify(failed)},'watchlist','success')`),false);
+ const second={...failed,id:'wl-err-2',at:'2026-11-30T15:31:00Z'};
+ assert.match(card(second),/event-status-error/);
+ const changed=card({id:'wl-ok',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:2,added:[{id:'lb1',title:'<b>A</b>',year:1999}],removed:[{id:'lb2',title:'B',year:2001,rating:4}]});
+ assert.match(changed,/Обновлён watchlist · 2 фильма/);assert.match(changed,/event-status-success/);assert.match(changed,/Добавлены фильмы/);assert.match(changed,/Просмотрены/);assert.match(changed,/&lt;b&gt;A&lt;\/b&gt;/);
+ const quiet=card({id:'wl-same',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'noop',outcome:'no_change',total:0,added:[],removed:[]});
+ assert.match(quiet,/Обновлён watchlist · 0 фильмов/);assert.match(quiet,/Состав без изменений/);
+ const unknownTotal=card({id:'wl-n',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:null,added:[{id:'a',title:'A'}],removed:[]});
+ assert.match(unknownTotal,/число фильмов неизвестно/);assert.doesNotMatch(unknownTotal,/null|Состав без изменений/);
+ const legacy=card({id:'wl-old',type:'watchlist',at:'2026-11-20T10:00:00Z',total:3,baseline:false,added:[],removed:[]});
+ assert.match(legacy,/Обновлён watchlist · 3 фильма/);assert.match(legacy,/Состав без изменений/);assert.match(legacy,/event-status-success/);
+ const raw=card({id:'wl-raw',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'error',outcome:'error',reason:'<script>alert(1)</script>',total:null,added:[],removed:[]});
+ assert.match(raw,/Причина не из известного списка/);assert.doesNotMatch(raw,/script|alert/);
+ const stopped=card({id:'wl-stop',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'error',outcome:'interrupted',reason:'step_cap',total:null,added:[],removed:[]});
+ assert.match(stopped,/Обновление watchlist прервано/);assert.match(stopped,/Исчерпан лимит шагов/);assert.match(stopped,/event-status-interrupted/);
+ assert.equal(run("eventToastDetail("+JSON.stringify(failed)+")"),'Не завершена обработка предыдущего обновления');
+ assert.equal(run("watchlistEventTitle("+JSON.stringify(failed)+")"),'Не удалось обновить watchlist');
+ assert.equal(run("eventToastDetail({type:'watchlist',outcome:'no_change',status:'noop',added:[],removed:[]})"),'состав без изменений');
 }
 console.log('events-result-status: ok');
