@@ -17,4 +17,4 @@
 
 ## Not claimed
 
-Production still has no publication index applied and the flag is not set. This note does not claim a production cutover.
+Production still has no publication index applied and the flag is not set. This note does not claim a production cutover. The writer stays inert: absent, empty and `off` do not admit, and this checkout does not set the flag or apply migration 0057. `npm ci` on the executor machine needs `--ignore-scripts` because `core.hooksPath` is already set, so the repository hooks were not installed there. The suite and the build were run on that checkout anyway.

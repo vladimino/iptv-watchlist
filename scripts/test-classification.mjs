@@ -435,6 +435,9 @@ export const FILES={
  "migration-0060-repair-outcome.mjs": {
   "suite": "core"
  },
+ "migration-0061-catalog-enrichment-episode.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
@@ -571,6 +574,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-aggregate.mjs": {
+  "suite": "core"
+ },
+ "film-history-sources.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {
@@ -782,7 +788,7 @@ export const FILES={
  },
  "discovery-chunk-budget.mjs": {
   "suite": "split",
-  "note": "Same-key reads, fences and the injected preChunkMs gap stay in core. The concurrent-versus-sequential runner ratio is scenario discovery-chunk-budget-concurrent-walk."
+  "note": "Same-key reads, fences, the replay slice and the in-flight batch bound stay in core. The concurrent-versus-sequential runner ratio is scenario discovery-chunk-budget-concurrent-walk; the replay page-size duration comparison is scenario discovery-chunk-budget-replay-page."
  },
  "discovery-chunk-memory.mjs": {
   "suite": "core",
