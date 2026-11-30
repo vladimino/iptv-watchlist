@@ -42,7 +42,7 @@ CREATE TABLE watchlist_discovery_ack (
  PRIMARY KEY (snapshot_id, kind, lid),
  CHECK (state NOT IN ('failed', 'cancelled') OR reason IS NOT NULL),
  CHECK (state <> 'pending' OR due_at IS NOT NULL),
- CHECK (state <> 'settled' OR (identity IS NOT NULL AND closed_at IS NOT NULL AND slot_status = 'finished' AND metadata_state = 'ready' AND serving_state IN ('ready', 'absent')))
+ CHECK (CASE WHEN state <> 'settled' THEN 1 WHEN identity IS NOT NULL AND closed_at IS NOT NULL AND slot_status = 'finished' AND metadata_state = 'ready' AND (serving_state = 'ready' OR serving_state = 'absent') THEN 1 ELSE 0 END)
 ) STRICT;
 
 CREATE INDEX watchlist_discovery_ack_due ON watchlist_discovery_ack (state, due_at);
