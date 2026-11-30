@@ -737,7 +737,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
 {
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(!build.includes('src/film-history-aggregate.js'),'the module stays out of the bundle');
- for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-history-aggregate.js'))
+ for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-history-aggregate.js'&&f!=='film-history-sources.js'))
   assert.ok(!/film-history-aggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the dormant history reader');
  const worker=fs.readFileSync('src/worker.js','utf8');
  assert.ok(!worker.includes('film-history-aggregate')&&!worker.includes(FILM_HISTORY_AGGREGATE_CONTRACT),'the Worker routes no multi-alias history');

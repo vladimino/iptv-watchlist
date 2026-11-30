@@ -14,12 +14,13 @@ import * as offlineReader from '../src/film-readiness-reader.js';
 import * as offlineComposition from '../src/film-readiness-composition.js';
 import * as offlineBinding from '../src/film-readiness-binding.js';
 import * as offlineRoute from '../src/film-aggregate-route.js';
+import * as offlineHistorySources from '../src/film-history-sources.js';
 
-const {text,worker,Sha256Sync,FilmAggregateResolver,FilmAggregate,FilmReadiness,FilmDimensionParity,FilmReadinessReader,FilmReadinessComposition,FilmReadinessBinding,FilmAggregateRoute,FilmHistoryAggregate}=loadBundledFilmScopes();
+const {text,worker,Sha256Sync,FilmAggregateResolver,FilmAggregate,FilmReadiness,FilmDimensionParity,FilmReadinessReader,FilmReadinessComposition,FilmReadinessBinding,FilmAggregateRoute,FilmHistoryAggregate,FilmHistorySources}=loadBundledFilmScopes();
 assert.ok(!/from 'node:|require\(|createHash\(/.test(text),'the bundle names no Node-only module or hash API');
 
 // The scope hands over EXACTLY the offline module's exports: nothing dropped (the class FilmAggregateInvalid once was), nothing extra.
-for(const [scope,offline,label] of [[FilmAggregateResolver,offlineResolver,'resolver'],[FilmAggregate,offlineAggregate,'aggregate'],[FilmHistoryAggregate,offlineHistory,'history'],[FilmReadiness,offlineReadiness,'readiness'],[FilmDimensionParity,offlineParity,'dimension parity'],[FilmReadinessReader,offlineReader,'readiness reader'],[FilmReadinessComposition,offlineComposition,'readiness composition'],[FilmReadinessBinding,offlineBinding,'readiness binding'],[FilmAggregateRoute,offlineRoute,'aggregate route']]){
+for(const [scope,offline,label] of [[FilmAggregateResolver,offlineResolver,'resolver'],[FilmAggregate,offlineAggregate,'aggregate'],[FilmHistoryAggregate,offlineHistory,'history'],[FilmHistorySources,offlineHistorySources,'history sources'],[FilmReadiness,offlineReadiness,'readiness'],[FilmDimensionParity,offlineParity,'dimension parity'],[FilmReadinessReader,offlineReader,'readiness reader'],[FilmReadinessComposition,offlineComposition,'readiness composition'],[FilmReadinessBinding,offlineBinding,'readiness binding'],[FilmAggregateRoute,offlineRoute,'aggregate route']]){
  assert.deepEqual(Object.keys(scope).sort(),Object.keys(offline).sort(),label+' scope exports differ from the offline module');
  for(const name of Object.keys(offline))if(typeof offline[name]!=='function'&&typeof offline[name]!=='object')assert.equal(scope[name],offline[name],label+' '+name);
 }
