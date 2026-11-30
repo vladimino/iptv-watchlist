@@ -1,6 +1,7 @@
 // AIR-651: memory and work of the dormant adapters, and event parity with the legacy history builders.
 // No route is switched. The fixtures are the stored document shapes (prediction pointer, ratings document, Diary, legacy log).
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,6 +79,32 @@ sqlite(world,`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,
 sqlite(world,`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_5',${q(keyCurrent)},${q(hashCurrent)},${q(at)},${q('{"moodLabels":["calm"]}')}),('a1',${q(keyAlias)},${q(hashAlias)},${q(at)},${q('{}')})`);
 sqlite(world,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES ('tmdb_5',${q('2026-10-02T00:00:00.000Z')},${q(keyPast)},${q(hashPast)},${q('{}')})`);
 sqlite(world,`INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,'p',1,${q(at)},'profiles/p',${q(hashOf(profileBody))},${q('null')})`);
+
+async function denseRead(){
+ const entries={};
+ for(let i=0;i<1500;i++)entries['day:'+i]={...diary.entries.keep,key:'day:'+i,watchedDate:'2026-09-03',note:'d'.repeat(700)};
+ entries.stranger=diary.entries.stranger;
+ const denseDiary=JSON.stringify({schemaVersion:1,entries});
+ const log=Array.from({length:2000},(_,i)=>({filmId:i%2?'stranger':'tmdb_5',observedAt:'2026-09-07T10:00:00.000Z',before:null,after:4,source:'scan',note:'l'.repeat(200)}));
+ const padded={...bodyCurrent,note:'p'.repeat(400000)};
+ const prediction=JSON.stringify(padded);
+ const legacyText=JSON.stringify(log);
+ const saved=new Map(texts);
+ texts.set(HISTORY_SOURCE_KEYS.legacyLog,legacyText);
+ texts.set(keyCurrent,prediction);
+ const file=path.join(root,'dense.sqlite');
+ fs.copyFileSync(world,file);
+ sqlite(file,`UPDATE ratings_document SET body=${q(denseDiary)},etag=${q(sha256Hex(denseDiary))} WHERE key=${q(HISTORY_SOURCE_KEYS.diaryHistory)};UPDATE prediction_pointer SET content_sha256=${q(hashOf(padded))} WHERE film_id='tmdb_5'`);
+ const before=textBytes;
+ const db=d1Standin(file);
+ const out=await readFilmHistory({DB:db,BUCKET:bucket()},'tmdb_5',{sources:createFilmHistorySources({DB:db,BUCKET:bucket()}),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:50});
+ for(const [key,value] of saved)texts.set(key,value);
+ return {http:out.http,reason:out.body.history?.reason??null,total:out.body.history?.page?.total??0,strangerOnPage:JSON.stringify(out.body.history?.events??[]).includes('stranger'),diaryBytes:utf8(denseDiary),legacyBytes:utf8(legacyText),predictionBytes:utf8(prediction),r2Bytes:textBytes-before,queries:db.calls.queries,statements:db.calls.statements};
+}
+if(process.env.HISTORY_WORK_PEAK==='1'){
+ console.log('PEAK '+JSON.stringify(await denseRead()));
+ process.exit(0);
+}
 
 const db=d1Standin(world);
 const env={DB:db,BUCKET:bucket()};
@@ -170,27 +197,30 @@ const mismatch=await createFilmHistorySources(env).predictionVersion({record:{r2
 assert.equal(mismatch.status,'mismatch');
 assert.equal(mismatch.r2Key,'enrichment/films/tmdb_5/predictions/versions/mismatch.json');
 
-const denseDiary=JSON.stringify({schemaVersion:1,entries:{keep:{...diary.entries.keep,note:'n'.repeat(2_000_000)},stranger:diary.entries.stranger}});
-const denseFile=path.join(root,'dense.sqlite');
-fs.copyFileSync(world,denseFile);
-sqlite(denseFile,`UPDATE ratings_document SET body=${q(denseDiary)},etag=${q(sha256Hex(denseDiary))} WHERE key=${q(HISTORY_SOURCE_KEYS.diaryHistory)}`);
-const counting=d1Standin(denseFile);
-const denseEnv={DB:counting,BUCKET:bucket()};
-if(global.gc)global.gc();
-const retainedBefore=process.memoryUsage();
-const dense=await readFilmHistory(denseEnv,'tmdb_5',{sources:createFilmHistorySources(denseEnv),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:100});
-if(global.gc)global.gc();
-const retainedAfter=process.memoryUsage();
-assert.equal(dense.http,200,JSON.stringify(dense.body.history&&{status:dense.body.history.status,reason:dense.body.history.reason}));
-assert.ok(counting.calls.queries+counting.calls.statements<=REQUEST_STATEMENT_BUDGET,JSON.stringify(counting.calls));
-assert.ok(utf8(denseDiary)>2_000_000&&utf8(denseDiary)<=8_000_000);
-assert.equal(dense.body.history.events.filter(event=>event.type==='diary_viewing').length,1,'the stranger entry is parsed with the document and then left out of the page');
-const retainedHeap=retainedAfter.heapUsed-retainedBefore.heapUsed;
-const holdBefore=process.memoryUsage().heapUsed;
-const held=JSON.parse(denseDiary);
-const holdDelta=process.memoryUsage().heapUsed-holdBefore;
-assert.equal(held.entries.stranger.identity.value,'stranger');
-assert.ok(holdDelta>500_000,String(holdDelta));
-console.log(JSON.stringify({admittedR2Bytes:textBytes,denseDiaryBytes:utf8(denseDiary),queries:counting.calls.queries,statements:counting.calls.statements,readerHeapAfterGc:retainedHeap,heldParseDelta:holdDelta,rss:retainedAfter.rss,gc:Boolean(global.gc)}));
+function residentKb(args,env){
+ return new Promise(resolve=>{
+  const child=spawn(args[0],args.slice(1),{env});
+  let kb=0,stdout='',stderr='';
+  const sample=()=>{try{const text=fs.readFileSync('/proc/'+child.pid+'/status','utf8');const match=/VmHWM:\s+(\d+)/.exec(text);if(match)kb=Math.max(kb,Number(match[1]));}catch{/* the process has already exited */}};
+  const timer=setInterval(sample,10);
+  child.stdout.on('data',chunk=>{stdout+=chunk;sample();});
+  child.stderr.on('data',chunk=>{stderr+=chunk;});
+  child.on('close',status=>{clearInterval(timer);resolve({status,kb,stdout,stderr:stderr.slice(-800)});});
+ });
+}
+const baseline=await residentKb([process.execPath,'-e','setTimeout(()=>{},200)'],process.env);
+const peak=await residentKb([process.execPath,'tests/film-history-work.mjs'],{...process.env,HISTORY_WORK_PEAK:'1'});
+assert.equal(peak.status,0,peak.stderr);
+const measured=JSON.parse(peak.stdout.slice(peak.stdout.indexOf('PEAK ')+5));
+assert.equal(measured.http,200,JSON.stringify(measured));
+assert.equal(measured.strangerOnPage,false);
+assert.ok(measured.total>2000,String(measured.total));
+assert.ok(measured.diaryBytes>1_000_000&&measured.diaryBytes<=8_000_000,String(measured.diaryBytes));
+assert.ok(measured.legacyBytes>100_000&&measured.legacyBytes<=4_000_000,String(measured.legacyBytes));
+assert.ok(measured.predictionBytes>400_000&&measured.predictionBytes<=1_000_000,String(measured.predictionBytes));
+assert.ok(measured.r2Bytes>=measured.legacyBytes+measured.predictionBytes,JSON.stringify(measured));
+assert.ok(measured.queries+measured.statements<=REQUEST_STATEMENT_BUDGET,JSON.stringify(measured));
+assert.ok(baseline.kb&&peak.kb&&peak.kb>baseline.kb,JSON.stringify({baseline:baseline.kb,peak:peak.kb}));
+console.log(JSON.stringify({baselineRssKb:baseline.kb,peakRssKb:peak.kb,diaryBytes:measured.diaryBytes,legacyBytes:measured.legacyBytes,predictionBytes:measured.predictionBytes,r2Bytes:measured.r2Bytes,queries:measured.queries,statements:measured.statements}));
 
 console.log('film-history-work: byte ceiling, entry withhold, legacy event parity, cursor binding and version status');
