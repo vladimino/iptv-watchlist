@@ -743,10 +743,25 @@ async function catalogFilmRoute(env,tmdbId){
   if(code.startsWith('prediction_')||code.startsWith('ratings_'))return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
   throw error;
  }
- const page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
+ let page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
+ // AIR-649: at Film/Person open the page embeds the activated aggregate sections. Identity HTTP statuses stay the catalog decision.
+ // A schema that does not have the aggregate tables yet is skipped; any other read failure is optional degradation, not a false empty page.
+ let aggregate=null;
+ if(typeof FilmAggregate!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined'){
+  try{
+   if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
+    const read=await FilmAggregate.readFilmAggregate(env,'tmdb_'+tmdbId);
+    aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
+    if(aggregate)page=CatalogFilmAggregate.applyProvedFacts(page,aggregate);
+   }
+  }catch(error){
+   const message=String(error?.message||error?.cause?.message||'');
+   if(!/no such table|no such column/i.test(message))degraded.push('aggregate');
+  }
+ }
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
- return json({status:'found',programmeRunId:runId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),film:page});
+ return json({status:'found',programmeRunId:runId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
