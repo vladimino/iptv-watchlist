@@ -12,7 +12,7 @@ import {readPredictionIdentityObservations} from './prediction-identity-reader.j
 import {
  BOUNDED_DOCUMENTS_SQL,CANDIDATES_MAX,FACT_KEY,FACT_RECORD_MAX_BYTES,FACT_RECORD_MAX_PARTS,FACT_RECORDS_MAX,
  LINKS_KEY,LINK_DOCUMENT_MAX_BYTES,LINK_DOCUMENT_MAX_PARTS,LINK_INDEX_MAX_ENTRIES,RATINGS_AFTER_SQL,RATINGS_HEAD_SQL,
- RECORD_PREFIX,SETTLEMENT_ROWS_MAX,SETTLEMENT_SQL,candidatePair,digestOf,recordEdge,settledElsewhere,settlementOf,
+ RECORD_PREFIX,SETTLEMENT_ROWS_MAX,candidatePair,recordEdge,settledElsewhere,settlementOf,
 } from './film-aggregate.js';
 
 const CHUNK=80;
@@ -39,40 +39,40 @@ async function assemble(rows){
  return {value:JSON.parse(text),etag};
 }
 async function readDocuments(db,keys,maxParts,maxBytes){
- const grouped=new Map();
+ const out=new Map();
  for(const part of chunks(keys)){
+  const grouped=new Map();
   const rows=await strictAll(db,BOUNDED_DOCUMENTS_SQL,[JSON.stringify(part),maxParts,maxBytes]);
   for(const item of rows){
    if(!grouped.has(item.key))grouped.set(item.key,{parts:Number(item.parts),bytes:Number(item.bytes),etags:Number(item.etags),rows:[]});
    if(item.part!=null)grouped.get(item.key).rows.push(item);
   }
- }
- const out=new Map();
- for(const key of keys){
-  const entry=grouped.get(key);
-  if(!entry){out.set(key,{state:'absent'});continue;}
-  if(entry.parts>maxParts||entry.bytes>maxBytes){out.set(key,{state:'over_cap'});continue;}
-  if(entry.etags!==1||entry.rows.length!==entry.parts){out.set(key,{state:'malformed'});continue;}
-  try{out.set(key,{state:'ok',...await assemble(entry.rows)});}catch{out.set(key,{state:'malformed'});}
+  for(const key of part){
+   const entry=grouped.get(key);
+   if(!entry){out.set(key,{state:'absent'});continue;}
+   if(entry.parts>maxParts||entry.bytes>maxBytes){out.set(key,{state:'over_cap'});continue;}
+   if(entry.etags!==1||entry.rows.length!==entry.parts){out.set(key,{state:'malformed'});continue;}
+   try{out.set(key,{state:'ok',...await assemble(entry.rows)});}catch{out.set(key,{state:'malformed'});}
+  }
  }
  return out;
 }
 function markerOf(raw){
  const marker=typeof raw==='string'?JSON.parse(raw):raw;
- if(Number(marker?.rows)!==1||marker.mode!=='d1'||marker.cutover!=='open'||!Number.isInteger(Number(marker.generation)))return null;
- return {rows:1,mode:marker.mode,cutover:marker.cutover,generation:Number(marker.generation)};
+ if(!marker||marker.rows!==1||marker.mode!=='d1'||marker.cutover!=='open'||typeof marker.generation!=='number'||!Number.isInteger(marker.generation))return null;
+ return {rows:1,mode:'d1',cutover:'open',generation:marker.generation};
 }
 function seedsOf(authorized){
  const seeds=[];
  for(const key of authorized){
   if(typeof key!=='string')return null;
-  if(key.startsWith('tmdb_tv:'))continue;
+  if(key.startsWith('tmdb_tv:')||key.startsWith('film:'))return null;
   if(key.startsWith('tmdb_')){
    const movie=key.slice(5);
    if(!/^[1-9]\d{0,11}$/.test(movie))return null;
    seeds.push('tmdb:'+movie);
   }else{
-   if(!/^[A-Za-z0-9_-]{1,80}$/.test(key)||key.startsWith('tmdb_')||key.startsWith('film:'))return null;
+   if(!/^[A-Za-z0-9_-]{1,80}$/.test(key))return null;
    seeds.push('letterboxd:'+key);
   }
  }
@@ -83,7 +83,7 @@ function accept(item){
  if(!(item.facts instanceof Map)||!Array.isArray(item.authorized)||!item.authorized.length||typeof item.filmId!=='string')return 'facts_unavailable';
  const occupied=[];
  for(const key of item.authorized){
-  if(!item.facts.has(key))return 'facts_unavailable';
+  if(!item.facts.has(key)||item.facts.get(key)===undefined)return 'facts_unavailable';
   const fact=item.facts.get(key);
   if(fact==null)continue;
   if(typeof fact!=='object')return 'facts_unavailable';
@@ -98,18 +98,29 @@ function defer(item,reason){
  return {queueId:item?.queueId??null,filmId:item?.filmId??null,read:'defer',readReason:reason,write:'none',basis:null,commit:false,token:{identity:item?.token??null}};
 }
 function proofOf(item){
- return JSON.stringify({status:item?.status??null,reason:item?.reason??null,filmId:item?.filmId??null,representative:item?.representative??null,authorized:[...(item?.authorized||[])].sort(),facts:item?.token?.facts??null});
+ const token=item?.token||{};
+ const film=item?.filmId??null;
+ const authorized=[...(item?.authorized||[])];
+ const known=new Set(authorized);
+ const movies=new Set(authorized.filter(key=>key.startsWith('tmdb_')).map(key=>key.slice(5)));
+ const claimKey=row=>row?.scheme==='tmdb'?'tmdb_'+row.value:row?.value;
+ return JSON.stringify({
+  status:item?.status??null,reason:item?.reason??null,filmId:film,representative:item?.representative??null,authorized:[...known].sort(),facts:token.facts??null,
+  generation:token.generation??null,predictionGeneration:token.predictionGeneration??null,queueGeneration:token.queueGeneration??null,profileGeneration:token.profileGeneration??null,writes:token.writes??null,
+  claims:(token.claims||[]).filter(row=>row&&(row.film===film||known.has(claimKey(row)))),
+  revisions:(token.revisions||[]).filter(row=>row&&row.film===film),
+  redirects:(token.redirects||[]).filter(row=>row&&(row.from===film||row.to===film)),
+  retirements:(token.retirements||[]).filter(row=>row&&(row.film===film||movies.has(String(row.movie)))),
+ });
 }
-function binsOf(plans){
- const bins=[];
- let bin=[],rows=0;
- for(const plan of plans){
-  if(!plan.pairs?.length)continue;
-  if(rows&&rows+plan.pairs.length>SETTLEMENT_ROWS_MAX){bins.push(bin);bin=[];rows=0;}
-  bin.push(plan);rows+=plan.pairs.length;
+function uniquePairs(plans){
+ const pairs=[],seen=new Set();
+ for(const plan of plans)for(const pair of plan.pairs||[]){
+  const key=JSON.stringify(pair);
+  if(seen.has(key))continue;
+  seen.add(key);pairs.push(pair);
  }
- if(bin.length)bins.push(bin);
- return bins;
+ return pairs;
 }
 
 export async function readPredictionCoverage(env,observations){
@@ -171,13 +182,13 @@ export async function readPredictionCoverage(env,observations){
    const hops=[];
    for(const plan of plans){
     if(plan.defer||!plan.roots)continue;
-    const extra=[];
+    const reached=new Set(plan.roots);
     for(const root of plan.roots){
-     const edge=edges.get(root);
-     if(edge?.hop&&!needed.has(edge.hop)&&!extra.includes(edge.hop))extra.push(edge.hop);
+     const hop=edges.get(root)?.hop;
+     if(typeof hop==='string')reached.add(hop);
     }
-    if(plan.roots.length+extra.length>FACT_RECORDS_MAX)plan.defer='discovery_cap';
-    else for(const key of extra)hops.push(key);
+    if(reached.size>FACT_RECORDS_MAX){plan.defer='discovery_cap';continue;}
+    for(const key of reached)if(!edges.has(key))hops.push(key);
    }
    const more=[...new Set(hops)];
    if(more.length)await load(more);
@@ -225,42 +236,57 @@ export async function readPredictionCoverage(env,observations){
   plan.pairs=plan.deep?[]:[...new Set(candidates.map(candidatePair).filter(Boolean).map(pair=>JSON.stringify(pair)))].map(text=>JSON.parse(text));
   if(plan.pairs.length>SETTLEMENT_ROWS_MAX)plan.deep=true;
  }
- const settlement=new Map();
- if(linkState==='ok'){
-  for(const bin of binsOf(plans.filter(plan=>!plan.defer&&!plan.bad&&!plan.deep))){
-   const pairs=bin.flatMap(plan=>plan.pairs);
-   const movies=[...new Set(pairs.filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]))];
-   try{
-    const row=await strictAll(db,SETTLEMENT_SQL,[JSON.stringify(pairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(movies),SETTLEMENT_ROWS_MAX+1]);
-    if(row.length!==1)throw new Error('read_incomplete');
-    const found=settlementOf(row[0]);
-    for(const plan of bin)settlement.set(plan,found.overflow?{overflow:true}:found);
-   }catch{for(const plan of bin)settlement.set(plan,{failed:true});}
+ function etagMap(raw){
+  const parsed=typeof raw==='string'?JSON.parse(raw):raw;
+  if(!Array.isArray(parsed))throw new Error('read_incomplete');
+  const etags=new Map();
+  for(const pair of parsed){
+   if(!Array.isArray(pair)||typeof pair[1]!=='string')throw new Error('read_incomplete');
+   etags.set(String(pair[0]),pair[1]);
+  }
+  return etags;
+ }
+ function relevant(found,plan){
+  const want=new Set((plan.pairs||[]).map(pair=>pair[0]+'\t'+pair[1]));
+  const movies=new Set((plan.pairs||[]).filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]));
+  return {claims:found.claims.filter(row=>want.has(row.scheme+'\t'+row.value)),retired:found.retired.filter(movie=>movies.has(movie)),overflow:false};
+ }
+ async function closeChunk(group){
+  if(!group.length)return;
+  const pairs=uniquePairs(group);
+  if(pairs.length>SETTLEMENT_ROWS_MAX){
+   const mid=Math.ceil(group.length/2);
+   await closeChunk(group.slice(0,mid));
+   await closeChunk(group.slice(mid));
+   return;
+  }
+  const docs=[LINKS_KEY,...new Set(group.flatMap(plan=>(plan.reached||[]).map(key=>RECORD_PREFIX+key+'.json')))].sort();
+  const movies=[...new Set(pairs.filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]))];
+  let row;
+  try{
+   const rows=await strictAll(db,RATINGS_AFTER_SQL,[JSON.stringify(docs),JSON.stringify([]),JSON.stringify(pairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(movies),SETTLEMENT_ROWS_MAX+1]);
+   if(rows.length!==1||rows[0].claims==null||rows[0].retired==null||rows[0].etags==null||rows[0].marker==null)throw new Error('read_incomplete');
+   row=rows[0];
+  }catch{for(const plan of group)plan.failed=true;return;}
+  let found;
+  try{found=settlementOf(row);}catch{for(const plan of group)plan.failed=true;return;}
+  if(found.overflow){
+   if(group.length===1){group[0].deep=true;return;}
+   const mid=Math.ceil(group.length/2);
+   await closeChunk(group.slice(0,mid));
+   await closeChunk(group.slice(mid));
+   return;
+  }
+  const now=markerOf(row.marker);
+  let etags;
+  try{etags=etagMap(row.etags);}catch{for(const plan of group)plan.failed=true;return;}
+  for(const plan of group){
+   const fresh=now&&now.generation===marker.generation&&etags.get(LINKS_KEY)===linkEtag&&(plan.reached||[]).every(key=>etags.get(RECORD_PREFIX+key+'.json')===edges.get(key)?.etag);
+   if(!fresh)plan.moved=true;
+   else plan.settlement=relevant(found,plan);
   }
  }
- const documents=[LINKS_KEY,...new Set([...edges.keys()].map(key=>RECORD_PREFIX+key+'.json'))].sort();
- let after=null;
- if(linkState==='ok'){
-  try{
-   const row=await strictAll(db,RATINGS_AFTER_SQL,[JSON.stringify(documents),JSON.stringify([]),JSON.stringify([]),SETTLEMENT_ROWS_MAX+1,JSON.stringify([]),SETTLEMENT_ROWS_MAX+1]);
-   if(row.length!==1)throw new Error('read_incomplete');
-   const etags=new Map();
-   const parsed=typeof row[0].etags==='string'?JSON.parse(row[0].etags):row[0].etags;
-   for(const pair of Array.isArray(parsed)?parsed:[])etags.set(String(pair[0]),String(pair[1]));
-   after={marker:markerOf(row[0].marker),etags};
-   for(const bin of binsOf(plans.filter(plan=>!plan.defer&&!plan.bad&&!plan.deep&&settlement.has(plan)))){
-    const pairs=bin.flatMap(plan=>plan.pairs);
-    const movies=[...new Set(pairs.filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]))];
-    const row=await strictAll(db,SETTLEMENT_SQL,[JSON.stringify(pairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(movies),SETTLEMENT_ROWS_MAX+1]);
-    if(row.length!==1)throw new Error('read_incomplete');
-    const found=settlementOf(row[0]);
-    for(const plan of bin){
-     const prior=settlement.get(plan);
-     if(digestOf({claims:prior?.claims||[],retired:prior?.retired||[],overflow:!!prior?.overflow})!==digestOf({claims:found.claims,retired:found.retired,overflow:found.overflow}))plan.settlementMoved=true;
-    }
-   }
-  }catch{after=null;}
- }
+ if(linkState==='ok')await closeChunk(plans.filter(plan=>!plan.defer&&!plan.bad&&!plan.deep));
  const readyIds=plans.filter(plan=>!plan.defer).map(plan=>plan.item.queueId);
  let again=null;
  if(readyIds.length){
@@ -273,12 +299,11 @@ export async function readPredictionCoverage(env,observations){
   if(plan.defer)return defer(plan.item,plan.defer);
   const fresh=again?.results?.[readyIds.indexOf(plan.item.queueId)];
   if(!fresh||proofOf(fresh)!==proofOf(plan.item))return {...defer(plan.item,'identity_moved'),token:{...base,coverage:null}};
-  const moved=!after?.marker||after.marker.generation!==marker.generation||after.marker.mode!=='d1'||after.marker.cutover!=='open'||after.etags.get(LINKS_KEY)!==linkEtag||plan.reached.some(key=>after.etags.get(RECORD_PREFIX+key+'.json')!==edges.get(key)?.etag);
-  const found=settlement.get(plan);
-  const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null})),candidates:plan.candidates,pairs:plan.pairs,settlement:found&&!found.failed&&!found.overflow?{claims:found.claims,retired:found.retired}:null};
-  if(moved||found?.failed||plan.settlementMoved)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_moved',write:'none',basis:null,commit:false,token};
+  const found=plan.settlement;
+  const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null})),candidates:plan.candidates,pairs:plan.pairs,settlement:found?{claims:found.claims,retired:found.retired}:null};
+  if(plan.moved||plan.failed)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_moved',write:'none',basis:null,commit:false,token};
   if(plan.bad)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_unreadable',write:'none',basis:null,commit:false,token};
-  if(plan.deep||found?.overflow)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'discovery_cap',write:'none',basis:null,commit:false,token};
+  if(plan.deep)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'discovery_cap',write:'none',basis:null,commit:false,token};
   const open=(plan.candidates||[]).filter(alias=>{
    const pair=candidatePair(alias);
    return !(pair&&found&&settledElsewhere(pair,found,plan.item.filmId));
@@ -289,5 +314,5 @@ export async function readPredictionCoverage(env,observations){
   if(!covered&&!absent)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'incomplete',readReason:'partial_seeds',write:'none',basis:null,commit:false,token};
   const write=plan.holder==='no_holder'?'first_write':'unique_holder';
   return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:covered?'complete':'incomplete',readReason:covered?null:'seeds_absent',write,basis:covered?'coverage_complete':'d6a',commit:false,token};
- }),evidence:{statements:counter.statements,ms:Date.now()-started}};
+ }),evidence:{statements:counter.statements,ms:Date.now()-started,documents:edges.size+(linkState==='ok'?1:0)}};
 }

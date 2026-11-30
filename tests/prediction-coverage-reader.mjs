@@ -123,9 +123,12 @@ putDocument(rival,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','le
 putRecord(rival,'fact-a',{letterboxd:'lid-a'});
 let settlements=0;
 const rivalled=await cover(rival,['lid-a'],{onQuery:async text=>{
- if(text.includes('film_external_id')&&text.includes('lid-b')&&++settlements===2)sqlite(rival,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:third','letterboxd','lid-b',0,0)`);
+ if(text.includes('ratings_document')&&text.includes('letterboxd/facts/links.json')&&++settlements===2){
+  sqlite(rival,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:third',1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:third',1,${q(AT)});INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:third','letterboxd','lid-b',0,0)`);
+ }
 }});
-assert.equal(rivalled.results[0].readReason,'ratings_moved');
+assert.equal(rivalled.results[0].readReason,'unresolved_candidate');
+assert.equal(sqliteSync(['-bail',rival],{input:"SELECT COUNT(*) FROM film_external_id WHERE film_id='film:third';",encoding:'utf8'}).stdout.trim(),'1');
 
 const hop=blank();
 film(hop,'film:a',[['letterboxd','lid-a']]);
@@ -158,16 +161,43 @@ for(let i=0;i<65;i++){
  putRecord(many,'fact-'+i,{letterboxd:lid});
 }
 putDocument(many,'letterboxd/facts/links.json',manyLinks);
-const batch=await cover(many,['m0','m64']);
-assert.equal(batch.results[0].read,'complete');
-assert.equal(batch.results[1].read,'complete');
-assert.equal(batch.results[0].write,'first_write');
+const batch=await cover(many,Array.from({length:65},(_,i)=>'m'+i));
+assert.equal(batch.results.length,65);
+assert.ok(batch.results.every(row=>row.read==='complete'&&row.write==='first_write'&&row.commit===false));
+
+const shared=blank();
+film(shared,'film:a',[['letterboxd','s0'],['letterboxd','s1'],['letterboxd','s2'],['letterboxd','s3']]);
+film(shared,'film:b',[['letterboxd','sb']]);
+const sharedLinks={'letterboxd:sb':'root-b'};
+for(let i=0;i<4;i++){
+ sharedLinks['letterboxd:s'+i]='root-s'+i;
+ putRecord(shared,'root-s'+i,{letterboxd:'s'+i},i===0?{redirectTo:'root-b'}:{});
+}
+putRecord(shared,'root-b',{letterboxd:'sb'});
+putDocument(shared,'letterboxd/facts/links.json',sharedLinks);
+const sharedAnswer=await cover(shared,['s0','sb']);
+assert.equal(sharedAnswer.results[0].readReason,'discovery_cap');
+assert.equal(sharedAnswer.results[1].read,'complete');
+
+const authority=blank();
+film(authority,'film:a',[['letterboxd','lid-auth']]);
+putDocument(authority,'letterboxd/facts/links.json',{});
+let authorityReads=0;
+const movedAuthority=await cover(authority,['lid-auth'],{onQuery:async text=>{
+ if(text.includes('prediction_domain_authority')&&++authorityReads===3)sqlite(authority,'UPDATE prediction_domain_authority SET generation=9 WHERE id=1');
+}});
+assert.equal(movedAuthority.results[0].readReason,'identity_moved');
+assert.equal(movedAuthority.results[0].write,'none');
 
 const before=process.memoryUsage().heapUsed;
-const measured=await cover(many,Array.from({length:8},(_,i)=>'m'+i));
+let indexReads=0,recordReads=0;
+const measured=await cover(many,Array.from({length:65},(_,i)=>'m'+i),{onQuery(text){
+ if(text.includes('letterboxd/facts/links.json'))indexReads++;
+ if(text.includes('letterboxd/facts/films/'))recordReads++;
+}});
 const heap=process.memoryUsage().heapUsed-before;
 assert.ok(measured.evidence.statements>0);
 assert.ok(measured.results.every(row=>row.read==='complete'&&row.commit===false));
-console.log('prediction-coverage-reader ok',{...measured.evidence,heap,films:8});
+console.log('prediction-coverage-reader ok',{...measured.evidence,heap,films:measured.results.length,indexReads,recordReads});
 assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('prediction-coverage-reader'));
 assert.ok(!fs.readFileSync('build.mjs','utf8').includes('prediction-coverage-reader'));
