@@ -313,6 +313,37 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  }
 }
 
+// AIR-716 S1: D1 admission freezes pub 2; a failed journal write does not acknowledge the transition; R2 stays legacy while the flag is on.
+{
+ vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),ctx);
+ const arm=(database,{fail=0,skip=0}={})=>{let left=fail,ignore=skip;const real=database.prepare.bind(database);database.prepare=sql=>{const statement=real(sql);if(/^\s*INSERT\s+INTO\s+event_publication/i.test(sql)){const bind=statement.bind.bind(statement);statement.bind=function(...args){const bound=bind(...args);const run=bound.run.bind(bound);bound.run=async function(){if(ignore>0)ignore--;else if(left>0){left--;throw new Error('d1 down');}return run.apply(this,arguments);};return bound;};}return statement;};};
+ reset();const pair=d1Db();const env={BUCKET:bucket,DB:pair.db,EVENTS_PUBLICATION:'on'};
+ arm(pair.db,{fail:1});
+assert.equal((await call('POST',{id:'one',started:true},env)).status,502);
+ assert.equal(marks(pair.file)[0].started,1,'the mark commits before the journal write');
+ assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0,'the failed insert leaves the stored event owed');
+ const owed=JSON.parse(marks(pair.file)[0].last_event_json);
+ assert.equal(owed.pub,2);
+ arm(pair.db,{fail:1});
+ assert.equal((await call('POST',{id:'one',started:false},env)).status,502);
+ assert.equal(marks(pair.file)[0].rev,1,'a failed delivery of the stored event commits no transition');
+ assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
+ arm(pair.db,{fail:1,skip:1});
+ assert.equal((await call('POST',{id:'one',started:false},env)).status,502);
+ assert.equal(marks(pair.file)[0].started,0,'the unstart commits and the new event stays owed');
+ assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,1,'the earlier event is indexed before the new write fails');
+ const repaired=await call('POST',{id:'one',started:false},env);
+ assert.equal(repaired.status,200);
+ assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,2);
+ assert.ok(puts.some(key=>String(key).startsWith('events/pub/')),'the stored events are on the pub key');
+ const legacy=database('open');reset();
+ const r2={BUCKET:bucket,DB:legacy.db,EVENTS_PUBLICATION:'on'};
+ assert.equal((await call('POST',{id:'one',started:true},r2)).status,200);
+ assert.equal((await call('POST',{id:'one',started:false},r2)).status,200);
+ assert.ok(journal().every(event=>event.pub===undefined),'R2 authority writes no pub event while the flag is on');
+ assert.equal(rows(legacy.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
+}
+
 // ===== 4. the offline SQL generator =====
 const generator=(...args)=>spawnSync(process.execPath,['scripts/started-d1-sql.mjs',...args],{encoding:'utf8'});
 const exportFile=path.join(root,'export.json');
