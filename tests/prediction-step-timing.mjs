@@ -206,4 +206,33 @@ await nonFunctional('prediction-step-timing-overhead',async()=>{
  assert.equal(saved.runId,done.data.runId);
  assert.equal(saved.epoch,done.data.lease.epoch);
 }
+// 12. A labelled Task start carries the claimed run and epoch on the preflight, before the heavy refresh. A thrown claim logs no exit. start_claim is not a timing-summary stage.
+{
+ const bare=world();
+ bare.ctx.boom=async()=>{throw new Error('boom');};
+ await bare.call('(async()=>{globalThis.timer=createStepTimer();timer.identify({requestId:"req-air-630"});try{await timer.stage("start_claim",()=>boom());}catch(error){if(String(error&&error.message)!=="boom")throw error;}})()');
+ const thrown=bare.logs.filter(l=>l.includes('prediction_stage_boundary')).map(l=>JSON.parse(l));
+ assert.deepEqual(thrown.map(b=>[b.stage,b.edge]),[['start_claim','entry']]);
+ const summary=JSON.parse(JSON.stringify(bare.call('timer.summary("batch_start",{})')));
+ assert.equal((summary.stages||[]).some(row=>row.stage==='start_claim'),false);
+ const w=await flow();
+ vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
+ let release;const gate=new Promise(r=>{release=r;});let held=false;
+ onceOnWrite(w,/INSERT INTO prediction_run \(run_id/,async()=>{held=true;await gate;});
+ w.ctx.__env=w.env;
+ const started=vm.runInContext('mcpCallTool({name:"prediction_batch_start",arguments:{trigger:"scheduled",taskId:"task00",manifestSize:3,capacity:{remainingPercent:100},answer:"envelope"}},"2025-06-18",__env,{waitUntil(){}})',w.ctx);
+ const until=Date.now()+20000;for(;;){if(held)break;if(Date.now()>until)throw new Error('the labelled start did not reach the run insert');await new Promise(r=>setTimeout(r,25));}
+ const mid=w.timingLogs.filter(l=>l.includes('prediction_stage_boundary')).map(l=>JSON.parse(l));
+ const preflight=mid.find(b=>b.stage==='preflight'&&b.edge==='entry');
+ assert.equal(typeof preflight.requestId,'string');
+ assert.equal(typeof preflight.runId,'string');
+ assert.equal(Number.isInteger(preflight.epoch),true);
+ assert.equal(mid.some(b=>b.stage==='run_save'&&b.edge==='exit'),false);
+ release();
+ const done=await started;
+ assert.equal(done.result.isError,undefined,JSON.stringify(done.result).slice(0,300));
+ const text=JSON.parse(done.result.content[0].text);
+ assert.equal(preflight.runId,text.runId);
+ assert.equal(preflight.epoch,text.lease.epoch);
+}
 console.log('prediction step timing tests passed');

@@ -1328,7 +1328,7 @@ function createStepTimer(now=Date.now){
   if(typeof fields?.runId==='string'&&SAFE_LOG_ID.test(fields.runId))ids.runId=fields.runId;
   if(Number.isInteger(fields?.epoch)&&fields.epoch>=0)ids.epoch=fields.epoch;
  }catch{/* correlation never changes the step */}};
- const BOUNDARY=new Set([...STEP_STAGES,'run_save','stage_drain']);
+ const BOUNDARY=new Set([...STEP_STAGES,'run_save','stage_drain','start_claim','claim_convert']);
  const boundary=(edge,name)=>{try{if(!BOUNDARY.has(name))return;console.log(JSON.stringify({event:'prediction_stage_boundary',edge,stage:name,requestId:ids.requestId,runId:ids.runId,epoch:ids.epoch}));}catch{/* logging never changes the outcome */}};
  const stage=async(name,work)=>{
   boundary('entry',name);
@@ -3468,6 +3468,7 @@ async function batchStartWork(env,body,requestId,tally){
  finally{if(!claim.converted)await runnerLease(env,runId,'release').catch(()=>null);}
 }
 async function batchStartCore(env,body,requestId,tally,claim){
+ if(claim){try{env[STEP_TIMER]?.identify?.({runId:claim.runId,epoch:Number.isInteger(claim.epoch)?claim.epoch:undefined});}catch{/* correlation never changes the start */}}
  // The claim's check at a stage boundary: a lost claim ends the start before any side effect. AIR-588 (A1): a claim renewed less than CLAIM_READ_WINDOW_MS ago is checked by a read of the
  // lease (same owner, epoch and claim phase, not expired), not renewed; an older one is renewed as before. The claim lives START_CLAIM_TTL_MS (180 s), so a read leaves at least 150 s.
  // The window counts from the lease's own last write (the acquire, for a fresh claim); a claim whose last write is unknown (a deferred preparation picking up a receipt) is renewed at its first boundary, as before.
@@ -3531,7 +3532,7 @@ async function batchStartCore(env,body,requestId,tally,claim){
  const attempt={runId,createdAt:attemptAt,diagnosticStartedAt:attemptAt,trigger:body.trigger==='scheduled'?'scheduled':'manual',status:'starting',selectedIds:[],results:{},failures:{}};
  forgetAuthority(env);
  let lease=claim?claim.lease:await timedStage(env,'runner_lease',()=>atStage('runner_lease',()=>runnerLease(env,runId,'acquire')));
- try{env[STEP_TIMER]?.identify?.({runId,epoch:Number.isInteger(lease.epoch)?lease.epoch:undefined});}catch{/* correlation never changes the start */}
+ if(lease.status==='owned'){try{env[STEP_TIMER]?.identify?.({runId,epoch:Number.isInteger(lease.epoch)?lease.epoch:undefined});}catch{/* correlation never changes the start */}}
  if(lease.status!=='owned'){
   // Not a refusal of the manifest: the attempt is recorded as every start attempt is. A competing start that won the lease after the early check is counted like the early refusal; the holder's age is known only when the answer carries its expiry (a lost compare-and-swap does not).
   if(lease.status==='already_running'){tally.leaseRefused=1;tally.leaseRefusedAtAcquire=1;{const age=leaseAgeMs(lease);if(Number.isFinite(age))tally.liveLeaseAgeMs=Math.max(0,age);}}
