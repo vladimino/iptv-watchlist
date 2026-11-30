@@ -71,6 +71,8 @@ The owner approves **new material** architecture, security or product trade-offs
 
 ## Self-contained implementation handoff
 
+An Accepted ADR is sufficient owner authorization for its agreed implementation and routine delivery on a ready work item. Do not add a separate Implementation GO checklist item or block a PR on historical wording requiring one. Apply the [authorization policy](authorization-and-escalation.md#accepted-adr-authorizes-implementation), including its explicit production and risk-specific exceptions. Record the original decision link, prerequisites and remaining real activation or acceptance gates in the existing card.
+
 Before moving an approved card to `В процессе`, the coordinator must ensure its current description or a clearly identified handoff comment contains **the full executable scope**: inputs/contract, exclusions, acceptance, test and visual QA expectations, documentation impact, production safety, and PR evidence. Remove stale prerequisite or status claims and reconcile native checklists first. The owner should be able to tell a coding agent simply **«Приступай к AIR-N»**; no separate ChatGPT prompt may be required to implement the agreed outcome. The agent reads the entire live card, latest comments, current `main`, and AGENTS/workflow instructions. Review-fix instructions likewise belong in a linked card comment and the GitHub review, rather than only in chat. See [delivery workflow](agent-workflow.md#delivery-pipeline-for-already-approved-work).
 
 ## Example: independent preparation, then one cross-stream gate
