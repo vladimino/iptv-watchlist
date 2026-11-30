@@ -83,6 +83,7 @@ async function ensureTasteProfileEvent(env,current){
  if(!event)return {recorded:false};
  if(Number(current?.publicationMode)===2)event.pub=2;
  try{
+  if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await commitPublishedPayload(env,event);return {recorded:true};}
   const existing=await loadJSON(env,removalEventKey(event));
   if(existing){
    if(existing.type!=='taste_profile'||existing.id!==event.id||existing.toVersion!==event.toVersion)return {recorded:false};

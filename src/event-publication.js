@@ -165,11 +165,7 @@ export async function acceptPublication(env,event,stored,{allowReplace=false,rep
   const sameId=String(stored.id)===String(event.id)&&String(stored.type)===String(event.type)&&Number(stored.pub)===2;
   if(!sameId||!publishedOccurred(stored.at))throw publicationFault('event_publication_identity');
   if(row&&!publicationMatches(row,{id:stored.id,type:stored.type,occurredAt:stored.at,payloadKey}))throw publicationFault('event_publication_identity');
-  if(publishedOccurred(stored.at)!==publishedOccurred(event.at)||(replaceIf&&replaceIf(stored))){
-   if(!(allowReplace||(replaceIf&&replaceIf(stored))))throw publicationFault('event_publication_identity');
-   if(publishedOccurred(stored.at)===publishedOccurred(event.at)&&!(replaceIf&&replaceIf(stored)))return {action:row?'exists':'index',occurredAt:stored.at,payloadKey};
-   return {action:'replace',occurredAt:stored.at,payloadKey};
-  }
+  if(replaceIf&&replaceIf(stored))return {action:'replace',occurredAt:stored.at,payloadKey};
   return {action:row?'exists':'index',occurredAt:stored.at,payloadKey};
  }
  if(row)throw publicationFault('event_publication_identity');

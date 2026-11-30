@@ -147,8 +147,8 @@ async function deliver(env,checkpoint,etag,nowMs){
  for(const entry of owed){
   try{
    const event={id:entry.id,at:entry.at,...entry.payload,...(Number(entry.pub)===2?{pub:2}:{})};
-   await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},...(Number(event.pub)===2?{onlyIf:{etagDoesNotMatch:'*'}}:{})});
-   if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await indexPublishedEvent(env,event);
+   if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')throw new Error('event_publication_unavailable');await commitPublishedPayload(env,event);done.add(entry.id);continue;}
+   await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'}});
    done.add(entry.id);
   }catch{failed=true;break;}
  }

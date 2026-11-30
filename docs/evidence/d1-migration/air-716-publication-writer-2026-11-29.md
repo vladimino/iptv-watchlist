@@ -11,7 +11,8 @@
 - `indexPublishedEvent` inserts one row only after the stored object matches id, type and `pub: 2`, and a repeat reads the same `seq`.
 - A committed insert whose first readback throws `event_publication_unavailable` leaves that row. The retry reads the same `seq` and the same `occurred_at`.
 - An existing row with the same id and a different type is `event_publication_identity`. Its `seq` does not move, and `publicationReady` stays false. An event without `pub: 2` does not insert and is ready without an index row.
-- `tests/event-publication-adapters.mjs` loads the ratings module and calls `reconcileEvent`. A corrupt existing payload stays in place, no index row is inserted, and the pending event remains owed with its attempt count increased. A Discovery hour replacement of `report_failed` keeps the first `occurred_at` and the same `seq`. A conflicting index row refuses the put.
+- `tests/event-publication-adapters.mjs` loads the ratings module and calls `reconcileEvent`. A corrupt existing payload stays in place, no index row is inserted, and the pending event remains owed with its attempt count increased. A Discovery hour replacement of `report_failed` or a provisional report keeps the first `occurred_at`. Repeating that report, and a later notice for the same id, acknowledge the stored report. A replacement whose readback fails is repaired by the next call without a new `seq`. The same file loads the Worker and calls `writeDiscoveryEvent`: an hour already stored at `events/pub/` while the flag is off is indexed there and is not written again under `events/items/`.
+- Not exercised here: a live Discovery ledger rollback/reactivation through the workflow, and a production database. Slot, canonical-producer, catalog-tick, poster and taste-profile new-mode puts call `commitPublishedPayload`; their existing suites still run with the flag off.
 
 ## Not claimed
 

@@ -264,8 +264,11 @@ async function putEvent(env, row) {
   if (!env?.BUCKET || typeof env.BUCKET.put !== 'function') return 'unavailable';
   const payload = JSON.parse(row.payload_json);
   const event = {id: row.event_key, ...payload};
-  const saved = await env.BUCKET.put(Number(event.pub) === 2 ? 'events/pub/' + event.id + '.json' : eventObjectKey(row.at, row.event_key), JSON.stringify(event), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}});
-  if (Number(event.pub) === 2 && typeof indexPublishedEvent === 'function') await indexPublishedEvent(env, event);
+  if (Number(event.pub) === 2) {
+    if (typeof commitPublishedPayload !== 'function') return 'failed';
+    try { return await commitPublishedPayload(env, event); } catch { return 'failed'; }
+  }
+  const saved = await env.BUCKET.put(eventObjectKey(row.at, row.event_key), JSON.stringify(event), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}});
   return saved === null ? 'exists' : 'written';
 }
 // Delivers up to `eventBatch` pending rows, oldest slot first. A failed put leaves the row pending with a backoff; it never blocks a scan or a run.

@@ -161,6 +161,7 @@ export function outcomeEvent(row){
 // the key counts as delivered), then marked `delivered` by a compare-and-swap on `attempts`. A failed put moves the row one hour back (attempts + 1), so a row that
 // keeps failing cannot starve the others. A pending row is never evicted; no row is ever deleted. R2 never blocks the Producer: nothing here is on a Producer path.
 async function putEvent(env,event){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
  for(let attempt=0;attempt<OUTCOME_PUT_TRIES;attempt++){
   try{
    await env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});

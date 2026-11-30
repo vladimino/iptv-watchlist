@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
 import * as Publication from '../src/event-publication.js';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -57,4 +58,45 @@ const putsBefore=objects.size;
 await assert.rejects(()=>Publication.commitPublishedPayload(env,{id:'clash-2',type:'discovery',at,pub:2,kind:'hour'}),error=>error.code==='event_publication_identity');
 assert.equal(objects.size,putsBefore);
 
-console.log('AIR-716 adapters: ratings retry keeps owed, discovery replacement keeps the first time, a conflicting row is not written');
+const again=await Publication.commitPublishedPayload(env,report,{replaceIf:stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&report.provisional!==true)});
+assert.equal(again,'exists');
+assert.equal(objects.get(Publication.eventObjectKey(notice)).body.kind,'hour');
+assert.equal((await Publication.readPublicationRow(env,notice.id)).seq,before.seq);
+const late=await Publication.commitPublishedPayload(env,{...notice,at:'2026-11-29T14:00:00.000Z'},{replaceIf:stored=>stored?.kind==='report_failed'});
+assert.equal(late,'exists');
+assert.equal(objects.get(Publication.eventObjectKey(notice)).body.kind,'hour');
+
+const bare={id:'discovery-hour-abcd1234-20261129T13',type:'discovery',at,pub:2,kind:'report_failed'};
+await env.BUCKET.put(Publication.eventObjectKey(bare),JSON.stringify(bare));
+const indexed=await Publication.commitPublishedPayload(env,{...bare,at:'2026-11-29T13:00:00.000Z',kind:'hour',provisional:false},{replaceIf:stored=>stored?.kind==='report_failed'});
+assert.equal(indexed,'written');
+assert.equal((await Publication.readPublicationRow(env,bare.id)).occurred_at,at);
+
+let inserted=false;
+const losing={prepare(sql){const statement=env.DB.prepare(sql);return {bind(...args){const bound=statement.bind(...args);return {async run(){const result=await bound.run();if(sql.startsWith('INSERT'))inserted=true;return result;},async first(){if(inserted&&sql.startsWith('SELECT')){inserted=false;throw new Error('lost');}return bound.first();}};}};}};
+const lostId='discovery-hour-abcd1234-20261129T14';
+const lostNotice={id:lostId,type:'discovery',at,pub:2,kind:'report_failed'};
+await Publication.commitPublishedPayload({DB:env.DB,BUCKET:bucket},lostNotice);
+await assert.rejects(()=>Publication.commitPublishedPayload({DB:losing,BUCKET:bucket},{...lostNotice,at:'2026-11-29T15:00:00.000Z',kind:'hour'},{replaceIf:stored=>stored?.kind==='report_failed'}));
+const repaired=await Publication.commitPublishedPayload(env,{...lostNotice,at:'2026-11-29T15:00:00.000Z',kind:'hour'},{replaceIf:stored=>stored?.kind==='report_failed'});
+assert.equal(repaired,'exists');
+assert.equal((await Publication.readPublicationRow(env,lostId)).occurred_at,at);
+assert.equal(objects.get(Publication.eventObjectKey(lostNotice)).body.kind,'hour');
+
+const provisional={id:'discovery-hour-abcd1234-20261129T15',type:'discovery',at,pub:2,kind:'hour',provisional:true};
+await Publication.commitPublishedPayload(env,provisional);
+const filled=await Publication.commitPublishedPayload(env,{...provisional,provisional:false,at:'2026-11-29T16:00:00.000Z'},{replaceIf:stored=>stored?.provisional===true&&stored});
+assert.equal(filled,'written');
+assert.equal(objects.get(Publication.eventObjectKey(provisional)).body.at,at);
+
+const workerCtx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,Math,Object,Array,Number,String,Error,Promise,parseInt,isNaN,structuredClone});
+vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.meta.url),'utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),workerCtx);
+const off={...env,EVENTS_PUBLICATION:'off'};
+const replayId='discovery-hour-abcd1234-20261129T16';
+const replay={id:replayId,type:'discovery',at,kind:'hour'};
+objects.set('events/pub/'+replayId+'.json',{etag:9,body:{...replay,pub:2}});
+assert.equal(await workerCtx.writeDiscoveryEvent(off,replay),'exists');
+assert.equal((await Publication.readPublicationRow(env,replayId)).payload_key,'events/pub/'+replayId+'.json');
+assert.equal(objects.has('events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+replayId+'.json'),false);
+
+console.log('AIR-716 adapters: ratings retry keeps owed, discovery replay repairs the index and keeps the first time');

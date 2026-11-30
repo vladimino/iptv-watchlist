@@ -300,6 +300,7 @@ export function tickEvent(row){
   bySource};
 }
 async function putTickEvent(env,event){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
  for(let attempt=0;attempt<2;attempt++){
   try{await env.BUCKET.put(tickEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});}
   catch(error){
