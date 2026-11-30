@@ -75,18 +75,29 @@ function addChunkToDiscoveryReport(report,summary,chunkKey,generation){
  }
  return next;
 }
-// The state at the firing, from what this firing's reconcile answered. `empty` is a confirmed empty queue.
-function discoveryReportState(outcome,record,empty,now=Date.now()){
+// The state at the firing, from what this firing's reconcile answered. The third argument is the queue reading (`empty` is a confirmed empty queue) or, for a direct caller, that boolean.
+function discoveryReportState(outcome,record,emptyOrQueue,now=Date.now()){
+ const queue=emptyOrQueue&&typeof emptyOrQueue==='object'?emptyOrQueue:null;
+ const empty=queue?queue.empty===true:emptyOrQueue===true;
  const reason=typeof outcome?.reason==='string'?outcome.reason:null;
  if(outcome?.started===true||reason==='in_progress')return {status:'running',reason:reason==='in_progress'||reason==='started'?null:reason};
  if(reason==='recovery_exhausted')return {status:'failed',reason};
  if(reason==='recovery_waiting')return {status:'waiting',reason};
+ // A terminal reason or an `interrupted` stop counts only for the generation this report is about. Another generation's executor record is a publication race, not this hour's healthy idle.
+ const reported=typeof outcome?.programmeRunId==='string'&&outcome.programmeRunId?outcome.programmeRunId:(typeof record?.programmeRunId==='string'?record.programmeRunId:null);
+ const sameRecord=!record?.programmeRunId||!reported||record.programmeRunId===reported;
+ const terminalStop=sameRecord&&record?.phase==='stopped'&&DISCOVERY_WORKFLOW_TERMINAL.has(record.reason);
  // AIR-534: a stopped series that is not terminal and still has a queue is not idle. Its recovery is waiting (not yet due) or overdue (due, and no successor has started): both need the owner's eyes.
- if(reason==='stopped'&&!empty&&record?.phase==='stopped'&&!DISCOVERY_WORKFLOW_TERMINAL.has(record.reason)&&record.recovery?.dueAt){
+ if(reason==='stopped'&&!empty&&sameRecord&&record?.phase==='stopped'&&!DISCOVERY_WORKFLOW_TERMINAL.has(record.reason)&&record.recovery?.dueAt){
   const due=Date.parse(record.recovery.dueAt);
   if(Number.isFinite(due))return due<=now?{status:'stalled',reason:'recovery_overdue'}:{status:'waiting',reason:'recovery_waiting'};
  }
- if(reason==='stopped')return empty?{status:'empty',reason:'queue_empty'}:{status:'idle',reason:DISCOVERY_WORKFLOW_TERMINAL.has(record?.reason)?record.reason:null};
+ // AIR-745: a confirmed interruption of this generation, with no automatic recovery, is an interruption. A same-generation terminal stop and a scheduled recovery keep their own status.
+ const recordInterrupted=sameRecord&&record?.phase==='stopped'&&record.reason==='interrupted';
+ if(reason==='stopped'&&!empty&&(queue?.reason==='interrupted'||recordInterrupted)&&!terminalStop&&!Number.isFinite(Date.parse(record?.recovery?.dueAt||'')))return {status:'interrupted',reason:'interrupted'};
+ // A stopped executor is idle only when this generation's stop is terminal or the queue is proven empty. A present continuation that does not prove that, a missing one and a foreign executor record are not a healthy idle.
+ if(reason==='stopped'&&!empty&&!terminalStop&&(record?.phase==='stopped'||!sameRecord))return {status:'blocked',reason:'unknown'};
+ if(reason==='stopped')return empty?{status:'empty',reason:'queue_empty'}:{status:'idle',reason:terminalStop?record.reason:null};
  if(reason&&DISCOVERY_REPORT_BLOCKED.has(reason))return {status:'blocked',reason};
  return {status:'blocked',reason:reason?'other':'unknown'};
 }
@@ -119,7 +130,7 @@ async function putDiscoveryEvent(env,event){
 // `chunk_budget` with no chunk left, and the status file written by that very chunk (the same `hopId`) with remaining, cheap-pass, deferred and waiting-retry all
 // numeric zero and no error. The open sweep re-checks aliases of films already decided; it is not part of the queue. Anything less is not empty.
 async function discoveryReportQueue(env,report,programmeRunId,record=null){
- const unreadable={remaining:null,cheapRemaining:null,error:null,empty:false,incomplete:true,reason:'queue_unreadable'};
+ const unreadable={remaining:null,cheapRemaining:null,error:null,empty:false,incomplete:true,unconfirmed:true,reason:'queue_unreadable'};
  let remaining=null,cheapRemaining=null,error=null,waitingRetry=null,last;
  const readStatus=async()=>{if(last===undefined)last=programmeRunId?await loadJSON(env,'epg/discovery-status.json'):null;return last;};
  try{
@@ -138,12 +149,17 @@ async function discoveryReportQueue(env,report,programmeRunId,record=null){
  // with: the status written by the continuation's own last chunk (all four parts a numeric zero, no error), no quarantined executor record and no live Discovery
  // writer. The period's accumulated reading is shown as the report's numbers but never proves an empty queue. The status and the lease are read only when the
  // continuation is complete or the series has the drained shape, so they are the deciding facts.
- if(!continuation||!(continuation.stage==='complete'||discoveryDrainedSeries(record,continuation,programmeRunId)))return {remaining,cheapRemaining,error,empty:false,incomplete:false,reason:null};
+ // AIR-745: a paused interrupted series is named here from the continuation already read. It is not an empty queue and not a ledger scan; an unknown remainder stays null.
+ if(!continuation||!(continuation.stage==='complete'||discoveryDrainedSeries(record,continuation,programmeRunId))){
+  const interrupted=continuation?.stage==='paused'&&continuation?.reason==='interrupted';
+  // A continuation that is merely present is not backlog evidence. `unconfirmed` stays true unless this generation is paused on `interrupted`.
+  return {remaining,cheapRemaining,error,empty:false,incomplete:false,unconfirmed:!interrupted,reason:interrupted?'interrupted':null};
+ }
  let status=null,lease=null;
  try{[status,lease]=await Promise.all([readStatus(),readDiscoveryLeaseValue(env)]);}catch{return unreadable;}
  const proof=discoveryQueueProof({programmeRunId,continuation,workflow:record,status,lease,now:Date.now()});
- if(proof.empty)return {remaining:0,cheapRemaining:0,error:null,empty:true,incomplete:false,reason:null};
- return {remaining,cheapRemaining,error,empty:false,incomplete:false,reason:null};
+ if(proof.empty)return {remaining:0,cheapRemaining:0,error:null,empty:true,incomplete:false,unconfirmed:false,reason:null};
+ return {remaining,cheapRemaining,error,empty:false,incomplete:false,unconfirmed:true,reason:null};
 }
 // Delivers every pending report: the events of the outbox and a legacy per-chain tick that was settled and not yet delivered. An entry leaves
 // the record only after its create-only put is confirmed. The record is written back with its `updatedAt` untouched, so delivery never hides a
@@ -193,7 +209,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
     const pending=(Array.isArray(record.outbox)?record.outbox.length:0);
     if(pending>=DISCOVERY_REPORT_OUTBOX_LIMIT){await deliverDiscoveryOutbox(env);incompleteReason='outbox_full';break;}
     const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;
-    const {status,reason}=discoveryReportState(outcome,record,queue.empty,options.now);
+    const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
     const event=discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
     const {tick,...rest}=record;
     const next={...rest,report:{...newDiscoveryReport(at,report.seen),lastClosedHour:hourKey},outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
@@ -231,7 +247,9 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  const generation=generationOf(record);
  // AIR-595: when the close was refused by the EPG-priority pause and the reconcile of the same firing was refused by that same pause, the pause is the only fact
  // and the notice names no other Discovery state. A different confirmed state (a failure, a wait, another refusal) is still named beside it.
- const confirmed=discoveryReportState(outcome,record,false,options.now);
+ // AIR-745: a queue read that succeeded in this close is a confirmed fact of the notice, including a paused interruption. A close that never read the queue does not invent one.
+ const confirmedQueue=lastQueue&&lastQueue.incomplete!==true&&lastQueue.unconfirmed!==true?lastQueue:false;
+ const confirmed=discoveryReportState(outcome,record,confirmedQueue,options.now);
  const samePause=incompleteReason==='epg_priority'&&confirmed.status==='blocked'&&confirmed.reason==='epg_priority';
  // AIR-595 review: the pause is a confirmed fact, and so is an independent queue read that failed in the same close. The notice keeps both (`fault`), so the read
  // failure is never hidden behind the planned pause; it carries no number either way.
@@ -262,36 +280,50 @@ function logDiscoveryReportClose({hourKey,reason,generation,delivery,fault=null}
 // The notice of an hour whose report could not be completed. It has the SAME identity as the report of that hour (`discovery-hour-<generation>-<UTC hour>`), so the
 // Events Log can never hold two events for one hourly firing: the notice is put create-only and never replaces anything, and a report that comes later replaces the notice
 // of its hour (see `writeDiscoveryEvent`). `status` is a Discovery state only when the reconcile of that firing confirmed one that needs the owner's eyes
-// (`failed`, `waiting`, `blocked`, `stalled`); `running` and `idle` say nothing about Discovery and are not stored.
+// (`failed`, `waiting`, `blocked`, `stalled`, `interrupted`); `running` and `idle` say nothing about Discovery and are not stored.
 // `fault` (AIR-595 review) is an independent failure of the same close beside the reason, today only `queue_unreadable` beside the `epg_priority` pause; absent otherwise.
 function discoveryReportFailedEvent({at,hourKey,generation,reason,status,fault=null}){
  const compact=String(generation||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||'none';
- return {id:'discovery-hour-'+compact+'-'+hourKey,type:'discovery',kind:'report_failed',at,generation:compact.slice(0,8),reason:DISCOVERY_REPORT_CLOSE_REASONS.has(reason)?reason:'other',status:['failed','waiting','blocked','stalled'].includes(status)?status:null,...(fault&&DISCOVERY_REPORT_FAULT_KINDS.includes(fault)?{fault}:{})};
+ return {id:'discovery-hour-'+compact+'-'+hourKey,type:'discovery',kind:'report_failed',at,generation:compact.slice(0,8),reason:DISCOVERY_REPORT_CLOSE_REASONS.has(reason)?reason:'other',status:['failed','waiting','blocked','stalled','interrupted'].includes(status)?status:null,...(fault&&DISCOVERY_REPORT_FAULT_KINDS.includes(fault)?{fault}:{})};
 }
 // A ledger entry is a compact tuple: the notice is rebuilt from it exactly, so nothing is lost by the encoding. Two ledgers, so a rollback loses nothing (AIR-595 review):
 // - `events/discovery-report-faults.json` holds ONLY the four-element tuple [generation (12), UTC hour key, reason index, status index] with one of the five reasons a
 //   Worker before AIR-595 decodes. That older Worker filters out any tuple it cannot decode and writes the ledger back without it, so nothing else may ever go there.
 // - `events/discovery-report-faults-v2.json` holds the five-element tuple [..., fault index] of a notice the older Worker cannot rebuild (the `epg_priority` reason, a `fault`).
 //   An older Worker never reads or writes that key, so after a rollback its entries simply wait, unevicted, and are delivered after the roll forward.
+// - `events/discovery-report-faults-v3.json` (AIR-745) holds a six-element tuple of a notice whose status is `interrupted`. The Worker deployed before AIR-745
+//   decodes only four- and five-element tuples and rewrites an object without any tuple it cannot decode, so this status never shares those two objects.
 const DISCOVERY_REPORT_FAULT_KEY_V2='events/discovery-report-faults-v2.json';
+const DISCOVERY_REPORT_FAULT_KEY_V3='events/discovery-report-faults-v3.json';
+const DISCOVERY_REPORT_FAULT_KEYS=[DISCOVERY_REPORT_FAULT_KEY,DISCOVERY_REPORT_FAULT_KEY_V2,DISCOVERY_REPORT_FAULT_KEY_V3];
 const DISCOVERY_REPORT_LEGACY_REASONS=5;
 const DISCOVERY_REPORT_FAULT_KINDS=[null,'queue_unreadable'];
-const discoveryReportFaultKey=tuple=>tuple?.length===5?DISCOVERY_REPORT_FAULT_KEY_V2:DISCOVERY_REPORT_FAULT_KEY;
+const DISCOVERY_REPORT_FAULT_V3_MARK=1;
+const discoveryReportFaultKey=tuple=>tuple?.length===6?DISCOVERY_REPORT_FAULT_KEY_V3:tuple?.length===5?DISCOVERY_REPORT_FAULT_KEY_V2:DISCOVERY_REPORT_FAULT_KEY;
 function encodeDiscoveryReportFault(event){
  const parts=String(event.id).match(/^discovery-hour-([0-9A-Za-z]{1,12})-(\d{8}T\d{2})$/);
  if(!parts)return null;
- const reason=DISCOVERY_REPORT_REASON_LIST.indexOf(event.reason),status=DISCOVERY_REPORT_FAULT_STATUSES.indexOf(event.status??null),fault=DISCOVERY_REPORT_FAULT_KINDS.indexOf(event.fault??null);
- if(reason<0||status<0||fault<0)return null;
+ const reason=DISCOVERY_REPORT_REASON_LIST.indexOf(event.reason),fault=DISCOVERY_REPORT_FAULT_KINDS.indexOf(event.fault??null);
+ if(reason<0||fault<0)return null;
+ // The status is not an index in the vocabulary the previous Worker decodes. The sixth element is the carrier mark; a previous reader rejects the length.
+ if(event.status==='interrupted')return [parts[1],parts[2],reason,0,fault,DISCOVERY_REPORT_FAULT_V3_MARK];
+ const status=DISCOVERY_REPORT_FAULT_STATUSES.indexOf(event.status??null);
+ if(status<0)return null;
  return reason<DISCOVERY_REPORT_LEGACY_REASONS&&fault===0?[parts[1],parts[2],reason,status]:[parts[1],parts[2],reason,status,fault];
 }
 function decodeDiscoveryReportFault(tuple){
- if(!Array.isArray(tuple)||(tuple.length!==4&&tuple.length!==5))return null;
- const [generation,hourKey,reason,status,fault=0]=tuple;
+ if(!Array.isArray(tuple)||(tuple.length!==4&&tuple.length!==5&&tuple.length!==6))return null;
+ const [generation,hourKey,reason,status,fault=0,mark]=tuple;
  if(typeof generation!=='string'||!/^[0-9A-Za-z]{1,12}$/.test(generation)||typeof hourKey!=='string'||!/^\d{8}T\d{2}$/.test(hourKey))return null;
- if(!Number.isInteger(reason)||reason<0||reason>=(tuple.length===4?DISCOVERY_REPORT_LEGACY_REASONS:DISCOVERY_REPORT_REASON_LIST.length)||!Number.isInteger(status)||status<0||status>=DISCOVERY_REPORT_FAULT_STATUSES.length)return null;
+ if(!Number.isInteger(reason)||reason<0||reason>=(tuple.length===4?DISCOVERY_REPORT_LEGACY_REASONS:DISCOVERY_REPORT_REASON_LIST.length))return null;
  if(!Number.isInteger(fault)||fault<0||fault>=DISCOVERY_REPORT_FAULT_KINDS.length)return null;
  const at=hourKey.slice(0,4)+'-'+hourKey.slice(4,6)+'-'+hourKey.slice(6,8)+'T'+hourKey.slice(9,11)+':00:00.000Z';
  if(!Number.isFinite(Date.parse(at)))return null;
+ if(tuple.length===6){
+  if(mark!==DISCOVERY_REPORT_FAULT_V3_MARK||status!==0)return null;
+  return discoveryReportFailedEvent({at,hourKey,generation,reason:DISCOVERY_REPORT_REASON_LIST[reason],status:'interrupted',fault:DISCOVERY_REPORT_FAULT_KINDS[fault]});
+ }
+ if(!Number.isInteger(status)||status<0||status>=DISCOVERY_REPORT_FAULT_STATUSES.length)return null;
  return discoveryReportFailedEvent({at,hourKey,generation,reason:DISCOVERY_REPORT_REASON_LIST[reason],status:DISCOVERY_REPORT_FAULT_STATUSES[status],fault:DISCOVERY_REPORT_FAULT_KINDS[fault]});
 }
 // The ledger of notices the journal refused: one small R2 object under its own key and its own etag, never part of the executor record.
@@ -315,15 +347,14 @@ async function deliverDiscoveryReportFailure(env,event){
  const tuple=encodeDiscoveryReportFault(event);
  if(!tuple)return 'lost';
  try{
-  const key=discoveryReportFaultKey(tuple),otherKey=key===DISCOVERY_REPORT_FAULT_KEY?DISCOVERY_REPORT_FAULT_KEY_V2:DISCOVERY_REPORT_FAULT_KEY;
+  const key=discoveryReportFaultKey(tuple);
   for(let attempt=0;attempt<DISCOVERY_REPORT_FAULT_ATTEMPTS;attempt++){
-   // One logical ledger over the two objects (ADR 0209): one entry per hour across both, and the 8,760 bound counts both, as this writer observes them. Each object has
-   // its own compare-and-swap, so a simultaneous writer to the other object can add its own entry too: best effort, accepted by ADR 0209; the journal identity still
-   // shows one event per hour.
-   const state=await readDiscoveryReportFaults(env,key),other=await readDiscoveryReportFaults(env,otherKey);
-   if(state.faults.some(entry=>sameFault(entry,tuple))||other.faults.some(entry=>sameFault(entry,tuple)))return 'queued';
-   if(state.faults.length+other.faults.length>=DISCOVERY_REPORT_FAULT_LIMIT)return 'lost';
-   if(await writeDiscoveryReportFaults(env,state,[...state.faults,tuple]))return 'queued';
+   // One logical ledger over the objects (ADR 0209, extended by the v3 carrier): one entry per hour across all of them, and the 8,760 bound counts all, as this writer observes them.
+   const states=await Promise.all(DISCOVERY_REPORT_FAULT_KEYS.map(name=>readDiscoveryReportFaults(env,name)));
+   const own=states.find(state=>state.key===key);
+   if(states.some(state=>state.faults.some(entry=>sameFault(entry,tuple))))return 'queued';
+   if(states.reduce((sum,state)=>sum+state.faults.length,0)>=DISCOVERY_REPORT_FAULT_LIMIT)return 'lost';
+   if(await writeDiscoveryReportFaults(env,own,[...own.faults,tuple]))return 'queued';
   }
  }catch{}
  return 'lost';
@@ -336,19 +367,19 @@ async function deliverDiscoveryReportFaults(env){
  // cleaned with its own compare-and-swap; an entry leaves only after a confirmed put. An uncertain cleanup answers `pending: null` and the next firing
  // finds the delivered entries `exists` and removes them.
  let states;
- try{states=[await readDiscoveryReportFaults(env,DISCOVERY_REPORT_FAULT_KEY),await readDiscoveryReportFaults(env,DISCOVERY_REPORT_FAULT_KEY_V2)];}
+ try{states=await Promise.all(DISCOVERY_REPORT_FAULT_KEYS.map(name=>readDiscoveryReportFaults(env,name)));}
  catch{return {delivered:0,pending:null,attempted:0};}
  const all=states.flatMap((state,ledger)=>state.faults.map((tuple,order)=>({tuple,ledger,order})));
  if(!all.length)return {delivered:0,pending:0,attempted:0};
  all.sort((a,b)=>a.tuple[1]<b.tuple[1]?-1:a.tuple[1]>b.tuple[1]?1:(a.ledger-b.ledger)||(a.order-b.order));
- const batch=all.slice(0,DISCOVERY_REPORT_FAULT_DRAIN),done=[[],[]];
+ const batch=all.slice(0,DISCOVERY_REPORT_FAULT_DRAIN),done=states.map(()=>[]);
  for(const item of batch){
   const event=decodeDiscoveryReportFault(item.tuple);
   const written=event?await putDiscoveryEvent(env,event):'written';
   if(written==='written'||written==='exists')done[item.ledger].push(item.tuple);
  }
  let delivered=0,pending=0,uncertain=false;
- for(const ledger of [0,1]){
+ for(const ledger of states.map((_,index)=>index)){
   if(!done[ledger].length){pending+=states[ledger].faults.length;continue;}
   const left=await cleanDiscoveryReportFaults(env,states[ledger],done[ledger]);
   if(left===null)uncertain=true;else{pending+=left;delivered+=done[ledger].length;}
