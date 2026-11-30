@@ -2925,12 +2925,16 @@ async function batchSelection(env,{profile,report,queue,pin=null,limit=BATCH_RUN
  // and left to the ordinary queue.
  const take=async(chunk,recoverySlot)=>{
   const found=await readFilmsById(env,report,chunk),states=await Promise.all(chunk.map(id=>found.has(id)?readFilmStateCurrent(env,id):null));
+  const workPlan=typeof PredictionD1!=='undefined'&&typeof PredictionD1.predictionWorkKeyPlan==='function'?await PredictionD1.predictionWorkKeyPlan(env,chunk,queue?.retries||{},Date.now(),'submit'):null;
   // AIR-673 (M1): a stale queue may still name a lid-only Film; it is never put in a manifest and costs no slot.
   const lidDeferred=await lidOnlyDeferredIds(env,chunk);
   let added=0;const deferred=[];
   chunk.forEach((id,i)=>{
    const film=found.get(id);if(!film){skipped.missingAdmission.push(id);return;}
    if(lidDeferred.has(id)){notEligible.push({filmId:id,reason:'lid_only_deferred'});return;}
+   const decision=workPlan?.get(id);
+   if(decision?.action==='defer'){notEligible.push({filmId:id,reason:decision.reason});return;}
+   if(decision?.workKey&&decision.workKey!==id){notEligible.push({filmId:id,reason:'not_work_key'});return;}
    const state=states[i];if(freshness.state(state.predictions?.current,state.fingerprint,film.genres,id)){skipped.alreadyCurrent.push(id);return;}
    if(recoverySlot&&!(state.predictions?.current&&overlay.deniesPrediction(id,state.predictions.current))){deferred.push(id);return;}
    const plan=freshness.fingerprintUsable(state.fingerprint,film.genres,id)?'prediction_only':'fingerprint_and_prediction';
@@ -3853,7 +3857,18 @@ async function predictionSubmitEnv(env,filmId){
  if(!decision)return {env,refusal:null};
  if(decision.action==='defer')return {env,refusal:decision.reason};
  if(decision.workKey!==String(filmId))return {env,refusal:'not_work_key'};
- return {env:{...env,[PredictionD1.WORK_KEY_PROOF]:{filmId:String(filmId),workKey:decision.workKey,authorized:decision.authorized||[String(filmId)]}},refusal:null};
+ const proof={filmId:String(filmId),workKey:decision.workKey,authorized:decision.authorized||[String(filmId)]};
+ const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
+ const db=direct?env:(env?.DB??null);
+ if(db){
+  try{
+   const head=typeof db.prepare==='function'
+    ?await db.prepare("SELECT (SELECT generation FROM ratings_domain_authority WHERE id=1) AS generation, (SELECT etag FROM ratings_document WHERE key='letterboxd/facts/links.json' AND part=0) AS etag").first()
+    :await db.get("SELECT (SELECT generation FROM ratings_domain_authority WHERE id=1) AS generation, (SELECT etag FROM ratings_document WHERE key='letterboxd/facts/links.json' AND part=0) AS etag",[]);
+   if(Number.isInteger(Number(head?.generation))&&typeof head?.etag==='string'&&head.etag)proof.coverage={generation:Number(head.generation),key:'letterboxd/facts/links.json',etag:head.etag};
+  }catch(error){if(!/no such table/i.test(String(error?.message||error)))throw error;}
+ }
+ return {env:{...env,[PredictionD1.WORK_KEY_PROOF]:proof},refusal:null};
 }
 async function batchSubmitItem(env,ctx,item){
  const {run,freshness,change,source,guarded}=ctx,id=String(item.filmId);
