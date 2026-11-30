@@ -435,6 +435,9 @@ export const FILES={
  "migration-0060-repair-outcome.mjs": {
   "suite": "core"
  },
+ "migration-0061-catalog-enrichment-episode.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },

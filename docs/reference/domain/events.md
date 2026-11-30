@@ -256,7 +256,7 @@ Delivery of the batch_v2 terminal Event and of the neutral skipped Events to the
 
 ## Catalog Enrichment run report (`catalog_enrichment`, AIR-700)
 
-One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML` when the payload has no `report`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This remains the contract for objects already stored and for ticks published before the episode gate. A payload with `report` is drawn by the episode reader below. The Worker still emits one event per terminal tick until that gate.
+One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML` when the payload has no `report`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This remains the contract for objects already stored and for ticks published before the episode gate. A payload with `report` is drawn by the episode reader below. The Worker still emits one event per terminal tick until that gate. Migration `0061` adds the inert D1 carriers and does not change that emission. It is not applied by a deploy.
 
 | Stored | Badge |
 |---|---|
