@@ -1488,7 +1488,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  };
  seed({reason:'interrupted',remaining:9,count:1});
  context.DiscoveryAuthority=RealAuthority;
- context.PublishedEpg={currentGeneration:async()=>({authority:'d1',programmeRunId:GENERATION,phase:'published',generation:1}),readAuthority:async()=>({ready:true,mode:'d1',cutover:'open',programmeRunId:GENERATION})};
+ context.PublishedEpg={currentGeneration:async()=>({authority:'d1',programmeRunId:GENERATION,phase:'published',generation:1}),readAuthority:async()=>({ready:true,mode:'d1',cutover:'open',programmeRunId:GENERATION}),readDocumentAt:async(_env,_run,kind)=>records.get(kind==='watchlist'?'watchlist.json':'programme.json')||null};
  env.DB=db;
  env.DISCOVERY_WORKFLOW.get=async()=>({status:'complete'});
  const lost=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
@@ -1499,7 +1499,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  assert.equal(waited.reason,'recovery_waiting',JSON.stringify(waited));
  const after=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
  assert.equal(after.recovery.attempts,4);
- assert.equal(after.recovery.wait,'authority_unavailable');
+ assert.equal(after.recovery.wait,'lease_live');
  assert.equal(creates.length,0);
  db.sql("UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");
  const openedAt=Date.now();
@@ -1511,7 +1511,71 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  const heldRow=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
  assert.equal(heldRow.recovery.attempts,4);
  assert.equal(creates.length,0);
+ db.sql("UPDATE projector_window SET state='idle', owner=NULL, requested_at=NULL, expires_at=0 WHERE id=1");
+ db.sql("UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");
+ db.sql("UPDATE epg_checkpoint_authority SET mode='r2', writes='open' WHERE id=1");
+ db.sql("UPDATE discovery_status SET programme_run_id="+quote(GENERATION)+", generation=1, payload_json="+quote(JSON.stringify({hopId:continuation.hopId,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0}))+" WHERE id=1");
+ const cleared={...workflow,phase:'running',recovery:attempts4,updatedAt:new Date().toISOString()};
+ db.sql("UPDATE discovery_workflow SET payload_json="+quote(JSON.stringify(cleared))+" WHERE id=1");
+ env.EPG_CHECKPOINT_DB_OPTIONAL='standin';
+ await new Promise(resolve=>setTimeout(resolve,2100));
+ const before=creates.length;
+ const readmitted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ const readmittedRow=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
+ assert.equal(readmitted.started,true,'the same attempt is admitted once the blocker has cleared: '+JSON.stringify(readmitted)+' '+JSON.stringify(readmittedRow.recovery));
+ assert.equal(readmittedRow.recovery.attempts,4);
+ assert.notEqual(readmittedRow.recovery.quarantined,true);
+ assert.equal(creates.length,before+1);
+ delete env.EPG_CHECKPOINT_DB_OPTIONAL;
  delete env.DB;
+ clearWorkflowAdmission();
+}
+
+// AIR-744. A completed instance keeps attempt 4 when the blocker clears before the fast tick. An errored instance still spends it.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const id=elect(0);
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ const binding=env.DISCOVERY_WORKFLOW;
+ const previousGet=binding.get;
+ binding.get=async()=>({status:'complete'});
+ const admitted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(admitted.started,true,JSON.stringify(admitted));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(creates.length,1);
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ binding.get=async()=>({status:'errored'});
+ const died=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(died.reason,'recovery_exhausted',JSON.stringify(died));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,5);
+ assert.equal(creates.length,1,'a platform death does not open another instance');
+ const successor=elect(1);
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:1,instanceId:successor,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ const token=env.TMDB_API_READ_ACCESS_TOKEN;
+ delete env.TMDB_API_READ_ACCESS_TOKEN;
+ failWorkflowPuts=10000;
+ const quiet={async do(_name,fn){return fn();},async sleepUntil(){}};
+ const deferred=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:1},quiet);
+ assert.equal(deferred.deferred,true,JSON.stringify(deferred));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,undefined);
+ assert.equal(continuation().reason,'interrupted');
+ failWorkflowPuts=0;
+ binding.get=async()=>({status:'complete'});
+ const again=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(again.started,true,JSON.stringify(again));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ const held=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:records.get('epg/discovery-workflow.json').series},quiet);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,'missing_secret',JSON.stringify(held));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ env.TMDB_API_READ_ACCESS_TOKEN=token;
+ binding.get=previousGet;
+ context.advanceDiscovery=realAdvance;
  clearWorkflowAdmission();
 }
 

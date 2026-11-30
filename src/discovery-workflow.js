@@ -889,9 +889,10 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
  if(active){
   const status=await workflowInstanceStatus(binding,current.instanceId);
   if(status==='complete'||status==='errored'||status==='terminated'){
-   // A completed instance whose continuation is still interrupted did not store a chunk death. A refused proof is written here
-   // with the same attempt count. Only an eligible proof falls through to the ordinary instance-death charge.
-   const preserved=await reconcileInterruptedCompletion(env,current,state,programmeRunId);
+   // A completed instance whose continuation is still the same interrupted hop did not store a chunk death. A refused proof is
+   // written here with the same attempt count. An eligible proof on a normal completion re-admits that same attempt. An
+   // errored or terminated instance is a platform death and still falls through to the ordinary charge.
+   const preserved=await reconcileInterruptedCompletion(env,current,state,programmeRunId,status);
    if(preserved)return preserved;
    const failure=workflowFailure(current.recovery,'instance_'+status,Date.now());
    const next={...current,phase:'stopped',reason:failure.quarantined?'recovery_exhausted':failure.reason,recovery:failure,updatedAt:new Date().toISOString(),waitingUntil:failure.dueAt};
@@ -1027,7 +1028,7 @@ function finishFast(outcome,plan){
  logDiscoveryRecoveryTick(outcome);
  return outcome;
 }
-async function reconcileInterruptedCompletion(env,current,state,programmeRunId){
+async function reconcileInterruptedCompletion(env,current,state,programmeRunId,status){
  if(current?.recovery?.quarantined||current?.reason==='recovery_exhausted')return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(current?.recovery?.hold)return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const continuation=(await readContinuation(env)).record;
@@ -1035,7 +1036,19 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId){
  let verdict;
  try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
- if(verdict?.permit==='eligible')return null;
+ // The checkpoint did not change, so this completion is the deferred exit of a refusal whose write was lost, not a new
+ // hop death. Once the blocker has cleared, the same attempt is admitted again and the real gate runs. A platform
+ // errored or terminated instance is not that exit: the caller charges it.
+ if(verdict?.permit==='eligible'){
+  if(status!=='complete')return null;
+  const recovery={attempts:current.recovery?.attempts||0,reason:'interrupted',at:current.recovery?.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false};
+  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
+  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  return ensureDiscoveryWorkflow(env);
+ }
  const recovery=interruptedRefusalRecord(current.recovery,verdict,Date.now());
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:recovery.dueAt||null,updatedAt:new Date().toISOString()};
  const written=await writeWorkflowStateSoft(env,next,state.etag);
