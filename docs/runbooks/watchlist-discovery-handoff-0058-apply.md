@@ -17,12 +17,12 @@
 
 - `schema_contract.version` is 58.
 - `watchlist_discovery_wake` has one row, `id` 1, `mode` `off`, `generation` 0.
-- A second execution of the file is refused.
-- Effect row counts equal the before-state. The mode is still `off`.
+- Effect row counts equal the before-state. `PRAGMA foreign_key_check(watchlist_effect)` is empty. The mode is still `off`.
+- The Git blob and SHA-256 of the executed file, and the exact batch executor, are recorded in the evidence of the apply GO. They are not chosen here. A second execution is refused by the offline test only; it is not a production readback and it is not a retry.
 
 ## Offline proof that stays with this procedure
 
-`tests/watchlist-discovery-handoff.mjs` covers the rebuild, the absence pin and the read-to-commit race. `tests/watchlist-discovery-ack.mjs` covers the foreign-key refusal of an acknowledgement with no snapshot, the off-to-capture race (a promotion that read `off` does not commit after `capture` is set), and a reorder that writes a handoff and no change row. None of those tests apply production D1.
+`tests/watchlist-discovery-handoff.mjs` covers the rebuild, the absence pin and the read-to-commit race. `tests/watchlist-discovery-ack.mjs` covers the rebuilt effect foreign key, the bootstrap epoch pin, and a reorder that writes a handoff and no change row. None of those tests apply production D1. The exact production executor and file digest stay with the separate apply GO.
 
 ## Stop
 

@@ -15,6 +15,7 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN (
   'watchlist_discovery_ack', 'watchlist_discovery_ack_forward', 'watchlist_discovery_ack_no_delete', 'watchlist_discovery_ack_due',
+  'watchlist_effect_handoff',
   'watchlist_discovery_watermark', 'watchlist_discovery_watermark_forward', 'watchlist_discovery_watermark_no_delete'
  ))
 );
@@ -28,19 +29,24 @@ CREATE TABLE watchlist_discovery_ack (
  committed_at TEXT NOT NULL CHECK (length(committed_at) = 24),
  closed_at TEXT CHECK (closed_at IS NULL OR length(closed_at) = 24),
  slot_status TEXT NOT NULL CHECK (length(slot_status) BETWEEN 1 AND 40),
- identity TEXT NOT NULL CHECK (length(identity) BETWEEN 1 AND 80),
+ identity TEXT CHECK (identity IS NULL OR length(identity) BETWEEN 1 AND 80),
  programme_generation TEXT NOT NULL CHECK (length(programme_generation) BETWEEN 1 AND 80),
  state TEXT NOT NULL CHECK (state IN ('pending', 'settled', 'cancelled', 'failed')),
  due_at TEXT CHECK (due_at IS NULL OR length(due_at) = 24),
  reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 60),
  breach TEXT CHECK (breach IS NULL OR length(breach) BETWEEN 1 AND 60),
+ metadata_state TEXT CHECK (metadata_state IS NULL OR metadata_state IN ('unknown', 'ready', 'absent', 'breach')),
+ serving_state TEXT CHECK (serving_state IS NULL OR serving_state IN ('unknown', 'ready', 'absent', 'breach')),
  updated_at TEXT NOT NULL CHECK (length(updated_at) = 24),
  PRIMARY KEY (snapshot_id, kind, lid),
- CHECK ((state = 'failed') = (reason IS NOT NULL)),
- CHECK (state <> 'pending' OR due_at IS NOT NULL)
+ CHECK (state <> 'failed' OR reason IS NOT NULL),
+ CHECK (state <> 'pending' OR due_at IS NOT NULL),
+ CHECK (state = 'pending' OR (identity IS NOT NULL AND closed_at IS NOT NULL AND slot_status = 'finished'))
 ) STRICT;
 
 CREATE INDEX watchlist_discovery_ack_due ON watchlist_discovery_ack (state, due_at);
+
+CREATE INDEX watchlist_effect_handoff ON watchlist_effect (status) WHERE effect = 'discovery_handoff';
 
 CREATE TRIGGER watchlist_discovery_ack_forward
 BEFORE UPDATE ON watchlist_discovery_ack
@@ -53,9 +59,10 @@ BEGIN
     OR NEW.watchlist_version <> OLD.watchlist_version
     OR NEW.slot_key <> OLD.slot_key
     OR NEW.committed_at <> OLD.committed_at
-    OR NEW.closed_at IS NOT OLD.closed_at
-    OR NEW.slot_status <> OLD.slot_status
-    OR NEW.identity <> OLD.identity
+    OR NOT (NEW.closed_at IS OLD.closed_at OR (OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL))
+    OR (OLD.closed_at IS NOT NULL AND NEW.slot_status <> OLD.slot_status)
+    OR (OLD.identity IS NOT NULL AND NEW.identity IS NOT OLD.identity)
+    OR NEW.identity IS NULL AND OLD.identity IS NOT NULL
     OR OLD.state <> 'pending'
     OR (NEW.state = 'pending' AND NEW.due_at IS NULL)
     OR (NEW.state <> 'pending' AND (NEW.programme_generation <> OLD.programme_generation OR (NEW.state = 'failed' AND NEW.reason IS NULL)));
