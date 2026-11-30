@@ -149,9 +149,9 @@ The deployed Worker still publishes one `catalog_enrichment` journal event per t
 flowchart LR
     lease["Free-lease acquire returns attempt_gen"] --> work["Canonical effects<br/>no reporting statement"]
     work --> note["Best-effort note in finally"]
-    lease --> close["Close from baseline to high-water<br/>confirmed quiescence or control stop"]
-    note --> incident["Warning or error once"]
-    close --> final["Final still owed if every note is missing"]
+    note --> incident["Warning id from the lower bound<br/>published while work continues"]
+    lease --> close["Close before wait<br/>cutoff stays if a later acquire wins"]
+    close --> final["Final id is the same lower bound<br/>upper bound is only an attribute"]
     incident --> pub["Shared publication<br/>events/pub or legacy key"]
     final --> pub
     mon["Monitor recovery stays on the Monitor"]

@@ -24,7 +24,7 @@ A user-visible episode event is one immutable warning transition, one immutable 
 
 `attempt_gen` is a monotonic integer on the existing lease row. It advances only in the lease-acquire update that actually takes a free lease (`lease_id` null or expired), in that same statement, and the statement returns the new value. A read-back that merely finds our reused `lease_id`, with no returned increment, is the same incarnation. It does not allocate a generation and it does not fill an earlier gap. Effects still proceed whenever the lease is held. A lost reply is settled by reading the row. If the generation moved and this attempt did not observe the returned value, it does not guess one and does not write a note for it. The next close treats that generation as a missing note.
 
-The gate records `reporting_baseline_gen` on that same row, equal to `attempt_gen` at activation. `last_closed_gen` starts there. Both survive when every note fails. The owed interval at a boundary is every generation after `last_closed_gen` and through the high-water read in the close batch. Its id is `ceep-<last_closed_gen+1>-<high-water>`. No open row is required beforehand. If the first note and the first episode insert both fail, the next close still derives that id from the two integers and still owes the final. A retry finds the same id.
+The gate records `reporting_baseline_gen` on that same row, equal to `attempt_gen` at activation. `last_closed_gen` starts there. Both survive when every note fails. The open interval's lower bound is `last_closed_gen + 1`. That integer does not change while the interval is open, however far `attempt_gen` later moves. The episode id is `ceep-<lower>`. The closing generation is only an attribute, `closed_through`, written when the close succeeds. It is not part of the id. A warning at generation 10 and a close at generation 12 are the same episode. No open row is required beforehand. If every note fails, the close still owes `ceep-<lower>-final`. A retry finds that id. An interval with `closed_through` less than `lower` is empty and is not written.
 
 ### Notes
 
@@ -32,15 +32,17 @@ A note is best-effort in the drain's existing `finally`, keyed by the `attempt_g
 
 A known positive `failedStatements` or `errors` on a partial note is still an observation. It owes that class's one transition. It does not make the cumulative total known.
 
-The note is write-once for that generation. A later incarnation does not update it. A zero-row update does not abort the drain.
+The note is write-once for that generation, and only while that generation is still above `last_closed_gen`. A note that arrives after the close does not change the final and does not change a transition id. A later incarnation does not update the note. A zero-row update does not abort the drain.
 
 ### Close
 
-Close is one batch on the existing reconcile paths (inactive, and nothing runnable), before they return. It does not scan the queue.
+Close is best-effort at the moment the boundary is confirmed, before the workflow waits or retires, and again on the existing reconcile paths if that attempt did not finish. It does not scan the queue and it does not block the drain.
 
-The batch reads `attempt_gen` and `last_closed_gen`. It inserts the episode row for `ceep-<last_closed_gen+1>-<high-water>` if that id is absent, then sets `last_closed_gen` to the high-water only when the boundary below matches, and inserts the final for that id if the interval is not proven empty. If the generation moved between the read and the update, the update matches nothing and inserts nothing. A lost reply is settled by reading `last_closed_gen` and the deterministic id. A second final is not created.
+The confirmed witness stores `boundary_through`, the generation it observed. A later acquire does not change that number and does not fold the new generation into the interval. The close batch advances `last_closed_gen` from `lower - 1` to `boundary_through` and inserts the final for `ceep-<lower>` in the same batch, only when `last_closed_gen` is still `lower - 1` and `boundary_through` is at least `lower`. A zero-row update inserts no final and does not abort the batch. A lost reply is settled by reading `last_closed_gen` and `ceep-<lower>-final`. A second final is not created. Generations above `boundary_through` are the next episode, `ceep-<boundary_through+1>`.
 
-**Quiescence** is not the phase `parked`. The workflow sets `boundary=quiescence` on the run record only after the recheck found nothing runnable, together with the record revision and the `attempt_gen` it observed. The intent written before that recheck does not set it. A hold (`yield`, `error_backoff`) does not set it. A kick that does not edit the record leaves it unset. Close asserts that witness, that revision, that generation, and a lease that is not live. A newer acquire belongs to the next interval. It cannot close the previous one, and it cannot turn the unconfirmed intent into a close.
+If the witness itself cannot be stored, there is no cutoff to preserve. The generations stay in the open interval until a later witness is stored. That coalesces them into one episode. It does not block effects, and it does not split an interval that was already sealed.
+
+**Quiescence** is not the phase `parked`. The workflow sets `boundary=quiescence` on the run record only after the recheck found nothing runnable, together with the record revision and `boundary_through`. The intent written before that recheck does not set it. A hold (`yield`, `error_backoff`) does not set it. A kick that does not edit the record leaves it unset. Close asserts that witness and that revision. A lease that is already live again does not erase a stored cutoff. The new generation waits in the next episode.
 
 **Control stop** does not use that witness. The control is paused or inactive, and no lease is live. The interval still closes, including when work remains queued. The final says stopped. The remaining work is a later interval, after the control is active again.
 
@@ -52,9 +54,7 @@ The final id is `<episode id>-final`. The visible 104 is an illustration, not a 
 
 ### Transitions, and what recovery is not
 
-R-T's journal events are the warning, the error and the final. Each class opens once per interval, id `ceep-<episode>-sql_warning-1` or `ceep-<episode>-enrichment_error-1`, from the first note that shows that counter above zero, including a partial note. Replay uses the same id.
-
-The transition row is owed by that note. Reconcile inserts it if the note exists and the row does not, then delivers it. A crash between the note and the publication does not drop it and does not create a second id.
+R-T's journal events are the warning, the error and the final. Each class opens once per episode, id `ceep-<lower>-sql_warning-1` or `ceep-<lower>-enrichment_error-1`. The lower bound is already known when the first note is written, so the warning is published while later generations are still running. It is not delayed until close and it is not renamed when the upper bound is frozen. The payload and `pub_mode` are frozen on the first insert. If the process stops after the note and before that insert, reconcile inserts the same id and then delivers it, including while later generations are still running. A later note does not write it again.
 
 A park, a later zero counter, and a deferred Film do not emit a recovery. The Monitor already notifies recovery of its own issues (abandoned run, no progress, upstream source, owner attention, stuck repair) on its own path. Those issues are not `sql_warning` or `enrichment_error`, and they can outlive an interval. This record does not mint a journal recovery for them and does not pair a historical counter with an issue key. One path per incident: the journal carries the episode's warning, error and final; the Monitor keeps the notifications it already owns.
 
@@ -62,7 +62,9 @@ The final keeps a known historical sum. A positive observation on a partial note
 
 Examples:
 
-- Every note insert fails after generation N was taken, then the confirmed boundary is reached. The final for `ceep-N-N` is still owed, with unknown totals.
+- Every note insert fails after generation N was taken, then the confirmed boundary is reached. The final for `ceep-<lower>` is still owed, with unknown totals.
+- Generation 10 stores a warning. Its id is `ceep-<lower>-sql_warning-1` and it is delivered before generation 12 closes. The close sets `closed_through` to 12 and does not mint a second warning.
+- The boundary is confirmed at generation 12, then generation 13 is acquired before reconcile. The close still ends at 12. Generation 13 is the next episode.
 - The run record is `parked` for a yield, or the park intent is not yet rechecked. No close.
 - A Film fails, `errors` becomes 1, and the run later parks because nothing is runnable. One error transition if the note was stored. The final still shows that error when the note is complete. No journal recovery. The Monitor, if it opens its own issue, recovers that issue itself.
 - The 22:35 note has `failedStatements` 352 and later notes have 0. One warning transition. The final includes 352. No recovery event.
@@ -107,7 +109,7 @@ This pull request is documentation. The generation column, the baseline, the not
 
 - **Original decision:** direction A and R-T, links above. Final disposition of this text: not recorded.
 - **Implementation:** not started.
-- **Dated verification:** not recorded. The later fixture covers every note missing, a park intent that the recheck has not confirmed, a yield that stays parked, a lost acquire reply, a lost close reply, a partial note with a positive `errors`, and no journal event for a Monitor recovery.
+- **Dated verification:** not recorded. The later fixture covers every note missing, a warning delivered before a later generation, a confirmed boundary followed by a new acquire before reconcile, a park intent that the recheck has not confirmed, a yield that stays parked, a lost acquire reply, a lost close reply, a partial note with a positive `errors`, and no journal event for a Monitor recovery.
 - **Uncertainty:** the six cards are a journal read, not an outbox census.
 
 ## Follow-ups
