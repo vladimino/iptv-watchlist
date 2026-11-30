@@ -1,9 +1,9 @@
 # ADR 0233: A Catalog Enrichment user event is one logical busy episode, not one technical tick
 
-**Status:** Proposed
-**Original decision date:** not yet accepted (direction A and Choice R-T are selected; this text is not accepted)
-**Recorded at:** 2026-11-29
-**Approval source:** direction A, [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0ca64b447c109b95713fa3). Choice R-T, [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0cb89e4a17d2c12fb9a268) and [PR #1167](https://github.com/vladimino/iptv-watchlist/pull/1167#issuecomment-7264701762). Neither accepts this text. Final disposition is a later Controller PR comment naming ADR 0233.
+**Status:** Accepted
+**Original decision date:** 2026-11-30
+**Recorded at:** 2026-11-30
+**Approval source:** [Product Owner final disposition recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/1167#issuecomment-7265191361), 2026-11-30, direction A and R-T. Earlier provenance, not this acceptance: direction A on [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0ca64b447c109b95713fa3), R-T on [AIR-733](https://trello.com/c/CZIW9tkV#comment-6b0cb89e4a17d2c12fb9a268) and [PR #1167](https://github.com/vladimino/iptv-watchlist/pull/1167#issuecomment-7264701762), design PASS on [PR #1167](https://github.com/vladimino/iptv-watchlist/pull/1167#issuecomment-7265132258). Acceptance is of this text. It is not a migration, an activation or a production GO.
 **Related work:** [AIR-733](https://trello.com/c/CZIW9tkV). Does not change [AIR-716](https://trello.com/c/Y5KMzQrh) or [AIR-717](https://trello.com/c/JRtR6S4o). Number 0232 is the earlier AIR-697 proposal.
 **Supersedes:** None. When accepted, qualifies the user-visible half of [ADR 0211](0211-catalog-enrichment-producer.md) decision 5 and the `catalog_enrichment` row of [ADR 0230](0230-events-publication-index-in-d1.md) decision 5. Those records stay Accepted.
 **Superseded by:** None
@@ -14,7 +14,7 @@ The deployed code publishes one `catalog_enrichment` event per terminal tick. Th
 
 On 29 Nov 2026, 22:35–22:46 Europe/Madrid, the journal showed six cards, `units` 4, 25, 28, 11, 26 and 10. The 22:35 card had `failedStatements` 352 and `errors` 0. That sum is the sum of the visible cards, not an outbox census.
 
-The owner selected direction A and Choice R-T. R-J is rejected. This record is the contract. It does not implement it.
+The owner accepted direction A and Choice R-T on 2026-11-30. R-J is rejected. This record is the accepted contract. It is not deployed and it does not implement itself.
 
 ## Decision
 
@@ -107,7 +107,7 @@ This pull request is documentation. The generation column, the baseline, the not
 
 ## Evidence
 
-- **Original decision:** direction A and R-T, links above. Final disposition of this text: not recorded.
+- **Original decision:** direction A and R-T, accepted 2026-11-30, [Controller comment](https://github.com/vladimino/iptv-watchlist/pull/1167#issuecomment-7265191361).
 - **Implementation:** not started.
 - **Dated verification:** not recorded. The later fixture covers every note missing, a warning delivered before a later generation, a confirmed boundary followed by a new acquire before reconcile, a park intent that the recheck has not confirmed, a yield that stays parked, a lost acquire reply, a lost close reply, a partial note with a positive `errors`, and no journal event for a Monitor recovery.
 - **Uncertainty:** the six cards are a journal read, not an outbox census.
