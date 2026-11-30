@@ -78,12 +78,7 @@ async function ensureWatchlistDiscovery(env,nowMs){
  if(!['rearm','reconcile','attach'].includes(plan.action))return {started:false,...plan};
  const workflow=state.record;
  if(plan.action==='reconcile'||plan.action==='attach'){
-  let confirmed;
-  const workflowRevision=String(state.etag||'').startsWith('d1:workflow:')?Number(String(state.etag).slice('d1:workflow:'.length)):NaN;
-  try{confirmed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,workflowRevision,now});}
-  catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
-  if(!confirmed?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
-  return attachAdmittedInstance(env,admitted.programmeRunId,plan.series,plan.instanceId,workflow.recovery||null,state.etag,workflow);
+  return claimAdmittedInstance(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,workflowRevision:workflowRevisionOf(state.etag),continuationRevision:continuationRevisionOf(stored.etag),workflowRecord:workflow,recovery:workflow.recovery||null,now});
  }
  const series=plan.series;
  const instanceId=discoveryInstanceId(admitted.programmeRunId,series);
@@ -97,16 +92,18 @@ async function ensureWatchlistDiscovery(env,nowMs){
  if(!written?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
  const admittedState=await readWorkflowState(env);
  const admittedRecord=admittedState.record;
+ const admittedContinuation=await readContinuation(env);
  if(admittedRecord?.ownerKind!=='watchlist'||admittedRecord.instanceId!==instanceId)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
- const admittedRevision=String(admittedState.etag||'').startsWith('d1:workflow:')?Number(String(admittedState.etag).slice('d1:workflow:'.length)):NaN;
- let confirmedRearm;
- try{confirmedRearm=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId:admitted.programmeRunId,instanceId,series,captureGeneration:summary.captureGeneration,workflowRevision:admittedRevision,now});}
- catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
- if(!confirmedRearm?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
- return attachAdmittedInstance(env,admitted.programmeRunId,series,instanceId,null,admittedState.etag,admittedRecord);
+ return claimAdmittedInstance(env,{programmeRunId:admitted.programmeRunId,instanceId,series,captureGeneration:summary.captureGeneration,workflowRevision:workflowRevisionOf(admittedState.etag),continuationRevision:continuationRevisionOf(admittedContinuation.etag),workflowRecord:admittedRecord,recovery:null,now});
 }
-async function attachAdmittedInstance(env,programmeRunId,series,instanceId,recovery,etag,record){
- if(record?.ownerKind!=='watchlist'||record.instanceId!==instanceId||record.programmeRunId!==programmeRunId||record.series!==series||record.phase==='stopped'||record.recovery?.quarantined)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed',programmeRunId,instanceId,series};
- const created=await createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,record,{strict:true});
+function workflowRevisionOf(etag){return String(etag||'').startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;}
+function continuationRevisionOf(etag){return String(etag||'').startsWith('d1:')&&!String(etag||'').startsWith('d1:workflow:')?Number(String(etag).slice(3)):NaN;}
+async function claimAdmittedInstance(env,{programmeRunId,instanceId,series,captureGeneration,workflowRevision,continuationRevision,workflowRecord,recovery,now}){
+ if(workflowRecord?.ownerKind!=='watchlist'||workflowRecord.instanceId!==instanceId||workflowRecord.phase==='stopped'||workflowRecord.recovery?.quarantined)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed',programmeRunId,instanceId,series};
+ let claimed;
+ try{claimed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId,instanceId,series,captureGeneration,workflowRevision,continuationRevision,workflowRecord,now});}
+ catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
+ if(!claimed?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed',programmeRunId,instanceId,series};
+ const created=await createWorkflowInstance(env,programmeRunId,series,instanceId,null,recovery,workflowRecord,{claimed:true});
  return {started:created.started===true,action:created.started?'attached':'fail_closed',reason:created.reason,programmeRunId,instanceId,series,...(created.dueAt?{dueAt:created.dueAt}:{}),...(created.windowUntil!==undefined?{windowUntil:created.windowUntil}:{})};
 }

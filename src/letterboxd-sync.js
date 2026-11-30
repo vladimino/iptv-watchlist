@@ -719,11 +719,17 @@ async function runPhase(env, port, ctx, name, allowed, step, nameOf) {
   }
   return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'step_cap'};
 }
+function watchlistWakeLog(outcome, reason) {
+  try { console.log(JSON.stringify({event: 'watchlist_discovery_wake', outcome, reason: typeof reason === 'string' ? reason.slice(0, 48) : null})); } catch {}
+}
 async function noteWatchlistWake(env, now) {
   if (typeof ensureWatchlistDiscovery !== 'function') return null;
-  try { return await ensureWatchlistDiscovery(env, now); }
-  catch (error) {
-    try { console.log(JSON.stringify({event: 'watchlist_discovery_wake', outcome: 'failed', reason: String(error?.code || error?.message || 'wake_failed').slice(0, 48)})); } catch {}
+  try {
+    const wake = await ensureWatchlistDiscovery(env, now);
+    if (wake && wake.started !== true && wake.action !== 'dormant' && wake.action !== 'idle' && wake.action !== 'reuse' && wake.reason && wake.reason !== 'handed_off' && wake.reason !== 'capture_off' && wake.reason !== 'schema_absent') watchlistWakeLog('refused', wake.reason);
+    return wake;
+  } catch (error) {
+    watchlistWakeLog('failed', String(error?.code || error?.message || 'wake_failed'));
     return {started: false, reason: 'wake_failed'};
   }
 }

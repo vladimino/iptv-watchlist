@@ -639,6 +639,30 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
  // AIR-687: the useful-work clock of the same programme run survives a recovery or successor instance; another programme run starts its own.
  const useful=previous?.programmeRunId===programmeRunId?{...(previous.lastUsefulProgressAt?{lastUsefulProgressAt:previous.lastUsefulProgressAt}:{}),...(previous.usefulProgressTrackedSince?{usefulProgressTrackedSince:previous.usefulProgressTrackedSince}:{})}:{};
  const next={schemaVersion:1,...(same?previous:{}),...carry,...useful,programmeRunId,series,instanceId,phase:'starting',updatedAt:new Date().toISOString(),waitingUntil:null,reason:null,chunksThisInstance:same?previous.chunksThisInstance||0:0,lastProgress:same?previous.lastProgress||null:null,recovery:recovery||null,...(same?{}:{versionId:null,createdVersionId:discoveryWorkerVersion(env)})};
+ if(options.claimed){
+  try{
+   await binding.create({id:instanceId,params:{programmeRunId,series}});
+   await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'started',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
+   return {started:true,attached:false,reason:'started',programmeRunId,instanceId,series};
+  }catch(error){
+   if(workflowCreateError(error)==='exists'){
+    const status=await workflowInstanceStatus(binding,instanceId);
+    if(status==='running'||status==='waiting'||status==='queued'||status==='paused'){
+     await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'attached',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
+     return {started:true,attached:true,reason:'attached',programmeRunId,instanceId,series};
+    }
+    if(status==='complete'||status==='errored'||status==='terminated'){
+     const failure=workflowFailure(recovery,'instance_'+status,Date.now());
+     await settleWorkflowIfOwner(env,instanceId,{phase:'stopped',reason:failure.quarantined?'recovery_exhausted':failure.reason,programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+     return {started:false,reason:failure.quarantined?'recovery_exhausted':'recovery_waiting',programmeRunId,instanceId,series,dueAt:failure.dueAt};
+    }
+    return {started:false,uncertain:true,reason:'start_uncertain',programmeRunId,instanceId,series};
+   }
+   const failure=workflowFailure(recovery,'start_uncertain',Date.now());
+   await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+   return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
+  }
+ }
  const first=await writeWorkflowStateSoft(env,next,etag);
  if(first.windowBusy)return {started:false,reason:'projector_window',windowUntil:first.window.expiresAt??null,programmeRunId,instanceId,series};
  if(first.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:first.window.expiresAt,programmeRunId,instanceId,series};
@@ -799,10 +823,7 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
    const due=Date.parse(current.recovery?.dueAt||'');
    if(current.recovery?.quarantined)return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(Number.isFinite(due)&&due>Date.now())return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
-   if(watchlistOwner(current,programmeRunId)&&(current.phase==='starting'||current.phase==='uncertain')){
-    const stored=await readContinuation(env);
-    if(stored.record?.reason==='watchlist_admission')return watchlistWakeResult(env,programmeRunId,current,{required:true});
-   }
+   if(watchlistOwner(current,programmeRunId)&&(current.phase==='starting'||current.phase==='uncertain'))return watchlistWakeResult(env,programmeRunId,current,{required:true});
    return createWorkflowInstance(env,programmeRunId,current.series||0,current.instanceId,state.etag,current.recovery||null,current);
   }
   return {started:false,reason:'in_progress',programmeRunId,instanceId:current.instanceId,series:current.series??0};
