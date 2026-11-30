@@ -278,4 +278,9 @@ const unknownTypeHTML=vm.runInContext('eventHTML(unknownType)',context);assert.m
  const baseline=vm.runInContext("(()=>{const ordered=[...loadedEvents.values()].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));let older=null;const by=new Map();for(const event of [...ordered].reverse())if(event.type==='enrichment'&&event.presentation!=='batch_v2_skipped'){by.set(event.id,older);older=event;}return by.get('b')?.id;})()",context);
  assert.equal(baseline,'a','the skipped Event does not become the queue baseline of the next run');
 }
+context.delayed={id:'late',type:'epg',at:'2026-11-29T12:00:00.000Z',occurredAt:'2026-11-29T11:26:00.000Z',films:1,archive:0,future:0,broadcasts:1};
+const delayedHTML=vm.runInContext('eventHTML(delayed)',context);
+assert.match(delayedHTML,/<time datetime="2026-11-29T12:00:00.000Z">/);
+assert.match(delayedHTML,/Произошло:/);
+assert.doesNotMatch(vm.runInContext('eventHTML({id:"same",type:"epg",at:"2026-11-29T12:00:00.000Z",occurredAt:"2026-11-29T12:00:00.000Z",films:1,archive:0,future:0,broadcasts:1})',context),/Произошло:/);
 console.log('Activity UI: taste-profile publication event, unknown scope, unknown type and the Discovery tick card passed');

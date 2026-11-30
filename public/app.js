@@ -3045,7 +3045,8 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
  if(event.type==='canonical_producer')body=canonicalProducerEventHTML(event);
  if(event.type==='catalog_enrichment')body=catalogEnrichmentEventHTML(event);
  if(event.type==='taste_profile'){const labels={ratingScale:'Изменена шкала оценок',positiveSignals:'Изменены положительные сигналы',negativeSignals:'Изменены отрицательные сигналы',characterLogic:'Изменена логика персонажей',pace:'Изменён темп',payoffEnding:'Изменены развязка и финал',genrePreferences:'Изменены жанровые предпочтения',comedyPreferences:'Изменены предпочтения для комедий',horrorPreferences:'Изменены предпочтения для хорроров',scifiAdventurePreferences:'Изменены предпочтения для фантастики и приключений',actionPreferences:'Изменены предпочтения для боевиков',anchorFilms:'Изменены опорные фильмы',hardSkips:'Изменены жёсткие исключения',calibration:'Изменена калибровка'},known=Array.isArray(event.changedFields)?event.changedFields.filter(field=>Object.hasOwn(labels,field)):[],phrase=event.scope==='identity'&&!known.length?'Содержание модели не изменилось':known.length===1?labels[known[0]]:known.length>1?'Изменены несколько разделов модели вкуса':'',impact=event.scope==='selective'?'Влияние: выборочное':event.scope==='global'?'Влияние: глобальное':'',from=Number.isInteger(event.fromVersion)?event.fromVersion:null,to=Number.isInteger(event.toVersion)?event.toVersion:null,version=from!==null&&to!==null?`Версия ${from} → ${to}`:to!==null?`Версия ${to}`:'';body=`<p>Модель вкуса обновлена</p>${version?`<p class="event-note">${version}</p>`:''}${phrase?`<p class="event-note">${phrase}</p>`:''}${impact?`<p class="event-note">${impact}</p>`:''}`;}
- return `<li class="activity-event" data-event-id="${escapeHTML(event.id)}"><div class="event-head"><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div>${body}</li>`;}
+ const occurred=typeof event.occurredAt==='string'&&Number.isFinite(Date.parse(event.occurredAt))&&event.occurredAt!==event.at?new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(event.occurredAt)):'';
+ return `<li class="activity-event" data-event-id="${escapeHTML(event.id)}"><div class="event-head"><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div>${body}${occurred?`<p class="event-note">Произошло: ${occurred}</p>`:''}</li>`;}
 function rememberActivityAnchor(scroll){
  if(!scroll||scroll.scrollTop<=0||typeof scroll.querySelectorAll!=='function')return null;
  const item=[...scroll.querySelectorAll('[data-event-id]')].find(node=>node.offsetTop+node.offsetHeight>scroll.scrollTop);
@@ -3073,7 +3074,7 @@ function restoreEventGroups(states){
 }
 function renderActivity(){
  const scroll=document.querySelector('.activity-scroll'),anchor=rememberActivityAnchor(scroll),position=scroll?scroll.scrollTop:0,groups=rememberEventGroups();
- const ordered=[...loadedEvents.values()].filter(event=>KNOWN_EVENT_TYPES.has(event&&event.type)).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||a.id.localeCompare(b.id)),olderById=new Map();
+ const ordered=[...loadedEvents.values()].filter(event=>KNOWN_EVENT_TYPES.has(event&&event.type)).sort((a,b)=>{const time=Date.parse(b.at)-Date.parse(a.at);if(time)return time;const aNew=Number.isInteger(a.seq),bNew=Number.isInteger(b.seq);if(aNew!==bNew)return aNew?-1:1;if(aNew)return b.seq-a.seq;return String(a.id).localeCompare(String(b.id));}),olderById=new Map();
  let older=null;
  for(const event of [...ordered].reverse())if(event.type==='enrichment'&&event.presentation!=='batch_v2_skipped'){olderById.set(event.id,older);older=event;}
  const filter=eventsScreen?eventTypeFilterId:'all',shown=ordered.filter(event=>eventMatchesFilters(event,filter,eventsScreen?eventResultFilterId:'all'));
@@ -3175,10 +3176,18 @@ function validToastEvent(event){return !!event&&typeof event==='object'&&typeof 
 // leaves its cursor in `toastPending` (newest gap first), and the next refresh, ordinary or not, continues them in that order, so a long gap, or several, are delivered over
 // several refreshes instead of being dropped. Journal paging and type search only observe the archive: they never mark a record as seen, so they cannot hide a pending gap.
 let toastPending=[];
-async function toastScan(events,cursor,budget,signal){
+let toastSeq=0,toastSeqReady=false;
+function publicationHead(data){
+ if(!data||typeof data.head!=='object'||data.head===null||!Object.hasOwn(data.head,'seq'))return null;
+ const seq=data.head.seq;
+ if(seq==null)return 0;
+ return Number.isInteger(seq)&&seq>=0?seq:null;
+}
+async function toastScan(events,cursor,budget,signal,skipIndexed){
  const found=[];
  for(;;){
   for(const event of events){
+   if(skipIndexed&&Number.isInteger(event?.seq))continue;
    if(validToastEvent(event)&&toastSeen.has(event.id))return {events:found,pending:null};
    found.push(event);
   }
@@ -3186,34 +3195,69 @@ async function toastScan(events,cursor,budget,signal){
   if(budget.left<=0)return {events:found,pending:cursor};
   budget.left--;
   const response=await fetch('/api/events?cursor='+encodeURIComponent(cursor),signal?{signal}:undefined);
+  if(response.status===400)return {events:found,pending:null};
   if(!response.ok)throw new Error();
   const next=await response.json();
   if(!next||!Array.isArray(next.events))throw new Error();
   events=next.events.filter(validEventRecord);cursor=next.cursor;
  }
 }
+async function toastCatchUp(head,budget,signal){
+ const found=[];
+ let after=toastSeq;
+ if(!toastSeqReady||!(head>after))return {events:found,seq:toastSeq};
+ while(head>after){
+  if(budget.left<=0)return {events:found,seq:after};
+  budget.left--;
+  const response=await fetch('/api/events?after='+after,signal?{signal}:undefined);
+  if(!response.ok)throw new Error();
+  const next=await response.json();
+  if(!next||!Array.isArray(next.events))throw new Error();
+  let advanced=after,readable=0;
+  for(const event of next.events){
+   if(!validToastEvent(event))continue;
+   if(Number.isInteger(event.seq))advanced=event.seq;
+   readable++;
+   found.push(event);
+  }
+  if(next.incomplete||!readable)return {events:found,seq:advanced};
+  after=advanced;
+  if(next.events.length<20)return {events:found,seq:after};
+ }
+ return {events:found,seq:after};
+}
 async function toastPlan(data,more,signal){
- if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending};
+ const head=publicationHead(data);
+ if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:null};
  const budget={left:TOAST_GAP_MAX_PAGES-1},events=[],pending=[];
- const noSeen=data.cursor&&data.events.length&&!data.events.some(e=>validToastEvent(e)&&toastSeen.has(e.id));
- if(noSeen){const scan=await toastScan(data.events,data.cursor,budget,signal);events.push(...scan.events);if(scan.pending)pending.push(scan.pending);}
- else events.push(...data.events);
+ const indexActive=head!==null||toastSeqReady;
+ const legacy=indexActive?data.events.filter(event=>!Number.isInteger(event?.seq)):data.events;
+ const noSeen=data.cursor&&legacy.length&&!legacy.some(e=>validToastEvent(e)&&toastSeen.has(e.id));
+ if(noSeen){const scan=await toastScan(legacy,data.cursor,budget,signal,indexActive);events.push(...scan.events);if(scan.pending)pending.push(scan.pending);}
+ else events.push(...legacy);
  for(const cursor of toastPending){
-  const scan=await toastScan([],cursor,budget,signal);
+  const scan=await toastScan([],cursor,budget,signal,indexActive);
   events.push(...scan.events);if(scan.pending)pending.push(scan.pending);
  }
- return {events,pending};
+ if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,seqReady:true,seq:head,archiveThrough:head};
+ if(head!==null&&toastSeqReady){
+  const caught=await toastCatchUp(head,budget,signal);
+  events.push(...caught.events,...data.events.filter(event=>Number.isInteger(event?.seq)&&event.seq<=toastSeq));
+  return {events,pending,seqReady:true,seq:caught.seq,archiveThrough:toastSeq};
+ }
+ return {events,pending,seqReady:false,seq:toastSeq,archiveThrough:null};
 }
 function validEventRecord(e){return !!e&&typeof e==='object'&&typeof e.id==='string'&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at));}
-function noteEventsForToasts(events){
+function noteEventsForToasts(events,archiveThrough=null){
  const fresh=[];
  for(const event of events){
   if(!validToastEvent(event)||toastSeen.has(event.id))continue;
   toastSeen.add(event.id);
-  if(toastBaselined&&KNOWN_EVENT_TYPES.has(event.type))fresh.push(event);
+  const archive=archiveThrough!==null&&Number.isInteger(event.seq)&&event.seq<=archiveThrough;
+  if(toastBaselined&&KNOWN_EVENT_TYPES.has(event.type)&&!archive)fresh.push(event);
  }
  toastBaselined=true;
- fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.id.localeCompare(b.id));
+ fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||(Number.isInteger(a.seq)&&Number.isInteger(b.seq)?a.seq-b.seq:0)||String(a.id).localeCompare(String(b.id)));
  toastQueue.push(...fresh);
  if(fresh.length)pumpToasts();
 }
@@ -3226,6 +3270,11 @@ async function loadEvents(more=false,options={}){
  syncActivityTail();
  try{
   const response=await fetch('/api/events'+(cursor?'?cursor='+encodeURIComponent(cursor):''),options.signal?{signal:options.signal}:undefined);
+  if(response.status===400&&cursor&&!options.cursorReset){
+   eventCursor=null;toastPending=[];loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();
+   eventLoading=false;
+   return loadEvents(false,{...options,cursorReset:true});
+  }
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.events))throw new Error();
@@ -3236,9 +3285,15 @@ async function loadEvents(more=false,options={}){
   // the fresh page and the cursor, with a fresh prefetch budget and a fresh type search (an `exhausted` one described the old cursor); older events come back by scrolling, each exactly once.
   if(!more&&loadedEvents.size>0&&data.cursor&&!data.events.some(event=>loadedEvents.has(event.id))){loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();}
   const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
-  for(const event of data.events)loadedEvents.set(event.id,event);
+  if(more){for(const event of data.events)loadedEvents.set(event.id,event);}
+  else{
+   const seenIds=new Set(data.events.map(event=>event.id)),older=[...loadedEvents.values()].filter(event=>!seenIds.has(event.id));
+   loadedEvents.clear();
+   for(const event of data.events)loadedEvents.set(event.id,event);
+   for(const event of older)loadedEvents.set(event.id,event);
+  }
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
-  if(!more)try{noteEventsForToasts(plan.events);toastPending=plan.pending;}catch{}
+  if(!more)try{if(plan.seqReady){toastSeqReady=true;toastSeq=plan.seq;}noteEventsForToasts(plan.events,plan.archiveThrough);toastPending=plan.pending;}catch{}
   if(more&&cursor){
    // A cursor that was already requested, or that comes back unchanged, is not progress: the scroll stops and offers the retry. The type search keeps its own check.
    eventPaging.seen.add(cursor);
@@ -3247,7 +3302,7 @@ async function loadEvents(more=false,options={}){
   eventsReady=true;
   // Only an older page that succeeded (or the explicit retry of a first-page failure) clears an error: a background refresh keeps an older-page error until «Повторить».
   if(more||eventPaging.error==='first')eventPaging.error=null;
-  activityNote=eventPaging.error?'Не удалось загрузить события.':eventPaging.stuck?'Архив событий не продвигается дальше.':(!more&&!data.events.length?'Здесь появятся события списка.':'');
+  activityNote=eventPaging.error?'Не удалось загрузить события.':eventPaging.stuck?'Архив событий не продвигается дальше.':(!more&&!data.events.length&&!data.cursor?'Здесь появятся события списка.':'');
   eventLoadingMore=false;
   renderActivity();
   if(!options.auto&&eventsScreen&&eventFilterActive()&&!eventSearch.controller&&eventSearch.state==='idle')startEventSearch();
