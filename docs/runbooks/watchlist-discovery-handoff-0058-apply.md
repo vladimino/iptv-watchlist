@@ -1,6 +1,6 @@
 # Watchlist Discovery handoff, migration 0058: pinned apply procedure
 
-**Status:** prepared, **not applied**. A deploy applies nothing and does not set `watchlist_discovery_wake.mode`. **This runbook authorizes no operation.** Production apply needs a separate owner GO that names the live Git blob and SHA-256 of `migrations/0058_watchlist_discovery_handoff.sql` on `main`, the production D1 `iptv`, and the execution path. Recheck the blob at that moment. Do not use a remembered hash.
+**Status:** prepared, **not applied**. A deploy applies nothing and does not set `watchlist_discovery_wake.mode`. **This runbook authorizes no operation.** It is not executable until migration 0057 has been applied under [AIR-719](https://trello.com/c/ig75hudd) and a separate owner GO names the live Git blob and SHA-256 of `migrations/0058_watchlist_discovery_handoff.sql` on `main`, the production D1 `iptv`, and this path: one unchanged file, one atomic D1 batch, during a window with no Watchlist promotion in flight. Recheck the blob at that moment. Do not use a remembered hash. A second execution is refused offline; that refusal is not a production retry.
 
 ## What one apply does, and does not
 
