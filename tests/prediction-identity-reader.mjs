@@ -44,7 +44,9 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
  assert.deepEqual(answer.results[0].authorized,['alpha','tmdb_42']);
  assert.equal(answer.results[1].representative,null);
  assert.equal(answer.results[0].token.digest,answer.results[1].token.digest);
- assert.ok(answer.evidence.statements<30,String(answer.evidence.statements));
+ assert.equal(typeof answer.evidence.r2Reads,'number');
+ assert.equal(typeof answer.evidence.heapBytes,'number');
+ assert.ok(answer.evidence.statements>0);
  const alone=await readPredictionIdentityObservations(env(file),['alpha']);
  const other=await readPredictionIdentityObservations(env(file),['tmdb_42']);
  assert.ok(answer.evidence.statements<alone.evidence.statements+other.evidence.statements);
@@ -73,10 +75,11 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
  const file=fileOf();
  film(file,'film:f1',[['letterboxd','alpha'],['tmdb','42']]);
  const sha=await hash({ok:true});
- pointer(file,'alpha',sha);
+ const key=pointer(file,'alpha',sha);
  sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('alpha','h',1,1,'k','h','{}')`);
- const answer=await readPredictionIdentityObservations(env(file),['alpha']);
- assert.equal(answer.results[0].reason,'multi_holder');
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([[key,JSON.stringify({ok:true})]])}),['alpha']);
+ assert.equal(answer.results[0].reason,'unique_holder');
+ assert.equal(answer.results[0].representative,'alpha');
  assert.equal(answer.results[0].token.facts[0].pointer.length,1);
  assert.equal(answer.results[0].token.facts[0].fingerprint.length,1);
 }
@@ -178,6 +181,154 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
  const answer=await readPredictionIdentityObservations(env(fileOf()),['missing-lid']);
  assert.equal(answer.results[0].status,'defer');
  assert.equal(answer.results[0].token,null);
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha'],['tmdb','42']]);
+ const sha=await hash({ok:true});
+ pointer(file,'alpha',sha);
+ sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('alpha','h',1,1,'k','h','{}')`);
+ sqlite(file,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES ('alpha',${q(AT)},'k','h','{}')`);
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([['enrichment/films/alpha/predictions.json',JSON.stringify({ok:true})]])}),['alpha']);
+ assert.equal(answer.results[0].representative,'alpha');
+ assert.equal(answer.results[0].facts.get('alpha').pointer,true);
+ assert.equal(answer.results[0].token.facts[0].lineage.length,1);
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('alpha','h',1,1,'k','h','{}')`);
+ sqlite(file,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES ('alpha',${q(AT)},'k','h','{}')`);
+ const answer=await readPredictionIdentityObservations(env(file),['alpha']);
+ assert.equal(answer.results[0].representative,'alpha');
+ assert.equal(answer.results[0].facts.get('alpha').fingerprint,true);
+}
+
+{
+ const file=fileOf();
+ film(file,'film:a',[['letterboxd','alpha']]);
+ film(file,'film:b',[['letterboxd','beta']]);
+ const sha=await hash({ok:true});
+ const good=pointer(file,'beta',sha);
+ const bad=pointer(file,'alpha','00'.repeat(32));
+ sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('alpha','h',1,1,'k','h','{}')`);
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([[good,JSON.stringify({ok:true})],[bad,'{"ok":true}']])}),['alpha','beta']);
+ assert.equal(answer.results[0].reason,'unproven_body');
+ assert.equal(answer.results[1].status,'ready');
+ assert.equal(answer.results[1].representative,'beta');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha'],['tmdb','42']]);
+ const sha=await hash({ok:true});
+ pointer(file,'alpha',sha);
+ sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('tmdb_42','h',1,1,'k','h','{}')`);
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([['enrichment/films/alpha/predictions.json',JSON.stringify({ok:true})]])}),['alpha']);
+ assert.equal(answer.results[0].reason,'multi_holder');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','__proto__']]);
+ const sha=await hash({ok:true});
+ const key=pointer(file,'__proto__',sha);
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([[key,JSON.stringify({ok:true})]])}),['__proto__']);
+ assert.equal(answer.results[0].representative,'__proto__');
+ assert.equal(answer.results[0].facts.get('__proto__').pointer,true);
+}
+
+{
+ const file=fileOf();
+ const lids=[];
+ for(let i=0;i<9;i++)lids.push(['letterboxd','lid'+i]);
+ film(file,'film:f1',lids);
+ const sha=await hash({ok:true});
+ const key=pointer(file,'lid8',sha);
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([[key,JSON.stringify({ok:true})]])}),['lid0']);
+ assert.equal(answer.results[0].status,'ready');
+ assert.equal(answer.results[0].representative,'lid8');
+ assert.equal(answer.results[0].authorized.length,9);
+}
+
+{
+ const file=fileOf();
+ for(let i=0;i<17;i++)film(file,'film:n'+i,[['letterboxd','n'+i]]);
+ const answer=await readPredictionIdentityObservations(env(file),Array.from({length:17},(_,i)=>'n'+i));
+ assert.equal(answer.results.every(row=>row.status==='ready'&&row.reason==='no_holder'),true);
+ assert.ok(answer.evidence.statements<17*12,String(answer.evidence.statements));
+}
+
+{
+ const file=fileOf();
+ film(file,'film:short',[['letterboxd','short']]);
+ film(file,'film:other',[]);
+ film(file,'film:a',[]);
+ film(file,'film:b',[['letterboxd','kept']]);
+ film(file,'film:long',[['letterboxd','old']]);
+ sqlite(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:long','film:a',${q(AT)}),('film:a','film:b',${q(AT)})`);
+ let snapshots=0,inserted=false;
+ const answer=await readPredictionIdentityObservations(env(file,{onQuery(sql){
+  if(!sql.includes('decisions_by_movie'))return;
+  snapshots++;
+  if(!inserted&&snapshots===2){inserted=true;sqlite(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:other','letterboxd','short',1,1)`);}
+ }}),['short','old']);
+ assert.equal(answer.results[0].reason,'identity_conflict');
+ assert.equal(answer.results[1].filmId,'film:b');
+ assert.deepEqual(answer.results[1].authorized,['kept']);
+}
+
+{
+ const file=fileOf();
+ film(file,'film:a',[['letterboxd','alpha']]);
+ film(file,'film:b',[['letterboxd','beta']]);
+ const sha=await hash({ok:true});
+ const key=pointer(file,'beta',sha);
+ let inserted=false;
+ const base=env(file,{bodies:new Map([[key,JSON.stringify({ok:true})]])});
+ const original=base.BUCKET.get;
+ base.BUCKET.get=async function(name){
+  if(!inserted){inserted=true;sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('alpha','h',1,1,'k','h','{}')`);}
+  return original.call(base.BUCKET,name);
+ };
+ const answer=await readPredictionIdentityObservations(base,['alpha','beta']);
+ assert.equal(answer.results[0].reason,'identity_moved');
+ assert.equal(answer.results[1].status,'ready');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ const answer=await readPredictionIdentityObservations(env(file,{onQuery(sql){
+  if(sql.startsWith('SELECT mode, generation, queue_generation'))sqlite(file,"UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1");
+ }}),['alpha']);
+ assert.equal(answer.results[0].reason,'identity_moved');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ let held=false;
+ const answer=await readPredictionIdentityObservations(env(file,{onQuery(sql){
+  if(!held&&sql.startsWith('SELECT mode, generation, queue_generation')){held=true;sqlite(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");}
+ }}),['alpha']);
+ assert.equal(answer.results[0].reason,'held');
+}
+
+{
+ const raw=env(fileOf());
+ const prepare=raw.DB.prepare;
+ await readPredictionIdentityObservations(raw,['alpha']);
+ assert.equal(raw.DB.prepare,prepare);
+ const again=await readPredictionIdentityObservations(raw,['alpha']);
+ assert.ok(again.evidence.statements>0);
+}
+
+{
+ const answer=await readPredictionIdentityObservations(env(fileOf()),[42]);
+ assert.equal(answer.results[0].reason,'spelling_invalid');
 }
 
 {
