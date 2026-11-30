@@ -1748,6 +1748,10 @@ export const FILES={
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
  },
+ "prediction-published-interruption.mjs": {
+  "suite": "core",
+  "note": "Published-generation start boundaries. No wall-clock bound."
+ },
  "prediction-quality.mjs": {
   "suite": "core"
  },

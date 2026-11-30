@@ -173,3 +173,17 @@ A same-key pair (`task45`, manifest 7, both calls together) after the rollover l
 `tests/prediction-queue-budget.mjs` section 11: `priority` has a non-enumerable `toJSON` that returns a different map (one film's `rank` is 9). `JSON.stringify` uses that map and `Object.entries` does not, so the fast path fails the round-trip guard. During the write, `JSON.parse` of that exact plain text runs once, and the stored `dict1` bytes equal the parse-first encoder. An own-property `$queueEncoding: undefined` is outside this compatibility claim: `JSON.stringify` omits it, and the previous encoder never saw it. The test does not treat a budget refusal of that input as required behavior. An ordinary over-cap refusal remains in the earlier sections.
 
 Not in this run: the three interruption and replay points, a seeded recovery overlay, a non-empty derived index, and any production start. The production OOM after the catalog projection is not explained by these samples.
+
+## Addendum 8: task45 start on 29 Nov 2026, 22:42–22:47 UTC (30 Nov 2026)
+
+Bounded read of the Worker `iptv` logs and three `SELECT` counts. No write, no Task change, no lease change. The invocation is the one recorded on the card: task45, reported run `63206c39-0827-4f7d-a1ac-bcc75610738b`, 22:42:51–22:46:36 UTC (23:42:51–23:46:36 Madrid).
+
+The deployment current at 22:44 UTC was `7f2e22d4-8174-456c-9df6-81e2a272ddd9`, created 22:27:01 UTC. The next deployment is 22:56:56 UTC.
+
+One log line at 22:44:04.186 UTC, `POST /mcp`, request `5026b094a87fb8d3f8cc9a9eaccd1eca`, says `Worker exceeded memory limit.` That request has no `prediction_step_timing` line, so its wall time, CPU and the statement it was in are not in the logs. It is a confirmed memory-limit kill. It does not by itself say which object was largest.
+
+A later `batch_start` timing line ends at 22:44:31.971 UTC: HTTP 200, wall 10,997 ms, `refreshRounds` 0, `startPending` 1, `joined` 1, no stages. That start did not refresh the queue and did not reach `manifest_ready`. It is a same-key join that answered `start_pending`, not a generation rollover. The queue refresh at 22:43:54.601 UTC named on the card is earlier than this line and is not this request.
+
+Manifest reads of the reported run then follow, each about 350–380 ms and 3 D1 calls: 409 from 22:44:39 through 22:46:14 UTC, then 404 at 22:46:20 UTC. D1, read with `SELECT` only: `prediction_run`, `prediction_run_source_head` and `prediction_run_manifest` each have 0 rows for that run id (`rows_written` 0). The run the caller read does not exist, which is `unknown_run`. Whether the killed request had already committed a lease is not visible now: a later run can replace the lease, and that table was not read.
+
+Still unknown: the allocation that crossed the limit, and whether the 22:43:54 queue refresh shared the killed request. The next evidence that would decide the allocation is a trace of that request id with its CPU and the last completed stage, if the platform still holds it. The offline boundaries for a lease without a run, a run without a manifest, a held stage and a same-generation repeat are `tests/prediction-published-interruption.mjs`. They are not a reproduction of the memory limit.
