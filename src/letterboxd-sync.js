@@ -171,15 +171,16 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt, pub = nul
   };
 }
 async function readSlotPub(env, slotKey) {
+  if (typeof readPublicationSchema !== 'function') return null;
+  const verdict = await readPublicationSchema(env);
+  if (verdict !== 'active') return null;
   const db = dbOf(env);
   if (!db) throw Object.assign(new Error('d1 unavailable'), {code: 'd1_unavailable'});
-  try {
-    const mode = await db.prepare('SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key = ?').bind(slotKey).first();
-    return Number(mode?.mode) === 2 ? 2 : null;
-  } catch (error) {
-    if (/no such column/i.test(String(error?.message || error))) return null;
-    throw classifyStorage(error);
-  }
+  let mode;
+  try { mode = await db.prepare('SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key = ?').bind(slotKey).first(); }
+  catch (error) { throw classifyStorage(error); }
+  if (!mode) throw Object.assign(new Error('slot missing'), {code: 'd1_unavailable'});
+  return Number(mode.mode) === 2 ? 2 : null;
 }
 function withSlotPub(payloads, pub) {
   if (pub !== 2) return payloads;

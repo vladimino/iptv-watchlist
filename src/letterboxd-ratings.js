@@ -149,7 +149,7 @@ const LetterboxdRatings=(()=>{
  }
  async function deliverEvent(env,event){
   if(!event||typeof writeRatingsEvent!=='function')return false;
-  try{await writeRatingsEvent(env,event);return true;}catch{return false;}
+  try{const result=await writeRatingsEvent(env,event);return result!=='failed';}catch{return false;}
  }
  const retryDelay=attempts=>Math.min(EVENT_RETRY_MAX_MS,EVENT_RETRY_BASE_MS*2**Math.min(attempts,7));
  // What a terminal record owes: the events already pending on it, plus its own when it is not marked delivered.

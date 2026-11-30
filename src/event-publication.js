@@ -145,12 +145,56 @@ export async function recordPublication(env,{id,type,occurredAt,payloadKey}){
  if(!publicationMatches(row,{id,type,occurredAt,payloadKey}))throw publicationFault('event_publication_identity');
  return row;
 }
+export function payloadAgrees(stored,event){
+ return !!stored&&String(stored.id)===String(event?.id)&&String(stored.type)===String(event?.type)&&Number(stored.pub)===2&&publishedOccurred(stored.at)!==null&&publishedOccurred(stored.at)===publishedOccurred(event?.at);
+}
 export async function publicationReady(env,event){
  if(Number(event?.pub)!==2)return true;
  const payloadKey=eventObjectKey(event);
  if(!payloadKey)return false;
  const row=await readPublicationRow(env,event.id);
  return publicationMatches(row,{id:event.id,type:event.type,occurredAt:event.at,payloadKey});
+}
+// Decide before any put. A missing row with a matching payload is the pre-index recovery. A conflicting row or payload refuses and writes nothing.
+export async function acceptPublication(env,event,stored,{allowReplace=false,replaceIf=null}={}){
+ if(Number(event?.pub)!==2)return {action:'legacy'};
+ const payloadKey=eventObjectKey(event);
+ if(!payloadKey||!publishedOccurred(event?.at))throw publicationFault('event_publication_identity');
+ const row=env?.DB?await readPublicationRow(env,event.id):null;
+ if(stored){
+  const sameId=String(stored.id)===String(event.id)&&String(stored.type)===String(event.type)&&Number(stored.pub)===2;
+  if(!sameId||!publishedOccurred(stored.at))throw publicationFault('event_publication_identity');
+  if(row&&!publicationMatches(row,{id:stored.id,type:stored.type,occurredAt:stored.at,payloadKey}))throw publicationFault('event_publication_identity');
+  if(publishedOccurred(stored.at)!==publishedOccurred(event.at)||(replaceIf&&replaceIf(stored))){
+   if(!(allowReplace||(replaceIf&&replaceIf(stored))))throw publicationFault('event_publication_identity');
+   if(publishedOccurred(stored.at)===publishedOccurred(event.at)&&!(replaceIf&&replaceIf(stored)))return {action:row?'exists':'index',occurredAt:stored.at,payloadKey};
+   return {action:'replace',occurredAt:stored.at,payloadKey};
+  }
+  return {action:row?'exists':'index',occurredAt:stored.at,payloadKey};
+ }
+ if(row)throw publicationFault('event_publication_identity');
+ return {action:'create',occurredAt:event.at,payloadKey};
+}
+export async function commitPublishedPayload(env,event,{allowReplace=false,replaceIf=null}={}){
+ const key=eventObjectKey(event);
+ if(!key)throw publicationFault('event_publication_identity');
+ const object=await env.BUCKET.get(key);
+ let stored=null;
+ if(object){try{stored=await object.json();}catch{throw publicationFault('event_payload_unreadable');}}
+ const decision=await acceptPublication(env,event,stored,{allowReplace,replaceIf});
+ if(decision.action==='exists')return 'exists';
+ if(decision.action==='index'){await recordPublication(env,{id:String(stored.id),type:String(stored.type),occurredAt:stored.at,payloadKey:key});return 'exists';}
+ if(decision.action==='replace'){
+  const next={...event,at:stored.at,pub:2};
+  const replaced=await env.BUCKET.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:{etagMatches:object.etag}});
+  if(replaced===null)throw publicationFault('event_publication_identity');
+  await recordPublication(env,{id:String(stored.id),type:String(stored.type),occurredAt:stored.at,payloadKey:key});
+  return 'written';
+ }
+ const saved=await env.BUCKET.put(key,JSON.stringify({...event,pub:2}),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
+ if(saved===null)throw publicationFault('event_publication_identity');
+ await recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey:key});
+ return 'written';
 }
 
 // AIR-716. `EVENTS_PUBLICATION` admits every type except Discovery. Discovery's mode is the append-only hour-interval list in the
@@ -212,7 +256,8 @@ export async function indexPublishedEvent(env,event){
   const object=await env.BUCKET.get(payloadKey);
   if(!object)throw publicationFault('event_publication_identity');
   let stored;try{stored=await object.json();}catch{throw publicationFault('event_payload_unreadable');}
-  if(!stored||String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type)||Number(stored.pub)!==2)throw publicationFault('event_publication_identity');
+  if(!payloadAgrees(stored,event))throw publicationFault('event_publication_identity');
+  return recordPublication(env,{id:String(stored.id),type:String(stored.type),occurredAt:stored.at,payloadKey});
  }
  return recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey});
 }

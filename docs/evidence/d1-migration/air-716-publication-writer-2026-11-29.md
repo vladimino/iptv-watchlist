@@ -11,6 +11,7 @@
 - `indexPublishedEvent` inserts one row only after the stored object matches id, type and `pub: 2`, and a repeat reads the same `seq`.
 - A committed insert whose first readback throws `event_publication_unavailable` leaves that row. The retry reads the same `seq` and the same `occurred_at`.
 - An existing row with the same id and a different type is `event_publication_identity`. Its `seq` does not move, and `publicationReady` stays false. An event without `pub: 2` does not insert and is ready without an index row.
+- `tests/event-publication-adapters.mjs` loads the ratings module and calls `reconcileEvent`. A corrupt existing payload stays in place, no index row is inserted, and the pending event remains owed with its attempt count increased. A Discovery hour replacement of `report_failed` keeps the first `occurred_at` and the same `seq`. A conflicting index row refuses the put.
 
 ## Not claimed
 

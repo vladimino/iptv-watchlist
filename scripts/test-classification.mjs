@@ -1085,6 +1085,9 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-publication-adapters.mjs": {
+  "suite": "core"
+ },
  "event-publication-writer.mjs": {
   "suite": "core"
  },

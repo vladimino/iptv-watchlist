@@ -1013,10 +1013,10 @@ async function ratingsFilmLabels(env,ids){
 }
 const eventTitles=report=>new Map((report?.films||[]).map(f=>[String(f.id),f.title]));
 function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
-async function finishPublication(env,event){if(Number(event?.pub)!==2||typeof indexPublishedEvent!=='function')return;await indexPublishedEvent(env,event);}
+async function finishPublication(env,event){if(Number(event?.pub)!==2)return;if(typeof indexPublishedEvent!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}await indexPublishedEvent(env,event);}
 function admitJournalEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
 function freezeJournalEvent(env,prior,built){if(prior)return Number(prior.pub)===2?{...built,pub:2}:built;return admitJournalEvent(env,built);}
-async function eventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2||typeof publicationReady!=='function')return Number(event?.pub)!==2;return publicationReady(env,event);}
+async function eventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2)return true;if(typeof publicationReady!=='function'||typeof payloadAgrees!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}if(!payloadAgrees(payload,event))return false;return publicationReady(env,payload);}
 function mergeRemovalEvent(stored,incoming){
  if(stored?.type!=='watchlist'||stored.id!==incoming.id||!Array.isArray(incoming.removed))return incoming;
  const previous=new Map((stored.removed||[]).map(film=>[String(film.id),film]));
@@ -1107,12 +1107,18 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
  if(event?.type!=='watchlist'){
   if(Number(event?.pub)===2){
-   const object=await env.BUCKET.get(key);
-   if(object){let stored;try{stored=await object.json();}catch{const error=new Error('event_identity');error.code='event_identity';throw error;}if(!stored||String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type)){const error=new Error('event_identity');error.code='event_identity';throw error;}}
-   else{const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});if(saved===null){const error=new Error('event_identity');error.code='event_identity';throw error;}}
-   await finishPublication(env,event);return;
+   if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+   await commitPublishedPayload(env,event);return;
   }
   await saveJSON(env,key,event);return;
+ }
+ if(Number(event?.pub)===2){
+  if(typeof acceptPublication!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+  const prior=await env.BUCKET.get(key);
+  let priorBody=null;
+  if(prior){try{priorBody=await prior.json();}catch{const error=new Error('event_payload_unreadable');error.code='event_payload_unreadable';throw error;}}
+  await acceptPublication(env,event,priorBody);
+  if(priorBody)event={...event,at:priorBody.at,pub:2};
  }
  for(let attempt=0;attempt<5;attempt++){
   const object=await env.BUCKET.get(key);
@@ -1130,25 +1136,27 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  throw new Error('Watchlist event changed during write');
 }
 // AIR-361: a `ratings` event is immutable and its id is the runId: a second put of the same run finds the key and keeps the first.
-async function writeRatingsEvent(env,event){const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});if(Number(event?.pub)===2&&saved===null){const object=await env.BUCKET.get(removalEventKey(event));let stored;try{stored=await object?.json();}catch{return 'failed';}if(!stored||String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type))return 'failed';}await finishPublication(env,event);return saved!==null?'written':'exists';}
+async function writeRatingsEvent(env,event){if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
 // AIR-410: a `discovery` event is immutable and its id is the tick id: a second put of the same tick finds the key and keeps the first.
 // One Discovery event per generation and hour (ADR 0118): the put is create-only, so a repeat keeps the first. The only replacements allowed are of a REPORT (`kind` `hour`)
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
 async function writeDiscoveryEvent(env,event){
  if(typeof discoveryNewMode==='function'&&discoveryNewMode(env,event))event={...event,pub:2};
+ if(Number(event?.pub)===2){
+  if(typeof commitPublishedPayload!=='function')return 'failed';
+  try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch{return 'failed';}
+ }
  const key=removalEventKey(event),httpMetadata={contentType:'application/json'};
  const saved=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagDoesNotMatch:'*'}});
  const current=saved!==null?null:await env.BUCKET.get(key);
  let stored=null;
  if(current){try{stored=await current.json();}catch{return 'failed';}}
  if(saved===null&&(!stored||String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type)))return 'failed';
- if(saved!==null||event?.kind!=='hour'){await finishPublication(env,event);return saved!==null?'written':'exists';}
- if(Number(event.pub)===2&&stored&&(String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type)))return 'failed';
- if(stored?.kind!=='report_failed'&&!(stored?.provisional===true&&event.provisional!==true)){await finishPublication(env,event);return 'exists';}
+ if(saved!==null||event?.kind!=='hour')return saved!==null?'written':'exists';
+ if(stored?.kind!=='report_failed'&&!(stored?.provisional===true&&event.provisional!==true))return 'exists';
  const replaced=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagMatches:current.etag}});
- if(replaced!==null){await finishPublication(env,event);return 'written';}
- return 'failed';
+ return replaced!==null?'written':'failed';
 }
 // AIR-489 / ADR 0166: read-side presentation only. A stored ratings event whose film has no title is shown with the label of the TMDB movie its Letterboxd id has
 // been bridged to since (a verified source check), from the facts link and the catalog / rated admission. The stored event is never rewritten; an unbridged id stays unlabelled.
