@@ -132,10 +132,43 @@ assert.equal(hidden.coverage.reconstructedExcluded, true);
 assert.equal(hidden.coverage.negative, false);
 assert.equal(verdictFromRead(crowded, {code: 'cd34', admission: {filmId: 'film:stored', tmdb: '42'}}).reason, 'evidence_conflict');
 const query = {disposition: null, includeResolved: false, q: null};
-const candidates = [{key: 'a', shortCode: 'aa', disposition: 'resolved', title: null}, {key: 'b', shortCode: 'bb', disposition: 'waiting', title: null}];
+const candidates = [
+ {key: 'a', shortCode: 'aa', status: 'verified', disposition: 'resolved', reason: 'legacy_reason', film: {filmId: 'film:stored', proof: 'film_rated_admission'}, title: null},
+ {key: 'b', shortCode: 'bb', status: 'waiting', disposition: 'waiting', reason: 'pending', title: null},
+ {key: 'c', shortCode: 'cc', status: 'removed', disposition: 'resolved', reason: 'owner_removed', title: null},
+];
 assert.deepEqual(pageCandidateRows(filterRows(candidates, query), '', 25).rows.map(row => row.shortCode), ['bb']);
-const composed = evidenceBeforeFilter({rows: candidates, verdictFor: code => code === 'aa' ? {disposition: 'needs_owner_review', reason: 'evidence_conflict', film: null} : null, query, after: '', room: 25});
+const composed = evidenceBeforeFilter({
+ rows: candidates,
+ verdictFor: code => code === 'aa'
+  ? {disposition: 'needs_owner_review', reason: 'evidence_conflict', film: null, regression: true}
+  : {disposition: 'needs_owner_review', reason: 'evidence_conflict', film: null, regression: true},
+ query, after: '', room: 25,
+});
 assert.deepEqual(composed.rows.map(row => row.shortCode), ['aa', 'bb']);
+assert.equal(composed.rows[0].reason, 'evidence_conflict');
+assert.equal(composed.rows.find(row => row.shortCode === 'bb').reason, 'pending');
+const agreed = evidenceBeforeFilter({
+ rows: candidates,
+ verdictFor: () => ({disposition: 'resolved', reason: null, film: {filmId: 'film:stored', proof: 'film_rated_admission'}, regression: false}),
+ query, after: '', room: 1,
+});
+assert.deepEqual(agreed.rows.map(row => row.shortCode), ['bb']);
+const kept = evidenceBeforeFilter({
+ rows: candidates,
+ verdictFor: () => ({disposition: 'resolved', reason: null, film: {filmId: 'film:stored', proof: 'film_rated_admission'}, regression: false}),
+ query: {...query, includeResolved: true}, after: '', room: 1,
+});
+assert.equal(kept.rows[0].shortCode, 'aa');
+assert.equal(kept.rows[0].reason, 'legacy_reason');
+assert.equal(kept.rows[0].film.proof, 'film_rated_admission');
+const next = evidenceBeforeFilter({
+ rows: candidates,
+ verdictFor: () => ({disposition: 'resolved', reason: null, film: {filmId: 'film:stored', proof: 'film_rated_admission'}, regression: false}),
+ query: {...query, includeResolved: true}, after: kept.last, room: 25,
+});
+assert.deepEqual(next.rows.map(row => row.shortCode), ['bb', 'cc']);
+assert.equal(next.rows.find(row => row.shortCode === 'cc').reason, 'owner_removed');
 assert.equal(MOVIE_SQL.includes('json_each'), true);
 assert.equal(fs.readFileSync(new URL('../src/admin/identity-work.js', import.meta.url), 'utf8').includes('identity-work-archive-evidence'), false);
 console.log('identity-work-archive-evidence: ok');
