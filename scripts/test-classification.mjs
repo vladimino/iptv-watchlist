@@ -306,6 +306,9 @@ export const FILES={
  "canonical-letterboxd-claim.mjs": {
   "suite": "core"
  },
+ "claim-ledger-veto.mjs": {
+  "suite": "core"
+ },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
