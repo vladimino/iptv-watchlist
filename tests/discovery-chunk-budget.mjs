@@ -200,7 +200,7 @@ if(process.env.CHUNK_BUDGET_ONLY_WALK){console.log('walk report done');process.e
 }
 
 // 4. The chunk stops at its wall budget. A chunk that cannot take any candidate before the budget ends says so and backs off.
-{
+try{
  const {file,env}=await fixture();
  const clock={offset:0};
  const {context,searched}=chunkContext({clock});
@@ -221,7 +221,7 @@ if(process.env.CHUNK_BUDGET_ONLY_WALK){console.log('walk report done');process.e
  assert.equal(again.stage,'backoff');
  assert.equal(searched.length,0);
  await Authority.releaseLease(env,lease.lease);
-}
+}finally{restoreClock();}
 {
  const {env}=await fixture({extraHot:20});
  const clock={offset:0};
@@ -808,7 +808,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
 }
 
 // 22. AIR-492: a slow TMDB candidate that cannot be stored does not pause the series or stick as head-of-line.
-{
+try{
  const {file,env}=await fixture({extraHot:8});
  const clock={offset:0};
  const {context,searched}=chunkContext({clock,onFetch(){clock.offset+=30000;}});
@@ -839,7 +839,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.ok(keys.some(key=>key!==firstKey),'a different observation is stored');
  assert.equal(keys.filter(key=>key===firstKey).length,1,'the deferred key is not rewritten as checked');
  await Authority.releaseLease(env,lease2.lease);
-}
+}finally{restoreClock();}
 
 {
  const {env}=await fixture({extraHot:4});
@@ -868,7 +868,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  await Authority.releaseLease(env,lease.lease);
 }
 
-{
+try{
  const {file,env}=await fixture();
  sql(file,"UPDATE discovery_observation SET seen_in_latest=0 WHERE observation_key<>'h-b'");
  const clock={offset:0};
@@ -888,7 +888,8 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  await Authority.releaseLease(env,lease.lease);
  sql(file,"UPDATE discovery_decision SET retry_at='2020-01-01T00:00:00.000Z' WHERE json_extract(payload_json,'$.deferReason')='wall_budget'");
  sql(file,"UPDATE discovery_status SET retry_at=NULL, payload_json=json_set(payload_json,'$.retryAt',null)");
- const later=chunkContext({clock:{offset:0},respond:()=>({results:[]})});
+ // Same origin as the 30 s defer. The stored retry is already in the past, so the offset is not put back to zero.
+ const later=chunkContext({clock,respond:()=>({results:[]})});
  const lease2=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease2.lease;
  const resumed=await later.context.resolveDiscoveryChunk(env,{films:[]},24,lease2.lease);
  assert.equal(resumed.checked,1,'the same generation processes the deferred key after retryAt');
@@ -896,12 +897,12 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.equal(resumed.remaining,0);
  assert.equal(resumed.waitingRetry,0);
  await Authority.releaseLease(env,lease2.lease);
-}
+}finally{restoreClock();}
 
-{
+try{
  const {file,env}=await fixture({extraHot:8});
+ const clock={offset:0};
  const runLate=async()=>{
-  const clock={offset:0};
   const {context}=chunkContext({clock,onFetch(){clock.offset+=36000;}});
   const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
   let checkpoints=0;
@@ -924,7 +925,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  const allKeys=sql(file,"SELECT observation_key AS k FROM discovery_decision WHERE json_extract(payload_json,'$.deferReason')='wall_budget'").map(row=>row.k);
  assert.ok(allKeys.some(key=>key!==firstKeys[0]),'a consecutive late hop fences a different eligible key');
  assert.ok(second.late.remaining<remainingAfterFirst||second.late.checked>0,'eligible work moves without a new generation');
-}
+}finally{restoreClock();}
 
 {
  const {file,env}=await fixture({extraHot:2});
@@ -938,7 +939,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  await Authority.releaseLease(env,lease.lease);
 }
 
-{
+try{
  const {file,env}=await fixture({extraHot:4});
  const clock={offset:0};
  const {context}=chunkContext({clock,onFetch(query){
@@ -954,11 +955,11 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.ok(owner.some(row=>row.o===1||row.o===true),'owner decision stands');
  assert.equal(owner.filter(row=>(row.o===1||row.o===true)&&row.d==='wall_budget').length,0);
  await Authority.releaseLease(env,lease.lease);
-}
+}finally{restoreClock();}
 
 // 17. AIR-492 16 Nov 2026: ~19 verified replay assignments at ~2.8 s plus unresolved candidates must not
 // series-backoff with 0 TMDB. Two hops both start candidate work; the 40 s wall and 16-call cap stay.
-{
+try{
  const decided=[];
  const decisions={};
  const catalog={};
@@ -970,8 +971,8 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
   catalog['tmdb_'+tmdb]={id:'tmdb_'+tmdb,tmdbId:tmdb,canonicalIdentity:'tmdb:'+tmdb,title:'Film '+key,original:'Film '+key,year:2005};
  }
  const {file,env}=await fixture({decided,decisions,catalog,extraHot:12});
+ const clock={offset:0};
  const runHop=async()=>{
-  const clock={offset:0};
   const {context,searched}=chunkContext({clock,respond:()=>({results:[]})});
   const hopEnv={...env,DB:d1Standin(file,{onBatch(){clock.offset+=2800;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
@@ -989,7 +990,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.notEqual(second.result.error,'wall_budget');
  assert.ok(second.searched.length>0||second.result.checked>0||second.result.deferred>0,'second hop still moves eligible work');
  assert.ok(second.result.timings.totalMs<=40000,'second hop inside the wall: '+second.result.timings.totalMs);
-}
+}finally{restoreClock();}
 
 // 23. AIR-523 17 Nov 2026: a NEW programme generation holds thousands of already verified identities and no assigned row. The batched replay runs first in the
 // chunk, owns its own slice of the budget, restores real assignments from the new run's observation rows on the first hop, and still leaves candidate time:

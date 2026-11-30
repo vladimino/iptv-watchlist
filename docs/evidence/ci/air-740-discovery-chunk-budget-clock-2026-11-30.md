@@ -31,7 +31,7 @@ The nightly scenario `discovery-chunk-budget-replay-page` checks that the wider 
 
 ## Clock scope and the stored lease
 
-Each of cases 23, 24, 25 and 26 installs the host `Date` for its own origin and removes it in `finally`. The next fixture starts by removing any leftover override, so its setup does not run on the previous offset. A multi-hop fixture keeps that origin and only increases `offset`. The 31-minute replay rest is that increase, not a rewrite of the stored lap time.
+Each of cases 4, 17, 22 (the defer hop and the owner-race hop), 23, 24, 25 and 26 installs the host `Date` for its own origin and removes it in `finally`. The next fixture also removes any leftover override before it writes rows. A multi-hop fixture keeps that origin and only increases `offset`. The second hop after a 30 s defer, the consecutive 36 s late hops, and the two 2.8 s hops of case 17 reuse that origin. The 31-minute replay rest is the same kind of increase, not a rewrite of the stored lap time. Hops that never move `offset` still bind a fresh origin; that origin is the real clock and is not behind the previous hop.
 
 The renewal case writes `expires_at` in `discovery_lease` to 30 s ahead before the chunk. The assertion is that the stored expiry after the chunk is greater than that row, not only that the in-memory deadline was shorter.
 
@@ -44,6 +44,10 @@ Three rounds, four processes of `node tests/discovery-chunk-budget.mjs` at once,
 | 1 | 11 955 ms | 4 / 4 |
 | 2 | 11 019 ms | 4 / 4 |
 | 3 | 10 657 ms | 4 / 4 |
+
+## Full suite on this checkout
+
+`npm ci --ignore-scripts` (a repo hook path was already set, so the hook install step was skipped), then `npm run test:all` and `npm run build`, 30 Nov 2026. Core: 659 of 659, wall 266.3 s, jobs 6. Non-functional, which runs the nightly callback `discovery-chunk-budget-replay-page`: 39 of 39, wall 249.0 s, jobs 6. `discovery-chunk-budget.mjs` itself was 63.8 s in that nightly run. Build exited 0. `npm run test:all` records the tree for the pre-push hook; that record is local and is not the CI run.
 
 ## What this does not claim
 
