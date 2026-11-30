@@ -214,7 +214,7 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  assert.equal((await missing.json()).code,'event_payload_unreadable');
  records.set(key,{id:'epg-1',type:'epg',at:AT,films:1});
  const watch=pubKey('watch-1');
- records.set(watch,{id:'watch-1',type:'watchlist',at:AT,added:[],removed:[{id:'film-1',title:'Film',year:2001}]});
+ records.set(watch,{id:'watch-1',type:'watchlist',at:AT,pub:2,added:[],removed:[{id:'film-1',title:'Film',year:2001}]});
  run(file,`INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('watch-1','watchlist','${AT}','${LATER}','${watch}');`);
  await ctx.enrichRecentRemovalRatings(env,{'film-1':4},LATER);
  assert.equal(records.get(watch).removed[0].rating,4);
@@ -230,7 +230,7 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  bucket.list=async options=>{lists++;return listing(options);};
  for(let i=0;i<101;i++)records.set(legacyKey(new Date(Date.parse(AT)-i*1000).toISOString(),'old'+i),eventOf('old'+i,AT));
  const watch2=pubKey('watch-2');
- records.set(watch2,{id:'watch-2',type:'watchlist',at:AT,added:[],removed:[{id:'film-2',title:'Two',year:2002}]});
+ records.set(watch2,{id:'watch-2',type:'watchlist',at:AT,pub:2,added:[],removed:[{id:'film-2',title:'Two',year:2002}]});
  run(file,`INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('watch-2','watchlist','${AT}','${LATER}','${watch2}');`);
  await ctx.enrichRecentRemovalRatings(env,{'film-2':3.5},LATER);
  assert.equal(lists,5,'the legacy cap stops after 100 objects and does not list a sixth page');
@@ -263,13 +263,13 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  assert.equal(records.get(key).removed[0].rating,undefined);
  assert.equal(records.get(queueKey).films['film-9'].refs[0].resolved,false);
  const open=pubKey('pre-open');
- records.set(open,{id:'pre-open',type:'watchlist',at:AT,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
+ records.set(open,{id:'pre-open',type:'watchlist',at:AT,pub:2,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
  records.set(queueKey,{schemaVersion:2,films:{'film-9':{state:'rated',rating:4,checkedAt:LATER,refs:[{eventKey:open,at:AT,resolved:false}]}}});
  summary=await ctx.settleRemovalRefs({DB:db,BUCKET:bucket});
  assert.equal(summary.resolved,1);
  assert.equal(records.get(open).removed[0].rating,4);
  const lost=pubKey('lost-pub');
- records.set(lost,{id:'lost-pub',type:'watchlist',at:AT,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
+ records.set(lost,{id:'lost-pub',type:'watchlist',at:AT,pub:2,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
  records.set(queueKey,{schemaVersion:2,films:{'film-9':{state:'rated',rating:4,checkedAt:LATER,refs:[{eventKey:lost,at:AT,resolved:false}]}}});
  const realPut=bucket.put.bind(bucket);
  bucket.put=async(key,value,options)=>{if(key===lost){records.delete(lost);return null;}return realPut(key,value,options);};
@@ -280,7 +280,7 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  assert.equal(records.get(queueKey).films['film-9'].refs[0].resolved,false);
  assert.equal(records.has(lost),false);
  const blank=pubKey('blank-pub');
- records.set(blank,{id:'blank-pub',type:'watchlist',at:AT,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
+ records.set(blank,{id:'blank-pub',type:'watchlist',at:AT,pub:2,added:[],removed:[{id:'film-9',title:'Nine',year:2009}]});
  records.set(queueKey,{schemaVersion:2,films:{'film-9':{state:'rated',rating:4,checkedAt:LATER,refs:[{eventKey:blank,at:AT,resolved:false}]}}});
  let blankPuts=0;
  bucket.put=async(key,value,options)=>{
@@ -299,8 +299,8 @@ await assert.rejects(Publication.readMergedEventPage({DB:{prepare(){throw new Er
  const gone=pubKey('gone');
  records.set(gone,{id:'gone',type:'watchlist',at:AT,added:[],removed:[]});
  let goneGets=0;
- const fading={async get(key){if(key!==gone)return bucket.get(key);goneGets++;if(goneGets===1)return {etag:'e1',json:async()=>({id:'gone',type:'watchlist',at:AT,added:[],removed:[]})};return null;},async put(){return null;}};
- await assert.rejects(ctx.writeEvent({BUCKET:fading},{id:'gone',type:'watchlist',at:AT,added:[],removed:[]},gone,{id:'gone',type:'watchlist'}),error=>error.code==='event_missing');
+ const fading={async get(key){if(key!==gone)return bucket.get(key);goneGets++;if(goneGets===1)return {etag:'e1',json:async()=>({id:'gone',type:'watchlist',at:AT,pub:2,added:[],removed:[]})};return null;},async put(){return null;}};
+ await assert.rejects(ctx.writeEvent({BUCKET:fading},{id:'gone',type:'watchlist',at:AT,pub:2,added:[],removed:[]},gone,{id:'gone',type:'watchlist'}),error=>error.code==='event_missing');
  const brokenKey=legacyKey(AT,'broken-json');
  records.set(brokenKey,{id:'broken-json',type:'watchlist',at:AT,added:[],removed:[]});
  const broken={async get(key){return {etag:'e',json:async()=>{throw new Error('bad json');}};},async put(){throw new Error('must not replace');}};

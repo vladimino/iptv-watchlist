@@ -364,7 +364,7 @@ for(const state of ['pending','on']){
  const writers=sources.filter(name=>/INSERT INTO identity_evidence_writer_change/.test(fs.readFileSync(name,'utf8')));
  assert.deepEqual(writers,['src/identity-evidence-writer.js'],'only the operator helper writes the transitions, and nothing in the Worker calls it');
  const readers=sources.filter(name=>/FROM film_identity_evidence/.test(fs.readFileSync(name,'utf8')));
- assert.deepEqual(readers,['src/claim-ledger-veto.js','src/identity-evidence-family-a.js','src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js'],'the AIR-624 veto query is not imported by the claim unit; Diary and facts never read the ledger. The other readers are key lookups, the fence assertion and the dormant import path');
+ assert.deepEqual(readers,['src/claim-ledger-veto.js','src/identity-evidence-family-a.js','src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js','src/identity-work-archive-evidence-read.js'],'the AIR-624 veto query and the inert AIR-623 inventory read are not imported by the claim unit, the Worker or the identity-work route; Diary and facts never read the ledger');
  const backfill=fs.readFileSync('src/letterboxd-claim-backfill.js','utf8');
  assert.ok(!/\broot\b/.test(backfill.replace(/\/\/.*$/gm,'')),'the owner backfill hands over no root: its writes are ineligible for bridge evidence');
  const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');

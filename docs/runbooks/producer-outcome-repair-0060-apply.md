@@ -39,7 +39,8 @@ SQLite proves the statement order and that an explicit transaction around the wh
 Read-only. Compare the stored before pin with:
 
 - `schema_contract.version` is 60.
-- The same two `SELECT *` result sets. Every historical column matches, including `pub_mode`, `delivered_at`, `attempts` and the other delivery fields. The only allowed differences are the five new outcome counters, all NULL, and `resolved_target` and `repair_outcome_id`, both NULL, on every copied row. `watchlist_discovery_ack` and `watchlist_discovery_watermark` are still empty.
+- The same two `SELECT *` result sets. Every historical column matches, including `pub_mode`, `delivered_at`, `attempts` and the other delivery fields. The only allowed differences are the five new outcome counters, all NULL, and `resolved_target` and `repair_outcome_id`, both NULL, on every copied row.
+- `watchlist_discovery_ack` and `watchlist_discovery_watermark` match the before-image taken in the same quiet window: the same row count and the same rows. Emptiness is not a precondition. The offline fixture starts empty and only proves the file does not write those tables. If capture is already on when the owner gives GO, the rows that existed before the batch are still there and unchanged.
 - The pending index, the six 0038 triggers and `pub_mode_frozen_producer_outcome` exist.
 - `canonical_producer_unit_result_transition`, `canonical_producer_unit_result_repair_insert` and `canonical_producer_unit_result_repair_live` exist.
 - The outcome table `sql` contains `repaired` and `n_coverage_open`. The unit-result table `sql` contains `resolved_target` and `repair_outcome_id`.

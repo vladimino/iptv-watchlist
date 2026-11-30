@@ -250,6 +250,82 @@ export const IDENTITY_GATE_STATEMENTS=3;
 
 // Resolves one typed id to its survivor with the coherent identity read-set (decision 3). Spends one statement of `budget` per round; the caller reserves the
 // fence first. {verdict, reason, http, requested, ...found fields, fence:{keys, digest, generation}}. Never throws for a typed failure.
+// One shared capture for several typed ids that fit one bounded read-set. Each id is still evaluated by `evaluate`, and only on a
+// round whose snapshot already contains every key that round needed. An earlier round never supplies the answer. When the combined
+// key set would pass the single-Film caps, the inputs are split and each part is captured on its own; a single input that still
+// overflows is that Film's fan-out, not a batch ceiling.
+export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatementBudget()}={}){
+ const failure=(verdict,reason,requested)=>({verdict,reason,http:HTTP[verdict],requested,capture:null});
+ const parsed=(Array.isArray(inputs)?inputs:[]).map(input=>{
+  try{const request=parseTypedFilmId(input);return {request,requested:{scheme:request.scheme,value:request.value}};}
+  catch{return {request:null,requested:null,done:failure('invalid','not_a_typed_id',null)};}
+ });
+ const results=parsed.map(item=>item.done||null);
+ const open=parsed.map((item,index)=>item.done?null:index).filter(index=>index!=null);
+ if(!open.length)return {results,generation:null};
+ if(!budget.take(IDENTITY_GATE_STATEMENTS))return {results:parsed.map(item=>item.done||failure('unavailable','budget_exceeded',item.requested)),generation:null};
+ let gate;
+ try{gate=await readAuthority(env);}catch(error){return {results:parsed.map(item=>item.done||failure('unavailable',error?.code==='film_person_held'?'film_person_held':'film_person_unavailable',item.requested)),generation:null};}
+ if(gate.state==='held'||gate.state!=='open'){
+  const reason=gate.state==='held'?'film_person_held':'film_person_unavailable';
+  return {results:parsed.map(item=>item.done||failure('unavailable',reason,item.requested)),generation:gate.generation??null};
+ }
+ const pack=(group,capture)=>{
+  for(const item of group){
+   const step=evaluate(item.request,capture.keysRaw,capture.snapshot,gate.generation);
+   if(step.need){results[item.index]=failure('conflict','identity_fanout',item.requested);continue;}
+   const {result}=step;
+   const answer=result.verdict==='found'||result.verdict==='redirected'?{...result,http:200,requested:item.requested}:failure(result.verdict,result.reason,item.requested);
+   answer.capture={snapshot:capture.snapshot,digest:capture.digest,generation:gate.generation,keys:capture.keys};
+   results[item.index]=answer;
+  }
+ };
+ const settle=async group=>{
+  if(group.length>1){
+   const keys=emptyKeys();
+   for(const item of group)merge(keys,requestKeys(item.request));
+   if(keysOverflow(keys)){
+    const mid=Math.ceil(group.length/2);
+    await settle(group.slice(0,mid));
+    await settle(group.slice(mid));
+    return;
+   }
+  }
+  const keys=emptyKeys();
+  for(const item of group)merge(keys,requestKeys(item.request));
+  let snapshot=null;
+  for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
+   if(keysOverflow(keys)){
+    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
+    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
+    return;
+   }
+   if(!budget.take(1)){for(const item of group)results[item.index]=failure('unavailable','budget_exceeded',item.requested);return;}
+   try{snapshot=await readSnapshot(database(env),keys);}catch{for(const item of group)results[item.index]=failure('unavailable','canonical_read_unavailable',item.requested);return;}
+   if(snapshot.overflow){
+    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
+    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
+    return;
+   }
+   const need=emptyKeys();
+   let grew=false;
+   for(const item of group){
+    const step=evaluate(item.request,keys,snapshot,gate.generation);
+    if(step.need){merge(need,step.need);grew=true;}
+   }
+   if(!grew){
+    pack(group,{keysRaw:keys,snapshot,digest:identityDigest(keys,snapshot),keys:{films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies)}});
+    return;
+   }
+   merge(keys,need);
+  }
+  if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
+  for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
+ };
+ await settle(open.map(index=>({index,request:parsed[index].request,requested:parsed[index].requested})));
+ return {results,generation:gate.generation};
+}
+
 export async function resolveFilmIdentity(env,input,{budget=createStatementBudget()}={}){
  let request;
  try{request=parseTypedFilmId(input);}catch{return {verdict:'invalid',reason:'not_a_typed_id',http:400,requested:null};}

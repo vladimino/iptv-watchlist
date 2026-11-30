@@ -327,6 +327,7 @@ function frozenDay(run){
  async function body(response){try{return await response.json();}catch{return {};}}
  function watchlistEventKey(event){
   if(!event||!Number.isFinite(Date.parse(event.at)))return null;
+  if(Number(event.pub)===2&&event.id)return 'events/pub/'+event.id+'.json';
   return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
  }
  async function journalOwed(fe,run){
@@ -336,7 +337,12 @@ function frozenDay(run){
   const event=(run.events||[]).find(item=>item?.type==='watchlist');
   const key=watchlistEventKey(event);
   if(!key)return false;
-  return !(await loadJSON(fe,key));
+  const payload=await loadJSON(fe,key);
+  if(!payload)return true;
+  if(Number(event.pub)!==2)return false;
+  if(typeof payloadAgrees!=='function'||typeof publicationReady!=='function')return true;
+  if(!payloadAgrees(payload,event))return true;
+  return !(await publicationReady(fe,payload));
  }
  // AIR-525: a Ratings hand-over still owed by a complete run (removal references or lookups not yet handed to the ratings queue, or a
  // ratings attempt still open). The `/api/sync/epg` continuation of the same run hands them over (idempotently, under the current

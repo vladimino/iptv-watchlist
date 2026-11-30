@@ -218,4 +218,24 @@ const NOW0=Date.parse('2026-11-21T12:00:00Z');
  } finally { console.log=previous; }
 }
 
+// AIR-734 regression: a D1 compound-SELECT refusal is a bounded class on the effect line, and the effect stays pending.
+{
+ const {db}=open(),env={DB:db};
+ await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
+ const lines=[];
+ const previous=console.log;
+ console.log=line=>{lines.push(String(line));};
+ try {
+  const {writers}=deps({retention:{UNIT_CAP:2,writerOpen:async()=>true,work:()=>[{lid:'f0',watchlist:true}],apply:async()=>{throw Object.assign(new Error('D1_ERROR: too many terms in compound SELECT: SQLITE_ERROR'),{cause:new Error('too many terms in compound SELECT: SQLITE_ERROR')});},carry:()=>[],settled:()=>true}});
+  const repo=watchlistRepository(WatchlistD1,{epochGuard:()=>['INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]],effectWriters:writers});
+  const stopped=await repo.drainEffects(ctx(env),{now:1});
+  assert.equal(stopped.drained,false);
+  assert.equal((await pendingOf(env)).some(effect=>effect.effect==='retention'),true);
+  const row=lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).find(item=>item&&item.effect==='retention');
+  assert.equal(row.outcome,'failed');
+  assert.equal(row.errorClass,'d1_compound_select');
+  assert.equal(JSON.stringify(row).includes('SQLITE'),false);
+ } finally { console.log=previous; }
+}
+
 console.log('letterboxd-sync-effects ok');

@@ -116,7 +116,8 @@ const LetterboxdRatings=(()=>{
   const unknownRun=run.state==='unknown',diaryKnown=!unknownRun||(!!run.diary?.counts&&!!run.diary?.facts),removalKnown=!unknownRun||!!(run.removal?.settled||run.removal?.lookup);
   // Removal counters do not overlap: `rated` counts removed films whose rating was found in this run (by Diary or by a member-page
   // lookup), `resolved` counts removal references of the Events Log that were settled with a rating (including films rated earlier).
-  return {id:run.runId+'-ratings',type:'ratings',at:new Date(ended).toISOString(),runId:run.runId,trigger:run.trigger==='manual'?'manual':'scheduled',state:run.state,cause,
+   return {id:run.runId+'-ratings',type:'ratings',at:new Date(ended).toISOString(),runId:run.runId,trigger:run.trigger==='manual'?'manual':'scheduled',state:run.state,cause,
+   ...(Number(run.publicationMode)===2?{pub:2}:{}),
    coverage:diary?.historicalCoverage==='incomplete'?'recent_window':null,
    ...(unknownRun&&['diary','removal'].includes(run.interruptedPhase)?{interruptedPhase:run.interruptedPhase}:{}),
    diary:diary&&diaryKnown?{pages:n(counts.pages),rows:n(counts.rows),added:n(counts.added),updated:n(counts.updated),written:n(facts.written),unchanged:n(facts.unchanged),skipped:n(facts.skipped),conflicts:n(facts.conflicts)}:null,
@@ -148,7 +149,7 @@ const LetterboxdRatings=(()=>{
  }
  async function deliverEvent(env,event){
   if(!event||typeof writeRatingsEvent!=='function')return false;
-  try{await writeRatingsEvent(env,event);return true;}catch{return false;}
+  try{const result=await writeRatingsEvent(env,event);return result!=='failed';}catch{return false;}
  }
  const retryDelay=attempts=>Math.min(EVENT_RETRY_MAX_MS,EVENT_RETRY_BASE_MS*2**Math.min(attempts,7));
  // What a terminal record owes: the events already pending on it, plus its own when it is not marked delivered.
@@ -204,7 +205,7 @@ const LetterboxdRatings=(()=>{
    if(base?.isolation){if(clearIsolation&&trigger==='manual')base={...base,isolation:null,isolationClearedAt:iso(now)};else reason='isolated';}
    const at=iso(now);
    const carried=reason==='started'?carryOwed(base):null;
-   const next=reason==='started'?{schemaVersion:RUN_SCHEMA_VERSION,runId:crypto.randomUUID(),trigger,state:'running',phase:'diary',lease:{step:null,expiresAt:null},
+   const next=reason==='started'?{schemaVersion:RUN_SCHEMA_VERSION,runId:crypto.randomUUID(),trigger,state:'running',phase:'diary',lease:{step:null,expiresAt:null},...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{publicationMode:2}:{}),
     ...(slotKey?{slotKey}:{}),startedAt:at,updatedAt:at,lastStepAt:null,finishedAt:null,closedAt:null,checkpoint:{diaryPagesRead:0,diaryNextPage:1,diaryMode:'incremental',removalChecked:0,legacyPagesLinked:0},pinned,
     outcome:null,cause:null,interruptedPhase:null,diary:null,removal:null,isolation:base?.isolation||null,...(base?.isolationClearedAt?{isolationClearedAt:base.isolationClearedAt}:{}),lastStartAt:at,recent:base?.recent||[],...(carried.pendingEvents.length?{pendingEvents:carried.pendingEvents}:{}),...(carried.eventsDropped?{eventsDropped:carried.eventsDropped}:{})}:base!==stored?base:null;
    if(next&&await put(env,KEYS.run,object,next)===null)continue;
