@@ -810,7 +810,11 @@ for(const [label,setup,expected] of [
 // Review P2: the Monitor's D1 read of the Producer is exactly three SQL statements, all reads, counted on the prepared SQL against the real schema (no table inventory, no schema read, no write).
 {
  const {readProducerMonitorFacts}=await import('../src/canonical-producer-workflow.js');
- const file=database();
+ const beforeRepair=path.join(root,'before-0059.sqlite');
+ sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ const file=path.join(root,'monitor-floor.sqlite');
+ fs.copyFileSync(beforeRepair,file);
+ assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-p',generation=10 WHERE id=1").status,0);
  const seen=[];
  const env={DB:d1Standin(file,{onQuery:async text=>{seen.push(text);}})};
  publish(file,[]);
@@ -848,16 +852,20 @@ for(const [label,setup,expected] of [
  const closed=await readProducerMonitorFacts({DB:d1Standin(prepared,{onQuery:async text=>{none.push(text);}})});
  assert.equal(closed.ready,false);
  assert.equal(none.length,1);
- // After the Stage M columns exist the same read is still three statements, or four with the prior lookup, and the film counts ride inside the run statement.
+ // After 0060 the same read is still three statements, or four with the prior lookup, and the film counts ride inside the run statement.
  const fp='a'.repeat(64);
- assert.equal(sqlite(file,"ALTER TABLE canonical_producer_unit_result ADD COLUMN resolved_target TEXT; ALTER TABLE canonical_producer_unit_result ADD COLUMN repair_outcome_id TEXT; INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) VALUES ('epg','epg:NOW','run-p:10',1,1,'"+fp+"',0,'passing',2,1,'"+AT+"','"+AT+"'),('epg','epg:OLD','run-old',1,1,'"+('b'.repeat(64))+"',0,'passing',2,1,'"+AT+"','"+AT+"');").status,0);
+ const migratedFile=database();
+ const migratedSeen=[];
+ const migratedEnv={DB:d1Standin(migratedFile,{onQuery:async text=>{migratedSeen.push(text);}})};
+ assert.equal(Number(one(migratedFile,"SELECT COUNT(*) FROM pragma_table_info('canonical_producer_unit_result') WHERE name='repair_outcome_id'")),1,'0060 is applied on the head chain');
+ assert.equal(sqlite(migratedFile,"INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) VALUES ('epg','epg:run-p:10','run-p:10',1,1,'"+fp+"',0,'passing',2,1,'"+AT+"','"+AT+"'),('epg','epg:run-old','run-old',1,1,'"+('b'.repeat(64))+"',0,'passing',2,1,'"+AT+"','"+AT+"');").status,0);
  const dig='c'.repeat(64);
- assert.equal(sqlite(file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at,resolved_target,repair_outcome_id) VALUES ('epg','epg:NOW',1,'film_identity','src-a','"+dig+"','"+dig+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9',NULL),('epg','epg:NOW',1,'film_identity','src-b','"+('d'.repeat(64))+"','"+('d'.repeat(64))+"','open','unit',NULL,'producer_identity_ambiguous',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9','outcome-1'),('epg','epg:OLD',1,'film_identity','src-old','"+('e'.repeat(64))+"','"+('e'.repeat(64))+"','open','unit',NULL,'producer_identity_redirect_chain',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:8',NULL);").status,0);
- assert.equal(sqlite(file,"UPDATE canonical_producer_unit_result SET state='settled',settled_by='prerequisite_resolved',settled_at='"+AT+"',updated_at='"+AT+"',next_attempt_at=NULL WHERE kind='film_identity' AND unit_id IN ('src-a','src-b','src-old');").status,0);
- seen.length=0;
- const migrated=await readProducerMonitorFacts(env,{prior:'run-q:3'});
- assert.equal(seen.length,4,'three statements plus the prior lookup, even after the columns exist, got '+seen.length);
- assert.equal(seen.filter(text=>/u\.resolved_target/.test(text)).length,1,'the film count is inside the one run statement');
+ assert.equal(sqlite(migratedFile,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at,resolved_target) VALUES ('epg','epg:run-p:10',1,'film_identity','src-a','"+dig+"','"+dig+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9'),('epg','epg:run-p:10',1,'film_identity','src-b','"+('d'.repeat(64))+"','"+('d'.repeat(64))+"','open','unit',NULL,'producer_identity_ambiguous',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9'),('epg','epg:run-old',1,'film_identity','src-old','"+('e'.repeat(64))+"','"+('e'.repeat(64))+"','open','unit',NULL,'producer_identity_redirect_chain',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:8');").status,0);
+ assert.equal(sqlite(migratedFile,"UPDATE canonical_producer_unit_result SET state='settled',settled_by='prerequisite_resolved',settled_at='"+AT+"',updated_at='"+AT+"',next_attempt_at=NULL WHERE kind='film_identity' AND unit_id IN ('src-a','src-b','src-old');").status,0);
+ assert.equal(sqlite(migratedFile,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at,n_recovered_sources,n_recovered_films,n_remaining_sources,n_remaining_child_blocked,n_coverage_open) VALUES ('canonical_producer-src-b-e1-repaired','run-p',10,'repaired',1,'"+AT+"',0,'pending',0,'"+AT+"','"+AT+"',1,1,0,0,0); UPDATE canonical_producer_unit_result SET repair_outcome_id='canonical_producer-src-b-e1-repaired' WHERE unit_id='src-b';").status,0);
+ const migrated=await readProducerMonitorFacts(migratedEnv,{prior:'run-q:3'});
+ assert.equal(migratedSeen.length,4,'three statements plus the prior lookup, even after the columns exist, got '+migratedSeen.length);
+ assert.equal(migratedSeen.filter(text=>/u\.resolved_target/.test(text)).length,1,'the film count is inside the one run statement');
  assert.equal(migrated.settlement.recoveredSources,2);
  assert.equal(migrated.settlement.recoveredFilms,1);
  assert.equal(migrated.settlement.unannounced,1);

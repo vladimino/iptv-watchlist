@@ -1,6 +1,7 @@
 # ADR 0170: One read-only identity work inventory for the owner Limbo, as a separate versioned projection over the current owners
 
 **Status:** Accepted
+**Amended by:** [ADR 0234](0234-identity-work-inventory-archive-evidence.md) (Accepted 2026-11-30, P1-A and P2-A regress; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1185#issuecomment-7272097878)). The proof sentence of section 1 gains a second sufficient proof, a live `letterboxd_rated_archive` `page_check` whose scope is the candidate's archive, and a disagreeing or conflicting live proof regresses a confirmed admission. The admission join itself, including its stored `film_id`, is unchanged. Reconstructed rows are not that proof. The text below stays the historical rule. ADR 0234 authorizes no reader change.
 **Original decision date:** 2026-11-18
 **Recorded at:** 2026-11-18
 **Approval source:** Product Owner explicitly accepted the design on 2026-11-18, recorded in [PR #753](https://github.com/vladimino/iptv-watchlist/pull/753#issuecomment-6979292553), after [independent technical review PASS](https://github.com/vladimino/iptv-watchlist/pull/753#pullrequestreview-5956830621). Approval is for the architecture only; no production operation is authorized.
