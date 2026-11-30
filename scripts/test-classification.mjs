@@ -1828,7 +1828,7 @@ export const FILES={
  },
  "prediction-work-key.mjs": {
   "suite": "core",
-  "note": "AIR-712: the queue uses the one proven holder spelling, and a fact write carries the same-batch proof."
+  "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"

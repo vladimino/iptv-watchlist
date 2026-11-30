@@ -785,34 +785,48 @@ export async function derivedIndex(env,moodFacet){
 }
 
 // ADR 0229, preparatory only. This function does not read and nothing in the runner calls it.
-// `authorized` must be the Film's spellings. Omitting it is not an empty set. `coverage` must be
-// `absent_seeds` or `complete`; omitting it is not proof that seeds are absent. A pointer counts
-// only when `bodyVerified` is true.
+// Input contract. `authorized` is the Film's spellings: omitting it is not an empty set.
+// `facts` is one complete observation of those spellings, a Map or a plain object. Omitting it,
+// or passing null, is not an empty bag. A key absent from that bag is proven empty. A pointer
+// counts only when `bodyVerified` is true. `coverage` is `absent_seeds` or `complete`; omitting
+// it is not proof that seeds are absent. `retries`, when passed, may defer another spelling for
+// an active backoff, exhaustion, or `held: true`. A retry on the work key itself is not decided
+// here. A first write needs a nonempty queue id that is one of the authorized spellings.
 const WORK_KEY_COVERAGE_REFUSED=new Set(['partial','unreadable','unresolved','conflict','held','moved']);
 const WORK_KEY_COVERAGE_ALLOWED=new Set(['absent_seeds','complete']);
+function workKeyBag(bag){
+ if(bag instanceof Map)return key=>bag.has(key)?bag.get(key):undefined;
+ if(!bag||typeof bag!=='object'||Array.isArray(bag))return null;
+ return key=>Object.hasOwn(bag,key)?bag[key]:undefined;
+}
 export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retries,now=Date.now(),retryBudget=10}={}){
  if(!Array.isArray(authorized))return {action:'defer',reason:'authorization_unavailable',workKey:null};
  if(!authorized.length)return {action:'defer',reason:'authorization_empty',workKey:null};
+ const readFact=workKeyBag(facts);
+ if(!readFact)return {action:'defer',reason:'facts_unavailable',workKey:null};
  const queue=String(queueId??'');
  const keys=[...new Set(authorized.map(String))];
- if(queue&&!keys.includes(queue))return {action:'defer',reason:'not_authorized',workKey:null};
- const classes={};
+ if(!queue||!keys.includes(queue))return {action:'defer',reason:queue?'not_authorized':'queue_unavailable',workKey:null};
+ const classes=new Map();
  for(const key of keys){
-  const fact=facts?.[key];
+  const fact=readFact(key);
   if(!fact)continue;
   if(fact.pointer){
    if(fact.bodyVerified!==true)return {action:'defer',reason:'unproven_body',workKey:null};
-   classes[key]='prediction';
-  }else if(fact.fingerprint)classes[key]='fingerprint';
-  else if(fact.lineage)classes[key]='lineage';
+   classes.set(key,'prediction');
+  }else if(fact.fingerprint)classes.set(key,'fingerprint');
+  else if(fact.lineage)classes.set(key,'lineage');
  }
- const holders=Object.keys(classes);
+ const holders=[...classes.keys()];
  if(holders.length>1)return {action:'defer',reason:'multi_holder',workKey:null};
  const workKey=holders.length===1?holders[0]:queue;
+ const readRetry=retries==null?()=>undefined:workKeyBag(retries);
+ if(!readRetry)return {action:'defer',reason:'retries_unavailable',workKey:null};
  for(const key of keys){
   if(key===workKey)continue;
-  const record=retries?.[key];
+  const record=readRetry(key);
   if(!record)continue;
+  if(record.held===true)return {action:'defer',reason:'retry_held_other_spelling',workKey:null};
   if(Number.isInteger(record.attempts)&&record.attempts>=retryBudget)return {action:'defer',reason:'retry_exhausted_other_spelling',workKey:null};
   if(Number(record.retryAt)>now)return {action:'defer',reason:'retry_pending_other_spelling',workKey:null};
  }
