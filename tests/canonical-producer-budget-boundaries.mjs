@@ -13,7 +13,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
   assert.equal((await driveChain(world,{generation:10})).last.state,'complete');
   // A backlog of earlier live results that the next plan covers (one per actor of films 1 to 24): the sweep must supersede all of them, page by page, inside the budget.
   const backlog=[];for(let i=1;i<=24;i++)for(let c=0;c<i%13&&i%5!==0;c++)backlog.push("('epg','epg:run-p:10',1,'person_mutation','person:actor/a"+(i*100+c)+"','"+'a'.repeat(64)+"','"+'b'.repeat(64)+"','refused_permanent','unit',NULL,'film_person_bounded',1,NULL,NULL,NULL,'"+AT+"','"+AT+"',NULL)");
-  assert.equal(sqlite(world.file,"INSERT INTO canonical_producer_unit_result VALUES "+backlog.join(',')).status,0);
+  assert.equal(sqlite(world.file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at) VALUES "+backlog.join(',')).status,0);
   assert.ok(backlog.length>100,'a backlog larger than two sweep pages ('+backlog.length+')');
   assert.equal(sqlite(world.file,producerFixture(world.file,11,{changed:8,run:'run-q'})).status,0);
   const out=await driveChain(world,{generation:11,limitCalls,programmeRunId:'run-q'});

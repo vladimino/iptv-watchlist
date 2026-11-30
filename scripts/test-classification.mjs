@@ -432,6 +432,9 @@ export const FILES={
  "migration-0057-event-publication.mjs": {
   "suite": "core"
  },
+ "migration-0060-repair-outcome.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
@@ -909,6 +912,12 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-d1.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-ack.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-handoff.mjs": {
   "suite": "core"
  },
  "watchlist-membership-0037-production.mjs": {
@@ -1754,6 +1763,10 @@ export const FILES={
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
  },
+ "prediction-published-interruption.mjs": {
+  "suite": "core",
+  "note": "Published-generation start boundaries. No wall-clock bound."
+ },
  "prediction-quality.mjs": {
   "suite": "core"
  },
@@ -1824,6 +1837,14 @@ export const FILES={
  },
  "prediction-versions.mjs": {
   "suite": "core"
+ },
+ "prediction-work-key.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
+ },
+ "prediction-identity-observation.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"

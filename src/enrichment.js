@@ -1344,10 +1344,21 @@ function createStepTimer(now=Date.now){
  // A stage is a named sequential section of one step: its wall time and how many R2 and D1 calls finished inside it. Names come from the closed STEP_STAGES list.
  // A stage that runs INSIDE another (AIR-553: `event_delivery` and `manifest_ready` inside `persist`) is subtracted from the outer one, so the sections stay exclusive and their sums never exceed the totals.
  const open=[];
+ // AIR-630: a memory kill drops the end-of-step timing line. Each named stage also logs entry before the work and exit only after it returns, so the last line that survives is the stage that had started. A thrown stage logs no exit.
+ const ids={requestId:null,runId:null,epoch:null};
+ const identify=fields=>{try{
+  if(typeof fields?.requestId==='string'&&SAFE_LOG_ID.test(fields.requestId))ids.requestId=fields.requestId;
+  if(typeof fields?.runId==='string'&&SAFE_LOG_ID.test(fields.runId))ids.runId=fields.runId;
+  if(Number.isInteger(fields?.epoch)&&fields.epoch>=0)ids.epoch=fields.epoch;
+ }catch{/* correlation never changes the step */}};
+ const BOUNDARY=new Set([...STEP_STAGES,'run_save','stage_drain','start_claim','claim_convert']);
+ const boundary=(edge,name)=>{try{if(!BOUNDARY.has(name))return;console.log(JSON.stringify({event:'prediction_stage_boundary',edge,stage:name,requestId:ids.requestId,runId:ids.runId,epoch:ids.epoch}));}catch{/* logging never changes the outcome */}};
  const stage=async(name,work)=>{
+  boundary('entry',name);
   const from=now(),r2=total.r2.n,d1=total.d1.n,frame={ms:0,r2:0,d1:0};open.push(frame);
-  try{return await work();}
-  finally{open.pop();try{
+  let finished=false;
+  try{const value=await work();finished=true;return value;}
+  finally{if(finished)boundary('exit',name);open.pop();try{
    const ms=Math.max(0,now()-from),r2n=total.r2.n-r2,d1n=total.d1.n-d1;
    if(open.length){const parent=open[open.length-1];parent.ms+=ms;parent.r2+=r2n;parent.d1+=d1n;}
    if(STEP_STAGES.includes(name)&&stages.length<STEP_STAGE_CAP)stages.push({stage:name,ms:Math.max(0,ms-frame.ms),r2:Math.max(0,r2n-frame.r2),d1:Math.max(0,d1n-frame.d1)});else truncated=true;
@@ -1358,7 +1369,8 @@ function createStepTimer(now=Date.now){
   const byClass={};for(const [label,entry] of classes)byClass[label]={n:entry.n,ms:entry.ms,maxMs:entry.maxMs,bytes:entry.bytes,ops:entry.ops};
   return {event:'prediction_step_timing',step,...fields,wallMs,busyMs,overlapMs:Math.max(0,summed-busyMs),unattributedMs:Math.max(0,wallMs-busyMs),r2:{...total.r2,busyMs:r2Busy},d1:{...total.d1,busyMs:d1Busy},classes:byClass,notes,...(stages.length?{stages}:{}),...(truncated?{truncated:true}:{})};
  };
- return {record,note,stage,summary,now};
+ const span=async(name,work)=>{boundary('entry',name);const value=await work();boundary('exit',name);return value;};
+ return {record,note,stage,span,summary,now,identify};
 }
 // An R2 object whose body readers are timed (the body is read after `get` has answered, and that is I/O too). Everything else is the real object.
 function timedR2Object(object,timer,cls){
@@ -1422,6 +1434,7 @@ function stepTimedEnv(env,timer){
 const noteStep=(env,fields)=>{try{const timer=env?.[STEP_TIMER];if(timer)timer.note(fields());}catch{/* a note never changes the step */}};
 const forgetAuthority=env=>{try{if(typeof PredictionD1!=='undefined'&&typeof PredictionD1.forgetRequestAuthority==='function')PredictionD1.forgetRequestAuthority(env);}catch{/* the next read is then merely shared */}};
 const timedStage=(env,name,work)=>{const timer=env?.[STEP_TIMER];return timer&&typeof timer.stage==='function'?timer.stage(name,work):work();};
+const boundedStage=(env,name,work)=>{const timer=env?.[STEP_TIMER];return timer&&typeof timer.span==='function'?timer.span(name,work):work();};
 async function observedPrediction(env,body,work,stage,requestId,opts={}){
  const correlation=safeRequestId(requestId)||crypto.randomUUID();
  const started=Date.now(),attemptedAt=new Date(started).toISOString(),traceId=body?.diagnosticRunId||body?.runId||null;
@@ -3478,6 +3491,7 @@ async function batchStartWork(env,body,requestId,tally){
  finally{if(!claim.converted)await runnerLease(env,runId,'release').catch(()=>null);}
 }
 async function batchStartCore(env,body,requestId,tally,claim){
+ if(claim){try{env[STEP_TIMER]?.identify?.({runId:claim.runId,epoch:Number.isInteger(claim.epoch)?claim.epoch:undefined});}catch{/* correlation never changes the start */}}
  // The claim's check at a stage boundary: a lost claim ends the start before any side effect. AIR-588 (A1): a claim renewed less than CLAIM_READ_WINDOW_MS ago is checked by a read of the
  // lease (same owner, epoch and claim phase, not expired), not renewed; an older one is renewed as before. The claim lives START_CLAIM_TTL_MS (180 s), so a read leaves at least 150 s.
  // The window counts from the lease's own last write (the acquire, for a fresh claim); a claim whose last write is unknown (a deferred preparation picking up a receipt) is renewed at its first boundary, as before.
@@ -3541,6 +3555,7 @@ async function batchStartCore(env,body,requestId,tally,claim){
  const attempt={runId,createdAt:attemptAt,diagnosticStartedAt:attemptAt,trigger:body.trigger==='scheduled'?'scheduled':'manual',status:'starting',selectedIds:[],results:{},failures:{}};
  forgetAuthority(env);
  let lease=claim?claim.lease:await timedStage(env,'runner_lease',()=>atStage('runner_lease',()=>runnerLease(env,runId,'acquire')));
+ if(lease.status==='owned'){try{env[STEP_TIMER]?.identify?.({runId,epoch:Number.isInteger(lease.epoch)?lease.epoch:undefined});}catch{/* correlation never changes the start */}}
  if(lease.status!=='owned'){
   // Not a refusal of the manifest: the attempt is recorded as every start attempt is. A competing start that won the lease after the early check is counted like the early refusal; the holder's age is known only when the answer carries its expiry (a lost compare-and-swap does not).
   if(lease.status==='already_running'){tally.leaseRefused=1;tally.leaseRefusedAtAcquire=1;{const age=leaseAgeMs(lease);if(Number.isFinite(age))tally.liveLeaseAgeMs=Math.max(0,age);}}
@@ -3648,7 +3663,7 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
     const sourcePlan=await PredictionAux.planSource(auxDb(env),auxSource,run.runId,sources,{create:true});
     run.sourceRevision=sourcePlan.revision;run.sourceHash=sourcePlan.hash;
     const fenced=PredictionAux.guardsFor(auxSource,{runId:run.runId,epoch:lease.epoch,token:claimed?token:null},{fence:'run'});
-    await atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements]}},run)));
+    await boundedStage(wenv,'run_save',()=>atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements]}},run))));
     await atStage('runner_started',()=>fence(()=>runnerStarted(wenv,run,queue,null)));
     let drained={committed:[],dropped:[]};
     if(!await held())return superseded();
@@ -3657,7 +3672,7 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
      const drainToken=claimed?token:crypto.randomUUID();
      const gated=claimed?{status:'owned'}:await batchGateSet(env,run.runId,run.epoch,drainToken,requestId,'stage-drain',true);
      if(gated.status==='owned'){
-      try{drained=await drainBatchStage(env,run,{token:drainToken,requestId,epoch:run.epoch},profile);}
+      try{drained=await boundedStage(env,'stage_drain',()=>drainBatchStage(env,run,{token:drainToken,requestId,epoch:run.epoch},profile));}
       finally{if(!claimed){try{await batchGateClear(env,run.runId,run.epoch,drainToken);}catch{/* gate expires */}}}
      }
     }
@@ -4106,7 +4121,7 @@ async function batchSubmitDryRun(env,body){
 // writes a run, a lease and a queue, and the scope's reuse of identical reads assumes a step that already holds the lease.
 async function timedBatchStep(env,step,body,requestId,work){
  let timer=null,timed=env;
- try{timer=createStepTimer();timed=stepTimedEnv(env,timer);}catch{timer=null;timed=env;}
+ try{timer=createStepTimer();timed=stepTimedEnv(env,timer);if(timer&&typeof timer.identify==='function')timer.identify({requestId});}catch{timer=null;timed=env;}
  // The authority marker only, never the object scope: reads in this request reuse the marker until the request's own database writes (the lease acquire is the first), so the post-lease preflight reads it afresh.
  try{if(typeof PredictionD1!=='undefined'&&typeof PredictionD1.scopeRequest==='function')timed=PredictionD1.scopeRequest(timed);}catch{/* an unscoped start reads the marker every time */}
  let status=null;

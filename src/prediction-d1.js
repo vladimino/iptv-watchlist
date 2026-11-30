@@ -784,6 +784,57 @@ export async function derivedIndex(env,moodFacet){
  return next;
 }
 
+// ADR 0229, preparatory only. This function does not read and nothing in the runner calls it.
+// Input contract. `authorized` is the Film's spellings: omitting it is not an empty set.
+// `facts` is one complete observation of those spellings, a Map or a plain object. Omitting it,
+// or passing null, is not an empty bag. A key absent from that bag is proven empty. A pointer
+// counts only when `bodyVerified` is true. `coverage` is `absent_seeds` or `complete`; omitting
+// it is not proof that seeds are absent. `retries`, when passed, may defer another spelling for
+// an active backoff, exhaustion, or `held: true`. A retry on the work key itself is not decided
+// here. A first write needs a nonempty queue id that is one of the authorized spellings.
+const WORK_KEY_COVERAGE_REFUSED=new Set(['partial','unreadable','unresolved','conflict','held','moved']);
+const WORK_KEY_COVERAGE_ALLOWED=new Set(['absent_seeds','complete']);
+function workKeyBag(bag){
+ if(bag instanceof Map)return key=>bag.has(key)?bag.get(key):undefined;
+ if(!bag||typeof bag!=='object'||Array.isArray(bag))return null;
+ return key=>Object.hasOwn(bag,key)?bag[key]:undefined;
+}
+export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retries,now=Date.now(),retryBudget=10}={}){
+ if(!Array.isArray(authorized))return {action:'defer',reason:'authorization_unavailable',workKey:null};
+ if(!authorized.length)return {action:'defer',reason:'authorization_empty',workKey:null};
+ const readFact=workKeyBag(facts);
+ if(!readFact)return {action:'defer',reason:'facts_unavailable',workKey:null};
+ const queue=String(queueId??'');
+ const keys=[...new Set(authorized.map(String))];
+ if(!queue||!keys.includes(queue))return {action:'defer',reason:queue?'not_authorized':'queue_unavailable',workKey:null};
+ const classes=new Map();
+ for(const key of keys){
+  const fact=readFact(key);
+  if(!fact)continue;
+  if(fact.pointer){
+   if(fact.bodyVerified!==true)return {action:'defer',reason:'unproven_body',workKey:null};
+   classes.set(key,'prediction');
+  }else if(fact.fingerprint)classes.set(key,'fingerprint');
+  else if(fact.lineage)classes.set(key,'lineage');
+ }
+ const holders=[...classes.keys()];
+ if(holders.length>1)return {action:'defer',reason:'multi_holder',workKey:null};
+ const workKey=holders.length===1?holders[0]:queue;
+ const readRetry=retries==null?()=>undefined:workKeyBag(retries);
+ if(!readRetry)return {action:'defer',reason:'retries_unavailable',workKey:null};
+ for(const key of keys){
+  if(key===workKey)continue;
+  const record=readRetry(key);
+  if(!record)continue;
+  if(record.held===true)return {action:'defer',reason:'retry_held_other_spelling',workKey:null};
+  if(Number.isInteger(record.attempts)&&record.attempts>=retryBudget)return {action:'defer',reason:'retry_exhausted_other_spelling',workKey:null};
+  if(Number(record.retryAt)>now)return {action:'defer',reason:'retry_pending_other_spelling',workKey:null};
+ }
+ if(!WORK_KEY_COVERAGE_ALLOWED.has(coverage))return {action:'defer',reason:WORK_KEY_COVERAGE_REFUSED.has(coverage)?'coverage_'+coverage:'coverage_unavailable',workKey:null};
+ if(!holders.length)return {action:'work',workKey,reason:coverage==='absent_seeds'?'d6a_first':'no_holder'};
+ return {action:'work',workKey,reason:'unique_holder'};
+}
+
 // AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
 // holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two
 // indexed statements, no scan; nothing is written. A film with no D1 row simply has no forecast: it is never filled from a mirror or from another id.
