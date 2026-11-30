@@ -33,6 +33,12 @@ An unknown value is 400 (`unknown_type`, `unknown_disposition`, `invalid_archive
 
 `observedHints` are **best-effort and scoped to rows actually present in the same response** (the same page, or the same lane page of one archive). They are computed from those rows only, are never trusted, never set `film` and never create a merge. An empty or absent `observedHints` means "not observed", never "no other candidate exists": no global candidate correlation index exists, and the registry holds only per-archive counts and etags. A bounded derived correlation index (provenance, consistency rules, its own coverage) is a possible later card, not part of this contract.
 
+## Inert archive evidence (ADR 0234), not the runtime
+
+Accepted [ADR 0234](../../adr/0234-identity-work-inventory-archive-evidence.md) (P1-A, P2-A regress) is implemented as a pure decision, [`src/domain/identity-work-archive-evidence.js`](../../../src/domain/identity-work-archive-evidence.js), and a batch read, [`src/identity-work-archive-evidence-read.js`](../../../src/identity-work-archive-evidence-read.js). `GET /api/admin/identity-work` does not import or call either. The row above is what the route returns. The inert decision is available for a later activation and is not a second runtime.
+
+The batch read is one indexed `film_identity_evidence` select on `source_scope` for `letterboxd_rated_archive` / `page_check` / `same_work`, then one redirect chain for the film ids on that page, then one trusted-movie select for the survivors. It does not query per candidate. A failed or oversized read is `unreadable` and is not treated as "no evidence". The [GET side-effect audit](../../../tests/get-write-audit.mjs) is unchanged because the route's storage calls are unchanged.
+
 `key` is `epg:<observationKey>`, `lbc:<archiveSha256>:<shortCode>` or `film:<canonicalFilmId>`. `status` and `reason` are the source's own words. `disposition` comes from a fixed table per lane and starts nothing. `film` is set only by proof. For a candidate the proof is a D1 `film_rated_admission` row whose `archive_sha256` **and** `source_code` both equal the candidate's `(archiveSha256, shortCode)` and whose `tmdb` is a typed movie Film identity; a row that matches the short code alone (another ZIP with the same code) never confirms this candidate, and the historical R2 receipt is never an alternative proof. For an observation the proof is the canonical catalog with movie provenance. A title, year, short code, alias match or `tmdb_tv` id never sets it.
 
 ## Coverage
