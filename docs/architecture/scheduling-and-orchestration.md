@@ -167,7 +167,7 @@ sequenceDiagram
     end
     alt Captured handoff owed
         Note over W: Drained complete or backlog_empty, capture owes work
-        W->>D1: Confirm the admitted revision, then one strict CAS
+        W->>D1: Claim the owner in the confirmation batch
         alt Refused
             W-->>Fast: Nothing created
         else Accepted
