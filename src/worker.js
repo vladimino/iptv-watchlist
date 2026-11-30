@@ -747,10 +747,10 @@ async function catalogFilmRoute(env,tmdbId){
  // AIR-649: at Film/Person open the page embeds the activated aggregate sections. Identity HTTP statuses stay the catalog decision.
  // A schema that does not have the aggregate tables yet is skipped; any other read failure is optional degradation, not a false empty page.
  let aggregate=null;
- if(typeof FilmAggregate!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined'){
+ if(typeof FilmReadinessComposition!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined'){
   try{
    if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
-    const read=await FilmAggregate.readFilmAggregate(env,'tmdb_'+tmdbId);
+    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId);
     aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
     if(aggregate)page=CatalogFilmAggregate.applyProvedFacts(page,aggregate);
    }
