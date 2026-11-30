@@ -621,6 +621,9 @@ export const FILES={
  "catalog-film-aggregate.mjs": {
   "suite": "core"
  },
+ "catalog-film-aggregate-route.mjs": {
+  "suite": "core"
+ },
  "catalog-poster-footer.mjs": {
   "suite": "core"
  },

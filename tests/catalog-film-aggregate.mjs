@@ -1,42 +1,66 @@
-// AIR-649: the permanent film page embeds FilmAggregate sections and does not state a negative the section did not prove.
+// AIR-649: proved aggregate sections replace legacy page facts; an unproved section does not leave the legacy negative.
 import assert from 'node:assert/strict';
-import {applyProvedFacts,embedAggregate} from '../src/catalog-film-aggregate.js';
+import {applyProvedFacts,embedAggregate,withholdUnproved} from '../src/catalog-film-aggregate.js';
 
-const page=()=>({id:'tmdb_7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Kept',directors:[{id:'tmdb_director/1',name:'Dir'}],actors:[{id:'tmdb_actor/1',name:'Act'}],shows:[],actualRating:null,watched:false,prediction:null,creditsPartial:undefined});
-const found=sections=>({contract:'film-aggregate/v1',identity:{verdict:'found',permalink:'/film/tmdb_7'},...sections,history:{status:'limited',href:'/api/enrichment/history?filmId=tmdb_7'}});
+const page=()=>({id:'tmdb_7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Kept',directors:[{id:'tmdb_director/1',name:'Dir'}],actors:[{id:'tmdb_actor/2',name:'Act'}],shows:[{channelId:'old',channel:'Old',start:1,end:2}],programmeRunId:'old-run',actualRating:1,watched:false,prediction:{predictedRating:1},creditsPartial:undefined});
+const found=sections=>({contract:'film-aggregate/v1',identity:{verdict:'found',permalink:'/film/tmdb_7'},...sections,history:{status:'limited'}});
 
-const embedded=embedAggregate(found({personal:{status:'partial',fields:{watched:{status:'unknown'},rating:{status:'partial',values:[{value:4}]}}},predictions:{status:'partial',coverage:{status:'incomplete',reason:'unresolved_candidate'}},availability:{status:'unknown',reason:'no_authorized_alias'},display:{status:'partial',credits:{status:'partial',items:[{role:'director',name:'Dir'}]}},watchlist:{status:'unknown',source:{member:'unknown',reason:'source_held'},lag:true}}));
-assert.equal(embedded.history,undefined,'history is not migrated onto this consumer');
-assert.equal(embedded.identity.permalink,'/film/tmdb_7','the public permalink stays on the identity');
-assert.equal(embedded.watchlist.lag,true);
+const embedded=embedAggregate(found({
+ personal:{status:'partial',fields:{watched:{status:'unknown'},rating:{status:'partial',values:[{value:4}]}}},
+ predictions:{status:'partial',current:[{storageId:'tmdb_7',predictedRating:4.5}],coverage:{status:'incomplete'}},
+ availability:{status:'unknown',reason:'no_authorized_alias'},
+ display:{status:'partial',credits:{status:'partial',items:[{role:'director'}]}},
+ watchlist:{status:'unknown',source:{member:'unknown'},lag:true},
+}));
+assert.equal(embedded.history,undefined);
+assert.equal(embedded.identity.permalink,'/film/tmdb_7');
 const partial=applyProvedFacts(page(),embedded);
-assert.equal(Object.hasOwn(partial,'watched'),false,'unknown watched is not false');
-assert.equal(Object.hasOwn(partial,'actualRating'),false,'a partial rating is not null and not a single current value');
-assert.equal(Object.hasOwn(partial,'prediction'),false,'incomplete coverage does not publish one forecast as the forecast');
+assert.equal(Object.hasOwn(partial,'watched'),false);
+assert.equal(Object.hasOwn(partial,'actualRating'),false);
+assert.equal(Object.hasOwn(partial,'prediction'),false,'a partial forecast is not the legacy value and not the one pointer');
 assert.equal(partial.showsUnknown,true);
-assert.equal(Object.hasOwn(partial,'shows'),false,'unknown availability is not an empty show list');
-assert.deepEqual(partial.directors,[{id:'tmdb_director/1',name:'Dir'}],'the canonical role list is not replaced by the 60-cap display selection');
-assert.equal(partial.creditsPartial,undefined,'a truncated aggregate credit page does not mark the canonical 200-per-role read partial');
+assert.equal(Object.hasOwn(partial,'shows'),false);
+assert.deepEqual(partial.directors,[{id:'tmdb_director/1',name:'Dir'}]);
+assert.deepEqual(partial.actors,[{id:'tmdb_actor/2',name:'Act'}]);
+assert.equal(partial.creditsPartial,undefined);
 
-const proved=applyProvedFacts(page(),embedAggregate(found({
- personal:{status:'present',fields:{watched:{status:'present',value:true},rating:{status:'absent'}}},
- predictions:{status:'absent',reason:'none'},
- availability:{status:'present',current:[]},
+const otherAlias=applyProvedFacts(page(),embedAggregate(found({
+ personal:{status:'present',fields:{watched:{status:'present',value:true},rating:{status:'present',value:4.5}}},
+ predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,tasteProfileVersion:3,display:{probability4Plus:0.8,confidence:'high',matchSignals:['a']}},{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:3,display:{probability4Plus:0.8,confidence:'high'}}]},
+ availability:{status:'present',token:{programmeRunId:'run-new',generation:2},current:[{storageId:'l5',channelId:'c9',channel:'Nine',startMs:50,endMs:80,epgTitle:'Later'}]},
 })));
-assert.deepEqual([proved.watched,proved.actualRating,proved.prediction,proved.shows,proved.showsUnknown],[true,null,null,[],undefined],'proved values stay: watched, no rating, no forecast, no current shows');
+assert.equal(otherAlias.watched,true);
+assert.equal(otherAlias.actualRating,4.5);
+assert.equal(otherAlias.prediction.predictedRating,4.2);
+assert.deepEqual(otherAlias.prediction.storageIds,['l5','tmdb_7'],'one proved rating under two aliases stays one forecast');
+assert.equal(otherAlias.showsFromAggregate,true);
+assert.equal(otherAlias.aggregateProgrammeRunId,'run-new');
+assert.deepEqual(otherAlias.shows,[{channelId:'c9',channel:'Nine',start:50,end:80,title:'Later'}],'legacy shows are not mixed with the aggregate generation');
 
-const conflict=applyProvedFacts(page(),embedAggregate(found({personal:{status:'conflict',fields:{watched:{status:'conflict',values:[{value:true},{value:false}]},rating:{status:'conflict',values:[{value:4},{value:5}]}}},predictions:{status:'conflict',current:[{predictedRating:3},{predictedRating:4}]}})));
-assert.equal(Object.hasOwn(conflict,'watched'),false);
-assert.equal(Object.hasOwn(conflict,'actualRating'),false);
-assert.equal(Object.hasOwn(conflict,'prediction'),false,'two current values are not collapsed');
+const none=applyProvedFacts(page(),embedAggregate(found({
+ personal:{status:'present',fields:{watched:{status:'present',value:false},rating:{status:'absent'}}},
+ predictions:{status:'absent',reason:'none'},
+ availability:{status:'present',token:{programmeRunId:'run-empty'},current:[]},
+})));
+assert.deepEqual([none.watched,none.actualRating,none.prediction,none.shows.length,none.showsUnknown],[false,null,null,0,undefined]);
 
-for(const verdict of ['retired','conflict','absent']){
+const bare=applyProvedFacts(page(),embedAggregate(found({personal:{status:'unavailable',reason:'personal_unavailable'},predictions:{status:'unavailable'},availability:{status:'unavailable'}})));
+assert.equal(Object.hasOwn(bare,'watched'),false,'an unavailable section without fields does not keep the legacy watched mark');
+assert.equal(Object.hasOwn(bare,'actualRating'),false);
+assert.equal(bare.showsUnknown,true);
+
+for(const verdict of ['retired','conflict','absent','unavailable']){
  const body=embedAggregate({contract:'film-aggregate/v1',identity:{verdict,reason:verdict},display:{status:'present'}});
- assert.equal(body.display,undefined,verdict+' carries no section');
- assert.deepEqual(applyProvedFacts(page(),body).watched,false,'a non-found identity does not rewrite the catalog page');
+ assert.equal(body.display,undefined);
+ const withheld=applyProvedFacts(page(),body);
+ assert.equal(Object.hasOwn(withheld,'watched'),false,verdict+' does not keep the legacy mark');
+ assert.equal(withheld.title,'Kept');
 }
-const moved=embedAggregate({contract:'film-aggregate/v1',identity:{verdict:'unavailable',reason:'identity_moved'}});
-assert.equal(moved.personal,undefined);
-assert.equal(applyProvedFacts(page(),moved).title,'Kept');
+const failed=withholdUnproved(page());
+assert.equal(failed.factsUnproved,true);
+assert.equal(Object.hasOwn(failed,'prediction'),false);
 
-console.log('catalog-film-aggregate: sections embed without history; unknown, partial and conflict are not false, null or empty; proved negatives stay; canonical credits are not replaced by the 60-cap selection');
+const clash=applyProvedFacts(page(),embedAggregate(found({predictions:{status:'conflict',current:[{storageId:'l5',predictedRating:3},{storageId:'tmdb_7',predictedRating:4}]}})));
+assert.equal(Object.hasOwn(clash,'prediction'),false,'two current forecasts are not collapsed');
+
+console.log('catalog-film-aggregate: proved alias values replace the legacy page; unproved, unavailable and non-found identities do not keep a false negative; canonical credits stay');
