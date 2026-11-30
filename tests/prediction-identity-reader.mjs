@@ -45,7 +45,7 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
  assert.equal(answer.results[1].representative,null);
  assert.equal(answer.results[0].token.digest,answer.results[1].token.digest);
  assert.equal(typeof answer.evidence.r2Reads,'number');
- assert.equal(typeof answer.evidence.heapBytes,'number');
+ assert.equal(typeof answer.evidence.ms,'number');
  assert.ok(answer.evidence.statements>0);
  const alone=await readPredictionIdentityObservations(env(file),['alpha']);
  const other=await readPredictionIdentityObservations(env(file),['tmdb_42']);
@@ -329,6 +329,99 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
 {
  const answer=await readPredictionIdentityObservations(env(fileOf()),[42]);
  assert.equal(answer.results[0].reason,'spelling_invalid');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','zeta'],['tmdb','42']]);
+ const sha=await hash({ok:true});
+ const key=pointer(file,'zeta',sha);
+ const answer=await readPredictionIdentityObservations(env(file,{bodies:new Map([[key,JSON.stringify({ok:true})]])}),['zeta','tmdb_42']);
+ assert.equal(answer.results[0].status,'ready');
+ assert.equal(answer.results[1].status,'ready');
+ assert.equal(answer.results[0].representative,'zeta');
+ assert.equal(answer.results[1].representative,'zeta');
+}
+
+{
+ const file=fileOf();
+ for(let i=0;i<16;i++){
+  const claims=[['letterboxd','m'+i]];
+  for(let c=0;c<4;c++)claims.push(['letterboxd','m'+i+'x'+c]);
+  film(file,'film:m'+i,claims);
+ }
+ const answer=await readPredictionIdentityObservations(env(file),Array.from({length:16},(_,i)=>'m'+i));
+ assert.equal(answer.results.every(row=>row.reason==='no_holder'),true,answer.results.map(row=>row.reason).join(','));
+}
+
+{
+ const file=fileOf();
+ const claims=[];
+ for(let i=0;i<70;i++)claims.push(['letterboxd','wide'+i]);
+ film(file,'film:wide',claims);
+ const answer=await readPredictionIdentityObservations(env(file),['wide0']);
+ assert.equal(answer.results[0].reason,'identity_fanout');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ let facts=0;
+ const answer=await readPredictionIdentityObservations(env(file,{onQuery(sql){
+  if(!sql.includes('UNION ALL'))return;
+  facts++;
+  if(facts===2)sqlite(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+ }}),['alpha']);
+ assert.equal(answer.results[0].reason,'held');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ let facts=0;
+ const answer=await readPredictionIdentityObservations(env(file,{onQuery(sql){
+  if(!sql.includes('UNION ALL'))return;
+  facts++;
+  if(facts===2)sqlite(file,"UPDATE canonical_revision SET revision=2 WHERE kind='film' AND id='film:f1'");
+ }}),['alpha']);
+ assert.equal(answer.results[0].reason,'identity_moved');
+}
+
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ const base=env(file);
+ const prepare=base.DB.prepare.bind(base.DB);
+ base.DB.prepare=sql=>{
+  const statement=prepare(sql);
+  if(!sql.includes('UNION ALL'))return statement;
+  return {bind(){return {async all(){return {};}};}};
+ };
+ const answer=await readPredictionIdentityObservations(base,['alpha']);
+ assert.equal(answer.results[0].reason,'facts_unavailable');
+ assert.notEqual(answer.results[0].reason,'no_holder');
+}
+
+{
+ const file=fileOf();
+ const bodies=new Map();
+ const sha=await hash({ok:true});
+ for(let i=0;i<16;i++){
+  film(file,'film:p'+i,[['letterboxd','p'+i],['tmdb',String(i+1)]]);
+  const key=pointer(file,'p'+i,sha);
+  bodies.set(key,JSON.stringify({ok:true}));
+  sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES (${q('p'+i)},'h',1,1,'k','h','{}')`);
+  sqlite(file,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES (${q('p'+i)},${q(AT)},'k','h','{}')`);
+ }
+ const ids=Array.from({length:16},(_,i)=>'p'+i);
+ const heapBefore=process.memoryUsage().heapUsed;
+ const answer=await readPredictionIdentityObservations(env(file,{bodies}),ids);
+ const heapBytes=process.memoryUsage().heapUsed-heapBefore;
+ const solo=await readPredictionIdentityObservations(env(file,{bodies}),['p0']);
+ assert.equal(answer.results.every((row,index)=>row.status==='ready'&&row.representative==='p'+index),true,answer.results.map(row=>row.reason).join(','));
+ assert.equal(answer.evidence.r2Reads,16);
+ assert.ok(answer.evidence.statements<solo.evidence.statements*16);
+ console.log(JSON.stringify({fixture:'16 films, pointer+fingerprint+lineage, verified body',statements:answer.evidence.statements,r2Reads:answer.evidence.r2Reads,ms:answer.evidence.ms,heapBytes,soloStatements:solo.evidence.statements}));
 }
 
 {

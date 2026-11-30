@@ -12,7 +12,7 @@
 // capture, then checked again after the fact read.
 
 import {createStatementBudget,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch} from './film-aggregate-resolver.js';
-import {database,many} from './film-person-authority.js';
+import {database} from './film-person-authority.js';
 import {observePredictionIdentity} from './prediction-identity-observation.js';
 
 const CHUNK=80;
@@ -67,7 +67,14 @@ function instrument(env,counter){
 }
 
 function reasonOf(found){
+ if(found?.reason==='identity_fanout')return 'identity_fanout';
  return found?.verdict==='retired'?'retired':found?.verdict==='conflict'?'identity_conflict':found?.verdict==='cycle'?'redirect_cycle':found?.verdict==='invalid'?'spelling_invalid':found?.verdict==='unavailable'?'identity_unavailable':found?.verdict==='unverified'?'identity_unproven':'identity_unproven';
+}
+
+function sameMembers(left,right){
+ if(!Array.isArray(left)||!Array.isArray(right)||left.length!==right.length)return false;
+ const a=[...left].map(String).sort(),b=[...right].map(String).sort();
+ return a.every((value,index)=>value===b[index]);
 }
 
 function spellingsOf(found){
@@ -91,13 +98,19 @@ function project(bag){
  return null;
 }
 
+async function strictRows(db,sql,params){
+ if(typeof db?.prepare!=='function')throw new Error('read_incomplete');
+ const outcome=await db.prepare(sql).bind(...params).all();
+ if(!outcome||!Array.isArray(outcome.results))throw new Error('read_incomplete');
+ return outcome.results;
+}
+
 async function readFacts(db,ids){
  const grouped=new Map();
  if(!ids.length)return {grouped};
  for(const part of chunks(ids)){
   const payload=JSON.stringify(part);
-  const rows=await many(db,FACT_SQL,[payload,payload,payload]);
-  if(!Array.isArray(rows))throw new Error('facts_malformed');
+  const rows=await strictRows(db,FACT_SQL,[payload,payload,payload]);
   for(const row of rows){
    if(!row||typeof row.filmId!=='string'||!['pointer','fingerprint','lineage'].includes(row.kind))throw new Error('facts_malformed');
    const bag=grouped.get(row.filmId)||{pointer:[],fingerprint:[],lineage:[]};
@@ -110,22 +123,28 @@ async function readFacts(db,ids){
 
 function markerOf(row){
  if(!row||row.mode!=='d1'||(row.writes!=='open'&&row.writes!=='held'))return null;
- return {mode:row.mode,generation:Number(row.generation),queueGeneration:Number(row.queueGeneration),profileGeneration:Number(row.profileGeneration),writes:row.writes};
+ if(!Number.isInteger(row.generation)||!Number.isInteger(row.queueGeneration)||!Number.isInteger(row.profileGeneration))return null;
+ return {mode:row.mode,generation:row.generation,queueGeneration:row.queueGeneration,profileGeneration:row.profileGeneration,writes:row.writes};
+}
+
+async function readMarker(db){
+ const rows=await strictRows(db,AUTHORITY_SQL,[]);
+ if(rows.length!==1)throw new Error('read_incomplete');
+ return markerOf(rows[0]);
 }
 
 export async function readPredictionIdentityObservations(env,queueIds){
  const ids=Array.isArray(queueIds)?queueIds.slice():[];
  const started=Date.now();
- const heapBefore=process.memoryUsage().heapUsed;
  const counter={statements:0,r2Reads:0};
  const counted=instrument(env,counter);
- const evidence=()=>({statements:counter.statements,r2Reads:counter.r2Reads,ms:Date.now()-started,heapBytes:process.memoryUsage().heapUsed-heapBefore});
+ const evidence=()=>({statements:counter.statements,r2Reads:counter.r2Reads,ms:Date.now()-started});
  let first;
  try{first=await resolveFilmIdentityBatch(counted,ids,{budget:createStatementBudget(3+Math.max(ids.length,1)*(IDENTITY_MAX_ROUNDS+2))});}
  catch{return {results:ids.map(queueId=>defer(queueId,'identity_unavailable')),evidence:evidence()};}
  const db=database(counted);
  let marker=null;
- try{marker=markerOf((await many(db,AUTHORITY_SQL,[]))[0]);}catch{marker=null;}
+ try{marker=await readMarker(db);}catch{marker=null;}
  const spellings=[];
  for(const result of first.results)if(result?.http===200)spellings.push(...spellingsOf(result));
  let facts=null;
@@ -143,14 +162,14 @@ export async function readPredictionIdentityObservations(env,queueIds){
    }
   }
  }
- let second;
- try{second=await resolveFilmIdentityBatch(counted,ids,{budget:createStatementBudget(3+Math.max(ids.length,1)*(IDENTITY_MAX_ROUNDS+2))});}
- catch{second=null;}
- let finalMarker=null,finalFacts=null;
- try{finalMarker=markerOf((await many(db,AUTHORITY_SQL,[]))[0]);}catch{finalMarker=null;}
+ let finalFacts=null;
  if(facts){
   try{finalFacts=await readFacts(db,[...new Set(spellings)]);}catch{finalFacts=null;}
  }
+ let finalMarker=null,second=null;
+ try{finalMarker=await readMarker(db);}catch{finalMarker=null;}
+ try{second=await resolveFilmIdentityBatch(counted,ids,{budget:createStatementBudget(3+Math.max(ids.length,1)*(IDENTITY_MAX_ROUNDS+2))});}
+ catch{second=null;}
  const authorityMoved=!marker||!finalMarker||marker.generation!==finalMarker.generation||marker.queueGeneration!==finalMarker.queueGeneration||marker.profileGeneration!==finalMarker.profileGeneration||marker.writes!==finalMarker.writes||marker.mode!==finalMarker.mode;
  const bagSignature=bag=>JSON.stringify(['pointer','fingerprint','lineage'].map(kind=>(bag[kind]||[]).map(row=>[row.r2Key,row.contentSha256,row.stamp??null])));
  const movedSpellings=new Set();
@@ -201,7 +220,7 @@ export async function readPredictionIdentityObservations(env,queueIds){
    films:capture.snapshot.films||[],
    facts:factMap,
   });
-  if(observation.status==='ready'&&(observation.filmId!==found.filmId||JSON.stringify(observation.authorized)!==JSON.stringify(authorized)))return {...defer(queueId,'identity_conflict'),token};
+  if(observation.status==='ready'&&(observation.filmId!==found.filmId||!sameMembers(observation.authorized,authorized)))return {...defer(queueId,'identity_conflict'),token};
   return {queueId,...observation,token};
  });
  return {results,evidence:evidence()};

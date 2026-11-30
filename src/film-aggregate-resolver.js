@@ -295,13 +295,18 @@ export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatemen
   for(const item of group)merge(keys,requestKeys(item.request));
   let snapshot=null;
   for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
-   if(keysOverflow(keys)||(snapshot&&snapshot.overflow)){
+   if(keysOverflow(keys)){
     if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
     for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
     return;
    }
    if(!budget.take(1)){for(const item of group)results[item.index]=failure('unavailable','budget_exceeded',item.requested);return;}
    try{snapshot=await readSnapshot(database(env),keys);}catch{for(const item of group)results[item.index]=failure('unavailable','canonical_read_unavailable',item.requested);return;}
+   if(snapshot.overflow){
+    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
+    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
+    return;
+   }
    const need=emptyKeys();
    let grew=false;
    for(const item of group){
