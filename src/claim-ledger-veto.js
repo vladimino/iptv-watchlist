@@ -10,7 +10,11 @@ import {failed,one} from './film-person-authority.js';
 
 const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value=? AND object_kind='tmdb_movie' AND object_value=?";
 
-// One indexed reduction. The recursive walk is the withdrawal closure of this proposition; UNION stops on a repeated pair, so a cycle terminates and is then unresolved rather than a pass.
+// One indexed reduction of this proposition. A scoped refutes withdraws its target only while that row is itself in force.
+// SQLite cannot aggregate or scan a recursive table twice, so in-force keys grow one restored key at a time: a row is
+// appended only when every withdrawal that names it is already known to be out of force. An even chain restores the
+// target; an odd chain withdraws it; one live withdrawal among several is enough. A row that never settles is unresolved.
+// The walk is one subject index plus one step per in-force row of this proposition, not an all-pairs closure.
 export function claimLedgerReasonSql(){
  return `WITH RECURSIVE
 base AS (
@@ -23,23 +27,63 @@ edge AS (
  SELECT evidence_key AS src, scope_evidence_key AS dst FROM base
  WHERE polarity='refutes' AND scope_evidence_key IS NOT NULL
 ),
-reach(src,dst) AS (
- SELECT src,dst FROM edge
+grow(keys) AS (
+ SELECT '/' || ifnull(group_concat(evidence_key, '/'), '') || '/' FROM base
+ WHERE NOT EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
  UNION
- SELECT reach.src, edge.dst FROM reach JOIN edge ON edge.src=reach.dst
+ SELECT grow.keys || (
+  SELECT base.evidence_key FROM base
+  WHERE instr(grow.keys, '/' || base.evidence_key || '/') = 0
+  AND EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
+  AND NOT EXISTS (
+   SELECT 1 FROM edge
+   WHERE edge.dst = base.evidence_key
+   AND (
+    instr(grow.keys, '/' || edge.src || '/') > 0
+    OR NOT EXISTS (
+     SELECT 1 FROM edge killer
+     WHERE killer.dst = edge.src AND instr(grow.keys, '/' || killer.src || '/') > 0
+    )
+   )
+  )
+  ORDER BY base.evidence_key LIMIT 1
+ ) || '/'
+ FROM grow
+ WHERE (
+  SELECT base.evidence_key FROM base
+  WHERE instr(grow.keys, '/' || base.evidence_key || '/') = 0
+  AND EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
+  AND NOT EXISTS (
+   SELECT 1 FROM edge
+   WHERE edge.dst = base.evidence_key
+   AND (
+    instr(grow.keys, '/' || edge.src || '/') > 0
+    OR NOT EXISTS (
+     SELECT 1 FROM edge killer
+     WHERE killer.dst = edge.src AND instr(grow.keys, '/' || killer.src || '/') > 0
+    )
+   )
+  )
+  ORDER BY base.evidence_key LIMIT 1
+ ) IS NOT NULL
 ),
-withdrawn(key) AS (
- SELECT edge.dst AS key FROM edge
- WHERE NOT EXISTS (SELECT 1 FROM edge back WHERE back.dst=edge.src)
- UNION
- SELECT edge.dst FROM edge JOIN withdrawn ON withdrawn.key=edge.src
-),
+settled AS (SELECT keys FROM grow ORDER BY length(keys) DESC LIMIT 1),
 live AS (
- SELECT * FROM base
- WHERE scope_evidence_key IS NULL AND evidence_key NOT IN (SELECT key FROM withdrawn)
+ SELECT base.* FROM base, settled
+ WHERE base.scope_evidence_key IS NULL
+ AND instr(settled.keys, '/' || base.evidence_key || '/') > 0
 )
 SELECT CASE
- WHEN EXISTS (SELECT 1 FROM reach WHERE src=dst) THEN 'identity_evidence_unresolved'
+ WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
+ WHEN NOT EXISTS (SELECT 1 FROM settled) THEN 'identity_evidence_unresolved'
+ WHEN EXISTS (
+  SELECT 1 FROM base, settled
+  WHERE instr(settled.keys, '/' || base.evidence_key || '/') = 0
+  AND NOT EXISTS (
+   SELECT 1 FROM edge, settled
+   WHERE edge.dst = base.evidence_key AND instr(settled.keys, '/' || edge.src || '/') > 0
+  )
+ ) THEN 'identity_evidence_unresolved'
  WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts')
   AND EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes') THEN 'identity_evidence_unresolved'
  WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes')
@@ -50,7 +94,7 @@ SELECT CASE
   AND NOT EXISTS (SELECT 1 FROM live WHERE polarity='asserts' AND method='page_check' AND origin='live' AND source_root IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts' AND origin='live' AND source_root IS NOT NULL)
   THEN 'identity_evidence_restricted'
- ELSE NULL END`;
+ ELSE NULL END AS reason`;
 }
 
 const VERDICT={identity_evidence_unresolved:'not_proved',identity_evidence_refuted:'conflict',identity_evidence_restricted:'not_proved'};
@@ -94,16 +138,21 @@ export function classifyClaimLedger(rows){
   return false;
  };
  if([...out.keys()].some(cyclic))return verdictOf('identity_evidence_unresolved');
- const incoming=new Set(edges.map(([,dst])=>dst));
- const withdrawn=new Set();
- const queue=edges.filter(([src])=>!incoming.has(src)).map(([,dst])=>dst);
- while(queue.length){
-  const key=queue.shift();
-  if(withdrawn.has(key))continue;
-  withdrawn.add(key);
-  for(const next of out.get(key)||[])queue.push(next);
+ const incoming=new Map();
+ for(const [src,dst] of edges){
+  if(!incoming.has(dst))incoming.set(dst,[]);
+  incoming.get(dst).push(src);
  }
- const live=base.filter(row=>row.scope_evidence_key==null&&!withdrawn.has(row.evidence_key));
+ const present=new Set(base.map(row=>row.evidence_key));
+ const memo=new Map();
+ const force=key=>{
+  if(memo.has(key))return memo.get(key);
+  if(!present.has(key))return false;
+  const withdrawn=(incoming.get(key)||[]).some(force);
+  memo.set(key,!withdrawn);
+  return !withdrawn;
+ };
+ const live=base.filter(row=>row.scope_evidence_key==null&&force(row.evidence_key));
  const ownerAsserts=live.filter(row=>owner(row)&&row.polarity==='asserts');
  const ownerRefutes=live.some(row=>owner(row)&&row.polarity==='refutes');
  const eligible=ownerAsserts.some(row=>row.origin==='live'&&row.source_root);
@@ -117,11 +166,12 @@ export function classifyClaimLedger(rows){
 }
 
 export async function readClaimLedgerVeto(db,{lid,tmdb}){
- let reason;
+ let row;
  try{
-  reason=await one(db,claimLedgerReasonSql(),[lid,tmdb]);
+  row=await one(db,claimLedgerReasonSql(),[lid,tmdb]);
  }catch(error){
   throw failed('film_person_unavailable',error);
  }
- return verdictOf(reason??null);
+ if(!row||typeof row!=='object'||!Object.hasOwn(row,'reason')||(row.reason!==null&&typeof row.reason!=='string'))throw failed('film_person_unavailable');
+ return verdictOf(row.reason);
 }
