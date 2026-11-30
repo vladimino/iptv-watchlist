@@ -159,11 +159,11 @@ export async function readHandoffSummary(source){
  try{
   const watermark=await one(db,'SELECT version FROM watchlist_discovery_watermark WHERE id=1');
   const current=await one(db,'SELECT version FROM watchlist_current WHERE id=1');
-  const wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
+  const wake=await one(db,"SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1");
   const pendingHandoff=Boolean(await one(db,"SELECT 1 AS n FROM watchlist_effect INDEXED BY watchlist_effect_handoff WHERE effect='discovery_handoff' AND status<>'done' LIMIT 1"));
   const nextDue=(await one(db,"SELECT due_at AS due FROM watchlist_discovery_ack INDEXED BY watchlist_discovery_ack_due WHERE state='pending' ORDER BY due_at LIMIT 1"))?.due??null;
-  if(!current||!Number.isInteger(Number(current.version))||!wake)return {ok:false,reason:'unavailable',idle:false};
+  if(!current||!Number.isInteger(Number(current.version))||!wake||!Number.isInteger(Number(wake.generation)))return {ok:false,reason:'unavailable',idle:false};
   const at=watermark?Number(watermark.version):null;
-  return {ok:true,present:true,idle:false,capture:wake.mode,baseline:at===null?'missing':'installed',watermark:at,current:Number(current.version),sourceAhead:at!==null&&Number(current.version)>at,pendingHandoff,nextDue};
+  return {ok:true,present:true,idle:false,capture:wake.mode,captureGeneration:Number(wake.generation),baseline:at===null?'missing':'installed',watermark:at,current:Number(current.version),sourceAhead:at!==null&&Number(current.version)>at,pendingHandoff,nextDue};
  }catch{return {ok:false,reason:'unavailable',idle:false};}
 }

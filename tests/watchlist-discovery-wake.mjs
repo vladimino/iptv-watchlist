@@ -55,7 +55,8 @@ async function persist(name,record){
  const saved=json(await run('DiscoveryAuthority.write'+name+'(__env,'+JSON.stringify(record)+','+JSON.stringify(current.etag)+')'));
  assert.equal(saved.saved,true,name+' '+JSON.stringify(saved));
 }
-const terminal={stage:'complete',reason:'complete',at:PAST,hopId:null,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN,report:{hour:'h',checked:1},outbox:[{id:'pending'}],rollover:{request:'kept'}};
+const terminal={stage:'complete',reason:null,at:PAST,hopId:'hop-drain',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN,report:{hour:'h',checked:1},outbox:[{id:'pending'}],rollover:{request:'kept'}};
+db.sql("UPDATE discovery_status SET payload_json='"+JSON.stringify({programmeRunId:RUN,hopId:'hop-drain',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0}).replace(/'/g,"''")+"' WHERE id=1");
 await persist('Continuation',terminal);
 await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:2,instanceId:instance,phase:'stopped',reason:'complete',updatedAt:PAST,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover});
 const started=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
@@ -88,7 +89,8 @@ async function revisions(){
  return {continuation:continuation.etag,workflow:workflow.etag,crecord:continuation.record,wrecord:workflow.record};
 }
 async function restoreTerminal(reason){
- await persist('Continuation',{...terminal,stage:'complete',reason,remainingChunks:0,retryAt:null});
+ const drained=reason==='backlog_empty';
+ await persist('Continuation',drained?{stage:'paused',reason:'chunk_budget',at:PAST,hopId:'hop-drain',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN}:{...terminal,stage:'complete',reason:null,remainingChunks:0,retryAt:null});
  await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:2,instanceId:instance,phase:'stopped',reason,updatedAt:PAST,waitingUntil:null,chunksThisInstance:0,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover});
 }
 const rawBatch=db.batch.bind(db);
@@ -99,7 +101,7 @@ db.batch=async statements=>{
 };
 await restoreTerminal('complete');
 const quiet=await revisions();
-inject="UPDATE discovery_lease SET lease_id='foreign', expires_at="+(NOW+600000)+" WHERE id=1";
+inject="UPDATE discovery_lease SET lease_id='foreign', expires_at="+(Date.now()+600000)+" WHERE id=1";
 const raced=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
 assert.notEqual(raced.started,true,JSON.stringify(raced));
 const afterLease=await revisions();
@@ -112,7 +114,8 @@ const movedWorkflow=json(await run('reconcileDiscoveryRecovery(__env,{now:'+cloc
 assert.notEqual(movedWorkflow.started,true,JSON.stringify(movedWorkflow));
 assert.equal(created.length,1);
 const afterWorkflow=await revisions();
-assert.equal(afterWorkflow.crecord.reason,'complete','a moved workflow revision leaves the continuation');
+assert.equal(afterWorkflow.crecord.stage,'complete','a moved workflow revision leaves the continuation');
+assert.equal(afterWorkflow.crecord.reason,null);
 await restoreTerminal('complete');
 const beforePublication=await revisions();
 inject="UPDATE published_epg_authority SET programme_run_id='44444444-4444-4444-8444-444444444444' WHERE id=1";
@@ -130,33 +133,46 @@ assert.equal(interrupted.reason,'continuation_guard',JSON.stringify(interrupted)
 assert.equal((await revisions()).continuation,guarded.continuation);
 assert.equal(created.length,1,'an interrupted continuation is not replaced');
 
-const version=db.sql('SELECT version FROM watchlist_current WHERE id=1')[0].version;
-execFileSync('sqlite3',[file,`DROP TRIGGER watchlist_discovery_watermark_forward;
-UPDATE watchlist_discovery_watermark SET version=(SELECT version FROM watchlist_current WHERE id=1);
-CREATE TRIGGER watchlist_discovery_watermark_forward BEFORE UPDATE ON watchlist_discovery_watermark FOR EACH ROW
-BEGIN
- SELECT RAISE(ABORT, 'watchlist_discovery_watermark_leap')
- WHERE NEW.id <> 1 OR NEW.version <> OLD.version + 1 OR NEW.version > (SELECT version FROM watchlist_current WHERE id = 1);
-END;`]);
+db.sql("UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(NOW+60000)+", programme_run_id='"+RUN+"' WHERE id=1");
+const change=db.sql("SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id")[0];
+assert.ok(change, 'the promoted snapshot has a change to acknowledge');
 const due=new Date(NOW-1000).toISOString();
-const snapId=db.sql('SELECT snapshot_id FROM watchlist_snapshot LIMIT 1')[0].snapshot_id;
-db.sql("INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) VALUES ('"+snapId+"','added','lb1',"+version+",'"+SLOT+"','"+due+"','"+due+"','finished','film:tmdb:1','"+RUN+"','pending','"+due+"','due',NULL,NULL,NULL,1,'"+due+"')");
-await restoreTerminal('backlog_empty');
+const acked=await Ack.acknowledgeChange(db,{snapshotId:change.snapshot_id,kind:change.kind,lid:change.lid,version:change.version,state:'pending',dueAt:due,programmeGeneration:RUN},{leaseId:'lease-1',now:NOW,epoch:3});
+assert.equal(acked.ok,true,JSON.stringify(acked));
+const advanced=await Ack.reconcileHandoff(db,{now:NOW,epoch:3});
+assert.equal(advanced.outcome,'advanced',JSON.stringify(advanced));
+db.sql("UPDATE discovery_lease SET expires_at="+(NOW-1000)+" WHERE id=1");
 const probe=json(await run('readHandoffSummary(__env)'));
-assert.equal(probe.ok,true,JSON.stringify(probe));
 assert.equal(probe.sourceAhead,false,JSON.stringify(probe));
+assert.equal(probe.pendingHandoff,false,JSON.stringify(probe));
 assert.equal(typeof probe.nextDue,'string',JSON.stringify(probe));
-const beforeLoss=created.length;
-binding.create=async()=>{throw new Error('lost response');};
+await restoreTerminal('backlog_empty');
+const beforeCrash=created.length;
+const admittedId='discovery_'+RUN.replace(/[^0-9A-Za-z]/g,'').slice(0,32)+'_4';
+const cont=json(await run('DiscoveryAuthority.readContinuation(__env)'));
+const wf=json(await run('DiscoveryAuthority.readWorkflow(__env)'));
+const owner={schemaVersion:1,programmeRunId:RUN,series:4,instanceId:admittedId,phase:'starting',updatedAt:PAST,waitingUntil:null,reason:null,chunksThisInstance:0,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover};
+const nextRecord={...cont.record,stage:'scheduled',reason:'watchlist_admission',programmeRunId:RUN,remainingChunks:1,retryAt:null,nextCatchUpAt:null};
+const armed=json(await run('DiscoveryAuthority.rearmWatchlistDiscovery(__env,'+JSON.stringify({programmeRunId:RUN,continuationEtag:cont.etag,workflowEtag:wf.etag,continuationRecord:nextRecord,workflowRecord:owner,captureGeneration:probe.captureGeneration,now:clock})+')'));
+assert.equal(armed.saved,true,JSON.stringify(armed));
+assert.equal(created.length,beforeCrash,'admission does not create the instance');
+assert.equal(json(await run('DiscoveryAuthority.readWorkflow(__env)')).record.phase,'starting');
+const resumed=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
+assert.equal(resumed.started,true,JSON.stringify(resumed));
+assert.equal(created.at(-1).id,admittedId);
+const seen=new Set(created.map(item=>item.id));
+binding.create=async request=>{if(seen.has(request.id))throw new Error('already exists');seen.add(request.id);created.push(request);throw new Error('lost response');};
+await restoreTerminal('complete');
+await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:5,instanceId:instance,phase:'stopped',reason:'complete',updatedAt:PAST,waitingUntil:null,chunksThisInstance:0,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover});
 const lost=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
 assert.equal(lost.reason,'start_uncertain',JSON.stringify(lost));
-assert.equal(created.length,beforeLoss,'a lost create records no second id');
-const admittedId='discovery_'+RUN.replace(/[^0-9A-Za-z]/g,'').slice(0,32)+'_3';
-binding.create=async request=>{created.push(request);return {id:request.id};};
+assert.equal(created.filter(item=>item.params.series===6).length,1,'the lost response recorded the successor and did not open another series');
 clock=NOW+61000;
+binding.create=async request=>{if(seen.has(request.id))throw new Error('already exists');seen.add(request.id);created.push(request);return {id:request.id};};
 const recovered=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
 assert.equal(recovered.started,true,JSON.stringify(recovered));
-assert.equal(created.at(-1).id,admittedId,'recovery uses the admitted id');
+assert.equal(recovered.attached,true,JSON.stringify(recovered));
+assert.equal(created.filter(item=>item.params&&item.params.series>6).length,0,'recovery attaches the recorded id');
 
 execFileSync('sqlite3',[file,`DROP TRIGGER watchlist_discovery_wake_forward;
 UPDATE watchlist_discovery_wake SET mode='off';
@@ -174,10 +190,12 @@ context.__step=step;
 const dormant=json(await run('LetterboxdSync.run(__env,{slotKey:"'+openKey+'",series:0,epoch:3},__step,{now:()=>'+NOW+',ports:__ports})'));
 assert.equal(dormant.watchlistWake.action,'dormant',JSON.stringify(dormant));
 assert.equal(dormant.watchlistWake.reason,'capture_off');
+assert.equal(db.sql("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='"+openKey+"'")[0].closed,1);
 db.sql("UPDATE watchlist_discovery_wake SET mode='capture', generation=generation+1 WHERE id=1");
-db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at="+(NOW+600000)+" WHERE id=1");
+db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at="+(Date.now()+600000)+" WHERE id=1");
 const refusedKey='2026-11-30T1030';
 db.sql("INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('"+refusedKey+"','"+T+"',0,'letterboxd-2',3,'running','watchlist','run',0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'"+T+"',NULL,'"+T+"',1,'write')");
 const refused=json(await run('LetterboxdSync.run(__env,{slotKey:"'+refusedKey+'",series:0,epoch:3},__step,{now:()=>'+NOW+',ports:__ports})'));
 assert.equal(refused.watchlistWake.started,false,JSON.stringify(refused.watchlistWake));
 assert.notEqual(refused.watchlistWake.reason,'capture_off');
+assert.equal(db.sql("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='"+refusedKey+"'")[0].closed,1);

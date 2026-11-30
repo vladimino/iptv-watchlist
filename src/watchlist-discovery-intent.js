@@ -5,7 +5,28 @@
 
 const WATCHLIST_REARM_REASONS=new Set(['complete','backlog_empty']);
 
-function classifyWatchlistWake({capture,sourceAhead,pendingHandoff,watermark,current,nextDue,workflow,continuation,now,published}){
+function watchlistInstanceId(programmeRunId,series){
+ const compact=String(programmeRunId||'').replace(/[^0-9A-Za-z]/g,'').slice(0,32)||'none';
+ const n=Number.isInteger(series)&&series>=0?series:0;
+ return `discovery_${compact}_${n}`;
+}
+function zeroQueueStatus(status,continuation,published){
+ return !!status&&status.programmeRunId===published&&typeof continuation?.hopId==='string'&&continuation.hopId&&status.hopId===continuation.hopId&&!status.error&&['remaining','cheapRemaining','deferred','waitingRetry'].every(name=>status[name]===0);
+}
+function terminalContinuation(workflow,continuation,status,published){
+ if(!continuation||continuation.programmeRunId!==published||continuation.retryAt||continuation.stage==='interrupted'||continuation.stage==='error')return false;
+ if(['backoff','interrupted','error'].includes(continuation.reason))return false;
+ if(workflow?.reason==='complete')return continuation.stage==='complete'&&continuation.reason==null&&continuation.remainingChunks===0&&zeroQueueStatus(status,continuation,published);
+ if(workflow?.reason==='backlog_empty')return continuation.stage==='paused'&&continuation.reason==='chunk_budget'&&continuation.remainingChunks===0&&zeroQueueStatus(status,continuation,published);
+ return false;
+}
+function admittedSuccessor(workflow,continuation,published){
+ if(continuation?.reason!=='watchlist_admission'||continuation.programmeRunId!==published)return false;
+ if(!workflow?.instanceId||workflow.programmeRunId!==published||!Number.isInteger(workflow.series))return false;
+ return workflow.instanceId===watchlistInstanceId(published,workflow.series);
+}
+
+function classifyWatchlistWake({capture,sourceAhead,pendingHandoff,watermark,current,nextDue,workflow,continuation,status,now,published}){
  if(capture!=='capture')return {action:'dormant',reason:'capture_off'};
  if(!Number.isInteger(watermark)||!Number.isInteger(current)||watermark>current)return {action:'fail_closed',reason:'watchlist_unreadable'};
  if(nextDue!=null&&!Number.isFinite(Date.parse(nextDue)))return {action:'fail_closed',reason:'watchlist_unreadable'};
@@ -18,11 +39,10 @@ function classifyWatchlistWake({capture,sourceAhead,pendingHandoff,watermark,cur
  const recoveryDue=Date.parse(workflow.recovery?.dueAt||'');
  if(Number.isFinite(recoveryDue)&&recoveryDue>now)return {action:'waiting',reason:'recovery_waiting',dueAt:workflow.recovery.dueAt};
  const phase=workflow.phase;
- if(phase==='starting'&&workflow.instanceId)return {action:'attach',reason:'admitted',instanceId:workflow.instanceId,series:workflow.series??0};
+ if((phase==='starting'||phase==='uncertain')&&admittedSuccessor(workflow,continuation,published))return {action:phase==='uncertain'?'reconcile':'attach',reason:phase==='uncertain'?'lost_create':'admitted',instanceId:workflow.instanceId,series:workflow.series};
  if(['running','waiting'].includes(phase)&&workflow.instanceId)return {action:'reuse',reason:'live_owner',instanceId:workflow.instanceId,series:workflow.series??0};
- if(phase==='uncertain'&&workflow.instanceId)return {action:'reconcile',reason:'lost_create',instanceId:workflow.instanceId,series:workflow.series??0};
- const waitingOut=continuation.stage==='interrupted'||continuation.reason==='interrupted'||continuation.reason==='backoff'||(typeof continuation.retryAt==='string'&&Date.parse(continuation.retryAt)>now);
- if(waitingOut||!['complete','backlog_empty','watchlist_admission'].includes(continuation.reason))return {action:'fail_closed',reason:'continuation_guard'};
+ if(phase==='starting'||phase==='uncertain')return {action:'fail_closed',reason:'owner_unreadable'};
+ if(!terminalContinuation(workflow,continuation,status,published))return {action:'fail_closed',reason:'continuation_guard'};
  if(phase==='stopped'&&WATCHLIST_REARM_REASONS.has(workflow.reason)){
   const series=(Number.isInteger(workflow.series)?workflow.series:0)+1;
   return {action:'rearm',reason:due&&!sourceAhead&&!pendingHandoff?'due_retry':'source_ahead',series};
@@ -51,11 +71,18 @@ async function ensureWatchlistDiscovery(env,nowMs){
  if(lease.lease&&Number(lease.lease.expiresAt)>now)return {started:false,action:'fail_closed',reason:'busy'};
  const state=await readWorkflowState(env);
  const stored=await readContinuation(env);
- const plan=classifyWatchlistWake({capture:'capture',sourceAhead:summary.sourceAhead===true,pendingHandoff:summary.pendingHandoff===true,watermark:summary.watermark,current:summary.current,nextDue:summary.nextDue,workflow:state.record,continuation:stored.record,now,published:admitted.programmeRunId});
+ let status=null;
+ try{status=typeof loadJSON==='function'?await loadJSON(env,'epg/discovery-status.json'):null;}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
+ const plan=classifyWatchlistWake({capture:'capture',sourceAhead:summary.sourceAhead===true,pendingHandoff:summary.pendingHandoff===true,watermark:summary.watermark,current:summary.current,nextDue:summary.nextDue,workflow:state.record,continuation:stored.record,status,now,published:admitted.programmeRunId});
  if(!['rearm','reconcile','attach'].includes(plan.action))return {started:false,...plan};
  const workflow=state.record;
- if(plan.action==='reconcile')return createWorkflowInstance(env,admitted.programmeRunId,workflow.series||0,workflow.instanceId,state.etag,workflow.recovery||null,workflow);
- if(plan.action==='attach')return attachAdmittedInstance(env,admitted.programmeRunId,plan.series,plan.instanceId,workflow.recovery||null);
+ if(plan.action==='reconcile'||plan.action==='attach'){
+  let confirmed;
+  try{confirmed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,now});}
+  catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
+  if(!confirmed?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
+  return attachAdmittedInstance(env,admitted.programmeRunId,plan.series,plan.instanceId,workflow.recovery||null);
+ }
  const series=plan.series;
  const instanceId=discoveryInstanceId(admitted.programmeRunId,series);
  const carry={...(workflow.report?{report:workflow.report}:{}),...(Array.isArray(workflow.outbox)?{outbox:workflow.outbox}:{}),...(workflow.rollover&&typeof workflow.rollover==='object'?{rollover:workflow.rollover}:{})};
@@ -63,7 +90,7 @@ async function ensureWatchlistDiscovery(env,nowMs){
  const owner={schemaVersion:1,...carry,...useful,programmeRunId:admitted.programmeRunId,series,instanceId,phase:'starting',updatedAt:new Date(now).toISOString(),waitingUntil:null,reason:null,chunksThisInstance:0,lastProgress:null,recovery:null,versionId:null,createdVersionId:typeof discoveryWorkerVersion==='function'?discoveryWorkerVersion(env):null};
  const next={...(stored.record||{}),stage:'scheduled',reason:'watchlist_admission',programmeRunId:admitted.programmeRunId,remainingChunks:Math.max(1,Number(stored.record?.remainingChunks)||0),retryAt:null,nextCatchUpAt:null,at:new Date(now).toISOString()};
  let written;
- try{written=await DiscoveryAuthority.rearmWatchlistDiscovery(env,{programmeRunId:admitted.programmeRunId,continuationEtag:stored.etag,workflowEtag:state.etag,continuationRecord:next,workflowRecord:owner,now});}
+ try{written=await DiscoveryAuthority.rearmWatchlistDiscovery(env,{programmeRunId:admitted.programmeRunId,continuationEtag:stored.etag,workflowEtag:state.etag,continuationRecord:next,workflowRecord:owner,captureGeneration:summary.captureGeneration,now});}
  catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
  if(!written?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
  return attachAdmittedInstance(env,admitted.programmeRunId,series,instanceId,null);

@@ -897,7 +897,14 @@ async function reconcileDiscoveryRecovery(env,options={}){
       outcome={started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
-      if(status==='complete'||status==='errored'||status==='terminated'||status==='absent')delegate=true;
+      if(status==='complete'||status==='errored'||status==='terminated'||status==='absent'){
+      if(typeof ensureWatchlistDiscovery==='function'){
+       const demand=await ensureWatchlistDiscovery(env,now);
+       if(demand?.started===true)outcome={...demand,fast:true};
+       else if(demand&&['continuation_unconfirmed','busy','projector_window','epg_priority','watchlist_unreadable'].includes(demand.reason))outcome={started:false,reason:demand.reason,fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId,series:record.series??0};
+      }
+      if(!outcome)delegate=true;
+     }
       else if(status==='running'||status==='waiting'||status==='queued'||status==='paused')outcome={started:false,reason:'in_progress',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId,series:record.series??0};
       else outcome={started:false,reason:'instance_status_unknown',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId};
      }
