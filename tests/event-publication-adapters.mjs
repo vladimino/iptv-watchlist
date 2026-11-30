@@ -91,12 +91,40 @@ assert.equal(objects.get(Publication.eventObjectKey(provisional)).body.at,at);
 
 const workerCtx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,Math,Object,Array,Number,String,Error,Promise,parseInt,isNaN,structuredClone});
 vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.meta.url),'utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),workerCtx);
-const off={...env,EVENTS_PUBLICATION:'off'};
-const replayId='discovery-hour-abcd1234-20261129T16';
-const replay={id:replayId,type:'discovery',at,kind:'hour'};
-objects.set('events/pub/'+replayId+'.json',{etag:9,body:{...replay,pub:2}});
-assert.equal(await workerCtx.writeDiscoveryEvent(off,replay),'exists');
-assert.equal((await Publication.readPublicationRow(env,replayId)).payload_key,'events/pub/'+replayId+'.json');
-assert.equal(objects.has('events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+replayId+'.json'),false);
+const hourId='discovery-hour-abcd1234-20261129T16';
+const hour={id:hourId,type:'discovery',at,kind:'hour'};
+const open={...env,EVENTS_PUBLICATION:'off:20261129T16-20261129T17'};
+assert.equal(await workerCtx.writeDiscoveryEvent(open,hour),'written');
+assert.equal((await Publication.readPublicationRow(env,hourId)).payload_key,'events/pub/'+hourId+'.json');
+const rolled={...env,EVENTS_PUBLICATION:'off:20261129T10-20261129T12'};
+const legacyKey='events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+hourId+'.json';
+assert.equal(await workerCtx.writeDiscoveryEvent(rolled,{...hour,pub:2}),'written');
+assert.equal(objects.has(legacyKey),true);
+assert.equal(objects.get('events/pub/'+hourId+'.json').body.kind,'hour');
+const reopened={...env,EVENTS_PUBLICATION:'off:20261129T16-'};
+assert.equal(await workerCtx.writeDiscoveryEvent(reopened,{...hour,at:'2026-11-29T18:00:00.000Z'}),'exists');
+assert.equal((await Publication.readPublicationRow(env,hourId)).occurred_at,at);
+
+const watchId='run-1-watchlist';
+const watch={id:watchId,type:'watchlist',at,pub:2,added:[],removed:[]};
+const watchKey='events/pub/'+watchId+'.json';
+objects.set(watchKey,{etag:3,body:{...watch,pub:1}});
+await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+watchId+"','ratings','"+at+"','"+at+"','"+watchKey+"')").run();
+await assert.rejects(()=>workerCtx.writeEvent(env,watch,watchKey,{id:watchId,type:'watchlist'}),error=>error.code==='event_publication_identity');
+assert.equal(objects.get(watchKey).body.pub,1);
+const raceId='run-2-watchlist';
+const race={id:raceId,type:'watchlist',at,pub:2,added:[],removed:[]};
+const raceKey='events/pub/'+raceId+'.json';
+let raceGets=0;
+const racing={
+ async get(key){
+  if(key!==raceKey)return env.BUCKET.get(key);
+  raceGets++;
+  return {etag:'e'+raceGets,json:async()=>raceGets===1?{...race,removed:[{id:'a'}]}:{...race,type:'epg'}};
+ },
+ async put(){return null;},
+};
+await assert.rejects(()=>workerCtx.writeEvent({...env,BUCKET:racing},race,raceKey,{id:raceId,type:'watchlist'}),error=>error.code==='event_identity');
+assert.equal(raceGets>=2,true);
 
 console.log('AIR-716 adapters: ratings retry keeps owed, discovery replay repairs the index and keeps the first time');

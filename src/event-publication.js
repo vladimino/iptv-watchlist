@@ -166,6 +166,7 @@ export async function acceptPublication(env,event,stored,{allowReplace=false,rep
   if(!sameId||!publishedOccurred(stored.at))throw publicationFault('event_publication_identity');
   if(row&&!publicationMatches(row,{id:stored.id,type:stored.type,occurredAt:stored.at,payloadKey}))throw publicationFault('event_publication_identity');
   if(replaceIf&&replaceIf(stored))return {action:'replace',occurredAt:stored.at,payloadKey};
+  if(publishedOccurred(stored.at)!==publishedOccurred(event.at)&&event.type!=='discovery')throw publicationFault('event_publication_identity');
   return {action:row?'exists':'index',occurredAt:stored.at,payloadKey};
  }
  if(row)throw publicationFault('event_publication_identity');

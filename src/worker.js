@@ -1112,16 +1112,17 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
   }
   await saveJSON(env,key,event);return;
  }
- if(Number(event?.pub)===2&&typeof acceptPublication!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(Number(event?.pub)===2){
+  if(typeof acceptPublication!=='function'||typeof eventObjectKey!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+  if(eventObjectKey(event)!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
+ }
  for(let attempt=0;attempt<5;attempt++){
   const object=await env.BUCKET.get(key);
   if(expected&&!object){const error=new Error('event_missing');error.code='event_missing';throw error;}
   let stored=null;
-  if(expected){
-   try{stored=await object.json();}catch{const error=new Error('event_identity');error.code='event_identity';throw error;}
-   if(!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
-  }else if(object){
+  if(object){
    try{stored=await object.json();}catch(error){if(Number(event?.pub)!==2)throw error;const wrapped=new Error('event_payload_unreadable');wrapped.code='event_payload_unreadable';throw wrapped;}
+   if(expected&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
    if(Number(event?.pub)===2){await acceptPublication(env,event,stored);event={...event,at:stored.at,pub:2};}
   }else if(Number(event?.pub)===2)await acceptPublication(env,event,null);
   const next=stored?mergeRemovalEvent(stored,event):event;
@@ -1138,8 +1139,9 @@ async function writeRatingsEvent(env,event){if(Number(event?.pub)===2){if(typeof
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
 async function writeDiscoveryEvent(env,event){
- if(typeof discoveryNewMode==='function'&&discoveryNewMode(env,event))event={...event,pub:2};
- if(Number(event?.pub)!==2&&event?.id){const prior=await env.BUCKET.get('events/pub/'+event.id+'.json');if(prior)event={...event,pub:2};}
+ const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
+ event=hourAdmitted?{...event,pub:2}:{...event};
+ if(!hourAdmitted)delete event.pub;
  if(Number(event?.pub)===2){
   if(typeof commitPublishedPayload!=='function')return 'failed';
   try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch{return 'failed';}
