@@ -628,7 +628,7 @@ async function workflowInstanceStatus(binding,id){
   return /not found|does not exist|unknown instance/i.test(String(e?.message||''))?'absent':'unknown';
  }
 }
-async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous){
+async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous,options={}){
  const binding=env.DISCOVERY_WORKFLOW;
  const same=previous?.instanceId===instanceId;
  // AIR-410: the period accumulator and the outbox of undelivered reports belong to the executor, not to a generation or an instance: they are
@@ -644,6 +644,7 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
  if(first.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:first.window.expiresAt,programmeRunId,instanceId,series};
  let wrote=first.saved;
  if(!wrote){
+  if(options.strict)return {started:false,reason:'write_conflict',programmeRunId,instanceId,series};
   const state=await readWorkflowState(env);
   if(!(state.record?.programmeRunId===programmeRunId&&state.record.instanceId===instanceId))return {started:false,reason:'write_conflict',programmeRunId,instanceId:state.record?.instanceId||instanceId,series:state.record?.series??series};
  }
@@ -653,6 +654,9 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
   return {started:true,attached:false,reason:'started',programmeRunId,instanceId,series};
  }catch(error){
   if(workflowCreateError(error)==='exists'){
+   const status=options.strict?await workflowInstanceStatus(binding,instanceId):'running';
+   if(status==='complete'||status==='errored'||status==='terminated')return {started:false,reason:'instance_'+status,programmeRunId,instanceId,series};
+   if(options.strict&&status!=='running'&&status!=='waiting'&&status!=='queued'&&status!=='paused')return {started:false,uncertain:true,reason:'start_uncertain',programmeRunId,instanceId,series};
    await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'attached',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
    return {started:true,attached:true,reason:'attached',programmeRunId,instanceId,series};
   }
@@ -735,7 +739,10 @@ async function ensureDiscoveryWorkflow(env){
   if(!admitted.ok)return {started:false,reason:admitted.reason};
   const programmeRunId=admitted.programmeRunId;
   const intent=await ensurePublishedDiscoveryIntent(env,programmeRunId);
-  if(!intent.ok)return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+  if(!intent.ok){
+   if(intent.reason==='stopped'){const state=await readWorkflowState(env);const wake=await watchlistWakeResult(env,programmeRunId,state.record);if(wake)return wake;}
+   return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+  }
   const state=await readWorkflowState(env),current=state.record;
   const same=current?.programmeRunId===programmeRunId;
   if(same&&watchlistOwner(current,programmeRunId)&&['starting','uncertain'].includes(current.phase))return watchlistWakeResult(env,programmeRunId,current,{required:true});
@@ -772,7 +779,10 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
  if(!admitted.ok)return {started:false,reason:admitted.reason};
  const programmeRunId=admitted.programmeRunId;
  const intent=await ensurePublishedDiscoveryIntent(env,programmeRunId);
- if(!intent.ok)return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+ if(!intent.ok){
+  if(intent.reason==='stopped'){const state=await readWorkflowState(env);const wake=await watchlistWakeResult(env,programmeRunId,state.record);if(wake)return wake;}
+  return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+ }
  const binding=env.DISCOVERY_WORKFLOW;
  const state=await readWorkflowState(env),current=state.record;
  const same=current?.programmeRunId===programmeRunId&&current.instanceId;
@@ -789,7 +799,10 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
    const due=Date.parse(current.recovery?.dueAt||'');
    if(current.recovery?.quarantined)return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(Number.isFinite(due)&&due>Date.now())return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
-   if(watchlistOwner(current,programmeRunId))return watchlistWakeResult(env,programmeRunId,current,{required:true});
+   if(watchlistOwner(current,programmeRunId)&&(current.phase==='starting'||current.phase==='uncertain')){
+    const stored=await readContinuation(env);
+    if(stored.record?.reason==='watchlist_admission')return watchlistWakeResult(env,programmeRunId,current,{required:true});
+   }
    return createWorkflowInstance(env,programmeRunId,current.series||0,current.instanceId,state.etag,current.recovery||null,current);
   }
   return {started:false,reason:'in_progress',programmeRunId,instanceId:current.instanceId,series:current.series??0};
