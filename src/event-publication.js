@@ -381,7 +381,7 @@ export async function readRemovalPublicationRow(env,id){
  try{verdict=await readPublicationSchema(env);}catch{return {unreadable:true};}
  if(verdict!=='active')return null;
  try{
-  const result=await env.DB.prepare('SELECT id, type, payload_key FROM event_publication WHERE id=?').bind(id).all();
+  const result=await env.DB.prepare('SELECT id, type, occurred_at, payload_key FROM event_publication WHERE id=?').bind(id).all();
   if(!result||result.success===false||result.error||!Array.isArray(result.results))return {unreadable:true};
   return result.results[0]||null;
  }catch{return {unreadable:true};}

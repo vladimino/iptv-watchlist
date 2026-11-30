@@ -708,6 +708,12 @@ async function linkLegacyRemovalRefs(env,{limit=LEGACY_LINK_PAGE,now=Date.now()}
 // first, so references that never resolve cannot starve later ones; `checkedBefore` skips references already checked
 // since that time (one ratings run visits each reference once).
 const REMOVAL_REF_ISSUES=['event_missing','film_not_in_event','event_unrated','event_identity'];
+function removalPublicationStamp(value){
+ const text=String(value??'');
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text))return text;
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text))return text.slice(0,19)+'.000Z';
+ return null;
+}
 async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBefore=null,onPlan=null}={}){
  const at=new Date(now).toISOString(),summary={written:0,resolved:0,waiting:0,mismatched:0,left:0};
  const queue=await loadJSON(env,REMOVAL_LOOKUP_KEY);
@@ -739,7 +745,17 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
       else if(error?.code==='event_identity'||error?.code==='event_publication_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
       else throw error;
      }
-    }
+    }else if(String(item.eventKey).startsWith('events/pub/')){
+     const occurred=removalPublicationStamp(event?.at);
+     if(Number(event?.pub)!==2||!occurred||(row&&row.occurred_at!==occurred)){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
+     else if(!row){
+      try{await finishPublication(env,event);}
+      catch(error){
+       if(error?.code==='event_publication_identity'||error?.code==='event_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
+       else issue='event_missing';
+      }
+     }
+    }else if(Number(event?.pub)===2){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'items'}));}catch{}}
     if(!issue){
      const film=(event?.type==='watchlist'&&Array.isArray(event.removed)?event.removed:[]).find(value=>String(value?.id)===item.id);
      issue=!film?'film_not_in_event':removalRating(film)?null:'event_unrated';

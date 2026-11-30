@@ -1122,7 +1122,7 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
   if(object){
    try{stored=await object.json();}catch(error){if(Number(event?.pub)!==2)throw error;const wrapped=new Error('event_payload_unreadable');wrapped.code='event_payload_unreadable';throw wrapped;}
    if(expected&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
-   if(pubFamily&&Number(stored?.pub)!==2){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
+   if(expected&&pubFamily!==(Number(stored?.pub)===2)){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
    if(Number(event?.pub)===2){await acceptPublication(env,event,stored);event={...event,at:stored.at,pub:2};}
   }else if(Number(event?.pub)===2)await acceptPublication(env,event,null);
   const next=stored?mergeRemovalEvent(stored,event):event;

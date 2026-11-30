@@ -159,9 +159,29 @@ assert.equal(held.delivered,0);
 assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,1);
 assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,1);
 env.BUCKET.put=realPut;
+const realPrepare=env.DB.prepare.bind(env.DB);
+env.DB.prepare=sql=>{const statement=realPrepare(sql);if(/^\s*INSERT\s+INTO\s+event_publication/i.test(sql))return {bind(){return {async run(){throw new Error('d1 down');}};}};return statement;};
+const heldIndex=await workerCtx.deliverDiscoveryReportFaults(closed);
+assert.equal(heldIndex.delivered,0);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,1);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,1);
+assert.equal(await Publication.readPublicationRow(env,'discovery-hour-abcd1234-20261129T04'),null);
+assert.equal(await Publication.readPublicationRow(env,'discovery-hour-abcd1234-20261129T03'),null);
+env.DB.prepare=realPrepare;
 const drained=await workerCtx.deliverDiscoveryReportFaults(closed);
 assert.equal(drained.delivered,2);
 assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,0);
 assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,0);
+for(const hour of ['20261129T04','20261129T03']){
+ const id='discovery-hour-abcd1234-'+hour;
+ assert.equal(objects.get('events/pub/'+id+'.json').body.pub,2);
+ const row=await Publication.readPublicationRow(env,id);
+ assert.equal(row.type,'discovery');
+ assert.equal(row.payload_key,'events/pub/'+id+'.json');
+}
+const legacyRefKey='events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-legacy-pub-watch.json';
+objects.set(legacyRefKey,{etag:9,body:{id:'legacy-pub-watch',type:'watchlist',at,pub:2,added:[],removed:[]}});
+await assert.rejects(()=>workerCtx.writeEvent(env,{id:'legacy-pub-watch',type:'watchlist',at,added:[],removed:[]},legacyRefKey,{id:'legacy-pub-watch',type:'watchlist'}),error=>error.code==='event_publication_identity');
+assert.equal(objects.get(legacyRefKey).body.pub,2);
 
 console.log('AIR-716 adapters: ratings retry keeps owed, discovery replay repairs the index and keeps the first time');
