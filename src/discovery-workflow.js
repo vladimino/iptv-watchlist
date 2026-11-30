@@ -17,6 +17,8 @@ const DISCOVERY_WORKFLOW_STEP_CAP=160;
 const DISCOVERY_WORKFLOW_INVOCATION_BUDGET=6000;
 const DISCOVERY_WORKFLOW_RECOVERY_LIMIT=4;
 const DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS=[60000,300000,900000,3600000];
+// A proof refusal that can still clear waits the first backoff and does not spend an attempt. Anything else is held until a new EPG generation.
+const INTERRUPTED_RETRY_REASONS=new Set(['lease_live','backoff','authority_loading','authority_unavailable','epg_not_complete']);
 const DISCOVERY_WORKFLOW_FRESH_MS=15*60*1000;
 const DISCOVERY_WORKFLOW_TERMINAL=new Set(['complete','backlog_empty','stale_generation','executor_not_workflow','recovery_exhausted']);
 const DISCOVERY_WORKFLOW_RECOVERABLE=new Set(['no_progress','write_uncertain','step_cap','rollover_uncertain','no_continuation','step_failure']);
@@ -516,9 +518,24 @@ function workflowFailure(previous,reason,now){
  const delay=DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[Math.min(attempts,DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS.length)-1];
  return {attempts,reason,at,dueAt:new Date(now+delay).toISOString(),quarantined:false};
 }
+function interruptedRetry(reason){return INTERRUPTED_RETRY_REASONS.has(reason);}
+// The attempt count is whatever the record already has. A refused proof does not call workflowFailure.
+function interruptedRefusalRecord(recovery,verdict,now){
+ const attempts=recovery?.attempts||0,at=new Date(now).toISOString(),reason=verdict?.reason||'refused';
+ if(interruptedRetry(reason)){
+  if(recovery?.wait===reason&&Date.parse(recovery.dueAt||'')>now)return recovery;
+  return {attempts,reason:'interrupted',at,dueAt:new Date(now+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString(),quarantined:false,wait:reason};
+ }
+ if(recovery?.hold===reason)return recovery;
+ return {attempts,reason:'ineligible',at,dueAt:null,quarantined:false,hold:reason};
+}
 function runningRecovery(recovery){
  if(!recovery||recovery.quarantined)return null;
- return {attempts:recovery.attempts||0,reason:recovery.reason||null,at:recovery.at||null,dueAt:null,quarantined:false};
+ if(recovery.hold)return recovery;
+ const due=Date.parse(recovery.dueAt||'');
+ // A rollover or successor keeps a backoff that has not elapsed. Clearing it would run the killing chunk in the new invocation immediately.
+ if(recovery.reason==='interrupted'&&Number.isFinite(due)&&due>Date.now())return {...recovery,dueAt:new Date(due).toISOString()};
+ return {attempts:recovery.attempts||0,reason:recovery.reason||null,at:recovery.at||null,dueAt:null,quarantined:false,...(recovery.wait?{wait:recovery.wait}:{})};
 }
 function workflowRecoveryGate(record,now){
  if(record?.recovery?.quarantined||record?.reason==='recovery_exhausted')return {action:'exhausted'};
@@ -574,7 +591,12 @@ function workflowPlan(input){
   const waiting=decision.contract.nextAction==='wait';
   const until=Date.parse(decision.contract.retryAt||decision.contract.nextCatchUpAt||0);
   // AIR-744. `interrupted` stays a stop for every HTTP caller. The Workflow asks for the existing proof gate instead of waiting for the next EPG commit.
-  if(!waiting&&decision.contract.reason==='interrupted'&&Number.isInteger(record.remainingChunks)&&record.remainingChunks>0)return {action:'recover',reason:'interrupted'};
+  // The same invocation and instance caps that end an ordinary series end this one too: a recover never runs past them.
+  if(!waiting&&decision.contract.reason==='interrupted'&&Number.isInteger(record.remainingChunks)&&record.remainingChunks>0){
+   if(spent)return {action:'rollover',reason:'invocation_budget'};
+   if((chunks||0)>=(chunkLimit||DISCOVERY_WORKFLOW_CHUNK_LIMIT))return {action:'rollover',reason:'instance_limit'};
+   return {action:'recover',reason:'interrupted'};
+  }
   return {action:waiting?'wait':'stop',until:Number.isFinite(until)?until:now,reason:decision.contract.reason||decision.contract.state||'stop'};
  }
  if(spent)return {action:'rollover',reason:'invocation_budget'};
@@ -621,7 +643,9 @@ async function renewDiscoverySeries(env,pinned){
 function workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,chunkKey,ownVersion,now=Date.now()}){
  const at=new Date(now).toISOString(),sameRun=record?.programmeRunId===pinned;
  const interruptedStop=outcome.summary?.discoveryReason==='interrupted';
- const recovery=interruptedStop?workflowFailure(sameRun?record?.recovery:null,'interrupted',now):null;
+ // The chunk key is stored in the same compare-and-swap as the attempt. A replay of a landed checkpoint finds the key and keeps the attempt it already counted.
+ const replayed=interruptedStop&&Array.isArray(record?.report?.seen)&&record.report.seen.includes(chunkKey);
+ const recovery=interruptedStop?(replayed?record.recovery||null:workflowFailure(sameRun?record?.recovery:null,'interrupted',now)):null;
  return {phase:recovery?.quarantined?'stopped':'running',reason:recovery?.quarantined?'recovery_exhausted':null,programmeRunId:pinned,series,chunksThisInstance:chunks,lastProgress:outcome.summary||null,waitingUntil:recovery?.dueAt||null,recovery,
   lastUsefulProgressAt:outcome.usefulProgress?at:(sameRun&&record.lastUsefulProgressAt)||null,usefulProgressTrackedSince:(sameRun&&record.usefulProgressTrackedSince)||at,
   invocation:{statements:meter.statements,batches:meter.batches},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
@@ -643,7 +667,8 @@ async function runWorkflowChunk(env,meter,options={}){
   // AIR-687: `progress` only says the checkpoint was saved and this hop owned it (also for an error or a collision retry); it keeps driving the stall counter. `usefulProgress` is real queue movement read from the
   // actual summary shape: a checked candidate (the count includes the cheap pass), a touched Film, an assigned or replayed slot, or a revalidated decision. A checkpoint-only chunk is never useful progress.
   const usefulProgress=saved&&chunkUsefulProgress(outcome);
-  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved};
+  const verdict=outcome?.recovery?.permit?outcome.recovery:outcome?.diagnostic?.interruptedRecovery?.permit?outcome.diagnostic.interruptedRecovery:null;
+  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved,refusal:verdict};
  }catch(e){
   logWorkflowFailure('chunk',e,meter);
   let after=null;
@@ -994,7 +1019,7 @@ async function rolloverDiscoveryWorkflow(env,pinned,ownSeries){
  if(state.record?.programmeRunId&&state.record.programmeRunId!==pinned)return {started:false,reason:'stale_generation'};
  if(state.record?.instanceId&&state.record.instanceId!==discoveryInstanceId(pinned,ownSeries))return {started:true,attached:true,reason:'attached',programmeRunId:pinned,instanceId:state.record.instanceId,series:state.record.series};
  const series=(ownSeries||0)+1,instanceId=discoveryInstanceId(pinned,series);
- return createWorkflowInstance(env,pinned,series,instanceId,state.etag,null,state.record);
+ return createWorkflowInstance(env,pinned,series,instanceId,state.etag,state.record?.recovery||null,state.record);
 }
 async function stopOwnedWorkflow(env,ownId,reason,pinned,series,chunks){
  const state=await readWorkflowState(env);
@@ -1380,16 +1405,12 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
       if(verdict.permit==='eligible')return {run:true};
-      const retry=new Set(['lease_live','backoff','authority_loading','authority_unavailable','epg_not_complete']);
-      if(retry.has(verdict.reason)){
-       const until=new Date(Date.now()+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString();
-       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:{attempts:recovery?.attempts||0,reason:'interrupted',at:new Date().toISOString(),dueAt:until,quarantined:false,wait:verdict.reason}});
-       return {exit:settled.saved?'interrupted':'interrupted',unsaved:settled.saved!==true};
-      }
-      await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:{attempts:recovery?.attempts||0,reason:'ineligible',at:new Date().toISOString(),dueAt:null,quarantined:false,hold:verdict.reason||'refused'}});
+      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
+      if(settled.saved!==true)return {unsaved:true,cause:settled.reason||'write_conflict'};
       return {exit:'interrupted'};
      });
      if(gate.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+     if(gate.unsaved)return deferredExit('interrupted_gate',isWindowBusy(gate.cause)?'window':'conflict');
      if(!gate.run)return finish('stop',gate.exit||'interrupted');
      recoverInterrupted=true;
     }
@@ -1417,6 +1438,18 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     }
     const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted});});
     if(outcome.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+    if(recoverInterrupted&&outcome.refused){
+     const persisted=await doStep('interrupted-refusal',async()=>{
+      const owned=await workflowOwnerGate(env,ownId,series);
+      if(!owned.owned)return {notOwner:true};
+      const state=await readWorkflowState(env);
+      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(state.record?.recovery,outcome.refusal,Date.now())});
+      return settled.saved===true?{saved:true}:{unsaved:true,cause:settled.reason||'write_conflict'};
+     });
+     if(persisted.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+     if(persisted.unsaved)return deferredExit('interrupted_refusal',isWindowBusy(persisted.cause)?'window':'conflict');
+     return finish('stop','interrupted');
+    }
     if(outcome.busy){
      const until=Date.parse(outcome.until||'')||Date.now()+1000;
      const settledBusy=await doStep('busy',()=>settleWorkflowIfOwner(env,ownId,{phase:'waiting',reason:'busy',waitingUntil:new Date(until).toISOString(),programmeRunId:pinned,series,chunksThisInstance:chunks,...ownVersion}));

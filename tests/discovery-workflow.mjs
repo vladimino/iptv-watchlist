@@ -7,10 +7,11 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 
-const records=new Map(),etags=new Map();let revision=0,puts=[];
+const records=new Map(),etags=new Map();let revision=0,puts=[],failWorkflowPuts=0;
 const bucket={
  async get(key){return records.has(key)?{etag:etags.get(key),json:async()=>structuredClone(records.get(key))}:null;},
  async put(key,value,options={}){
+  if(failWorkflowPuts>0&&key==='epg/discovery-workflow.json'){failWorkflowPuts--;return null;}
   const c=options.onlyIf;if(c?.etagDoesNotMatch==='*'&&records.has(key)||c?.etagMatches&&c.etagMatches!==etags.get(key))return null;
   records.set(key,JSON.parse(value));etags.set(key,String(++revision));puts.push(key);return {etag:etags.get(key)};
  },
@@ -1292,6 +1293,84 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  refuseWith=new Error('boom');
  const unknown=await scheduled();
  assert.equal(unknown.reason,'intent_uncertain');assert.equal(creates.length,0);
+}
+
+// AIR-744. Caps still bind an interrupted series. A replayed checkpoint does not count another attempt.
+{
+ const interrupted={stage:'paused',reason:'interrupted',remainingChunks:9,programmeRunId:GENERATION,hopId:'4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8'};
+ const planOf=input=>call('workflowPlan')({published:GENERATION,pinned:GENERATION,record:interrupted,lease:null,now:Date.now(),chunks:1,chunkLimit:20,last:null,uncertainWrites:0,used:0,...input});
+ assert.equal(planOf({}).action,'recover');
+ assert.equal(planOf({chunks:20}).reason,'instance_limit');
+ assert.equal(planOf({used:6000}).reason,'invocation_budget');
+ const prior={attempts:2,reason:'interrupted',at:iso,dueAt:iso,quarantined:false};
+ const replay=call('workflowProgressPatch')({programmeRunId:GENERATION,recovery:prior,report:{seen:['inst:1'],from:iso,checked:0}},{outcome:{summary:{discoveryReason:'interrupted'},usefulProgress:false},pinned:GENERATION,series:0,chunks:1,meter:{statements:0,batches:0},tally:{total:0},chunkKey:'inst:1',ownVersion:{},now:Date.now()});
+ assert.equal(replay.recovery.attempts,2,'a landed progress step is not counted again');
+ const fresh=call('workflowProgressPatch')({programmeRunId:GENERATION,recovery:prior,report:{seen:[],from:iso,checked:0}},{outcome:{summary:{discoveryReason:'interrupted'},usefulProgress:false},pinned:GENERATION,series:0,chunks:1,meter:{statements:0,batches:0},tally:{total:0},chunkKey:'inst:1',ownVersion:{},now:Date.now()});
+ assert.equal(fresh.recovery.attempts,3);
+ const tired=call('workflowProgressPatch')({programmeRunId:GENERATION,recovery:{attempts:4,reason:'interrupted',at:iso,dueAt:iso,quarantined:false},report:{seen:[],from:iso,checked:0}},{outcome:{summary:{discoveryReason:'interrupted'},usefulProgress:false},pinned:GENERATION,series:0,chunks:1,meter:{statements:0,batches:0},tally:{total:0},chunkKey:'inst:9',ownVersion:{},now:Date.now()});
+ assert.equal(tired.recovery.quarantined,true);
+ assert.equal(tired.reason,'recovery_exhausted');
+ const held=call('interruptedRefusalRecord')(prior,{permit:'refused',reason:'missing_secret'},Date.now());
+ assert.equal(held.hold,'missing_secret');assert.equal(held.attempts,2);
+ assert.equal(call('interruptedRefusalRecord')(held,{permit:'refused',reason:'missing_secret'},Date.now()),held);
+ const waiting=call('interruptedRefusalRecord')(prior,{permit:'refused',reason:'lease_live'},Date.now());
+ assert.equal(waiting.wait,'lease_live');assert.equal(waiting.attempts,2);assert.equal(waiting.hold,undefined);
+}
+
+// AIR-744. Stopped interrupted record, fast reconcile, due successor, one guarded chunk, useful progress on the same generation.
+{
+ seed({reason:'interrupted',remaining:9,count:3});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const stoppedId=elect(0);
+ const due=new Date(Date.now()-1000).toISOString();
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:stoppedId,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:due,chunksThisInstance:20,recovery:{attempts:1,reason:'interrupted',at:iso,dueAt:due,quarantined:false}});
+ context.advanceDiscovery=realAdvance;
+ const fast=await call('reconcileDiscoveryRecovery')(env,{now:Date.now()});
+ assert.equal(fast.started,true,'the due successor starts: '+JSON.stringify(fast));
+ assert.equal(fast.series,1,JSON.stringify(fast));
+ const before=decided();
+ const ran=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:1},step);
+ assert.ok(decided()>before,'the guarded chunk committed a decision: '+JSON.stringify(ran));
+ assert.equal(continuation().programmeRunId,GENERATION);
+ assert.notEqual(continuation().reason,'interrupted');
+ clearWorkflowAdmission();
+}
+
+// A permanent refusal is held and a lost refusal write is not treated as stored. A transient refusal waits without spending an attempt.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ const base={stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2};
+ set('epg/resolver-continuation.json',base);
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const id=elect(0);
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:{attempts:1,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false}});
+ context.advanceDiscovery=async()=>({stage:'paused',checked:0,remaining:null,discovery:{state:'paused',reason:'interrupted',nextAction:'stop',remainingChunks:9},recovery:{permit:'refused',reason:'missing_secret',cause:'missing_secret',budget:null,proof:null},diagnostic:{saved:{owned:false},interruptedRecovery:{permit:'refused',reason:'missing_secret'}}});
+ const held=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
+ assert.equal(held.reason,'interrupted',JSON.stringify(held));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,'missing_secret');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ const again=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
+ assert.equal(again.reason,'interrupted');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1,'a second refusal does not spend an attempt');
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:{attempts:1,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false}});
+ context.advanceDiscovery=async()=>({stage:'paused',checked:0,remaining:null,discovery:{state:'paused',reason:'interrupted',nextAction:'stop',remainingChunks:9},recovery:{permit:'refused',reason:'lease_live',cause:'lease_live',budget:null,proof:null},diagnostic:{saved:{owned:false}}});
+ const waited=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.wait,'lease_live');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ failWorkflowPuts=1;
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:{attempts:1,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false}});
+ const lost=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
+ assert.equal(lost.deferred,true,JSON.stringify(lost));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,undefined);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ failWorkflowPuts=0;
+ context.advanceDiscovery=realAdvance;
+ clearWorkflowAdmission();
 }
 
 console.log('Discovery workflow: retired selector ignored, delegated requests, fail-closed without Workflow admission, renewal past 12, backoff, fencing, recovery, cron reconcile and an inert binding passed');
