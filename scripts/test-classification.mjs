@@ -1833,6 +1833,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
  },
+ "prediction-identity-observation.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
+ },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
  },
