@@ -1,16 +1,18 @@
--- Schema v60: the inert carriers of a Catalog Enrichment episode (ADR 0233, Accepted; AIR-735).
+-- Schema v61: the inert carriers of a Catalog Enrichment episode (ADR 0233, Accepted; AIR-735).
 -- INERT. A deploy does not apply this file. Applying it is a separate owner GO. It writes no note, no report and no
 -- generation. reporting_baseline_gen and last_closed_gen stay NULL, so the admission gate is off. The drain does not
 -- call these statements. Nothing here is a backfill and nothing here changes an authority marker.
--- It follows a complete version 59, including the Discovery acknowledgement, and refuses anything else before it creates
--- an object. The version becomes 60 and never goes down. If another change takes 60 first, this file is renumbered at merge.
+-- It follows a complete version 60, including the repair outcome, and refuses anything else before it creates
+-- an object. The version becomes 61 and never goes down. If another change takes 61 first, this file is renumbered at merge.
 -- Identifiers and ISO-8601 UTC times only. Every GLOB pattern is far below the 50-byte D1 limit (see 0021).
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 59)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 60)
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_producer_outcome' AND sql LIKE '%n_recovered_sources%')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_producer_unit_result' AND sql LIKE '%resolved_target%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projection_run' AND sql NOT LIKE '%attempt_gen%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catalog_enrichment_tick' AND sql NOT LIKE '%emission%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_publication')
@@ -190,6 +192,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 60,
-    note = 'Schema v60: inert Catalog Enrichment episode carriers. No rows, no backfill, gate unset. Follows a complete version 59.'
-WHERE id = 1 AND version = 59;
+SET version = 61,
+    note = 'Schema v61: inert Catalog Enrichment episode carriers. No rows, no backfill, gate unset. Follows a complete version 60.'
+WHERE id = 1 AND version = 60;

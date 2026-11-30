@@ -44,7 +44,7 @@ const rest=file=>{
  assert.ok(tables(f).includes('film_identity_evidence'),'the ledger is untouched');
  assert.notEqual(run(f,M54).status,0,'a second apply is refused');assert.equal(version(f),54);
  const LATER=['identity_evidence_commit_guard','identity_evidence_commit_witness','identity_evidence_fence_pin','event_publication','watchlist_discovery_wake','watchlist_discovery_ack','watchlist_discovery_watermark','catalog_enrichment_episode_note','catalog_enrichment_episode_report'];
- assert.deepEqual(tables(migrated()).filter(name=>!LATER.includes(name)),before,'the full chain equals the applied result, apart from the tables of later migrations (0056, 0057, 0058, 0059, 0060)');
+ assert.deepEqual(tables(migrated()).filter(name=>!LATER.includes(name)),before,'the full chain equals the applied result, apart from the tables of later migrations (0056, 0057, 0058, 0059, 0060, 0061)');
 }
 // ---- 2. refusals leave the database unchanged ----
 // The parents are not needed for a row: each legacy table is seeded ALONE (foreign keys off for the seed only), so each emptiness guard is proved independently.

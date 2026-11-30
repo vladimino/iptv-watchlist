@@ -432,7 +432,10 @@ export const FILES={
  "migration-0057-event-publication.mjs": {
   "suite": "core"
  },
- "migration-0060-catalog-enrichment-episode.mjs": {
+ "migration-0060-repair-outcome.mjs": {
+  "suite": "core"
+ },
+ "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
  "letterboxd-claim-cohort-preflight-production.mjs": {
@@ -1835,6 +1838,10 @@ export const FILES={
  "prediction-work-key.mjs": {
   "suite": "core",
   "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
+ },
+ "prediction-identity-observation.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
