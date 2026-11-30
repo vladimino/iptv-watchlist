@@ -78,7 +78,8 @@ async function ensureWatchlistDiscovery(env,nowMs){
  const workflow=state.record;
  if(plan.action==='reconcile'||plan.action==='attach'){
   let confirmed;
-  try{confirmed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,now});}
+  const workflowRevision=String(state.etag||'').startsWith('d1:workflow:')?Number(String(state.etag).slice('d1:workflow:'.length)):NaN;
+  try{confirmed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,workflowRevision,now});}
   catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
   if(!confirmed?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
   return attachAdmittedInstance(env,admitted.programmeRunId,plan.series,plan.instanceId,workflow.recovery||null);

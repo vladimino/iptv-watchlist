@@ -630,6 +630,26 @@ async function workflowInstanceStatus(binding,id){
 }
 // The admission batch already stored this starting owner. Create or attach that id, then settle it.
 // A lost settle leaves the admitted record in place; it does not write the continuation again.
+function watchlistAdmittedOwner(record,continuation,programmeRunId){
+ return continuation?.programmeRunId===programmeRunId&&(continuation.reason==='watchlist_admission'||continuation.stage==='scheduled')&&record?.programmeRunId===programmeRunId&&Number.isInteger(record.series)&&record.instanceId===discoveryInstanceId(programmeRunId,record.series);
+}
+async function resumeWatchlistAdmission(env,programmeRunId,current,etag){
+ const series=current.series??0;
+ const refused={started:false,reason:'continuation_unconfirmed',programmeRunId,instanceId:current.instanceId,series};
+ let summary;
+ try{summary=typeof readHandoffSummary==='function'?await readHandoffSummary(env):null;}catch{return refused;}
+ if(!summary?.ok||summary.capture!=='capture'||!Number.isInteger(summary.captureGeneration))return refused;
+ const workflowRevision=String(etag||'').startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;
+ let confirmed;
+ try{confirmed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId,instanceId:current.instanceId,series,captureGeneration:summary.captureGeneration,workflowRevision});}
+ catch(error){
+  if(error?.code==='discovery_window')return {started:false,reason:'projector_window',windowUntil:error.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series};
+  if(error?.code==='discovery_epg_priority')return {started:false,reason:'epg_priority',windowUntil:priorityWindow(error).expiresAt,programmeRunId,instanceId:current.instanceId,series};
+  return refused;
+ }
+ if(!confirmed?.saved)return refused;
+ return attachAdmittedInstance(env,programmeRunId,series,current.instanceId,current.recovery||null);
+}
 async function attachAdmittedInstance(env,programmeRunId,series,instanceId,recovery){
  const binding=env.DISCOVERY_WORKFLOW;
  try{
@@ -789,6 +809,8 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
    const due=Date.parse(current.recovery?.dueAt||'');
    if(current.recovery?.quarantined)return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(Number.isFinite(due)&&due>Date.now())return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
+   const stored=await readContinuation(env);
+   if(watchlistAdmittedOwner(current,stored.record,programmeRunId))return resumeWatchlistAdmission(env,programmeRunId,current,state.etag);
    return createWorkflowInstance(env,programmeRunId,current.series||0,current.instanceId,state.etag,current.recovery||null,current);
   }
   return {started:false,reason:'in_progress',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -890,21 +912,13 @@ async function reconcileDiscoveryRecovery(env,options={}){
      if(!outcome&&plan.action==='noop'&&plan.reason==='stopped'&&typeof ensureWatchlistDiscovery==='function'){
       const demand=await ensureWatchlistDiscovery(env,now);
       if(demand?.started===true)outcome={...demand,fast:true};
-      else if(demand?.reason==='watchlist_unreadable')outcome={started:false,reason:'watchlist_unreadable',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId};
-      else if(demand&&demand.action!=='dormant'&&demand.action!=='idle'&&demand.reason&&demand.reason!=='handed_off'&&demand.reason!=='capture_off'&&demand.reason!=='schema_absent'&&demand.reason!=='owner_unreadable')outcome={started:false,reason:demand.reason,fast:true,...(demand.dueAt?{dueAt:demand.dueAt}:{}),programmeRunId:record.programmeRunId,instanceId:record.instanceId,series:record.series??0};
+      else if(demand&&['continuation_unconfirmed','continuation_guard','busy','projector_window','epg_priority','start_uncertain','recovery_exhausted'].includes(demand.reason))outcome={started:false,reason:demand.reason,fast:true,...(demand.dueAt?{dueAt:demand.dueAt}:{}),programmeRunId:demand.programmeRunId||record.programmeRunId,instanceId:demand.instanceId||record.instanceId,series:demand.series??record.series??0};
      }
      if(!outcome&&plan.action==='noop'){
       outcome={started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
-      if(status==='complete'||status==='errored'||status==='terminated'||status==='absent'){
-      if(typeof ensureWatchlistDiscovery==='function'){
-       const demand=await ensureWatchlistDiscovery(env,now);
-       if(demand?.started===true)outcome={...demand,fast:true};
-       else if(demand&&['continuation_unconfirmed','busy','projector_window','epg_priority','watchlist_unreadable'].includes(demand.reason))outcome={started:false,reason:demand.reason,fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId,series:record.series??0};
-      }
-      if(!outcome)delegate=true;
-     }
+      if(status==='complete'||status==='errored'||status==='terminated'||status==='absent')delegate=true;
       else if(status==='running'||status==='waiting'||status==='queued'||status==='paused')outcome={started:false,reason:'in_progress',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId,series:record.series??0};
       else outcome={started:false,reason:'instance_status_unknown',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId};
      }
