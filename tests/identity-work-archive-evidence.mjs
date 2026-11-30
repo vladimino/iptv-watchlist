@@ -1,0 +1,141 @@
+// AIR-623: the inert ADR 0234 matrix and the page read against the real ledger schema.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {archiveEvidenceDisposition, evidenceBeforeFilter} from '../src/domain/identity-work-archive-evidence.js';
+import {filterRows, pageCandidateRows} from '../src/domain/identity-work-inventory.js';
+import {MOVIE_SQL, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+
+const SHA = 'a'.repeat(64);
+const CODE = 'ab12';
+const film = (id, tmdb) => ({status: 'film', filmId: id, tmdb});
+const row = (over = {}) => ({
+ evidenceKey: 'k'.repeat(64), filmId: 'film:a', relation: 'same_work', subjectKind: 'letterboxd_short_code', subjectValue: CODE,
+ objectKind: 'tmdb_movie', objectValue: '42', polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check',
+ sourceScope: SHA, origin: 'live', scopeEvidenceKey: null, sourceOrder: null, ...over,
+});
+const map = (...pairs) => new Map(pairs);
+const decide = (over = {}) => archiveEvidenceDisposition({admission: null, evidence: [row()], archive: SHA, code: CODE, resolved: map(['film:a', film('film:a', '42')]), ...over});
+
+assert.equal(decide().film.proof, 'identity_evidence');
+const flipped = row({subjectKind: 'tmdb_movie', subjectValue: '42', objectKind: 'letterboxd_short_code', objectValue: CODE});
+assert.equal(decide({evidence: [flipped]}).film.proof, 'identity_evidence');
+for (const bad of [
+ row({sourceScope: 'b'.repeat(64)}), row({route: 'unknown'}), row({method: 'owner_statement'}), row({origin: 'reconstruction'}),
+ row({relation: 'candidate_for'}), row({objectKind: 'tmdb_tv', objectValue: '9'}),
+]) assert.equal(decide({evidence: [bad]}).reason, 'admission_unconfirmed');
+assert.equal(decide({evidence: [row({origin: 'reconstruction'})]}).coverage.reconstructedExcluded, true);
+
+const keyA = 'a'.repeat(64);
+const withdrawn = [row({evidenceKey: keyA, sourceOrder: 1}), row({polarity: 'refutes', route: 'owner_action', method: 'owner_statement', evidenceKey: 'b'.repeat(64), scopeEvidenceKey: keyA, sourceOrder: 2})];
+assert.equal(decide({evidence: withdrawn}).reason, 'admission_unconfirmed');
+const unknownOrder = [row({evidenceKey: keyA, sourceOrder: null}), row({polarity: 'refutes', route: 'owner_action', method: 'owner_statement', evidenceKey: 'b'.repeat(64), scopeEvidenceKey: keyA, sourceOrder: 2})];
+assert.equal(decide({evidence: unknownOrder}).reason, 'admission_unconfirmed');
+
+const confirmed = {filmId: 'film:stored', tmdb: '42'};
+const same = decide({admission: confirmed, resolved: map(['film:a', film('film:survivor', '42')], ['film:stored', film('film:survivor', '42')])});
+assert.equal(same.film.filmId, 'film:stored');
+assert.equal(same.regression, false);
+const otherMovie = decide({admission: confirmed, evidence: [row({objectValue: '99'})], resolved: map(['film:a', film('film:a', '99')], ['film:stored', film('film:stored', '42')])});
+assert.equal(otherMovie.reason, 'evidence_conflict');
+assert.equal(otherMovie.regression, true);
+const two = [row(), row({evidenceKey: 'c'.repeat(64), filmId: 'film:b', objectValue: '99'})];
+assert.equal(decide({admission: confirmed, evidence: two, resolved: map(['film:a', film('film:a', '42')], ['film:b', film('film:b', '99')], ['film:stored', film('film:stored', '42')])}).regression, true);
+assert.equal(decide({evidence: two, resolved: map(['film:a', film('film:a', '42')], ['film:b', film('film:b', '99')])}).regression, false);
+assert.equal(decide({admission: confirmed, evidence: []}).film.filmId, 'film:stored');
+assert.equal(decide({admission: confirmed, evidence: 'unreadable'}).film.proof, 'film_rated_admission');
+assert.equal(decide({evidence: 'unreadable'}).reason, 'evidence_unreadable');
+assert.equal(decide({admission: 'unreadable', evidence: 'unreadable'}).reason, 'admission_unreadable');
+assert.equal(decide({admission: confirmed, resolved: map(['film:a', film('film:a', '99')], ['film:stored', {status: 'unreadable'}])}).regression, false);
+assert.equal(decide({admission: confirmed, resolved: map(['film:a', film('film:a', '99')], ['film:stored', {status: 'none'}])}).film.proof, 'film_rated_admission');
+assert.equal(decide({resolved: map(['film:a', {status: 'none'}])}).reason, 'evidence_film_unresolved');
+assert.equal(decide({admission: 'unreadable', evidence: []}).reason, 'admission_unreadable');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air623-'));
+const file = path.join(root, 'ledger.sqlite');
+const names = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+const migrated = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + names.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'), encoding: 'utf8'});
+assert.equal(migrated.status, 0, migrated.stderr);
+const sql = text => {const result = sqliteSync(['-bail', file], {input: text, encoding: 'utf8'}); assert.equal(result.status, 0, result.stderr + '\n' + text);};
+const empty = '0'.repeat(64);
+sql("UPDATE film_person_baseline SET state='loading', reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared', generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1', generation=2 WHERE id=1; INSERT INTO canonical_receipt_watermark (id, marker_generation, entries, film_count, film_max_revision, person_count, person_max_revision, taken_at) VALUES (1, 2, 0, 0, 0, 0, 0, '2026-11-11T09:00:00.000Z'); INSERT INTO canonical_receipt_baseline_seal (id, film_digest, person_digest, sealed_at) VALUES (1, '" + empty + "', '" + empty + "', '2026-11-11T09:00:00.000Z')");
+const AT = '2026-11-30T00:00:00.000Z';
+const filmRow = id => `INSERT INTO film (id, contract_version, updated_at) VALUES ('${id}', 1, '${AT}')`;
+sql(filmRow('film:survivor'));
+sql(filmRow('film:other'));
+sql(filmRow('film:stored'));
+for (let hop = 1; hop <= 9; hop++) sql(filmRow('film:h' + hop));
+sql(`INSERT INTO film_redirect (from_id, to_film_id, at) VALUES ('film:old', 'film:survivor', '${AT}')`);
+sql(`INSERT INTO film_redirect (from_id, to_film_id, at) VALUES ('film:stored', 'film:survivor', '${AT}')`);
+sql(`INSERT INTO film_redirect (from_id, to_film_id, at) VALUES ('film:long', 'film:h1', '${AT}')`);
+for (let hop = 1; hop < 9; hop++) sql(`INSERT INTO film_redirect (from_id, to_film_id, at) VALUES ('film:h${hop}', 'film:h${hop + 1}', '${AT}')`);
+sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:survivor', 'tmdb', '42', 1, 0)`);
+sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:other', 'tmdb', '99', 1, 0)`);
+const evidence = ({key, filmId, subjectKind, subjectValue, objectKind, objectValue, polarity, route, method, scope, order}) => `INSERT INTO film_identity_evidence (evidence_key, film_id, subject_kind, subject_value, relation, object_kind, object_value, polarity, route, method, source_root, source_scope, scope_evidence_key, observed_at, origin, request_id, recorded_at, source_order) VALUES ('${key}', '${filmId}', '${subjectKind}', '${subjectValue}', 'same_work', '${objectKind}', '${objectValue}', '${polarity}', '${route}', '${method}', '${SHA}', '${SHA}', ${scope ? "'" + scope + "'" : 'NULL'}, '${AT}', 'live', 'req', '${AT}', ${order == null ? 'NULL' : order})`;
+const assertRow = (key, filmId, code, movie) => evidence({key, filmId, subjectKind: 'letterboxd_short_code', subjectValue: code, objectKind: 'tmdb_movie', objectValue: movie, polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check'});
+sql(assertRow('1'.repeat(64), 'film:old', CODE, '42'));
+sql(assertRow('2'.repeat(64), 'film:other', 'cd34', '99'));
+sql(assertRow('4'.repeat(64), 'film:old', 'ee56', '42'));
+sql(assertRow('5'.repeat(64), 'film:long', 'uu11', '42'));
+sql(evidence({key: '3'.repeat(64), filmId: 'film:survivor', subjectKind: 'letterboxd_short_code', subjectValue: CODE, objectKind: 'tmdb_movie', objectValue: '42', polarity: 'refutes', route: 'owner_action', method: 'owner_statement', scope: '1'.repeat(64), order: 1}));
+const env = {DB: d1Standin(file, {maxBinds: 100})};
+const page = await readArchiveEvidence(env, SHA, {codes: [CODE, 'cd34', 'ee56', 'uu11'], filmIds: ['film:stored', 'film:old', 'film:absent', 'film:long']});
+assert.equal(page.status, 'read');
+assert.equal(page.resolved.get('film:stored').filmId, 'film:survivor');
+assert.equal(page.resolved.get('film:old').filmId, 'film:survivor');
+assert.equal(page.resolved.get('film:absent').status, 'none');
+assert.equal(page.resolved.get('film:long').status, 'unreadable');
+const withdrawnLive = verdictFromRead(page, {code: CODE, admission: {filmId: 'film:stored', tmdb: '42'}});
+assert.equal(withdrawnLive.film.proof, 'film_rated_admission');
+assert.equal(withdrawnLive.regression, false);
+const other = verdictFromRead(page, {code: 'cd34', admission: {filmId: 'film:stored', tmdb: '42'}});
+assert.equal(other.reason, 'evidence_conflict');
+assert.equal(other.regression, true);
+const joined = verdictFromRead(page, {code: 'ee56', admission: null});
+assert.equal(joined.film.proof, 'identity_evidence');
+assert.equal(joined.film.filmId, 'film:survivor');
+const viaRedirect = verdictFromRead(page, {code: 'ee56', admission: {filmId: 'film:stored', tmdb: '42'}});
+assert.equal(viaRedirect.film.proof, 'film_rated_admission');
+assert.equal(viaRedirect.film.filmId, 'film:stored');
+const missing = verdictFromRead(page, {code: 'cd34', admission: {filmId: 'film:absent', tmdb: '42'}});
+assert.equal(missing.film.proof, 'film_rated_admission');
+assert.equal(missing.regression, false);
+const deep = verdictFromRead(page, {code: 'uu11', admission: {filmId: 'film:stored', tmdb: '42'}});
+assert.equal(deep.film.proof, 'film_rated_admission');
+assert.equal(deep.regression, false);
+const unread = verdictFromRead({status: 'unreadable'}, {code: CODE, admission: confirmed});
+assert.equal(unread.film.proof, 'film_rated_admission');
+assert.equal((await readArchiveEvidence(env, SHA, {codes: []})).status, 'unreadable');
+const outside = verdictFromRead(page, {code: 'not-requested', admission: null});
+assert.equal(outside.reason, 'evidence_unreadable');
+assert.equal(outside.coverage.negative, false);
+
+const manyFile = path.join(root, 'many.sqlite');
+fs.copyFileSync(file, manyFile);
+const manySql = text => {const result = sqliteSync(['-bail', manyFile], {input: text, encoding: 'utf8'}); assert.equal(result.status, 0, result.stderr);};
+manySql(assertRow('f'.repeat(64), 'film:survivor', 'zz99', '42'));
+for (let i = 0; i < 101; i++) {
+ const key = i.toString(16).padStart(64, 'e');
+ manySql(`INSERT INTO film_identity_evidence (evidence_key, film_id, subject_kind, subject_value, relation, object_kind, object_value, polarity, route, method, source_scope, observed_at, origin, reconstruction_run, reconstructed_from, request_id, recorded_at) VALUES ('${key}', 'film:survivor', 'letterboxd_short_code', 'zz99', 'same_work', 'tmdb_movie', '42', 'asserts', 'letterboxd_rated_archive', 'page_check', '${SHA}', NULL, 'reconstruction', 'run', 'row-${i}', 'req', '${AT}')`);
+}
+const extraIds = Array.from({length: 101}, (_, i) => 'film:extra' + i);
+const crowded = await readArchiveEvidence({DB: d1Standin(manyFile, {maxBinds: 100})}, SHA, {codes: ['zz99', 'cd34'], filmIds: ['film:stored', ...extraIds]});
+assert.equal(crowded.status, 'read');
+assert.equal(crowded.resolved.get('film:extra100').status, 'none');
+const hidden = verdictFromRead(crowded, {code: 'zz99', admission: null});
+assert.equal(hidden.film.proof, 'identity_evidence');
+assert.equal(hidden.film.filmId, 'film:survivor');
+assert.equal(hidden.coverage.reconstructedExcluded, true);
+assert.equal(hidden.coverage.negative, false);
+assert.equal(verdictFromRead(crowded, {code: 'cd34', admission: {filmId: 'film:stored', tmdb: '42'}}).reason, 'evidence_conflict');
+const query = {disposition: null, includeResolved: false, q: null};
+const candidates = [{key: 'a', shortCode: 'aa', disposition: 'resolved', title: null}, {key: 'b', shortCode: 'bb', disposition: 'waiting', title: null}];
+assert.deepEqual(pageCandidateRows(filterRows(candidates, query), '', 25).rows.map(row => row.shortCode), ['bb']);
+const composed = evidenceBeforeFilter({rows: candidates, verdictFor: code => code === 'aa' ? {disposition: 'needs_owner_review', reason: 'evidence_conflict', film: null} : null, query, after: '', room: 25});
+assert.deepEqual(composed.rows.map(row => row.shortCode), ['aa', 'bb']);
+assert.equal(MOVIE_SQL.includes('json_each'), true);
+assert.equal(fs.readFileSync(new URL('../src/admin/identity-work.js', import.meta.url), 'utf8').includes('identity-work-archive-evidence'), false);
+console.log('identity-work-archive-evidence: ok');

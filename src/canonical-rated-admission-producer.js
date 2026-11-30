@@ -45,6 +45,8 @@ function sameFilmUntrustedTmdb(parts,tmdb,lidFilm){
 // AIR-734: one slice classifies every retention Film from two grouped reads (typed claims, then redirect / Film / retention / revision).
 // The predicates and the order of checks are the ones resolveExistingRetentionFilm and planRetention already used per Film.
 const READ_CHUNK=40;
+// D1 rejects a compound SELECT of 12 terms (`too many terms in compound SELECT`, HTTP 400 / 7500). The same 12 ids as a VALUES list are accepted. Stay at that proven size.
+const STATE_CHUNK=12;
 const chunksOf=(list,size)=>{const out=[];for(let i=0;i<list.length;i+=size)out.push(list.slice(i,i+size));return out;};
 function retentionKeys(item){
  const spelled=typeof item?.id==='string'&&item.id.startsWith('film:')?item.id:null;
@@ -80,9 +82,9 @@ async function externalIdRows(db,items){
 }
 async function retentionStates(db,ids){
  const map=new Map();
- for(const group of chunksOf([...new Set(ids)],READ_CHUNK)){
+ for(const group of chunksOf([...new Set(ids)],STATE_CHUNK)){
   if(!group.length)continue;
-  const sql='WITH ids(id) AS (SELECT ?'+' UNION ALL SELECT ?'.repeat(group.length-1)+') SELECT ids.id AS id,(SELECT 1 FROM film_redirect WHERE from_id=ids.id) AS redirected,(SELECT id FROM film WHERE id=ids.id) AS film,(SELECT COUNT(*) FROM film_retention WHERE film_id=ids.id) AS has_row,(SELECT watchlist FROM film_retention WHERE film_id=ids.id) AS watchlist,(SELECT evidence_json FROM film_retention WHERE film_id=ids.id) AS evidence_json,(SELECT observed_at FROM film_retention WHERE film_id=ids.id) AS observed_at,(SELECT revision FROM canonical_revision WHERE kind=\'film\' AND id=ids.id) AS revision FROM ids';
+  const sql='WITH ids(id) AS (VALUES '+group.map(()=>'(?)').join(',')+') SELECT ids.id AS id,(SELECT 1 FROM film_redirect WHERE from_id=ids.id) AS redirected,(SELECT id FROM film WHERE id=ids.id) AS film,(SELECT COUNT(*) FROM film_retention WHERE film_id=ids.id) AS has_row,(SELECT watchlist FROM film_retention WHERE film_id=ids.id) AS watchlist,(SELECT evidence_json FROM film_retention WHERE film_id=ids.id) AS evidence_json,(SELECT observed_at FROM film_retention WHERE film_id=ids.id) AS observed_at,(SELECT revision FROM canonical_revision WHERE kind=\'film\' AND id=ids.id) AS revision FROM ids';
   for(const row of await many(db,sql,group))map.set(row.id,row);
  }
  return map;

@@ -1048,7 +1048,11 @@ async function ratingsFilmLabels(env,ids){
  return out;
 }
 const eventTitles=report=>new Map((report?.films||[]).map(f=>[String(f.id),f.title]));
-function removalEventKey(event){return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
+function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
+async function finishPublication(env,event){if(Number(event?.pub)!==2)return;if(typeof indexPublishedEvent!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}await indexPublishedEvent(env,event);}
+function admitJournalEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
+function freezeJournalEvent(env,prior,built){if(prior)return Number(prior.pub)===2?{...built,pub:2}:built;return admitJournalEvent(env,built);}
+async function eventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2)return true;if(typeof publicationReady!=='function'||typeof payloadAgrees!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}if(!payloadAgrees(payload,event))return false;return publicationReady(env,payload);}
 function mergeRemovalEvent(stored,incoming){
  if(stored?.type!=='watchlist'||stored.id!==incoming.id||!Array.isArray(incoming.removed))return incoming;
  const previous=new Map((stored.removed||[]).map(film=>[String(film.id),film]));
@@ -1089,7 +1093,7 @@ async function enrichRecentRemovalRatings(env,ratings,observedAt){
    if(!stored||String(stored.id)!==row.id||String(stored.type)!==row.type){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
    const next=withRemovalRatings(stored,source,observedAt);
    if(!next)continue;
-   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
+   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'||error?.code==='event_publication_identity'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
   }
  }catch{}
 }
@@ -1137,36 +1141,54 @@ function removalExpectedIdentity(key){
 function sameRemovalIdentity(event,expected){return !!event&&String(event.id)===expected.id&&String(event.type)===expected.type;}
 async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
- if(event?.type!=='watchlist'){await saveJSON(env,key,event);return;}
+ if(event?.type!=='watchlist'){
+  if(Number(event?.pub)===2){
+   if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+   await commitPublishedPayload(env,event);return;
+  }
+  await saveJSON(env,key,event);return;
+ }
+ const pubFamily=/^events\/pub\//.test(String(key));
+ if(pubFamily!==(Number(event?.pub)===2)){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
+ if(Number(event?.pub)===2&&(typeof acceptPublication!=='function'||typeof eventObjectKey!=='function'||eventObjectKey(event)!==key)){const error=new Error(typeof acceptPublication!=='function'?'event_publication_unavailable':'event_publication_identity');error.code=error.message;throw error;}
  for(let attempt=0;attempt<5;attempt++){
   const object=await env.BUCKET.get(key);
   if(expected&&!object){const error=new Error('event_missing');error.code='event_missing';throw error;}
   let stored=null;
-  if(expected){
-   try{stored=await object.json();}catch{const error=new Error('event_identity');error.code='event_identity';throw error;}
-   if(!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
-  }else if(object) stored=await object.json();
+  if(object){
+   try{stored=await object.json();}catch(error){if(Number(event?.pub)!==2)throw error;const wrapped=new Error('event_payload_unreadable');wrapped.code='event_payload_unreadable';throw wrapped;}
+   if(expected&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
+   if(expected&&pubFamily!==(Number(stored?.pub)===2)){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
+   if(Number(event?.pub)===2){await acceptPublication(env,event,stored);event={...event,at:stored.at,pub:2};}
+  }else if(Number(event?.pub)===2)await acceptPublication(env,event,null);
   const next=stored?mergeRemovalEvent(stored,event):event;
   if(expected&&!sameRemovalIdentity(next,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
   const saved=await env.BUCKET.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});
-  if(saved!==null)return next;
+  if(saved!==null){await finishPublication(env,next);return next;}
  }
  throw new Error('Watchlist event changed during write');
 }
 // AIR-361: a `ratings` event is immutable and its id is the runId: a second put of the same run finds the key and keeps the first.
-async function writeRatingsEvent(env,event){const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
+async function writeRatingsEvent(env,event){if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
 // AIR-410: a `discovery` event is immutable and its id is the tick id: a second put of the same tick finds the key and keeps the first.
 // One Discovery event per generation and hour (ADR 0118): the put is create-only, so a repeat keeps the first. The only replacements allowed are of a REPORT (`kind` `hour`)
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
 async function writeDiscoveryEvent(env,event){
+ const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
+ event=hourAdmitted?{...event,pub:2}:{...event};
+ if(!hourAdmitted)delete event.pub;
+ if(Number(event?.pub)===2){
+  if(typeof commitPublishedPayload!=='function')return 'failed';
+  try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch{return 'failed';}
+ }
  const key=removalEventKey(event),httpMetadata={contentType:'application/json'};
  const saved=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagDoesNotMatch:'*'}});
- if(saved!==null)return 'written';
- if(event?.kind!=='hour')return 'exists';
- const current=await env.BUCKET.get(key);
- if(!current)return 'failed';
- let stored=null;try{stored=await current.json();}catch{stored=null;}
+ const current=saved!==null?null:await env.BUCKET.get(key);
+ let stored=null;
+ if(current){try{stored=await current.json();}catch{return 'failed';}}
+ if(saved===null&&(!stored||String(stored.id)!==String(event.id)||String(stored.type)!==String(event.type)))return 'failed';
+ if(saved!==null||event?.kind!=='hour')return saved!==null?'written':'exists';
  if(stored?.kind!=='report_failed'&&!(stored?.provisional===true&&event.provisional!==true))return 'exists';
  const replaced=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagMatches:current.etag}});
  return replaced!==null?'written':'failed';
@@ -1261,7 +1283,7 @@ async function setStarted(env,body){
   // year is the neutral placeholder or null, never a value of an earlier R2 event.
   const reassigned=!body.started&&found&&last&&last.id===body.id&&last.tmdb!=null&&String(last.tmdb)!==String(found.tmdb);
   const named=found&&!reassigned?{id:body.id,title:found.title||'Фильм',year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
-  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null}};
+  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null},...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   if(!d1){
    // An R2 object write has no compare-and-swap: the marker is read once more right before it, so a request admitted before an import hold or the activation answers 503 instead of writing.
    const again=await startedAuthority(env);
@@ -1602,7 +1624,7 @@ async function prepareEpgCompletion(env,run,report){
  const legacyEpg=!!base&&!!await loadJSON(env,removalEventKey({at:report.updatedAt,id:base.id}));
  if(!run.completedAt&&!legacyEpg){
   run.completedAt=new Date().toISOString();
-  if(base)run.epgEventPending={...(base.at===report.updatedAt?base:epgEvent(report,base.id)),at:run.completedAt};
+  if(base){const rebuilt=base.at===report.updatedAt?base:epgEvent(report,base.id);run.epgEventPending={...rebuilt,at:run.completedAt,...(Number(base.pub)===2?{pub:2}:{})};}
  }
  await stampWatchlistCompletion(env,run);
 }
@@ -1614,7 +1636,7 @@ async function stampWatchlistCompletion(env,run){
  if(!event||!run.completedAt||run.watchlistEventFixed)return;
  const currentKey=Number.isFinite(Date.parse(event.at))?removalEventKey(event):null;
  const anchored=!!currentKey&&removalRefItems(run.removalRefs).some(item=>item.ref?.eventKey===currentKey);
- if(anchored||currentKey&&await loadJSON(env,currentKey)){run.watchlistEventFixed=true;return;}
+ if(anchored||currentKey&&await eventDelivered(env,event)){run.watchlistEventFixed=true;return;}
  event.at=run.completedAt;
  const films=Array.isArray(run.watchlistRemovalFilms)?run.watchlistRemovalFilms.filter(film=>film&&film.id):[];
  if(films.length){
@@ -1630,7 +1652,7 @@ async function stampWatchlistCompletion(env,run){
 async function watchlistEventStored(env,run){
  const event=(run?.events||[]).find(item=>item?.type==='watchlist');
  if(!event||!Number.isFinite(Date.parse(event.at)))return true;
- return !!(await loadJSON(env,removalEventKey(event)));
+ return eventDelivered(env,event);
 }
 async function watchlistEventOwed(env,run){
  if(run?.watchlistEventPending)return true;
@@ -1643,7 +1665,7 @@ async function flushWatchlistEvent(env,run){
  const index=(run.events||[]).findIndex(item=>item?.type==='watchlist');
  if(index<0||!Number.isFinite(Date.parse(run.events[index].at)))return false;
  try{
-  const event=run.events[index],key=removalEventKey(event),existing=await loadJSON(env,key);
+  const event=run.events[index],existing=await eventDelivered(env,event);
   const started=Date.now(),probe=await storedRemovalRatings(env,event),ms=Date.now()-started;
   if(!(existing&&probe.event===event)){
    await writeEvent(env,probe.event);
@@ -2768,7 +2790,7 @@ async function epgSync(env,run){
  // before the pointer moved) rebuilds them. A watchlist event that reports removals keeps its key: the removal hand-over (pending
  // on the run, or already in the removal queue) references it, and a rescan yields the same delta. Nothing is written to the journal here; finishSync writes the events after the publication.
  const supersededEpg=run.events?.find(item=>item?.type==='epg');
- if(run.watchlistSnapshot&&(!run.events||supersededEpg?.at!==report.updatedAt)){run.events=[epgEvent(report,run.runId+'-epg')];delete run.watchlistRemovalFilms;delete run.removalRefs;await saveJSON(env,'sync.json',run);}else if(!run.events||supersededEpg?.at!==report.updatedAt){const priorWatch=run.events?.find(item=>item?.type==='watchlist'),priorKey=priorWatch&&Number.isFinite(Date.parse(priorWatch.at))?removalEventKey(priorWatch):null,anchored=!!priorKey&&removalRefItems(run.removalRefs).some(item=>item.ref?.eventKey===priorKey);const before=await loadJSON(env,'watchlist.json');const fresh=watchlistEvent(before,nextWatchlist,previous,report,run.runId+'-watchlist');run.events=[anchored?priorWatch:fresh,epgEvent(report,run.runId+'-epg')];if(!anchored){const removed=new Set((fresh.removed||[]).map(film=>String(film.id)));const films=(before?.films||[]).filter(film=>removed.has(String(film.id))).map(removalLookupFilm).filter(Boolean);if(films.length)run.watchlistRemovalFilms=films;else delete run.watchlistRemovalFilms;const own='-'+run.runId+'-watchlist.json';const prior=removalRefItems(run.removalRefs).filter(item=>!String(item.ref?.eventKey||'').endsWith(own));if(prior.length)run.removalRefs=storedRemovalRefs(prior);else delete run.removalRefs;delete run.watchlistEventFixed;}await saveJSON(env,'sync.json',run);}
+ if(run.watchlistSnapshot&&(!run.events||supersededEpg?.at!==report.updatedAt)){run.events=[freezeJournalEvent(env,supersededEpg,epgEvent(report,run.runId+'-epg'))];delete run.watchlistRemovalFilms;delete run.removalRefs;await saveJSON(env,'sync.json',run);}else if(!run.events||supersededEpg?.at!==report.updatedAt){const priorWatch=run.events?.find(item=>item?.type==='watchlist'),priorKey=priorWatch&&Number.isFinite(Date.parse(priorWatch.at))?removalEventKey(priorWatch):null,anchored=!!priorKey&&removalRefItems(run.removalRefs).some(item=>item.ref?.eventKey===priorKey);const before=await loadJSON(env,'watchlist.json');const fresh=freezeJournalEvent(env,priorWatch,watchlistEvent(before,nextWatchlist,previous,report,run.runId+'-watchlist'));run.events=[anchored?priorWatch:fresh,freezeJournalEvent(env,supersededEpg,epgEvent(report,run.runId+'-epg'))];if(!anchored){const removed=new Set((fresh.removed||[]).map(film=>String(film.id)));const films=(before?.films||[]).filter(film=>removed.has(String(film.id))).map(removalLookupFilm).filter(Boolean);if(films.length)run.watchlistRemovalFilms=films;else delete run.watchlistRemovalFilms;const ownId=run.runId+'-watchlist',ownKey=key=>key==='events/pub/'+ownId+'.json'||key.endsWith('-'+ownId+'.json');const prior=removalRefItems(run.removalRefs).filter(item=>!ownKey(String(item.ref?.eventKey||'')));if(prior.length)run.removalRefs=storedRemovalRefs(prior);else delete run.removalRefs;delete run.watchlistEventFixed;}await saveJSON(env,'sync.json',run);}
  if(gate.active&&await flushRemovalHandover(env,run))await saveJSON(env,'sync.json',run);
  previous=null;
  const liveCatalog=typeof PublishedEpg!=='undefined'?await PublishedEpg.currentGeneration(env):null;

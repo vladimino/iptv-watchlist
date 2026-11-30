@@ -13,6 +13,8 @@ GitHub `main` is the canonical code source. Cloudflare is the production runtime
 
 The GitHub environment `Cloudflare Prod` identifies deployment credentials. It does not authorize a data restore or a schedule change.
 
+`EVENTS_PUBLICATION` ([ADR 0230](../adr/0230-events-publication-index-in-d1.md), [AIR-716](https://trello.com/c/Y5KMzQrh)) is unset by a deploy. Absent is off: new Events stay on the legacy key. Applying migration `0057` and turning the flag on are separate owner operations. A rollback of this code does not delete publication rows, payload objects or a `pub_mode` already stored.
+
 ## Data cutover (19 October 2026)
 
 Cutover base SHA: `58737738275fca182afd8afbdd035870db63315e`.
