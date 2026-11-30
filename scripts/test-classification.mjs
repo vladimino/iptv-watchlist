@@ -1852,6 +1852,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
  },
+ "prediction-identity-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2b: dormant identity and holder read binding. No coverage, runner call or commit fence."
+ },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
  },
