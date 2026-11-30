@@ -51,3 +51,31 @@ Code rollback leaves written claims in place. A claim written by mistake is corr
 ## Follow-ups
 
 Owner decision recorded above; the L3 plan and the backfill under [AIR-559](https://trello.com/c/733sRAxu); activation of the producer call sites; the owner's repeat acceptance of Started marks under [AIR-549](https://trello.com/c/BgwRv3uw).
+
+## Amendment (Proposed, AIR-624): the claim planner also reads ledger `restricts` rows
+
+**Status of this amendment:** Proposed. It is not in force. Decisions 1–6 above stay as accepted. Accepting this amendment does not authorize the reader switch, a claim write, a migration, a flag or a production run.
+
+**Problem.** [ADR 0213](0213-film-identity-evidence-ledger.md) decision 8 names this planner as a later reader: it may also read `restricts` rows. [ADR 0215](0215-identity-evidence-full-model.md) section 8 states the rules every such amendment follows. Today `planLetterboxdClaim` decides only from Ratings marks, canonical claims and the retirement ledger. A `restricts` or `refutes` row cannot stop a `pass`, and nothing in this record says how a row may or may not lift that block.
+
+**Decision (proposed).** `planLetterboxdClaim` keeps every proof in decision 2, including the authoritative Ratings marks (`identity`, `inferredPairs`) and the rule that an inferred or unverified Ratings link is `not_proved`. The ledger is an additional refusal, never a substitute for those marks and never a positive proof. Removing the Ratings marks is a later owner decision (the approved switch), not this amendment.
+
+The planner asks one question: the normalized `same_work` of `letterboxd:<lid>` and `tmdb:<n>`. It does not retarget that proposition through `film_redirect`. The read is a bounded indexed select. It writes nothing ([ADR 0107](0107-get-head-read-side-effect-boundary.md)).
+
+Classification, applied only after decision 2 would otherwise allow the candidate to proceed, and also when decision 2 already refuses (a ledger reason is then additional, never an upgrade to `pass`):
+
+1. **`restricts`.** A `restricts` row of that proposition blocks proof use. The block lifts only when an in-force `owner_statement` or a verified method (`page_check`, `tmdb_detail_check`, `alias_bridge`) **asserts** the same proposition. While the block stands, the verdict is `not_proved`, reason `identity_evidence_restricted`. A `restricts` row is not a `conflict`.
+2. **What never lifts the block.** A reconstructed row (`origin = reconstruction`) is not an assert that lifts it, whatever its method. A row with a null `source_root` is not one either. Two rows that share a `source_root` are one source, not two. An unknown `source_scope` ranks with `title_only` and is not a verified method. `title_year_search` and `title_only` never lift the block.
+3. **`refutes`.** An in-force `refutes` of the proposition, from `owner_action` or from a verified contradiction, makes the verdict `conflict`, reason `identity_evidence_refuted`. A scoped withdrawal (`scope_evidence_key`) removes only the row it names. Owner rows are ordered by `source_order`, not by `seq`. An unknown order between owner rows that disagree is unresolved: `not_proved`, reason `identity_evidence_unresolved`, never `pass` and never `conflict`.
+4. **Absence.** No row for that proposition adds no refusal and is not proof. It means no qualifying ledger evidence is recorded for the key. It does not mean the pair was checked, and it does not replace a Ratings refusal.
+5. **Write-time fence.** The same classification is applied again inside the existing fenced claim batch (decision 2a). A ledger change between the plan and the commit ends the receipt as a moved source, with the verdict of this classification. No new table, column, receipt kind or writer.
+
+**Not decided.** Any claim write, reader activation, or natural production readback. Those stay behind a separate implementation GO after this amendment is Accepted, and behind a fresh read that the writers of the routes being read are `on` and that history the reader relies on has its matching import. No change to `started_mark` or to the Started route.
+
+**Tests the implementation card must show, offline, on `planLetterboxdClaim`:** a `restricts` row with no qualifying assert refuses a candidate decision 2 would pass; one qualifying live assert lifts that block and the Ratings marks still have to pass; a reconstructed assert does not lift it; a null root does not; two rows of one root count once; a `refutes` is `conflict`; a scoped withdrawal restores the row it names only; disagreeing owner rows with an unknown `source_order` are `identity_evidence_unresolved`; absence of a ledger row leaves the decision 2 verdict unchanged; a ledger change between plan and commit writes no claim.
+
+**Consequences.** A pair that the Ratings marks would accept can become `not_proved` or `conflict` because of a ledger row. The opposite does not happen: the ledger cannot create a `pass`. Rollback of the later reader change is a code rollback; claims already written stay.
+
+**Selected option and decision date:** pending the Product Owner. **Approval source:** not yet recorded.
+
+**Evidence used to draft, not a live readback.** Dated records of 29 Nov 2026: [E2a/E2c activation](../evidence/identity-evidence/air-704-e2a-e2c-activation-2026-11-29.md), [E2b activation](../evidence/identity-evidence/air-705-e2b-activation-2026-11-29.md), [family (a) import](../evidence/identity-evidence/air-621-e3a-import-2026-11-29.md). Those records are not a current writer-state claim.
