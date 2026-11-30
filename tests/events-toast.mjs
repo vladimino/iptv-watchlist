@@ -235,7 +235,7 @@ assert.equal(renders, before);
 {
   const indexed = (id, seq, at) => ev(id, at, 'epg', {seq, occurredAt: new Date(at - 3600000).toISOString()});
   requests.length = 0;
-  assert.equal(await refresh({events: [indexed('s2', 2, 300000), indexed('s1', 1, 200000)], cursor: 'm', head: {seq: 2}}), true);
+  assert.equal(await refresh({events: [indexed('s2', 2, 300000), indexed('s1', 1, 200000), ev('e', 10000)], cursor: 'm', head: {seq: 2}}), true);
   assert.equal(ready(), true); assert.equal(watermark(), 2);
   assert.equal(region.children.length, 0, 'indexed archive is not toasted at baseline');
   assert.equal(requests.length, 1);
@@ -272,7 +272,6 @@ assert.equal(renders, before);
 // Opaque cursor 400 drops the merged cursor and toastPending, then reloads the first page once.
 {
   ctx.eventCursor = 'legacy-bucket'; ctx.loadedEvents.clear(); ctx.loadedEvents.set('old', ev('old', 1));
-  ctx.api.gaps.push('legacy-bucket');
   requests.length = 0;
   script = [{ok: false, status: 400}, {events: [ev('fresh', 700000)], cursor: null, head: {seq: watermark()}}];
   ctx.fetch = ctx.fetch;
@@ -282,6 +281,7 @@ assert.equal(renders, before);
   assert.equal(ctx.eventCursor, null);
   assert.deepEqual(pending(), []);
   assert.ok(ctx.loadedEvents.has('fresh'));
+  assert.ok(!ctx.loadedEvents.has('old'), 'a failed cursor does not keep the old page once the new first page is proven');
   assert.deepEqual(requests, ['/api/events?cursor=legacy-bucket', '/api/events']);
   ctx.fetch = orig;
   advance(10000);

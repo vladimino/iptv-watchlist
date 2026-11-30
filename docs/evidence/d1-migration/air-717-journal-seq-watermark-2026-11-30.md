@@ -10,4 +10,4 @@
 
 ## Limit
 
-Natural production acceptance (a delayed event on the live journal, toast catch-up after schema 0057) stays on the rollout card. This run did not apply a migration or open a browser against production.
+Natural production acceptance stays on the rollout card. No migration was applied. A local Chromium (desktop 1280×800 and mobile 390×844, headless) rendered the real `app.js` against a fixture GET: the compact list showed the 13:00 publication title and «Произошло: 29 нояб. 2026 г., 12:26»; the `/events` list with the type filter hid the watchlist row. The dump was taken while a following `400` recovery request was still in flight (`aria-busy`), so that browser pass does not by itself prove the recovered cursor. That path is covered by `tests/events-cursor-reset.mjs`.

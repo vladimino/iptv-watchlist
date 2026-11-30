@@ -3195,7 +3195,7 @@ async function toastScan(events,cursor,budget,signal,skipIndexed){
   if(budget.left<=0)return {events:found,pending:cursor};
   budget.left--;
   const response=await fetch('/api/events?cursor='+encodeURIComponent(cursor),signal?{signal}:undefined);
-  if(response.status===400)return {events:found,pending:null};
+  if(response.status===400)return {events:found,pending:null,rejected:true};
   if(!response.ok)throw new Error();
   const next=await response.json();
   if(!next||!Array.isArray(next.events))throw new Error();
@@ -3229,15 +3229,21 @@ async function toastCatchUp(head,budget,signal){
 async function toastPlan(data,more,signal){
  const head=publicationHead(data);
  if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:null};
- const budget={left:TOAST_GAP_MAX_PAGES-1},events=[],pending=[];
+ const budget={left:TOAST_GAP_MAX_PAGES-1},events=[],pending=[],followed=new Set();
  const indexActive=head!==null||toastSeqReady;
  const legacy=indexActive?data.events.filter(event=>!Number.isInteger(event?.seq)):data.events;
- const noSeen=data.cursor&&legacy.length&&!legacy.some(e=>validToastEvent(e)&&toastSeen.has(e.id));
- if(noSeen){const scan=await toastScan(legacy,data.cursor,budget,signal,indexActive);events.push(...scan.events);if(scan.pending)pending.push(scan.pending);}
+ const pageSeen=data.events.some(event=>validToastEvent(event)&&toastSeen.has(event.id));
+ const keep=(scan,follow)=>{
+  events.push(...scan.events);
+  if(follow)followed.add(follow);
+  if(scan.rejected){if(data.cursor&&!pageSeen&&!followed.has(data.cursor))pending.push(data.cursor);}
+  else if(scan.pending)pending.push(scan.pending);
+ };
+ if(data.cursor&&!pageSeen)keep(await toastScan(legacy,data.cursor,budget,signal,indexActive),data.cursor);
  else events.push(...legacy);
  for(const cursor of toastPending){
-  const scan=await toastScan([],cursor,budget,signal,indexActive);
-  events.push(...scan.events);if(scan.pending)pending.push(scan.pending);
+  if(followed.has(cursor))continue;
+  keep(await toastScan([],cursor,budget,signal,indexActive),cursor);
  }
  if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,seqReady:true,seq:head,archiveThrough:head};
  if(head!==null&&toastSeqReady){
@@ -3261,8 +3267,15 @@ function noteEventsForToasts(events,archiveThrough=null){
  toastQueue.push(...fresh);
  if(fresh.length)pumpToasts();
 }
+let eventResetting=false;
+function snapshotEvents(){return {cursor:eventCursor,events:[...loadedEvents.values()],pending:[...toastPending],seen:new Set(eventPaging.seen),stuck:eventPaging.stuck,error:eventPaging.error};}
+function restoreEvents(saved){
+ eventCursor=saved.cursor;loadedEvents.clear();
+ for(const event of saved.events)loadedEvents.set(event.id,event);
+ toastPending=saved.pending;eventPaging.seen=saved.seen;eventPaging.stuck=saved.stuck;eventPaging.error=saved.error;
+}
 async function loadEvents(more=false,options={}){
- if(eventLoading)return 'busy';
+ if((eventLoading||eventResetting)&&!options.duringReset)return 'busy';
  eventLoading=true;
  const cursor=more&&eventCursor?eventCursor:null;
  if(more){eventLoadingMore=true;eventPaging.error=null;}
@@ -3271,9 +3284,13 @@ async function loadEvents(more=false,options={}){
  try{
   const response=await fetch('/api/events'+(cursor?'?cursor='+encodeURIComponent(cursor):''),options.signal?{signal:options.signal}:undefined);
   if(response.status===400&&cursor&&!options.cursorReset){
-   eventCursor=null;toastPending=[];loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();
-   eventLoading=false;
-   return loadEvents(false,{...options,cursorReset:true});
+   const saved=snapshotEvents();
+   eventResetting=true;eventLoading=false;
+   let recovered=false;
+   try{recovered=await loadEvents(false,{quiet:true,auto:true,cursorReset:true,replaceCursor:true,duringReset:true})===true;}finally{eventResetting=false;}
+   if(!recovered){restoreEvents(saved);renderActivity();return false;}
+   if(eventsScreen&&eventFilterActive()){cancelEventSearch();await startEventSearch();}
+   return true;
   }
   if(!response.ok)throw new Error();
   const data=await response.json();
@@ -3284,8 +3301,9 @@ async function loadEvents(more=false,options={}){
   // tab, a busy hour). Merging it would leave the events between the new page and the old list in no page the cursor will ever visit, so the list restarts from
   // the fresh page and the cursor, with a fresh prefetch budget and a fresh type search (an `exhausted` one described the old cursor); older events come back by scrolling, each exactly once.
   if(!more&&loadedEvents.size>0&&data.cursor&&!data.events.some(event=>loadedEvents.has(event.id))){loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();}
-  const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
-  if(more){for(const event of data.events)loadedEvents.set(event.id,event);}
+  const keepCursor=!options.replaceCursor&&!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
+  if(options.replaceCursor){loadedEvents.clear();for(const event of data.events)loadedEvents.set(event.id,event);eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();}
+  else if(more){for(const event of data.events)loadedEvents.set(event.id,event);}
   else{
    const seenIds=new Set(data.events.map(event=>event.id)),older=[...loadedEvents.values()].filter(event=>!seenIds.has(event.id));
    loadedEvents.clear();
