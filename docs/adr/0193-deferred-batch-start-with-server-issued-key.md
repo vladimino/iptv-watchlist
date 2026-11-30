@@ -1,6 +1,10 @@
 # ADR 0193: A Scheduled Task starts a prediction run with a server-issued key and a fast receipt; the heavy preparation runs in a Cloudflare Workflow and is read back as an immutable manifest
 
-**Status:** Proposed (the target direction is approved by the Product Owner in the AIR-573 handoff of 2026-11-21; the concrete choices below await review and acceptance)  
+**Status:** Proposed. This record was merged on 21 November 2026 while still Proposed ([PR #872](https://github.com/vladimino/iptv-watchlist/pull/872)). That merge is a historical governance defect: the ADR merge gate required an ADR-specific owner disposition before merge. [AIR-547](https://trello.com/c/99faXisC) prepares the disposition below and does not accept this ADR. The status stays Proposed until the Delivery Controller records a direct owner decision, the actual acceptance date and a durable approval source in this file and in the registry. Adding the correction to the AIR-547 scope is not that decision and is not backdated.
+
+**Prepared disposition (not applied):** Accept this ADR for the create-only attempt and outcome records under `enrichment/batch-start/`, which are not a second prediction authority. Keep the partial supersession already stated: [ADR 0195](0195-scheduled-task-id-as-run-owner-label.md) remains the protocol of the four Tasks, and [ADR 0210](0210-prediction-no-progress-verdict-survives-live-runs.md) still extends decision 9. Do not restore the deferred Workflow start as the recommended Tasks protocol. Do not change runtime, Tasks or storage as part of the status correction.
+
+**Direction already on record:** the target direction is approved by the Product Owner in the AIR-573 handoff of 2026-11-21; the concrete choices below were implemented and still await the disposition above.
 **Original decision date:** 2026-11-21 (direction); the concrete design is recorded with the implementation PR  
 **Recorded at:** 2026-11-21  
 **Approval source:** The Product Owner's handoff comment on [AIR-573](https://trello.com/c/4pD66DLd#comment-6b01d7b358e86c3c2baa6752), 2026-11-21 17:41 UTC: approved a fast asynchronous start with a server-side idempotency key and a later readback of the prepared manifest, replacing the long synchronous start for Scheduled Tasks, with all four existing Tasks moved together after delivery.  
