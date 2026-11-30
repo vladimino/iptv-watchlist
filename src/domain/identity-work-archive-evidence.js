@@ -19,8 +19,8 @@ function shape(row, archive, code) {
 
 // A scoped refutes names the asserts by evidence key, whatever route wrote the refutes.
 // source_order is comparable only when both sides have one. A page check has none, so the withdrawal stays unresolved: it neither confirms nor contradicts.
-function withdrawn(row, refutes) {
-  const hits = refutes.filter(item => item && item.polarity === 'refutes' && item.scopeEvidenceKey === row.evidenceKey);
+function withdrawn(row, refutesByKey) {
+  const hits = refutesByKey.get(row.evidenceKey) || [];
   if (!hits.length) return 'no';
   if (row.sourceOrder == null || hits.some(item => item.sourceOrder == null)) return 'unresolved';
   return hits.some(item => item.sourceOrder > row.sourceOrder) ? 'yes' : 'no';
@@ -46,12 +46,19 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
     return {disposition: 'waiting', reason: 'evidence_unreadable', film: null, coverage, regression: false};
   }
   const rows = Array.isArray(evidence) ? evidence : [];
-  for (const row of rows) if (row && row.origin === 'reconstruction' && row.route === 'letterboxd_rated_archive' && row.sourceScope === archive && shortOf(row) === code) coverage.reconstructedExcluded = true;
+  const refutesByKey = new Map();
+  for (const row of rows) {
+    if (row && row.origin === 'reconstruction' && row.route === 'letterboxd_rated_archive' && row.sourceScope === archive && shortOf(row) === code) coverage.reconstructedExcluded = true;
+    if (row && row.polarity === 'refutes' && row.scopeEvidenceKey) {
+      const list = refutesByKey.get(row.scopeEvidenceKey) || [];
+      list.push(row);
+      refutesByKey.set(row.scopeEvidenceKey, list);
+    }
+  }
   const asserts = rows.filter(row => shape(row, archive, code));
-  const refutes = rows.filter(row => row && row.polarity === 'refutes' && row.scopeEvidenceKey);
   const links = new Map();
   for (const row of asserts) {
-    const state = withdrawn(row, refutes);
+    const state = withdrawn(row, refutesByKey);
     if (state === 'yes' || state === 'unresolved') continue;
     const link = linkOf(row, resolved);
     if (link === 'unreadable') {coverage.redirectUnreadable = true; continue;}
@@ -79,14 +86,24 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
   return {disposition: 'needs_owner_review', reason: 'admission_unconfirmed', film: null, coverage, regression: false};
 }
 
+// A verdict rewrites a verified candidate only. Removed, retryable, waiting and every other state keep their
+// admission-only disposition, reason and film. Agreement keeps the stored admission proof and the source reason.
+const EVIDENCE_OUTCOME = new Set(['evidence_conflict', 'evidence_film_unresolved']);
+
+function applyVerifiedVerdict(row, verdict) {
+  if (!verdict) return row;
+  const newProof = verdict.film?.proof === 'identity_evidence';
+  if (verdict.regression === true || newProof || EVIDENCE_OUTCOME.has(verdict.reason)) {
+    return {...row, disposition: verdict.disposition, reason: verdict.reason, film: verdict.film};
+  }
+  return row;
+}
+
 // Activation contract, not the live route. The route filters and then slices, so a response page never contains a row
 // the admission-only filter already dropped. Evidence has to be applied to every candidate of the archive document
-// before that filter, or a regression of a previously resolved row stays off the page.
+// before that filter, or a regression of a previously resolved row stays off the page. The cursor is the last short
+// code actually served, so the next round continues after that code.
 export function evidenceBeforeFilter({rows, verdictFor, query, after, room}) {
-  const decided = rows.map(row => {
-    const verdict = verdictFor(row.shortCode);
-    if (!verdict) return row;
-    return {...row, disposition: verdict.disposition, reason: verdict.reason ?? row.reason, film: verdict.film};
-  });
+  const decided = rows.map(row => row?.status === 'verified' ? applyVerifiedVerdict(row, verdictFor(row.shortCode)) : row);
   return pageCandidateRows(filterRows(decided, query), after, room);
 }
