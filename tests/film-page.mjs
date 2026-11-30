@@ -408,4 +408,9 @@ assert.match(query('#film-screen-score').innerHTML,/Оценка неизвес�
 assert.match(query('#film-screen-score').innerHTML,/Прогноз неизвестен/);
 assert.match(query('#film-screen-availability').innerHTML,/Показы неизвестны/);
 assert.doesNotMatch(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
+run(`catalogFilmReads.set('78',{state:'found',film:{id:'tmdb_78',tmdbId:'78',canonicalIdentity:'tmdb:78',title:'Без секций',directors:[],actors:[],factsUnproved:true,showsUnknown:true,aggregate:{contract:'film-aggregate/v1',identity:{verdict:'conflict',reason:'conflict'}}},programmeRunId:null,at:Date.now()});films=[];findsSource.films=[];programmeReady=true;filmScreen='tmdb_78';renderFilmShell()`);
+assert.match(query('#film-screen-score').innerHTML,/Оценка неизвестна/);
+assert.match(query('#film-screen-score').innerHTML,/Прогноз неизвестен/);
+assert.doesNotMatch(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
+assert.doesNotMatch(query('#film-screen-score').innerHTML,/Прогноз ещё не готов/);
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

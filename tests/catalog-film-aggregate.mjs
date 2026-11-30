@@ -24,18 +24,32 @@ assert.deepEqual(partial.directors,[{id:'tmdb_director/1',name:'Dir'}]);
 assert.deepEqual(partial.actors,[{id:'tmdb_actor/2',name:'Act'}]);
 assert.equal(partial.creditsPartial,undefined);
 
+const sameDisplay={probability4Plus:0.8,confidence:'high',matchSignals:['a'],mainRisk:null,moodIds:[]};
 const otherAlias=applyProvedFacts(page(),embedAggregate(found({
  personal:{status:'present',fields:{watched:{status:'present',value:true},rating:{status:'present',value:4.5}}},
- predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,tasteProfileVersion:3,display:{probability4Plus:0.8,confidence:'high',matchSignals:['a']}},{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:3,display:{probability4Plus:0.8,confidence:'high'}}]},
+ predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,tasteProfileVersion:3,fingerprintHash:'f',display:{...sameDisplay}},{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:3,fingerprintHash:'f',display:{...sameDisplay}}]},
  availability:{status:'present',token:{programmeRunId:'run-new',generation:2},current:[{storageId:'l5',channelId:'c9',channel:'Nine',startMs:50,endMs:80,epgTitle:'Later'}]},
-})));
+})),{profile:{version:1},freshness:{indexed:()=>true,verdictOf:()=>({outcome:'current'})},film:{fingerprint:{moodIds:['m']}}});
 assert.equal(otherAlias.watched,true);
 assert.equal(otherAlias.actualRating,4.5);
 assert.equal(otherAlias.prediction.predictedRating,4.2);
-assert.deepEqual(otherAlias.prediction.storageIds,['l5','tmdb_7'],'one proved rating under two aliases stays one forecast');
+assert.equal(otherAlias.prediction.compatibility,'current');
+assert.equal(otherAlias.prediction.stale,undefined);
+assert.deepEqual(otherAlias.prediction.storageIds,['l5','tmdb_7'],'one proved forecast under two aliases stays one forecast');
 assert.equal(otherAlias.showsFromAggregate,true);
 assert.equal(otherAlias.aggregateProgrammeRunId,'run-new');
 assert.deepEqual(otherAlias.shows,[{channelId:'c9',channel:'Nine',start:50,end:80,title:'Later'}],'legacy shows are not mixed with the aggregate generation');
+
+const disagreed=applyProvedFacts(page(),embedAggregate(found({
+ predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,tasteProfileVersion:3,fingerprintHash:'f',display:{...sameDisplay}},{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:9,fingerprintHash:'g',display:{...sameDisplay,probability4Plus:0.1}}]},
+})),{profile:{version:1},freshness:{indexed:()=>false,verdictOf:()=>({outcome:'stale',reason:'profile'})}});
+assert.equal(Object.hasOwn(disagreed,'prediction'),false,'the same rating with a different display is not the first alias');
+
+const stale=applyProvedFacts(page(),embedAggregate(found({
+ predictions:{status:'present',current:[{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:3,fingerprintHash:'f',display:sameDisplay}]},
+})),{profile:{version:1},freshness:{indexed:()=>false,verdictOf:()=>({outcome:'stale',reason:'profile_moved'})}});
+assert.equal(stale.prediction.stale,true);
+assert.equal(stale.prediction.staleReason,'profile_moved');
 
 const none=applyProvedFacts(page(),embedAggregate(found({
  personal:{status:'present',fields:{watched:{status:'present',value:false},rating:{status:'absent'}}},

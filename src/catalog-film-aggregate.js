@@ -35,25 +35,53 @@ function withholdShows(next){
  next.factsUnproved=true;
 }
 
-function predictionFromPointer(pointer){
+function displaySignature(pointer){
  const display=pointer?.display&&typeof pointer.display==='object'&&!Array.isArray(pointer.display)?pointer.display:{};
- return {
+ return JSON.stringify({
   predictedRating:pointer?.predictedRating??null,
   probability4Plus:display.probability4Plus??null,
   confidence:display.confidence??null,
-  ...(display.confidenceAssessment?{confidenceAssessment:display.confidenceAssessment,fingerprintHash:pointer?.fingerprintHash??null}:{}),
+  confidenceAssessment:display.confidenceAssessment??null,
+  fingerprintHash:pointer?.fingerprintHash??null,
   matchSignals:Array.isArray(display.matchSignals)?display.matchSignals:[],
   mainRisk:display.mainRisk??null,
+  tasteProfileVersion:pointer?.tasteProfileVersion??null,
   moodIds:Array.isArray(display.moodIds)?display.moodIds:[],
-  tasteProfileVersion:Number.isInteger(pointer?.tasteProfileVersion)?pointer.tasteProfileVersion:null,
-  storageIds:[pointer?.storageId].filter(Boolean),
+ });
+}
+
+// One forecast only when every authorized pointer carries the same display. The freshness marks are the page's own evaluator, passed in by the route.
+export function predictionFromPointers(pointers,{profile=null,freshness=null,film=null}={}){
+ if(!Array.isArray(pointers)||!pointers.length)return null;
+ if(new Set(pointers.map(displaySignature)).size!==1)return undefined;
+ if(!profile||typeof freshness?.indexed!=='function')return undefined;
+ const pointer=pointers[0];
+ const display=pointer.display&&typeof pointer.display==='object'&&!Array.isArray(pointer.display)?pointer.display:{};
+ const stored={...display,predictedRating:pointer.predictedRating??display.predictedRating??null,tasteProfileVersion:Number.isInteger(pointer.tasteProfileVersion)?pointer.tasteProfileVersion:null,fingerprintHash:pointer.fingerprintHash??null};
+ const item={prediction:stored,fingerprint:film?.fingerprint??null,fingerprintHash:stored.fingerprintHash};
+ let verdict=null,current=false;
+ try{verdict=freshness.verdictOf?.(item,film)??null;current=!!freshness.indexed(item,film);}catch{return undefined;}
+ const prediction={...stored,...(current?{}:{stale:true,staleReason:verdict?.reason||'stale'}),...(verdict?.outcome==='compatible'||verdict?.outcome==='current'?{compatibility:verdict.outcome}:{})};
+ return {
+  predictedRating:prediction.predictedRating??null,
+  probability4Plus:prediction.probability4Plus??null,
+  confidence:prediction.confidence??null,
+  ...(Object.hasOwn(prediction,'confidenceAssessment')?{confidenceAssessment:prediction.confidenceAssessment,fingerprintHash:prediction.fingerprintHash??null}:{}),
+  matchSignals:Array.isArray(prediction.matchSignals)?prediction.matchSignals:[],
+  mainRisk:prediction.mainRisk??null,
+  moodIds:Array.isArray(film?.fingerprint?.moodIds)?film.fingerprint.moodIds:[],
+  tasteProfileVersion:Number.isInteger(prediction.tasteProfileVersion)?prediction.tasteProfileVersion:null,
+  ...(prediction.compatibility?{compatibility:prediction.compatibility}:{}),
+  ...(prediction.stale?{stale:true,staleReason:prediction.staleReason}:{}),
+  storageIds:pointers.map(item=>item.storageId).filter(Boolean),
  };
 }
 
 // Proved sections replace the legacy page facts. A section that did not prove a value removes the legacy fact.
 // `directors` and `actors` are never replaced. The caller recomputes show phases when `showsFromAggregate` is set
 // and uses `aggregateProgrammeRunId` instead of the earlier publication run.
-export function applyProvedFacts(page,embedded){
+// `options.projectPrediction(pointers)` returns the page forecast, `null` when none is stored, or `undefined` when the pointers do not agree.
+export function applyProvedFacts(page,embedded,options={}){
  if(!page||typeof page!=='object')return page;
  const next={...page};
  if(!embedded||(embedded.identity?.verdict!=='found'&&embedded.identity?.verdict!=='redirected')){
@@ -75,10 +103,12 @@ export function applyProvedFacts(page,embedded){
  }
  const predictions=embedded.predictions;
  if(predictions?.status==='absent')next.prediction=null;
- else if(predictions?.status==='present'&&Array.isArray(predictions.current)&&predictions.current.length&&new Set(predictions.current.map(item=>JSON.stringify(item.predictedRating))).size===1){
-  const prediction=predictionFromPointer(predictions.current[0]);
-  prediction.storageIds=predictions.current.map(item=>item.storageId).filter(Boolean);
-  next.prediction=prediction;
+ else if(predictions?.status==='present'&&Array.isArray(predictions.current)){
+  const project=typeof options.projectPrediction==='function'?options.projectPrediction:pointers=>predictionFromPointers(pointers,{profile:options.profile,freshness:options.freshness,film:next});
+  const projected=project(predictions.current);
+  if(projected)next.prediction=projected;
+  else if(projected===null)next.prediction=null;
+  else withholdPrediction(next);
  }else withholdPrediction(next);
  const availability=embedded.availability;
  if(availability?.status==='present'&&Array.isArray(availability.current)){

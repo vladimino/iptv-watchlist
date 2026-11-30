@@ -1125,7 +1125,13 @@ function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predict
 function setFilmHtml(id,html){const node=$('#'+id);if(node)node.innerHTML=html;}
 function availableShows(film,now=viewingClock()){const model=viewingWindow(now);return (film?.shows||[]).map(show=>({...show,start:showStart(show)})).filter(show=>show.start!==null&&(inArchive(model,show)||inFuture(model,show))).sort((a,b)=>a.start-b.start||String(a.channel||'').localeCompare(String(b.channel||''),'ru'));}
 // AIR-649: an aggregate section that is not present or absent did not prove a negative. The page must not say the fact is missing.
-function aggregateUnproved(film,section,field){const block=film?.aggregate?.[section];if(!block)return false;const status=field?block.fields?.[field]?.status:block.status;return status!=='present'&&status!=='absent';}
+function aggregateUnproved(film,section,field){
+ const block=film?.aggregate?.[section];
+ const status=block?field?block.fields?.[field]?.status??(block.fields?undefined:block.status):block.status:undefined;
+ if(status==='present'||status==='absent')return false;
+ if(status!==undefined)return true;
+ return film?.factsUnproved===true;
+}
 // A catalog page carries its own current prediction and fingerprint (null when none is current); a watchlist film reads the view index.
 // AIR-475: a permanent catalog page carries the owner's known rating and watched mark from the API (the ratings domain), not from the loaded watchlist index.
 function filmItem(film){return film?.catalogRoute?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
