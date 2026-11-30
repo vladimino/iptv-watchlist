@@ -889,17 +889,19 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
  for(const item of parsed){
   const rows=owners.get(item.id)||[];
   if(!rows.length)continue;
+  if(rows.some(row=>Number(row.conflicting)===1)){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
   const trusted=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
   const ownerIds=[...new Set(trusted.map(row=>row.filmId))];
   if(ownerIds.length!==1){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
+  const siblings=byFilm.get(ownerIds[0])||[];
+  if(siblings.some(row=>Number(row.conflicting)===1)){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
   const spellings=[];
-  for(const row of byFilm.get(ownerIds[0])||[]){
+  for(const row of siblings){
    if(!(Number(row.trusted)===1&&Number(row.conflicting)===0))continue;
    spellings.push(workKeyStorageId(row.scheme,row.value));
   }
   const unique=[...new Set(spellings)];
-  // A single trusted spelling keeps today's queue id. The alias rule starts when a second trusted spelling exists.
-  if(unique.length<2)continue;
+  if(!unique.length)continue;
   authorized.set(item.id,{conflict:false,spellings:unique});
  }
  const spellings=[...new Set([...authorized.values()].flatMap(row=>row.spellings))];
