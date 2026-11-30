@@ -11,7 +11,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 const SRC=path.resolve('src');
 const load=name=>import(pathToFileURL(path.join(SRC,name)).href);
 const {planLetterboxdClaim,applyLetterboxdClaim}=await load('canonical-letterboxd-claim.js');
-const {claimLedgerGuard,classifyClaimLedger}=await load('claim-ledger-veto.js');
+const {claimLedgerGuard,claimLedgerReasonSql,classifyClaimLedger}=await load('claim-ledger-veto.js');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-claim-ledger-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -58,134 +58,117 @@ function evidence(file,{key,kind='letterboxd_lid',value='AAA1',relation='same_wo
 }
 const key=label=>sha(label);
 const plan=file=>planLetterboxdClaim(envOf(file),{lid:'AAA1',tmdb:'1'});
-
-{ // the guard boolean matches the pure classification on an empty ledger, and a pass still writes
- const file=database();seed(file);
+function bound(sql,lid='AAA1',tmdb='1'){
+ const params=[lid,tmdb];
+ return sql.replace(/\?/g,()=>q(params.shift()));
+}
+function agree(file,reason){
+ const sqlReason=one(file,bound(claimLedgerReasonSql()));
+ assert.equal(sqlReason??null,reason);
+ const loaded=rows(file,"SELECT evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin FROM film_identity_evidence WHERE relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value='AAA1' AND object_kind='tmdb_movie' AND object_value='1'");
+ assert.equal(classifyClaimLedger(loaded)?.reason??null,reason);
  const guard=claimLedgerGuard('AAA1','1');
- assert.equal(one(file,'SELECT '+guard.sql.replaceAll('?',()=>{const v=guard.params.shift();return q(v);})),1);
- assert.equal(classifyClaimLedger([]),null);
- const out=await applyLetterboxdClaim(envOf(file),{event:'cohort:empty',now:()=>T,lid:'AAA1',tmdb:'1'});
+ assert.equal(one(file,'SELECT '+bound(guard.sql,guard.params[0],guard.params[1])),reason==null?1:0);
+}
+
+assert.ok(!fs.readFileSync('src/canonical-letterboxd-claim.js','utf8').includes('claim-ledger-veto'),'the live planner does not import the veto');
+assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'the Worker bundle does not include the veto');
+
+{ // empty ledger: no refusal. The live planner still writes, and a restricts row does not change that pass.
+ const file=database();seed(file);
+ agree(file,null);
+ evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('archive')});
+ assert.equal((await plan(file)).reason,'proved');
+ const out=await applyLetterboxdClaim(envOf(file),{event:'cohort:still',now:()=>T,lid:'AAA1',tmdb:'1'});
  assert.equal(out.state,'written');
 }
 
-{ // restricts blocks; a live page_check of the same proposition lifts; a short code does not
- const file=database();seed(file);
- evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('archive')});
- let seen=await plan(file);
- assert.equal(seen.verdict,'not_proved');assert.equal(seen.reason,'identity_evidence_restricted');
- evidence(file,{key:key('short'),kind:'letterboxd_short_code',polarity:'asserts',route:'letterboxd_rated_archive',method:'page_check',root:sha('archive-page')});
- seen=await plan(file);
- assert.equal(seen.reason,'identity_evidence_restricted');
- evidence(file,{key:key('page'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('page')});
- evidence(file,{key:key('page2'),polarity:'asserts',route:'watchlist_admission',method:'page_check',root:sha('page')});
- seen=await plan(file);
- assert.equal(seen.verdict,'pass');assert.equal(seen.reason,'proved');
-}
-
-{ // reconstructed, null root, known_alias and title methods do not lift
- const file=database();seed(file);
+{ // the reduction itself: restricts, a live page_check lifts, a short code does not, reconstructed and null root and known_alias do not
+ const file=database();
  evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('a')});
+ agree(file,'identity_evidence_restricted');
+ evidence(file,{key:key('short'),kind:'letterboxd_short_code',polarity:'asserts',route:'letterboxd_rated_archive',method:'page_check',root:sha('page')});
+ agree(file,'identity_evidence_restricted');
  evidence(file,{key:key('rec'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('p'),origin:'reconstruction'});
- assert.equal((await plan(file)).reason,'identity_evidence_restricted');
- evidence(file,{key:key('null'),polarity:'asserts',route:'unknown',method:'page_check',root:null,origin:'reconstruction'});
- assert.equal((await plan(file)).reason,'identity_evidence_restricted');
+ agree(file,'identity_evidence_restricted');
+ evidence(file,{key:key('page'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('page')});
+ agree(file,null);
 }
 
 {
- assert.equal(classifyClaimLedger([{evidence_key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',source_root:sha('a'),scope_evidence_key:null,supersedes_key:null,origin:'live'},{evidence_key:key('k'),polarity:'asserts',route:'discovery_scan',method:'known_alias',source_root:sha('obs'),source_scope:'known_epg_alias',scope_evidence_key:null,supersedes_key:null,origin:'live'},{evidence_key:key('u'),polarity:'asserts',route:'discovery_scan',method:'known_alias',source_root:sha('obs2'),source_scope:null,scope_evidence_key:null,supersedes_key:null,origin:'live'}]).reason,'identity_evidence_restricted');
+ const rows=[
+  {evidence_key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',source_root:sha('a'),scope_evidence_key:null,supersedes_key:null,origin:'live'},
+  {evidence_key:key('k'),polarity:'asserts',route:'discovery_scan',method:'known_alias',source_root:sha('obs'),scope_evidence_key:null,supersedes_key:null,origin:'live'},
+  {evidence_key:key('n'),polarity:'asserts',route:'ratings_diary',method:'page_check',source_root:null,scope_evidence_key:null,supersedes_key:null,origin:'reconstruction'},
+ ];
+ assert.equal(classifyClaimLedger(rows).reason,'identity_evidence_restricted');
+ assert.equal(classifyClaimLedger([{evidence_key:key('odd'),polarity:'refutes',route:'ratings_diary',method:'title_year',source_root:sha('x'),scope_evidence_key:null,supersedes_key:null,origin:'live'}]),null);
 }
 
-{ // verified contradiction is conflict; an arbitrary refutes is not; short code is not; eligible owner assert outranks it and can lift
- const file=database();seed(file);
+{ // verified contradiction is conflict; an eligible owner assert outranks it; a short-code refutes is not this proposition
+ const file=database();
  evidence(file,{key:key('c'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha('other')});
- assert.deepEqual(await plan(file).then(p=>({verdict:p.verdict,reason:p.reason})),{verdict:'conflict',reason:'identity_evidence_refuted'});
+ agree(file,'identity_evidence_refuted');
  evidence(file,{key:key('owner'),polarity:'asserts',route:'owner_action',method:'owner_statement',root:sha('intent'),order:2});
- assert.equal((await plan(file)).verdict,'pass');
+ agree(file,null);
+ const other=database();
+ evidence(other,{key:key('sc'),kind:'letterboxd_short_code',polarity:'refutes',route:'letterboxd_rated_archive',method:'page_check',root:sha('sc')});
+ agree(other,null);
 }
 
-{
- const ignored=classifyClaimLedger([{evidence_key:key('odd'),polarity:'refutes',route:'ratings_diary',method:'title_year',source_root:sha('x'),scope_evidence_key:null,supersedes_key:null,origin:'live'}]);
- assert.equal(ignored,null);
- const file=database();seed(file);
- evidence(file,{key:key('sc'),kind:'letterboxd_short_code',polarity:'refutes',route:'letterboxd_rated_archive',method:'page_check',root:sha('sc')});
- assert.equal((await plan(file)).verdict,'pass');
-}
-
-{ // reconstructed or null-root owner assert does not outrank a contradiction and does not lift
+{ // an ineligible owner assert does not outrank a contradiction or lift restricts, and it DOES disagree with an owner refutes
  const base=[{evidence_key:key('c'),polarity:'refutes',route:'ratings_diary',method:'page_check',source_root:sha('c'),scope_evidence_key:null,supersedes_key:null,origin:'live'}];
- assert.equal(classifyClaimLedger([...base,{evidence_key:key('ra'),polarity:'asserts',route:'owner_action',method:'owner_statement',source_root:sha('i'),scope_evidence_key:null,supersedes_key:null,origin:'reconstruction',source_order:3}]).reason,'identity_evidence_refuted');
- assert.equal(classifyClaimLedger([...base,{evidence_key:key('na'),polarity:'asserts',route:'owner_action',method:'owner_statement',source_root:null,scope_evidence_key:null,supersedes_key:null,origin:'live',source_order:4}]).reason,'identity_evidence_refuted');
- const file=database();seed(file);
- evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('a')});
- evidence(file,{key:key('ra'),polarity:'asserts',route:'owner_action',method:'owner_statement',root:sha('i'),origin:'reconstruction',order:3});
- assert.equal((await plan(file)).reason,'identity_evidence_restricted');
-}
-
-{ // owner refutes stays conflict despite an ineligible assert and a non-owner assert; eligible plus owner refutes is unresolved even with source_order
+ const reconstructed={evidence_key:key('ra'),polarity:'asserts',route:'owner_action',method:'owner_statement',source_root:sha('i'),scope_evidence_key:null,supersedes_key:null,origin:'reconstruction',source_order:3};
+ const nullRoot={evidence_key:key('na'),polarity:'asserts',route:'owner_action',method:'owner_statement',source_root:null,scope_evidence_key:null,supersedes_key:null,origin:'live',source_order:4};
+ assert.equal(classifyClaimLedger([...base,reconstructed]).reason,'identity_evidence_refuted');
+ assert.equal(classifyClaimLedger([...base,nullRoot]).reason,'identity_evidence_refuted');
  const refutes={evidence_key:key('or'),polarity:'refutes',route:'owner_action',method:'owner_statement',source_root:sha('rej'),scope_evidence_key:null,supersedes_key:null,origin:'live',source_order:1};
- const weak={evidence_key:key('p'),polarity:'asserts',route:'ratings_diary',method:'page_check',source_root:sha('p'),scope_evidence_key:null,supersedes_key:null,origin:'live'};
- const bad={evidence_key:key('ra'),polarity:'asserts',route:'owner_action',method:'owner_statement',source_root:sha('i'),scope_evidence_key:null,supersedes_key:null,origin:'reconstruction',source_order:9};
- assert.equal(classifyClaimLedger([refutes,weak,bad]).reason,'identity_evidence_refuted');
- const eligible={...bad,evidence_key:key('ok'),origin:'live',source_order:8,source_root:sha('live-intent')};
- assert.equal(classifyClaimLedger([refutes,eligible]).reason,'identity_evidence_unresolved');
+ assert.equal(classifyClaimLedger([refutes,reconstructed]).reason,'identity_evidence_unresolved');
+ assert.equal(classifyClaimLedger([refutes,nullRoot]).reason,'identity_evidence_unresolved');
+ const file=database();
+ evidence(file,{key:key('or'),polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('rej'),order:1});
+ evidence(file,{key:key('ra'),polarity:'asserts',route:'owner_action',method:'owner_statement',root:sha('i'),origin:'reconstruction',order:3});
+ agree(file,'identity_evidence_unresolved');
+ evidence(file,{key:key('page'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('p')});
+ agree(file,'identity_evidence_unresolved');
 }
 
-{ // a scoped withdrawal removes only the named row, including a forward reference; it does not refute the proposition
- const file=database();seed(file);
+{ // a chain longer than two withdrawals removes the named assign and does not refute the proposition; a cycle is unresolved for both reductions
+ const file=database();
  const target=key('assign');
  evidence(file,{key:target,polarity:'asserts',route:'owner_action',method:'owner_statement',root:sha('assign'),order:1});
- evidence(file,{key:key('wd'),polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('revoke'),scope:target,order:2});
- assert.equal(classifyClaimLedger([{evidence_key:key('wd'),polarity:'refutes',route:'owner_action',method:'owner_statement',source_root:sha('revoke'),scope_evidence_key:target,supersedes_key:null,origin:'live'},{evidence_key:target,polarity:'asserts',route:'owner_action',method:'owner_statement',source_root:sha('assign'),scope_evidence_key:null,supersedes_key:null,origin:'live'}]),null);
+ let previous=target;
+ for(let i=0;i<6;i++){
+  const id=key('wd'+i);
+  evidence(file,{key:id,polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('revoke'+i),scope:previous,order:2+i});
+  previous=id;
+ }
  evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('a')});
- assert.equal((await plan(file)).reason,'identity_evidence_restricted');
- evidence(file,{key:key('page'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('page')});
- assert.equal((await plan(file)).verdict,'pass');
+ agree(file,'identity_evidence_restricted');
+ const a=key('ca'),b=key('cb');
+ assert.equal(classifyClaimLedger([
+  {evidence_key:a,polarity:'refutes',route:'owner_action',method:'owner_statement',source_root:sha('a'),scope_evidence_key:b,supersedes_key:null,origin:'live'},
+  {evidence_key:b,polarity:'refutes',route:'owner_action',method:'owner_statement',source_root:sha('b'),scope_evidence_key:a,supersedes_key:null,origin:'live'},
+  {evidence_key:key('lift'),polarity:'asserts',route:'ratings_diary',method:'page_check',source_root:sha('page'),scope_evidence_key:null,supersedes_key:null,origin:'live'},
+ ]).reason,'identity_evidence_unresolved');
+ const cyc=database();
+ const forward=sqlite(cyc,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,observed_at,origin,request_id,recorded_at,source_order) VALUES ('"+a+"','"+FID+"','letterboxd_lid','AAA1','same_work','tmdb_movie','1','refutes','owner_action','owner_statement','"+sha('a')+"','"+b+"','"+U+"','live','req-cycle','"+U+"',1)");
+ assert.notEqual(forward.status,0,'a film-bound row cannot name a key that is not there yet, so this schema does not store the cycle');
 }
 
-{ // a reconstructed owner refutes still refuses; a candidate_for row and absence do not
- const file=database();seed(file);
- assert.equal((await plan(file)).verdict,'pass');
- evidence(file,{key:key('cand'),kind:'discovery_observation',value:'title|2001',relation:'candidate_for',polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('obs'),objectKind:'tmdb_movie',objectValue:'1',order:1,film:null});
- assert.equal((await plan(file)).verdict,'pass');
+{ // candidate_for and a missing row add nothing; a reconstructed owner refutes still refuses
+ const file=database();
+ agree(file,null);
+ evidence(file,{key:key('cand'),kind:'discovery_observation',value:'title|2001',relation:'candidate_for',polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('obs'),order:1,film:null});
+ agree(file,null);
  evidence(file,{key:key('rr'),polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('hist'),origin:'reconstruction',order:4});
- assert.equal((await plan(file)).reason,'identity_evidence_refuted');
+ agree(file,'identity_evidence_refuted');
 }
 
-{ // decision 2 refusals keep their reason; already is unchanged; a redirect is not retargeted
- const file=database();seed(file);
- const inferred=JSON.stringify({schemaVersion:1,factKey:'tmdb-1',links:{letterboxd:'AAA1',tmdb:'1'},identity:{kind:'inferred'},redirectTo:null,migrating:null});
- assert.equal(sqlite(file,"UPDATE ratings_document SET body="+q(inferred)+",etag='"+sha(inferred)+"' WHERE key='letterboxd/facts/films/tmdb-1.json'").status,0);
- evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('a')});
- assert.equal((await plan(file)).reason,'ratings_link_inferred');
- const held=database();seed(held);
- assert.equal(sqlite(held,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID+"','letterboxd','AAA1',1,0,'{\"source\":\"ratings_alias_bridge\",\"tmdb\":\"1\",\"adr\":\"0184\"}')").status,0);
- evidence(held,{key:key('r2'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha('c')});
- const already=await plan(held);
- assert.equal(already.verdict,'pass');assert.equal(already.already,true);
- const redirected=database();seed(redirected);
- assert.equal(sqlite(redirected,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:9',2,'tmdb:9','Other','"+U+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FID+"','film:tmdb:9','"+U+"')").status,0);
- evidence(redirected,{key:key('r3'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('a')});
- assert.equal((await plan(redirected)).reason,'film_redirected');
-}
-
-{ // a ledger read failure throws and is not a verdict
- const file=database();seed(file);
- const env=envOf(file);
- const real=env.DB.prepare.bind(env.DB);
- env.DB.prepare=sql=>{if(/FROM film_identity_evidence/.test(sql)&&/letterboxd_lid/.test(sql))throw new Error('D1_ERROR: ledger down');return real(sql);};
- await assert.rejects(()=>planLetterboxdClaim(env,{lid:'AAA1',tmdb:'1'}),error=>error.code==='film_person_unavailable');
-}
-
-{ // the batch guard, not the earlier read: a restricts that appears before the claim batch writes no claim and is not a pass; a short-code row still commits
- const blocked=database();seed(blocked);let step=0;
- const env=envOf(blocked,{onBatch:async()=>{step++;if(step===1)evidence(blocked,{key:key('late'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('late')});}});
- let result=null;
- try{result=await applyLetterboxdClaim(env,{event:'cohort:race',now:()=>T,lid:'AAA1',tmdb:'1'});}catch(error){assert.equal(error.code,'film_person_precondition');}
- assert.ok(!result||result.state!=='written');
- assert.equal(one(blocked,"SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd'"),0);
- assert.equal((await plan(blocked)).reason,'identity_evidence_restricted');
- const kept=database();seed(kept);step=0;
- const env2=envOf(kept,{onBatch:async()=>{step++;if(step===1)evidence(kept,{key:key('late-short'),kind:'letterboxd_short_code',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('late')});}});
- const written=await applyLetterboxdClaim(env2,{event:'cohort:short',now:()=>T,lid:'AAA1',tmdb:'1'});
+{ // a ledger row that appears during the live claim batch still commits, because the guard is not in that batch
+ const file=database();seed(file);let step=0;
+ const env=envOf(file,{onBatch:async()=>{step++;if(step===1)evidence(file,{key:key('late'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('late')});}});
+ const written=await applyLetterboxdClaim(env,{event:'cohort:unwired',now:()=>T,lid:'AAA1',tmdb:'1'});
  assert.equal(written.state,'written');
+ agree(file,'identity_evidence_restricted');
 }

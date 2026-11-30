@@ -7,8 +7,7 @@
 //   2. the CURRENT, authoritative Ratings link is unambiguous: the facts link index maps `letterboxd:<lid>` and `tmdb:<n>` to the same key, no other alias carries it, and the fact record says the same (this lid, this movie, not redirected, not migrating, not an inferred title/year link); `ratings_view` is only a projection (it keeps an alias after an unlink) and can corroborate, never prove;
 //   3. canonical TMDB ownership: exactly one trusted, non-conflicting `tmdb` claim for <n> exists, its Film exists, is not a redirect source and its movie id is not retired (the reader's rule);
 //   4. no claim of the lid exists on another Film, no untrusted or conflicting claim of the lid or of the movie id exists anywhere, the Film has no other `letterboxd` claim and no untrusted or conflicting claim of either scheme, and its `canonical_identity` is null or exactly `tmdb:<n>`.
-// The proof that lives in this database is asserted AGAIN inside the fenced batch (write-time guards: ratings generation, retirement, competing claims, canonical identity, and the ADR 0184 ledger veto); the link documents are covered by the ratings generation, which every ratings write bumps.
-// The ledger veto (AIR-624) reads only same_work(letterboxd_lid, tmdb_movie). It can refuse a candidate this proof would newly pass. It cannot create a pass, and it does not run for `already`.
+// The proof that lives in this database is asserted AGAIN inside the fenced batch (write-time guards: ratings generation, retirement, competing claims, canonical identity); the link documents are covered by the ratings generation, which every ratings write bumps.
 // A Film that already holds the lid as its one trusted claim is `already` (a pass that writes nothing). The write is the EXISTING fenced receipted unit `film_external_ids` in its `addOnly` mode (no pruning),
 // so it is one `mutateFilm` batch with the marker generation, the Film revision (CAS) and the applied receipt; a replay with the same request id and content opens no second batch.
 // Refusals never write. `planLetterboxdClaim` is read-only (the offline/owner-private mapping and the dry run of the backfill are exactly its verdicts); `applyLetterboxdClaims` is bounded and idempotent.
@@ -16,7 +15,6 @@ import {database,failed,many,one,readAuthority} from './film-person-authority.js
 import {applyFilmExternalIds} from './canonical-film-external-ids-producer.js';
 import {readOwned} from './ratings-d1.js';
 import {claimFenceEvidence} from './identity-evidence-writer.js';
-import {claimLedgerGuard,readClaimLedgerVeto} from './claim-ledger-veto.js';
 
 export const LETTERBOXD_CLAIM_ORIGIN='letterboxd_claim';
 export const LETTERBOXD_CLAIM_SOURCE='ratings_alias_bridge';
@@ -140,9 +138,6 @@ export async function planLetterboxdClaim(env,{lid,tmdb}={}){
   const lids=own.filter(row=>row.scheme==='letterboxd').map(row=>String(row.value));
   if(lids.some(value=>value!==l))return await done(out('conflict','film_has_other_lid',{filmId:owner}));
   if(lids.length)return await done(out('pass','already',{filmId:owner,already:true,generation:gate.generation}));
-  // ADR 0184 amendment (AIR-624, option B): an additional veto on this one proposition. It never upgrades a refusal and never removes a stored claim.
-  const ledger=await readClaimLedgerVeto(db,{lid:l,tmdb:t});
-  if(ledger)return await done(out(ledger.verdict,ledger.reason,{filmId:owner}));
   const guards=[
    {sql:"EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",params:[ratings.generation]},
    {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
@@ -154,11 +149,6 @@ export async function planLetterboxdClaim(env,{lid,tmdb}={}){
    {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='letterboxd')=0",params:[owner]},
    {sql:"COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?",params:[owner,'tmdb:'+t,'tmdb:'+t]},
   ];
-  // The ledger boolean is folded into the last guard. The backfill adds its own pins, and the writer's cap is 12; a tenth planner guard would refuse a proved claim.
-  const ledgerGuard=claimLedgerGuard(l,t);
-  const last=guards[guards.length-1];
-  last.sql='('+last.sql+') AND ('+ledgerGuard.sql+')';
-  last.params.push(...ledgerGuard.params);
   return await done(out('pass','proved',{filmId:owner,already:false,generation:gate.generation,guards}));
  }catch(error){
   if(error?.code)throw error;
