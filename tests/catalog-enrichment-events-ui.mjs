@@ -66,4 +66,56 @@ assert.equal(run(`eventMatchesType({type:'canonical_producer'},'canonical_produc
 assert.equal(run(`eventMatchesType({type:'catalog_posters'},'canonical_producer')`), false);
 assert.equal(run(`eventMatchesResult({type:'catalog_enrichment',outcome:'stopped',stop:'yield',counts:{}},'interrupted')`), true);
 assert.equal(run(`KNOWN_EVENT_TYPES.has('some_future_type')`), false);
+
+// AIR-736: episode payloads (ADR 0233) render beside legacy run cards. Null is not 0. filmSteps is not distinct films.
+// Each id is its own card. Sorting stays by `at` (publication time), so a later-published legacy card can sit above an earlier episode.
+const episode = over => ({type: 'catalog_enrichment', at: '2026-11-29T21:35:00.000Z', ...over});
+{
+  const legacy = html(make({id: 'ce-legacy', at: '2026-11-29T21:46:00.000Z'}));
+  const warning = html(episode({id: 'ceep-10-sql_warning-1', report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352, errors: null, units: null, filmSteps: null}}));
+  const error = html(episode({id: 'ceep-10-enrichment_error-1', report: 'transition', transition: 'enrichment_error', observation: {errors: 1}, counts: {errors: null, failedStatements: null, units: null, filmSteps: null}}));
+  const partial = html(episode({id: 'ceep-11-final', report: 'final', stop: 'quiescence', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}, observation: {failedStatements: 4}}));
+  const complete = html(episode({id: 'ceep-12-final', report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}));
+  const unknown = html(episode({id: 'ceep-13-final', report: 'final', stop: 'quiescence', counts: {units: 10, filmSteps: null, errors: 0, failedStatements: 0}}));
+  const stopped = html(episode({id: 'ceep-14-final', report: 'final', stop: 'stopped', counts: {units: 3, filmSteps: 3, errors: 0, failedStatements: 0}}));
+  assert.match(legacy, /Обработок фильма в запуске/);
+  assert.doesNotMatch(legacy, /Обработок фильма<\/dt><dd>неизвестно/, 'a legacy card keeps counts.films');
+  assert.match(warning, /data-event-id="ceep-10-sql_warning-1"/);
+  assert.match(warning, /Предупреждение/);
+  assert.match(warning, /Неудачных SQL-операций: 352/);
+  assert.doesNotMatch(warning, /восстановлен/i);
+  assert.match(error, /data-event-id="ceep-10-enrichment_error-1"/);
+  assert.match(error, /Ошибка/);
+  assert.match(error, /Наблюдались ошибки обогащения: 1/);
+  assert.match(partial, /Наблюдались неудачные SQL-операции: 4/);
+  assert.match(partial, /<dt>Ошибки<\/dt><dd>неизвестно<\/dd>/);
+  assert.doesNotMatch(partial, /<dt>Ошибки<\/dt><dd>0<\/dd>/);
+  assert.doesNotMatch(partial, /event-status-/);
+  assert.match(partial, /отдельным событием/);
+  assert.match(complete, /<dt>Обработок фильма<\/dt><dd>30<\/dd>/);
+  assert.match(complete, /не число разных фильмов/);
+  assert.match(complete, /Предупреждение/);
+  assert.match(complete, /ошибок обогащения нет/);
+  assert.doesNotMatch(complete, /Обработок фильма в запуске/);
+  assert.match(unknown, /итог не подтверждён/);
+  assert.doesNotMatch(unknown, /Успех|Предупреждение/);
+  assert.match(stopped, /Обогащение метаданных: остановлено/);
+  assert.match(stopped, /<code>stopped<\/code>/);
+  assert.match(stopped, /Успех/);
+  const ids = [legacy, warning, error, partial, complete, unknown, stopped].map(card => card.match(/data-event-id="([^"]+)"/)[1]);
+  assert.equal(new Set(ids).size, ids.length, 'each id is its own card');
+  const mixed = [
+    {id: 'ceep-10-final', at: '2026-11-29T20:35:00.000Z'},
+    {id: 'ce-legacy', at: '2026-11-29T21:46:00.000Z'},
+    {id: 'ceep-10-sql_warning-1', at: '2026-11-29T20:36:00.000Z'}
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id)).map(event => event.id);
+  assert.deepEqual(mixed, ['ce-legacy', 'ceep-10-sql_warning-1', 'ceep-10-final'], 'delayed publication orders by at, legacy and episode ids together');
+}
+assert.equal(run(`eventPresentationStatus(${JSON.stringify(episode({report: 'final', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}}))})`), 'success');
+assert.equal(run(`eventPresentationStatus(${JSON.stringify(episode({report: 'final', outcome: 'finished', stop: 'handover', counts: {films: 1, errors: 0, failedStatements: 0}}))})`), null, 'a final does not fall through to the legacy run badge');
+assert.equal(run(`eventPresentationStatus(${JSON.stringify(episode({report: 'other', outcome: 'finished', stop: 'handover', counts: {errors: 0, failedStatements: 0}}))})`), null);
+assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352}}))})`), 'неудачные SQL-операции, SQL: 352');
+assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}}))})`), 'итог не подтверждён');
+assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}))})`), 'итог работы, единиц: 104, SQL: 352');
+assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработан пакет, единиц: 7');
 console.log('catalog-enrichment-events-ui: ok');
