@@ -41,20 +41,26 @@ The admission proof is not put through `resolveFilm`. Doing that would change ca
 
 ### P1 — which origins may enter the matrix
 
-- **A (recommended).** Only `origin = live`. A reconstructed row is excluded. The coverage flag `reconstructedExcluded` means a reconstruction record of this predicate was inserted. It does not mean the original page check committed, and it is not "no qualifying evidence recorded". The five imported a3 rows are that case. They do not prove under A.
-- **B.** Live and `origin = reconstruction` rows that meet the predicate, including a null `source_root`. The five a3 rows would then qualify. They name the archive the admission already names, so they do not close the keep-first gap. The precedent is that a null-root reconstruction of this route is proof.
-- **C.** No evidence predicate. The ledger stays unread by this route. P2 does not arise.
+- **A. Selected.** Only `origin = live`. A reconstructed row is excluded. The coverage flag `reconstructedExcluded` means a reconstruction record of this predicate was inserted. It does not mean the original page check committed, and it is not "no qualifying evidence recorded". The five imported a3 rows are that case. They do not prove under A.
+- **B. Rejected.** Live and `origin = reconstruction` rows that meet the predicate, including a null `source_root`. The five a3 rows would then qualify. They name the archive the admission already names, so they do not close the keep-first gap. The precedent would have been that a null-root reconstruction of this route is proof.
+- **C. Rejected.** No evidence predicate. The ledger stays unread by this route. P2 would not arise.
 
 ### P2 — a qualifying movie that disagrees with the admission
 
 This is a real change to the ADR 0170 proof, not a note under it. Today the admission join is sufficient by itself. If a qualifying evidence row names another current Film or another movie, one of these has to give:
 
-- **Regress (recommended).** Any qualifying set that is not exactly one current Film and movie, agreeing with the admission when the admission confirms, is `needs_owner_review` / `evidence_conflict`. That includes one disagreeing link and two or more distinct links, even when one of those links matches the admission. A confirmed admission regresses. The admission join is sufficient only when no qualifying row disagrees and the qualifying set is not itself a conflict.
-- **Admission wins.** Whenever the admission proof confirms, the disposition stays `resolved` by that stored link. One disagreeing link and two or more conflicting links are the same case: `coverage.disagrees` is set and the disposition does not change. The conflict stays off the default unresolved list. Admission-wins has nothing to preserve when the admission does not confirm, so two or more distinct links are then `evidence_conflict` under both choices.
+- **Regress. Selected (P2-A).** Any qualifying set that is not exactly one canonical Film and the same movie, agreeing with the admission when the admission confirms, is `needs_owner_review` / `evidence_conflict`. That includes one disagreeing link and two or more distinct canonical links, even when one of those links matches the admission. A confirmed admission regresses. The admission join is sufficient only when no qualifying row disagrees and the qualifying set is not itself a conflict.
+- **Admission wins. Rejected.** Whenever the admission proof confirms, the disposition would have stayed `resolved` by that stored link. One disagreeing link and two or more conflicting links would have been the same case: `coverage.disagrees` set, disposition unchanged. The column stays in the matrix so the rejected branch is defined, including admission plus two conflicting links. It is not the rule.
 
-### The matrix (given P1 and P2)
+### Equivalence before the matrix
 
-The admission column is the current `admissionProof` result. It is not re-resolved.
+Conflict compares canonical Film identity, not the raw `film_id` string. Two ids that resolve through `film_redirect` to the same survivor are one Film. The same survivor and the same typed movie are agreement, including when the admission stores the survivor and the evidence row still names the retired id, or the reverse. A redirect by itself is not a contradiction. The admission answer keeps the stored `film_id` whenever it stays `resolved`; equivalence does not replace that id.
+
+An unreadable redirect read does not prove a disagreement. The evidence row neither confirms nor contradicts. A confirmed admission stays `resolved`.
+
+### The matrix (P1-A selected, P2-A regress selected)
+
+The admission column is the current `admissionProof` result. It is not re-resolved. "Same Film" means the same canonical survivor. "Another Film" means a different survivor, or a movie id that differs. Distinct raw ids that collapse to one survivor are one link, so the two-link rows do not apply to them.
 
 | Admission proof | Qualifying evidence, after `resolveFilm` | Regress | Admission wins |
 | --- | --- | --- | --- |
@@ -63,10 +69,10 @@ The admission column is the current `admissionProof` result. It is not re-resolv
 | Unreadable | Unreadable read | `waiting` / `admission_unreadable`. | Same. |
 | Confirmed | Redirect read failed | Stays `resolved`. That failure is not a disagreement. | Same. |
 | None | Redirect read failed, no other qualifying row | `admission_unconfirmed`. Not a film mismatch. | Same. |
-| Confirmed | Exactly one link, same stored film id and same movie | `resolved` by `film_rated_admission`. | Same. |
-| None or unreadable | Exactly one link | `resolved` by `identity_evidence`, current Film. | Same. |
-| Confirmed | Exactly one link naming another movie or another current Film | `evidence_conflict`, regression. | Stays `resolved`, `disagrees`. |
-| Confirmed | Two or more distinct movies or current Film ids, whether or not one matches the admission | `evidence_conflict`, regression. | Stays `resolved`, `disagrees`. |
+| Confirmed | Exactly one link, same canonical Film and same movie, raw ids may differ | `resolved` by `film_rated_admission`, stored `film_id`. | Same. |
+| None or unreadable | Exactly one link | `resolved` by `identity_evidence`, the survivor. | Same. |
+| Confirmed | Exactly one link naming another movie or another canonical Film | `evidence_conflict`, regression. | Stays `resolved`, `disagrees`. Rejected. |
+| Confirmed | Two or more distinct movies or canonical Films, whether or not one matches the admission | `evidence_conflict`, regression. | Stays `resolved`, `disagrees`. Rejected. |
 | None or unreadable | Two or more distinct movies or current Film ids | `evidence_conflict`. No regression, because nothing was confirmed. | Same. Admission-wins does not apply. |
 | Confirmed | No qualifying row | Stays `resolved`. A withdrawal, an unresolved withdrawal, a `film_unresolved` row, a failed redirect read and a reconstructed row excluded by P1 A do not cancel it. | Same. |
 | None | No qualifying row, and at least one `film_unresolved` | `needs_owner_review` / `evidence_film_unresolved`. | Same. |
@@ -87,9 +93,9 @@ ADR 0215 section 8 rule 5 allows one negative: if no row with deterministic key 
 
 ### Four separate gates
 
-1. **ADR disposition.** P1 and P2, on this Proposed record. Acceptance authorizes no code.
+1. **ADR disposition. Completed 2026-11-30.** P1-A and P2-A regress, recorded in the approval source below. Acceptance authorizes no code.
 2. **Implementation GO.** A later, explicit authorization to write the reader, its tests and the reference note. It is not implied by accepting the ADR, and this revision does not contain that code. A rejection of the ADR stays documentation only.
-3. **Reader activation.** The owner gate of 25 Nov 2026 applies here, before the route starts using the matrix. The matching writer is the admission path at marker `d1`, which is active. The needed evidence is the evidence the accepted P1 actually reads. Under A that is a live qualifying row, and the read of 30 Nov 2026 found none, so activation is not available. Under B the five reconstructed rows exist, and activation still needs its own GO. Accepting the ADR does not move this gate to a check after the switch.
+3. **Reader activation.** The owner gate of 25 Nov 2026 applies here, before the route starts using the matrix. The matching writer is the admission path at marker `d1`, which is active. The needed evidence under the selected P1-A is a live qualifying row. The read of 30 Nov 2026 found none, so activation is not available. Accepting the ADR does not move this gate to a check after the switch.
 4. **Natural acceptance.** After activation, a readback of the switched reader on a real candidate. It is not a substitute for gate 3.
 
 No migration, flag, import or production write follows from any of these except an operation named in its own GO.
@@ -111,7 +117,7 @@ Accepting this record authorizes no code, no deploy behaviour and no data write.
 
 ## Evidence
 
-- **Original decision:** not yet recorded. Holds: [first](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6106064545), [second](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6108391703).
+- **Original decision:** [Product Owner decision, 2026-11-30](https://github.com/vladimino/iptv-watchlist/pull/1185#issuecomment-7272097878), P1-A and P2-A regress. Holds that shaped the record: [first](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6106064545), [second](https://github.com/vladimino/iptv-watchlist/pull/1185#pullrequestreview-6108391703). Finalization readback: [comment](https://github.com/vladimino/iptv-watchlist/pull/1185#issuecomment-7272129569).
 - **Implementation:** none.
 - **Dated verification:** the D1 read in Context, 2026-11-30, `rows_written` 0; family (a) import [record](../evidence/identity-evidence/air-621-e3a-import-2026-11-29.md).
 - **Uncertainty:** no live `letterboxd_rated_archive` row exists. The five reconstructed rows were not re-joined to current Film ids in this session beyond the import's parity (agree 735, unresolved 0).
@@ -120,4 +126,4 @@ Accepting this record authorizes no code, no deploy behaviour and no data write.
 
 Implementation waits for a separate implementation GO. Reader activation waits for gate 3, which under the selected P1-A is blocked until a live qualifying row exists. Natural acceptance is gate 4. No reconstruction card follows from P1-A.
 
-When that implementation is written, conflict detection compares canonical Film identities: two `film_id` values that resolve to the same survivor are one link, and a redirect by itself is not a disagreement. The admission-only answer, with its stored `film_id`, stays the output whenever no qualifying live evidence is applied. That comparison is not a change to today's route.
+The equivalence rule above is part of this decision, not a later invention. Writing it into the route still waits for the implementation GO. Until then the live answer is the admission proof alone.
