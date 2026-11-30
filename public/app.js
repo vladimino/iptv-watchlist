@@ -1217,7 +1217,14 @@ const HISTORY_NOTES={
  diary_rewatch_unknown:'Для части записей неизвестно, был ли это пересмотр.',
  diary_entry_without_date:'У части записей Diary нет даты — они в конце хронологии.',
  diary_same_day_order_unknown:'Просмотр стоит после событий того же дня: время просмотра неизвестно.',
- diary_entries_may_overlap:'Записи Diary с номером просмотра и без него за один день могут описывать один и тот же просмотр.'};
+ diary_entries_may_overlap:'Записи Diary с номером просмотра и без него за один день могут описывать один и тот же просмотр.',
+ coverage_incomplete:'Покрытие источников неполное.',
+ source_unreadable:'Один из источников истории не прочитан.',
+ ratings_facts_unproven:'Факты оценки не подтверждены.',
+ version_unverified:'Версия одного из прогнозов не подтверждена.',
+ no_authorized_alias:'Нет подтверждённого алиаса — история не собрана.',
+ history_too_large:'История слишком большая и не отдана целиком.',
+ over_cap:'Источник больше допустимого размера и не прочитан.'};
 function viewingWord(n){return n%10===1&&n%100!==11?'просмотр':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'просмотра':'просмотров';}
 const historyRating=value=>Number.isFinite(value)?Number(value).toFixed(1):'без оценки';
 // An instant in Madrid time; a Diary calendar day as written, never shifted by a time zone.
@@ -1285,6 +1292,16 @@ function historyCurrentIds(events,current){
  if(observation){const applied=events.filter(event=>event.type==='rating'&&event.kind!=='rolled_back'&&event.observationId===observation).at(-1);if(applied)ids.add(applied.identity);}
  return ids;
 }
+// The open marker returns {contract,identity,history}. Before open the route still returns the legacy page. Both become the fields this section renders.
+function historyPayload(page){
+ if(!page||typeof page!=='object')return null;
+ if(page.history&&Array.isArray(page.history.events)&&page.history.page){
+  const history=page.history,diary=(history.sources?.diaryHistory||[])[0]||null;
+  return {events:history.events,page:history.page,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:history.status!=='present'||!!history.partial,reason:history.reason||null,snapshot:{sources:{diary:{status:diary,link:null}}},identity:page.identity||null};
+ }
+ if(Array.isArray(page.events)&&page.page)return {...page,reason:null};
+ return null;
+}
 function historySummary(data,events){
  const current=data.current||{},prediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
  const forecast=prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${prediction.generatedAt?` · ${historyInstant(prediction.generatedAt)}`:''}`:'не сохранён';
@@ -1300,7 +1317,7 @@ function filmHistoryBody(){
  const list=!items.length?'<p class="film-missing">Событий в истории нет</p>'
   :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
  return historySummary(data,events)
-  +(data.partial?'<p class="history-warn" role="status">История неполная: часть источников или версий не прочитана.</p>':'')
+  +(data.partial?'<p class="history-warn" role="status">История неполная: часть источников или версий не прочитана.'+(data.reason?` ${escapeHTML(HISTORY_NOTES[data.reason]||data.reason)}`:'' )+'</p>':'')
   +(filmHistory.truncated?'<p class="history-warn" role="status">Показана только начальная часть длинной истории.</p>':'')
   +list+(notes?`<details class="history-notes"><summary>Ограничения данных</summary><ul>${notes}</ul></details>`:'');
 }
@@ -1310,7 +1327,7 @@ function filmHistorySection(film){
  if(!valid)return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">История недоступна для этого идентификатора</p></section>`;
  if(!mine||filmHistory.status==='idle')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">Прогнозы, изменения оценки и просмотры из Diary в одной хронологии.</p><button type="button" class="history-action" data-history-action="open">Показать историю</button></section>`;
  if(filmHistory.status==='loading')return `<section class="film-section film-history" aria-label="История" aria-busy="true">${head}<p class="film-missing" role="status">Загружаем историю…</p></section>`;
- if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error===409?'История менялась во время чтения.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
+ if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error==='history_changed'?'История менялась между страницами.':filmHistory.error===503?'История сейчас недоступна: идентичность фильма не подтверждена.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
  return `<section class="film-section film-history" aria-label="История">${head}${filmHistoryBody()}<button type="button" class="history-action" data-history-action="close">Скрыть историю</button></section>`;
 }
 function renderFilmHistory(){const film=currentFilm();if(film)setFilmHtml('film-screen-history',filmHistorySection(film));}
@@ -1325,20 +1342,23 @@ async function loadFilmHistory(filmId){
    do{
     const response=await fetch('/api/enrichment/history?filmId='+encodeURIComponent(filmId)+'&limit='+FILM_HISTORY_PAGE+(cursor?'&cursor='+encodeURIComponent(cursor):''));
     if(token!==filmHistory.token)return;
-    if(response.status===409&&cursor){changed=true;break;}
-    if(!response.ok)throw {status:response.status};
-    const page=await response.json();
+    const raw=response.ok||response.status===400||response.status===409?await response.json().catch(()=>null):null;
+    // Only a cursor that no longer matches restarts the session. A 503 identity or section fence, and any other 409, stop.
+    if(response.status===409&&cursor&&raw?.error==='history_changed'){changed=true;break;}
+    if(response.status===400&&cursor&&raw?.error==='invalid_request'){changed=true;break;}
+    if(!response.ok)throw {status:response.status,error:raw?.error||null};
+    const page=historyPayload(raw);
     if(token!==filmHistory.token)return;
-    if(!page||!Array.isArray(page.events)||!page.page)throw {status:null};
-    data=data?{...data,notes:page.notes,partial:data.partial||page.partial}:page;
+    if(!page)throw {status:null};
+    data=data?{...data,notes:page.notes,partial:data.partial||page.partial,reason:page.reason||data.reason}:page;
     for(const event of page.events)if(event&&typeof event.identity==='string'&&!seen.has(event.identity))seen.set(event.identity,event);
     cursor=page.page.nextCursor||null;pages++;
    }while(cursor&&pages<FILM_HISTORY_MAX_PAGES);
-   if(changed){if(restarts>=FILM_HISTORY_RESTARTS)throw {status:409};continue;}
+   if(changed){if(restarts>=FILM_HISTORY_RESTARTS)throw {status:'history_changed'};continue;}
    filmHistory={...filmHistory,status:'ready',events:[...seen.values()],data,truncated:!!cursor};
    break;
   }
- }catch(error){if(token!==filmHistory.token)return;filmHistory={...filmHistory,status:'error',events:[],data:null,error:error?.status??null};}
+ }catch(error){if(token!==filmHistory.token)return;filmHistory={...filmHistory,status:'error',events:[],data:null,error:error?.status==='history_changed'? 'history_changed':error?.status??null};}
  renderFilmHistory();
  // The pressed button is gone: keep keyboard focus in the section, on its heading.
  if(String(currentFilm()?.id??'')===String(filmId))$('#film-screen-history h2')?.focus?.({preventScroll:true});

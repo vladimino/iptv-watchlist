@@ -134,7 +134,15 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  assert.match(text(),/История неполная/,'a partial later page makes the whole answer partial');
  // A history that keeps changing gives up with an explicit message.
  scripted=url=>url.includes('cursor=')?respond(409,{error:'history_changed'}):respond(200,body([event('a',d(1),1)],'1.z'));
- await open('dia');assert.match(text(),/История менялась во время чтения/);assert.match(html(),/Повторить/);
+ await open('dia');assert.match(text(),/История менялась между страницами/);assert.match(html(),/Повторить/);
+ // A 409 that is not history_changed, and a 503 identity fence, do not restart the session.
+ scripted=()=>respond(409,{error:'conflict'});await open('dia');assert.match(text(),/Не удалось загрузить историю/);
+ let held=0;scripted=()=>{held++;return respond(503,{error:'identity_unavailable',reason:'film_person_held'});};await open('dia');assert.equal(held,1);assert.match(text(),/идентичность фильма не подтверждена/);
+ // An old cursor is a 400: drop it and start one new session, then show the page.
+ let stale=0;scripted=url=>{stale++;if(url.includes('cursor='))return respond(400,{error:'invalid_request',detail:'Invalid cursor'});return respond(200,body([event('a',d(1),1)],stale>1?null:'old'));};
+ await open('dia');assert.equal(stale,3);order('Прогноз 1.0');
+ scripted=()=>respond(200,{contract:'film-history-aggregate-v1',identity:{verdict:'found'},history:{status:'partial',reason:'source_unreadable',current:{prediction:null,rating:null,diary:null},partial:true,notes:[],events:[event('n',d(4),3.5)],page:{nextCursor:null},sources:{diaryHistory:['missing']}}});
+ await open('dia');order('Прогноз 3.5');assert.match(text(),/Один из источников истории не прочитан/);
  // Errors stay inside the section; the rest of the film page is untouched.
  scripted=()=>respond(404,{error:'not found'});await open('dia');assert.match(text(),/История для этого фильма недоступна/);assert.match(query('#film-screen-title').textContent,/Диа/);
  scripted=()=>{throw new TypeError('offline');};await open('dia');assert.match(text(),/Не удалось загрузить историю/);
