@@ -1,5 +1,7 @@
 # UI and read-model projections
 
+The film timeline still reads `GET /api/enrichment/history` (the legacy single-lid contract). The multi-alias history adapters are bundled and dormant until a separate serving switch; they are not on this diagram.
+
 This diagram describes the **current read projections**: D1 is authoritative per domain, and R2 contributes only the roles drawn (immutable version bodies). The view index is not an R2 role any more: it is always derived from the D1 rows and the retired raw object is neither read nor written ([view index contract](../reference/domain/view-index-read-model.md), [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md)). Compatibility mirrors such as `programme.json`, `watchlist.json` and `metadata.json` are not read as authority and are not drawn. It is not a new canonical Film database. The browser reads views assembled by the Worker from published programme data and enrichment records. Sources: [Film/Person read contract](../reference/domain/film-person.md), [enrichment API](../reference/api/enrichment.md), [prediction diagnostics](../reference/api/prediction-diagnostics.md), and [fingerprint/prediction ADR](../adr/0014-fingerprint-prediction-lifecycle.md).
 
 ```mermaid

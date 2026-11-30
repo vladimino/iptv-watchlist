@@ -150,6 +150,17 @@ const table = [
   [{type: 'catalog_enrichment', outcome: 'stopped', stop: 'paused', counts: {}}, 'warning', 'paused by control'],
   [{type: 'catalog_enrichment', outcome: 'stopped', stop: 'error_backoff', counts: {errors: 3}}, 'error', 'repeated errors'],
   [{type: 'catalog_enrichment', outcome: 'stopped', stop: 'whatever', counts: {}}, null, 'unknown stop'],
+  // AIR-736: episode report. Legacy rows above stay on the run rules because they have no `report`.
+  [{type: 'catalog_enrichment', report: 'transition', transition: 'sql_warning'}, 'warning', 'one SQL warning transition'],
+  [{type: 'catalog_enrichment', report: 'transition', transition: 'enrichment_error'}, 'error', 'one enrichment error transition'],
+  [{type: 'catalog_enrichment', report: 'transition', transition: 'other'}, null, 'unknown transition confirms nothing'],
+  [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 0}}, 'success', 'known zero counters'],
+  [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}, 'warning', 'known historical SQL sum'],
+  [{type: 'catalog_enrichment', report: 'final', counts: {units: 1, filmSteps: 1, errors: 1, failedStatements: 0}}, 'warning', 'known historical enrichment errors'],
+  [{type: 'catalog_enrichment', report: 'final', stop: 'stopped', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}, observation: {errors: 1}}, null, 'a partial observation is not a total and is not zero'],
+  [{type: 'catalog_enrichment', report: 'final', counts: {units: 10, filmSteps: null, errors: 0, failedStatements: 0}}, null, 'null filmSteps is not success'],
+  [{type: 'catalog_enrichment', report: 'final', outcome: 'finished', stop: 'handover', counts: {films: 4, errors: 0, failedStatements: 0}}, null, 'report final does not use the legacy films badge'],
+  [{type: 'catalog_enrichment', report: 'nope', outcome: 'stopped', stop: 'error', counts: {}}, null, 'an unknown report is not a legacy stop'],
   // AIR-594: Canonical Producer («Обогащение каталога»)
   [{type: 'canonical_producer', outcome: 'passed', failed: 0, openResults: 0}, 'success', 'producer pass, nothing failed or open'],
   [{type: 'canonical_producer', outcome: 'passed', failed: 1, openResults: 0}, 'warning', 'producer pass with a failed unit'],

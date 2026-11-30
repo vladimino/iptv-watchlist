@@ -106,7 +106,7 @@ On a laptop the heaviest mutation files of the non-functional suite (`canonical-
 TEST_JOBS=2 git push
 ```
 
-The hook also passes `--isolate-measurements`: every non-functional file that is not a mutant-kill `*-mutation*.mjs` file (wall-clock, memory and latency checks such as `film-person-reader.mjs` and `discovery-chunk-budget.mjs`) runs alone after the parallel phase, while the mutation files keep running in parallel. Beside five mutation files those bounds failed in turn on three hooked pushes on 25 Nov 2026 although each file passed alone. CI and the nightly workflow run without the option.
+The hook also passes `--isolate-measurements`: every non-functional file that is not a mutant-kill `*-mutation*.mjs` file (wall-clock, memory and latency checks such as `film-person-reader.mjs` and `discovery-chunk-budget.mjs`) runs alone after the parallel phase, while the mutation files keep running in parallel. In `discovery-chunk-budget.mjs` the core path keeps the replay-slice and in-flight-batch bounds on a virtual clock; the page-size duration comparison (`discovery-chunk-budget-replay-page`) and the concurrent-walk ratio run only in the non-functional suite. Beside five mutation files those bounds failed in turn on three hooked pushes on 25 Nov 2026 although each file passed alone. CI and the nightly workflow run without the option.
 
 `npm test`, `npm run test:all` run by hand, and CI keep the 300 s default.
 
