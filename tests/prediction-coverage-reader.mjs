@@ -189,6 +189,20 @@ const movedAuthority=await cover(authority,['lid-auth'],{onQuery:async text=>{
 assert.equal(movedAuthority.results[0].readReason,'identity_moved');
 assert.equal(movedAuthority.results[0].write,'none');
 
+const fat=blank();
+const fatLinks={};
+for(let i=0;i<8;i++){
+ film(fat,'film:fat'+i,[['letterboxd','fat'+i]]);
+ fatLinks['letterboxd:fat'+i]='fat-fact-'+i;
+ putRecord(fat,'fat-fact-'+i,{letterboxd:'fat'+i},{pad:'x'.repeat(8000)});
+}
+putDocument(fat,'letterboxd/facts/links.json',fatLinks);
+const fatAnswer=await cover(fat,Array.from({length:8},(_,i)=>'fat'+i));
+assert.ok(fatAnswer.results.every(row=>row.read==='complete'));
+assert.equal(fatAnswer.evidence.recordChunkRecords,4);
+assert.ok(fatAnswer.evidence.recordChunkBytes>=8000);
+assert.ok(fatAnswer.evidence.recordChunkBytes<8000*6);
+
 const before=process.memoryUsage().heapUsed;
 let indexReads=0,recordReads=0;
 const measured=await cover(many,Array.from({length:65},(_,i)=>'m'+i),{onQuery(text){
@@ -198,6 +212,6 @@ const measured=await cover(many,Array.from({length:65},(_,i)=>'m'+i),{onQuery(te
 const heap=process.memoryUsage().heapUsed-before;
 assert.ok(measured.evidence.statements>0);
 assert.ok(measured.results.every(row=>row.read==='complete'&&row.commit===false));
-console.log('prediction-coverage-reader ok',{...measured.evidence,heap,films:measured.results.length,indexReads,recordReads});
+console.log('prediction-coverage-reader ok',{...measured.evidence,heap,films:measured.results.length,indexReads,recordReads,fatChunkRecords:fatAnswer.evidence.recordChunkRecords,fatChunkBytes:fatAnswer.evidence.recordChunkBytes});
 assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('prediction-coverage-reader'));
 assert.ok(!fs.readFileSync('build.mjs','utf8').includes('prediction-coverage-reader'));

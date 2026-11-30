@@ -16,10 +16,11 @@ import {
 } from './film-aggregate.js';
 
 const CHUNK=80;
+const RECORD_CHUNK=4;
 
-function chunks(list){
+function chunks(list,size=CHUNK){
  const out=[];
- for(let at=0;at<list.length;at+=CHUNK)out.push(list.slice(at,at+CHUNK));
+ for(let at=0;at<list.length;at+=size)out.push(list.slice(at,at+size));
  return out;
 }
 async function strictAll(db,sql,params){
@@ -38,24 +39,24 @@ async function assemble(rows){
  if(await sha256(text)!==etag)throw new Error('ratings_document_malformed');
  return {value:JSON.parse(text),etag};
 }
-async function readDocuments(db,keys,maxParts,maxBytes){
- const out=new Map();
- for(const part of chunks(keys)){
-  const grouped=new Map();
-  const rows=await strictAll(db,BOUNDED_DOCUMENTS_SQL,[JSON.stringify(part),maxParts,maxBytes]);
-  for(const item of rows){
-   if(!grouped.has(item.key))grouped.set(item.key,{parts:Number(item.parts),bytes:Number(item.bytes),etags:Number(item.etags),rows:[]});
-   if(item.part!=null)grouped.get(item.key).rows.push(item);
-  }
-  for(const key of part){
-   const entry=grouped.get(key);
-   if(!entry){out.set(key,{state:'absent'});continue;}
-   if(entry.parts>maxParts||entry.bytes>maxBytes){out.set(key,{state:'over_cap'});continue;}
-   if(entry.etags!==1||entry.rows.length!==entry.parts){out.set(key,{state:'malformed'});continue;}
-   try{out.set(key,{state:'ok',...await assemble(entry.rows)});}catch{out.set(key,{state:'malformed'});}
-  }
+async function readChunk(db,keys,maxParts,maxBytes){
+ const grouped=new Map();
+ const rows=await strictAll(db,BOUNDED_DOCUMENTS_SQL,[JSON.stringify(keys),maxParts,maxBytes]);
+ for(const item of rows){
+  if(!grouped.has(item.key))grouped.set(item.key,{parts:Number(item.parts),bytes:Number(item.bytes),etags:Number(item.etags),rows:[]});
+  if(item.part!=null)grouped.get(item.key).rows.push(item);
  }
- return out;
+ const out=new Map();
+ let bytes=0;
+ for(const key of keys){
+  const entry=grouped.get(key);
+  if(!entry){out.set(key,{state:'absent'});continue;}
+  bytes+=entry.bytes;
+  if(entry.parts>maxParts||entry.bytes>maxBytes){out.set(key,{state:'over_cap'});continue;}
+  if(entry.etags!==1||entry.rows.length!==entry.parts){out.set(key,{state:'malformed'});continue;}
+  try{out.set(key,{state:'ok',bytes:entry.bytes,...await assemble(entry.rows)});}catch{out.set(key,{state:'malformed',bytes:entry.bytes});}
+ }
+ return {out,bytes,records:keys.length};
 }
 function markerOf(raw){
  const marker=typeof raw==='string'?JSON.parse(raw):raw;
@@ -144,7 +145,7 @@ export async function readPredictionCoverage(env,observations){
  if(marker)linkState='ok';
  if(linkState==='ok'){
   try{
-   const doc=(await readDocuments(db,[LINKS_KEY],LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES)).get(LINKS_KEY);
+   const doc=(await readChunk(db,[LINKS_KEY],LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES)).out.get(LINKS_KEY);
    if(doc.state==='over_cap')linkState='over_cap';
    else if(doc.state!=='ok'||!doc.value||typeof doc.value!=='object'||Array.isArray(doc.value))linkState='unavailable';
    else if(Object.keys(doc.value).length>LINK_INDEX_MAX_ENTRIES)linkState='over_cap';
@@ -168,14 +169,19 @@ export async function readPredictionCoverage(env,observations){
   }
  }
  const edges=new Map();
+ const peak={records:0,bytes:0};
  if(linkState==='ok'&&needed.size){
   try{
    const load=async keys=>{
-    const docs=await readDocuments(db,keys.map(key=>RECORD_PREFIX+key+'.json'),FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES);
-    for(const key of keys){
-     const row=docs.get(RECORD_PREFIX+key+'.json');
-     if(!row||row.state!=='ok'){edges.set(key,{bad:row?.state||'absent',etag:null});continue;}
-     try{edges.set(key,{etag:row.etag,hop:recordEdge(row.value,key)});}catch{edges.set(key,{bad:'malformed',etag:row.etag});}
+    for(const part of chunks(keys,RECORD_CHUNK)){
+     const chunk=await readChunk(db,part.map(key=>RECORD_PREFIX+key+'.json'),FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES);
+     if(chunk.records>peak.records)peak.records=chunk.records;
+     if(chunk.bytes>peak.bytes)peak.bytes=chunk.bytes;
+     for(const key of part){
+      const row=chunk.out.get(RECORD_PREFIX+key+'.json');
+      if(!row||row.state!=='ok'){edges.set(key,{bad:row?.state||'absent',etag:null});continue;}
+      try{edges.set(key,{etag:row.etag,hop:recordEdge(row.value,key)});}catch{edges.set(key,{bad:'malformed',etag:row.etag});}
+     }
     }
    };
    await load([...needed]);
@@ -314,5 +320,5 @@ export async function readPredictionCoverage(env,observations){
   if(!covered&&!absent)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'incomplete',readReason:'partial_seeds',write:'none',basis:null,commit:false,token};
   const write=plan.holder==='no_holder'?'first_write':'unique_holder';
   return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:covered?'complete':'incomplete',readReason:covered?null:'seeds_absent',write,basis:covered?'coverage_complete':'d6a',commit:false,token};
- }),evidence:{statements:counter.statements,ms:Date.now()-started,documents:edges.size+(linkState==='ok'?1:0)}};
+ }),evidence:{statements:counter.statements,ms:Date.now()-started,documents:edges.size+(linkState==='ok'?1:0),recordChunkRecords:peak.records,recordChunkBytes:peak.bytes}};
 }
