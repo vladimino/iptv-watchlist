@@ -278,11 +278,13 @@ The same `catalog_enrichment` type also draws a payload that carries `report`. P
 | `report` `transition`, `transition` `sql_warning` | Warning. Title «Обогащение метаданных: неудачные SQL-операции». |
 | `report` `transition`, `transition` `enrichment_error` | Error. Title «Обогащение метаданных: ошибка обогащения». |
 | `report` `transition` with any other `transition` | No badge. |
-| `report` `final`, `counts.errors` or `counts.failedStatements` a known positive integer | Warning. The card says that warning or error already has its own event. |
+| `report` `final`, `counts.errors` or `counts.failedStatements` a known positive integer | Warning. The card says a warning and an error are separate events and that this final is a historical summary. It does not say that the separate event has already been published. |
 | `report` `final`, `units`, `filmSteps`, `errors` and `failedStatements` all whole numbers ≥ 0, and both error counters 0 | Success. |
 | `report` `final` while any of those four is null, missing or not a whole number, and neither error counter is a known positive | No badge. Null is «неизвестно», never 0. |
 | `report` any other value | No badge. The legacy run rules are not applied. |
-| `observation.failedStatements` or `observation.errors` a positive integer while that cumulative counter is null | Named as an observation of a partial step, not as the episode total. |
+| `counts.failedStatements` a whole number, including 0 | Shown as that number. Zero stays a confirmed zero. |
+| `counts.failedStatements` null or absent | Shown as «неизвестно», including on the toast (`SQL: неизвестно`). A positive `observation.failedStatements` is added as an observation, not as that total. |
+| `observation.errors` a positive integer while `counts.errors` is null | Named as an observation of a partial step, on the card and on the toast, not as the episode total. |
 | `stop` `stopped`, `paused` or `not_active` on a final | Title «Обогащение метаданных: остановлено». The badge still comes only from the counters. |
 | `counts.filmSteps` | «Обработок фильма»: the sum of film steps in the episode, not distinct Films. The legacy `counts.films` row is not used once `report` is set. |
 

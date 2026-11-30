@@ -87,15 +87,20 @@ const episode = over => ({type: 'catalog_enrichment', at: '2026-11-29T21:35:00.0
   assert.match(error, /data-event-id="ceep-10-enrichment_error-1"/);
   assert.match(error, /Ошибка/);
   assert.match(error, /Наблюдались ошибки обогащения: 1/);
+  assert.match(partial, /Неудачных SQL-операций: неизвестно/);
   assert.match(partial, /Наблюдались неудачные SQL-операции: 4/);
   assert.match(partial, /<dt>Ошибки<\/dt><dd>неизвестно<\/dd>/);
   assert.doesNotMatch(partial, /<dt>Ошибки<\/dt><dd>0<\/dd>/);
   assert.doesNotMatch(partial, /event-status-/);
-  assert.match(partial, /отдельным событием/);
+  assert.match(partial, /не сообщает, опубликовано ли отдельное событие/);
+  assert.doesNotMatch(partial, /уже записан/);
   assert.match(complete, /<dt>Обработок фильма<\/dt><dd>30<\/dd>/);
   assert.match(complete, /не число разных фильмов/);
   assert.match(complete, /Предупреждение/);
+  assert.match(complete, /Неудачных SQL-операций: 352/);
   assert.match(complete, /ошибок обогащения нет/);
+  assert.match(complete, /не сообщает, опубликовано ли отдельное событие/);
+  assert.match(html(episode({id: 'ceep-15-final', report: 'final', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}})), /Неудачных SQL-операций: 0\. Это подтверждённый ноль/);
   assert.doesNotMatch(complete, /Обработок фильма в запуске/);
   assert.match(unknown, /итог не подтверждён/);
   assert.doesNotMatch(unknown, /Успех|Предупреждение/);
@@ -104,18 +109,58 @@ const episode = over => ({type: 'catalog_enrichment', at: '2026-11-29T21:35:00.0
   assert.match(stopped, /Успех/);
   const ids = [legacy, warning, error, partial, complete, unknown, stopped].map(card => card.match(/data-event-id="([^"]+)"/)[1]);
   assert.equal(new Set(ids).size, ids.length, 'each id is its own card');
-  const mixed = [
-    {id: 'ceep-10-final', at: '2026-11-29T20:35:00.000Z'},
-    {id: 'ce-legacy', at: '2026-11-29T21:46:00.000Z'},
-    {id: 'ceep-10-sql_warning-1', at: '2026-11-29T20:36:00.000Z'}
-  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id)).map(event => event.id);
-  assert.deepEqual(mixed, ['ce-legacy', 'ceep-10-sql_warning-1', 'ceep-10-final'], 'delayed publication orders by at, legacy and episode ids together');
 }
 assert.equal(run(`eventPresentationStatus(${JSON.stringify(episode({report: 'final', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}}))})`), 'success');
 assert.equal(run(`eventPresentationStatus(${JSON.stringify(episode({report: 'final', outcome: 'finished', stop: 'handover', counts: {films: 1, errors: 0, failedStatements: 0}}))})`), null, 'a final does not fall through to the legacy run badge');
 assert.equal(run(`eventPresentationStatus(${JSON.stringify(episode({report: 'other', outcome: 'finished', stop: 'handover', counts: {errors: 0, failedStatements: 0}}))})`), null);
 assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352}}))})`), 'неудачные SQL-операции, SQL: 352');
-assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}}))})`), 'итог не подтверждён');
+assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'transition', transition: 'enrichment_error', observation: {errors: 1}, counts: {errors: null, failedStatements: null}}))})`), 'ошибка обогащения, SQL: неизвестно, наблюдение ошибок: 1, сумма неизвестна');
+assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}, observation: {failedStatements: 4}}))})`), 'итог не подтверждён, наблюдение SQL: 4, сумма неизвестна');
+assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 0}}))})`), 'итог работы, единиц: 104, SQL: 0');
 assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}))})`), 'итог работы, единиц: 104, SQL: 352');
 assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработан пакет, единиц: 7');
+
+// The real loadEvents / renderActivity / noteEventsForToasts path. A final can be on the page while its transition is still owed.
+{
+  const list = {innerHTML: ''};
+  const status = {textContent: ''};
+  const region = {children: [], appendChild(n) {n.parentNode = region; this.children.push(n);}, removeChild(n) {this.children.splice(this.children.indexOf(n), 1);}};
+  const live = vm.createContext({
+    URL, URLSearchParams, Set, Map, Date, Intl, setTimeout, clearTimeout,
+    document: {
+      querySelector(sel) {return sel === '#activity-list' ? list : sel === '#activity-status' ? status : sel === '.activity-scroll' ? {scrollTop: 0, querySelector() {return null;}, querySelectorAll: () => [], setAttribute() {}, removeAttribute() {}} : null;},
+      querySelectorAll: () => [],
+      getElementById: id => id === 'toast-region' ? region : null,
+      createElement: () => ({setAttribute() {}, addEventListener() {}, innerHTML: ''}),
+      body: {appendChild() {}}
+    },
+    window: {location: {href: 'http://x/', search: ''}, addEventListener() {}}
+  });
+  const pages = [];
+  live.fetch = async () => ({ok: true, json: async () => pages.shift()});
+  vm.runInContext(app.replace(/init\(\);\s*$/, ''), live);
+  const legacy = {id: 'ce-legacy', type: 'catalog_enrichment', at: '2026-11-29T21:46:00.000Z', outcome: 'finished', stop: 'handover', counts: {films: 1, units: 7, errors: 0, failedStatements: 0}};
+  const final = {id: 'ceep-10-final', type: 'catalog_enrichment', at: '2026-11-29T21:40:00.000Z', report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}};
+  const warning = {id: 'ceep-10-sql_warning-1', type: 'catalog_enrichment', at: '2026-11-29T21:50:00.000Z', report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352, errors: null, units: null, filmSteps: null}};
+  const ids = () => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map(m => m[1]);
+  pages.push({events: [legacy], cursor: null});
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.equal(region.children.length, 0, 'the first page only baselines toast ids');
+  pages.push({events: [final, legacy], cursor: null});
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.deepEqual(ids(), ['ce-legacy', 'ceep-10-final'], 'publication at orders a later legacy tick above an earlier final');
+  assert.match(list.innerHTML, /ceep-10-final[\s\S]*не сообщает, опубликовано ли отдельное событие/);
+  assert.doesNotMatch(list.innerHTML, /уже записан/);
+  assert.equal(region.children.length, 1, 'the final toasts once');
+  vm.runInContext('eventResultFilterId="warning";eventsScreen=true;renderActivity()', live);
+  assert.deepEqual(ids(), ['ceep-10-final'], 'the result filter keeps the warning final and drops the success tick');
+  vm.runInContext('eventResultFilterId="all"', live);
+  pages.push({events: [warning, legacy, final], cursor: null});
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.deepEqual(ids(), ['ceep-10-sql_warning-1', 'ce-legacy', 'ceep-10-final'], 'a later-published transition joins the same journal');
+  assert.equal(region.children.length, 2, 'the transition toasts once and the final is not repeated');
+  pages.push({events: [warning, legacy, final], cursor: null});
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.equal(region.children.length, 2, 'a repeated poll does not toast again');
+}
 console.log('catalog-enrichment-events-ui: ok');
