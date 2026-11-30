@@ -70,7 +70,7 @@ async function world(films=6,options={}){
  assert.deepEqual(sql(w.file,'SELECT mode,writes FROM prediction_domain_authority'),[{mode:'d1',writes:'held'}]);
  const ids=Array.from({length:films},(_,i)=>i+1);
  sql(w.file,'INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES '+ids.map(n=>`('film:tmdb:${n}',1,'tmdb:${n}','Orig','${T}')`).join(','));
- sql(w.file,'INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES '+ids.map(n=>`('film:tmdb:${n}','tmdb','${n}',1,0,NULL)`).join(','));
+ sql(w.file,'INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES '+ids.map(n=>`('film:tmdb:${n}','tmdb','${n}',1,0,NULL)`).join(',')+`,('film:tmdb:${films-1}','tmdb','9${films-1}',0,1,NULL)`);
  sql(w.file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:${films}','film:tmdb:1','${T}')`);
  w.admin=async(path,{method='GET',body=null,owner=true}={})=>{
   const headers={'Content-Type':'application/json'};
@@ -106,7 +106,6 @@ const key=n=>'owner-key-'+String(n).padStart(8,'0');
 // 2a. Preview: per-film outcomes, the authority and runner facts, and zero writes to D1 or R2.
 {
  const w=await scoredWorld(6);
- sql(w.file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:5','tmdb','95',0,1,NULL)`);
  const d1Before=domainImage(w),r2Before=r2Image(w),writes=w.stats.writeBatches;
  const r=await w.admin('preview?films=tmdb_1,tmdb_2,tmdb_5,tmdb_6,tmdb_99&mode=prediction_only');
  assert.equal(r.status,200,JSON.stringify(r.data));

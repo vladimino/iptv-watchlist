@@ -25,31 +25,10 @@ const FENCE_SQL='UPDATE prediction_domain_cas SET ok=changes() WHERE id=1';
 // that epoch and that gate token and has not expired. A handler whose gate was reassigned, or whose lease epoch changed, therefore commits nothing: the batch is rolled back by the
 // same CHECK that fences the generation. A check before the write cannot give that guarantee (the handler can stall inside one storage call and commit later).
 export const COMMIT_GUARD=Symbol.for('iptv.prediction.commitGuard');
-// ADR 0229 decision 8. Set on the guarded environment of one film's fact write. Both saves add these
-// statements to the same batch. Absent proof leaves the previous batch unchanged.
-export const WORK_KEY_PROOF=Symbol.for('iptv.prediction.workKeyProof');
 function guardStatements(env){
  const guard=env?.[COMMIT_GUARD];
  if(!guard)return [];
  return [['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]]];
-}
-// The other authorized spellings hold no pointer, fingerprint or lineage, and the written id is the work key.
-// ok=0 fails the prediction_domain_cas CHECK and rolls the batch back.
-export function workKeyProofStatements(env,filmId){
- const proof=env?.[WORK_KEY_PROOF];
- if(!proof||proof.filmId!==filmId||!Array.isArray(proof.authorized))return [];
- const others=JSON.stringify(proof.authorized.filter(id=>id!==filmId));
- const spelling=workKeySpelling(filmId);
- if(!spelling)return [['UPDATE prediction_domain_cas SET ok=0 WHERE id=1',[]]];
- const coverage=proof.coverage&&Number.isInteger(proof.coverage.generation)&&typeof proof.coverage.etag==='string'
-  ?' AND (SELECT generation FROM ratings_domain_authority WHERE id=1)=? AND (SELECT etag FROM ratings_document WHERE key=? AND part=0)=?'
-  :'';
- const seeds=coverage&&Array.isArray(proof.coverage.absentSeeds)?proof.coverage.absentSeeds.filter(seed=>typeof seed==='string'&&seed):[];
- const absent=seeds.length?' AND (SELECT COUNT(*) FROM json_each(?) WHERE instr((SELECT body FROM ratings_document WHERE key=? AND part=0),\'"\'||value||\'":\')>0)=0':'';
- const params=[filmId,proof.workKey,others,others,others,spelling.scheme,spelling.value];
- if(coverage)params.push(proof.coverage.generation,proof.coverage.key,proof.coverage.etag);
- if(seeds.length)params.push(JSON.stringify(seeds),proof.coverage.key);
- return [[`UPDATE prediction_domain_cas SET ok=(SELECT CASE WHEN ?=? AND (SELECT COUNT(*) FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)))=0 AND (SELECT COUNT(*) FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0)=1${coverage}${absent} THEN 1 ELSE 0 END) WHERE id=1`,params]];
 }
 const QUEUE_KEY='enrichment/prediction-queue.json';
 const PROFILE_KEY='enrichment/profile/current.json';
@@ -542,7 +521,6 @@ async function saveFingerprint(env,filmId,value,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
-  ...workKeyProofStatements(env,filmId),
   ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',[filmId,hash,features.fingerprintSchemaVersion??0,features.fingerprintPromptVersion,features.generatedAt,features.invalidatedAt,key,digest,JSON.stringify(features)]],
  ]);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/fingerprint.json',value);
@@ -571,7 +549,6 @@ async function savePredictions(env,filmId,bundle,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
-  ...workKeyProofStatements(env,filmId),
   ['DELETE FROM prediction_pointer WHERE film_id=?',[filmId]],
   ['DELETE FROM prediction_lineage WHERE film_id=?',[filmId]],
  ];
@@ -807,26 +784,28 @@ export async function derivedIndex(env,moodFacet){
  return next;
 }
 
-// AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
-// holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two
-// indexed statements, no scan; nothing is written. A film with no D1 row simply has no forecast: it is never filled from a mirror or from another id.
-// ADR 0229. The work key is the one proven holder spelling. Several holders, an unreadable pointer
-// body, or a retry that still belongs to another authorized spelling are a deferral. No personal-rating
-// seed is required for a first write (D6-A) or for ordinary work on the unique holder. This function
-// does not read.
+// ADR 0229, preparatory only. This function does not read and nothing in the runner calls it.
+// `authorized` must be the Film's spellings. Omitting it is not an empty set. `coverage` must be
+// `absent_seeds` or `complete`; omitting it is not proof that seeds are absent. A pointer counts
+// only when `bodyVerified` is true.
+const WORK_KEY_COVERAGE_REFUSED=new Set(['partial','unreadable','unresolved','conflict','held','moved']);
+const WORK_KEY_COVERAGE_ALLOWED=new Set(['absent_seeds','complete']);
 export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retries,now=Date.now(),retryBudget=10}={}){
+ if(!Array.isArray(authorized))return {action:'defer',reason:'authorization_unavailable',workKey:null};
+ if(!authorized.length)return {action:'defer',reason:'authorization_empty',workKey:null};
  const queue=String(queueId??'');
- const keys=[...new Set((Array.isArray(authorized)&&authorized.length?authorized:[queue]).map(String))];
+ const keys=[...new Set(authorized.map(String))];
+ if(queue&&!keys.includes(queue))return {action:'defer',reason:'not_authorized',workKey:null};
  const classes={};
  for(const key of keys){
   const fact=facts?.[key];
   if(!fact)continue;
-  if(fact.pointer&&fact.bodyVerified===false)classes[key]='unproven';
-  else if(fact.pointer)classes[key]='prediction';
-  else if(fact.fingerprint)classes[key]='fingerprint';
+  if(fact.pointer){
+   if(fact.bodyVerified!==true)return {action:'defer',reason:'unproven_body',workKey:null};
+   classes[key]='prediction';
+  }else if(fact.fingerprint)classes[key]='fingerprint';
   else if(fact.lineage)classes[key]='lineage';
  }
- if(Object.values(classes).includes('unproven'))return {action:'defer',reason:'unproven_body',workKey:null};
  const holders=Object.keys(classes);
  if(holders.length>1)return {action:'defer',reason:'multi_holder',workKey:null};
  const workKey=holders.length===1?holders[0]:queue;
@@ -837,128 +816,14 @@ export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retri
   if(Number.isInteger(record.attempts)&&record.attempts>=retryBudget)return {action:'defer',reason:'retry_exhausted_other_spelling',workKey:null};
   if(Number(record.retryAt)>now)return {action:'defer',reason:'retry_pending_other_spelling',workKey:null};
  }
- if(!holders.length&&(coverage==='partial'||coverage==='unreadable'||coverage==='unresolved'||coverage==='conflict'||coverage==='held'||coverage==='moved'))return {action:'defer',reason:'coverage_'+coverage,workKey:null};
+ if(!WORK_KEY_COVERAGE_ALLOWED.has(coverage))return {action:'defer',reason:WORK_KEY_COVERAGE_REFUSED.has(coverage)?'coverage_'+coverage:'coverage_unavailable',workKey:null};
  if(!holders.length)return {action:'work',workKey,reason:coverage==='absent_seeds'?'d6a_first':'no_holder'};
  return {action:'work',workKey,reason:'unique_holder'};
 }
-const WORK_KEY_CHUNK=80;
-function workKeySpelling(id){
- const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(String(id));
- if(tmdb)return {scheme:'tmdb',value:tmdb[1],id:'tmdb_'+tmdb[1]};
- if(/^[A-Za-z0-9_-]{1,80}$/.test(String(id)))return {scheme:'letterboxd',value:String(id),id:String(id)};
- return null;
-}
-function workKeyStorageId(scheme,value){return scheme==='tmdb'?'tmdb_'+value:String(value);}
-// Set-based claim and holder read. Returns null when this database has no identity table (the local
-// stand-in). A real read error fails the rebuild. A queue id with no claim is absent from the map:
-// the caller keeps today's representative.
-export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.now(),scope='queue'){
- const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
- const db=direct?env:(env?.DB??null);
- if(!db)return null;
- const authority=await readPredictionAuthority(db,direct?undefined:env);
- if(authority.mode!=='d1')return null;
- const parsed=[...new Set((queueIds||[]).map(workKeySpelling).filter(Boolean))];
- if(!parsed.length)return new Map();
- const claimSql=`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))`;
- const slices=[];
- {let slice=[],bytes=2;
-  for(const row of parsed){
-   const add=row.value.length+4;
-   if(slice.length&&bytes+add>50000){slices.push(slice);slice=[];bytes=2;}
-   slice.push(row);bytes+=add;
-  }
-  if(slice.length)slices.push(slice);
- }
- const claims=[];
- try{
-  for(const slice of slices){
-   const tmdb=JSON.stringify(slice.filter(row=>row.scheme==='tmdb').map(row=>row.value));
-   const lids=JSON.stringify(slice.filter(row=>row.scheme==='letterboxd').map(row=>row.value));
-   claims.push(...await many(db,claimSql,[tmdb,lids]));
-  }
- }catch(error){
-  if(/no such table/i.test(String(error?.message||error)))return null;
-  throw error;
- }
- const owners=new Map();
- for(const row of claims){
-  const id=workKeyStorageId(row.scheme,row.value);
-  const bucket=owners.get(id)||[];
-  bucket.push(row);owners.set(id,bucket);
- }
- let filmIds=[...new Set(claims.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0).map(row=>row.filmId))];
- if(scope!=='submit'&&filmIds.length){
-  const several=[];
-  for(let at=0;at<filmIds.length;at+=2000){
-   const slice=JSON.stringify(filmIds.slice(at,at+2000));
-   const [multi,conflicted]=await Promise.all([
-    many(db,`SELECT film_id AS filmId FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id HAVING COUNT(*)>=2`,[slice]),
-    many(db,`SELECT DISTINCT film_id AS filmId FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND conflicting=1 AND film_id IN (SELECT value FROM json_each(?))`,[slice]),
-   ]);
-   several.push(...multi,...conflicted);
-  }
-  filmIds=[...new Set(several.map(row=>row.filmId))];
- }
- const owned=[];
- if(filmIds.length){
-  for(let at=0;at<filmIds.length;at+=2000){
-   const slice=JSON.stringify(filmIds.slice(at,at+2000));
-   owned.push(...await many(db,`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`,[slice]));
-  }
- }
- const byFilm=new Map();
- for(const row of owned){const list=byFilm.get(row.filmId)||[];list.push(row);byFilm.set(row.filmId,list);}
- const authorized=new Map();
- for(const item of parsed){
-  const rows=owners.get(item.id)||[];
-  if(!rows.length)continue;
-  if(rows.some(row=>Number(row.conflicting)===1)){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
-  const trusted=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
-  const ownerIds=[...new Set(trusted.map(row=>row.filmId))];
-  if(ownerIds.length!==1){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
-  const siblings=byFilm.get(ownerIds[0])||[];
-  if(siblings.some(row=>Number(row.conflicting)===1)){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
-  const spellings=[];
-  for(const row of siblings){
-   if(!(Number(row.trusted)===1&&Number(row.conflicting)===0))continue;
-   spellings.push(workKeyStorageId(row.scheme,row.value));
-  }
-  const unique=[...new Set(spellings)];
-  // Queue rebuild only plans a second spelling or a conflict. One trusted spelling is proved on that film's submit, so a 3,200-film rebuild does not scan every holder.
-  if(unique.length<2&&scope!=='submit')continue;
-  if(!unique.length)continue;
-  authorized.set(item.id,{conflict:false,spellings:unique});
- }
- const spellings=[...new Set([...authorized.values()].flatMap(row=>row.spellings))];
- const facts=new Map();
- if(spellings.length){
-  for(let at=0;at<spellings.length;at+=WORK_KEY_CHUNK){
-   const slice=JSON.stringify(spellings.slice(at,at+WORK_KEY_CHUNK));
-   const [pointers,fingerprints,lineage]=await Promise.all([
-    many(db,'SELECT film_id AS filmId FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))',[slice]),
-    many(db,'SELECT film_id AS filmId FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?))',[slice]),
-    many(db,'SELECT DISTINCT film_id AS filmId FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?))',[slice]),
-   ]);
-   for(const row of pointers)facts.set(row.filmId,{...(facts.get(row.filmId)||{}),pointer:true});
-   for(const row of fingerprints)facts.set(row.filmId,{...(facts.get(row.filmId)||{}),fingerprint:true});
-   for(const row of lineage)facts.set(row.filmId,{...(facts.get(row.filmId)||{}),lineage:true});
-  }
- }
- const plan=new Map();
- for(const item of parsed){
-  const known=authorized.get(item.id);
-  if(!known)continue;
-  if(known.conflict){plan.set(item.id,{action:'defer',reason:'identity_conflict',workKey:null});continue;}
-  const factBag={};
-  for(const key of known.spellings)if(facts.has(key))factBag[key]=facts.get(key);
-  const decision=decidePredictionWorkKey({queueId:item.id,authorized:known.spellings,facts:factBag,retries,now});
-  decision.authorized=known.spellings;
-  plan.set(item.id,decision);
- }
- return plan;
-}
 
+// AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
+// holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two
+// indexed statements, no scan; nothing is written. A film with no D1 row simply has no forecast: it is never filled from a mirror or from another id.
 export async function projectItems(env,ids,base,moodFacet){
  const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
  const db=direct?env:(env?.DB??null);
