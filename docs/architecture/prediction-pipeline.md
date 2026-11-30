@@ -138,7 +138,7 @@ sequenceDiagram
     participant MCP as Worker MCP tools
     participant Lease as Runner lease (claim, then run)
     participant WF as Workflow iptv-prediction-start
-    participant Store as D1 manifest and outcome; R2 create-only attempt receipts
+    participant Store as D1 manifest plus R2 create-only receipts
     Task->>MCP: prediction_batch_key
     MCP-->>Task: dk1 key (nothing stored)
     Task->>MCP: prediction_batch_start deferred with the key
