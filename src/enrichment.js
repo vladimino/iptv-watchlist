@@ -736,7 +736,7 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
      try{event=await writeEvent(env,next,item.eventKey,expected);summary.written++;}
      catch(error){
       if(error?.code==='event_missing')issue='event_missing';
-      else if(error?.code==='event_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
+      else if(error?.code==='event_identity'||error?.code==='event_publication_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
       else throw error;
      }
     }

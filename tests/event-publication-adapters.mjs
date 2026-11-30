@@ -89,29 +89,37 @@ const filled=await Publication.commitPublishedPayload(env,{...provisional,provis
 assert.equal(filled,'written');
 assert.equal(objects.get(Publication.eventObjectKey(provisional)).body.at,at);
 
-const workerCtx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,Math,Object,Array,Number,String,Error,Promise,parseInt,isNaN,structuredClone});
+const workerCtx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,Math,Object,Array,Number,String,Error,Promise,parseInt,isNaN,structuredClone,reviewedTitle:()=>null,EPG_GENERATION_KEY:'epg/generation.json'});
 vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.meta.url),'utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),workerCtx);
-const hourId='discovery-hour-abcd1234-20261129T16';
-const hour={id:hourId,type:'discovery',at,kind:'hour'};
-const open={...env,EVENTS_PUBLICATION:'off:20261129T16-20261129T17'};
-assert.equal(await workerCtx.writeDiscoveryEvent(open,hour),'written');
-assert.equal((await Publication.readPublicationRow(env,hourId)).payload_key,'events/pub/'+hourId+'.json');
-const rolled={...env,EVENTS_PUBLICATION:'off:20261129T10-20261129T12'};
-const legacyKey='events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+hourId+'.json';
-assert.equal(await workerCtx.writeDiscoveryEvent(rolled,{...hour,pub:2}),'written');
-assert.equal(objects.has(legacyKey),true);
-assert.equal(objects.get('events/pub/'+hourId+'.json').body.kind,'hour');
-const reopened={...env,EVENTS_PUBLICATION:'off:20261129T16-'};
-assert.equal(await workerCtx.writeDiscoveryEvent(reopened,{...hour,at:'2026-11-29T18:00:00.000Z'}),'exists');
-assert.equal((await Publication.readPublicationRow(env,hourId)).occurred_at,at);
+const hourOf=(hour,kind='hour')=>({id:'discovery-hour-abcd1234-'+hour,type:'discovery',at:hour.slice(0,4)+'-'+hour.slice(4,6)+'-'+hour.slice(6,8)+'T'+hour.slice(9,11)+':00:00.000Z',kind});
+const opened={...env,EVENTS_PUBLICATION:'off:20261129T01-'};
+assert.equal(await workerCtx.writeDiscoveryEvent(opened,hourOf('20261129T02')),'written');
+const closed={...env,EVENTS_PUBLICATION:'off:20261129T01-20261129T05,20261129T08-'};
+assert.equal(await workerCtx.writeDiscoveryEvent(closed,hourOf('20261129T02')),'exists');
+assert.equal(objects.has('events/pub/discovery-hour-abcd1234-20261129T02.json'),true);
+for(const hour of ['20261129T05','20261129T06','20261129T07']){
+ const event=hourOf(hour);
+ assert.equal(await workerCtx.writeDiscoveryEvent(closed,event),'written');
+ assert.equal(objects.has('events/pub/'+event.id+'.json'),false);
+ assert.equal(objects.has('events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json'),true);
+}
+assert.equal(objects.has('events/items/'+String(9999999999999-Date.parse(hourOf('20261129T02').at)).padStart(13,'0')+'-discovery-hour-abcd1234-20261129T02.json'),false);
 
 const watchId='run-1-watchlist';
 const watch={id:watchId,type:'watchlist',at,pub:2,added:[],removed:[]};
 const watchKey='events/pub/'+watchId+'.json';
-objects.set(watchKey,{etag:3,body:{...watch,pub:1}});
-await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+watchId+"','ratings','"+at+"','"+at+"','"+watchKey+"')").run();
-await assert.rejects(()=>workerCtx.writeEvent(env,watch,watchKey,{id:watchId,type:'watchlist'}),error=>error.code==='event_publication_identity');
-assert.equal(objects.get(watchKey).body.pub,1);
+objects.set(watchKey,{etag:3,body:{id:watchId,type:'watchlist',at,added:[],removed:[]}});
+await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+watchId+"','watchlist','"+at+"','"+at+"','"+watchKey+"')").run();
+const bareWatch={id:watchId,type:'watchlist',at,added:[],removed:[]};
+await assert.rejects(()=>workerCtx.writeEvent(env,bareWatch,watchKey,{id:watchId,type:'watchlist'}),error=>error.code==='event_publication_identity');
+assert.equal(objects.get(watchKey).body.pub,undefined);
+const clashId='run-3-watchlist';
+const clashKey='events/pub/'+clashId+'.json';
+const clash={id:clashId,type:'watchlist',at,pub:2,added:[],removed:[{id:'film-z'}]};
+objects.set(clashKey,{etag:4,body:clash});
+await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+clashId+"','ratings','"+at+"','"+at+"','"+clashKey+"')").run();
+await assert.rejects(()=>workerCtx.writeEvent(env,clash,clashKey,{id:clashId,type:'watchlist'}),error=>error.code==='event_publication_identity');
+assert.equal(objects.get(clashKey).body.removed[0].rating,undefined);
 const raceId='run-2-watchlist';
 const race={id:raceId,type:'watchlist',at,pub:2,added:[],removed:[]};
 const raceKey='events/pub/'+raceId+'.json';
@@ -126,5 +134,34 @@ const racing={
 };
 await assert.rejects(()=>workerCtx.writeEvent({...env,BUCKET:racing},race,raceKey,{id:raceId,type:'watchlist'}),error=>error.code==='event_identity');
 assert.equal(raceGets>=2,true);
+
+const plainId='plain-watch';
+const goodId='good-watch';
+const plainKey='events/pub/'+plainId+'.json';
+const goodKey='events/pub/'+goodId+'.json';
+objects.set(plainKey,{etag:5,body:{id:plainId,type:'watchlist',at,removed:[{id:'film-a'}]}});
+objects.set(goodKey,{etag:6,body:{id:goodId,type:'watchlist',at,pub:2,removed:[{id:'film-b'}]}});
+await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+plainId+"','watchlist','"+at+"','"+at+"','"+plainKey+"')").run();
+await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+goodId+"','watchlist','"+at+"','"+at+"','"+goodKey+"')").run();
+await workerCtx.enrichRecentRemovalRatings(env,{ 'film-a':4, 'film-b':4 }, at);
+assert.equal(objects.get(plainKey).body.removed[0].rating,undefined);
+assert.equal(objects.get(goodKey).body.removed[0].rating,4);
+
+vm.runInContext(fs.readFileSync(new URL('../src/discovery-workflow.js',import.meta.url),'utf8'),workerCtx);
+const v4=['abcd1234','20261129T04',0,0];
+const v5=['abcd1234','20261129T03',5,0,1];
+await env.BUCKET.put('events/discovery-report-faults.json',JSON.stringify({schemaVersion:2,faults:[v4]}));
+await env.BUCKET.put('events/discovery-report-faults-v2.json',JSON.stringify({schemaVersion:2,faults:[v5]}));
+const realPut=env.BUCKET.put.bind(env.BUCKET);
+env.BUCKET.put=async(key,value,options)=>{if(String(key).startsWith('events/pub/')||String(key).startsWith('events/items/'))throw new Error('r2 down');return realPut(key,value,options);};
+const held=await workerCtx.deliverDiscoveryReportFaults(closed);
+assert.equal(held.delivered,0);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,1);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,1);
+env.BUCKET.put=realPut;
+const drained=await workerCtx.deliverDiscoveryReportFaults(closed);
+assert.equal(drained.delivered,2);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,0);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,0);
 
 console.log('AIR-716 adapters: ratings retry keeps owed, discovery replay repairs the index and keeps the first time');

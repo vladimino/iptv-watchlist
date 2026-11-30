@@ -1,6 +1,10 @@
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,QUEUE,H,DAY,eventKeyOf,film,plain} from './ratings-harness.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {migrated} from './prediction-d1-flow-lib.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 
 // ADR 0060 decision 3: the version 2 removal queue. One lookup per film, one reference per removal event.
 const T0=Date.parse('2026-10-31T08:00:00.000Z');
@@ -132,28 +136,34 @@ assert.equal(bucket.writes().filter(item=>item.key.startsWith('events/items/')).
 
 // 7c. A new-family reference settles on its stable key. No payload yet is waiting, not a dropped reference.
 // A payload whose id or type is not the key's is not overwritten. A compare-and-swap that rereads a different identity is refused.
+vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.meta.url),'utf8').replace(/^export /gm,''),ctx);
 const pubKey='events/pub/run-pub-watchlist.json';
-const pubEvent=()=>({id:'run-pub-watchlist',type:'watchlist',at:at(T0),total:1,baseline:false,added:[],removed:[{id:'s',title:'s',year:2000}]});
+const pubEvent=()=>({id:'run-pub-watchlist',type:'watchlist',at:at(T0),pub:2,total:1,baseline:false,added:[],removed:[{id:'s',title:'s',year:2000}]});
 const pubQueue=()=>v2({s:{url:film('s').url,state:'rated',rating:4,checkedAt:at(T0),attempts:1,enqueuedAt:at(T0),claim:null,refs:[{eventKey:pubKey,sourceRunId:'run-pub',at:at(T0),resolved:false}]}});
+const pubFile=migrated(56);
+const applied=sqliteSync(['-bail',pubFile],{input:fs.readFileSync(new URL('../migrations/0057_event_publication.sql',import.meta.url),'utf8')});
+if(applied.status!==0)throw new Error(applied.stderr);
+const pubDb=d1Standin(pubFile);
+const pubEnv={...env,DB:pubDb};
 bucket.set(QUEUE,pubQueue());
-eq(plain(await fn('settleRemovalRefs')(env,{})),{written:0,resolved:0,waiting:1,mismatched:0,left:0});
+eq(plain(await fn('settleRemovalRefs')(pubEnv,{})),{written:0,resolved:0,waiting:1,mismatched:0,left:0});
 assert.equal(bucket.value(QUEUE).films.s.refs[0].issue,'event_missing');
 assert.equal(bucket.value(pubKey),null);
 bucket.set(pubKey,pubEvent());
-eq(plain(await fn('settleRemovalRefs')(env,{})),{written:1,resolved:1,waiting:0,mismatched:0,left:0});
+eq(plain(await fn('settleRemovalRefs')(pubEnv,{})),{written:1,resolved:1,waiting:0,mismatched:0,left:0});
 assert.equal(bucket.value(pubKey).removed[0].rating,4);
 assert.equal(bucket.value(QUEUE).films.s.refs[0].resolved,true);
 bucket.set(pubKey,{...pubEvent(),id:'someone-else'});
 bucket.set(QUEUE,pubQueue());
 const pubWrites=bucket.writes().filter(item=>item.key===pubKey).length;
-eq(plain(await fn('settleRemovalRefs')(env,{})),{written:0,resolved:0,waiting:0,mismatched:1,left:0});
+eq(plain(await fn('settleRemovalRefs')(pubEnv,{})),{written:0,resolved:0,waiting:0,mismatched:1,left:0});
 assert.equal(bucket.value(QUEUE).films.s.refs[0].issue,'event_identity');
 assert.equal(bucket.value(pubKey).id,'someone-else');
 assert.equal(bucket.writes().filter(item=>item.key===pubKey).length,pubWrites);
 bucket.set(pubKey,pubEvent());
 bucket.set(QUEUE,pubQueue());
 bucket.hooks.beforePut=key=>{if(key===pubKey)bucket.set(pubKey,{...pubEvent(),id:'changed-underfoot'});};
-await fn('settleRemovalRefs')(env,{});
+await fn('settleRemovalRefs')(pubEnv,{});
 bucket.hooks.beforePut=null;
 assert.equal(bucket.value(QUEUE).films.s.refs[0].issue,'event_identity');
 assert.equal(bucket.value(QUEUE).films.s.refs[0].resolved,false);

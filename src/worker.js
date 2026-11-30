@@ -1057,7 +1057,7 @@ async function enrichRecentRemovalRatings(env,ratings,observedAt){
    if(!stored||String(stored.id)!==row.id||String(stored.type)!==row.type){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
    const next=withRemovalRatings(stored,source,observedAt);
    if(!next)continue;
-   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
+   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'||error?.code==='event_publication_identity'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
   }
  }catch{}
 }
@@ -1112,10 +1112,9 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
   }
   await saveJSON(env,key,event);return;
  }
- if(Number(event?.pub)===2){
-  if(typeof acceptPublication!=='function'||typeof eventObjectKey!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
-  if(eventObjectKey(event)!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
- }
+ const pubFamily=/^events\/pub\//.test(String(key));
+ if(pubFamily!==(Number(event?.pub)===2)){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
+ if(Number(event?.pub)===2&&(typeof acceptPublication!=='function'||typeof eventObjectKey!=='function'||eventObjectKey(event)!==key)){const error=new Error(typeof acceptPublication!=='function'?'event_publication_unavailable':'event_publication_identity');error.code=error.message;throw error;}
  for(let attempt=0;attempt<5;attempt++){
   const object=await env.BUCKET.get(key);
   if(expected&&!object){const error=new Error('event_missing');error.code='event_missing';throw error;}
@@ -1123,6 +1122,7 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
   if(object){
    try{stored=await object.json();}catch(error){if(Number(event?.pub)!==2)throw error;const wrapped=new Error('event_payload_unreadable');wrapped.code='event_payload_unreadable';throw wrapped;}
    if(expected&&!sameRemovalIdentity(stored,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
+   if(pubFamily&&Number(stored?.pub)!==2){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}
    if(Number(event?.pub)===2){await acceptPublication(env,event,stored);event={...event,at:stored.at,pub:2};}
   }else if(Number(event?.pub)===2)await acceptPublication(env,event,null);
   const next=stored?mergeRemovalEvent(stored,event):event;
