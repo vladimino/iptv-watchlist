@@ -1,7 +1,6 @@
-// AIR-714 / ADR 0230. The publication index and its schema probe. Not imported by the Worker bundle: until a later slice wires the
-// shared publication function, nothing in a request reads or writes these statements. A proven absence (version below 57, the
-// three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial, mis-shaped or unreadable is a
-// fault, never "absent".
+// AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the shared new-mode writer. A proven absence
+// (version below 57, the three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial,
+// mis-shaped or unreadable is a fault, never "absent". The admission flag defaults off: a record with no mode stays on the legacy key.
 export const PUBLICATION_SCHEMA_VERSION=57;
 export const PUBLICATION_TABLE='event_publication';
 export const PUB_MODE_TABLES=Object.freeze(['letterboxd_slot','canonical_producer_outcome','catalog_enrichment_tick']);
@@ -128,6 +127,64 @@ export async function recordPublication(env,{id,type,occurredAt,payloadKey}){
  const row=await env.DB.prepare(PUBLICATION_READBACK).bind(id).first();
  if(!row)throw publicationFault('event_publication_not_read_back');
  return row;
+}
+
+// AIR-716. `EVENTS_PUBLICATION` admits every type except Discovery. Discovery's mode is the append-only hour-interval list in the
+// same value (`on:YYYYMMDDTHH-YYYYMMDDTHH,YYYYMMDDTHH-` or `off:` with the same list). Absent, empty and `off` admit nothing.
+// A value that is not that grammar throws: callers fail closed and do not guess a key family.
+const HOUR_KEY=/^\d{8}T\d{2}$/;
+export function publicationConfig(env){
+ const raw=env?.EVENTS_PUBLICATION;
+ if(raw===undefined||raw===null||raw===''||raw==='off')return {admit:false,intervals:[]};
+ if(raw==='on')return {admit:true,intervals:[]};
+ if(typeof raw!=='string')throw publicationFault('event_publication_config_invalid');
+ const head=/^(on|off):(.*)$/.exec(raw);
+ if(!head||!head[2])throw publicationFault('event_publication_config_invalid');
+ const intervals=[];
+ for(const part of head[2].split(',')){
+  const match=/^(\d{8}T\d{2})-(\d{8}T\d{2})?$/.exec(part);
+  if(!match||!HOUR_KEY.test(match[1])||(match[2]&&!HOUR_KEY.test(match[2])))throw publicationFault('event_publication_config_invalid');
+  const from=match[1],until=match[2]||null;
+  if(until&&until<=from)throw publicationFault('event_publication_config_invalid');
+  const previous=intervals[intervals.length-1];
+  if(previous&&(previous.until==null||from<previous.until))throw publicationFault('event_publication_config_invalid');
+  intervals.push({from,until});
+ }
+ return {admit:head[1]==='on',intervals};
+}
+export function publicationAdmits(env){return publicationConfig(env).admit;}
+export async function admittedPubMode(env){
+ if(!publicationAdmits(env))return null;
+ const schema=await readPublicationSchema(env);
+ return schema==='active'?2:null;
+}
+export function legacyEventKey(event){
+ const at=Date.parse(event?.at);
+ if(!event?.id||!Number.isFinite(at))return null;
+ return 'events/items/'+String(9999999999999-at).padStart(13,'0')+'-'+event.id+'.json';
+}
+export function eventObjectKey(event){
+ if(Number(event?.pub)===2){
+  const id=String(event.id||'');
+  if(!/^[\w.:-]{1,120}$/.test(id))return null;
+  return 'events/pub/'+id+'.json';
+ }
+ return legacyEventKey(event);
+}
+export function discoveryHourKey(event){
+ const match=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(String(event?.id||''));
+ return match?match[1]:null;
+}
+export function discoveryNewMode(env,event){
+ const hour=discoveryHourKey(event);
+ if(!hour)return false;
+ return publicationConfig(env).intervals.some(interval=>hour>=interval.from&&(interval.until==null||hour<interval.until));
+}
+export async function indexPublishedEvent(env,event){
+ if(Number(event?.pub)!==2)return null;
+ const payloadKey=eventObjectKey(event);
+ if(!payloadKey)throw publicationFault('event_publication_identity');
+ return recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey});
 }
 
 // AIR-715 / ADR 0230 decisions 4, 7 and 8. The merged read. Writers do not call this. A proven absence returns null so the caller keeps the

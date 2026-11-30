@@ -267,7 +267,7 @@ export const DELIVERY_RETRY_MS=3600000;
 const isTime=value=>typeof value==='string'&&value.length>=20&&value.length<=40&&Number.isFinite(Date.parse(value));
 const whole=value=>{const n=Number(value);return Number.isInteger(n)&&n>=0?n:null;};
 const SOURCES=['letterboxd','tmdb','wikidata'];
-export const tickEventKey=event=>'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
+export const tickEventKey=event=>Number(event?.pub)===2&&event?.id?'events/pub/'+event.id+'.json':'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
 // ADR 0214 decision 13 (AIR-633): the per-field outcome counts of a run, whole numbers only. Counts, never a value, a Film id or a field text.
 const PROVENANCE_KEYS=['offered','fills','adoptions','replacements','agreed','source_absent','superseded_kept','same_rank_conflict','agreement_stale','provenance_mismatch','history','owner_actions','upgrades_waiting'];
 export function provenanceCounts(value){
@@ -296,15 +296,18 @@ export function tickEvent(row){
   counts:{films:whole(counts.films),signals:whole(counts.signals),units:whole(counts.units),steps:whole(counts.steps),statements:whole(counts.statements),failedStatements:whole(counts.failedStatements),
    committedLive:whole(counts.committedLive),committedBackground:whole(counts.committedBackground),yields:whole(counts.yields),deferred:whole(counts.deferred),errors:whole(counts.errors),disagreements:whole(counts.disagreements)},
   ...(provenanceCounts(counts.provenance)?{provenance:provenanceCounts(counts.provenance)}:{}),
+  ...(Number(row.pub_mode)===2?{pub:2}:{}),
   bySource};
 }
 async function putTickEvent(env,event){
  for(let attempt=0;attempt<2;attempt++){
-  try{await env.BUCKET.put(tickEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return true;}
+  try{await env.BUCKET.put(tickEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});}
   catch(error){
    // R2 reports an existing key on a create-only put as a failed precondition: the event is already there, which is delivery
-   if(/precondition|412|already exists/i.test(String(error?.message||error)))return true;
+   if(!/precondition|412|already exists/i.test(String(error?.message||error)))continue;
   }
+  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await indexPublishedEvent(env,event);}catch{continue;}}
+  return true;
  }
  return false;
 }
@@ -315,7 +318,8 @@ export async function deliverTicks(env,{nowMs=Date.now(),limit=DELIVERY_MAX}={})
  const handle=db(env);
  const now=new Date(nowMs).toISOString(),cap=Math.max(1,Math.min(DELIVERY_MAX,Number(limit)||DELIVERY_MAX));
  let rows;
- try{rows=await many(handle,"SELECT tick_id,started_at,finished_at,state,counts_json,delivery_attempts FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL ORDER BY finished_at LIMIT ?",[cap*4]);}
+ const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(typeof readPublicationSchema==='function'&&await readPublicationSchema(env).then(schema=>schema==='active').catch(()=>false)?",pub_mode":"");
+ try{rows=await many(handle,"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL ORDER BY finished_at LIMIT ?",[cap*4]);}
  catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);}
  // the retry schedule is the attempt counter: a row is due one hour after its end for each failed attempt
  const due=rows.filter(row=>isTime(row.finished_at)&&Date.parse(row.finished_at)+Number(row.delivery_attempts||0)*DELIVERY_RETRY_MS<=nowMs).slice(0,cap);

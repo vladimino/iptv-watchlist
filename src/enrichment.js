@@ -81,9 +81,13 @@ function tasteProfileEventExpected(current){return current?.tasteProfileEventExp
 async function ensureTasteProfileEvent(env,current){
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
+ if(Number(current?.publicationMode)===2)event.pub=2;
  try{
   const existing=await loadJSON(env,removalEventKey(event));
-  if(existing)return existing.type==='taste_profile'&&existing.id===event.id&&existing.toVersion===event.toVersion?{recorded:true}:{recorded:false};
+  if(existing){
+   if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await indexPublishedEvent(env,event);
+   return existing.type==='taste_profile'&&existing.id===event.id&&existing.toVersion===event.toVersion?{recorded:true}:{recorded:false};
+  }
   await writeEvent(env,event);
   const stored=await loadJSON(env,removalEventKey(event));
   return stored?.type==='taste_profile'&&stored.id===event.id?{recorded:true}:{recorded:false};
@@ -112,7 +116,7 @@ async function publishProfile(env,body){
   if(!checked.ok)return json({error:'Invalid changeImpact',code:checked.code,changedFields,profileHash,declarationSha256},PROFILE_PUBLISH_STATUS[checked.code]||400);
  }else if(impact!=null)return json({error:'The first version has no predecessor',code:'from_mismatch',changedFields,profileHash},409);
  if(body.dryRun)return json({dryRun:true,valid:true,version:body.version,profileHash,changedFields,declarationSha256,from:current?{version:current.version,profileHash:current.profileHash}:null});
- const record={version:body.version,schemaVersion:1,updatedAt:new Date().toISOString(),profileHash,profile:body.profile,changeImpact:current?impact:null,tasteProfileEventExpected:true};
+ const record={version:body.version,schemaVersion:1,updatedAt:new Date().toISOString(),profileHash,profile:body.profile,changeImpact:current?impact:null,tasteProfileEventExpected:true,...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{publicationMode:2}:{})};
  const versionKey=ENRICHMENT_KEY+'profile/versions/'+body.version+'.json';
  let saved=record;
  if(await env.BUCKET.put(versionKey,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}})===null){
@@ -1075,6 +1079,7 @@ async function auxRouteWrite(env,key,value){
  return {handled:true};
 }
 const auxJournalKey=event=>removalEventKey(event);
+function admitAuxEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
 // One delivery of an outbox row: the journal write (idempotent, keyed by the event id and the original `at`), then `delivered`, only after the journal answered. Three attempts, as before.
 async function auxFlushRow(env,aux,row){
  if(!row)return false;
@@ -1085,7 +1090,7 @@ async function auxFlushRow(env,aux,row){
  return false;
 }
 async function auxPark(env,aux,kind,identity,event,runId){
- const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind,identity,event,journalKey:auxJournalKey(event),runId,...auxFence(env)});
+ const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind,identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId,...auxFence(env)});
  return out.row;
 }
 // The legacy record shape of a stop row (`{event, delivered, superseded}`): a settled row whose payload was compacted never rebuilds an Event, the run keeps its own.
@@ -1115,7 +1120,7 @@ async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
  try{
   const id=safeRequestId(requestId)||crypto.randomUUID();
   const event=skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()});
-  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity:id,event,journalKey:auxJournalKey(event),fence:'target'});
+  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
   if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
   return await auxFlushRow(env,aux,out.row);
  }catch{return false;}
@@ -1149,7 +1154,7 @@ async function recordRunStop(env,id,reason,fallback={}){
  const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
  // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
  // the run was not recovered by a successor meanwhile), so a run is never terminal without its durable outbox row. The journal delivery follows and is retried independently.
- record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event,journalKey:auxJournalKey(event),runId:id,writer:env?.[WRITER_OWNER]||null})};
+ record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null})};
  }
  run.status='partial';run.reason=record.event.reason;run.stopReason=record.event.reason;run.completedAt=record.event.at;run.event=record.event;run.counts={created:record.event.added,recalculated:record.event.updated,failed:record.event.failed,pending:(record.event.hotRemaining||0)+(record.event.coldRemaining||0)};
  if(fallback.callerFault&&!run.callerFault)run.callerFault=fallback.callerFault;
@@ -4424,7 +4429,7 @@ async function enrichmentComplete(env,body,requestId){
   // ADR 0194 decision 6: with the outbox in D1 the run's completion and its terminal Event's outbox row are ONE batch; an admission failure fails the completion (the caller repeats it) instead of being swallowed.
   const aux=isBatchV2Run(run)?await auxAuthority(env):null;
   if(aux){
-   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event,journalKey:auxJournalKey(event),runId:run.runId,writer:env?.[WRITER_OWNER]||null});
+   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,writer:env?.[WRITER_OWNER]||null});
    await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:admission.statements}},run);
    await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),admission.eventKey));
   }else{await savePredictionRun(env,run);if(isBatchV2Run(run))await parkAndFlushRunEvent(env,event,run.runId);else await writeEvent(env,event);}

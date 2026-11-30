@@ -39,7 +39,7 @@ export function nextFiring(ms){
  return today>ms?today:today+DAY_MS;
 }
 export function eventId(weekStartIso,kind){return 'catalog_posters-'+weekStartIso.slice(0,10)+'-'+kind;}
-export function eventKey(event){return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
+export function eventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
 
 // ---- Checkpoint validity (ADR 0179, "Validity"): a record that fails its status's rule is `null`, never trusted ----
 function parseOutboxEntry(entry){
@@ -47,7 +47,7 @@ function parseOutboxEntry(entry){
  if(typeof entry.id!=='string'||!entry.id||entry.id.length>120||!isTime(entry.at))return null;
  if(!entry.payload||typeof entry.payload!=='object'||Array.isArray(entry.payload))return null;
  if(entry.deliveredAt!==null&&!isTime(entry.deliveredAt))return null;
- return {id:entry.id,at:entry.at,payload:entry.payload,deliveredAt:entry.deliveredAt};
+ return {id:entry.id,at:entry.at,payload:entry.payload,deliveredAt:entry.deliveredAt,...(Number(entry.pub)===2?{pub:2}:{})};
 }
 export function parseCheckpoint(raw){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.schemaVersion!==SCHEMA_VERSION)return null;
@@ -146,8 +146,9 @@ async function deliver(env,checkpoint,etag,nowMs){
  const done=new Set();let failed=false;
  for(const entry of owed){
   try{
-   const event={id:entry.id,at:entry.at,...entry.payload};
-   await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'}});
+   const event={id:entry.id,at:entry.at,...entry.payload,...(Number(entry.pub)===2?{pub:2}:{})};
+   await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},...(Number(event.pub)===2?{onlyIf:{etagDoesNotMatch:'*'}}:{})});
+   if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await indexPublishedEvent(env,event);
    done.add(entry.id);
   }catch{failed=true;break;}
  }
@@ -224,7 +225,7 @@ export async function run(env,{now=Date.now()}={}){
  if(status==='pending'&&!next.deferredReported){kind='deferred';next.deferredReported=true;}
  if(status!=='pending')kind='final';
  if(kind){
-  const entry={id:eventId(sweepWeek,kind),at:iso(now),payload:eventPayload(kind,next,summary,now),deliveredAt:null};
+  const entry={id:eventId(sweepWeek,kind),at:iso(now),payload:eventPayload(kind,next,summary,now),deliveredAt:null,...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   next.outbox=[...next.outbox.filter(item=>item.id!==entry.id),entry];
   while(next.outbox.length>OUTBOX_MAX){const index=next.outbox.findIndex(item=>item.deliveredAt!==null);if(index<0)break;next.outbox.splice(index,1);}
  }

@@ -327,6 +327,7 @@ function frozenDay(run){
  async function body(response){try{return await response.json();}catch{return {};}}
  function watchlistEventKey(event){
   if(!event||!Number.isFinite(Date.parse(event.at)))return null;
+  if(Number(event.pub)===2&&event.id)return 'events/pub/'+event.id+'.json';
   return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
  }
  async function journalOwed(fe,run){
