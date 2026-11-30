@@ -628,44 +628,6 @@ async function workflowInstanceStatus(binding,id){
   return /not found|does not exist|unknown instance/i.test(String(e?.message||''))?'absent':'unknown';
  }
 }
-// The admission batch already stored this starting owner. Create or attach that id, then settle it.
-// A lost settle leaves the admitted record in place; it does not write the continuation again.
-function watchlistAdmittedOwner(record,continuation,programmeRunId){
- return continuation?.programmeRunId===programmeRunId&&(continuation.reason==='watchlist_admission'||continuation.stage==='scheduled')&&record?.programmeRunId===programmeRunId&&Number.isInteger(record.series)&&record.instanceId===discoveryInstanceId(programmeRunId,record.series);
-}
-async function resumeWatchlistAdmission(env,programmeRunId,current,etag){
- const series=current.series??0;
- const refused={started:false,reason:'continuation_unconfirmed',programmeRunId,instanceId:current.instanceId,series};
- let summary;
- try{summary=typeof readHandoffSummary==='function'?await readHandoffSummary(env):null;}catch{return refused;}
- if(!summary?.ok||summary.capture!=='capture'||!Number.isInteger(summary.captureGeneration))return refused;
- const workflowRevision=String(etag||'').startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;
- let confirmed;
- try{confirmed=await DiscoveryAuthority.confirmWatchlistAdmission(env,{programmeRunId,instanceId:current.instanceId,series,captureGeneration:summary.captureGeneration,workflowRevision});}
- catch(error){
-  if(error?.code==='discovery_window')return {started:false,reason:'projector_window',windowUntil:error.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series};
-  if(error?.code==='discovery_epg_priority')return {started:false,reason:'epg_priority',windowUntil:priorityWindow(error).expiresAt,programmeRunId,instanceId:current.instanceId,series};
-  return refused;
- }
- if(!confirmed?.saved)return refused;
- return attachAdmittedInstance(env,programmeRunId,series,current.instanceId,current.recovery||null);
-}
-async function attachAdmittedInstance(env,programmeRunId,series,instanceId,recovery){
- const binding=env.DISCOVERY_WORKFLOW;
- try{
-  await binding.create({id:instanceId,params:{programmeRunId,series}});
-  const settled=await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'started',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
-  return {started:true,attached:false,reason:settled.saved?'started':'admitted',programmeRunId,instanceId,series};
- }catch(error){
-  if(workflowCreateError(error)==='exists'){
-   const settled=await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'attached',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
-   return {started:true,attached:true,reason:settled.saved?'attached':'admitted',programmeRunId,instanceId,series};
-  }
-  const failure=workflowFailure(recovery,'start_uncertain',Date.now());
-  await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
-  return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
- }
-}
 async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous){
  const binding=env.DISCOVERY_WORKFLOW;
  const same=previous?.instanceId===instanceId;
@@ -809,8 +771,6 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
    const due=Date.parse(current.recovery?.dueAt||'');
    if(current.recovery?.quarantined)return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(Number.isFinite(due)&&due>Date.now())return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
-   const stored=await readContinuation(env);
-   if(watchlistAdmittedOwner(current,stored.record,programmeRunId))return resumeWatchlistAdmission(env,programmeRunId,current,state.etag);
    return createWorkflowInstance(env,programmeRunId,current.series||0,current.instanceId,state.etag,current.recovery||null,current);
   }
   return {started:false,reason:'in_progress',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -877,7 +837,7 @@ function recoveryObservation(plan,outcome,now){
  return null;
 }
 // A tick that could not decide is a typed failure, never a success and never a silent idle.
-const DISCOVERY_RECOVERY_FAILURES=new Set(['fast_tick_error','instance_status_unknown','published_unreadable','workflow_unavailable','watchlist_unreadable']);
+const DISCOVERY_RECOVERY_FAILURES=new Set(['fast_tick_error','instance_status_unknown','published_unreadable','workflow_unavailable']);
 function failedObservation(reason,plan){return {kind:plan?.kind==='handoff'?'handoff':'recovery',state:'failed',dueAt:plan?.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason,incident:false};}
 function logDiscoveryRecoveryTick(outcome){
  try{
@@ -909,12 +869,7 @@ async function reconcileDiscoveryRecovery(env,options={}){
     else{
      plan={...fastRecoveryPlan(record,now),kind:'recovery'};
      delegate=plan.action==='delegate';
-     if(!outcome&&plan.action==='noop'&&plan.reason==='stopped'&&typeof ensureWatchlistDiscovery==='function'){
-      const demand=await ensureWatchlistDiscovery(env,now);
-      if(demand?.started===true)outcome={...demand,fast:true};
-      else if(demand&&['continuation_unconfirmed','continuation_guard','busy','projector_window','epg_priority','start_uncertain','recovery_exhausted'].includes(demand.reason))outcome={started:false,reason:demand.reason,fast:true,...(demand.dueAt?{dueAt:demand.dueAt}:{}),programmeRunId:demand.programmeRunId||record.programmeRunId,instanceId:demand.instanceId||record.instanceId,series:demand.series??record.series??0};
-     }
-     if(!outcome&&plan.action==='noop'){
+     if(plan.action==='noop'){
       outcome={started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
