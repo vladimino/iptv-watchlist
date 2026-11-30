@@ -1301,7 +1301,7 @@ function historyCurrentIds(events,current){
  const prediction=current?.prediction;
  if(historyTyped(prediction)){
   const distinct=new Set(prediction.values.map(item=>JSON.stringify(item.value)));
-  if((prediction.status==='present'||prediction.status==='partial')&&distinct.size===1){
+  if(prediction.status==='present'&&distinct.size===1){
    const holders=new Set(prediction.values.map(item=>item.storageId));
    for(const event of events)if(event.type==='prediction'&&event.position==='current'&&holders.has(event.storageId))ids.add(event.identity);
   }
@@ -1309,7 +1309,7 @@ function historyCurrentIds(events,current){
  const rating=current?.rating;
  if(historyTyped(rating)){
   const distinct=new Set(rating.values.map(item=>JSON.stringify(item.value)));
-  if((rating.status==='present'||rating.status==='partial')&&distinct.size===1){
+  if(rating.status==='present'&&distinct.size===1){
    const observations=new Set(rating.values.map(item=>item.provenance?.observationId).filter(Boolean));
    for(const event of events)if(event.type==='rating'&&event.kind!=='rolled_back'&&observations.has(event.observationId))ids.add(event.identity);
   }
@@ -1331,7 +1331,7 @@ function historyPayload(page){
 }
 function historyValueText(field,read){
  if(!historyTyped(field))return null;
- if(field.status==='conflict')return field.values.map(read).filter(Boolean).join(' · ')||'конфликт значений';
+ if(field.status==='conflict')return 'конфликт: '+(field.values.map(read).filter(Boolean).join(' · ')||'разные значения');
  if(field.status==='absent')return 'не сохранён';
  if(field.status==='unknown')return 'не подтверждён';
  const text=field.values.map(read).filter(Boolean).join(' · ');
@@ -1339,12 +1339,13 @@ function historyValueText(field,read){
 }
 function historySummary(data,events){
  const current=data.current||{},legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
- const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating;return Number.isFinite(rating)?Number(rating).toFixed(1)+(item.storageId?` (${item.storageId})`:''):'';});
- const forecast=typedForecast!=null?typedForecast:legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
+ const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidence?`уверенность ${confidence}`:'',item.storageId?`(${item.storageId})`:''].filter(Boolean).join(' ');});
+ const forecast=typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
  const typedRating=historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
  const rating=typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
  const viewings=events.filter(event=>event.type==='diary_viewing');
- const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:viewings.every(event=>event.viewingsCertain===true),lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(event.rewatch===true?1:Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:viewings.every(event=>event.rewatch!=='unknown')}:null;
+ const diaryLower=!diary&&viewings.length&&(!!data.partial||!!data.truncated||viewings.some(event=>event.viewingsCertain!==true)||viewings.some(event=>event.rewatch==='unknown'));
+ const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:!diaryLower,lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:!diaryLower&&viewings.every(event=>event.rewatch!=='unknown')}:null;
  const diaryShown=diary||diaryFromEvents;
  const diaryText=diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:'записей нет')
   :source?.status==='missing'?'история Diary не сохранена':source?.status==='unreadable'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':'нет данных';
@@ -1354,7 +1355,7 @@ function filmHistoryBody(){
  const {events,data}=filmHistory,current=data.current||{},currentIds=historyCurrentIds(events,current);
  const items=events.map(event=>historyEventHTML(event,currentIds,current)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
  const notes=(Array.isArray(data.notes)?data.notes:[]).map(note=>`<li>${escapeHTML(HISTORY_NOTES[note]||note)}</li>`).join('');
- const list=!items.length?'<p class="film-missing">Событий в истории нет</p>'
+ const list=!items.length?(data.partial?'<p class="history-warn" role="status">На этой странице нет событий: история неполная.</p>':'<p class="film-missing">Событий в истории нет</p>')
   :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
  return historySummary(data,events)
   +(data.partial?'<p class="history-warn" role="status">История неполная: часть источников или версий не прочитана.'+(data.reason?` ${escapeHTML(HISTORY_NOTES[data.reason]||data.reason)}`:'' )+'</p>':'')
