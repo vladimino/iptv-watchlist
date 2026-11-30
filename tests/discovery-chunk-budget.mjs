@@ -43,6 +43,8 @@ const hotItem=(spec)=>({key:spec.key,title:'Film '+spec.key,normalizedTitle:'fil
 
 // One migrated, opened, loaded database. `extraHot` adds more actionable candidates; `decisions` is the stored map.
 async function fixture({latencyMs=0,onQuery=null,extraHot=0,mix=0,decisions={},decided=[],catalog={},items=[]}={}){
+ // The previous scenario may still hold the host clock. Setup for this fixture runs on the real clock.
+ restoreClock();
  const file=migrated();
  const db=d1Standin(file,{latencyMs:0});
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
@@ -72,15 +74,18 @@ async function fixture({latencyMs=0,onQuery=null,extraHot=0,mix=0,decisions={},d
 const RealDate=Date;
 let restoreClock=()=>{};
 function bindSharedClock(clock){
+ // A multi-hop fixture keeps the FakeDate it already installed, so later hops move only forward on that origin.
+ if(clock.FakeDate)return clock.FakeDate;
+ restoreClock();
  const origin=RealDate.now();
  const virtual=()=>origin+(clock.offset||0);
  class FakeDate extends RealDate{
   constructor(...args){if(args.length===0)super(virtual());else super(...args);}
   static now(){return virtual();}
  }
- restoreClock();
  globalThis.Date=FakeDate;
- restoreClock=()=>{if(globalThis.Date===FakeDate)globalThis.Date=RealDate;};
+ clock.FakeDate=FakeDate;
+ restoreClock=()=>{if(globalThis.Date===FakeDate)globalThis.Date=RealDate;if(clock.FakeDate===FakeDate)clock.FakeDate=null;};
  return FakeDate;
 }
 // The discovery source as a vm context, with a controllable clock and a TMDB stub that records its queries.
@@ -157,11 +162,12 @@ if(process.env.CHUNK_BUDGET_ONLY_WALK){console.log('walk report done');process.e
  const {context,searched}=chunkContext({clock:{offset:0}});
  const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
  assert.ok(lease.lease);
- // Less than the renew margin left on the lease the chunk holds. The clock does not advance unless a case adds to `offset`,
- // so a renewal rewrites the same now+TTL the acquire stored and is still strictly after this shortened deadline.
+ // Less than the renew margin left, in the stored row and not only in memory. A renewal that does not write a later expiry fails.
  const shortened=Date.now()+30000;
  lease.lease.expiresAt=shortened;
- const before=leaseRow(file).expires_at;
+ sql(file,'UPDATE discovery_lease SET expires_at='+shortened+' WHERE id=1');
+ const before=Number(leaseRow(file).expires_at);
+ assert.equal(before,shortened,'the stored lease was shortened before the chunk');
  const result=await context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease,null,Date.now()-4000);
  assert.equal(result.paged,true);
  // AIR-353: the gap between the start of the request's preflight and the chunk's own clock is reported.
@@ -177,7 +183,7 @@ if(process.env.CHUNK_BUDGET_ONLY_WALK){console.log('walk report done');process.e
  assert.ok(result.timings.firstRenewMs>=0&&result.timings.firstRenewMs<result.timings.totalMs+1);
  assert.ok(result.timings.pages>=1&&result.timings.pages<=Authority.SELECT_QUERIES);
  assert.equal(result.timings.concurrency,1);
- assert.ok(Number(leaseRow(file).expires_at)>=Number(before)&&Number(leaseRow(file).expires_at)>shortened,'the renewal keeps the lease at now plus its TTL, past the shortened deadline');
+ assert.ok(Number(leaseRow(file).expires_at)>before,'the renewal stored a later expiry than the shortened row');
  const summary=JSON.parse(statusPayload(file));
  assert.equal(summary.timings.pages,result.timings.pages);
  // The stored status carries only the time up to its own write; the finished checkpoint is measured after it.
@@ -210,8 +216,7 @@ if(process.env.CHUNK_BUDGET_ONLY_WALK){console.log('walk report done');process.e
  assert.ok(Date.parse(spent.retryAt)>Date.now(),'a budget stop with candidates waiting backs off instead of repeating');
  assert.equal(spent.stage,'partial');
  assert.ok(statusPayload(file));
- // The next chunk sees the back-off and reads nothing.
- clock.offset=0;
+ // Stay on this clock. The retry is five minutes ahead, so the next chunk still sees the back-off.
  const again=await context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);
  assert.equal(again.stage,'backoff');
  assert.equal(searched.length,0);
@@ -826,8 +831,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.ok(Date.parse(deferred[0].r)>Date.now());
  const firstKey=deferred[0].k;
  await Authority.releaseLease(env,lease.lease);
- clock.offset=0;
- const next=chunkContext({clock:{offset:0},respond:()=>({results:[]})});
+ const next=chunkContext({clock,respond:()=>({results:[]})});
  const lease2=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease2.lease;
  const progressed=await next.context.resolveDiscoveryChunk(env,{films:[]},24,lease2.lease);
  assert.ok(progressed.checked>0,'other eligible keys move after a budget defer');
@@ -990,7 +994,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
 // 23. AIR-523 17 Nov 2026: a NEW programme generation holds thousands of already verified identities and no assigned row. The batched replay runs first in the
 // chunk, owns its own slice of the budget, restores real assignments from the new run's observation rows on the first hop, and still leaves candidate time:
 // unresolved work neither displaces it nor is displaced by it. With a fast D1 the whole set is restored in one hop and the cursor wraps to the start.
-{
+try{
  const replayCount=Authority.REPLAY_PAGE+54,decided=[],decisions={},catalog={};
  for(let index=0;index<replayCount;index++){
   const key='rep'+String(index).padStart(3,'0');
@@ -1004,8 +1008,8 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  const assignedRows=()=>Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery'")[0].n);
  const publishedBefore=sql(file,'SELECT generation, watchlist_generation, programme_run_id FROM published_epg_authority')[0];
+ const clock={offset:0};
  const runHop=async({slowMs=0,sync=null}={})=>{
-  const clock={offset:0};
   const {context,searched}=chunkContext({clock,sync,respond:()=>({results:[]})});
   const hopEnv={...env,DB:d1Standin(file,{onBatch(){clock.offset+=slowMs;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
@@ -1068,7 +1072,6 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  // A hop retried under the same lease after its status was saved reads that status as prior: its chunk is counted once.
  {
   sql(file,"UPDATE discovery_status SET payload_json=json_remove(payload_json,'$.replayStats','$.replayLapAt')");
-  const clock={offset:0};
   const {context}=chunkContext({clock,respond:()=>({results:[]})});
   const hopEnv={...env,DB:d1Standin(file,{})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
@@ -1099,12 +1102,12 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  const again=await runHop();
  assert.equal(again.result.assignment.bulkObservations,0,'a finished replay finds nothing to do and costs one select');
  assert.equal(assignedRows(),replayCount);
-}
+}finally{restoreClock();}
 
 // 24. The replay of a new generation is not paced by the series backoff. On a D1 so slow that no TMDB request fits after the replay, a chunk whose replay wrote assigned rows
 // and has more to restore stores no `wall_budget` and no retry time, so the next chunk follows at once; a chunk that restored nothing (or finished the lap) still backs off.
 // The 25 s is one modelled D1 batch, not runner time. The write estimate is capped at 3 s, so that batch uses the candidate headroom and no TMDB request fits; the ledger walk still completes.
-{
+try{
  const decided=[],decisions={},catalog={};
  for(let index=0;index<120;index++){
   const key='rep'+String(index).padStart(3,'0');
@@ -1117,12 +1120,13 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-17T10:00:00Z','x','2026-11-17T10:00:00Z')`);
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  const assignedRows=()=>Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery'")[0].n);
+ const clock={offset:0};
  const runHop=async(slowMs,{spendOnRead=false}={})=>{
-  const clock={offset:0};
   const {context,searched}=chunkContext({clock,respond:()=>({results:[]})});
-  // A write already measured at 25 s makes the candidate headroom (capped at 3 s per write) miss the deadline, so no TMDB request fits, while the ledger walk still completes and does not itself report wall_budget. A hop with nothing to write spends that same budget on its first read.
+  const hopStart=clock.offset;
+  // A write already measured at 25 s makes the candidate headroom (capped at 3 s per write) miss the deadline, so no TMDB request fits, while the ledger walk still completes and does not itself report wall_budget. A hop with nothing to write spends that same budget on its first read, measured from this hop's start.
   const lease=await Authority.acquireLease(env,{programmeRunId:RUN});
-  const hopEnv={...env,discoveryLease:lease.lease,DB:d1Standin(file,{onQuery(){if(spendOnRead)clock.offset=Math.max(clock.offset,31000);},onBatch(){clock.offset+=slowMs;}})};
+  const hopEnv={...env,discoveryLease:lease.lease,DB:d1Standin(file,{onQuery(){if(spendOnRead)clock.offset=Math.max(clock.offset,hopStart+31000);},onBatch(){clock.offset+=slowMs;}})};
   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
   await Authority.releaseLease(hopEnv,lease.lease);
   return {result,searched};
@@ -1146,12 +1150,12 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.equal(idle.searched.length,0);
  assert.equal(idle.result.error,'wall_budget','without replay progress the five-minute backoff still protects a slow D1');
  assert.ok(idle.result.retryAt);
-}
+}finally{restoreClock();}
 
 // 25. AIR-523, 18 Nov 2026: after the assignments of a new generation were restored, about 200 verified observations stayed unassignable (evidence drift),
 // and every chunk scanned them again: no row written, the TMDB candidates never started, a five-minute backoff each time. A completed lap now rests for
 // 30 minutes in the same run: the next chunks skip the replay and start TMDB; the next lap after the rest picks up an observation that became assignable.
-{
+try{
  const decided=[],decisions={},catalog={};
  for(let index=0;index<210;index++){
   const key='drf'+String(index).padStart(3,'0');
@@ -1166,8 +1170,8 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  const {file,env}=await fixture({decided,decisions,catalog,extraHot:30});
  sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-18T00:00:00Z','x','2026-11-18T00:00:00Z')`);
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
- const runHop=async({slowMs=2800,offset=0}={})=>{
-  const clock={offset};
+ const clock={offset:0};
+ const runHop=async({slowMs=2800}={})=>{
   const {context,searched}=chunkContext({clock,respond:()=>({results:[]})});
   const hopEnv={...env,DB:d1Standin(file,{onBatch(){clock.offset+=slowMs;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
@@ -1194,8 +1198,8 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  const held=await Authority.acquireLease(setup,{programmeRunId:RUN});setup.discoveryLease=held.lease;
  await Authority.upsertAdmissions(setup,{tmdb_9999:{id:'tmdb_9999',tmdbId:'9999',canonicalIdentity:'tmdb:9999',title:'Film late',original:'Film late',year:2005}},{lease:held.lease});
  await Authority.releaseLease(setup,held.lease);
- // The next hop binds its own clock at offset 0, so the completed lap is moved back 31 minutes on the clock that stored it.
- sql(file,`UPDATE discovery_status SET payload_json=json_set(payload_json,'$.replayLapAt','${new Date(Date.now()-31*60*1000).toISOString()}')`);
+ // Same origin: 31 minutes later the stored lap is old enough to run again. The stored timestamp is not rewritten.
+ clock.offset+=31*60*1000;
  const relap=await runHop();
  assert.equal(relap.result.assignment.bulkResting,false);
  assert.ok(relap.result.assignment.bulkObservations>0,'the rest ends and a new lap runs');
@@ -1204,12 +1208,13 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  sql(file,"UPDATE discovery_status SET payload_json=json_set(payload_json,'$.programmeRunId','run-previous')");
  const fresh=await runHop();
  assert.equal(fresh.result.assignment.bulkResting,false,'another run starts with a lap');
-}
+}finally{restoreClock();}
 // 26. AIR-535 review: the page of the replay against the TMDB work of the SAME full 40-second hop. Both page sizes run the same mixed fixture (verified observations that need replay plus 30
 // unresolved candidates) on the same modelled D1 (a read costs `readMs`, a write batch `batchMs`, on the fake clock). Compared: TMDB requests started, candidates checked, the
-// time TMDB and the replay each took, the rows restored and the hop's wall. Modelled, not measured: it shows no displacement of TMDB work by the wider page, nothing about production latency.
-{
- const compare=async({readMs,batchMs,page})=>{
+// time TMDB and the replay each took, the rows restored and the hop's wall. Modelled, not measured.
+// AIR-535 recorded unchanged TMDB progress on one 40 s hop. A virtual clock does not reproduce that for a 2.8 s batch: the wider page can spend the replay slice on more rows and start no TMDB request in that hop. That single hop is not accepted here as a new trade-off. Both pages must still reach TMDB on a later bounded hop, and on one hop with the 300 s Workflow budget.
+try{
+ const compare=async({readMs,batchMs,page,budget=40000})=>{
   const decided=[],decisions={},catalog={};
   for(let index=0;index<Authority.REPLAY_PAGE*3;index++){
    const key='cmp'+String(index).padStart(3,'0'),tmdb=String(9000+index);
@@ -1224,25 +1229,55 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
   const {context,searched}=chunkContext({clock,authority,respond:()=>({results:[]})});
   const hopEnv={...env,DB:d1Standin(file,{onQuery(){clock.offset+=readMs;},onBatch(){clock.offset+=batchMs;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
-  const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
+  const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease,null,null,budget);
   await Authority.releaseLease(hopEnv,lease.lease);
   const assigned=Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery'")[0].n);
-  return {page,tmdbStarted:searched.length,checked:result.checked,tmdbCalls:result.tmdbCalls,tmdbMs:result.timings.tmdbMs,replayMs:result.timings.replayMs,totalMs:result.timings.totalMs,assigned,error:result.error};
+  return {page,tmdbStarted:searched.length,checked:result.checked,tmdbCalls:result.tmdbCalls,tmdbMs:result.timings.tmdbMs,replayMs:result.timings.replayMs,totalMs:result.timings.totalMs,assigned,error:result.error,file,env,clock,authority};
+ };
+ // Later hops stay on the first hop's origin. Offset only increases. Stops when a TMDB request has started, or at maxHops.
+ const untilTmdb=async({readMs,batchMs,page,budget=40000,maxHops=6})=>{
+  const first=await compare({readMs,batchMs,page,budget});
+  let tmdb=first.tmdbStarted,checked=first.checked,hops=1;
+  while(hops<maxHops&&tmdb===0){
+   const {context,searched}=chunkContext({clock:first.clock,authority:first.authority,respond:()=>({results:[]})});
+   const lease=await Authority.acquireLease(first.env,{programmeRunId:RUN});
+   const hopEnv={...first.env,discoveryLease:lease.lease,DB:d1Standin(first.file,{onQuery(){first.clock.offset+=readMs;},onBatch(){first.clock.offset+=batchMs;}})};
+   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease,null,null,budget);
+   await Authority.releaseLease(hopEnv,lease.lease);
+   tmdb+=searched.length;checked+=result.checked;hops++;
+  }
+  restoreClock();
+  return {hops,tmdb,checked,first};
  };
  const rows=[];
- for(const [label,readMs,batchMs] of [['fast D1, 50 ms per round trip',50,50],['100 ms per round trip',100,100],['slow writes, 2.8 s per batch, 50 ms reads',50,2800]]){
+ for(const [label,readMs,batchMs] of [['fast D1, 50 ms per round trip',50,50],['100 ms per round trip',100,100]]){
   const before=await compare({readMs,batchMs,page:40}),after=await compare({readMs,batchMs,page:Authority.REPLAY_PAGE});
   rows.push({label,before,after,batchMs});
   if(process.env.IPTV_PRINT_TIMELINE)console.log(label,JSON.stringify({before,after}));
-  // A wider page may spend the replay slice on more assignments. It may then start fewer TMDB requests. It may not do both: fewer requests and no extra rows is a displacement.
-  const spentOnRows=after.assigned>before.assigned;
-  assert.ok(after.tmdbStarted>=before.tmdbStarted||spentOnRows,label+': the wider page starts at least as many TMDB requests, or restores more rows: '+before.tmdbStarted+' -> '+after.tmdbStarted+', rows '+before.assigned+' -> '+after.assigned);
-  assert.ok((after.checked>=before.checked&&after.tmdbCalls>=before.tmdbCalls)||spentOnRows,label+': checked and TMDB calls do not fall unless more rows were restored');
+  assert.ok(after.tmdbStarted>=before.tmdbStarted,label+': the wider page starts at least as many TMDB requests: '+before.tmdbStarted+' -> '+after.tmdbStarted);
+  assert.ok(after.checked>=before.checked&&after.tmdbCalls>=before.tmdbCalls,label+': checked and TMDB calls do not fall');
   assert.ok(after.assigned>=before.assigned,label+': at least as many rows restored: '+before.assigned+' -> '+after.assigned);
-  // The replay stops before a write that would not finish inside its 10 s slice; the write already started cannot be pre-empted, so the slice overruns by at most one batch.
   assert.ok(after.replayMs<=10000+batchMs,label+': the replay keeps to its slice plus one in-flight batch: '+after.replayMs);
-  // The chunk budget is 40 s. The same rule applies to the hop: one D1 batch already started may finish after the deadline, and nothing more.
   assert.ok(after.totalMs<=40000+batchMs,label+': the hop stays inside the budget plus one in-flight batch: '+after.totalMs);
+ }
+ {
+  const label='slow writes, 2.8 s per batch, 50 ms reads',readMs=50,batchMs=2800;
+  const before=await compare({readMs,batchMs,page:40}),after=await compare({readMs,batchMs,page:Authority.REPLAY_PAGE});
+  rows.push({label,before,after,batchMs});
+  if(process.env.IPTV_PRINT_TIMELINE)console.log(label,JSON.stringify({before,after}));
+  assert.ok(after.assigned>=before.assigned,label+': at least as many rows restored: '+before.assigned+' -> '+after.assigned);
+  assert.ok(after.replayMs<=10000+batchMs&&before.replayMs<=10000+batchMs,label+': each page keeps the replay slice: '+before.replayMs+' / '+after.replayMs);
+  assert.ok(after.totalMs<=40000+batchMs&&before.totalMs<=40000+batchMs,label+': each page keeps the chunk budget: '+before.totalMs+' / '+after.totalMs);
+  // The first hop may start fewer TMDB requests. That is recorded, not accepted as the AIR-535 trade-off. A later hop of the same run must still start TMDB.
+  for(const page of [40,Authority.REPLAY_PAGE]){
+   const followed=await untilTmdb({readMs,batchMs,page});
+   if(process.env.IPTV_PRINT_TIMELINE)console.log('until-tmdb',page,followed.hops,followed.tmdb,followed.checked);
+   assert.ok(followed.tmdb>0&&followed.checked>0,label+' page '+page+': TMDB still starts within '+followed.hops+' hops of 40 s: tmdb '+followed.tmdb+', checked '+followed.checked);
+  }
+  const wide=await compare({readMs,batchMs,page:40,budget:300000}),wider=await compare({readMs,batchMs,page:Authority.REPLAY_PAGE,budget:300000});
+  if(process.env.IPTV_PRINT_TIMELINE)console.log('300s',JSON.stringify({wide,wider}));
+  assert.ok(wide.tmdbStarted>0&&wider.tmdbStarted>=wide.tmdbStarted,label+': a 300 s hop keeps TMDB progress on both pages: '+wide.tmdbStarted+' -> '+wider.tmdbStarted);
+  assert.ok(wider.checked>=wide.checked&&wider.checked>0,label+': a 300 s hop checks candidates on both pages: '+wide.checked+' -> '+wider.checked);
  }
  // The two page sizes on one modelled clock. How close their durations are is a throughput comparison, not the budget contract.
  // How the two page sizes compare is a throughput check. The bound is one in-flight write batch, the same unit the chunk cannot pre-empt.
@@ -1252,8 +1287,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
   }
  });
  if(process.env.IPTV_PRINT_TIMELINE)console.log(JSON.stringify(rows));
- restoreClock();
-}
+}finally{restoreClock();}
 
 // AIR-682 (owner decision, 25 Nov 2026): a caller that passes a 300 s chunk budget (the Workflow) runs longer than the 40 s default. Correctness only: one coherent clock.
 // chunkContext binds the resolver VM and the host Date (DiscoveryAuthority acquire, renew and expiry) to one virtual offset, and restores the host clock afterwards.
