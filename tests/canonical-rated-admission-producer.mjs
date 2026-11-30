@@ -690,8 +690,12 @@ async function putPayload(env,runId,report){
  for(let i=1;i<=12;i++)seed.push("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+i+"',1,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+i+"','tmdb','"+i+"',1,0,NULL),('film:tmdb:"+i+"','letterboxd','lb"+i+"',1,0,NULL);");
  assert.equal(sqlite(file,seed.join('\n')).status,0);
  const listed=n=>Array.from({length:n},(_,i)=>({lid:'lb'+(i+1),tmdbId:String(i+1),watchlist:true,observedAt:T,evidence:{scanId:'s1'}}));
- const db=d1Standin(file);
+ const seen=[];
+ // D1 rejects a compound SELECT of 12 terms. The stand-in does not, so the guard does.
+ const db=d1Standin(file,{onQuery(text){seen.push(text);const unions=(text.match(/UNION ALL/gi)||[]).length;if(unions>=11)throw new Error('too many terms in compound SELECT: SQLITE_ERROR');}});
  await applyRatedAdmissionRetention({DB:db},{event:'air734:first',retentions:listed(12),now:()=>T});
+ assert.ok(seen.some(text=>/WITH ids\(id\) AS \(VALUES/.test(text)),'the slice state read is a VALUES list');
+ assert.equal(seen.some(text=>/UNION ALL/i.test(text)),false,'the slice state read is not a compound SELECT');
  assert.equal(one(file,'SELECT COUNT(*) FROM film_retention'),12);
  const before=db.calls.queries+db.calls.batches;
  const again=await applyRatedAdmissionRetention({DB:db},{event:'air734:again',retentions:listed(12).map(item=>({...item,observedAt:T2,evidence:{scanId:'s2'}})),now:()=>T2});
