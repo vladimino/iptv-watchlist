@@ -570,6 +570,9 @@ export const FILES={
  "film-history-aggregate.mjs": {
   "suite": "core"
  },
+ "film-history-sources.mjs": {
+  "suite": "core"
+ },
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
