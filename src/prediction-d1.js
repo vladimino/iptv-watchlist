@@ -44,9 +44,12 @@ export function workKeyProofStatements(env,filmId){
  const coverage=proof.coverage&&Number.isInteger(proof.coverage.generation)&&typeof proof.coverage.etag==='string'
   ?' AND (SELECT generation FROM ratings_domain_authority WHERE id=1)=? AND (SELECT etag FROM ratings_document WHERE key=? AND part=0)=?'
   :'';
+ const seeds=coverage&&Array.isArray(proof.coverage.absentSeeds)?proof.coverage.absentSeeds.filter(seed=>typeof seed==='string'&&seed):[];
+ const absent=seeds.length?' AND (SELECT COUNT(*) FROM json_each(?) WHERE instr((SELECT body FROM ratings_document WHERE key=? AND part=0),\'"\'||value||\'":\')>0)=0':'';
  const params=[filmId,proof.workKey,others,others,others,spelling.scheme,spelling.value];
  if(coverage)params.push(proof.coverage.generation,proof.coverage.key,proof.coverage.etag);
- return [[`UPDATE prediction_domain_cas SET ok=(SELECT CASE WHEN ?=? AND (SELECT COUNT(*) FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)))=0 AND (SELECT COUNT(*) FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0)=1${coverage} THEN 1 ELSE 0 END) WHERE id=1`,params]];
+ if(seeds.length)params.push(JSON.stringify(seeds),proof.coverage.key);
+ return [[`UPDATE prediction_domain_cas SET ok=(SELECT CASE WHEN ?=? AND (SELECT COUNT(*) FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)))=0 AND (SELECT COUNT(*) FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0)=1${coverage}${absent} THEN 1 ELSE 0 END) WHERE id=1`,params]];
 }
 const QUEUE_KEY='enrichment/prediction-queue.json';
 const PROFILE_KEY='enrichment/profile/current.json';
@@ -889,9 +892,13 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
   const several=[];
   for(let at=0;at<filmIds.length;at+=2000){
    const slice=JSON.stringify(filmIds.slice(at,at+2000));
-   several.push(...await many(db,`SELECT film_id AS filmId FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id HAVING COUNT(*)>=2`,[slice]));
+   const [multi,conflicted]=await Promise.all([
+    many(db,`SELECT film_id AS filmId FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id HAVING COUNT(*)>=2`,[slice]),
+    many(db,`SELECT DISTINCT film_id AS filmId FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND conflicting=1 AND film_id IN (SELECT value FROM json_each(?))`,[slice]),
+   ]);
+   several.push(...multi,...conflicted);
   }
-  filmIds=several.map(row=>row.filmId);
+  filmIds=[...new Set(several.map(row=>row.filmId))];
  }
  const owned=[];
  if(filmIds.length){
@@ -911,6 +918,7 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
   const ownerIds=[...new Set(trusted.map(row=>row.filmId))];
   if(ownerIds.length!==1){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
   const siblings=byFilm.get(ownerIds[0])||[];
+  if(siblings.some(row=>Number(row.conflicting)===1)){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
   const spellings=[];
   for(const row of siblings){
    if(!(Number(row.trusted)===1&&Number(row.conflicting)===0))continue;

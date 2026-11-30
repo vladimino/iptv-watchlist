@@ -249,7 +249,11 @@ function predictionDiagnosticEligibility(queue,filmId,now){
  if(predictionDiagnosticRetryExhausted(queue?.retries?.[filmId]))return {eligibleNow:false,cause:'prediction_retry_exhausted'};
  const lane=predictionDiagnosticLane(queue,filmId);
  if(lane==='unknown')return {eligibleNow:null,cause:'unknown'};
- if(lane==='none')return {eligibleNow:false,cause:'not_in_queue'};
+ if(lane==='none'){
+  const held=Array.isArray(queue?.deferred)?queue.deferred.find(row=>row&&row.id===filmId):null;
+  if(held?.reason)return {eligibleNow:false,cause:held.reason};
+  return {eligibleNow:false,cause:'not_in_queue'};
+ }
  const deferred=!!(queue.retries?.[filmId]&&queue.retries[filmId].retryAt>now);
  if(deferred)return {eligibleNow:false,cause:'retry_backoff'};
  if(predictionDiagnosticReadyIds(queue,now).includes(filmId))return {eligibleNow:true,cause:'ready'};

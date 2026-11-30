@@ -21,7 +21,8 @@ assert.match(sql,/prediction_pointer/);
 assert.match(sql,/prediction_fingerprint/);
 assert.match(sql,/prediction_lineage/);
 assert.match(sql,/film_external_id/);
-assert.match(sql,/ratings_domain_authority/);
+ assert.match(sql,/ratings_domain_authority/);
+ assert.match(sql,/json_each/);
 assert.deepEqual(params.slice(0,2),['tmdb_6950','tmdb_6950']);
 assert.equal(workKeyProofStatements({},'tmdb_6950').length,0);
 

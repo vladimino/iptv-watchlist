@@ -3865,7 +3865,10 @@ async function predictionSubmitEnv(env,filmId){
    const head=typeof db.prepare==='function'
     ?await db.prepare("SELECT (SELECT generation FROM ratings_domain_authority WHERE id=1) AS generation, (SELECT etag FROM ratings_document WHERE key='letterboxd/facts/links.json' AND part=0) AS etag").first()
     :await db.get("SELECT (SELECT generation FROM ratings_domain_authority WHERE id=1) AS generation, (SELECT etag FROM ratings_document WHERE key='letterboxd/facts/links.json' AND part=0) AS etag",[]);
-   if(Number.isInteger(Number(head?.generation))&&typeof head?.etag==='string'&&head.etag)proof.coverage={generation:Number(head.generation),key:'letterboxd/facts/links.json',etag:head.etag};
+   if(Number.isInteger(Number(head?.generation))&&typeof head?.etag==='string'&&head.etag){
+    const absentSeeds=(decision.authorized||[]).filter(id=>typeof id==='string'&&!id.startsWith('tmdb_'));
+    proof.coverage={generation:Number(head.generation),key:'letterboxd/facts/links.json',etag:head.etag,...(absentSeeds.length?{absentSeeds}:{})};
+   }
   }catch(error){if(!/no such table/i.test(String(error?.message||error)))throw error;}
  }
  return {env:{...env,[PredictionD1.WORK_KEY_PROOF]:proof},refusal:null};
