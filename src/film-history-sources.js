@@ -1,9 +1,11 @@
 // AIR-651 / ADR 0216 decision 6a: read-only source adapters for the dormant multi-alias history reader.
 // DORMANT. No route calls them, and GET /api/enrichment/history is unchanged.
-// A body reaches JavaScript only after the same read has proved its byte size, etag and entry count. R2 uses head,
-// then get conditioned on that etag, and text() only when the returned size and etag still match. D1 selects a body
-// only in a statement whose predicates still show the measured octet length, part count and single etag. Octets are
-// SQLite LENGTH(CAST(x AS BLOB)) and TextEncoder bytes, never JavaScript or SQLite character length.
+// A body reaches JavaScript only after the same read has proved its byte size and etag. R2 uses head, then get
+// conditioned on that etag, and text() only when the returned size and etag still match. D1 selects a body only in a
+// statement whose predicates still show the measured octet length, contiguous parts and a single etag. Octets are
+// SQLite LENGTH(CAST(x AS BLOB)) and TextEncoder bytes, never JavaScript or SQLite character length. Entry counts are
+// taken from that byte-bounded text with JSON.parse; a count over the cap withholds the value. The text is already
+// materialized by then. A document JSON.parse rejects, or a row that is not the stored shape, is unreadable.
 // Recheck reads those facts again. It never replies with the token the first read remembered.
 // Prediction and profile bodies use the prediction domain's check: SHA-256 of the canonical parsed JSON, not the raw text.
 import {sha256Hex} from './sha256-sync.js';
@@ -39,114 +41,46 @@ const canonicalHash=value=>sha256Hex(JSON.stringify(canonical(value)));
 async function one(db,sql,params=[]){return db.prepare(sql).bind(...params).first();}
 async function all(db,sql,params=[]){return (await db.prepare(sql).bind(...params).all()).results||[];}
 
-function skip(text,i){while(i<text.length&&' \n\r\t'.includes(text[i]))i++;return i;}
-function sliceEnd(text,i){
- i=skip(text,i);
- const c=text[i];
- if(c==='"'){i++;while(i<text.length){if(text[i]==='\\')i+=2;else if(text[i]==='"')return i+1;else i++;}return -1;}
- if(c==='{'||c==='['){
-  const open=c,close=c==='{'?'}':']';let depth=1;i++;
-  while(i<text.length&&depth){
-   if(text[i]==='"'){i++;while(i<text.length){if(text[i]==='\\')i+=2;else if(text[i]==='"'){i++;break;}else i++;}}
-   else if(text[i]===open){depth++;i++;}
-   else if(text[i]===close){depth--;i++;}
-   else i++;
-  }
-  return depth?-1:i;
- }
- const match=/^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(i));
- return match?i+match[0].length:-1;
-}
-// Top-level object fields, or `over` once maxKeys+1 fields have been walked. The rest of the text is not visited.
-function objectFields(text,maxKeys){
- let i=skip(text,0);
- if(text[i]!=='{')return null;
- i++;const fields=[];
- for(;;){
-  i=skip(text,i);
-  if(text[i]==='}')return fields;
-  if(text[i]!=='"')return null;
-  const keyEnd=sliceEnd(text,i);if(keyEnd<0)return null;
-  let key;try{key=JSON.parse(text.slice(i,keyEnd));}catch{return null;}
-  i=skip(text,keyEnd);if(text[i]!==':')return null;
-  i=skip(text,i+1);const valueEnd=sliceEnd(text,i);if(valueEnd<0)return null;
-  fields.push({key,raw:text.slice(i,valueEnd)});
-  if(fields.length>maxKeys)return {over:true,scanned:fields.length};
-  i=skip(text,valueEnd);
-  if(text[i]===','){i++;continue;}
-  if(text[i]==='}')return fields;
-  return null;
- }
-}
-function arrayElements(text,max){
- let i=skip(text,0);
- if(text[i]!=='[')return null;
- i++;const elements=[];
- for(;;){
-  i=skip(text,i);
-  if(text[i]===']')return elements;
-  const end=sliceEnd(text,i);if(end<0)return null;
-  elements.push(text.slice(i,end));
-  if(elements.length>max)return {over:true,scanned:elements.length};
-  i=skip(text,end);
-  if(text[i]===','){i++;continue;}
-  if(text[i]===']')return elements;
-  return null;
- }
-}
-function field(raw,name){const fields=objectFields(raw,64);if(!fields||fields.over)return undefined;return fields.find(item=>item.key===name)?.raw;}
-function jsonString(raw){try{const value=JSON.parse(raw);return typeof value==='string'?value:null;}catch{return null;}}
+const parsedJson=text=>{try{return JSON.parse(text);}catch{return undefined;}};
+const objectValue=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 
 function projectDiary(text,lids,maxScanned){
- const top=objectFields(text,32);if(!top||top.over)return {invalid:true};
- const entries=top.find(item=>item.key==='entries');if(!entries)return {invalid:true};
- const pairs=objectFields(entries.raw,maxScanned);if(!pairs)return {invalid:true};
- if(pairs.over)return {over:true,scanned:pairs.scanned};
- const kept={};
- for(const pair of pairs){
-  const identity=field(pair.raw,'identity');
-  const lid=identity?jsonString(field(identity,'value')??''):null;
-  if(!lids.includes(lid))continue;
-  try{kept[pair.key]=JSON.parse(pair.raw);}catch{return {invalid:true};}
+ const value=parsedJson(text);
+ if(!objectValue(value)||!objectValue(value.entries))return {invalid:true};
+ const keys=Object.keys(value.entries);
+ if(keys.length>maxScanned)return {over:true,scanned:keys.length};
+ const entries=Object.create(null);
+ for(const key of keys){
+  const entry=value.entries[key];
+  if(!objectValue(entry))return {invalid:true};
+  const lid=typeof entry.identity?.value==='string'?entry.identity.value:null;
+  if(lids.includes(lid))Object.defineProperty(entries,key,{value:entry,enumerable:true,writable:true,configurable:true});
  }
- const shell={};for(const item of top)if(item.key!=='entries'){try{shell[item.key]=JSON.parse(item.raw);}catch{return {invalid:true};}}
- return {scanned:pairs.length,value:{...shell,entries:kept}};
+ return {scanned:keys.length,value:{...value,entries}};
 }
 function projectLegacy(text,storageIds,maxScanned){
- const elements=arrayElements(text,maxScanned);if(!elements)return {invalid:true};
- if(elements.over)return {over:true,scanned:elements.scanned};
- const value=[];
- elements.forEach((raw,ordinal)=>{
-  const id=jsonString(field(raw,'filmId')??'');
-  if(!storageIds.includes(id))return;
-  try{value.push({...JSON.parse(raw),ordinal});}catch{value.push(null);}
- });
- if(value.includes(null))return {invalid:true};
- return {scanned:elements.length,value};
+ const value=parsedJson(text);
+ if(!Array.isArray(value))return {invalid:true};
+ if(value.length>maxScanned)return {over:true,scanned:value.length};
+ if(value.some(entry=>!objectValue(entry)))return {invalid:true};
+ return {scanned:value.length,value:value.map((entry,ordinal)=>({...entry,ordinal})).filter(entry=>storageIds.includes(String(entry.filmId??'')))};
 }
 function countBundle(text,maxScanned){
- const top=objectFields(text,32);if(!top||top.over)return {invalid:true};
- const history=top.find(item=>item.key==='history');
- const current=top.find(item=>item.key==='current');
- if(!history&&!current)return {invalid:true};
- let scanned=0;
- if(history){
-  const elements=arrayElements(history.raw,maxScanned);if(!elements)return {invalid:true};
-  if(elements.over)return {over:true,scanned:elements.scanned};
-  scanned+=elements.length;
- }
- if(current&&current.raw.trim()!=='null')scanned+=1;
+ const value=parsedJson(text);
+ if(!objectValue(value)||(!Object.hasOwn(value,'history')&&!Object.hasOwn(value,'current')))return {invalid:true};
+ if(value.history!==undefined&&!Array.isArray(value.history))return {invalid:true};
+ const scanned=(Array.isArray(value.history)?value.history.length:0)+(value.current!=null?1:0);
  if(scanned>maxScanned)return {over:true,scanned};
- try{return {scanned,value:JSON.parse(text)};}catch{return {invalid:true};}
+ return {scanned,value};
 }
 
 function binding(bucket){return bucket&&typeof bucket.head==='function'&&typeof bucket.get==='function';}
 function unreadable(token='unreadable:r2:measure'){return {status:'unreadable',token,bytes:0,scanned:0,value:null};}
 
-async function openObject(bucket,key,limits,admit){
+ async function openObject(bucket,key,limits,admit,kind){
  if(!binding(bucket))return unreadable('unreadable:r2:binding');
  const head=await bucket.head(key);
- if(!head)return {status:'missing',token:absence('r2','r2',0),bytes:0,scanned:0,value:null};
+ if(!head)return {status:'missing',token:absence(kind,'r2',0),bytes:0,scanned:0,value:null};
  const size=head.size,etag=etagOf(head.etag);
  if(!integer(size)||!etag)return unreadable();
  if(size>limits.maxBytes||!admit(size))return {status:'over_cap',token:etag,bytes:size,scanned:0};
@@ -181,8 +115,9 @@ export function createFilmHistorySources(env){
  };
 
  async function ratingsFacts(db,key){
-  const meta=await one(db,`SELECT COUNT(*) AS parts, COALESCE(SUM(${OCTETS}),0) AS bytes, MIN(etag) AS etagMin, MAX(etag) AS etagMax, COUNT(DISTINCT etag) AS etags FROM ratings_document WHERE key=?`,[key]);
-  return {parts:Number(meta?.parts)||0,bytes:Number(meta?.bytes)||0,etagMin:meta?.etagMin??null,etagMax:meta?.etagMax??null,etags:Number(meta?.etags)||0};
+  const meta=await one(db,`SELECT COUNT(*) AS parts, COALESCE(SUM(${OCTETS}),0) AS bytes, MIN(etag) AS etagMin, MAX(etag) AS etagMax, COUNT(DISTINCT etag) AS etags, MIN(part) AS minPart, MAX(part) AS maxPart, COALESCE(SUM(part),0) AS partSum FROM ratings_document WHERE key=?`,[key]);
+  const parts=Number(meta?.parts)||0;
+  return {parts,bytes:Number(meta?.bytes)||0,etagMin:meta?.etagMin??null,etagMax:meta?.etagMax??null,etags:Number(meta?.etags)||0,contiguous:parts>0&&Number(meta?.minPart)===0&&Number(meta?.maxPart)===parts-1&&Number(meta?.partSum)===parts*(parts-1)/2};
  }
  async function ratingsDocument(kind,key,budget,limits,project){
   const {db,authority}=await ratingsAuthority(budget,true);
@@ -191,7 +126,7 @@ export function createFilmHistorySources(env){
   const meta=await ratingsFacts(db,key);
   const generation=authority.generation;
   if(!meta.parts)return {status:'missing',token:absence(kind,'ratings',generation),bytes:0,scanned:0,value:null};
-  if(!integer(meta.bytes)||!etagOf(meta.etagMin)||meta.etags!==1||meta.etagMin!==meta.etagMax)return unreadable('unreadable:ratings:measure');
+  if(!integer(meta.bytes)||!etagOf(meta.etagMin)||meta.etags!==1||meta.etagMin!==meta.etagMax||!meta.contiguous)return unreadable('unreadable:ratings:measure');
   const token='d1:'+meta.etagMin+':'+generation+':'+meta.parts+':'+meta.bytes;
   if(meta.bytes>limits.maxBytes||!admit(meta.bytes))return {status:'over_cap',token,bytes:meta.bytes,scanned:0};
   const rows=await all(db,`SELECT part, body, etag FROM ratings_document WHERE key=? AND (SELECT COUNT(*) FROM ratings_document WHERE key=?)=? AND (SELECT COUNT(DISTINCT etag) FROM ratings_document WHERE key=?)=1 AND (SELECT MIN(etag) FROM ratings_document WHERE key=?)=? AND (SELECT COALESCE(SUM(${OCTETS}),0) FROM ratings_document WHERE key=?)<=? ORDER BY part`,[key,key,meta.parts,key,key,meta.etagMin,key,meta.bytes]);
@@ -205,7 +140,7 @@ export function createFilmHistorySources(env){
   return {status:'recorded',token,bytes:meta.bytes,scanned:projected.scanned,value:projected.value};
  }
  async function readText(kind,key,limits,project){
-  const opened=await openObject(env.BUCKET,key,limits,admit);
+  const opened=await openObject(env.BUCKET,key,limits,admit,kind);
   if(opened.status!=='text')return opened.status==='missing'?{...opened,token:absence(kind,'r2',0)}:opened;
   const projected=project(opened.text,limits.maxScanned);
   if(projected.invalid)return unreadable(opened.token);
@@ -213,11 +148,16 @@ export function createFilmHistorySources(env){
   return {status:'recorded',token:opened.token,bytes:opened.bytes,scanned:projected.scanned,value:projected.value};
  }
 
- async function predictionRows(db,storageId){
-  const current=await one(db,'SELECT r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(display_json AS BLOB)) AS displayBytes FROM prediction_pointer WHERE film_id=?',[storageId]);
-  const lineage=await all(db,'SELECT replaced_at AS replacedAt, r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(display_json AS BLOB)) AS displayBytes FROM prediction_lineage WHERE film_id=? ORDER BY replaced_at',[storageId]);
-  const displayBytes=(current?Number(current.displayBytes)||0:0)+lineage.reduce((sum,row)=>sum+(Number(row.displayBytes)||0),0);
-  return {current,lineage,displayBytes,scanned:(current?1:0)+lineage.length};
+ async function predictionMeasure(db,storageId,limits){
+  const current=await one(db,'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) AS bytes FROM prediction_pointer WHERE film_id=?',[storageId]);
+  const history=await one(db,'SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) AS bytes FROM prediction_lineage WHERE film_id=?',[storageId]);
+  const scanned=(Number(current?.n)||0)+(Number(history?.n)||0),displayBytes=(Number(current?.bytes)||0)+(Number(history?.bytes)||0);
+  if(!scanned)return {empty:true,scanned:0,displayBytes:0,current:null,lineage:[]};
+  if(!integer(displayBytes)||scanned>limits.maxScanned||displayBytes>limits.maxBytes)return {over:true,scanned,displayBytes};
+  const currentRow=Number(current?.n)?await one(db,'SELECT r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(display_json AS BLOB)) AS displayBytes FROM prediction_pointer WHERE film_id=?',[storageId]):null;
+  const lineage=await all(db,'SELECT replaced_at AS replacedAt, r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(display_json AS BLOB)) AS displayBytes FROM prediction_lineage WHERE film_id=? ORDER BY replaced_at LIMIT ?',[storageId,limits.maxScanned+1]);
+  if(lineage.length>limits.maxScanned)return {over:true,scanned:lineage.length,displayBytes};
+  return {current:currentRow,lineage,scanned,displayBytes};
  }
  async function displayText(db,sql,params,limits){
   const row=await one(db,sql,params);
@@ -226,63 +166,58 @@ export function createFilmHistorySources(env){
   return row.display;
  }
  async function predictionToken(db,authority,storageId,limits,withText){
-  const rows=await predictionRows(db,storageId);
-  if(!rows.current&&!rows.lineage.length)return {status:'missing',token:absence('predictions','prediction',authority.generation),bytes:0,scanned:0,value:null,rows};
-  if(!integer(rows.displayBytes)||rows.scanned>limits.maxScanned||rows.displayBytes>limits.maxBytes)return {status:'over_cap',token:'over:prediction:'+authority.generation+':'+rows.displayBytes,bytes:rows.displayBytes,scanned:rows.scanned,rows};
-  const parts=[];const texts=[];
-  const parseDisplay=text=>{try{return JSON.parse(text);}catch{return undefined;}};
-  if(rows.current){
-   if(!etagOf(rows.current.r2Key)||!etagOf(rows.current.contentSha256)||!integer(Number(rows.current.displayBytes)))return unreadable('unreadable:prediction:measure');
-   const display=await displayText(db,'SELECT display_json AS display FROM prediction_pointer WHERE film_id=? AND LENGTH(CAST(display_json AS BLOB))=? AND r2_key=? AND content_sha256=?',[storageId,Number(rows.current.displayBytes),rows.current.r2Key,rows.current.contentSha256],limits);
-   const parsed=display==null?undefined:parseDisplay(display);
-   if(parsed===undefined)return unreadable('unreadable:prediction:display');
-   parts.push(['current',rows.current.r2Key,rows.current.contentSha256,canonicalHash(parsed)]);
-   texts.push({role:'current',display:parsed});
-  }
-  for(const row of rows.lineage){
+  const measured=await predictionMeasure(db,storageId,limits);
+  if(measured.empty)return {status:'missing',token:absence('predictions','prediction',authority.generation),bytes:0,scanned:0,value:null};
+  if(measured.over)return {status:'over_cap',token:'over:prediction:'+authority.generation+':'+measured.displayBytes,bytes:measured.displayBytes,scanned:measured.scanned};
+  const listed=[measured.current,...measured.lineage].filter(Boolean);
+  let bodyBytes=0;const heads=[];
+  for(const row of listed){
    if(!etagOf(row.r2Key)||!etagOf(row.contentSha256)||!integer(Number(row.displayBytes)))return unreadable('unreadable:prediction:measure');
-   const display=await displayText(db,'SELECT display_json AS display FROM prediction_lineage WHERE film_id=? AND LENGTH(CAST(display_json AS BLOB))=? AND replaced_at=? AND r2_key=? AND content_sha256=?',[storageId,Number(row.displayBytes),row.replacedAt,row.r2Key,row.contentSha256],limits);
-   const parsed=display==null?undefined:parseDisplay(display);
-   if(parsed===undefined)return unreadable('unreadable:prediction:display');
-   parts.push(['history',row.replacedAt,row.r2Key,row.contentSha256,canonicalHash(parsed)]);
-   texts.push({role:'history',replacedAt:row.replacedAt,display:parsed});
-  }
-  const heads=[];
-  for(const row of [rows.current,...rows.lineage].filter(Boolean)){
-   const head=await headOnly(row.r2Key);
-   if(head.status!=='recorded')return {...head,scanned:rows.scanned,value:null};
-   if(head.size>limits.maxBytes||(withText&&!admit(head.size)))return {status:'over_cap',token:head.token,bytes:head.size,scanned:rows.scanned};
+   const head=await headOnly(row.r2Key,'predictions');
+   if(head.status!=='recorded')return {...head,scanned:measured.scanned,value:null};
+   bodyBytes+=head.size;
+   if(withText&&measured.displayBytes+bodyBytes>limits.maxBytes)return {status:'over_cap',token:head.token,bytes:measured.displayBytes+bodyBytes,scanned:measured.scanned};
    heads.push({...row,etag:head.token,bytes:head.size});
   }
-  if(withText&&!admit(rows.displayBytes))return {status:'over_cap',token:'over:prediction:'+authority.generation,bytes:rows.displayBytes,scanned:rows.scanned};
+  if(withText&&!admit(measured.displayBytes+bodyBytes))return {status:'over_cap',token:'over:prediction:'+authority.generation,bytes:measured.displayBytes+bodyBytes,scanned:measured.scanned};
+  const parts=[];const texts=[];
+  for(const item of heads){
+   const sql=item.replacedAt
+    ?['SELECT display_json AS display FROM prediction_lineage WHERE film_id=? AND LENGTH(CAST(display_json AS BLOB))=? AND replaced_at=? AND r2_key=? AND content_sha256=?',[storageId,Number(item.displayBytes),item.replacedAt,item.r2Key,item.contentSha256]]
+    :['SELECT display_json AS display FROM prediction_pointer WHERE film_id=? AND LENGTH(CAST(display_json AS BLOB))=? AND r2_key=? AND content_sha256=?',[storageId,Number(item.displayBytes),item.r2Key,item.contentSha256]];
+   const display=await displayText(db,sql[0],sql[1],limits);
+   const parsed=display==null?undefined:parsedJson(display);
+   if(parsed===undefined)return unreadable('unreadable:prediction:display');
+   parts.push([item.replacedAt?'history':'current',item.replacedAt??null,item.r2Key,item.contentSha256,canonicalHash(parsed)]);
+   texts.push({replacedAt:item.replacedAt??null,display:parsed});
+  }
   const token=sha256Hex(JSON.stringify({generation:authority.generation,parts,objects:heads.map(item=>[item.r2Key,item.etag,item.bytes])}));
-  if(!withText)return {status:'recorded',token,bytes:0,scanned:rows.scanned,rows};
+  if(!withText)return {status:'recorded',token,bytes:measured.displayBytes,scanned:measured.scanned};
   let current=null;const history=[];
   for(const item of heads){
-   const opened=await openObject(env.BUCKET,item.r2Key,limits,()=>true);
+   const opened=await openObject(env.BUCKET,item.r2Key,limits,()=>true,'predictions');
    if(opened.status!=='text'||opened.token!==item.etag||opened.bytes!==item.bytes)return unreadable('unreadable:r2:moved');
    let parsed;try{parsed=JSON.parse(opened.text);}catch{return unreadable(opened.token);}
    if(canonicalHash(parsed)!==item.contentSha256)throw domainError('prediction_domain_body_mismatch');
-   const display=(item.replacedAt?texts.find(text=>text.replacedAt===item.replacedAt):texts.find(text=>text.role==='current'))?.display;
+   const display=texts.find(text=>(text.replacedAt??null)===(item.replacedAt??null))?.display;
    const record={...parsed,...display,r2Key:item.r2Key,contentSha256:item.contentSha256,...(item.replacedAt?{replacedAt:item.replacedAt}:{})};
    if(item.replacedAt)history.push(record);else current=record;
   }
-  return {status:'recorded',token,bytes:rows.displayBytes+heads.reduce((sum,item)=>sum+item.bytes,0),scanned:rows.scanned,value:{current,history}};
+  return {status:'recorded',token,bytes:measured.displayBytes+bodyBytes,scanned:measured.scanned,value:{current,history}};
  }
 
- async function headOnly(key){
+ async function headOnly(key,kind){
   if(!binding(env.BUCKET))return unreadable('unreadable:r2:binding');
   const head=await env.BUCKET.head(key);
-  if(!head)return {status:'missing',token:absence('r2','r2',0),bytes:0};
+  if(!head)return {status:'missing',token:absence(kind,'r2',0),bytes:0,scanned:0};
   if(!integer(head.size)||!etagOf(head.etag))return unreadable();
-  return {status:'recorded',token:head.etag,bytes:0,size:head.size};
+  return {status:'recorded',token:head.etag,bytes:0,size:head.size,scanned:0};
  }
- async function headToken(key){
-  if(!binding(env.BUCKET))return unreadable('unreadable:r2:binding');
-  const head=await env.BUCKET.head(key);
-  if(!head)return {status:'missing',token:absence('r2','r2',0),bytes:0};
-  if(!integer(head.size)||!etagOf(head.etag))return unreadable();
-  return {status:'recorded',token:head.etag,bytes:0,size:head.size};
+ async function sameObject(kind,key,item){
+  const head=await headOnly(key,kind);
+  if(head.status!=='recorded')return head;
+  if(head.token===item.token)return {status:item.status,token:head.token,bytes:0,scanned:1};
+  return {status:'unreadable',token:head.token,bytes:0,scanned:1};
  }
 
  return {
@@ -297,11 +232,15 @@ export function createFilmHistorySources(env){
    if(authority.mode!=='d1')return readText('profile',HISTORY_SOURCE_KEYS.profile,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}});
    const row=await one(db,'SELECT version, profile_hash AS profileHash, r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(lineage_json AS BLOB)) AS lineageBytes FROM prediction_profile WHERE active=1');
    if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0,scanned:0,value:null};
-   if(!integer(Number(row.lineageBytes))||!etagOf(row.r2Key)||!etagOf(row.contentSha256)||!integer(Number(row.version))||!etagOf(row.profileHash))return unreadable('unreadable:profile:measure');
-   const opened=await openObject(env.BUCKET,row.r2Key,limits,admit);
-   if(opened.status!=='text')return opened;
-   const bytes=Number(row.lineageBytes)+opened.bytes;
-   if(bytes>limits.maxBytes)return {status:'over_cap',token:opened.token,bytes,scanned:1};
+   const lineageBytes=Number(row.lineageBytes);
+   if(!integer(lineageBytes)||!etagOf(row.r2Key)||!etagOf(row.contentSha256)||!integer(Number(row.version))||!etagOf(row.profileHash))return unreadable('unreadable:profile:measure');
+   if(lineageBytes>limits.maxBytes)return {status:'over_cap',token:'over:profile:'+authority.profileGeneration,bytes:lineageBytes,scanned:1};
+   const head=await headOnly(row.r2Key,'profile');
+   if(head.status!=='recorded')return {...head,scanned:1,value:null};
+   const bytes=lineageBytes+head.size;
+   if(bytes>limits.maxBytes||!admit(bytes))return {status:'over_cap',token:head.token,bytes,scanned:1};
+   const opened=await openObject(env.BUCKET,row.r2Key,limits,()=>true,'profile');
+   if(opened.status!=='text'||opened.bytes!==head.size)return unreadable('unreadable:r2:moved');
    let parsed;try{parsed=JSON.parse(opened.text);}catch{return unreadable(opened.token);}
    if(canonicalHash(parsed)!==row.contentSha256)throw domainError('prediction_domain_body_mismatch');
    const token=sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:opened.token,bytes:opened.bytes}));
@@ -312,7 +251,7 @@ export function createFilmHistorySources(env){
   async predictionVersion({record},{limits}){return paid(async()=>{
    const key=record?.r2Key;
    if(typeof key!=='string'||!key)return unreadable('unreadable:version:pointer');
-   const opened=await openObject(env.BUCKET,key,limits,admit);
+   const opened=await openObject(env.BUCKET,key,limits,admit,'predictionVersion');
    if(opened.status!=='text')return {...opened,scanned:opened.status==='missing'?0:1,r2Key:key,contentSha256:record.contentSha256??null};
    let parsed;try{parsed=JSON.parse(opened.text);}catch{return {...unreadable(opened.token),scanned:1,r2Key:key,contentSha256:record.contentSha256??null};}
    const hash=canonicalHash(parsed);
@@ -325,34 +264,34 @@ export function createFilmHistorySources(env){
     const again=await (async()=>{
      if(item.source==='predictions'){
       const {db,authority}=await predictionAuthority(budget,true);
-      if(authority.mode!=='d1')return headToken(predictionsKey(item.key));
-      const live=await predictionToken(db,authority,item.key,HISTORY_SOURCE_LIMITS.predictions,false);
-      return {status:live.status,token:live.token,bytes:0};
+      if(authority.mode!=='d1')return sameObject('predictions',predictionsKey(item.key),item);
+      const live=await predictionToken(db,authority,item.key,{maxBytes:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxBytes,limits.maxBytes),maxScanned:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxScanned,limits.maxScanned)},false);
+      return {status:live.status,token:live.token,bytes:live.bytes,scanned:live.scanned};
      }
      if(item.source==='profile'){
       const {db,authority}=await predictionAuthority(budget,true);
-      if(authority.mode!=='d1')return headToken(HISTORY_SOURCE_KEYS.profile);
+      if(authority.mode!=='d1')return sameObject('profile',HISTORY_SOURCE_KEYS.profile,item);
       const row=await one(db,'SELECT version, profile_hash AS profileHash, content_sha256 AS contentSha256, r2_key AS r2Key FROM prediction_profile WHERE active=1');
-      if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0};
-      const head=await headToken(row.r2Key);
+      if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0,scanned:0};
+      const head=await headOnly(row.r2Key,'profile');
       if(head.status!=='recorded')return head;
-      return {status:'recorded',token:sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:head.token,bytes:head.size})),bytes:0};
+      return {status:'recorded',token:sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:head.token,bytes:head.size})),bytes:0,scanned:1};
      }
      if(item.source==='diaryHistory'||item.source==='diaryState'){
       const key=HISTORY_SOURCE_KEYS[item.source];
       const {db,authority}=await ratingsAuthority(budget,true);
       if(authority.tables&&!authority.ready)throw domainError('ratings_domain_not_authoritative');
-      if(!authority.ready)return headToken(key);
+      if(!authority.ready)return sameObject(item.source,key,item);
       const meta=await ratingsFacts(db,key);
-      if(!meta.parts)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0};
-      if(meta.etags!==1||meta.etagMin!==meta.etagMax||!etagOf(meta.etagMin))return unreadable('unreadable:ratings:measure');
-      return {status:'recorded',token:'d1:'+meta.etagMin+':'+authority.generation+':'+meta.parts+':'+meta.bytes,bytes:0};
+      if(!meta.parts)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0,scanned:0};
+      if(meta.etags!==1||meta.etagMin!==meta.etagMax||!etagOf(meta.etagMin)||!meta.contiguous)return unreadable('unreadable:ratings:measure');
+      return {status:'recorded',token:'d1:'+meta.etagMin+':'+authority.generation+':'+meta.parts+':'+meta.bytes,bytes:0,scanned:meta.parts};
      }
-     if(item.source==='legacyLog')return headToken(HISTORY_SOURCE_KEYS.legacyLog);
-     if(item.source==='predictionVersion')return headToken(item.key);
+     if(item.source==='legacyLog')return sameObject('legacyLog',HISTORY_SOURCE_KEYS.legacyLog,item);
+     if(item.source==='predictionVersion')return sameObject('predictionVersion',item.key,item);
      return unreadable('unreadable:recheck:source');
     })();
-    bytes+=again.bytes||0;scanned+=1;
+    bytes+=again.bytes||0;scanned+=again.scanned||0;
     tokens.push({source:item.source,key:item.key,status:again.status,token:again.token});
     if(bytes>limits.maxBytes||scanned>limits.maxScanned)return {tokens,bytes,scanned};
    }
