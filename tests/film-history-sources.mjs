@@ -279,7 +279,25 @@ assert.equal(page2.http,200,JSON.stringify(page2.body).slice(0,300));
 assert.notEqual(page2.body.history.events[0].identity,page.body.history.events[0].identity);
 assert.ok([page.body.history.events[0],page2.body.history.events[0]].some(event=>event.type==='prediction'&&event.version.status==='linked'));
 assert.deepEqual(stages,{identity:8,predictionBundle:4,profile:1,diaryHistory:5,diaryState:1,recheck:8});
-assert.equal(calls.calls.queries,27);
+assert.equal(calls.calls.queries+calls.calls.statements,33,JSON.stringify(calls.calls));
+const movedFile=path.join(root,'moved.sqlite');
+fs.copyFileSync(world,movedFile);
+let authorityBatches=0;
+const movedDb=d1Standin(movedFile,{onBatch(statements){
+ if(!statements.some(item=>/prediction_domain_authority/.test(item.text)))return;
+ if(++authorityBatches===2)sqlite(movedFile,"UPDATE prediction_domain_authority SET generation=generation+1, profile_generation=profile_generation+1 WHERE id=1");
+}});
+const movedPage=await readFilmHistory({DB:movedDb,BUCKET:integratedBucket},'tmdb_5',{sources:createFilmHistorySources({DB:movedDb,BUCKET:integratedBucket}),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:1});
+assert.equal(movedPage.body.history.reason,'generation_moved',JSON.stringify(movedPage.body.history&&{status:movedPage.body.history.status,reason:movedPage.body.history.reason}));
+const refusedFile=path.join(root,'refused.sqlite');
+fs.copyFileSync(world,refusedFile);
+let refusedBatches=0;
+const refusedDb=d1Standin(refusedFile,{onBatch(statements){
+ if(!statements.some(item=>/prediction_domain_authority/.test(item.text)))return;
+ if(++refusedBatches===2)sqlite(refusedFile,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1");
+}});
+const refusedPage=await readFilmHistory({DB:refusedDb,BUCKET:integratedBucket},'tmdb_5',{sources:createFilmHistorySources({DB:refusedDb,BUCKET:integratedBucket}),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:1});
+assert.equal(refusedPage.body.history.reason,'prediction_unavailable');
 const r2Diary=createFilmHistorySources({DB:null,BUCKET:{
  head(key){const text=key.endsWith('history.json')?JSON.stringify(diaryJson):'{"lastOutcome":"complete","coverage":{"reachedEnd":true}}';return {size:new TextEncoder().encode(text).length,etag:'r2'};},
  async get(key,options){if(options?.onlyIf?.etagMatches!=='r2')return null;const text=key.endsWith('history.json')?JSON.stringify(diaryJson):'{"lastOutcome":"complete","coverage":{"reachedEnd":true}}';return {size:new TextEncoder().encode(text).length,etag:'r2',async text(){return text;}};},

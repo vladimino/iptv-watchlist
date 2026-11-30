@@ -194,7 +194,7 @@ export function createFilmHistorySources(env){
   }
   if(withText&&!admit(measured.displayBytes+bodyBytes))return {status:'over_cap',token:'over:prediction:'+authority.generation,bytes:measured.displayBytes+bodyBytes,scanned:measured.scanned};
   const parts=[];const texts=[];
-  const displays=await all(db,'SELECT role, replacedAt, display FROM (SELECT \'current\' AS role, NULL AS replacedAt, display_json AS display FROM prediction_pointer WHERE film_id=? UNION ALL SELECT \'history\', replaced_at, display_json FROM prediction_lineage WHERE film_id=?) AS src WHERE (SELECT COUNT(*) FROM prediction_pointer WHERE film_id=?)+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id=?)=? AND (SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_pointer WHERE film_id=?)+(SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_lineage WHERE film_id=?)=?',[storageId,storageId,storageId,storageId,measured.scanned,storageId,storageId,measured.displayBytes]);
+  const displays=await all(db,'SELECT role, replacedAt, r2Key, contentSha256, display FROM (SELECT \'current\' AS role, NULL AS replacedAt, r2_key AS r2Key, content_sha256 AS contentSha256, display_json AS display FROM prediction_pointer WHERE film_id=? UNION ALL SELECT \'history\', replaced_at, r2_key, content_sha256, display_json FROM prediction_lineage WHERE film_id=?) AS src WHERE (SELECT COUNT(*) FROM prediction_pointer WHERE film_id=?)+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id=?)=? AND (SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_pointer WHERE film_id=?)+(SELECT COALESCE(SUM(LENGTH(CAST(display_json AS BLOB))),0) FROM prediction_lineage WHERE film_id=?)=?',[storageId,storageId,storageId,storageId,measured.scanned,storageId,storageId,measured.displayBytes]);
   if(displays.length!==measured.scanned)return unreadable('unreadable:prediction:display');
   let shown=0;
   for(const row of displays){
@@ -202,7 +202,7 @@ export function createFilmHistorySources(env){
    shown+=utf8(row.display);
    const parsed=parsedJson(row.display);
    if(parsed===undefined)return unreadable('unreadable:prediction:display');
-   const item=heads.find(head=>(head.replacedAt??null)===(row.replacedAt??null)&&head.role===row.role);
+   const item=heads.find(head=>head.role===row.role&&(head.replacedAt??null)===(row.replacedAt??null)&&head.r2Key===row.r2Key&&head.contentSha256===row.contentSha256);
    if(!item)return unreadable('unreadable:prediction:display');
    parts.push([row.role,row.replacedAt??null,item.r2Key,item.contentSha256,canonicalHash(parsed)]);
    texts.push({role:row.role,replacedAt:row.replacedAt??null,display:parsed});
@@ -280,7 +280,10 @@ export function createFilmHistorySources(env){
    return {status:hash===record.contentSha256?'linked':'mismatch',token:opened.token,bytes:opened.bytes,scanned:1,r2Key:key,contentSha256:record.contentSha256??null};
   });},
   async recheck(list,{budget,limits}){return paid(async()=>{
-   ratingsMeta=null;
+   // One fresh prediction-authority read for this phase, then reused for every alias and the profile. The ratings marker is not read again here:
+   // readRatings re-reads mode, cutover and generation in its after-statement, which runs after this phase and fails the history when that marker moved.
+   predictionCache=null;ratingsMeta=null;
+   if(env?.DB)await predictionAuthority(budget,true);
    const tokens=[];let bytes=0,scanned=0;
    for(const item of list){
     const remain={maxBytes:Math.max(0,limits.maxBytes-bytes),maxScanned:Math.max(0,limits.maxScanned-scanned)};
