@@ -10,6 +10,7 @@ import {nonFunctional} from './suite-gate.mjs';
 const SCENARIOS={
  'catalog-d1-identity-read-latency':{file:'catalog-d1.mjs',marker:'elapsed<5000'},
  'discovery-chunk-budget-concurrent-walk':{file:'discovery-chunk-budget.mjs',marker:'concurrentMs<sequentialMs*0.7'},
+ 'discovery-chunk-budget-replay-page':{file:'discovery-chunk-budget.mjs',marker:'before.totalMs+batchMs'},
  'discovery-user-read-fence-slow-catalog':{file:'discovery-user-read-fence.mjs',marker:'Date.now()-started>=80'},
  'film-person-reader-completed-slots-index':{file:'film-person-reader.mjs',marker:'Date.now()-at<8000'},
  'footer-memory-production-size':{file:'footer-memory.mjs',marker:'result.cpuMs<8*10000'},
