@@ -82,11 +82,12 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
 // A verdict rewrites a verified candidate only. Removed, retryable, waiting and every other state keep their
 // admission-only disposition, reason and film. Agreement keeps the stored admission proof and the source reason.
 function applyVerifiedVerdict(row, verdict) {
-  if (!verdict || row?.status !== 'verified') return row;
-  if (verdict.regression !== true && verdict.film?.proof === 'film_rated_admission') {
-    return {...row, disposition: verdict.disposition, film: row.film ?? verdict.film};
+  if (!verdict) return row;
+  const newProof = verdict.film?.proof === 'identity_evidence';
+  if (verdict.regression === true || newProof) {
+    return {...row, disposition: verdict.disposition, reason: verdict.reason, film: verdict.film};
   }
-  return {...row, disposition: verdict.disposition, reason: verdict.reason ?? row.reason, film: verdict.film};
+  return row;
 }
 
 // Activation contract, not the live route. The route filters and then slices, so a response page never contains a row
@@ -94,6 +95,6 @@ function applyVerifiedVerdict(row, verdict) {
 // before that filter, or a regression of a previously resolved row stays off the page. The cursor is the last short
 // code actually served, so the next round continues after that code.
 export function evidenceBeforeFilter({rows, verdictFor, query, after, room}) {
-  const decided = rows.map(row => applyVerifiedVerdict(row, verdictFor(row.shortCode)));
+  const decided = rows.map(row => row?.status === 'verified' ? applyVerifiedVerdict(row, verdictFor(row.shortCode)) : row);
   return pageCandidateRows(filterRows(decided, query), after, room);
 }
