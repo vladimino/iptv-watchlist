@@ -3847,7 +3847,7 @@ async function batchGuardedCommit(env,ctx,work){
 // One item. Returns {result, stop?}; the run record is changed in memory and saved by the caller after every item (guarded).
 async function predictionSubmitEnv(env,filmId){
  if(typeof PredictionD1==='undefined'||typeof PredictionD1.predictionWorkKeyPlan!=='function'||typeof PredictionD1.WORK_KEY_PROOF!=='symbol')return {env,refusal:null};
- const plan=await PredictionD1.predictionWorkKeyPlan(env,[String(filmId)]);
+ const plan=await PredictionD1.predictionWorkKeyPlan(env,[String(filmId)],null,Date.now(),'submit');
  if(!plan)return {env,refusal:null};
  const decision=plan.get(String(filmId));
  if(!decision)return {env,refusal:null};

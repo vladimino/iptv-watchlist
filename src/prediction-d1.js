@@ -849,7 +849,7 @@ function workKeyStorageId(scheme,value){return scheme==='tmdb'?'tmdb_'+value:Str
 // Set-based claim and holder read. Returns null when this database has no identity table (the local
 // stand-in). A real read error fails the rebuild. A queue id with no claim is absent from the map:
 // the caller keeps today's representative.
-export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.now()){
+export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.now(),scope='queue'){
  const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
  const db=direct?env:(env?.DB??null);
  if(!db)return null;
@@ -857,13 +857,22 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
  if(authority.mode!=='d1')return null;
  const parsed=[...new Set((queueIds||[]).map(workKeySpelling).filter(Boolean))];
  if(!parsed.length)return new Map();
+ const claimSql=`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))`;
+ const slices=[];
+ {let slice=[],bytes=2;
+  for(const row of parsed){
+   const add=row.value.length+4;
+   if(slice.length&&bytes+add>50000){slices.push(slice);slice=[];bytes=2;}
+   slice.push(row);bytes+=add;
+  }
+  if(slice.length)slices.push(slice);
+ }
  const claims=[];
  try{
-  for(let at=0;at<parsed.length;at+=WORK_KEY_CHUNK){
-   const slice=parsed.slice(at,at+WORK_KEY_CHUNK);
+  for(const slice of slices){
    const tmdb=JSON.stringify(slice.filter(row=>row.scheme==='tmdb').map(row=>row.value));
    const lids=JSON.stringify(slice.filter(row=>row.scheme==='letterboxd').map(row=>row.value));
-   claims.push(...await many(db,`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))`,[tmdb,lids]));
+   claims.push(...await many(db,claimSql,[tmdb,lids]));
   }
  }catch(error){
   if(/no such table/i.test(String(error?.message||error)))return null;
@@ -875,11 +884,19 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
   const bucket=owners.get(id)||[];
   bucket.push(row);owners.set(id,bucket);
  }
- const filmIds=[...new Set(claims.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0).map(row=>row.filmId))];
+ let filmIds=[...new Set(claims.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0).map(row=>row.filmId))];
+ if(scope!=='submit'&&filmIds.length){
+  const several=[];
+  for(let at=0;at<filmIds.length;at+=2000){
+   const slice=JSON.stringify(filmIds.slice(at,at+2000));
+   several.push(...await many(db,`SELECT film_id AS filmId FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id HAVING COUNT(*)>=2`,[slice]));
+  }
+  filmIds=several.map(row=>row.filmId);
+ }
  const owned=[];
  if(filmIds.length){
-  for(let at=0;at<filmIds.length;at+=WORK_KEY_CHUNK){
-   const slice=JSON.stringify(filmIds.slice(at,at+WORK_KEY_CHUNK));
+  for(let at=0;at<filmIds.length;at+=2000){
+   const slice=JSON.stringify(filmIds.slice(at,at+2000));
    owned.push(...await many(db,`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`,[slice]));
   }
  }
@@ -894,13 +911,14 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
   const ownerIds=[...new Set(trusted.map(row=>row.filmId))];
   if(ownerIds.length!==1){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
   const siblings=byFilm.get(ownerIds[0])||[];
-  if(siblings.some(row=>Number(row.conflicting)===1)){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
   const spellings=[];
   for(const row of siblings){
    if(!(Number(row.trusted)===1&&Number(row.conflicting)===0))continue;
    spellings.push(workKeyStorageId(row.scheme,row.value));
   }
   const unique=[...new Set(spellings)];
+  // Queue rebuild only plans a second spelling or a conflict. One trusted spelling is proved on that film's submit, so a 3,200-film rebuild does not scan every holder.
+  if(unique.length<2&&scope!=='submit')continue;
   if(!unique.length)continue;
   authorized.set(item.id,{conflict:false,spellings:unique});
  }
