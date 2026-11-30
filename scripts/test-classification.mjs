@@ -1826,6 +1826,10 @@ export const FILES={
  "prediction-versions.mjs": {
   "suite": "core"
  },
+ "prediction-work-key.mjs": {
+  "suite": "core",
+  "note": "AIR-712: the queue uses the one proven holder spelling, and a fact write carries the same-batch proof."
+ },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
  },
