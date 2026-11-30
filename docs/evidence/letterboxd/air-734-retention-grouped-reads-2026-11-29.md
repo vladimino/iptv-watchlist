@@ -25,6 +25,10 @@ Both columns are `node scripts/bench-watchlist-retention.mjs 400` on this script
 
 The before column is this script on `45e4a839`, not the 18 November extrapolation (that report's unchanged figure was 1 613).
 
+## Production regression, 30 November 2026
+
+The first natural changed slot after deploy (`0d187493`) failed retention in about 6 s. D1 rejected the grouped state read, `WITH ids(id) AS (SELECT ? UNION ALL SELECT ? …)` of 12 terms, with HTTP 400 code 7500 `too many terms in compound SELECT`. The same 12 ids as `VALUES (?)` were accepted (12 rows, 0 written). The sqlite stand-in does not enforce that limit, so the offline benchmark did not see it. The state read is now a `VALUES` list of at most 12 ids. A failure of that shape is logged as `errorClass: d1_compound_select` and not as the SQL. The pending effect is not completed and is retried by the next natural slot. No manual retry is part of this change.
+
 ## Not proven
 
 - Production wall time of `effects`, and how much of it is retention rather than platform latency. The natural slots on the card give a total and a CPU time; they do not split the effect. The new `letterboxd_effect` line is the split for a later natural slot. This run does not set an SLA.

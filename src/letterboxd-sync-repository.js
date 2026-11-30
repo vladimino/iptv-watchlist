@@ -3,6 +3,15 @@
 // Every committing call carries the Workflow's mode-epoch guard, so a stale instance of a closed mode writes nothing (decision 3). The causal effects are applied by
 // INJECTED writers (`effectWriters.scan_facts|retention|removal_enqueue`, each `(ctx, effect, snapshot) -> receipt string`); an effect with no writer holds the drain
 // (`effect_writer_absent`) and the scan, it is never marked done without a receipt. The admission ledger step is injected too (`admitNew`), and is optional.
+const ERROR_CLASS = /^[a-z][a-z0-9_]{0,63}$/;
+// A failure class only. The D1 compound-SELECT refusal is named so the next slot is diagnosable; the message and the SQL stay off the log.
+function effectErrorClass(error) {
+  const text = String(error?.cause?.message || error?.message || '');
+  if (/too many terms in compound SELECT/i.test(text)) return 'd1_compound_select';
+  const code = typeof error?.code === 'string' ? error.code : '';
+  return ERROR_CLASS.test(code) ? code : 'unclassified';
+}
+
 export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, effectWriters = {}, admitNew = null, admissionStatus = null, reconcileMembership = null} = {}) {
   const guards = ctx => {
     if (typeof epochGuard !== 'function' || !Number.isInteger(ctx?.epoch)) return null;
@@ -37,20 +46,21 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
         const writer = effectWriters[next.effect];
         if (typeof writer !== 'function') return {drained: false, code: 'effect_writer_absent'};
         let receipt;
+        let writerError = null;
         const started = Date.now();
-        try { receipt = await writer(ctx, next); } catch { receipt = null; }
-        // One aggregate line per effect attempt, after the durable write of this attempt. `done` means completeEffect stored the receipt; `resume` means the cursor was stored; `failed` means the writer or that write did not stick. The line covers every pending effect, including `membership` when that effect is on the snapshot. No film ids and no payloads.
-        const logEffect = outcome => { try { console.log(JSON.stringify({event: 'letterboxd_effect', effect: next.effect, version: next.version ?? null, ms: Date.now() - started, outcome})); } catch { /* logging must not change the drain */ } };
+        try { receipt = await writer(ctx, next); } catch (error) { receipt = null; writerError = error; }
+        // One aggregate line per effect attempt, after the durable write of this attempt. `done` means completeEffect stored the receipt; `resume` means the cursor was stored; `failed` means the writer or that write did not stick. A failure adds a bounded error class and never the message or the SQL. The line covers every pending effect, including `membership` when that effect is on the snapshot. No film ids and no payloads.
+        const logEffect = (outcome, error) => { try { console.log(JSON.stringify({event: 'letterboxd_effect', effect: next.effect, version: next.version ?? null, ms: Date.now() - started, outcome, ...(outcome === 'failed' ? {errorClass: effectErrorClass(error)} : {})})); } catch { /* logging must not change the drain */ } };
         if (receipt && typeof receipt === 'object' && typeof receipt.progress === 'string' && receipt.progress) {
           const kept = await WatchlistD1.recordEffectAttempt(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, progress: receipt.progress}, {now, guards: g}).catch(() => null);
-          if (!kept?.ok) { logEffect('failed'); return {drained: false, code: 'effect_failed'}; }
-          logEffect(receipt.more === true ? 'resume' : 'failed');
+          if (!kept?.ok) { logEffect('failed', writerError); return {drained: false, code: 'effect_failed'}; }
+          logEffect(receipt.more === true ? 'resume' : 'failed', writerError);
           if (receipt.more === true) continue;
           return {drained: false, code: 'effect_failed'};
         }
         if (typeof receipt !== 'string' || !receipt) {
           await WatchlistD1.recordEffectAttempt(ctx.env, next, {now, guards: g}).catch(() => null);
-          logEffect('failed');
+          logEffect('failed', writerError);
           return {drained: false, code: 'effect_failed'};
         }
         const done = await WatchlistD1.completeEffect(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, receipt}, {now, guards: g});
