@@ -787,6 +787,128 @@ export async function derivedIndex(env,moodFacet){
 // AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
 // holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two
 // indexed statements, no scan; nothing is written. A film with no D1 row simply has no forecast: it is never filled from a mirror or from another id.
+// ADR 0229. The work key is the one proven holder spelling. Several holders, an unreadable pointer
+// body, or a retry that still belongs to another authorized spelling are a deferral. No personal-rating
+// seed is required for a first write (D6-A) or for ordinary work on the unique holder. This function
+// does not read.
+export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retries,now=Date.now(),retryBudget=10}={}){
+ const queue=String(queueId??'');
+ const keys=[...new Set((Array.isArray(authorized)&&authorized.length?authorized:[queue]).map(String))];
+ const classes={};
+ for(const key of keys){
+  const fact=facts?.[key];
+  if(!fact)continue;
+  if(fact.pointer&&fact.bodyVerified===false)classes[key]='unproven';
+  else if(fact.pointer)classes[key]='prediction';
+  else if(fact.fingerprint)classes[key]='fingerprint';
+  else if(fact.lineage)classes[key]='lineage';
+ }
+ if(Object.values(classes).includes('unproven'))return {action:'defer',reason:'unproven_body',workKey:null};
+ const holders=Object.keys(classes);
+ if(holders.length>1)return {action:'defer',reason:'multi_holder',workKey:null};
+ const workKey=holders.length===1?holders[0]:queue;
+ for(const key of keys){
+  if(key===workKey)continue;
+  const record=retries?.[key];
+  if(!record)continue;
+  if(Number.isInteger(record.attempts)&&record.attempts>=retryBudget)return {action:'defer',reason:'retry_exhausted_other_spelling',workKey:null};
+  if(Number(record.retryAt)>now)return {action:'defer',reason:'retry_pending_other_spelling',workKey:null};
+ }
+ if(!holders.length&&(coverage==='partial'||coverage==='unreadable'||coverage==='unresolved'||coverage==='conflict'||coverage==='held'||coverage==='moved'))return {action:'defer',reason:'coverage_'+coverage,workKey:null};
+ if(!holders.length)return {action:'work',workKey,reason:coverage==='absent_seeds'?'d6a_first':'no_holder'};
+ return {action:'work',workKey,reason:'unique_holder'};
+}
+const WORK_KEY_CHUNK=80;
+function workKeySpelling(id){
+ const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(String(id));
+ if(tmdb)return {scheme:'tmdb',value:tmdb[1],id:'tmdb_'+tmdb[1]};
+ if(/^[A-Za-z0-9_-]{1,80}$/.test(String(id)))return {scheme:'letterboxd',value:String(id),id:String(id)};
+ return null;
+}
+function workKeyStorageId(scheme,value){return scheme==='tmdb'?'tmdb_'+value:String(value);}
+// Set-based claim and holder read. Returns null when this database has no identity table (the local
+// stand-in). A real read error fails the rebuild. A queue id with no claim is absent from the map:
+// the caller keeps today's representative.
+export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.now()){
+ const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
+ const db=direct?env:(env?.DB??null);
+ if(!db)return null;
+ const authority=await readPredictionAuthority(db,direct?undefined:env);
+ if(authority.mode!=='d1')return null;
+ const parsed=[...new Set((queueIds||[]).map(workKeySpelling).filter(Boolean))];
+ if(!parsed.length)return new Map();
+ const claims=[];
+ try{
+  for(let at=0;at<parsed.length;at+=WORK_KEY_CHUNK){
+   const slice=parsed.slice(at,at+WORK_KEY_CHUNK);
+   const tmdb=JSON.stringify(slice.filter(row=>row.scheme==='tmdb').map(row=>row.value));
+   const lids=JSON.stringify(slice.filter(row=>row.scheme==='letterboxd').map(row=>row.value));
+   claims.push(...await many(db,`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))`,[tmdb,lids]));
+  }
+ }catch(error){
+  if(/no such table/i.test(String(error?.message||error)))return null;
+  throw error;
+ }
+ const owners=new Map();
+ for(const row of claims){
+  const id=workKeyStorageId(row.scheme,row.value);
+  const bucket=owners.get(id)||[];
+  bucket.push(row);owners.set(id,bucket);
+ }
+ const filmIds=[...new Set(claims.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0).map(row=>row.filmId))];
+ const owned=[];
+ if(filmIds.length){
+  for(let at=0;at<filmIds.length;at+=WORK_KEY_CHUNK){
+   const slice=JSON.stringify(filmIds.slice(at,at+WORK_KEY_CHUNK));
+   owned.push(...await many(db,`SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`,[slice]));
+  }
+ }
+ const byFilm=new Map();
+ for(const row of owned){const list=byFilm.get(row.filmId)||[];list.push(row);byFilm.set(row.filmId,list);}
+ const authorized=new Map();
+ for(const item of parsed){
+  const rows=owners.get(item.id)||[];
+  if(!rows.length)continue;
+  const trusted=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
+  const ownerIds=[...new Set(trusted.map(row=>row.filmId))];
+  if(ownerIds.length!==1){authorized.set(item.id,{conflict:true,spellings:[item.id]});continue;}
+  const spellings=[];
+  for(const row of byFilm.get(ownerIds[0])||[]){
+   if(!(Number(row.trusted)===1&&Number(row.conflicting)===0))continue;
+   spellings.push(workKeyStorageId(row.scheme,row.value));
+  }
+  const unique=[...new Set(spellings)];
+  // A single trusted spelling keeps today's queue id. The alias rule starts when a second trusted spelling exists.
+  if(unique.length<2)continue;
+  authorized.set(item.id,{conflict:false,spellings:unique});
+ }
+ const spellings=[...new Set([...authorized.values()].flatMap(row=>row.spellings))];
+ const facts=new Map();
+ if(spellings.length){
+  for(let at=0;at<spellings.length;at+=WORK_KEY_CHUNK){
+   const slice=JSON.stringify(spellings.slice(at,at+WORK_KEY_CHUNK));
+   const [pointers,fingerprints,lineage]=await Promise.all([
+    many(db,'SELECT film_id AS filmId FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))',[slice]),
+    many(db,'SELECT film_id AS filmId FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?))',[slice]),
+    many(db,'SELECT DISTINCT film_id AS filmId FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?))',[slice]),
+   ]);
+   for(const row of pointers)facts.set(row.filmId,{...(facts.get(row.filmId)||{}),pointer:true});
+   for(const row of fingerprints)facts.set(row.filmId,{...(facts.get(row.filmId)||{}),fingerprint:true});
+   for(const row of lineage)facts.set(row.filmId,{...(facts.get(row.filmId)||{}),lineage:true});
+  }
+ }
+ const plan=new Map();
+ for(const item of parsed){
+  const known=authorized.get(item.id);
+  if(!known)continue;
+  if(known.conflict){plan.set(item.id,{action:'defer',reason:'identity_conflict',workKey:null});continue;}
+  const factBag={};
+  for(const key of known.spellings)if(facts.has(key))factBag[key]=facts.get(key);
+  plan.set(item.id,decidePredictionWorkKey({queueId:item.id,authorized:known.spellings,facts:factBag,retries,now}));
+ }
+ return plan;
+}
+
 export async function projectItems(env,ids,base,moodFacet){
  const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
  const db=direct?env:(env?.DB??null);

@@ -1641,12 +1641,27 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
  const admittedFilms=catalogFilms.map(film=>aliasOf.has(String(film.id))?{...film,id:aliasOf.get(String(film.id))}:film).map(film=>authoritative?withCompletedShows(film,completed,safeSource.runId,completedOnly):{...film,shows:[],epgLastAiring:null});
  // AIR-673 / ADR 0217 decision 9 (M1): a lid-only Film with no trusted `tmdb` claim is not admitted to the queue (temporary, ends on attach). An unreadable answer fails the rebuild closed.
  const lidDeferred=await lidOnlyDeferredIds(env,admittedFilms.map(film=>String(film.id)));
- const films=lidDeferred.size?admittedFilms.filter(film=>!lidDeferred.has(String(film.id))):admittedFilms;
+ let films=lidDeferred.size?admittedFilms.filter(film=>!lidDeferred.has(String(film.id))):admittedFilms;
+ const deferred=[];
+ if(typeof PredictionD1!=='undefined'&&typeof PredictionD1.predictionWorkKeyPlan==='function'){
+  const plan=await PredictionD1.predictionWorkKeyPlan(env,films.map(film=>String(film.id)),previous?.retries||{});
+  if(plan){
+   const kept=[];
+   for(const film of films){
+    const decision=plan.get(String(film.id));
+    if(!decision){kept.push(film);continue;}
+    if(decision.action==='defer'){deferred.push({id:String(film.id),reason:decision.reason});continue;}
+    if(decision.workKey&&decision.workKey!==String(film.id))kept.push({...film,originId:String(film.id),storageId:decision.workKey});
+    else kept.push(film);
+   }
+   films=kept;
+  }
+ }
  const watchlistIds=new Set(eligibleEnrichmentFilms(membership).map(f=>String(f.id)));
  if(capture)Object.assign(capture,{films,lidDeferred:[...lidDeferred]});
  let priorityBasis='completed',priorityProgrammeRunId=safeSource.runId;
  const priority=Object.fromEntries(films.map(f=>{
-  const id=String(f.id);
+  const id=f.storageId||String(f.id);
   if(authoritative)return [id,{...predictionPriority(f,now),basis:'completed'}];
   const carried=carriedPredictionPriority(previous,id,now);
   if(carried){priorityBasis='carried';priorityProgrammeRunId=previous.programmeRunId||priorityProgrammeRunId;return [id,carried];}
@@ -1668,7 +1683,7 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
   return {selective,strict};
  };
  for(const film of films){
-  const id=String(film.id),item=index?.[id];
+  const origin=film.originId||String(film.id),id=film.storageId||origin,item=index?.[id];
   if(item?.fingerprintHash&&!indexedFingerprintRecord(item))fingerprintCompatibilityBlock.unindexed++;
   const verdicts=item?.fingerprintHash?judge(item,film):null;
   if(verdicts){
@@ -1702,16 +1717,17 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
  // ADR 0142 decision 13: the late tie-break uses the earliest start of the Film's completed (or, outside D1, record) showings, then discoveredAt, then the id. hotEnteredAt is not read.
  // AIR-630: a scan without temporary arrays (the comparator calls it for every comparison); same value as the min of the finite Number(start) values, 0 when there is none.
  const earliestStart=film=>{let least=Infinity;for(const show of film.shows||[]){const at=Number(show.start);if(Number.isFinite(at)&&at<least)least=at;}return least===Infinity?0:least;};
- missing.sort((a,b)=>{const x=priority[a.id],y=priority[b.id];return x.rank-y.rank||(x.rank===0?x.expiresInMs-y.expiresInMs:0)||Number(y.availableNow||y.availableToday)-Number(x.availableNow||x.availableToday)||Number(!!index?.[a.id]?.prediction)-Number(!!index?.[b.id]?.prediction)||Number(!!work[a.id]?.migration)-Number(!!work[b.id]?.migration)||earliestStart(a)-earliestStart(b)||(Date.parse(b.discoveredAt)||0)-(Date.parse(a.discoveredAt)||0)||String(a.id).localeCompare(String(b.id),'en');});
+ const storageOf=film=>film.storageId||film.originId||String(film.id),originOf=film=>film.originId||String(film.id);
+ missing.sort((a,b)=>{const ka=storageOf(a),kb=storageOf(b),x=priority[ka],y=priority[kb];return x.rank-y.rank||(x.rank===0?x.expiresInMs-y.expiresInMs:0)||Number(y.availableNow||y.availableToday)-Number(x.availableNow||x.availableToday)||Number(!!index?.[ka]?.prediction)-Number(!!index?.[kb]?.prediction)||Number(!!work[ka]?.migration)-Number(!!work[kb]?.migration)||earliestStart(a)-earliestStart(b)||(Date.parse(b.discoveredAt)||0)-(Date.parse(a.discoveredAt)||0)||ka.localeCompare(kb,'en');});
  const currentIds=new Set(missing.map(f=>String(f.id))),retries=boundRetryRecords(previous?.retries||{},currentIds),exhausted=id=>retryBudgetExhausted(retries[id]);
- const hotPending=missing.filter(f=>priority[f.id].hot&&!exhausted(String(f.id))).map(f=>String(f.id)),coldPending=missing.filter(f=>!priority[f.id].hot&&!exhausted(String(f.id))).map(f=>String(f.id)),pending=[...hotPending,...coldPending.filter(id=>watchlistIds.has(id))];
+ const hotPending=missing.filter(f=>priority[storageOf(f)].hot&&!exhausted(storageOf(f))).map(storageOf),coldPending=missing.filter(f=>!priority[storageOf(f)].hot&&!exhausted(storageOf(f))).map(storageOf),pending=[...hotPending,...coldPending.filter(id=>watchlistIds.has(originOf(missing.find(film=>storageOf(film)===id))))];
  // AIR-529: the first instant an OUTSTANDING Film of this queue (not retry-exhausted; a Film with a current prediction cannot change what a start selects) changes hot/cold with the clock alone. The predicate is
  // `start >= now-72h && start < now+24h` (lower bound inclusive, upper exclusive), so a show is still cold AT start-24h and hot from start-24h+1 ms, and still hot AT start+72h and cold from start+72h+1 ms: the edges
  // below are those first instants. The batch preflight compares the earliest with the clock, so a rolling-window transition on an unchanged generation is re-evaluated at a natural start (never per submit or complete).
  let nextWindowChange=Infinity;
- if(authoritative)for(const film of missing){if(exhausted(String(film.id)))continue;for(const show of film.shows||[]){const at=Number(show?.start);if(!Number.isFinite(at))continue;for(const edge of [at-PRIORITY_HOT_FUTURE_MS+1,at+PRIORITY_HOT_PAST_MS+1])if(edge>now&&edge<nextWindowChange)nextWindowChange=edge;}}
- const hotCount=films.filter(f=>priority[f.id].hot).length,missingHot=missing.filter(f=>priority[f.id].hot).length,hotPredicted=hotCount-missingHot,hotCatalogPredicted=films.filter(f=>priority[f.id].hot&&!watchlistIds.has(String(f.id))&&fresh.get(String(f.id))).length,addedHot=previous?.hotPending?hotPending.filter(id=>!previous.hotPending.includes(id)).length:0;
- const queue={schemaVersion:3,hotCount,coldCount:films.length-hotCount,coldWithoutPrediction:coldPending.filter(id=>!watchlistIds.has(id)).length,hotPredicted,profileVersion:profile.version,profileHash:profile.profileHash,programmeRunId:priorityProgrammeRunId,priorityBasis,priorityAsOf,showsSignature:authoritative?(showsSignature.signature??null):null,priorityNextChangeAt:authoritative&&Number.isFinite(nextWindowChange)?new Date(nextWindowChange).toISOString():null,refreshedAt:new Date().toISOString(),trigger,pending,hotPending,coldPending,priorityCount:hotPending.length,coldRemaining:coldPending.length,urgentCount:hotPending.filter(id=>priority[id].rank===0).length,priority:Object.fromEntries(missing.map(f=>[String(f.id),priority[f.id]])),retries,lastBatch:previous?.lastBatch||null,lastCheckAt:previous?.lastCheckAt||null,metrics:{hotAddedTotal:(previous?.metrics?.hotAddedTotal||0)+addedHot,hotProcessedTotal:previous?.metrics?.hotProcessedTotal||0},compatibility,fingerprintCompatibility:fingerprintCompatibilityBlock,fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,work:Object.fromEntries(pending.map(id=>[id,work[id]]).filter(([,w])=>w)),discovery:{ready:hotCatalogPredicted>=100,minimum:100,target:200,hotPredicted:hotCatalogPredicted,reason:hotCatalogPredicted>=100?'usable_hot_sample':'warming_hot_sample'}};
+ if(authoritative)for(const film of missing){if(exhausted(storageOf(film)))continue;for(const show of film.shows||[]){const at=Number(show?.start);if(!Number.isFinite(at))continue;for(const edge of [at-PRIORITY_HOT_FUTURE_MS+1,at+PRIORITY_HOT_PAST_MS+1])if(edge>now&&edge<nextWindowChange)nextWindowChange=edge;}}
+ const hotCount=films.filter(f=>priority[storageOf(f)].hot).length,missingHot=missing.filter(f=>priority[storageOf(f)].hot).length,hotPredicted=hotCount-missingHot,hotCatalogPredicted=films.filter(f=>priority[storageOf(f)].hot&&!watchlistIds.has(originOf(f))&&fresh.get(storageOf(f))).length,addedHot=previous?.hotPending?hotPending.filter(id=>!previous.hotPending.includes(id)).length:0;
+ const queue={schemaVersion:3,hotCount,coldCount:films.length-hotCount,coldWithoutPrediction:coldPending.filter(id=>!watchlistIds.has(originOf(missing.find(film=>storageOf(film)===id)))).length,hotPredicted,profileVersion:profile.version,profileHash:profile.profileHash,programmeRunId:priorityProgrammeRunId,priorityBasis,priorityAsOf,showsSignature:authoritative?(showsSignature.signature??null):null,priorityNextChangeAt:authoritative&&Number.isFinite(nextWindowChange)?new Date(nextWindowChange).toISOString():null,refreshedAt:new Date().toISOString(),trigger,pending,hotPending,coldPending,priorityCount:hotPending.length,coldRemaining:coldPending.length,urgentCount:hotPending.filter(id=>priority[id].rank===0).length,priority:Object.fromEntries(missing.map(f=>[storageOf(f),priority[storageOf(f)]])),retries,lastBatch:previous?.lastBatch||null,lastCheckAt:previous?.lastCheckAt||null,metrics:{hotAddedTotal:(previous?.metrics?.hotAddedTotal||0)+addedHot,hotProcessedTotal:previous?.metrics?.hotProcessedTotal||0},compatibility,fingerprintCompatibility:fingerprintCompatibilityBlock,fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,work:Object.fromEntries(pending.map(id=>[id,work[id]]).filter(([,w])=>w)),discovery:{ready:hotCatalogPredicted>=100,minimum:100,target:200,hotPredicted:hotCatalogPredicted,reason:hotCatalogPredicted>=100?'usable_hot_sample':'warming_hot_sample'},...(deferred.length?{deferred}:{})};
  if(recovery.ready){queue.recoveryRevision=recovery.revision;queue.recovery={revision:recovery.revision,activeIntents:recovery.size,denied:recoveryDenied};}
  return queue;
 }
