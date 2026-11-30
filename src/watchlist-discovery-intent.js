@@ -21,7 +21,7 @@ function terminalContinuation(workflow,continuation,status,published){
  return false;
 }
 function admittedSuccessor(workflow,continuation,published){
- if(continuation?.reason!=='watchlist_admission'||continuation.programmeRunId!==published)return false;
+ if(workflow?.ownerKind!=='watchlist'||continuation?.reason!=='watchlist_admission'||continuation.programmeRunId!==published)return false;
  if(!workflow?.instanceId||workflow.programmeRunId!==published||!Number.isInteger(workflow.series))return false;
  return workflow.instanceId===watchlistInstanceId(published,workflow.series);
 }
@@ -58,11 +58,12 @@ function watchlistRefusal(error){
 
 async function ensureWatchlistDiscovery(env,nowMs){
  const now=Number.isFinite(nowMs)?nowMs:Date.now();
- if(typeof discoveryWorkflowAdmission!=='function'||typeof readHandoffSummary!=='function'||typeof createWorkflowInstance!=='function'||typeof discoveryInstanceId!=='function')return {started:false,action:'fail_closed',reason:'workflow_unavailable'};
+ const readSummary=typeof readHandoffSummary==='function'?readHandoffSummary:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.readHandoffSummary:null);
+ if(typeof discoveryWorkflowAdmission!=='function'||typeof readSummary!=='function'||typeof createWorkflowInstance!=='function'||typeof discoveryInstanceId!=='function')return {started:false,action:'fail_closed',reason:'workflow_unavailable'};
  const admitted=await discoveryWorkflowAdmission(env);
  if(!admitted.ok)return {started:false,action:'fail_closed',reason:admitted.reason,...(admitted.windowUntil!==undefined?{windowUntil:admitted.windowUntil}:{})};
  let summary;
- try{summary=await readHandoffSummary(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
+ try{summary=await readSummary(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  if(!summary?.ok)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
  if(!summary.present||summary.capture!=='capture')return {started:false,action:'dormant',reason:summary.present?'capture_off':'schema_absent'};
  let lease;
@@ -88,11 +89,18 @@ async function ensureWatchlistDiscovery(env,nowMs){
  const instanceId=discoveryInstanceId(admitted.programmeRunId,series);
  const carry={...(workflow.report?{report:workflow.report}:{}),...(Array.isArray(workflow.outbox)?{outbox:workflow.outbox}:{}),...(workflow.rollover&&typeof workflow.rollover==='object'?{rollover:workflow.rollover}:{})};
  const useful={...(workflow.lastUsefulProgressAt?{lastUsefulProgressAt:workflow.lastUsefulProgressAt}:{}),...(workflow.usefulProgressTrackedSince?{usefulProgressTrackedSince:workflow.usefulProgressTrackedSince}:{})};
- const owner={schemaVersion:1,...carry,...useful,programmeRunId:admitted.programmeRunId,series,instanceId,phase:'starting',updatedAt:new Date(now).toISOString(),waitingUntil:null,reason:null,chunksThisInstance:0,lastProgress:null,recovery:null,versionId:null,createdVersionId:typeof discoveryWorkerVersion==='function'?discoveryWorkerVersion(env):null};
+ const owner={schemaVersion:1,...carry,...useful,ownerKind:'watchlist',programmeRunId:admitted.programmeRunId,series,instanceId,phase:'starting',updatedAt:new Date(now).toISOString(),waitingUntil:null,reason:null,chunksThisInstance:0,lastProgress:null,recovery:null,versionId:null,createdVersionId:typeof discoveryWorkerVersion==='function'?discoveryWorkerVersion(env):null};
  const next={...(stored.record||{}),stage:'scheduled',reason:'watchlist_admission',programmeRunId:admitted.programmeRunId,remainingChunks:Math.max(1,Number(stored.record?.remainingChunks)||0),retryAt:null,nextCatchUpAt:null,at:new Date(now).toISOString()};
  let written;
  try{written=await DiscoveryAuthority.rearmWatchlistDiscovery(env,{programmeRunId:admitted.programmeRunId,continuationEtag:stored.etag,workflowEtag:state.etag,continuationRecord:next,workflowRecord:owner,captureGeneration:summary.captureGeneration,now});}
  catch(error){return watchlistRefusal(error)||{started:false,action:'fail_closed',reason:'continuation_unconfirmed'};}
  if(!written?.saved)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed'};
  return attachAdmittedInstance(env,admitted.programmeRunId,series,instanceId,null);
+}
+async function attachAdmittedInstance(env,programmeRunId,series,instanceId,recovery){
+ const state=await readWorkflowState(env);
+ const record=state.record;
+ if(record?.ownerKind!=='watchlist'||record.instanceId!==instanceId||record.programmeRunId!==programmeRunId||record.series!==series)return {started:false,action:'fail_closed',reason:'continuation_unconfirmed',programmeRunId,instanceId,series};
+ const created=await createWorkflowInstance(env,programmeRunId,series,instanceId,state.etag,recovery,record);
+ return {started:created.started===true,action:created.started?'attached':'fail_closed',reason:created.reason,programmeRunId,instanceId,series,...(created.dueAt?{dueAt:created.dueAt}:{}),...(created.windowUntil!==undefined?{windowUntil:created.windowUntil}:{})};
 }

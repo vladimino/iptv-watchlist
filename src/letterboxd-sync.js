@@ -746,6 +746,7 @@ export async function run(env, payload, step, hooks = {}) {
   // Phase 2. Attempted once per run; a Diary failure or rate limit does not cancel it, and its failure does not undo phase 1 (T8).
   const watchlist = await runPhase(env, ports.watchlist, ctx, 'watchlist', WATCHLIST_OUTCOMES, step, nameOf);
   await advance({phase: 'reconciliation', watchlist_outcome: watchlist.outcome, watchlist_at: watchlist.at});
+  if (['committed', 'no_change'].includes(watchlist.outcome) && typeof ensureWatchlistDiscovery === 'function') await ensureWatchlistDiscovery(env, now()).catch(() => null);
   // Between the scan and the reconciliation: the causal effects of the snapshot this run just promoted are applied NOW, so the films it removed are in the Ratings queue before phase 3 looks them up (the accepted
   // sequence). Best effort and bounded: an effect that cannot be applied stays pending and is retried by the next run; it never fails the slot.
   let effectsResult = null;
@@ -789,6 +790,7 @@ export async function run(env, payload, step, hooks = {}) {
     if (!adm.ok) return {closed: false, reason: adm.reason};
     if (adm.slot.closedAt) return {closed: true, again: true};
     const status = [ratings.outcome, watchlist.outcome].includes('interrupted') ? 'interrupted' : (ratings.outcome === 'error' && ['error', 'unavailable'].includes(watchlist.outcome)) ? 'error' : 'finished';
+    if (typeof ensureWatchlistDiscovery === 'function') await ensureWatchlistDiscovery(env, now()).catch(() => null);
     const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist: watchlistFinal, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
     return {closed: result.closed === true, status, reason: result.reason};
   });
