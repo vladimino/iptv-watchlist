@@ -8,6 +8,8 @@
 
 The v56 manifest digest on this preparation is `35f4223c17530f664cbffc3d30d3d9046dae645d3aafd5c1a9841034a38946a6`. Recompute it from `--status` on the commit under review. A later edit of the operator changes the operator digest on purpose.
 
+Review follow-up, same day: the suite also runs `readPublicationSchema` (absent at 56, active at 57–61) and `readEpisodeSchema` (absent at 60, ready and gate off at 61), keeps a full Watchlist effect row, a historical unit result, a tick and a projection row, refuses a released chain before `0060` including one that appears on the boundary re-read, rolls a scratch batch back when a later statement fails, and fails the readback when `resolved_target` is set behind the operator.
+
 ## Read-only production status
 
 30 Nov 2026 19:07 UTC. `node scripts/d1-migration-window-production.mjs --target iptv --window v56 --status`. `writes: false`. Schema 56. Files pinned. Chain not verified: only `table:canonical_producer_chain`, `knownAlternateUnconfirmed: true` (hash `68a792a519e37cfe`, the AIR-603 alternate). `inert.ok`. `producerLiveLeases: 1`; prediction, Discovery, transfer, projector and import counts were 0. `letterboxd_admission_authority` was `d1` generation 2. Decisions for 59, 60 and 61 were `predecessor_unverified` / `known_alternate_unconfirmed`.

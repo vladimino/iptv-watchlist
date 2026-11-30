@@ -146,4 +146,85 @@ const world=upTo=>{
  assert.equal(live.chain.knownAlternateUnconfirmed,false,'a scratch chain built from the files is the canonical text');
 }
 
+{
+ const H='a'.repeat(64),T='2026-11-30T12:00:00.000Z';
+ const {file,db}=world(56);
+ sql(file,"INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES ('snap-kept','attempt-1',1,'"+H+"','"+T+"')");
+ sql(file,"INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('snap-kept',1,'scan-1','"+T+"','"+T+"',1,'"+H+"',0)");
+ sql(file,"INSERT INTO watchlist_effect (snapshot_id,effect,status,receipt,attempts,done_at) VALUES ('snap-kept','retention','done','kept',2,'"+T+"')");
+ sql(file,"INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,created_at,updated_at) VALUES ('epg','epg:kept:1','g1',1,1,'"+H+"',1,'passing',2,'"+T+"','"+T+"')");
+ sql(file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,code,attempts,created_at,updated_at) VALUES ('epg','epg:kept:1',1,'film_identity','unit-kept','"+H+"','"+H+"','refused_permanent','unit','film_person_bounded',1,'"+T+"','"+T+"')");
+ sql(file,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivered_at,delivery_attempts) VALUES ('tick-kept','"+T+"','"+T+"','finished','{\"films\":1}','"+T+"',1)");
+ sql(file,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at,finished_at,outcome,summary_json) VALUES ('catalog_enrichment',NULL,NULL,'"+T+"','"+T+"','idle','{\"kept\":true}')");
+ const before={effect:sql(file,'SELECT * FROM watchlist_effect'),outcome:sql(file,'SELECT * FROM canonical_producer_outcome'),unit:sql(file,'SELECT * FROM canonical_producer_unit_result'),tick:sql(file,'SELECT * FROM catalog_enrichment_tick'),projection:sql(file,"SELECT * FROM projection_run WHERE projection='catalog_enrichment'")};
+ assert.equal(before.effect.length,1);assert.equal(before.unit.length,1);assert.equal(before.tick.length,1);
+ await run(db,params(61,56));
+ const same=(table,order)=>sql(file,'SELECT * FROM '+table+' ORDER BY '+order);
+ assert.equal(sql(file,"PRAGMA foreign_key_check(watchlist_effect)").length,0);
+ assert.deepEqual(sql(file,'SELECT snapshot_id,effect,status,receipt,attempts,done_at FROM watchlist_effect'),before.effect.map(row=>({snapshot_id:row.snapshot_id,effect:row.effect,status:row.status,receipt:row.receipt,attempts:row.attempts,done_at:row.done_at})));
+ assert.equal(same('canonical_producer_unit_result','origin, run_key, pass_no, kind, unit_id')[0].resolved_target,null);
+ assert.equal(same('canonical_producer_unit_result','origin, run_key, pass_no, kind, unit_id')[0].repair_outcome_id,null);
+ assert.equal(same('canonical_producer_unit_result','origin, run_key, pass_no, kind, unit_id')[0].unit_id,'unit-kept');
+ assert.equal(sql(file,"SELECT emission FROM catalog_enrichment_tick WHERE tick_id='tick-kept'")[0].emission,null);
+ assert.equal(sql(file,"SELECT attempt_gen, reporting_baseline_gen, last_closed_gen, boundary_through, boundary_revision FROM projection_run WHERE projection='catalog_enrichment'")[0].attempt_gen,null);
+}
+
+{
+ const {readPublicationSchema}=await import('../src/event-publication.js');
+ const {readEpisodeSchema}=await import('../src/catalog-enrichment-episode.js');
+ for(const version of [56,57,58,59,60,61]){
+  const {file}=world(version);
+  const publication=await readPublicationSchema({DB:d1Standin(file)});
+  assert.equal(publication,version===56?'absent':'active','publication probe at '+version);
+  const episode=await readEpisodeSchema({DB:d1Standin(file)});
+  assert.equal(episode.verdict,version===61?'ready':version===60?'absent':'invalid','episode probe at '+version);
+  assert.equal(episode.gateActive,false);
+ }
+ const legacy=world(61);
+ const T='2026-11-30T12:00:00.000Z';
+ sql(legacy.file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at) VALUES ('canonical_producer-legacy-e1-stopped','run-legacy',1,'stopped',1,'"+T+"',0,'pending',0,'"+T+"','"+T+"')");
+ assert.equal(sql(legacy.file,"SELECT n_recovered_sources FROM canonical_producer_outcome WHERE id='canonical_producer-legacy-e1-stopped'")[0].n_recovered_sources,null);
+}
+
+{
+ const released=world(59);
+ sql(released.file,"INSERT INTO canonical_producer_chain (programme_run_id,input_generation,owner_epoch,owner_instance,owner_state,lease_expires_at,revision,created_at,updated_at) VALUES ('run-r',1,1,'pw_1_1','pending','2026-11-30T12:00:00.000Z',1,'2026-11-30T12:00:00.000Z','2026-11-30T12:00:00.000Z'); UPDATE canonical_producer_chain SET owner_state='released', revision=2, updated_at='2026-11-30T12:01:00.000Z' WHERE programme_run_id='run-r'");
+ await stop(run(released.db,params(60,59)),'producer_released');
+ assert.equal(version(released.file),59);
+}
+
+{
+ const {file,db}=world(59);
+ let seen=0;
+ const late={prepare(text){const statement=db.prepare(text);return {bind(...args){const bound=statement.bind(...args);return {async all(){if(String(text).includes('owner_state')){seen++;if(seen===3)sql(file,"INSERT INTO canonical_producer_chain (programme_run_id,input_generation,owner_epoch,owner_instance,owner_state,lease_expires_at,revision,created_at,updated_at) VALUES ('run-late',1,1,'pw_1_1','pending','2026-11-30T12:00:00.000Z',1,'2026-11-30T12:00:00.000Z','2026-11-30T12:00:00.000Z'); UPDATE canonical_producer_chain SET owner_state='released', revision=2, updated_at='2026-11-30T12:01:00.000Z' WHERE programme_run_id='run-late'");}return bound.all();},async first(){return bound.first();}};}};},async batch(){assert.fail('the boundary re-read must refuse before the batch');}};
+ await stop(run(late,params(60,59)),'producer_released');
+ assert.equal(version(file),59);
+}
+
+{
+ const {file,db}=world(56);
+ const atomic={prepare:s=>db.prepare(s),async batch(statements){try{await db.batch([...statements,db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0,0,'x')").bind()]);}catch(error){throw new D1Error('statement',String(error.message||error));}}};
+ await stop(run(atomic,params(59,56)),'statement_failed');
+ assert.equal(version(file),56);
+ assert.equal(sql(file,"SELECT COUNT(*) n FROM sqlite_master WHERE name='event_publication'")[0].n,0,'a statement error inside the scratch batch rolls the file back');
+ const beforeSend=world(56);
+ await stop(run({prepare:s=>beforeSend.db.prepare(s),async batch(){throw new D1Error('statement','not sent');}},params(59,56)),'statement_failed');
+ assert.equal(version(beforeSend.file),56);
+ const uncertain=world(56);
+ await stop(run({prepare:s=>uncertain.db.prepare(s),async batch(){throw new Error('lost before commit');}},params(59,56)),'write_uncertain');
+ assert.equal(version(uncertain.file),56);
+}
+
+{
+ const seeded=world(59);
+ const H='b'.repeat(64),T='2026-11-30T12:00:00.000Z';
+ sql(seeded.file,"INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,created_at,updated_at) VALUES ('epg','epg:kept:1','g1',1,1,'"+H+"',1,'passing',2,'"+T+"','"+T+"')");
+ sql(seeded.file,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,code,attempts,created_at,updated_at) VALUES ('epg','epg:kept:1',1,'film_identity','unit-kept','"+H+"','"+H+"','refused_permanent','unit','film_person_bounded',1,'"+T+"','"+T+"')");
+ const dirty={prepare:s=>seeded.db.prepare(s),async batch(statements){await seeded.db.batch(statements);sql(seeded.file,"UPDATE canonical_producer_unit_result SET resolved_target='film:tmdb:1'");}};
+ const error=await stop(run(dirty,params(60,59)),'write_uncertain');
+ assert.equal(error.details.reason,'readback_mismatch');
+ assert.ok(error.details.problems.some(item=>item.includes('resolved_target')));
+ assert.equal(version(seeded.file),60);
+}
+
 console.log('d1-migration-window-v56: ok');
