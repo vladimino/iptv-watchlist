@@ -256,7 +256,7 @@ Delivery of the batch_v2 terminal Event and of the neutral skipped Events to the
 
 ## Catalog Enrichment run report (`catalog_enrichment`, AIR-700)
 
-One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This is the deployed contract. [ADR 0233](../../adr/0233-catalog-enrichment-episode-report.md) (Proposed, not in force) keeps this card for stored events. The selected target adds `report` (`transition` or `final`) and `counts.filmSteps` (a whole number or `null`). A warning, an error and a recovery are their own ids. The final report keeps the historical totals. Legacy events keep `counts.films` and have no `report`. A gap is `null`, never 0. Historical events stay as stored.
+One event per terminal run row, stored as written by `tickEvent`. The client draws it with `catalogEnrichmentEventHTML`; the badge comes from `eventPresentationStatus` (one function for the badge and the result filter). This is the deployed contract. [ADR 0233](../../adr/0233-catalog-enrichment-episode-report.md) (Proposed, not in force) keeps this card for stored events. The selected target adds `report` (`transition` or `final`) and `counts.filmSteps` (a whole number or `null`). A warning and an error are their own ids. The final keeps known historical totals. A Monitor recovery is not a second journal event. Legacy events keep `counts.films` and have no `report`. A gap is `null`, never 0. Historical events stay as stored.
 
 | Stored | Badge |
 |---|---|
