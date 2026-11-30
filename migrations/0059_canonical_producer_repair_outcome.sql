@@ -153,6 +153,23 @@ ALTER TABLE canonical_producer_unit_result ADD COLUMN repair_outcome_id TEXT CHE
  repair_outcome_id IS NULL OR (length(repair_outcome_id) BETWEEN 24 AND 160 AND repair_outcome_id GLOB 'canonical_producer-*' AND repair_outcome_id NOT GLOB '*[^a-z0-9_-]*')
 );
 
+-- A live row is born and stays unmarked. The marker is written only after the row is settled.
+CREATE TRIGGER canonical_producer_unit_result_repair_insert
+BEFORE INSERT ON canonical_producer_unit_result
+FOR EACH ROW
+WHEN NEW.repair_outcome_id IS NOT NULL
+BEGIN
+ SELECT RAISE(ABORT, 'canonical_producer_result_repair');
+END;
+
+CREATE TRIGGER canonical_producer_unit_result_repair_live
+BEFORE UPDATE ON canonical_producer_unit_result
+FOR EACH ROW
+WHEN OLD.state NOT IN ('settled', 'superseded', 'abandoned') AND NEW.repair_outcome_id IS NOT NULL
+BEGIN
+ SELECT RAISE(ABORT, 'canonical_producer_result_repair');
+END;
+
 DROP TRIGGER canonical_producer_unit_result_transition;
 CREATE TRIGGER canonical_producer_unit_result_transition
 BEFORE UPDATE ON canonical_producer_unit_result
@@ -162,7 +179,7 @@ WHEN OLD.state IN ('settled', 'superseded', 'abandoned')
   OLD.state = 'settled'
   AND OLD.origin = 'epg'
   AND OLD.kind = 'film_identity'
-  AND OLD.code = 'prerequisite_resolved'
+  AND OLD.settled_by = 'prerequisite_resolved'
   AND OLD.repair_outcome_id IS NULL
   AND NEW.repair_outcome_id IS NOT NULL
   AND NEW.origin IS OLD.origin
@@ -187,7 +204,12 @@ WHEN OLD.state IN ('settled', 'superseded', 'abandoned')
   AND EXISTS (
    SELECT 1 FROM canonical_producer_outcome
    WHERE id = NEW.repair_outcome_id AND outcome = 'repaired'
-    AND programme_run_id || ':' || input_generation = NEW.run_key
+    AND NEW.run_key = 'epg:' || programme_run_id || ':' || input_generation
+  )
+  AND EXISTS (
+   SELECT 1 FROM canonical_producer_run
+   WHERE origin = NEW.origin AND run_key = NEW.run_key
+    AND source_generation = substr(NEW.run_key, 5)
   )
  )
 BEGIN
