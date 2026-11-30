@@ -25,10 +25,28 @@ const FENCE_SQL='UPDATE prediction_domain_cas SET ok=changes() WHERE id=1';
 // that epoch and that gate token and has not expired. A handler whose gate was reassigned, or whose lease epoch changed, therefore commits nothing: the batch is rolled back by the
 // same CHECK that fences the generation. A check before the write cannot give that guarantee (the handler can stall inside one storage call and commit later).
 export const COMMIT_GUARD=Symbol.for('iptv.prediction.commitGuard');
+// ADR 0229 decision 8. Set on the guarded environment of one film's fact write. Both saves add these
+// statements to the same batch. Absent proof leaves the previous batch unchanged.
+export const WORK_KEY_PROOF=Symbol.for('iptv.prediction.workKeyProof');
 function guardStatements(env){
  const guard=env?.[COMMIT_GUARD];
  if(!guard)return [];
  return [['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]]];
+}
+// The other authorized spellings hold no pointer, fingerprint or lineage, and the written id is the work key.
+// ok=0 fails the prediction_domain_cas CHECK and rolls the batch back.
+export function workKeyProofStatements(env,filmId){
+ const proof=env?.[WORK_KEY_PROOF];
+ if(!proof||proof.filmId!==filmId||!Array.isArray(proof.authorized))return [];
+ const others=JSON.stringify(proof.authorized.filter(id=>id!==filmId));
+ const spelling=workKeySpelling(filmId);
+ if(!spelling)return [['UPDATE prediction_domain_cas SET ok=0 WHERE id=1',[]]];
+ const coverage=proof.coverage&&Number.isInteger(proof.coverage.generation)&&typeof proof.coverage.etag==='string'
+  ?' AND (SELECT generation FROM ratings_domain_authority WHERE id=1)=? AND (SELECT etag FROM ratings_document WHERE key=? AND part=0)=?'
+  :'';
+ const params=[filmId,proof.workKey,others,others,others,spelling.scheme,spelling.value];
+ if(coverage)params.push(proof.coverage.generation,proof.coverage.key,proof.coverage.etag);
+ return [[`UPDATE prediction_domain_cas SET ok=(SELECT CASE WHEN ?=? AND (SELECT COUNT(*) FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?)))+(SELECT COUNT(*) FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)))=0 AND (SELECT COUNT(*) FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0)=1${coverage} THEN 1 ELSE 0 END) WHERE id=1`,params]];
 }
 const QUEUE_KEY='enrichment/prediction-queue.json';
 const PROFILE_KEY='enrichment/profile/current.json';
@@ -521,6 +539,7 @@ async function saveFingerprint(env,filmId,value,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
+  ...workKeyProofStatements(env,filmId),
   ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',[filmId,hash,features.fingerprintSchemaVersion??0,features.fingerprintPromptVersion,features.generatedAt,features.invalidatedAt,key,digest,JSON.stringify(features)]],
  ]);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/fingerprint.json',value);
@@ -549,6 +568,7 @@ async function savePredictions(env,filmId,bundle,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
+  ...workKeyProofStatements(env,filmId),
   ['DELETE FROM prediction_pointer WHERE film_id=?',[filmId]],
   ['DELETE FROM prediction_lineage WHERE film_id=?',[filmId]],
  ];
@@ -904,7 +924,9 @@ export async function predictionWorkKeyPlan(env,queueIds,retries=null,now=Date.n
   if(known.conflict){plan.set(item.id,{action:'defer',reason:'identity_conflict',workKey:null});continue;}
   const factBag={};
   for(const key of known.spellings)if(facts.has(key))factBag[key]=facts.get(key);
-  plan.set(item.id,decidePredictionWorkKey({queueId:item.id,authorized:known.spellings,facts:factBag,retries,now}));
+  const decision=decidePredictionWorkKey({queueId:item.id,authorized:known.spellings,facts:factBag,retries,now});
+  decision.authorized=known.spellings;
+  plan.set(item.id,decision);
  }
  return plan;
 }

@@ -3845,6 +3845,16 @@ async function batchGuardedCommit(env,ctx,work){
  }
 }
 // One item. Returns {result, stop?}; the run record is changed in memory and saved by the caller after every item (guarded).
+async function predictionSubmitEnv(env,filmId){
+ if(typeof PredictionD1==='undefined'||typeof PredictionD1.predictionWorkKeyPlan!=='function'||typeof PredictionD1.WORK_KEY_PROOF!=='symbol')return {env,refusal:null};
+ const plan=await PredictionD1.predictionWorkKeyPlan(env,[String(filmId)]);
+ if(!plan)return {env,refusal:null};
+ const decision=plan.get(String(filmId));
+ if(!decision)return {env,refusal:null};
+ if(decision.action==='defer')return {env,refusal:decision.reason};
+ if(decision.workKey!==String(filmId))return {env,refusal:'not_work_key'};
+ return {env:{...env,[PredictionD1.WORK_KEY_PROOF]:{filmId:String(filmId),workKey:decision.workKey,authorized:decision.authorized||[String(filmId)]}},refusal:null};
+}
 async function batchSubmitItem(env,ctx,item){
  const {run,freshness,change,source,guarded}=ctx,id=String(item.filmId);
  if(!run.selectedIds.includes(id))return {result:{filmId:id,status:'not_in_manifest'}};
@@ -3876,9 +3886,12 @@ async function batchSubmitItem(env,ctx,item){
   }
   if(item.failure&&!freshness.state(stored,fingerprint,genres,id)){failureStage='parse_error';validationStage='caller_reported';reportedBy='caller';issues=[];claimed=callerFailureClaim(item.failure);throw new Error('Reported malformed model response');}
   const usable=f=>freshness.fingerprintUsable(f,genres,id);
+  const proved=await predictionSubmitEnv(guarded,id);
+  if(proved.refusal)return {result:{filmId:id,status:'not_eligible',reason:proved.refusal}};
+  const writeEnv=proved.env;
   if(item.fingerprint&&!usable(fingerprint)){
    const found=fingerprintIssues(item.fingerprint,source[id]);if(found.length){failureStage='parse_error';validationStage='fingerprint_schema';reportedBy='worker';issues=found;throw new Error('Invalid fingerprint');}
-   fingerprint=await batchGuardedCommit(env,ctx,()=>writeFingerprint(guarded,id,item.fingerprint,fingerprint,'generated',undefined,FINGERPRINT_PROMPT_VERSION));
+   fingerprint=await batchGuardedCommit(env,ctx,()=>writeFingerprint(writeEnv,id,item.fingerprint,fingerprint,'generated',undefined,FINGERPRINT_PROMPT_VERSION));
   }
   if(!usable(fingerprint)){failureStage='parse_error';validationStage='fingerprint_missing';reportedBy='worker';issues=[{path:'fingerprint',code:'required'}];throw new Error('Current fingerprint required');}
   if(freshness.state(stored,fingerprint,genres,id)){
@@ -3905,7 +3918,7 @@ async function batchSubmitItem(env,ctx,item){
    // A collision with an object of other content is deterministic, not a storage failure: the film is a conflict, nothing is overwritten and the pointer does not move.
    if(item.assessment!==undefined){try{assessmentStatus=await writePredictionAssessment(env,id,pointer,{recordedAt:at,runId:run.runId,trigger:generated.trigger,predictionGeneratedAt:at,tasteProfile:{version:run.tasteProfileVersion,hash:run.tasteProfileHash},fingerprintHash:fingerprint.fingerprintHash},item.assessment);}catch(error){if(error instanceof AssessmentConflict){return {result:{filmId:id,status:'conflict',assessment:'conflict'}};}throw error;}}
    if(old)history.push({...old,replacedAt:at});
-   await batchGuardedCommit(env,ctx,()=>saveJSON(guarded,filmKey(id)+'predictions.json',{current:prediction,history}));
+   await batchGuardedCommit(env,ctx,()=>saveJSON(writeEnv,filmKey(id)+'predictions.json',{current:prediction,history}));
    delete run.failures[id];const outcome=old?'recalculated':'created';run.results[id]=outcome;run.submitted[id]={outcome,inputDigest:digest,assessment:assessmentStatus,...(compatibility?{compatibility}:{}),committedAt:at};
    rememberBatchEventFilm(run,id,source,{group:'success',status:outcome,rating:submitted.predictedRating,source:compactEventSource(item.assessment)});
    result={filmId:id,status:outcome,assessment:assessmentStatus,...(compatibility?{compatibility}:{})};
