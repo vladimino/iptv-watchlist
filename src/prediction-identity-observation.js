@@ -1,111 +1,134 @@
 // AIR-712 S2, identity and holder observation only. The Worker bundle does not include this
-// module, and nothing in the runner imports it. It does not read D1 or R2. A later slice binds
-// the set-based statements and the ratings-link coverage verdict. The commit fence stays in S3.
+// module, and nothing in the runner imports it. It does not read D1 or R2. Coverage, the
+// set-based statement binding and the commit fence stay in later slices.
 //
-// Input contract. `claims`, `redirects`, `retirements`, `films` and `facts` are one complete
-// observation each. Omitting any of them, or passing null, is not an empty observation. An
-// explicit empty list or bag proves absence. A fact key left out of a complete bag is empty. A
-// fact value of `{unknown:true}` or any shape this function does not recognize is not absence.
-// `facts` is a Map or a plain object. A pointer counts only when `bodyVerified` is true.
+// Identity follows the pure canonical snapshot evaluation. One trusted owner of the requested
+// typed pair, then that Film's redirect chain (at most eight hops, a cycle or a missing Film
+// row refuses). Every competing, untrusted or conflicting row of that pair refuses before the
+// chain. Retired movie claims leave the alias set before conflict evaluation. A non-section
+// scheme such as letterboxd_slug does not fail the Film. A requested retired movie id refuses
+// even when its claim is missing or untrusted. This function does not apply canonical_identity
+// or a queue-admission rule.
+//
+// Input contract. claims, redirects, retirements, films and facts are each one complete
+// observation. Omitting one, or passing null, is not an empty observation. facts is a Map
+// or a plain object (Object.prototype or a null prototype). A key left out, or present as
+// null, is empty. A present undefined, an unrecognized value, or a non-boolean holder flag
+// is not empty. A letterboxd value that is not a lid spelling is not a movie storage key.
 
+const SECTION=new Set(['tmdb','tmdb_tv','letterboxd']);
+const HOPS=8;
+const MOVIE=/^tmdb_([1-9]\d{0,11})$/;
+const TV=/^tmdb_tv:([1-9]\d{0,11})$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
-const TMDB=/^tmdb_([1-9]\d{0,11})$/;
 
-function bag(value){
- if(value instanceof Map)return {has:key=>value.has(key),get:key=>value.get(key)};
- if(!value||typeof value!=='object'||Array.isArray(value))return null;
- return {has:key=>Object.hasOwn(value,key),get:key=>value[key]};
-}
-
-function spellingOf(claim){
- if(!claim||claim.trusted!==1||claim.conflicting!==0)return null;
- if(claim.scheme==='letterboxd'&&LID.test(String(claim.value??'')))return String(claim.value);
- if(claim.scheme==='tmdb'&&/^[1-9]\d{0,11}$/.test(String(claim.value??'')))return 'tmdb_'+claim.value;
+function parseRequest(input){
+ if(typeof input!=='string')return null;
+ if(input.startsWith('tmdb_tv:')){const match=TV.exec(input);return match?{scheme:'tmdb_tv',value:match[1]}:null;}
+ if(input.startsWith('tmdb_')){const match=MOVIE.exec(input);return match?{scheme:'tmdb_movie',value:match[1]}:null;}
+ if(input.startsWith('film:'))return null;
+ if(LID.test(input))return {scheme:'letterboxd_lid',value:input};
  return null;
 }
 
-function queueKind(queueId){
- const queue=String(queueId??'');
- if(queue.startsWith('tmdb_tv'))return {action:'defer',reason:'tv_key'};
- const movie=TMDB.exec(queue);
- if(movie)return {kind:'tmdb',value:movie[1],queue};
- if(LID.test(queue)&&!queue.startsWith('tmdb_'))return {kind:'letterboxd',value:queue,queue};
- return {action:'defer',reason:'spelling_invalid'};
+function plainBag(value){
+ if(value instanceof Map)return {keys:[...value.keys()],get:key=>value.get(key),has:key=>value.has(key)};
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const proto=Object.getPrototypeOf(value);
+ if(proto!==Object.prototype&&proto!==null)return null;
+ return {keys:Object.keys(value),get:key=>value[key],has:key=>Object.hasOwn(value,key)};
+}
+
+function defer(reason,extra={}){
+ return {status:'defer',reason,filmId:null,authorized:null,facts:null,representative:null,...extra};
+}
+
+function own(row){return row.trusted===1&&row.conflicting===0;}
+
+function activeRetirements(decisions){
+ const superseded=new Set(decisions.filter(row=>row&&row.supersedes!=null).map(row=>row.supersedes));
+ return decisions.filter(row=>row&&row.kind==='retire'&&!superseded.has(row.seq));
+}
+
+function storageKey(scheme,value){
+ const text=String(value);
+ if(scheme==='tmdb'&&/^[1-9]\d{0,11}$/.test(text))return 'tmdb_'+text;
+ if(scheme==='letterboxd'&&LID.test(text)&&!text.startsWith('tmdb_')&&!text.startsWith('film:'))return text;
+ return null;
 }
 
 export function observePredictionIdentity({queueId,claims,redirects,retirements,films,facts}={}){
- const parsed=queueKind(queueId);
- if(parsed.action)return {status:'defer',reason:parsed.reason,filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
- if(!Array.isArray(claims)||!Array.isArray(redirects)||!Array.isArray(retirements)||!Array.isArray(films)){
-  return {status:'defer',reason:'identity_unavailable',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
+ if(!Array.isArray(claims)||!Array.isArray(redirects)||!Array.isArray(retirements)||!Array.isArray(films))return defer('identity_unavailable');
+ const request=parseRequest(typeof queueId==='string'?queueId:'');
+ if(!request)return defer('spelling_invalid');
+ if(request.scheme==='tmdb_tv')return defer('tv_key');
+ const readFact=plainBag(facts);
+ if(!readFact)return defer('facts_unavailable');
+ for(const key of readFact.keys){
+  if(typeof key!=='string'||!parseRequest(key))return defer('facts_unavailable');
+  if(readFact.get(key)===undefined)return defer('facts_unavailable');
  }
- const readFact=bag(facts);
- if(!readFact)return {status:'defer',reason:'facts_unavailable',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
- const filmById=new Map();
- for(const film of films){
-  if(!film||typeof film.id!=='string'||!film.id)return {status:'defer',reason:'identity_unavailable',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-  if(filmById.has(film.id))return {status:'defer',reason:'identity_conflict',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-  filmById.set(film.id,film.canonicalIdentity??null);
+ const filmIds=new Set();
+ for(const id of films){
+  if(typeof id!=='string'||filmIds.has(id))return defer('identity_unavailable');
+  filmIds.add(id);
  }
- const owners=[];
- for(const claim of claims){
-  if(claim?.scheme===parsed.kind&&String(claim.value)===parsed.value&&claim.trusted===1&&claim.conflicting===0)owners.push(String(claim.filmId));
-  else if(claim?.scheme===parsed.kind&&String(claim.value)===parsed.value)return {status:'defer',reason:'identity_conflict',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
+ const retiredMovies=new Set(activeRetirements(retirements).map(row=>String(row.movie)));
+ if(request.scheme==='tmdb_movie'&&retiredMovies.has(request.value))return defer('retired');
+ const scheme=request.scheme==='tmdb_movie'?'tmdb':'letterboxd';
+ const rows=claims.filter(row=>row&&row.scheme===scheme&&String(row.value)===request.value);
+ if(!rows.length)return defer('identity_unproven');
+ const owners=[...new Set(rows.filter(own).map(row=>String(row.film)))];
+ if(owners.length!==1||rows.some(row=>!(own(row)&&String(row.film)===owners[0])))return defer(owners.length?'identity_conflict':'identity_unproven');
+ const redirectOf=id=>redirects.filter(row=>row&&row.from===id).map(row=>String(row.to));
+ const chain=[];
+ const seen=new Set([owners[0]]);
+ let survivor=owners[0];
+ for(;;){
+  const next=redirectOf(survivor);
+  if(next.length>1)return defer('redirect_unresolved');
+  if(!next.length)break;
+  chain.push(survivor);
+  if(chain.length>HOPS)return defer('redirect_unresolved');
+  if(seen.has(next[0]))return defer('redirect_cycle');
+  seen.add(next[0]);
+  survivor=next[0];
  }
- const landed=new Set();
- for(const owner of new Set(owners)){
-  const hops=redirects.filter(row=>row&&row.fromId===owner);
-  if(hops.length>1)return {status:'defer',reason:'redirect_unresolved',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-  const target=hops.length?String(hops[0].toId??''):owner;
-  if(!filmById.has(target)||(hops.length&&redirects.some(row=>row&&row.fromId===target)))return {status:'defer',reason:'redirect_unresolved',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-  landed.add(target);
- }
- if(landed.size!==1)return {status:'defer',reason:landed.size?'identity_conflict':'identity_unproven',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
- const filmId=[...landed][0];
- const retired=new Set(retirements.filter(row=>row&&row.kind==='retire'&&row.open===true).map(row=>String(row.movieId)));
+ if(!filmIds.has(survivor))return defer('identity_unavailable');
  const authorized=[];
- const seen=new Set();
- for(const claim of claims){
-  if(String(claim?.filmId)!==filmId)continue;
-  if(claim.scheme==='tmdb_tv')return {status:'defer',reason:'tv_key',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-  const spelling=spellingOf(claim);
-  if(!spelling){
-   if(claim&&(claim.trusted!==1||claim.conflicting!==0))return {status:'defer',reason:'identity_conflict',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-   continue;
-  }
-  if(spelling.startsWith('tmdb_')&&retired.has(spelling.slice(5)))continue;
-  const rivals=claims.filter(other=>other!==claim&&spellingOf(other)===spelling&&String(other.filmId)!==filmId&&!redirects.some(row=>row&&row.fromId===String(other.filmId)&&String(row.toId)===filmId));
-  if(rivals.length)return {status:'defer',reason:'identity_conflict',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
-  if(seen.has(spelling))continue;
-  seen.add(spelling);
-  authorized.push(spelling);
+ const seenKey=new Set();
+ for(const row of claims){
+  if(!row||String(row.film)!==survivor)continue;
+  const isRetired=row.scheme==='tmdb'&&retiredMovies.has(String(row.value));
+  if(isRetired||!SECTION.has(row.scheme))continue;
+  const competing=claims.filter(other=>other&&other.scheme===row.scheme&&String(other.value)===String(row.value)&&!(String(other.film)===survivor&&own(other)));
+  if(!own(row)||competing.length)return defer('identity_conflict');
+  if(row.scheme==='tmdb_tv')continue;
+  const key=storageKey(row.scheme,row.value);
+  if(!key)return defer('unrepresentable_spelling');
+  if(seenKey.has(key))return defer('unrepresentable_spelling');
+  seenKey.add(key);
+  authorized.push(key);
  }
- const identity=filmById.get(filmId);
- const movie=authorized.find(key=>key.startsWith('tmdb_'));
- if(identity!=null&&identity!==(movie?('tmdb:'+movie.slice(5)):identity))return {status:'defer',reason:'identity_conflict',filmId:null,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
- if(!authorized.includes(parsed.queue))return {status:'defer',reason:parsed.kind==='tmdb'&&retired.has(parsed.value)?'retired':'redirected',filmId,authorized:null,facts:null,representative:null,identityToken:null,holderToken:null};
+ if(!authorized.length)return defer('identity_unproven');
  const out=new Map();
  const classes=new Map();
  for(const key of authorized){
-  if(!readFact.has(key)){out.set(key,null);continue;}
+  if(!readFact.has(key)||readFact.get(key)===null){out.set(key,null);continue;}
   const fact=readFact.get(key);
-  if(fact==null){out.set(key,null);continue;}
-  if(typeof fact!=='object'||Array.isArray(fact)||fact.unknown===true)return {status:'defer',reason:'facts_unavailable',filmId,authorized,facts:null,representative:null,identityToken:null,holderToken:null};
-  if(fact.pointer){
-   if(fact.bodyVerified!==true)return {status:'defer',reason:'unproven_body',filmId,authorized,facts:null,representative:null,identityToken:null,holderToken:null};
-   out.set(key,{pointer:true,bodyVerified:true,etag:fact.etag??null});
+  if(!fact||typeof fact!=='object'||Array.isArray(fact)||fact.unknown===true)return defer('facts_unavailable',{filmId:survivor,authorized});
+  const flags=['pointer','fingerprint','lineage'].filter(name=>Object.hasOwn(fact,name));
+  if(flags.length!==1||fact[flags[0]]!==true)return defer('facts_unavailable',{filmId:survivor,authorized});
+  if(flags[0]==='pointer'){
+   if(fact.bodyVerified!==true)return defer('unproven_body',{filmId:survivor,authorized});
+   out.set(key,{pointer:true,bodyVerified:true});
    classes.set(key,'prediction');
-  }else if(fact.fingerprint){
-   out.set(key,{fingerprint:true,etag:fact.etag??null});
-   classes.set(key,'fingerprint');
-  }else if(fact.lineage){
-   out.set(key,{lineage:true,etag:fact.etag??null});
-   classes.set(key,'lineage');
-  }else return {status:'defer',reason:'facts_unavailable',filmId,authorized,facts:null,representative:null,identityToken:null,holderToken:null};
+  }else{
+   out.set(key,{[flags[0]]:true});
+   classes.set(key,flags[0]);
+  }
  }
- if(classes.size>1)return {status:'defer',reason:'multi_holder',filmId,authorized,facts:out,representative:null,identityToken:null,holderToken:null};
+ if(classes.size>1)return defer('multi_holder',{filmId:survivor,authorized,facts:out});
  const holder=classes.size===1?[...classes.keys()][0]:null;
- const identityToken=filmId+'|'+authorized.slice().sort().join(',');
- const holderToken=(holder||'none')+'|'+[...out.keys()].sort().map(key=>{const fact=out.get(key);return key+':'+(fact?Object.keys(fact).sort().map(name=>name+'='+fact[name]).join('&'):'empty');}).join(',');
- return {status:'ready',reason:holder?'unique_holder':'no_holder',filmId,authorized,facts:out,representative:holder||parsed.queue,identityToken,holderToken};
+ return {status:'ready',reason:holder?'unique_holder':'no_holder',filmId:survivor,authorized,facts:out,representative:holder};
 }
