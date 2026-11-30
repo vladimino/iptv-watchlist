@@ -4,9 +4,11 @@
 
 ## Verdict
 
-No new mutable R2 family competes with a D1 domain. The families the owner marked **migrate** on 20 November are either write-retired or refused on the production path while their authority marker is `d1`. The families marked **retain** are still the live R2 writers, under the same accepted contracts. Families that appeared after 20 November (`enrichment/batch-start/`, Catalog Enrichment and Producer event delivery, the AIR-664 localization checkpoint) already have Accepted ADRs that keep R2 as create-only delivery or recovery artifacts, not as a second domain authority.
+No live R2 family competes with a D1 domain. The 20 November **migrate** families are either write-retired or refused by a positive marker check (the guards are not one shared "legacy or table absent" rule; see the closure table). The 20 November **retain** families that are still R2-owned stay on those contracts. Letterboxd coordination documents named by [ADR 0222](../../adr/0222-letterboxd-import-coordination-documents-in-d1.md) decisions 1, 3 and 7 moved to `ratings_document` at the AIR-608 flip; raw archives, import receipts, preview objects and admin issuance records stay in R2.
 
-No new owner decision is requested. No implementation or cutover card is opened. Leftover R2 objects from retired writers are historical bytes, not a live authority.
+One bounded decision gap, not a competing authority: the create-only objects under `enrichment/batch-start/` are reachable code, and [ADR 0193](../../adr/0193-deferred-batch-start-with-server-issued-key.md) that describes them is still **Proposed**. [ADR 0195](../../adr/0195-scheduled-task-id-as-run-owner-label.md) (Accepted) retired that design as the protocol of the four Tasks. No Accepted ADR states the retain contract for those exact keys. See the brief below. No card is opened from this audit, and AIR-275 is not reopened.
+
+Review correction, 2026-11-30: the first draft of this note treated ADR 0193 as Accepted, called the prediction-aux R2 arm an uninstalled stand-in, listed Letterboxd rated-candidates and chunk intent/receipt as live R2 archive work, sampled mood facets under `enrichment/moods/`, and omitted the closure rows the 20 November matrix already had. Those statements are withdrawn. The HEAD/LIST figures below are unchanged; no new production read was made for the correction.
 
 ## Sample boundary
 
@@ -38,58 +40,110 @@ Live reads, all `rows_written: 0` and `changed_db: false`: D1 `iptv` (`3fba0e0a-
 
 ## Migrate families from 20 November — current status
 
-| Family | Production path at marker `d1` | Bucket observation |
+Guards are per marker, not one fallback:
+
+- **EPG checkpoint** (`worker.js` `saveJSON`, keys in `EPG_CHECKPOINT_KEYS`): `closed` throws `unavailable`; `r2` with writes `held` throws `writes_held`; `d1` writes only `sync.json` through `EpgCheckpointD1.saveRun` and throws `route` for any other checkpoint key, including `watchlist-ingest.json`. There is no R2 put on that branch.
+- **Prediction auxiliary** (`enrichment.js` `auxAuthority`, about lines 1032–1075): after AIR-591 the four families have **no R2 arm**. The function returns only when `prediction_aux_authority` proves `d1` and the domain marker is `d1`. `closed` throws `prediction_aux_closed`. Marker `r2`, a missing or invalid marker, a schema or binding error throws `prediction_aux_unavailable`. `auxRouteWrite` calls `PredictionAux.writeSource` / `writeManifest` and throws `prediction_aux_stage_write_route` for the stage key. The strict zero-scope deletion is [AIR-591 stage A](../prediction/air-591-stage-a-inventory-2026-11-29.md) ([PR #1162](https://github.com/vladimino/iptv-watchlist/pull/1162)): 2,286 pinned keys, then a later list of 0 keys in that scope. This pass only headed `batch-stage.json` and `event-outbox.json` and listed `start-events/` and `stop-events/` (all absent). That is not a repeat of the 2,286-key check.
+- **Filter presets** (`filter-presets-d1.js` `readAuthority`): `d1` never touches R2. `legacy` is no binding, or schema below 28 with the tables absent. Explicit marker `r2` still serves the R2 object. An unreadable marker is `closed` (503), not an R2 read. `FILTER_PRESETS_DB_OPTIONAL=standin` is the local exception and is not in `wrangler.jsonc`.
+- **Started marks** (`started-d1.js`, `worker.js` `setStarted`): same shape, schema floor 29, `STARTED_DB_OPTIONAL=standin` local only. The request re-reads the marker immediately before the R2 put and returns 503 if the state is now `d1`, `closed` or `held`.
+- **Letterboxd admission** (`letterboxd-admission-authority.js` `guardLegacyWrite`): the R2 put of `verified-films.json` and of an admission-document key runs only when a fresh read proves legacy `r2` (or the migration absent). `d1`, `closed` and an unreadable marker refuse.
+
+| Family | Production path | Bucket observation (this pass only) |
 | --- | --- | --- |
-| `ui/filter-presets.json` | `filter-presets.js` writes R2 only when authority is not `d1` | Object still present, 1,526 bytes, Last-Modified 2026-11-20 14:38 UTC (before the D1 cutover) |
-| `started/<id>.json` | `worker.js` `setStarted` puts R2 only when not D1 | Prefix `started/`: 49 objects, listing not truncated. Not re-read |
-| `sync.json`, `watchlist-ingest.json` | `saveJSON` routes the checkpoint to `EpgCheckpointD1` and throws if a caller still targets `watchlist-ingest.json` while the marker is `d1` (`worker.js` route) | Both objects present. `sync.json` 3,530 bytes, Last-Modified 2026-11-21 16:18 UTC. Ingest 78 bytes, 2026-11-21 16:01 UTC |
-| `enrichment/view-index.json`, mood facets | No `put`/`saveJSON` of either key. `casJSON` refuses the view index (`view_index_not_owned`) | View index still present, 14,906,381 bytes, Last-Modified 2026-11-21 16:36 UTC. Prefix `enrichment/moods/`: 0 keys |
-| `enrichment/batch-stage.json`, `sources/<run>.json`, `batch-manifest/<run>.json` | `PredictionAux` when aux authority is `d1`; R2 is the uninstalled stand-in | `batch-stage.json` absent |
-| `enrichment/start-events/`, `stop-events/`, `event-outbox.json` | No R2 put. Delivery is the D1 outbox | Both prefixes 0 keys. `event-outbox.json` absent |
-| `letterboxd/admissions/verified-films.json` | `guardLegacyWrite` refuses the put unless the marker is legacy `r2` | Present, 182,685 bytes, Last-Modified 2026-11-28 09:34:22 UTC. ETag matches the AIR-608 freeze pin `4111f906a7c9602b11fae2b3cc7ee3a0`. Flip to `d1` generation 2 was 2026-11-28 13:30:58 UTC and recorded the object unchanged. `letterboxd/imports/registry.json` and `documents-manifest.json` absent |
+| `ui/filter-presets.json` | R2 only in `legacy` or explicit marker `r2`. Sampled marker is `d1` generation 5 | Present, 1,526 bytes, Last-Modified 2026-11-20 14:38 UTC |
+| `started/<id>.json` | R2 only in `legacy` or explicit marker `r2`, and only if the second marker read is still that state. Sampled marker is `d1` generation 1 | Prefix `started/`: 49 objects, listing not truncated. Bodies not read |
+| `sync.json`, `watchlist-ingest.json` | At sampled `d1` generation 2, `sync.json` is `EpgCheckpointD1.saveRun`; `watchlist-ingest.json` throws `route` | Both present. `sync.json` 3,530 bytes, 2026-11-21 16:18 UTC. Ingest 78 bytes, 2026-11-21 16:01 UTC |
+| `enrichment/view-index.json`, `enrichment/films/<film>/mood-facet.json` | No `put`/`saveJSON`. `casJSON` refuses the view index (`view_index_not_owned`) | View index present, 14,906,381 bytes, 2026-11-21 16:36 UTC. Mood-facet keys were **not** listed. A withdrawn draft counted `enrichment/moods/` (0 keys); that prefix is not the historical key |
+| `enrichment/batch-stage.json`, `sources/<run>.json`, `batch-manifest/<run>.json`, `start-events/`, `stop-events/`, `event-outbox.json` | D1 only; R2 arm removed (AIR-591) | Stage and outbox absent; both event prefixes 0 keys. Not a full re-list of sources and manifests |
+| `letterboxd/admissions/verified-films.json` | R2 put only after `guardLegacyWrite` proves legacy. Sampled marker `d1` generation 2 | 182,685 bytes, Last-Modified 2026-11-28 09:34:22 UTC. ETag matches the AIR-608 freeze pin `4111f906a7c9602b11fae2b3cc7ee3a0`. Flip `2026-11-28T13:30:58.952Z` recorded the object unchanged ([flip evidence](air-608-a2-flip-2026-11-28.md)) |
 
-Deleting those leftover objects is not part of this audit and is not proposed. A delete would be a separate owner operation. Their presence does not reopen the writers.
+Deleting leftover objects of the retired writers is not part of this audit. Their presence does not reopen the writers.
 
-## Retain families — still the R2 writers
+## Letterboxd documents (ADR 0222), split from retained R2
 
-Unchanged from the accepted 20 November disposition, and still reached from the Worker graph:
+[ADR 0222](../../adr/0222-letterboxd-import-coordination-documents-in-d1.md) decisions 1, 3 and 7, activated by [AIR-608](air-608-a2-flip-2026-11-28.md) (`letterboxd_admission_authority` `d1` generation 2):
 
-| Family | Anchor | Live metadata |
+- **Moved to `ratings_document`.** `letterboxd/imports/<sha>/rated-candidates.json`, `chunks/<chunk>.intent.json`, `.receipt.json` and `.candidates.json`. At `d1` there is no R2 projection and no R2 fallback. An R2 put of these keys is reached only after `guardLegacyWrite` proves legacy. The keys are not on `ratingsMutableKey`; the D1 path is the explicit admission-document option.
+- **Registry.** `letterboxd/imports/registry.json` is a droppable projection. At the cutover it is neither written nor read as authority. This pass headed it: absent. Absence of one key is not a census of every archive sha.
+- **Manifest.** `letterboxd/imports/documents-manifest.json` headed absent. The AIR-608 readback stored that manifest in D1 (one key, one part) and recorded the moved R2 cohort empty. This pass did not re-list `letterboxd/imports/<sha>/`.
+- **Still R2, not coordination.** Raw ZIP bytes, HTML snapshots, archive import receipts and Preview objects (ADR 0222 decision 3).
+- **Still R2, admin issuance.** `admin/actions/letterboxd_archive_apply/v1/*`, `admin/actions/letterboxd_archive_rollback/v1/*` and `admin/actions/letterboxd_identity_retry/v1/*` stay the owner-action idempotency ledger (`admin/letterboxd-archive-apply.js` `lbaActionWrite`). Not admission authority.
+
+## Retain families that are still R2-owned
+
+| Family | Anchor | This pass |
 | --- | --- | --- |
-| `monitor/state.json` | `monitor.js` CAS | 2,744 bytes, Last-Modified 2026-11-30 00:00:37 UTC |
-| `epg/catalog-poster-negatives.json` | `discovery.js` CAS (ADR 0063) | 2,189 bytes, 2026-11-27 17:02 UTC |
-| `epg/catalog-poster-weekly.json` | `catalog-poster-weekly.js` (ADR 0179) | 907 bytes, 2026-11-29 03:24 UTC |
-| `epg/discovery-archive/v1/current.json` | CAS pointer, `worker.js` (ADR 0034) | 53 bytes, 2026-11-29 16:02 UTC. Segment bytes stay create-only |
-| `events/items/*`, `events/bootstrap.json` | Journal create/CAS, including Catalog Enrichment ticks, canonical Producer outcomes and Letterboxd slot events. Same journal, new producers | Bootstrap 33 bytes, Last-Modified 2026-10-19. Item bodies not listed |
+| `monitor/state.json` | `monitor.js` CAS, ADR 0095/0097 | 2,744 bytes, Last-Modified 2026-11-30 00:00:37 UTC |
+| `epg/catalog-poster-negatives.json` | `discovery.js` CAS, ADR 0063 | 2,189 bytes, 2026-11-27 17:02 UTC |
+| `epg/catalog-poster-weekly.json` | `catalog-poster-weekly.js`, ADR 0179 | 907 bytes, 2026-11-29 03:24 UTC |
+| `epg/discovery-archive/v1/current.json` | CAS pointer, `worker.js`, ADR 0034. Segments stay create-only | 53 bytes, 2026-11-29 16:02 UTC |
 | `uncertain.json` | Derived EPG output | 14,616 bytes, 2026-11-29 16:03 UTC |
-| `enrichment/run-diagnostics/*`, `run-diagnostics-settle.json` | Diagnostic projection | Settle cursor 295 bytes, 2026-11-29 23:22 UTC |
+| `enrichment/run-diagnostics/*`, `run-diagnostics-settle.json` | Diagnostic projection, not prediction authority | Settle cursor 295 bytes, 2026-11-29 23:22 UTC |
 | `epg/resolver-continuation-diagnostics.json` | Continuation diagnostics | 10,770 bytes, 2026-11-29 16:03 UTC |
-| `events/discovery-report-faults.json` | Discovery fault spool | Absent at HEAD (the writer remains) |
-| `epg/discovery-before-canonical.json` and the resolution before-image | Owner maintenance replaces, not authority | Not headed in this pass |
-| `letterboxd/imports/<archive>/` candidates, chunk intent/receipt | Archive work (ADR 0170 / 0068), guarded when the key is an admission document | Not enumerated; registry key absent |
-| `admin/actions/letterboxd_archive_*`, identity retry, catalog policy receipt | Owner operation records; policy receipt is best-effort after D1 | Not enumerated |
+| `events/discovery-report-faults.json` | Discovery fault spool | Absent at HEAD. The writer remains |
+| `epg/discovery-before-canonical.json` and the resolution before-image | Owner maintenance replace, `enrichment.js`. Not authority | Not headed |
+| `admin/actions/catalog_policy_exclude/v1/*` | Best-effort receipt after the D1 commit (`discovery-recovery.js` around line 929). Failure is swallowed | Not enumerated |
 | `enrichment/benchmarks/*` | Owner experiment route | Not enumerated |
-| Immutable fingerprint, prediction version, assessment and profile version objects; raw XMLTV and archive blobs | Create-only | `enrichment/films/` listing returned 1,000 keys on one page (the client page size). Not a full census and not treated as mutable authority |
-| D1 compatibility mirrors (`programme.json`, `watchlist.json`, `epg/published-generation.json`, `metadata.json`, `admin/owner-reviews.json`, generation copies) | Written by the D1 owners as mirrors | Published generation pointer present, 77 bytes, 2026-11-29 16:03 UTC |
+| Immutable fingerprint, prediction version, assessment and profile version objects; raw XMLTV and archive blobs | Create-only | `enrichment/films/` returned 1,000 keys on one page. Not a full census and not mutable authority |
+| D1 compatibility mirrors (`programme.json`, `watchlist.json`, `epg/published-generation.json`, `metadata.json`, `admin/owner-reviews.json`, generation copies) | Written by the D1 owners as mirrors. `titles.json` and `people.json` stay blocked while Film/Person is `open` | Published generation pointer present, 77 bytes, 2026-11-29 16:03 UTC |
 
-`titles.json` and `people.json` stay blocked while Film/Person is `open`.
+## Events journal
 
-## Families absent from the 20 November matrix
+`events/items/*` is one journal with several producers (worker, poster weekly, Catalog Enrichment ticks, canonical Producer outcomes, Letterboxd slot events). It is **not** uniformly create-only:
 
-| Family | What it is | Disposition already on record |
-| --- | --- | --- |
-| `enrichment/batch-start/<run>.json` and `batch-start/attempt/<run>.json` | Create-only (`etagDoesNotMatch: '*'`) markers that a deferred prediction start was dispatched and how it ended. The manifest itself is the D1 aux document | 18 keys under the prefix, listing not truncated. [ADR 0193](../../adr/0193-deferred-batch-start-with-server-issued-key.md) already keeps these records in R2. Not a second prediction authority |
-| Catalog Enrichment / Producer / Letterboxd `events/items/*` | Create-only delivery of a D1 outbox row into the existing Events journal | Same journal contract as 20 November. D1 remains the run/outcome authority |
-| `film-localization-repair/air-664/` | Create-once intent and sequence events for one owner MCP repair. The module says an R2 event is never proof of a D1 effect | Prefix empty. [ADR 0225](../../adr/0225-one-off-localization-repair-checkpoint-in-r2.md) already scopes it. Dormant until a separate GO. Not a standing writer |
-| `letterboxd/imports/documents-manifest.json` and chunk document keys | Moved to D1 by ADR 0222; R2 put is behind `guardLegacyWrite` | Both headed keys absent. Marker `d1` |
+- `writeEvent` (`worker.js`): a non-watchlist event goes through `saveJSON` (replace). A watchlist event is merged under an etag compare-and-swap.
+- `writeRatingsEvent`: create-only.
+- `writeDiscoveryEvent`: create-only, except a `kind: hour` report may replace the same hour's `report_failed` or provisional notice by etag.
+- `events/bootstrap.json`: one-time marker. Headed, 33 bytes, Last-Modified 2026-10-19. Item bodies were not listed.
 
-No other `env.BUCKET.put` / `saveJSON` / `mergeStoredJSON` destination in `src/**/*.js` fell outside the 20 November closure plus the rows above. Operator scripts stay outside the Worker graph and are not production writers by existing in the repository.
+**`events/pub/<id>.json`** ([ADR 0230](../../adr/0230-events-publication-index-in-d1.md), Accepted 2026-11-29, choices 1A and 2A). Dormant. Migration `0057_event_publication.sql` is in the tree; the sampled schema is **56**, so the publication index is not applied. No `BUCKET.put` of `events/pub/` was found in `src/`. The removal path already accepts the key family (`worker.js` around line 1051, `enrichment.js` around line 470) before the object exists. When activated, R2 would keep the payload and the stable key; D1 would own first-visible order. That is not the live writer today, and it does not make today's `events/items/` payloads create-only.
+
+## Discovery admin actions
+
+`DiscoveryAuthority.readAuthority` throws `discovery_unavailable` unless mode is `d1` and cutover is `open` (or the explicit `DISCOVERY_DB_OPTIONAL=standin` path for a domain that is not installed). `wrangler.jsonc` does not set that stand-in. Sampled marker is `d1` / `open`.
+
+`drConfirm` / `drExecute` (`admin/discovery-recovery.js`) call `readAuthority` and, when `gate.ready`, write D1 intents (`putIntent`, `ownerDecision`). They do not catch a throw, so a held, `r2` or unreadable marker fails the request and does not fall through to `drActionWrite`. The R2 puts of `admin/actions/discovery_reconsider/v1/` and `admin/actions/discovery_identity_correct/v1/`, and the R2 observation-index shard/manifest puts in the same file, run only when `DiscoveryAuthority` is absent or `readAuthority` returns without `ready` (the uninstalled stand-in). They are not the production authority. Any objects already in those prefixes are frozen history. This pass did not list them. The catalog-policy receipt above is the live best-effort R2 write that remains.
+
+## Closure delta against the 20 November matrix
+
+Rows below are the dispositions that changed, plus the families the first draft left implicit. Unlisted rows of the 20 November write-site table keep that table's disposition (D1-routed façades, frozen canonical mirrors, create-only blobs, seal staging `epg/seal/<run>/`, generation `discovery-latest.json`, `putKnownLength`). Operator scripts stay outside the Worker graph.
+
+| 20 November row or new family | Owner now | Writer / reader / recovery | Reachability |
+| --- | --- | --- | --- |
+| `sync.json`, `watchlist-ingest.json` | D1 checkpoint | `EpgCheckpointD1.saveRun` / ingest recorder. Loss of the leftover R2 object is not loss of the checkpoint | Live cron/workflow. R2 branch only if marker state is `r2` and writes are not `held` |
+| Presets, started | D1 | `FilterPresetsD1.commitPresets`, `StartedD1.commitMark`. Recovery is the D1 generation, not the leftover object | Live routes. R2 only for `legacy` or explicit `r2`, presets/started as above |
+| View index, `enrichment/films/<film>/mood-facet.json` | Derived from D1 | No writer. Reader is the derived view. No R2 repair | Writes removed |
+| Stage, sources, manifest, start/stop events, outbox | D1 aux | `PredictionAux`. Recovery is the D1 rows. The 2,286-key image was deleted under AIR-591 | Live prediction path. R2 arm removed; any other state throws |
+| `verified-films.json` | Frozen evidence; D1 admission | `guardLegacyWrite` then historical `casJSON`. Readers of the object are not a second coordinator | Live only as a refused writer. Object matches the freeze ETag |
+| Rated candidates, chunk intent/receipt/candidates | D1 `ratings_document` | Admission-document option at `d1`. R2 put only after legacy proof | AIR-608 flipped. This pass did not list per-archive keys |
+| Registry | Frozen projection, not authority | Not written at `d1` | Headed absent |
+| Raw archives, preview, import receipts | R2 | Unchanged ADR 0222 decision 3 | Live as archives |
+| Letterboxd admin issuance | R2 idempotency ledger | `lbaActionWrite` | Owner routes |
+| Discovery reconsider / identity-correct action objects and their R2 index puts | D1 intents when the marker is open | `DiscoveryAuthority.ownerDecision`. R2 puts are stand-in-only | Production `readAuthority` throws otherwise, so those puts are not the live path |
+| Catalog policy exclude receipt | Derived receipt | Best-effort put after D1. D1 receipt is the authority | Live, failure swallowed |
+| Queue, profile, fingerprint pointers, runs, leases | D1 | `PredictionD1.saveMutable` / `writeQueue` / `writeLease` inside `saveJSON` | Live. R2 only if that router does not handle the key |
+| `events/items/*` | R2 payload journal | Writers above. Watchlist and Discovery-hour reports are mutable; ratings and most tick/producer puts are create-only | Live |
+| `events/pub/<id>.json` | Not applied | No put in `src/`. Removal CAS already accepts the key. D1 index is migration 0057, schema sampled 56 | Dormant (ADR 0230). Not a live authority |
+| `enrichment/batch-start/` | **Decision gap** (below) | `writeCreateOnly` (`enrichment.js`). Create-only. Manifest stays D1 | Code reachable. Not the Tasks protocol (ADR 0195) |
+| `film-localization-repair/air-664/` | R2 create-once checkpoint, ADR 0225 Accepted | `createOnce`. An R2 event is not proof of a D1 effect. Prefix empty | Owner MCP only, dormant until a separate GO |
+
+Prediction `writes=held` is the same import fence the 20 November ledger recorded. [AIR-609](../catalog-enrichment/air-609-observe-2026-11-29.md) and [AIR-610](../catalog-enrichment/air-610-enforce-2026-11-29.md) natural-evidence limits stay accepted historical limits of those cards. They are not reopened here.
+
+## Bounded decision gap: `enrichment/batch-start/`
+
+**Fact.** `writeCreateOnly` puts `enrichment/batch-start/<runId>.json` and `enrichment/batch-start/attempt/<runId>.json` with `onlyIf: {etagDoesNotMatch: '*'}`. A replay does not overwrite. The comment beside `auxAuthority` says these deferred-start receipts stay R2. This pass listed 18 keys under the prefix and did not read bodies.
+
+**What is already decided.** ADR 0193 is **Proposed**. Its header records a 2026-11-21 direction approval (fast asynchronous start, server-issued key) and says the concrete choices await acceptance. ADR 0195 (Accepted 2026-11-22) supersedes ADR 0193 only as the recommended protocol of the four standing Tasks: the deferred Workflow start is no longer that protocol; the code stays available. ADR 0210 (Accepted) extends ADR 0193 decision 9 for the no-progress verdict and does not accept the R2 key contract. The AIR-591 comment is an implementation note, not an ADR acceptance. This note does not change any ADR status.
+
+**What is not a competing authority.** The manifest, stage, sources and outbox are D1-only. These objects do not define the current prediction.
+
+**The gap.** There is no Accepted sentence that these exact keys are a retained operational store. Options, without a new design: (1) accept them as create-only idempotency receipts of code that remains reachable, loss means a retry may not see the prior attempt marker; (2) leave them undocumented until a later cleanup, which is itself an owner operation and is not proposed here. Recommendation if a sentence is wanted: (1), because the objects already exist, the puts are create-only, and ADR 0195 kept the code. No card is added to closed AIR-275 either way.
 
 ## What this pass did not prove
 
 - The Workers deployment id and the byte identity of the serving script. The API token used for D1 cannot read deployments (`403`). The last completed CI/CD on the sampled commit is the deploy workflow named above; that is workflow evidence, not a live version readback.
-- A full bucket inventory. Prefixes were bounded. `enrichment/films/` stopped at one 1,000-key page. Unknown keys outside the headed names and the listed prefixes are not claimed absent.
-- That historical leftover objects (`sync.json`, the view index, presets, `started/`) are byte-identical to the last D1 checkpoint. Only size, Last-Modified and, for verified-films, the freeze ETag were compared.
-- Prediction `writes=held` was not re-diagnosed. It is the same fence the 20 November ledger recorded.
+- A full bucket inventory. Prefixes were bounded. `enrichment/films/` stopped at one 1,000-key page. Unknown keys outside the headed names and the listed prefixes are not claimed absent. Two Letterboxd HEADs do not prove every moved-document path empty; that claim rests on the AIR-608 readback, which this pass did not repeat.
+- That historical leftover objects (`sync.json`, the view index, presets, `started/`) match the D1 rows. Only size, Last-Modified and, for verified-films, the freeze ETag were compared.
+- Prediction `writes=held` was not re-diagnosed.
 
 No production write, migration, flag, Task or repair was run.
