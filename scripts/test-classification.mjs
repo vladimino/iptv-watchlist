@@ -929,6 +929,9 @@ export const FILES={
  "watchlist-discovery-intent.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-wake.mjs": {
+  "suite": "core"
+ },
  "watchlist-membership-0037-production.mjs": {
   "suite": "core"
  },

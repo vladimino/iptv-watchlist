@@ -837,7 +837,7 @@ function recoveryObservation(plan,outcome,now){
  return null;
 }
 // A tick that could not decide is a typed failure, never a success and never a silent idle.
-const DISCOVERY_RECOVERY_FAILURES=new Set(['fast_tick_error','instance_status_unknown','published_unreadable','workflow_unavailable']);
+const DISCOVERY_RECOVERY_FAILURES=new Set(['fast_tick_error','instance_status_unknown','published_unreadable','workflow_unavailable','watchlist_unreadable']);
 function failedObservation(reason,plan){return {kind:plan?.kind==='handoff'?'handoff':'recovery',state:'failed',dueAt:plan?.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason,incident:false};}
 function logDiscoveryRecoveryTick(outcome){
  try{
@@ -869,10 +869,11 @@ async function reconcileDiscoveryRecovery(env,options={}){
     else{
      plan={...fastRecoveryPlan(record,now),kind:'recovery'};
      delegate=plan.action==='delegate';
-     if(plan.action==='noop'&&plan.reason==='stopped'&&typeof readWatchlistWakeFacts==='function'){
-      const demand=await readWatchlistWakeFacts(env,now);
-      if(demand?.action==='rearm'||demand?.action==='reconcile'){delegate=true;plan={...plan,action:'delegate',reason:demand.reason};}
-      else if(demand?.action==='fail_closed')outcome={started:false,reason:'watchlist_unreadable',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId};
+     if(!outcome&&plan.action==='noop'&&plan.reason==='stopped'&&typeof ensureWatchlistDiscovery==='function'){
+      const demand=await ensureWatchlistDiscovery(env,now);
+      if(demand?.started===true)outcome={...demand,fast:true};
+      else if(demand?.reason==='watchlist_unreadable')outcome={started:false,reason:'watchlist_unreadable',fast:true,programmeRunId:record.programmeRunId,instanceId:record.instanceId};
+      else if(demand&&demand.action!=='dormant'&&demand.action!=='idle'&&demand.reason&&demand.reason!=='handed_off'&&demand.reason!=='capture_off'&&demand.reason!=='schema_absent'&&demand.reason!=='owner_unreadable')outcome={started:false,reason:demand.reason,fast:true,...(demand.dueAt?{dueAt:demand.dueAt}:{}),programmeRunId:record.programmeRunId,instanceId:record.instanceId,series:record.series??0};
      }
      if(!outcome&&plan.action==='noop'){
       outcome={started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
@@ -886,8 +887,7 @@ async function reconcileDiscoveryRecovery(env,options={}){
    }
   }
   if(delegate){
-   const watchlistWake=plan.reason==='source_ahead'||plan.reason==='due_retry'||plan.reason==='lost_create';
-   const handed=watchlistWake&&typeof ensureWatchlistDiscovery==='function'?await ensureWatchlistDiscovery(env,now):await reconcileDiscoveryWorkflowAttempt(env,{scheduled:false,now});
+   const handed=await reconcileDiscoveryWorkflowAttempt(env,{scheduled:false,now});
    const observed=recoveryObservation(plan.action==='liveness'?{kind:'recovery',dueAt:null}:plan,handed||{},Date.now());
    outcome={...handed,fast:true,...(observed?{recovery:observed}:{})};
   }

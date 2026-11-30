@@ -752,6 +752,12 @@ export async function run(env, payload, step, hooks = {}) {
     finalStatus = await step.do(nameOf('admission-status'), () => ports.watchlist.admissionStatus(ctx).then(r => r ?? null).catch(() => null)).catch(() => null);
   }
   const watchlistFinal = admissionRan && (admissionStop || finalStatus !== undefined) ? {...watchlist, admission: aggregateAdmission(watchlist.admission, admissionSteps, admissionStop, finalStatus)} : watchlist;
+  // AIR-697: the early ensure runs once admission has finished in this run, before the unrelated reconciliation phase. A missed call is the fast tick. A refused wake is recorded and does not stop the slot. The fenced handoff reconcile stays a later slice, before any capture GO.
+  let watchlistWake = null;
+  if (admissionRan && typeof ensureWatchlistDiscovery === 'function') {
+    try { watchlistWake = await ensureWatchlistDiscovery(env, now()); }
+    catch { watchlistWake = {started: false, reason: 'watchlist_unreadable'}; }
+  }
   // Phase 3. Operational only: it never changes an Event outcome and never creates a third Event.
   const reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
   // The AIR-361 contract is complete only when the run ended, which phase 3 does; either phase may hand it over.
@@ -763,12 +769,11 @@ export async function run(env, payload, step, hooks = {}) {
     if (adm.slot.closedAt) return {closed: true, again: true};
     const status = [ratings.outcome, watchlist.outcome].includes('interrupted') ? 'interrupted' : (ratings.outcome === 'error' && ['error', 'unavailable'].includes(watchlist.outcome)) ? 'error' : 'finished';
     const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist: watchlistFinal, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
-    if (result.closed === true && typeof ensureWatchlistDiscovery === 'function') await ensureWatchlistDiscovery(env, now()).catch(() => null);
     return {closed: result.closed === true, status, reason: result.reason};
   });
   // Delivery follows the close but never gates it: a pending Event is delivered by this call, by a later run or by `ensure`.
   await step.do(nameOf('deliver'), () => deliverEvents(env, {now: now()}).catch(() => ({delivered: 0, failed: 0, pending: 0})));
-  return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
+  return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status, ...(watchlistWake?{watchlistWake}:{})};
 }
 
 // ---- the read model (reads only; never creates or repairs) --------------------------------------------------------------------
