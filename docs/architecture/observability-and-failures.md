@@ -141,6 +141,22 @@ flowchart LR
     journal --> api["GET /api/events<br/>read-only"]
 ```
 
+## Catalog Enrichment user events (AIR-733, proposed)
+
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Accepted and not deployed. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. Choice R-T is selected. A missing note does not erase the owed final.
+
+```mermaid
+flowchart LR
+    lease["Free-lease acquire returns attempt_gen"] --> work["Canonical effects<br/>no reporting statement"]
+    work --> note["Best-effort note in finally"]
+    note --> incident["Warning id from the lower bound<br/>published while work continues"]
+    lease --> close["Close before wait<br/>cutoff stays if a later acquire wins"]
+    close --> final["Final id is the same lower bound<br/>upper bound is only an attribute"]
+    incident --> pub["Shared publication<br/>events/pub or legacy key"]
+    final --> pub
+    mon["Monitor recovery stays on the Monitor"]
+```
+
 ## Catalog poster weekly retry: one fact source, three surfaces
 
 The automatic weekly poster retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)) records its operational facts in one R2 object, `epg/catalog-poster-weekly.json` (run status, week, retry time, last summary and a bounded outbox of frozen events). The Monitor stream `catalog_posters`, the footer source `posters` and the Events Log type `catalog_posters` all derive from that object and from nothing else, through the same pure projection, so they cannot disagree. Every read is one object read: no TMDB request, no write, no repair. An absent, unreadable or invalid object is never healthy.
