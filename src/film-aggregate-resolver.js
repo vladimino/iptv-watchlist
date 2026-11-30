@@ -250,6 +250,43 @@ export const IDENTITY_GATE_STATEMENTS=3;
 
 // Resolves one typed id to its survivor with the coherent identity read-set (decision 3). Spends one statement of `budget` per round; the caller reserves the
 // fence first. {verdict, reason, http, requested, ...found fields, fence:{keys, digest, generation}}. Never throws for a typed failure.
+// One shared capture for several typed ids. Each id is still evaluated by `evaluate`. The rounds re-read one key set, not one statement per id.
+export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatementBudget()}={}){
+ const failure=(verdict,reason,requested)=>({verdict,reason,http:HTTP[verdict],requested});
+ const parsed=(Array.isArray(inputs)?inputs:[]).map(input=>{
+  try{const request=parseTypedFilmId(input);return {request,requested:{scheme:request.scheme,value:request.value}};}
+  catch{return {request:null,requested:null,done:failure('invalid','not_a_typed_id',null)};}
+ });
+ const unavailable=reason=>({results:parsed.map(item=>item.done||failure('unavailable',reason,item.requested)),generation:null,digest:null,snapshot:null,keys:null});
+ if(!budget.take(IDENTITY_GATE_STATEMENTS))return unavailable('budget_exceeded');
+ let gate;
+ try{gate=await readAuthority(env);}catch(error){return unavailable(error?.code==='film_person_held'?'film_person_held':'film_person_unavailable');}
+ if(gate.state==='held')return unavailable('film_person_held');
+ if(gate.state!=='open')return unavailable('film_person_unavailable');
+ const keys=emptyKeys(),pending=[];
+ parsed.forEach((item,index)=>{if(item.done)return;merge(keys,requestKeys(item.request));pending.push(index);});
+ const results=parsed.map(item=>item.done||null);
+ let snapshot=null;
+ for(let round=0;round<IDENTITY_MAX_ROUNDS&&pending.length;round++){
+  if(!budget.take(1)){for(const index of pending)results[index]=failure('unavailable','budget_exceeded',parsed[index].requested);pending.length=0;break;}
+  try{snapshot=await readSnapshot(database(env),keys);}catch{for(const index of pending)results[index]=failure('unavailable','canonical_read_unavailable',parsed[index].requested);pending.length=0;snapshot=null;break;}
+  const need=emptyKeys();
+  let grew=false;
+  for(let cursor=pending.length-1;cursor>=0;cursor--){
+   const index=pending[cursor],step=evaluate(parsed[index].request,keys,snapshot,gate.generation);
+   if(step.need){merge(need,step.need);grew=true;continue;}
+   const {result}=step;
+   results[index]=result.verdict==='found'||result.verdict==='redirected'?{...result,http:200,requested:parsed[index].requested}:failure(result.verdict,result.reason,parsed[index].requested);
+   pending.splice(cursor,1);
+  }
+  if(!grew)break;
+  merge(keys,need);
+  if(keysOverflow(keys)){for(const index of pending)results[index]=failure('conflict','identity_fanout',parsed[index].requested);pending.length=0;}
+ }
+ for(const index of pending)results[index]=failure('conflict','identity_fanout',parsed[index].requested);
+ return {results,generation:gate.generation,digest:snapshot?identityDigest(keys,snapshot):null,snapshot,keys:{films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies)}};
+}
+
 export async function resolveFilmIdentity(env,input,{budget=createStatementBudget()}={}){
  let request;
  try{request=parseTypedFilmId(input);}catch{return {verdict:'invalid',reason:'not_a_typed_id',http:400,requested:null};}
