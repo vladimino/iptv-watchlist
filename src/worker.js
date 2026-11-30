@@ -747,6 +747,7 @@ async function catalogFilmRoute(env,tmdbId){
   if(code.startsWith('prediction_')||code.startsWith('ratings_'))return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
   throw error;
  }
+ let responseRunId=runId;
  let page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
  let aggregate=null;
  if(aggregateArmed){
@@ -759,7 +760,7 @@ async function catalogFilmRoute(env,tmdbId){
     if(page.showsFromAggregate){
      const life=catalogLifecycle(page.shows,page.runtime,now);
      const future=life.shows.filter(show=>Number(show.start)>now);
-     if(page.aggregateProgrammeRunId)runId=page.aggregateProgrammeRunId;
+     if(page.aggregateProgrammeRunId)responseRunId=page.aggregateProgrammeRunId;
      page={...page,...life,nextStart:future.length?Number(future[0].start):null};
     }
     delete page.showsFromAggregate;
@@ -772,7 +773,7 @@ async function catalogFilmRoute(env,tmdbId){
  }
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
- return json({status:'found',programmeRunId:runId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
+ return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
