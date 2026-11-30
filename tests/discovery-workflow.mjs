@@ -1199,6 +1199,10 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  const failedClosed=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},step);
  assert.equal(decided(),0,'a repeated interruption runs no chunk in the Workflow: '+JSON.stringify(failedClosed));
  assert.equal(continuation().reason,'interrupted');assert.equal(continuation().interruptions,2);
+ const armed=records.get('epg/discovery-workflow.json');
+ assert.equal(armed.recovery.reason,'interrupted');
+ assert.ok(Date.parse(armed.recovery.dueAt)>Date.now(),'the killing chunk is not restarted in the same invocation');
+ assert.equal(call('workflowPlan')({published:GENERATION,pinned:GENERATION,record:continuation(),lease:null,now:Date.now(),chunks:0,chunkLimit:20,uncertainWrites:0,used:0}).action,'recover');
 }
 
 // AIR-483: the real queueDiscovery -> replaceContinuation path, with only the D1 authority boundary refusing the write.
