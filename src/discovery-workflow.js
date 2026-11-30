@@ -628,7 +628,7 @@ async function workflowInstanceStatus(binding,id){
   return /not found|does not exist|unknown instance/i.test(String(e?.message||''))?'absent':'unknown';
  }
 }
-async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous){
+async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous,options={}){
  const binding=env.DISCOVERY_WORKFLOW;
  const same=previous?.instanceId===instanceId;
  // AIR-410: the period accumulator and the outbox of undelivered reports belong to the executor, not to a generation or an instance: they are
@@ -639,11 +639,38 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
  // AIR-687: the useful-work clock of the same programme run survives a recovery or successor instance; another programme run starts its own.
  const useful=previous?.programmeRunId===programmeRunId?{...(previous.lastUsefulProgressAt?{lastUsefulProgressAt:previous.lastUsefulProgressAt}:{}),...(previous.usefulProgressTrackedSince?{usefulProgressTrackedSince:previous.usefulProgressTrackedSince}:{})}:{};
  const next={schemaVersion:1,...(same?previous:{}),...carry,...useful,programmeRunId,series,instanceId,phase:'starting',updatedAt:new Date().toISOString(),waitingUntil:null,reason:null,chunksThisInstance:same?previous.chunksThisInstance||0:0,lastProgress:same?previous.lastProgress||null:null,recovery:recovery||null,...(same?{}:{versionId:null,createdVersionId:discoveryWorkerVersion(env)})};
+ if(options.claimed){
+  try{
+   await binding.create({id:instanceId,params:{programmeRunId,series}});
+   await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'started',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
+   return {started:true,attached:false,reason:'started',programmeRunId,instanceId,series};
+  }catch(error){
+   if(workflowCreateError(error)==='exists'){
+    const status=await workflowInstanceStatus(binding,instanceId);
+    if(status==='running'||status==='waiting'||status==='queued'||status==='paused'){
+     await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'attached',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
+     return {started:true,attached:true,reason:'attached',programmeRunId,instanceId,series};
+    }
+    if(status==='complete'||status==='errored'||status==='terminated'){
+     const failure=workflowFailure(recovery,'instance_'+status,Date.now());
+     await settleWorkflowIfOwner(env,instanceId,{phase:'stopped',reason:failure.quarantined?'recovery_exhausted':failure.reason,programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+     return {started:false,reason:failure.quarantined?'recovery_exhausted':'recovery_waiting',programmeRunId,instanceId,series,dueAt:failure.dueAt};
+    }
+    const failure=workflowFailure(recovery,'start_uncertain',Date.now());
+    await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+    return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
+   }
+   const failure=workflowFailure(recovery,'start_uncertain',Date.now());
+   await settleWorkflowIfOwner(env,instanceId,{phase:failure.quarantined?'stopped':'uncertain',reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,series,recovery:failure,waitingUntil:failure.dueAt});
+   return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
+  }
+ }
  const first=await writeWorkflowStateSoft(env,next,etag);
  if(first.windowBusy)return {started:false,reason:'projector_window',windowUntil:first.window.expiresAt??null,programmeRunId,instanceId,series};
  if(first.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:first.window.expiresAt,programmeRunId,instanceId,series};
  let wrote=first.saved;
  if(!wrote){
+  if(options.strict)return {started:false,reason:'write_conflict',programmeRunId,instanceId,series};
   const state=await readWorkflowState(env);
   if(!(state.record?.programmeRunId===programmeRunId&&state.record.instanceId===instanceId))return {started:false,reason:'write_conflict',programmeRunId,instanceId:state.record?.instanceId||instanceId,series:state.record?.series??series};
  }
@@ -653,6 +680,9 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
   return {started:true,attached:false,reason:'started',programmeRunId,instanceId,series};
  }catch(error){
   if(workflowCreateError(error)==='exists'){
+   const status=options.strict?await workflowInstanceStatus(binding,instanceId):'running';
+   if(status==='complete'||status==='errored'||status==='terminated')return {started:false,reason:'instance_'+status,programmeRunId,instanceId,series};
+   if(options.strict&&status!=='running'&&status!=='waiting'&&status!=='queued'&&status!=='paused')return {started:false,uncertain:true,reason:'start_uncertain',programmeRunId,instanceId,series};
    await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'attached',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
    return {started:true,attached:true,reason:'attached',programmeRunId,instanceId,series};
   }
@@ -712,15 +742,36 @@ function workflowAdmissionError(error){
  if(code==='discovery_epg_priority')return 'epg_priority';
  return 'd1_unavailable';
 }
+function watchlistOwner(record,programmeRunId){
+ return record?.ownerKind==='watchlist'&&record.programmeRunId===programmeRunId&&record.instanceId===discoveryInstanceId(programmeRunId,record.series);
+}
+// A captured handoff answers through the guarded batch. Capture off, an absent schema and an idle summary leave the ordinary path alone.
+// An admitted watchlist owner never falls through to an ordinary create: a foreign lease or a moved checkpoint confirms nothing and creates nothing.
+async function watchlistWakeResult(env,programmeRunId,record,{required=false,now=Date.now()}={}){
+ if(typeof ensureWatchlistDiscovery!=='function')return required?{started:false,reason:'continuation_unconfirmed',programmeRunId,instanceId:record?.instanceId,series:record?.series??0}:null;
+ let wake;
+ try{wake=await ensureWatchlistDiscovery(env,now);}catch{return required?{started:false,reason:'watchlist_unreadable',programmeRunId,instanceId:record?.instanceId,series:record?.series??0}:null;}
+ if(wake?.started===true)return {started:true,reason:wake.reason||'started',programmeRunId,instanceId:wake.instanceId,series:wake.series??0};
+ const blocking=['continuation_unconfirmed','busy','projector_window','epg_priority','recovery_waiting','recovery_exhausted','watchlist_unreadable','stale_generation','owner_unreadable'];
+ if(required||blocking.includes(wake?.reason)){
+  if(!required&&['watchlist_unreadable','stale_generation','owner_unreadable','recovery_exhausted','recovery_waiting'].includes(wake?.reason)&&!watchlistOwner(record,programmeRunId))return null;
+  return {started:false,reason:wake?.reason||'continuation_unconfirmed',programmeRunId,instanceId:wake?.instanceId||record?.instanceId,series:wake?.series??record?.series??0,...(wake?.dueAt?{dueAt:wake.dueAt}:{}),...(wake?.windowUntil!==undefined?{windowUntil:wake.windowUntil}:{})};
+ }
+ return null;
+}
 async function ensureDiscoveryWorkflow(env){
  try{
   const admitted=await discoveryWorkflowAdmission(env);
   if(!admitted.ok)return {started:false,reason:admitted.reason};
   const programmeRunId=admitted.programmeRunId;
   const intent=await ensurePublishedDiscoveryIntent(env,programmeRunId);
-  if(!intent.ok)return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+  if(!intent.ok){
+   if(intent.reason==='stopped'){const state=await readWorkflowState(env);const wake=await watchlistWakeResult(env,programmeRunId,state.record);if(wake)return wake;}
+   return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+  }
   const state=await readWorkflowState(env),current=state.record;
   const same=current?.programmeRunId===programmeRunId;
+  if(same&&watchlistOwner(current,programmeRunId)&&['starting','uncertain'].includes(current.phase))return watchlistWakeResult(env,programmeRunId,current,{required:true});
   if(same&&current.instanceId&&['starting','running','waiting'].includes(current.phase))return createWorkflowInstance(env,programmeRunId,current.series||0,current.instanceId,state.etag,current.recovery||null,current);
   if(same&&current.instanceId&&current.phase==='uncertain'){
    const due=Date.parse(current.recovery?.dueAt||'');
@@ -731,7 +782,7 @@ async function ensureDiscoveryWorkflow(env){
   if(same&&current?.phase==='stopped'){
    const gate=workflowRecoveryGate(current,Date.now());
    if(gate.action==='exhausted')return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
-   if(gate.action==='stopped')return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+   if(gate.action==='stopped'){const wake=await watchlistWakeResult(env,programmeRunId,current);if(wake)return wake;return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
    if(gate.action==='waiting')return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:gate.dueAt};
    if(gate.action==='arm'){
     const failure=workflowFailure(current.recovery,current.reason||'stopped',Date.now());
@@ -754,7 +805,10 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
  if(!admitted.ok)return {started:false,reason:admitted.reason};
  const programmeRunId=admitted.programmeRunId;
  const intent=await ensurePublishedDiscoveryIntent(env,programmeRunId);
- if(!intent.ok)return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+ if(!intent.ok){
+  if(intent.reason==='stopped'){const state=await readWorkflowState(env);const wake=await watchlistWakeResult(env,programmeRunId,state.record);if(wake)return wake;}
+  return {started:false,reason:intent.reason,programmeRunId,...(intent.windowUntil!==undefined?{windowUntil:intent.windowUntil}:{})};
+ }
  const binding=env.DISCOVERY_WORKFLOW;
  const state=await readWorkflowState(env),current=state.record;
  const same=current?.programmeRunId===programmeRunId&&current.instanceId;
@@ -767,10 +821,11 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
    {const w=await writeWorkflowStateSoft(env,next,state.etag);if(w.windowBusy)return {started:false,reason:'projector_window',windowUntil:w.window.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(w.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:w.window.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(!w.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
    return {started:false,reason:failure.quarantined?'recovery_exhausted':'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:failure.dueAt};
   }
-  if(current.phase==='uncertain'||status==='absent'){
+   if(current.phase==='uncertain'||status==='absent'){
    const due=Date.parse(current.recovery?.dueAt||'');
    if(current.recovery?.quarantined)return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(Number.isFinite(due)&&due>Date.now())return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
+   if(watchlistOwner(current,programmeRunId)&&(current.phase==='starting'||current.phase==='uncertain'))return watchlistWakeResult(env,programmeRunId,current,{required:true});
    return createWorkflowInstance(env,programmeRunId,current.series||0,current.instanceId,state.etag,current.recovery||null,current);
   }
   return {started:false,reason:'in_progress',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -870,7 +925,9 @@ async function reconcileDiscoveryRecovery(env,options={}){
      plan={...fastRecoveryPlan(record,now),kind:'recovery'};
      delegate=plan.action==='delegate';
      if(plan.action==='noop'){
-      outcome={started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
+      let wake=null;
+      if(plan.reason==='stopped'){try{wake=await watchlistWakeResult(env,record.programmeRunId,record,{now});}catch{wake=null;}}
+      outcome=wake?{...wake,fast:true}:{started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
       if(status==='complete'||status==='errored'||status==='terminated'||status==='absent')delegate=true;

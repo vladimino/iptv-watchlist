@@ -23,11 +23,12 @@ assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'running'
 const drained={stage:'paused',reason:'chunk_budget',remainingChunks:0,hopId:'hop-1',retryAt:null,programmeRunId:published};
 assert.equal(classifyWatchlistWake({...base,watermark:2,current:2,sourceAhead:false,pendingHandoff:false,nextDue:due,workflow:{...stopped,reason:'backlog_empty'},continuation:drained}).reason,'due_retry');
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,reason:'backlog_empty'},continuation:{...drained,remainingChunks:4}}).reason,'continuation_guard');
-assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'uncertain',series:5,instanceId:'discovery_prog1_5',recovery:{dueAt:due,quarantined:false}},continuation:{...continuation,stage:'scheduled',reason:'watchlist_admission'}}).reason,'lost_create');
+assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,ownerKind:'watchlist',phase:'uncertain',series:5,instanceId:'discovery_prog1_5',recovery:{dueAt:due,quarantined:false}},continuation:{...continuation,stage:'scheduled',reason:'watchlist_admission'}}).reason,'lost_create');
+assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'uncertain',series:5,instanceId:'discovery_prog1_5',recovery:{dueAt:due,quarantined:false}},continuation:{...continuation,stage:'scheduled',reason:'watchlist_admission'}}).reason,'owner_unreadable');
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'uncertain',recovery:{dueAt:later,quarantined:false}}}).reason,'recovery_waiting');
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,reason:'stale_generation'}}).reason,'continuation_guard');
 assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,reason:'recovery_exhausted'}}).reason,'recovery_exhausted');
 assert.equal(classifyWatchlistWake({...base,continuation:{...continuation,stage:'interrupted',reason:'interrupted'}}).reason,'continuation_guard');
-assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,phase:'starting',series:5,instanceId:'discovery_prog1_5'},continuation:{...continuation,stage:'scheduled',reason:'watchlist_admission'}}).action,'attach');
+assert.equal(classifyWatchlistWake({...base,workflow:{...stopped,ownerKind:'watchlist',phase:'starting',series:5,instanceId:'discovery_prog1_5'},continuation:{...continuation,stage:'scheduled',reason:'watchlist_admission'}}).action,'attach');
 assert.equal(classifyWatchlistWake({...base,watermark:3,current:2}).action,'fail_closed');
 assert.equal(classifyWatchlistWake({...base,nextDue:'not-a-time',sourceAhead:false,pendingHandoff:false,watermark:2,current:2}).action,'fail_closed');
