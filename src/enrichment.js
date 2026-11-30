@@ -81,9 +81,15 @@ function tasteProfileEventExpected(current){return current?.tasteProfileEventExp
 async function ensureTasteProfileEvent(env,current){
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
+ if(Number(current?.publicationMode)===2)event.pub=2;
  try{
+  if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await commitPublishedPayload(env,event);return {recorded:true};}
   const existing=await loadJSON(env,removalEventKey(event));
-  if(existing)return existing.type==='taste_profile'&&existing.id===event.id&&existing.toVersion===event.toVersion?{recorded:true}:{recorded:false};
+  if(existing){
+   if(existing.type!=='taste_profile'||existing.id!==event.id||existing.toVersion!==event.toVersion)return {recorded:false};
+   if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await indexPublishedEvent(env,event);
+   return {recorded:true};
+  }
   await writeEvent(env,event);
   const stored=await loadJSON(env,removalEventKey(event));
   return stored?.type==='taste_profile'&&stored.id===event.id?{recorded:true}:{recorded:false};
@@ -112,7 +118,7 @@ async function publishProfile(env,body){
   if(!checked.ok)return json({error:'Invalid changeImpact',code:checked.code,changedFields,profileHash,declarationSha256},PROFILE_PUBLISH_STATUS[checked.code]||400);
  }else if(impact!=null)return json({error:'The first version has no predecessor',code:'from_mismatch',changedFields,profileHash},409);
  if(body.dryRun)return json({dryRun:true,valid:true,version:body.version,profileHash,changedFields,declarationSha256,from:current?{version:current.version,profileHash:current.profileHash}:null});
- const record={version:body.version,schemaVersion:1,updatedAt:new Date().toISOString(),profileHash,profile:body.profile,changeImpact:current?impact:null,tasteProfileEventExpected:true};
+ const record={version:body.version,schemaVersion:1,updatedAt:new Date().toISOString(),profileHash,profile:body.profile,changeImpact:current?impact:null,tasteProfileEventExpected:true,...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{publicationMode:2}:{})};
  const versionKey=ENRICHMENT_KEY+'profile/versions/'+body.version+'.json';
  let saved=record;
  if(await env.BUCKET.put(versionKey,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}})===null){
@@ -702,6 +708,12 @@ async function linkLegacyRemovalRefs(env,{limit=LEGACY_LINK_PAGE,now=Date.now()}
 // first, so references that never resolve cannot starve later ones; `checkedBefore` skips references already checked
 // since that time (one ratings run visits each reference once).
 const REMOVAL_REF_ISSUES=['event_missing','film_not_in_event','event_unrated','event_identity'];
+function removalPublicationStamp(value){
+ const text=String(value??'');
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text))return text;
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text))return text.slice(0,19)+'.000Z';
+ return null;
+}
 async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBefore=null,onPlan=null}={}){
  const at=new Date(now).toISOString(),summary={written:0,resolved:0,waiting:0,mismatched:0,left:0};
  const queue=await loadJSON(env,REMOVAL_LOOKUP_KEY);
@@ -730,10 +742,20 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
      try{event=await writeEvent(env,next,item.eventKey,expected);summary.written++;}
      catch(error){
       if(error?.code==='event_missing')issue='event_missing';
-      else if(error?.code==='event_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
+      else if(error?.code==='event_identity'||error?.code==='event_publication_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:item.eventKey.startsWith('events/pub/')?'pub':'items'}));}catch{}}
       else throw error;
      }
-    }
+    }else if(String(item.eventKey).startsWith('events/pub/')){
+     const occurred=removalPublicationStamp(event?.at);
+     if(Number(event?.pub)!==2||!occurred||(row&&row.occurred_at!==occurred)){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
+     else if(!row){
+      try{await finishPublication(env,event);}
+      catch(error){
+       if(error?.code==='event_publication_identity'||error?.code==='event_identity'){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}}
+       else issue='event_missing';
+      }
+     }
+    }else if(Number(event?.pub)===2){issue='event_identity';try{console.log(JSON.stringify({event:'removal_event_identity',family:'items'}));}catch{}}
     if(!issue){
      const film=(event?.type==='watchlist'&&Array.isArray(event.removed)?event.removed:[]).find(value=>String(value?.id)===item.id);
      issue=!film?'film_not_in_event':removalRating(film)?null:'event_unrated';
@@ -1075,17 +1097,18 @@ async function auxRouteWrite(env,key,value){
  return {handled:true};
 }
 const auxJournalKey=event=>removalEventKey(event);
+function admitAuxEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
 // One delivery of an outbox row: the journal write (idempotent, keyed by the event id and the original `at`), then `delivered`, only after the journal answered. Three attempts, as before.
 async function auxFlushRow(env,aux,row){
  if(!row)return false;
  if(row.compacted||row.state==='delivered'||row.state==='superseded')return true;
  for(let attempt=0;attempt<3;attempt++){
-  try{await writeEvent(env,row.event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
+  try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
  return false;
 }
 async function auxPark(env,aux,kind,identity,event,runId){
- const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind,identity,event,journalKey:auxJournalKey(event),runId,...auxFence(env)});
+ const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind,identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId,...auxFence(env)});
  return out.row;
 }
 // The legacy record shape of a stop row (`{event, delivered, superseded}`): a settled row whose payload was compacted never rebuilds an Event, the run keeps its own.
@@ -1115,7 +1138,7 @@ async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
  try{
   const id=safeRequestId(requestId)||crypto.randomUUID();
   const event=skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()});
-  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity:id,event,journalKey:auxJournalKey(event),fence:'target'});
+  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
   if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
   return await auxFlushRow(env,aux,out.row);
  }catch{return false;}
@@ -1149,7 +1172,7 @@ async function recordRunStop(env,id,reason,fallback={}){
  const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
  // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
  // the run was not recovered by a successor meanwhile), so a run is never terminal without its durable outbox row. The journal delivery follows and is retried independently.
- record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event,journalKey:auxJournalKey(event),runId:id,writer:env?.[WRITER_OWNER]||null})};
+ record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null})};
  }
  run.status='partial';run.reason=record.event.reason;run.stopReason=record.event.reason;run.completedAt=record.event.at;run.event=record.event;run.counts={created:record.event.added,recalculated:record.event.updated,failed:record.event.failed,pending:(record.event.hotRemaining||0)+(record.event.coldRemaining||0)};
  if(fallback.callerFault&&!run.callerFault)run.callerFault=fallback.callerFault;
@@ -4439,7 +4462,7 @@ async function enrichmentComplete(env,body,requestId){
   // ADR 0194 decision 6: with the outbox in D1 the run's completion and its terminal Event's outbox row are ONE batch; an admission failure fails the completion (the caller repeats it) instead of being swallowed.
   const aux=isBatchV2Run(run)?await auxAuthority(env):null;
   if(aux){
-   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event,journalKey:auxJournalKey(event),runId:run.runId,writer:env?.[WRITER_OWNER]||null});
+   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,writer:env?.[WRITER_OWNER]||null});
    await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:admission.statements}},run);
    await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),admission.eventKey));
   }else{await savePredictionRun(env,run);if(isBatchV2Run(run))await parkAndFlushRunEvent(env,event,run.runId);else await writeEvent(env,event);}

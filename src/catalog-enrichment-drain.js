@@ -210,7 +210,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  if(!lease.acquired)return finish('lease_held');
  const tickId=runId;
  const handle=database(env);
- try{await handle.prepare("INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES (?,?,'started','{}') ON CONFLICT(tick_id) DO NOTHING").bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
+ try{const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const sql=mode===2?"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,pub_mode) VALUES (?,?,'started','{}',2) ON CONFLICT(tick_id) DO NOTHING":"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES (?,?,'started','{}') ON CONFLICT(tick_id) DO NOTHING";await handle.prepare(sql).bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
  // A NEW CODE VERSION is a repair event (ADR 0219 decision 7): a deploy is not a causal change the Worker can hook, so the first run of a new version makes every deferred repairable item runnable at once, whatever its old retry_at.
  try{
   const lease=(await repairGuard(handle,leaseId,generation,clock()));

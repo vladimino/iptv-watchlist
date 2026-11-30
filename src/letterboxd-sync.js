@@ -153,7 +153,7 @@ function fitPayload(payload) {
   if (JSON.stringify(slim).length <= PAYLOAD_CHARS) return slim;
   return {...slim, diary: null, removal: null, contractDropped: true};
 }
-export function slotEventPayloads(slot, {ratings, watchlist, closedAt}) {
+export function slotEventPayloads(slot, {ratings, watchlist, closedAt, pub = null}) {
   const at = closedAt;
   const ratingsAt = ratings?.at || at, watchlistAt = watchlist?.at || at;
   const rOutcome = ratings?.outcome || 'error', wOutcome = watchlist?.outcome || 'error';
@@ -169,6 +169,22 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt}) {
     ratings: {at: ratingsAt, payload: fitPayload({type: 'ratings', slot: slot.key, status: RATINGS_STATUS[rOutcome] || 'error', outcome: rOutcome, at: ratingsAt, ...contract, runId: contract.runId ?? slot.runId ?? null, counts: bounded(ratings?.counts ?? null), reason: (ratings?.reason || interruption?.reason) ? String(ratings?.reason || interruption.reason).slice(0, 60) : null})},
     watchlist: {at: watchlistAt, payload: fitPayload({type: 'watchlist', slot: slot.key, status: WATCHLIST_STATUS[wOutcome] || 'error', outcome: wOutcome, at: watchlistAt, snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, total: watchlist?.total ?? null, baseline: watchlist?.baseline === true, added, removed, addedCount, removedCount, reason: watchlist?.reason ? String(watchlist.reason).slice(0, 60) : null})}
   };
+}
+async function readSlotPub(env, slotKey) {
+  if (typeof readPublicationSchema !== 'function') return null;
+  const verdict = await readPublicationSchema(env);
+  if (verdict !== 'active') return null;
+  const db = dbOf(env);
+  if (!db) throw Object.assign(new Error('d1 unavailable'), {code: 'd1_unavailable'});
+  let mode;
+  try { mode = await db.prepare('SELECT pub_mode AS mode FROM letterboxd_slot WHERE slot_key = ?').bind(slotKey).first(); }
+  catch (error) { throw classifyStorage(error); }
+  if (!mode) throw Object.assign(new Error('slot missing'), {code: 'd1_unavailable'});
+  return Number(mode.mode) === 2 ? 2 : null;
+}
+function withSlotPub(payloads, pub) {
+  if (pub !== 2) return payloads;
+  return {ratings: {...payloads.ratings, payload: {...payloads.ratings.payload, pub: 2}}, watchlist: {...payloads.watchlist, payload: {...payloads.watchlist.payload, pub: 2}}};
 }
 
 // AIR-599 / ADR 0207 decision 4b: the slot record keeps the admission step's per-class counts (checked, transport-retained, not now, gone, definite, at the cap, `cap_refused`,
@@ -225,7 +241,8 @@ export function continuationGate(initial, facts, effects) {
 async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now}) {
   if (!TERMINAL.includes(status)) throw new Error('not terminal');
   const closedAt = iso(now);
-  const payloads = slotEventPayloads(slot, {ratings, watchlist, closedAt});
+  const slotPub = await readSlotPub(env, slot.key);
+  const payloads = withSlotPub(slotEventPayloads(slot, {ratings, watchlist, closedAt}), slotPub);
   const writeId = uuid();
   const db = dbOf(env);
   const statements = [];
@@ -247,6 +264,10 @@ async function putEvent(env, row) {
   if (!env?.BUCKET || typeof env.BUCKET.put !== 'function') return 'unavailable';
   const payload = JSON.parse(row.payload_json);
   const event = {id: row.event_key, ...payload};
+  if (Number(event.pub) === 2) {
+    if (typeof commitPublishedPayload !== 'function') return 'failed';
+    try { return await commitPublishedPayload(env, event); } catch { return 'failed'; }
+  }
   const saved = await env.BUCKET.put(eventObjectKey(row.at, row.event_key), JSON.stringify(event), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}});
   return saved === null ? 'exists' : 'written';
 }
@@ -280,7 +301,9 @@ export async function slotEventRef(env, slotKey, sourceRunId = null) {
   try { row = await first(env, "SELECT s.watchlist_at AS phase_at, e.at AS event_at FROM letterboxd_slot s LEFT JOIN letterboxd_slot_event e ON e.slot_key = s.slot_key AND e.type = 'watchlist' WHERE s.slot_key = ?", slotKey); } catch { return null; }
   const at = row?.event_at || row?.phase_at;
   if (!at || !Number.isFinite(Date.parse(at))) return null;
-  return {eventKey: eventObjectKey(at, slotEventKey(slotKey, 'watchlist')), sourceRunId, at};
+  const id = slotEventKey(slotKey, 'watchlist');
+  const pub = await readSlotPub(env, slotKey);
+  return {eventKey: pub === 2 ? 'events/pub/' + id + '.json' : eventObjectKey(at, id), sourceRunId, at};
 }
 
 // ---- the owner's mode switch (same three-step pattern as ADR 0090 decision 4) ---------------------------------------------
@@ -576,7 +599,11 @@ async function admit(env, {slotKey, series, epoch}) {
 }
 async function claimSlot(env, slot, mode, now) {
   const key = slot.key, writeId = uuid();
-  await batch(env, [fenceGuard(env, mode.epoch), dbOf(env).prepare("INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, updated_at, revision, write_id) VALUES (?, ?, 0, ?, ?, 'claimed', 'starting', 0, 0, ?, 1, ?) ON CONFLICT (slot_key) DO NOTHING")
+  const pubMode = typeof admittedPubMode === 'function' ? await admittedPubMode(env) : null;
+  const claimSql = pubMode === 2
+    ? "INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, updated_at, revision, write_id, pub_mode) VALUES (?, ?, 0, ?, ?, 'claimed', 'starting', 0, 0, ?, 1, ?, 2) ON CONFLICT (slot_key) DO NOTHING"
+    : "INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, updated_at, revision, write_id) VALUES (?, ?, 0, ?, ?, 'claimed', 'starting', 0, 0, ?, 1, ?) ON CONFLICT (slot_key) DO NOTHING";
+  await batch(env, [fenceGuard(env, mode.epoch), dbOf(env).prepare(claimSql)
     .bind(key, iso(slot.dueAt), slotInstanceId(key, 0), mode.epoch, iso(now), writeId)]);
   const after = await readSlot(env, key);
   return {claimed: after?.writeId === writeId, slot: after};

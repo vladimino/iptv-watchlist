@@ -24,6 +24,8 @@ const FEATURE_FLAGS=[
  // AIR-565 (ADR 0198, supersedes the flag of ADR 0191): retired. The Channel policy applies to every EPG scan unconditionally (filtered, or degraded when the snapshot is unusable); a set value, `off` included, selects nothing and cannot restore an unfiltered scan. Removing the Cloudflare binding is a separate owner operation, read back as absent
  {name:'EPG_CHANNEL_POLICY',modes:[],default:null,tokens:['off','on'],retired:true,effective:()=>null,note:'AIR-565: retired and inert. The Channel policy is always applied; a binding changes nothing. After the owner removes the binding, readback must show state=absent and retired=true'},
  {name:'MONITOR_TRANSPORT',modes:['webhook','telegram'],default:'webhook',tokens:['webhook','telegram'],effective:env=>{const value=env?.MONITOR_TRANSPORT;return value===undefined||value===null||value===''||value==='webhook'?'webhook':value==='telegram'?'telegram':'invalid';},note:'AIR-365: which channel the monitor delivers to. Absent or webhook is the generic JSON webhook; telegram is the Telegram Bot API; any other value is invalid and delivery fails closed. The Telegram bot token (a Worker secret) and chat id (a Worker variable) are not flags and are never registered or read out here'},
+ // AIR-716 / ADR 0230. Off until a separate activation GO. `on` admits new-mode events other than Discovery. An interval list in the same value (`on:` or `off:` plus hour ranges) is Discovery's mode and is not changed by flipping the bare flag. A value outside that grammar is invalid and writers fail closed.
+ {name:'EVENTS_PUBLICATION',modes:['off','on'],default:'off',tokens:['off','on'],effective:env=>{const value=env?.EVENTS_PUBLICATION;if(value===undefined||value===null||value===''||value==='off')return 'off';if(value==='on')return 'on';if(typeof publicationConfig!=='function')return 'invalid';try{return publicationConfig(env).admit?'on':'off';}catch{return 'invalid';}},note:'AIR-716: admission of new-mode Events other than Discovery. Absent or off keeps every new admission legacy. Discovery hour intervals, when present in the same value, stay in force while the flag is off. Deployment sets nothing'},
  // ADR 0183 (AIR-552), temporary: the read source of the view index. d1 derives the key set and the fields from D1 and never reads the raw R2 object; the raw writers are not behind it.
  {name:'VIEW_INDEX_SOURCE',modes:[],default:null,tokens:['r2','d1'],retired:true,effective:()=>null,note:'AIR-558: retired (ADR 0183 selector). The view index is always derived from D1 and the raw enrichment/view-index.json is neither read nor written; a set value changes nothing and r2 is no rollback. Removing the Cloudflare binding needs a separate owner approval, read back as absent'},
  // Retired: the code ignores the binding whatever it holds. Reported so a stale binding is visible.
@@ -50,6 +52,9 @@ function featureFlagRaw(flag,value){
  return literal?{raw:value,redacted:false,shape:null}:{raw:null,redacted:true,shape:{type:'string',length:value.length}};
 }
 function featureFlagIssue(flag,value){
+ if(flag.name==='EVENTS_PUBLICATION'&&typeof value==='string'&&value!=='off'&&value!=='on'&&typeof publicationConfig==='function'){
+  try{publicationConfig({EVENTS_PUBLICATION:value});return null;}catch{return 'unrecognized';}
+ }
  if(value===undefined)return null;
  if(typeof value!=='string')return 'not_string';
  if(flag.list){

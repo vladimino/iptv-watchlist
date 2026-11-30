@@ -1,7 +1,6 @@
-// AIR-714 / ADR 0230. The publication index and its schema probe. Not imported by the Worker bundle: until a later slice wires the
-// shared publication function, nothing in a request reads or writes these statements. A proven absence (version below 57, the
-// three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial, mis-shaped or unreadable is a
-// fault, never "absent".
+// AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the shared new-mode writer. A proven absence
+// (version below 57, the three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial,
+// mis-shaped or unreadable is a fault, never "absent". The admission flag defaults off: a record with no mode stays on the legacy key.
 export const PUBLICATION_SCHEMA_VERSION=57;
 export const PUBLICATION_TABLE='event_publication';
 export const PUB_MODE_TABLES=Object.freeze(['letterboxd_slot','canonical_producer_outcome','catalog_enrichment_tick']);
@@ -122,12 +121,142 @@ export const PUBLICATION_INSERT="INSERT INTO event_publication (id, type, occurr
 export const PUBLICATION_READBACK="SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE id=?";
 
 // The row read back is the only proof of publication. There is no caller clock: published_at is the database statement time.
+function publishedOccurred(value){
+ const text=String(value??'');
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text))return text;
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text))return text.slice(0,19)+'.000Z';
+ return null;
+}
+function publicationMatches(row,{id,type,occurredAt,payloadKey}){
+ const occurred=publishedOccurred(occurredAt);
+ return !!row&&String(row.id)===String(id)&&String(row.type)===String(type)&&row.payload_key===payloadKey&&row.occurred_at===occurred;
+}
+export async function readPublicationRow(env,id){
+ let row;
+ try{row=await env.DB.prepare(PUBLICATION_READBACK).bind(id).first();}
+ catch{throw publicationFault('event_publication_unavailable');}
+ return row??null;
+}
 export async function recordPublication(env,{id,type,occurredAt,payloadKey}){
  const occurred=[occurredAt,occurredAt,occurredAt,occurredAt,occurredAt,occurredAt,occurredAt];
  await env.DB.prepare(PUBLICATION_INSERT).bind(id,type,...occurred,payloadKey).run();
- const row=await env.DB.prepare(PUBLICATION_READBACK).bind(id).first();
+ const row=await readPublicationRow(env,id);
  if(!row)throw publicationFault('event_publication_not_read_back');
+ if(!publicationMatches(row,{id,type,occurredAt,payloadKey}))throw publicationFault('event_publication_identity');
  return row;
+}
+export function payloadAgrees(stored,event){
+ return !!stored&&String(stored.id)===String(event?.id)&&String(stored.type)===String(event?.type)&&Number(stored.pub)===2&&publishedOccurred(stored.at)!==null&&publishedOccurred(stored.at)===publishedOccurred(event?.at);
+}
+export async function publicationReady(env,event){
+ if(Number(event?.pub)!==2)return true;
+ const payloadKey=eventObjectKey(event);
+ if(!payloadKey)return false;
+ const row=await readPublicationRow(env,event.id);
+ return publicationMatches(row,{id:event.id,type:event.type,occurredAt:event.at,payloadKey});
+}
+// Decide before any put. A missing row with a matching payload is the pre-index recovery. A conflicting row or payload refuses and writes nothing.
+export async function acceptPublication(env,event,stored,{allowReplace=false,replaceIf=null}={}){
+ if(Number(event?.pub)!==2)return {action:'legacy'};
+ const payloadKey=eventObjectKey(event);
+ if(!payloadKey||!publishedOccurred(event?.at))throw publicationFault('event_publication_identity');
+ const row=env?.DB?await readPublicationRow(env,event.id):null;
+ if(stored){
+  const sameId=String(stored.id)===String(event.id)&&String(stored.type)===String(event.type)&&Number(stored.pub)===2;
+  if(!sameId||!publishedOccurred(stored.at))throw publicationFault('event_publication_identity');
+  if(row&&!publicationMatches(row,{id:stored.id,type:stored.type,occurredAt:stored.at,payloadKey}))throw publicationFault('event_publication_identity');
+  if(replaceIf&&replaceIf(stored))return {action:'replace',occurredAt:stored.at,payloadKey};
+  if(publishedOccurred(stored.at)!==publishedOccurred(event.at)&&event.type!=='discovery')throw publicationFault('event_publication_identity');
+  return {action:row?'exists':'index',occurredAt:stored.at,payloadKey};
+ }
+ if(row)throw publicationFault('event_publication_identity');
+ return {action:'create',occurredAt:event.at,payloadKey};
+}
+export async function commitPublishedPayload(env,event,{allowReplace=false,replaceIf=null}={}){
+ const key=eventObjectKey(event);
+ if(!key)throw publicationFault('event_publication_identity');
+ const object=await env.BUCKET.get(key);
+ let stored=null;
+ if(object){try{stored=await object.json();}catch{throw publicationFault('event_payload_unreadable');}}
+ const decision=await acceptPublication(env,event,stored,{allowReplace,replaceIf});
+ if(decision.action==='exists')return 'exists';
+ if(decision.action==='index'){await recordPublication(env,{id:String(stored.id),type:String(stored.type),occurredAt:stored.at,payloadKey:key});return 'exists';}
+ if(decision.action==='replace'){
+  const next={...event,at:stored.at,pub:2};
+  const replaced=await env.BUCKET.put(key,JSON.stringify(next),{httpMetadata:{contentType:'application/json'},onlyIf:{etagMatches:object.etag}});
+  if(replaced===null)throw publicationFault('event_publication_identity');
+  await recordPublication(env,{id:String(stored.id),type:String(stored.type),occurredAt:stored.at,payloadKey:key});
+  return 'written';
+ }
+ const saved=await env.BUCKET.put(key,JSON.stringify({...event,pub:2}),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
+ if(saved===null)throw publicationFault('event_publication_identity');
+ await recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey:key});
+ return 'written';
+}
+
+// AIR-716. `EVENTS_PUBLICATION` admits every type except Discovery. Discovery's mode is the append-only hour-interval list in the
+// same value (`on:YYYYMMDDTHH-YYYYMMDDTHH,YYYYMMDDTHH-` or `off:` with the same list). Absent, empty and `off` admit nothing.
+// A value that is not that grammar throws: callers fail closed and do not guess a key family.
+const HOUR_KEY=/^\d{8}T\d{2}$/;
+export function publicationConfig(env){
+ const raw=env?.EVENTS_PUBLICATION;
+ if(raw===undefined||raw===null||raw===''||raw==='off')return {admit:false,intervals:[]};
+ if(raw==='on')return {admit:true,intervals:[]};
+ if(typeof raw!=='string')throw publicationFault('event_publication_config_invalid');
+ const head=/^(on|off):(.*)$/.exec(raw);
+ if(!head||!head[2])throw publicationFault('event_publication_config_invalid');
+ const intervals=[];
+ for(const part of head[2].split(',')){
+  const match=/^(\d{8}T\d{2})-(\d{8}T\d{2})?$/.exec(part);
+  if(!match||!HOUR_KEY.test(match[1])||(match[2]&&!HOUR_KEY.test(match[2])))throw publicationFault('event_publication_config_invalid');
+  const from=match[1],until=match[2]||null;
+  if(until&&until<=from)throw publicationFault('event_publication_config_invalid');
+  const previous=intervals[intervals.length-1];
+  if(previous&&(previous.until==null||from<previous.until))throw publicationFault('event_publication_config_invalid');
+  intervals.push({from,until});
+ }
+ return {admit:head[1]==='on',intervals};
+}
+export function publicationAdmits(env){return publicationConfig(env).admit;}
+export async function admittedPubMode(env){
+ if(!publicationAdmits(env))return null;
+ const schema=await readPublicationSchema(env);
+ return schema==='active'?2:null;
+}
+export function legacyEventKey(event){
+ const at=Date.parse(event?.at);
+ if(!event?.id||!Number.isFinite(at))return null;
+ return 'events/items/'+String(9999999999999-at).padStart(13,'0')+'-'+event.id+'.json';
+}
+export function eventObjectKey(event){
+ if(Number(event?.pub)===2){
+  const id=String(event.id||'');
+  if(!/^[\w.:-]{1,120}$/.test(id))return null;
+  return 'events/pub/'+id+'.json';
+ }
+ return legacyEventKey(event);
+}
+export function discoveryHourKey(event){
+ const match=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(String(event?.id||''));
+ return match?match[1]:null;
+}
+export function discoveryNewMode(env,event){
+ const hour=discoveryHourKey(event);
+ if(!hour)return false;
+ return publicationConfig(env).intervals.some(interval=>hour>=interval.from&&(interval.until==null||hour<interval.until));
+}
+export async function indexPublishedEvent(env,event){
+ if(Number(event?.pub)!==2)return null;
+ const payloadKey=eventObjectKey(event);
+ if(!payloadKey)throw publicationFault('event_publication_identity');
+ if(env?.BUCKET){
+  const object=await env.BUCKET.get(payloadKey);
+  if(!object)throw publicationFault('event_publication_identity');
+  let stored;try{stored=await object.json();}catch{throw publicationFault('event_payload_unreadable');}
+  if(!payloadAgrees(stored,event))throw publicationFault('event_publication_identity');
+  return recordPublication(env,{id:String(stored.id),type:String(stored.type),occurredAt:stored.at,payloadKey});
+ }
+ return recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey});
 }
 
 // AIR-715 / ADR 0230 decisions 4, 7 and 8. The merged read. Writers do not call this. A proven absence returns null so the caller keeps the
@@ -252,7 +381,7 @@ export async function readRemovalPublicationRow(env,id){
  try{verdict=await readPublicationSchema(env);}catch{return {unreadable:true};}
  if(verdict!=='active')return null;
  try{
-  const result=await env.DB.prepare('SELECT id, type, payload_key FROM event_publication WHERE id=?').bind(id).all();
+  const result=await env.DB.prepare('SELECT id, type, occurred_at, payload_key FROM event_publication WHERE id=?').bind(id).all();
   if(!result||result.success===false||result.error||!Array.isArray(result.results))return {unreadable:true};
   return result.results[0]||null;
  }catch{return {unreadable:true};}

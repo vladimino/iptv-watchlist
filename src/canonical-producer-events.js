@@ -46,7 +46,7 @@ export function outcomeId(programmeRunId,outcome,n){
  if((!PRODUCER_EVENT_OUTCOMES.includes(outcome)&&outcome!=='repaired')||!Number.isInteger(n)||n<0)return null;
  return 'canonical_producer-'+programmeToken(programmeRunId)+(outcome==='passed'?'-g'+n+'-passed':'-e'+n+'-'+outcome);
 }
-export function producerEventKey(event){return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
+export function producerEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
 
 // Eligibility for an automatic restart AT THE STOP (ADR 0208 decision 3): the class `recoverChain` restarts, within its attempt cap and its streak window as they
 // stand at the stop. It is a property of the stop, never a promise: when the reconcile later holds it, a separate `held` outcome says so.
@@ -81,10 +81,12 @@ const SELECT_PART="SELECT ?,c.programme_run_id,c.input_generation,?,c.owner_epoc
 // A `passed` row also REQUIRES the passed run of that (P, g) (pass state `passed`, its applied claim equal to its source generation, a completion time): without
 // it the insert selects no row and the batch's `changes()=1` fails it. The LEFT JOIN with NULL counters is for stops, never a proof of a pass.
 const PASSED_RUN="r.pass_state='passed' AND r.applied_generation=r.source_generation AND r.completed_at IS NOT NULL";
-export function outcomeInsert({id,outcome,at,recovery=null,priorState=null,programmeRunId,epoch,state,revision=null,extra=null}){
+export function outcomeInsert({id,outcome,at,recovery=null,priorState=null,programmeRunId,epoch,state,revision=null,extra=null,pubMode=null}){
  if(!id||!PRODUCER_EVENT_OUTCOMES.includes(outcome)||!isTime(at))throw outcomeError('film_person_invalid');
  const where=' WHERE c.programme_run_id=? AND c.owner_epoch=? AND c.owner_state=?'+(revision===null?'':' AND c.revision=?')+(outcome==='passed'?' AND '+PASSED_RUN:'')+(extra?' AND '+extra.sql:'');
- return ['INSERT INTO canonical_producer_outcome ('+COLUMNS+') '+SELECT_PART+where,
+ const columns=COLUMNS+(pubMode===2?',pub_mode':'');
+ const select=pubMode===2?SELECT_PART.replace(' FROM canonical_producer_chain',' ,2 FROM canonical_producer_chain'):SELECT_PART;
+ return ['INSERT INTO canonical_producer_outcome ('+columns+') '+select+where,
   [id,outcome,outcome,at,outcome,outcome,outcome,recovery,priorState,at,at,programmeRunId,epoch,state,...(revision===null?[]:[revision]),...(extra?extra.params:[])]];
 }
 
@@ -150,6 +152,7 @@ export function outcomeEvent(row){
   chain:{epoch:count(row.owner_epoch),handoffs:count(row.handoff_count),takeovers:count(row.takeover_count),relaunches:count(row.relaunch_count),
    reopens:count(row.reopen_count),rebases:count(row.rebase_count),recoveryAttempts:count(row.recovery_attempts)},
   ...(row.outcome==='repaired'?{recoveredSources:count(row.n_recovered_sources),recoveredFilms:count(row.n_recovered_films),remainingSources:count(row.n_remaining_sources),remainingChildBlocked:count(row.n_remaining_child_blocked),coverageOpen:count(row.n_coverage_open)}:{}),
+  ...(Number(row.pub_mode)===2?{pub:2}:{}),
  };
 }
 
@@ -158,11 +161,13 @@ export function outcomeEvent(row){
 // the key counts as delivered), then marked `delivered` by a compare-and-swap on `attempts`. A failed put moves the row one hour back (attempts + 1), so a row that
 // keeps failing cannot starve the others. A pending row is never evicted; no row is ever deleted. R2 never blocks the Producer: nothing here is on a Producer path.
 async function putEvent(env,event){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
  for(let attempt=0;attempt<OUTCOME_PUT_TRIES;attempt++){
   try{
    await env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
-   return true;
-  }catch{/* one more try, then the next tick */}
+  }catch{continue;}
+  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await indexPublishedEvent(env,event);}catch{continue;}}
+  return true;
  }
  return false;
 }
