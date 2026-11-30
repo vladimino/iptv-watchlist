@@ -43,7 +43,8 @@ assert.deepEqual(otherAlias.shows,[{channelId:'c9',channel:'Nine',start:50,end:8
 const disagreed=applyProvedFacts(page(),embedAggregate(found({
  predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,tasteProfileVersion:3,fingerprintHash:'f',display:{...sameDisplay}},{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:9,fingerprintHash:'g',display:{...sameDisplay,probability4Plus:0.1}}]},
 })),{profile:{version:1},freshness:{indexed:()=>false,verdictOf:()=>({outcome:'stale',reason:'profile'})}});
-assert.equal(Object.hasOwn(disagreed,'prediction'),false,'the same rating with a different display is not the first alias');
+assert.equal(disagreed.predictionUnknown,true,'the same rating with a different display is not the first alias');
+assert.equal(Object.hasOwn(disagreed,'prediction'),false);
 
 const stale=applyProvedFacts(page(),embedAggregate(found({
  predictions:{status:'present',current:[{storageId:'tmdb_7',predictedRating:4.2,tasteProfileVersion:3,fingerprintHash:'f',display:sameDisplay}]},
@@ -71,7 +72,8 @@ for(const verdict of ['retired','conflict','absent','unavailable']){
  assert.equal(withheld.title,'Kept');
 }
 const failed=withholdUnproved(page());
-assert.equal(failed.factsUnproved,true);
+assert.equal(failed.predictionUnknown,true);
+assert.equal(failed.ratingUnknown,true);
 assert.equal(Object.hasOwn(failed,'prediction'),false);
 
 const clash=applyProvedFacts(page(),embedAggregate(found({predictions:{status:'conflict',current:[{storageId:'l5',predictedRating:3},{storageId:'tmdb_7',predictedRating:4}]}})));

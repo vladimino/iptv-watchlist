@@ -745,9 +745,13 @@ async function catalogFilmRoute(env,tmdbId){
     aggregateActive=true;
    }
   }catch(error){
-   const message=String(error?.message||error?.cause?.message||'');
-   if(!/no such table|no such column/i.test(message))aggregateFailed=true;
-   else aggregateFailed=true;
+   let current=error;
+   let schemaMissing=false;
+   for(let depth=0;depth<6&&current;depth++){
+    if(/no such table|no such column/i.test(String(current.message||''))){schemaMissing=true;break;}
+    current=current.cause;
+   }
+   if(!schemaMissing)aggregateFailed=true;
   }
  }
  let facts;

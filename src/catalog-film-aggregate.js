@@ -19,11 +19,12 @@ export function embedAggregate(body){
 function withholdPersonal(next){
  delete next.watched;
  delete next.actualRating;
- next.factsUnproved=true;
+ next.watchedUnknown=true;
+ next.ratingUnknown=true;
 }
 function withholdPrediction(next){
  delete next.prediction;
- next.factsUnproved=true;
+ next.predictionUnknown=true;
 }
 function withholdShows(next){
  delete next.shows;
@@ -32,7 +33,6 @@ function withholdShows(next){
  delete next.nextStart;
  delete next.availability;
  next.showsUnknown=true;
- next.factsUnproved=true;
 }
 
 function displaySignature(pointer){
@@ -95,11 +95,11 @@ export function applyProvedFacts(page,embedded,options={}){
  else{
   const watched=personal.fields.watched;
   if(watched?.status==='present'&&(watched.value===true||watched.value===false))next.watched=watched.value;
-  else {delete next.watched;next.factsUnproved=true;}
+  else {delete next.watched;next.watchedUnknown=true;}
   const rating=personal.fields.rating;
   if(rating?.status==='present'&&typeof rating.value==='number')next.actualRating=rating.value;
   else if(rating?.status==='absent')next.actualRating=null;
-  else {delete next.actualRating;next.factsUnproved=true;}
+  else {delete next.actualRating;next.ratingUnknown=true;}
  }
  const predictions=embedded.predictions;
  if(predictions?.status==='absent')next.prediction=null;

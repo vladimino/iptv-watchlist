@@ -1,7 +1,6 @@
 // AIR-649: the built Worker leaves the public film page on the legacy read until the test seam is on.
 // With the seam on, a seeded canonical Film is read through the readiness composition and an unproved fact is not the legacy negative.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {buildFilmWorld,loadBundle} from './get-write-audit-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 
@@ -45,9 +44,10 @@ assert.deepEqual(on.body.film.actors,[{id:'actor/a5',name:'Актёр'}]);
 assert.equal(on.body.programmeRunId,'run-1');
 assert.equal(on.body.film.shows.length,1);
 assert.equal(on.body.film.shows[0].channelId,'c9');
-assert.equal(Object.hasOwn(on.body.film,'prediction'),false,'two aliases with the same rating and different displays are not one forecast');
+assert.equal(on.body.film.predictionUnknown,true);
 assert.equal(on.body.aggregate.predictions.current.length,2);
-assert.notEqual(JSON.stringify(on.body.aggregate.predictions.current[0].display),JSON.stringify(on.body.aggregate.predictions.current[1].display));
+assert.notEqual(on.body.aggregate.predictions.current[0].display.probability4Plus,on.body.aggregate.predictions.current[1].display.probability4Plus);
+assert.equal(Object.hasOwn(on.body.film,'prediction'),false,'two aliases with the same rating and different displays are not one forecast');
 
 const retired=await get('8');
 assert.deepEqual([retired.status,retired.body.status],[410,'retired']);
@@ -67,11 +67,18 @@ globalThis.catalogFilmAggregateConsumer=true;
 const below=await bundle.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/5'),{DB:closedDb,BUCKET:env.BUCKET},{waitUntil(){}});
 const belowBody=await below.json();
 assert.equal(belowBody.aggregate,undefined,'seam on, Film/Person not open: the legacy answer, not an aggregate page');
-assert.notEqual(belowBody.film?.factsUnproved,true);
+assert.notEqual(belowBody.film?.predictionUnknown,true);
 
-const route=fs.readFileSync('src/worker.js','utf8');
-const block=route.slice(route.indexOf('const aggregateSeam'),route.indexOf('let responseRunId'));
-assert.ok(block.includes('no such table')&&block.indexOf('no such table')<block.indexOf('if(!aggregateActive)'),'a missing aggregate schema does not skip the legacy prediction and ratings reads');
+let markerReads=0;
+const schemaDb=d1Standin(world.dbFile,{onQuery(text){if(String(text).includes('AS marker_rows')&&++markerReads===11)throw new Error('no such table: film_aggregate_schema');}});
+globalThis.catalogFilmAggregateConsumer=true;
+const missedResponse=await bundle.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/5'),{DB:schemaDb,BUCKET:env.BUCKET},{waitUntil(){}});
+const missed=await missedResponse.json();
+assert.equal(missedResponse.status,200,'missing aggregate schema stays a film page: '+JSON.stringify(missed).slice(0,400));
+assert.equal(missed.aggregate,undefined,'a missing aggregate schema does not embed a failed read');
+assert.notEqual(missed.film?.predictionUnknown,true,'legacy forecast is kept when the aggregate schema is absent');
+assert.deepEqual(missed.film.directors,[{id:'director/d5',name:'Режиссёр'}]);
+assert.deepEqual(missed.film.actors,[{id:'actor/a5',name:'Актёр'}]);
 
 globalThis.catalogFilmAggregateConsumer=false;
 console.log('catalog-film-aggregate-route: inert by default; seam-on projects shows and keeps both credit roles; below open and a missing schema stay on the legacy page');
