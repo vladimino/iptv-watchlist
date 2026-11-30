@@ -1,4 +1,4 @@
-// AIR-709 / ADR 0228 decision 17: inert migration 0059. Offline sqlite only. Nothing here is applied to production.
+// AIR-709 / ADR 0228 decision 17: inert migration 0060. Offline sqlite only. Nothing here is applied to production.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +9,8 @@ import {d1Standin} from './d1-standin.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air709-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const M59=fs.readFileSync('migrations/0059_canonical_producer_repair_outcome.sql','utf8');
-assert.equal(names.at(-1),'0059_canonical_producer_repair_outcome.sql');
+const M60=fs.readFileSync('migrations/0060_canonical_producer_repair_outcome.sql','utf8');
+assert.equal(names[names.indexOf('0060_canonical_producer_repair_outcome.sql')-1],'0059_watchlist_discovery_ack.sql','0060 follows the acknowledgement migration, and is not assumed to be the last file');
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const trySql=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
@@ -19,11 +19,13 @@ const AT='2026-11-25T08:00:00.000Z';
 const H='a'.repeat(64);
 const v57=path.join(root,'v57.sqlite');
 sqlite(v57,chain('0057_event_publication.sql'));
-assert.notEqual(trySql(v57,M59).status,0,'version 57 is refused');
-assert.equal(rows(v57,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name='canonical_producer_outcome_v59'")[0].n,0);
+assert.notEqual(trySql(v57,M60).status,0,'version 57 is refused');
+assert.equal(rows(v57,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name='canonical_producer_outcome_v60'")[0].n,0);
 
-const base=path.join(root,'v58.sqlite');
-sqlite(base,chain('0058_watchlist_discovery_handoff.sql'));
+const base=path.join(root,'v59.sqlite');
+sqlite(base,chain('0059_watchlist_discovery_ack.sql'));
+assert.equal(rows(base,'SELECT version FROM schema_contract WHERE id=1')[0].version,59);
+assert.equal(rows(base,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_ack'")[0].n,1);
 sqlite(base,`
 UPDATE film_person_baseline SET state='loading', reference='t' WHERE id=1;
 UPDATE film_person_baseline SET state='verified' WHERE id=1;
@@ -54,23 +56,26 @@ const beforeOut=rows(base,'SELECT * FROM canonical_producer_outcome ORDER BY id'
 const beforeUnit=rows(base,'SELECT * FROM canonical_producer_unit_result ORDER BY unit_id').map(dropNew);
 const injected=path.join(root,'injected.sqlite');
 fs.copyFileSync(base,injected);
-const broken=trySql(injected,'BEGIN;\n'+M59+"\nINSERT INTO schema_contract (id, version, note) VALUES (0, 0, 'boom');\nCOMMIT;");
+const broken=trySql(injected,'BEGIN;\n'+M60+"\nINSERT INTO schema_contract (id, version, note) VALUES (0, 0, 'boom');\nCOMMIT;");
 assert.notEqual(broken.status,0,'an injected failure aborts the migration batch');
-assert.equal(rows(injected,'SELECT version FROM schema_contract WHERE id=1')[0].version,58,'the failed migration batch leaves schema 58');
+assert.equal(rows(injected,'SELECT version FROM schema_contract WHERE id=1')[0].version,59,'the failed migration batch leaves schema 59');
+assert.equal(rows(injected,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_ack'")[0].n,1,'the failed batch leaves the predecessor acknowledgement');
 assert.equal(rows(injected,"SELECT COUNT(*) AS n FROM pragma_table_info('canonical_producer_unit_result') WHERE name='repair_outcome_id'")[0].n,0,'the failed batch adds no column');
-sqlite(base,M59);
-assert.equal(rows(base,'SELECT version FROM schema_contract WHERE id=1')[0].version,59);
+sqlite(base,M60);
+assert.equal(rows(base,'SELECT version FROM schema_contract WHERE id=1')[0].version,60);
+assert.equal(rows(base,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack")[0].n,0,'the acknowledgement stays empty');
+assert.equal(rows(base,"SELECT COUNT(*) AS n FROM watchlist_discovery_watermark")[0].n,0,'the watermark stays empty');
 assert.deepEqual(rows(base,'SELECT * FROM canonical_producer_outcome ORDER BY id').map(dropNew),beforeOut,'every historical outcome column, including pub_mode and delivery, is unchanged');
 assert.ok(rows(base,'SELECT * FROM canonical_producer_outcome').every(row=>row.n_recovered_sources===null&&row.n_recovered_films===null&&row.n_remaining_sources===null&&row.n_remaining_child_blocked===null&&row.n_coverage_open===null));
 assert.equal(rows(base,"SELECT pub_mode FROM canonical_producer_outcome WHERE id='canonical_producer-runp-e1-stopped'")[0].pub_mode,2);
 assert.deepEqual(rows(base,'SELECT * FROM canonical_producer_unit_result ORDER BY unit_id').map(dropNew),beforeUnit);
 assert.ok(rows(base,'SELECT resolved_target, repair_outcome_id FROM canonical_producer_unit_result').every(row=>row.resolved_target===null&&row.repair_outcome_id===null));
 assert.equal(rows(base,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name='canonical_producer_outcome_pending'")[0].n,1);
-for(const name of ['canonical_producer_outcome_no_delete','canonical_producer_outcome_immutable','canonical_producer_outcome_delivery','pub_mode_frozen_producer_outcome','canonical_producer_unit_result_transition']){
+for(const name of ['canonical_producer_outcome_no_delete','canonical_producer_outcome_immutable','canonical_producer_outcome_delivery','pub_mode_frozen_producer_outcome','canonical_producer_unit_result_transition','canonical_producer_unit_result_repair_insert','canonical_producer_unit_result_repair_live']){
  assert.equal(rows(base,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name='"+name+"'")[0].n,1,name);
 }
-assert.notEqual(trySql(base,M59).status,0,'a second apply is refused');
-assert.equal(rows(base,'SELECT version FROM schema_contract WHERE id=1')[0].version,59);
+assert.notEqual(trySql(base,M60).status,0,'a second apply is refused');
+assert.equal(rows(base,'SELECT version FROM schema_contract WHERE id=1')[0].version,60);
 
 const bad=trySql(base,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at) VALUES ('canonical_producer-runp-e4-repaired','run-p',10,'repaired',4,'"+AT+"',0,'pending',0,'"+AT+"','"+AT+"')");
 assert.notEqual(bad.status,0,'repaired without the five counters is refused');
@@ -91,6 +96,11 @@ sqlite(base,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_g
 assert.match(trySql(base,mark('canonical_producer-other-e4-repaired')).stderr,/canonical_producer_result_terminal/,'another programme is refused');
 assert.match(trySql(base,mark('canonical_producer-runp-e9-repaired')).stderr,/canonical_producer_result_terminal/,'another generation is refused');
 assert.match(trySql(base,"UPDATE canonical_producer_unit_result SET repair_outcome_id='canonical_producer-runp-e4-repaired' WHERE unit_id='src-2'").stderr,/canonical_producer_result_terminal/,'a superseded row stays terminal');
+const rolled=path.join(root,'rolled.sqlite');
+fs.copyFileSync(base,rolled);
+const markerBatch=trySql(rolled,"BEGIN;\n"+mark('canonical_producer-runp-e4-repaired')+";\nINSERT INTO schema_contract (id,version,note) VALUES (0,0,'boom');\nCOMMIT;");
+assert.notEqual(markerBatch.status,0,'a failed marker batch aborts');
+assert.equal(rows(rolled,"SELECT repair_outcome_id FROM canonical_producer_unit_result WHERE unit_id='src-1'")[0].repair_outcome_id,null,'the failed marker batch leaves the marker unset');
 sqlite(base,mark('canonical_producer-runp-e4-repaired'));
 assert.equal(rows(base,"SELECT repair_outcome_id FROM canonical_producer_unit_result WHERE unit_id='src-1'")[0].repair_outcome_id,'canonical_producer-runp-e4-repaired');
 assert.match(trySql(base,mark('canonical_producer-runp-e4-repaired')).stderr,/canonical_producer_result_terminal/,'the marker is write-once');
@@ -110,4 +120,4 @@ assert.equal(repairedEvent.recoveredSources,1);
 assert.equal(repairedEvent.coverageOpen,2);
 assert.equal(await readOutcomeSchema({DB:d1Standin(freshOld)}),'active');
 assert.equal(await readOutcomeSchema({DB:d1Standin(base)}),'active');
-console.log('migration-0059-repair-outcome: historical rows survive, the new checks and the write-once marker hold, and the reader floor accepts both schemas');
+console.log('migration-0060-repair-outcome: historical rows survive, the new checks and the write-once marker hold, and the reader floor accepts both schemas');

@@ -1,9 +1,9 @@
--- Schema v59: the repair outcome of ADR 0228 decision 17 (AIR-709, Stage M).
+-- Schema v60: the repair outcome of ADR 0228 decision 17 (AIR-709, Stage M).
 -- INERT. A deploy does not apply this file. Applying it to production D1 is AIR-710, a separate owner GO.
 -- Nothing is backfilled, no row is deleted, and no flag, queue or writer is added. The file follows a complete
--- version 58 and refuses anything else before it creates an object: the first statement inserts id 0, which
--- CHECK (id = 1) forbids, so the file aborts (a second apply included). The version becomes 59 and never goes down.
--- If another change takes 59 first, this file is renumbered at merge.
+-- version 59 (0059 watchlist_discovery_ack and watchlist_discovery_watermark included) and refuses anything else
+-- before it creates an object: the first statement inserts id 0, which CHECK (id = 1) forbids, so the file aborts
+-- (a second apply included). The version becomes 60 and never goes down.
 -- SQLite cannot extend a CHECK, so canonical_producer_outcome is rebuilt. Existing rows are copied with the five
 -- new counters NULL. pub_mode from 0057 is copied. The pending index and the 0038/0057 triggers are recreated;
 -- the immutable trigger also freezes the five counters. The unit-result table gains two nullable columns by
@@ -14,7 +14,7 @@ INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 58)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 59)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_producer_outcome' AND sql LIKE '%pub_mode%' AND sql NOT LIKE '%repaired%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'canonical_producer_outcome_pending')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'canonical_producer_outcome_immutable' AND sql NOT LIKE '%n_recovered_sources%')
@@ -23,10 +23,14 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'canonical_producer_unit_result_transition' AND sql NOT LIKE '%repair_outcome_id%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watchlist_discovery_wake')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'canonical_producer_outcome_v59')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watchlist_discovery_ack')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watchlist_discovery_watermark')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'watchlist_discovery_ack_no_delete')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'watchlist_discovery_watermark_no_delete')
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'canonical_producer_outcome_v60')
 );
 
-CREATE TABLE canonical_producer_outcome_v59 (
+CREATE TABLE canonical_producer_outcome_v60 (
  id TEXT NOT NULL CHECK (length(id) BETWEEN 24 AND 160 AND id GLOB 'canonical_producer-*' AND id NOT GLOB '*[^a-z0-9_-]*'),
  programme_run_id TEXT NOT NULL CHECK (length(programme_run_id) BETWEEN 1 AND 160),
  input_generation INTEGER NOT NULL CHECK (input_generation >= 0),
@@ -74,7 +78,7 @@ CREATE TABLE canonical_producer_outcome_v59 (
  )
 ) STRICT;
 
-INSERT INTO canonical_producer_outcome_v59 (
+INSERT INTO canonical_producer_outcome_v60 (
  id, programme_run_id, input_generation, outcome, owner_epoch, at, run_recorded, pass_no, unit_count, n_applied, n_noop, n_kept, n_failed,
  open_at_completion, run_created_at, stopped_by, recovery_class, recovery, prior_state, handoff_count, takeover_count, relaunch_count,
  reopen_count, rebase_count, recovery_attempts, state, attempts, next_attempt_at, delivered_at, created_at, pub_mode,
@@ -88,7 +92,7 @@ SELECT
 FROM canonical_producer_outcome;
 
 DROP TABLE canonical_producer_outcome;
-ALTER TABLE canonical_producer_outcome_v59 RENAME TO canonical_producer_outcome;
+ALTER TABLE canonical_producer_outcome_v60 RENAME TO canonical_producer_outcome;
 
 CREATE INDEX canonical_producer_outcome_pending ON canonical_producer_outcome (next_attempt_at, at, id) WHERE state = 'pending';
 
@@ -217,6 +221,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 59,
-    note = 'Schema v59: repaired outcome and the write-once repair marker. No backfill. Follows a complete version 58.'
-WHERE id = 1 AND version = 58;
+SET version = 60,
+    note = 'Schema v60: repaired outcome and the write-once repair marker. No backfill. Follows a complete version 59.'
+WHERE id = 1 AND version = 59;

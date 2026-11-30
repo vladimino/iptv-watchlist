@@ -811,7 +811,7 @@ for(const [label,setup,expected] of [
 {
  const {readProducerMonitorFacts}=await import('../src/canonical-producer-workflow.js');
  const beforeRepair=path.join(root,'before-0059.sqlite');
- sqlite(beforeRepair,chainFiles.filter(name=>name<'0059_canonical_producer_repair_outcome.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
  const file=path.join(root,'monitor-floor.sqlite');
  fs.copyFileSync(beforeRepair,file);
  assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-p',generation=10 WHERE id=1").status,0);
@@ -852,12 +852,12 @@ for(const [label,setup,expected] of [
  const closed=await readProducerMonitorFacts({DB:d1Standin(prepared,{onQuery:async text=>{none.push(text);}})});
  assert.equal(closed.ready,false);
  assert.equal(none.length,1);
- // After 0059 the same read is still three statements, or four with the prior lookup, and the film counts ride inside the run statement.
+ // After 0060 the same read is still three statements, or four with the prior lookup, and the film counts ride inside the run statement.
  const fp='a'.repeat(64);
  const migratedFile=database();
  const migratedSeen=[];
  const migratedEnv={DB:d1Standin(migratedFile,{onQuery:async text=>{migratedSeen.push(text);}})};
- assert.equal(Number(one(migratedFile,"SELECT COUNT(*) FROM pragma_table_info('canonical_producer_unit_result') WHERE name='repair_outcome_id'")),1,'0059 is applied on the head chain');
+ assert.equal(Number(one(migratedFile,"SELECT COUNT(*) FROM pragma_table_info('canonical_producer_unit_result') WHERE name='repair_outcome_id'")),1,'0060 is applied on the head chain');
  assert.equal(sqlite(migratedFile,"INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) VALUES ('epg','epg:run-p:10','run-p:10',1,1,'"+fp+"',0,'passing',2,1,'"+AT+"','"+AT+"'),('epg','epg:run-old','run-old',1,1,'"+('b'.repeat(64))+"',0,'passing',2,1,'"+AT+"','"+AT+"');").status,0);
  const dig='c'.repeat(64);
  assert.equal(sqlite(migratedFile,"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at,resolved_target) VALUES ('epg','epg:run-p:10',1,'film_identity','src-a','"+dig+"','"+dig+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9'),('epg','epg:run-p:10',1,'film_identity','src-b','"+('d'.repeat(64))+"','"+('d'.repeat(64))+"','open','unit',NULL,'producer_identity_ambiguous',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:9'),('epg','epg:run-old',1,'film_identity','src-old','"+('e'.repeat(64))+"','"+('e'.repeat(64))+"','open','unit',NULL,'producer_identity_redirect_chain',1,NULL,'"+AT+"',NULL,'"+AT+"','"+AT+"',NULL,'film:tmdb:8');").status,0);
