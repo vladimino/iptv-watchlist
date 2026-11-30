@@ -75,64 +75,82 @@ assert.notEqual(run(seeded,"UPDATE catalog_enrichment_tick SET emission='member'
 exec(seeded,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,emission) VALUES ('tick-member','"+AT+"','finished','{}','member');");
 assert.notEqual(run(seeded,"UPDATE catalog_enrichment_tick SET emission=NULL WHERE tick_id='tick-member';").status,0);
 
-exec(seeded,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='catalog_enrichment';");
-assert.equal(run(seeded,"UPDATE projection_run SET lease_id='lease-2', lease_until='"+AT+"', started_at='"+AT+"', attempt_gen=COALESCE(attempt_gen,0)+1 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL AND (lease_id IS NULL OR lease_until<='"+AT+"') RETURNING attempt_gen;").status,0);
-assert.equal(sql(seeded,"SELECT lease_id,attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].lease_id,null,'gate off takes no lease and no generation');
+assert.equal(Episode.episodeSchemaVerdict({contract_rows:1,version_type:'integer',version:58,reserved:0,lease_sql:null,tick_sql:null}),'invalid','a missing predecessor is not absence');
+assert.equal(Episode.episodeGateActive({reporting_baseline_gen:0,last_closed_gen:0,attempt_gen:null}),true,'a zero baseline before any generation is the initial gate');
+assert.equal(Episode.episodeGateActive({reporting_baseline_gen:0,last_closed_gen:2,attempt_gen:1}),false,'a close ahead of the taken generations is not an active gate');
+
+const bind=statements=>env.DB.batch(statements.map(([text,params])=>env.DB.prepare(text).bind(...params)));
+const acquired=async(leaseId,until,now)=>{
+ const out=await bind(Episode.episodeAcquireBatch(leaseId,until,now));
+ const row=out[1].results[0];
+ return {changed:Number(row.changed),attempt:row.attempt_gen==null?null:Number(row.attempt_gen)};
+};
+assert.deepEqual(await acquired('lease-0002',AT,AT),{changed:0,attempt:null},'gate off allocates nothing');
 
 exec(seeded,"UPDATE projection_run SET reporting_baseline_gen=0, last_closed_gen=0 WHERE projection='catalog_enrichment';");
 assert.deepEqual(await Episode.readEpisodeSchema(env),{verdict:'ready',gateActive:true});
 assert.notEqual(run(seeded,"UPDATE projection_run SET reporting_baseline_gen=8 WHERE projection='catalog_enrichment';").status,0,'baseline is write-once');
-const held='2026-11-30T01:10:00.000Z';
-const returned=sql(seeded,"UPDATE projection_run SET lease_id='lease-3', lease_until='"+held+"', started_at='"+AT+"', attempt_gen=COALESCE(attempt_gen,0)+1 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL AND (lease_id IS NULL OR lease_until<='"+AT+"') RETURNING attempt_gen");
-assert.equal(returned[0].attempt_gen,1);
+
+exec(seeded,"UPDATE projection_run SET lease_id='lease-same', lease_until='2026-11-30T00:00:00.000Z', started_at='2026-11-30T00:00:00.000Z' WHERE projection='catalog_enrichment';");
+assert.deepEqual(await acquired('lease-same','2026-11-30T01:10:00.000Z',AT),{changed:1,attempt:1},'an expired lease with the same id is a new generation');
 assert.equal(Episode.episodeObservedGeneration(null),null,'a lost reply does not invent the returned generation');
 assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_note")[0].n,0);
-const again=sql(seeded,"UPDATE projection_run SET lease_id='lease-3', lease_until='"+held+"', started_at='"+AT+"', attempt_gen=COALESCE(attempt_gen,0)+1 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL AND (lease_id IS NULL OR lease_until<='"+AT+"') RETURNING attempt_gen");
-assert.equal(again.length,0,'a reused lease id does not allocate another generation');
-assert.equal(sql(seeded,"SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].attempt_gen,1);
-assert.notEqual(run(seeded,"UPDATE projection_run SET attempt_gen=3 WHERE projection='catalog_enrichment';").status,0,'generation moves by one');
+assert.deepEqual(await acquired('lease-same','2026-11-30T01:20:00.000Z','2026-11-30T01:05:00.000Z'),{changed:0,attempt:1},'the same id before expiry allocates nothing');
+assert.notEqual(run(seeded,"UPDATE projection_run SET attempt_gen=attempt_gen+1, started_at='2026-11-30T01:05:00.000Z' WHERE projection='catalog_enrichment';").status,0,'a live same-id increment is refused');
 
-exec(seeded,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='catalog_enrichment';");
-assert.equal(sql(seeded,"UPDATE projection_run SET lease_id='lease-4', lease_until='"+AT+"', started_at='"+AT+"', attempt_gen=COALESCE(attempt_gen,0)+1 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL AND (lease_id IS NULL OR lease_until<='"+AT+"') RETURNING attempt_gen")[0].attempt_gen,2);
-assert.equal(Episode.episodeId(Episode.episodeLower(0)),'ceep-1','the open lower bound does not follow attempt_gen');
-exec(seeded,Episode.EPISODE_NOTE_INSERT.replace('?, ?, ?, ?, ?, ?, ?, ?','2, 0, 4, 4, 0, 352, NULL, \''+AT+'\''));
-assert.equal(sql(seeded,"SELECT units,failed_statements FROM catalog_enrichment_episode_note WHERE attempt_gen=2")[0].failed_statements,352);
-exec(seeded,Episode.EPISODE_NOTE_INSERT.replace('?, ?, ?, ?, ?, ?, ?, ?','2, 1, 9, 9, 1, 0, NULL, \''+AT+'\''));
-assert.equal(sql(seeded,"SELECT partial,units FROM catalog_enrichment_episode_note WHERE attempt_gen=2")[0].units,4,'a second note does not replace the first');
+exec(seeded,"UPDATE projection_run SET lease_id=NULL, lease_until=NULL WHERE projection='catalog_enrichment';");
+assert.deepEqual(await acquired('lease-0004','2026-11-30T01:20:00.000Z','2026-11-30T01:06:00.000Z'),{changed:1,attempt:2},'a released lease allocates the next generation');
+exec(seeded,"UPDATE projection_run SET lease_id='lease-live', lease_until='2026-11-30T02:00:00.000Z' WHERE projection='catalog_enrichment';");
+assert.deepEqual(await acquired('lease-other','2026-11-30T02:10:00.000Z','2026-11-30T01:07:00.000Z'),{changed:0,attempt:2},'a live competing lease allocates nothing');
+
+assert.equal(Episode.episodeId(Episode.episodeLower(0)),'ceep-1');
+const note=(gen,partial,units)=>bind([[Episode.EPISODE_NOTE_INSERT,[gen,partial,units,units,0,partial?0:352,null,AT]]]);
+await note(2,0,4);
+assert.equal(sql(seeded,"SELECT failed_statements FROM catalog_enrichment_episode_note WHERE attempt_gen=2")[0].failed_statements,352);
+await note(2,1,9);
+assert.equal(sql(seeded,"SELECT units FROM catalog_enrichment_episode_note WHERE attempt_gen=2")[0].units,4,'a second note does not replace the first');
+await note(99,0,1);
+assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_note")[0].n,1,'a note beyond the taken generation is ignored');
 assert.notEqual(run(seeded,"UPDATE catalog_enrichment_episode_note SET units=1 WHERE attempt_gen=2;").status,0);
 assert.notEqual(run(seeded,"DELETE FROM catalog_enrichment_episode_note;").status,0);
+assert.notEqual(run(seeded,"INSERT INTO catalog_enrichment_episode_report (id,lower_gen,kind,transition,occurred_at,counts_json) VALUES ('ceep-1-sql_warning-1',1,'transition',NULL,'"+AT+"','{}');").status,0,'a transition without its class is refused');
+assert.notEqual(run(seeded,"INSERT INTO catalog_enrichment_episode_report (id,lower_gen,kind,occurred_at,counts_json) VALUES ('ceep-1-final',1,'final','"+AT+"','{}');").status,0,'a final without a cutoff is refused');
 
-const lower=1,through=2;
-const seal=run(seeded,`BEGIN;
-UPDATE projection_run SET last_closed_gen=${through} WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=${lower-1} AND ${through}>=last_closed_gen+1;
-INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json)
-SELECT '${Episode.episodeFinalId(lower)}', ${lower}, ${through}, 'final', NULL, 2, '${AT}', '{"units":4}' WHERE changes()=1;
-COMMIT;`);
-assert.equal(seal.status,0,seal.stderr);
-assert.equal(sql(seeded,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,2);
-assert.equal(sql(seeded,"SELECT pub_mode,closed_through FROM catalog_enrichment_episode_report")[0].pub_mode,2);
-const late=run(seeded,`BEGIN;
-UPDATE projection_run SET last_closed_gen=2 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=0 AND 2>=last_closed_gen+1;
-INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json)
-SELECT 'ceep-1-final', 1, 2, 'final', NULL, 2, '${AT}', '{"units":0}' WHERE changes()=1;
-COMMIT;`);
-assert.equal(late.status,0);
-assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_report")[0].n,1,'a lost close reply does not insert a second final');
-exec(seeded,"INSERT INTO catalog_enrichment_episode_note (attempt_gen,partial,written_at) VALUES (2,0,'"+AT+"');");
-assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_note")[0].n,1,'a note after the close is ignored');
-assert.notEqual(run(seeded,"UPDATE catalog_enrichment_episode_report SET pub_mode=NULL;").status,0,'pub_mode is frozen with the row');
+exec(seeded,"UPDATE projection_run SET lease_id=NULL, lease_until=NULL WHERE projection='catalog_enrichment';");
+assert.deepEqual(await acquired('lease-0013','2026-11-30T01:30:00.000Z','2026-11-30T01:08:00.000Z'),{changed:1,attempt:3});
+const counts='{"units":4}';
+const noWitness=await bind(Episode.episodeQuiescenceBatch({previousClosed:0,cutoff:2,revision:1,pubMode:2,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,0,'no stored cutoff closes nothing');
+assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_report")[0].n,0);
+const ahead=copyOf(seeded);
+exec(ahead,"UPDATE projection_run SET boundary_through=12, boundary_revision=1 WHERE projection='catalog_enrichment_run';");
+const aheadEnv={DB:d1Standin(ahead)};
+await aheadEnv.DB.batch(Episode.episodeQuiescenceBatch({previousClosed:0,cutoff:12,revision:1,pubMode:2,at:AT,countsJson:counts}).map(([text,params])=>aheadEnv.DB.prepare(text).bind(...params)));
+assert.equal(sql(ahead,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,0,'a cutoff beyond the taken generations closes nothing');
+exec(seeded,"UPDATE projection_run SET boundary_through=2, boundary_revision=1 WHERE projection='catalog_enrichment_run';");
+const stale=await bind(Episode.episodeQuiescenceBatch({previousClosed:0,cutoff:2,revision:9,pubMode:2,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,0,'a stale revision closes nothing');
+await bind(Episode.episodeQuiescenceBatch({previousClosed:0,cutoff:2,revision:1,pubMode:2,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,2,'generation 3 stays open after a cutoff of 2');
+assert.equal(sql(seeded,"SELECT id,closed_through,pub_mode FROM catalog_enrichment_episode_report")[0].id,'ceep-1-final');
+await bind(Episode.episodeQuiescenceBatch({previousClosed:0,cutoff:2,revision:1,pubMode:2,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_report")[0].n,1,'a replayed witness inserts no second final');
+await note(3,0,1);
+assert.equal(sql(seeded,"SELECT units FROM catalog_enrichment_episode_note WHERE attempt_gen=3")[0].units,1,'the generation after the cutoff still takes a note');
+assert.notEqual(run(seeded,"UPDATE catalog_enrichment_episode_report SET pub_mode=NULL;").status,0);
 
 const rolled=copyOf(seeded);
-const bad=run(rolled,`BEGIN;
-UPDATE projection_run SET last_closed_gen=3 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=2 AND 3>=last_closed_gen+1;
-INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json)
-SELECT 'ceep-13-final', 13, 12, 'final', NULL, 2, '${AT}', '{}' WHERE changes()=1;
-COMMIT;`);
-assert.notEqual(bad.status,0);
-assert.equal(sql(rolled,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,2,'a failed seal rolls the cursor back');
-assert.equal(sql(seeded,"SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run'")[0].boundary_through,null);
-exec(seeded,"UPDATE projection_run SET boundary_through=12 WHERE projection='catalog_enrichment_run';");
-assert.notEqual(run(seeded,"UPDATE projection_run SET boundary_through=11 WHERE projection='catalog_enrichment_run';").status,0,'a cutoff does not move backward');
-exec(seeded,"UPDATE projection_run SET boundary_through=13 WHERE projection='catalog_enrichment_run';");
+exec(rolled,"UPDATE projection_run SET boundary_through=3, boundary_revision=3 WHERE projection='catalog_enrichment_run';");
+const rolledEnv={DB:d1Standin(rolled)};
+await assert.rejects(()=>rolledEnv.DB.batch(Episode.episodeQuiescenceBatch({previousClosed:2,cutoff:3,revision:3,pubMode:1,at:AT,countsJson:counts}).map(([text,params])=>rolledEnv.DB.prepare(text).bind(...params))));
+assert.equal(sql(rolled,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,2,'a failed final rolls the close back');
+
+exec(seeded,"INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'paused',1,1,'"+AT+"','air-735');");
+exec(seeded,"UPDATE projection_run SET lease_id='lease-live', lease_until='2026-11-30T02:00:00.000Z' WHERE projection='catalog_enrichment';");
+await bind(Episode.episodeStoppedBatch({previousClosed:2,now:'2026-11-30T01:09:00.000Z',pubMode:null,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].last_closed_gen,2,'a live lease blocks the stopped close');
+exec(seeded,"UPDATE projection_run SET lease_id=NULL, lease_until=NULL WHERE projection='catalog_enrichment';");
+await bind(Episode.episodeStoppedBatch({previousClosed:2,now:AT,pubMode:null,at:AT,countsJson:counts}));
+assert.equal(sql(seeded,"SELECT id,closed_through FROM catalog_enrichment_episode_report WHERE id='ceep-3-final'")[0].closed_through,3,'a stopped control closes the generations taken');
 
 console.log('AIR-735 migration 0059: inert schema, probe, frozen emission, generation, note, seal');

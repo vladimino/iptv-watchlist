@@ -18,7 +18,7 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN (
   'catalog_enrichment_episode_note', 'catalog_enrichment_episode_report',
-  'catalog_enrichment_attempt_gen', 'catalog_enrichment_baseline_once', 'catalog_enrichment_last_closed_forward', 'catalog_enrichment_boundary_forward',
+  'catalog_enrichment_attempt_gen', 'catalog_enrichment_baseline_once', 'catalog_enrichment_last_closed_forward', 'catalog_enrichment_boundary_forward', 'catalog_enrichment_boundary_revision_forward',
   'catalog_enrichment_episode_note_write_once', 'catalog_enrichment_episode_note_no_update', 'catalog_enrichment_episode_note_no_delete',
   'catalog_enrichment_episode_report_no_update', 'catalog_enrichment_episode_report_no_delete',
   'catalog_enrichment_tick_emission_frozen'
@@ -31,14 +31,24 @@ ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER CHECK (attempt_gen IS 
 ALTER TABLE projection_run ADD COLUMN reporting_baseline_gen INTEGER CHECK (reporting_baseline_gen IS NULL OR reporting_baseline_gen >= 0);
 ALTER TABLE projection_run ADD COLUMN last_closed_gen INTEGER CHECK (last_closed_gen IS NULL OR last_closed_gen >= 0);
 ALTER TABLE projection_run ADD COLUMN boundary_through INTEGER CHECK (boundary_through IS NULL OR boundary_through >= 1);
+ALTER TABLE projection_run ADD COLUMN boundary_revision INTEGER CHECK (boundary_revision IS NULL OR boundary_revision >= 1);
 
+-- A generation moves by one only when this statement takes a free lease: none held, or the previous lease_until is already at or before the new started_at.
+-- The same lease id after expiry is a new acquisition. The same id while lease_until is still ahead is not.
 CREATE TRIGGER catalog_enrichment_attempt_gen
 BEFORE UPDATE OF attempt_gen ON projection_run
 FOR EACH ROW
 WHEN NEW.projection = 'catalog_enrichment' AND NOT (
  NEW.attempt_gen IS OLD.attempt_gen
- OR (OLD.attempt_gen IS NULL AND NEW.attempt_gen = 1 AND NEW.lease_id IS NOT NULL AND OLD.lease_id IS NULL)
- OR (OLD.attempt_gen IS NOT NULL AND NEW.attempt_gen = OLD.attempt_gen + 1 AND NEW.lease_id IS NOT NULL AND (OLD.lease_id IS NULL OR OLD.lease_id <> NEW.lease_id))
+ OR (
+  NEW.lease_id IS NOT NULL
+  AND NEW.started_at IS NOT NULL
+  AND (OLD.lease_id IS NULL OR (OLD.lease_until IS NOT NULL AND OLD.lease_until <= NEW.started_at))
+  AND (
+   (OLD.attempt_gen IS NULL AND NEW.attempt_gen = 1)
+   OR (OLD.attempt_gen IS NOT NULL AND NEW.attempt_gen = OLD.attempt_gen + 1)
+  )
+ )
 )
 BEGIN
  SELECT RAISE(ABORT, 'catalog_enrichment_attempt_gen');
@@ -53,14 +63,20 @@ BEGIN
  SELECT RAISE(ABORT, 'catalog_enrichment_baseline_frozen');
 END;
 
--- Close may jump forward. It may not move backward.
+-- Close may jump forward, and never past the generations this lease has actually taken. It may not move backward.
 CREATE TRIGGER catalog_enrichment_last_closed_forward
 BEFORE UPDATE OF last_closed_gen ON projection_run
 FOR EACH ROW
 WHEN NEW.projection = 'catalog_enrichment' AND NOT (
  NEW.last_closed_gen IS OLD.last_closed_gen
- OR (OLD.last_closed_gen IS NULL AND NEW.last_closed_gen IS NOT NULL)
- OR (OLD.last_closed_gen IS NOT NULL AND NEW.last_closed_gen > OLD.last_closed_gen)
+ OR (
+  NEW.last_closed_gen IS NOT NULL
+  AND NEW.last_closed_gen <= COALESCE(NEW.attempt_gen, 0)
+  AND (
+   (OLD.last_closed_gen IS NULL AND NEW.last_closed_gen IS NOT NULL)
+   OR (OLD.last_closed_gen IS NOT NULL AND NEW.last_closed_gen > OLD.last_closed_gen)
+  )
+ )
 )
 BEGIN
  SELECT RAISE(ABORT, 'catalog_enrichment_last_closed');
@@ -79,7 +95,19 @@ BEGIN
  SELECT RAISE(ABORT, 'catalog_enrichment_boundary');
 END;
 
--- One note per generation. A note after the close, a note while the gate is off, and a second note for the same generation are ignored.
+CREATE TRIGGER catalog_enrichment_boundary_revision_forward
+BEFORE UPDATE OF boundary_revision ON projection_run
+FOR EACH ROW
+WHEN NEW.projection = 'catalog_enrichment_run' AND NOT (
+ NEW.boundary_revision IS OLD.boundary_revision
+ OR (OLD.boundary_revision IS NULL AND NEW.boundary_revision IS NOT NULL)
+ OR (OLD.boundary_revision IS NOT NULL AND NEW.boundary_revision > OLD.boundary_revision)
+)
+BEGIN
+ SELECT RAISE(ABORT, 'catalog_enrichment_boundary_revision');
+END;
+
+-- One note per generation. A note after the close, a note for a generation that has not been taken, a note while the gate is off, and a second note are ignored.
 CREATE TABLE catalog_enrichment_episode_note (
  attempt_gen INTEGER PRIMARY KEY CHECK (attempt_gen >= 1),
  partial INTEGER NOT NULL CHECK (partial IN (0, 1)),
@@ -97,6 +125,7 @@ FOR EACH ROW
 BEGIN
  SELECT RAISE(IGNORE) WHERE
   (SELECT reporting_baseline_gen FROM projection_run WHERE projection = 'catalog_enrichment') IS NULL
+  OR NEW.attempt_gen > COALESCE((SELECT attempt_gen FROM projection_run WHERE projection = 'catalog_enrichment'), 0)
   OR NEW.attempt_gen <= COALESCE((SELECT last_closed_gen FROM projection_run WHERE projection = 'catalog_enrichment'), 0)
   OR EXISTS (SELECT 1 FROM catalog_enrichment_episode_note WHERE attempt_gen = NEW.attempt_gen);
 END;
@@ -119,15 +148,18 @@ END;
 CREATE TABLE catalog_enrichment_episode_report (
  id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 80 AND id NOT GLOB '*[^a-z0-9_-]*'),
  lower_gen INTEGER NOT NULL CHECK (lower_gen >= 1),
- closed_through INTEGER CHECK (closed_through IS NULL OR closed_through >= lower_gen),
+ closed_through INTEGER,
  kind TEXT NOT NULL CHECK (kind IN ('transition', 'final')),
- transition TEXT CHECK (
-  (kind = 'transition' AND transition IN ('sql_warning', 'enrichment_error'))
-  OR (kind = 'final' AND transition IS NULL)
- ),
+ transition TEXT,
  pub_mode INTEGER CHECK (pub_mode IS NULL OR pub_mode = 2),
  occurred_at TEXT NOT NULL CHECK (length(occurred_at) = 24),
- counts_json TEXT NOT NULL CHECK (json_valid(counts_json))
+ counts_json TEXT NOT NULL CHECK (json_valid(counts_json)),
+ CHECK (CASE
+  WHEN kind = 'final' AND transition IS NULL AND closed_through IS NOT NULL AND closed_through >= lower_gen AND id = 'ceep-' || lower_gen || '-final' THEN 1
+  WHEN kind = 'transition' AND closed_through IS NULL AND transition = 'sql_warning' AND id = 'ceep-' || lower_gen || '-sql_warning-1' THEN 1
+  WHEN kind = 'transition' AND closed_through IS NULL AND transition = 'enrichment_error' AND id = 'ceep-' || lower_gen || '-enrichment_error-1' THEN 1
+  ELSE 0
+ END)
 ) STRICT;
 
 CREATE TRIGGER catalog_enrichment_episode_report_no_update
