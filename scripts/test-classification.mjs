@@ -1826,6 +1826,10 @@ export const FILES={
  "prediction-versions.mjs": {
   "suite": "core"
  },
+ "prediction-work-key.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
+ },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
  },
