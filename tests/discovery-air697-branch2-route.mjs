@@ -13,6 +13,7 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Authority from '../src/discovery-authority.js';
+import {admissionBounds} from '../src/domain/epg-priority-pause.js';
 
 const bundle=await loadBundle(),scenario=await buildScenario('d1');
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -48,6 +49,7 @@ if(!taken.lease&&taken.busy?.kind==='epg_priority'){
  taken=await Authority.acquireLease(env,{programmeRunId:RUN});
 }
 assert.ok(taken.lease,'lease '+JSON.stringify(taken));
+const nativeDay=db.sql('SELECT madrid_run_key AS day FROM published_epg_authority WHERE id=1')[0].day;
 env.discoveryLease=taken.lease;
 const show={channelId:'c',channel:'Channel c',start:NOW+3600000,end:NOW+3600000+100*60000};
 const item={key:'new film',title:'New Film',normalizedTitle:'new film',year:2026,durations:[100],shows:[show],seenInLatestSnapshot:true,lastAiring:show.start};
@@ -90,6 +92,23 @@ const run=code=>vm.runInContext(code,context);
 const json=value=>JSON.parse(JSON.stringify(value));
 const instance='discovery_'+RUN+'_0';
 const persist=async(name,record)=>{const current=json(await run('DiscoveryAuthority.read'+name+'(__env)'));const saved=json(await run('DiscoveryAuthority.write'+name+'(__env,'+JSON.stringify(record)+','+JSON.stringify(current.etag)+')'));assert.equal(saved.saved,true,JSON.stringify(saved));};
+function publishFor(at){
+ const bounds=admissionBounds(at);
+ const day=Date.now()>=bounds.armAt?bounds.today:bounds.previous;
+ db.sql("UPDATE published_epg_authority SET madrid_run_key='"+day+"', finalized_run_id='"+RUN+"' WHERE id=1");
+ db.sql("UPDATE discovery_authority SET published_programme_run_id='"+RUN+"' WHERE id=1");
+ db.sql("UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1");
+ return day;
+}
+const arm=admissionBounds(clock).armAt;
+for(const at of [arm-60000,arm+60000]){
+ clock=at;
+ const day=publishFor(at);
+ await persist('Continuation',{stage:'complete',reason:'complete',at:PAST,hopId:null,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
+ assert.equal(db.sql('SELECT madrid_run_key AS day FROM published_epg_authority WHERE id=1')[0].day,day);
+}
+clock=Date.parse('2026-11-29T20:02:00Z');
+publishFor(clock);
 await persist('Continuation',{stage:'complete',reason:'complete',at:PAST,hopId:null,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
 await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:0,instanceId:instance,phase:'stopped',reason:'complete',updatedAt:PAST,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null});
 const stopped=json(await run('reconcileDiscoveryRecovery(__env,{now:'+clock+'})'));
@@ -107,6 +126,7 @@ assert.equal(created.length,1);
 const unassigned=await watchlist();
 assert.equal(unassigned.body.films.find(film=>film.id==='new1').scheduleKnown,false,'starting the workflow is not the assignment');
 
+db.sql("UPDATE published_epg_authority SET madrid_run_key='"+nativeDay+"', finalized_run_id='"+RUN+"' WHERE id=1");
 const prior={schemaVersion:2,programmeRunId:RUN,replayAfter:'',replayLapAt:new Date(clock).toISOString()};
 db.sql("UPDATE discovery_status SET programme_run_id='"+RUN+"', payload_json='"+JSON.stringify(prior).replace(/'/g,"''")+"' WHERE id=1");
 async function chunk(){
