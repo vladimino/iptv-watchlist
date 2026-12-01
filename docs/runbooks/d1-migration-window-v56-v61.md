@@ -63,9 +63,24 @@ A missing or unreadable fact is a stop, not a zero.
 
 Quiet-window facts are the v38 set (a pending Producer chain, an active chain still inside its boundary margin, prediction lease, Discovery lease and transfer, projector, identity-evidence import) plus a held `projection_run` lease (`enrichment_lease_held`). A **released** chain blocks `0057` and `0060` (`producer_released`): both files change `canonical_producer_outcome`, and a released chain can be claimed again. `0058` and `0059` do not touch that table. `0058` also refuses when `PRAGMA foreign_key_check(watchlist_effect)` returns a row, and the readback requires that check to be empty.
 
-The operator reads those D1 facts again immediately before each batch, after the hourly tick and the 60-second freshness check. A lease taken, released or renewed between the two reads, or a changed digest of an affected table, stops the file (`intervening_write` or the new busy reason) and sends nothing. The two-minute Discovery reconcile (`1-59/2 * * * *`), the Letterboxd Watchlist slots and a Catalog Enrichment drain are not paused and are not visible until they take a D1 lease or change a row. The GO keeps those writers out of the window. Work that starts after the boundary read is outside what D1 can show. There is no global pause and no forced drain.
+The operator reads those D1 facts again immediately before each batch. That read is the observation that justifies the send, and it is judged at the send boundary: after the bookmark and after the read, the operator takes a new clock and refuses (`hourly_tick_window`) inside the tick guard, refuses (`preflight_stale`) when the read is older than 60 seconds, and requires that the fresh read is still at the predecessor the file was selected for (`start_mismatch` otherwise) and that the decision still names the same next file (`intervening_write` otherwise). A lease taken, released or renewed between the two reads, or a changed digest of an affected table, stops the file and sends nothing.
 
-A Time Travel bookmark is taken before the first write of the invocation, and another immediately before the `0060` batch (`bookmarkBefore60`). Restoring either is a separate GO.
+### External quiet facts (not provable by this operator)
+
+D1 cannot show a writer that has not yet taken a lease or changed a row, and the GO does not keep one out. The operator adds no pause, no forced drain and no Task change. The L3 plan must therefore carry, for each file, a live preflight populated from authorized live sources at plan time, with an expiry shorter than the quiet window and a safe stop:
+
+| Writer | Cadence | Touches | Preflight and expiry | Safe stop |
+| --- | --- | --- | --- | --- |
+| Discovery reconcile | `1-59/2 * * * *` (every two minutes) | `0057` (carriers) | last tick and next tick time from the live scheduling state; expiry at the next tick | a tick inside the send margin: do not start, retry in a new invocation after it |
+| Watchlist promotion and effects | Letterboxd slots, `watchlist_effect` | `0058`, `0059` | no pending ordinary effect and no snapshot in `staging` from D1; slot times from the live slot table | a pending effect or open staging: stop before the file |
+| Workflow instances (Producer, Discovery, Catalog) | started by cron or request | `0057`, `0060` | live instance list; none running, none due inside the window | a running instance: stop, never terminate it |
+| Catalog Enrichment drain | `projection_run` lease and tick | `0061` | lease absent in D1 and no drain due from the live cadence | a held lease: `enrichment_lease_held` |
+
+If the existing cadence cannot provide proof for a file, that apply is deferred to the approved plan and quiet is not asserted. The tables above name what to read; the values are read live for the GO, not recorded here.
+
+### Time Travel bookmarks
+
+A bookmark is taken before the first write of the invocation, and another immediately before the `0060` batch, after the quiet read and before the send. The wrapper returns `bookmarkBefore`, `bookmarkBefore60` and `bookmarkAfter` on success and on every failure that got that far. Restoring any of them is a separate GO.
 
 ## Readback
 
@@ -90,7 +105,7 @@ After each file: one `schema_contract` row at the file's `to`; the whole schema 
 
 ## Offline proof
 
-`tests/d1-migration-window-v56.mjs` on scratch SQLite: pins, reference regeneration, 56→59 and 59→61, preserved outcome row, capture mode and a publication row refused, enrichment lease and the tick window refused, wrong digest and start, a started `0057` is `partial_schema`, statement rollback, lost response then resume from 57, and the one-token alternate reported `known_alternate_unconfirmed` and not accepted. The historical suite `tests/d1-migration-window-production.mjs` still passes. This is not a production proof and not a remote scratch D1 proof. [Evidence](../evidence/d1-migration/air-742-window-v56-offline-2026-11-30.md).
+`tests/d1-migration-window-v56.mjs` on scratch SQLite: pins, reference regeneration, 56→59 and 59→61, preserved outcome row, capture mode and a publication row refused, enrichment lease and the tick window refused, wrong digest and start, a started `0057` is `partial_schema`, a mid-batch failure on a real scratch batch that rolls the whole file back, lost response then resume from 57, a clock that crosses `:55` during the final read, a stale final read, a changed predecessor and a lease taken after the first read, the CLI wrapper's bookmarks on success and failure, the real legacy/off writers and readers (`publishSnapshot`, `pendingEffects`, `completeEffect`, `drainOutcomes`, `deliverTicks`, `readPublicationSchema`, `readEpisodeSchema`) on the migrated schema with the full old rows compared before and after, and the one-token alternate reported `known_alternate_unconfirmed` and not accepted. The historical suite `tests/d1-migration-window-production.mjs` still passes. This is not a production proof and not a remote scratch D1 proof. [Evidence](../evidence/d1-migration/air-742-window-v56-offline-2026-11-30.md).
 
 ## Proposed L3 plan (not a GO)
 

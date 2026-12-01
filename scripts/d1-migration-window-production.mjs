@@ -477,7 +477,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const result=await execute(parsed.command,{binding,ctx,params:parsed.params,clock,root});
   let after=null;
   if(parsed.command==='apply'&&readBookmarkAfter)try{after=await readBookmarkAfter();}catch{after=null;}
-  return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})}};
+  return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(ctx.bookmarkBefore60?{bookmarkBefore60:ctx.bookmarkBefore60}:{}),...(after?{bookmarkAfter:after}:{})}};
  }catch(error){
   const stop=normalize(error);
   const applied=ctx.applied||[];
@@ -704,8 +704,8 @@ async function readV56(binding,opts){
  state.chain=chainReportV56(state,opts);
  return state;
 }
-const imageOf=state=>({effect:state.windowFacts?.effectDigest||null,outcome:state.windowFacts?.outcomeDigest||null,unit:state.windowFacts?.unitDigest||null,projection:state.windowFacts?.projectionDigest||null,tick:state.windowFacts?.tickDigest||null,producerReleased:state.windowFacts?.producerReleased??null,effectForeignKeys:state.windowFacts?.effectForeignKeys??null});
-const v56View=state=>state?{...view(state),window:'v56',knownAlternateUnconfirmed:Boolean(state.chain?.knownAlternateUnconfirmed),producerReleased:state.windowFacts?.producerReleased??null,inert:{ok:inertProblems(state.windowFacts,state.schemaVersion).length===0,problems:inertProblems(state.windowFacts,state.schemaVersion)},beforeImage:imageOf(state)}:null;
+const imageOf=state=>({markersDigest:sha256(stable(state.markers||null)),controlDigest:sha256(stable(state.control||null)),effect:state.windowFacts?.effectDigest||null,outcome:state.windowFacts?.outcomeDigest||null,unit:state.windowFacts?.unitDigest||null,projection:state.windowFacts?.projectionDigest||null,tick:state.windowFacts?.tickDigest||null,producerReleased:state.windowFacts?.producerReleased??null,effectForeignKeys:state.windowFacts?.effectForeignKeys??null});
+const v56View=state=>state?{...(({dormantBaseline,...rest})=>rest)(view(state)),window:'v56',baselineNote:'the 38-54 dormant baseline does not apply to this window; inert is the v56 verdict',knownAlternateUnconfirmed:Boolean(state.chain?.knownAlternateUnconfirmed),producerReleased:state.windowFacts?.producerReleased??null,inert:{ok:inertProblems(state.windowFacts,state.schemaVersion).length===0,problems:inertProblems(state.windowFacts,state.schemaVersion)},beforeImage:imageOf(state)}:null;
 async function executeV56(command,{binding,ctx,params,clock,root}){
  ctx.window='v56';
  ctx.applied=ctx.applied||[];
@@ -723,7 +723,7 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v56View(current),
    plan:Object.fromEntries(V56_TARGETS.map(target=>[target,{remaining:current.schemaVersion===null?null:planOf(target),...decideV56(current,{through:target,nowMs:decidedMs})}])),
    unobservable:['EVENTS_PUBLICATION and Discovery publication intervals (Worker bindings, not D1 rows)','Workflow instances, including one that has not taken a D1 lease yet','Scheduled Tasks','an in-flight Watchlist promotion that has not changed watchlist_effect yet','deployed Worker version','D1 account and UUID, checked by the transport'],
-   externalValidity:'Each batch re-reads the D1 quiet facts immediately before it is sent: Producer chains (pending, live active, and released before 0057 and 0060), prediction and Discovery leases, a loading transfer, the projector, import runs, the catalog-enrichment lease, and the affected-table digests. The two-minute Discovery reconcile, the Letterboxd Watchlist slots and a Catalog Enrichment drain are not paused. A lease or row they take before the boundary read stops the file. Work that starts after that read is outside what D1 can show; the GO keeps those writers out of the window, and this operator does not add a global pause.'};
+   externalValidity:'Each batch re-reads the D1 quiet facts immediately before it is sent: Producer chains (pending, live active, and released before 0057 and 0060), prediction and Discovery leases, a loading transfer, the projector, import runs, the catalog-enrichment lease, and the affected-table digests. The two-minute Discovery reconcile, the Letterboxd Watchlist slots and a Catalog Enrichment drain are not paused. A lease or row they take before the boundary read stops the file. Work that starts after that read is outside what D1 can show; these are external facts: they are not proven by this operator or by the GO, and the L3 plan must supply a per-file live preflight with an expiry and a safe stop for each (runbook section External quiet facts). This operator does not add a pause.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
@@ -740,10 +740,18 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
   if(nearHourlyTick(boundaryMs))throw new OperatorStop('hourly_tick_window',3,{applied:[...done],at:new Date(boundaryMs).toISOString()});
   if(boundaryMs-observedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[...done],elapsedMs:boundaryMs-observedMs});
   // The quiet facts are read again here, after the file bytes are pinned and immediately before the batch. A lease taken, released or renewed in between is a stop, not a send.
+  // The observation that justifies the send is THIS read: its age and the tick distance are judged on a clock taken after the bookmark and after the read, never on the earlier one.
+  const freshStartMs=clock();
   if(item.version===60&&ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarkBefore60=mark;ctx.bookmarks={...(ctx.bookmarks||{}),before60:mark};}
   const fresh=await readV56(binding,{clock,root});
-  const again=decideV56(fresh,{through,start:fresh.schemaVersion,nowMs:boundaryMs,apply:true});
+  const sendMs=clock();
+  // The statements and `item` were chosen from the earlier read: the fresh read must still be at that predecessor and must still name the same next file.
+  if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[...done],state:v56View(fresh),beforeImage:imageOf(current)});
+  const again=decideV56(fresh,{through,start:item.from,nowMs:sendMs,apply:true});
   if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[...done],...(again.detail?{detail:again.detail}:{}),state:v56View(fresh),beforeImage:imageOf(current)});
+  if(again.next!==item.version)throw new OperatorStop('intervening_write',3,{applied:[...done],reason_detail:'next_file_changed',state:v56View(fresh),beforeImage:imageOf(current)});
+  if(nearHourlyTick(sendMs))throw new OperatorStop('hourly_tick_window',3,{applied:[...done],at:new Date(sendMs).toISOString()});
+  if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[...done],elapsedMs:sendMs-freshStartMs});
   if(preservedProblems(current,fresh,item).length)throw new OperatorStop('intervening_write',3,{applied:[...done],state:v56View(fresh),beforeImage:imageOf(current)});
   current=fresh;
   ctx.beforeImage=imageOf(current);
