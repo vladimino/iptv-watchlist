@@ -10,6 +10,12 @@ export const LIVE_PAGE = 100;
 // One statement carries at most this many list values, and the JSON of that list stays under PAYLOAD_MAX bytes.
 export const LIST_CHUNK = 50;
 export const PAYLOAD_MAX = 32 * 1024;
+// One request budget for the whole read, not only a per-statement bound. Cloudflare allows 1000 D1 queries per Worker
+// invocation (Workers Paid, https://developers.cloudflare.com/d1/platform/limits/). The read gets that limit minus a reserve
+// for what the same request already reads (Limbo lanes, admission proof, registry). Exhausting it is `unreadable`, never "no evidence".
+export const D1_QUERIES_PER_INVOCATION = 1000;
+export const ROUTE_QUERY_RESERVE = 200;
+export const REQUEST_BUDGET = {queries: D1_QUERIES_PER_INVOCATION - ROUTE_QUERY_RESERVE};
 const HOPS = 8;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -58,7 +64,7 @@ function chunks(values) {
 
 const shortOf = row => row.subjectKind === 'letterboxd_short_code' ? String(row.subjectValue) : row.objectKind === 'letterboxd_short_code' ? String(row.objectValue) : '';
 
-export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
+export async function readArchiveEvidence(env, archive, {codes, filmIds, budget = REQUEST_BUDGET} = {}) {
   if (!HEX64.test(archive || '')) return unreadable('archive');
   if (!Array.isArray(codes) || codes.length < 1) return unreadable('page');
   const db = database(env);
@@ -68,11 +74,12 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
   const codeOfKey = new Map();
   const filmFromEvidence = [];
   const reconstructed = new Set();
-  const stats = {queries: 0, liveQueries: 0, rows: 0, maxPayload: 0};
+  const stats = {queries: 0, liveQueries: 0, rows: 0, maxPayload: 0, payloadBytes: 0};
   const ask = async (sql, params) => {
+    if (stats.queries >= budget.queries) throw Object.assign(new Error('budget'), {budget: true});
     stats.queries += 1;
     if (sql === LIVE) stats.liveQueries += 1;
-    for (const param of params) if (typeof param === 'string' && param.startsWith('[')) stats.maxPayload = Math.max(stats.maxPayload, param.length);
+    for (const param of params) if (typeof param === 'string' && param.startsWith('[')) {stats.maxPayload = Math.max(stats.maxPayload, param.length); stats.payloadBytes += param.length;}
     const page = await many(db, sql, params);
     if (Array.isArray(page)) stats.rows += page.length;
     return page;
@@ -103,8 +110,8 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
       if (!Array.isArray(marks)) return unreadable('evidence_read');
       for (const row of marks) if (codeSet.has(row.code)) reconstructed.add(row.code);
     }
-  } catch {
-    return unreadable('evidence_read');
+  } catch (error) {
+    return unreadable(error?.budget ? 'budget' : 'evidence_read');
   }
   const keys = [];
   for (const list of byCode.values()) for (const row of list) if (row.evidenceKey) keys.push(row.evidenceKey);
@@ -118,15 +125,15 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
         if (list) list.push({polarity: 'refutes', scopeEvidenceKey: row.evidence_key, sourceOrder: null});
       }
     }
-  } catch {
-    return unreadable('evidence_read');
+  } catch (error) {
+    return unreadable(error?.budget ? 'budget' : 'evidence_read');
   }
   const ids = [...new Set([...filmFromEvidence, ...(Array.isArray(filmIds) ? filmIds : [])].filter(id => typeof id === 'string' && id))];
   let resolved;
   try {
     resolved = await resolveFilms(db, ids, ask);
-  } catch {
-    return unreadable('redirect_read');
+  } catch (error) {
+    return unreadable(error?.budget ? 'budget' : 'redirect_read');
   }
   return {status: 'read', archive, codes: codeSet, byCode, reconstructed, resolved, stats};
 }

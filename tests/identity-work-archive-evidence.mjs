@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {archiveEvidenceDisposition, evidenceBeforeFilter} from '../src/domain/identity-work-archive-evidence.js';
 import {admissionProof, candidateRows, filterRows, pageCandidateRows} from '../src/domain/identity-work-inventory.js';
-import {LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
+import {LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
@@ -224,6 +224,38 @@ assert.equal(shown.late, 'evidence_conflict');
 assert.equal(shown.two, 'evidence_conflict');
 assert.equal(shown.gone, 'evidence_film_unresolved');
 assert.equal(inventory.find(row => row.shortCode === 'pending1').reason, 'still_pending');
+// Production size (read-only D1 observation, 2026-12-01): 36 archives, 742 admissions, largest archive 703 codes.
+// Worst case for that archive: every code has a live row and its own admission film id.
+const BIG = 703;
+const bigFile = path.join(root, 'big.sqlite');
+fs.copyFileSync(file, bigFile);
+const bigCodes = Array.from({length: BIG}, (_, i) => 'c' + String(i).padStart(5, '0'));
+const bigAdmissionIds = bigCodes.map((_, i) => 'film:adm' + i);
+const bigInput = bigCodes.map((code, i) => assertRow(i.toString(16).padStart(64, '7'), 'film:survivor', code, '42') + ';').join('\n');
+const bigSeed = sqliteSync(['-bail', bigFile], {input: bigInput, encoding: 'utf8'});
+assert.equal(bigSeed.status, 0, bigSeed.stderr);
+const bigStats = {read: 0, written: 0};
+const bigDb = d1Standin(bigFile, {maxBinds: 100, rowStats: bigStats});
+const big = await readArchiveEvidence({DB: bigDb}, SHA, {codes: bigCodes, filmIds: bigAdmissionIds});
+assert.equal(big.status, 'read');
+const chunksOf = n => Math.ceil(n / LIST_CHUNK);
+// live + reconstruction per code chunk, withdrawal chunks per live key, redirect and movie chunks per unique film id.
+const bound = chunksOf(BIG) * 2 + chunksOf(BIG) + chunksOf(BIG + 1) + chunksOf(BIG + 1);
+assert.equal(big.stats.liveQueries, chunksOf(BIG));
+assert.equal(big.stats.queries <= bound, true);
+assert.equal(big.stats.queries < REQUEST_BUDGET.queries, true);
+assert.equal(big.stats.maxPayload <= PAYLOAD_MAX, true);
+assert.equal(bigStats.written, 0);
+assert.equal(verdictFromRead(big, {code: bigCodes[0], admission: null}).film.proof, 'identity_evidence');
+console.log('identity-work-archive-evidence 703 codes: ' + JSON.stringify(big.stats));
+// An exhausted budget is unreadable, so the verdict falls back to the stored admission and never to "no evidence".
+const tight = await readArchiveEvidence({DB: d1Standin(bigFile, {maxBinds: 100})}, SHA, {codes: bigCodes, filmIds: bigAdmissionIds, budget: {queries: 5}});
+assert.equal(tight.status, 'unreadable');
+assert.equal(tight.reason, 'budget');
+assert.equal(verdictFromRead(tight, {code: bigCodes[0], admission: {filmId: 'film:stored', tmdb: '42'}}).film.proof, 'film_rated_admission');
+assert.equal(verdictFromRead(tight, {code: bigCodes[0], admission: null}).reason, 'evidence_unreadable');
+const lateBudget = await readArchiveEvidence({DB: d1Standin(bigFile, {maxBinds: 100})}, SHA, {codes: bigCodes, filmIds: bigAdmissionIds, budget: {queries: big.stats.queries - 1}});
+assert.equal(lateBudget.reason, 'budget');
 assert.equal(LIST_CHUNK, 50);
 assert.equal(MOVIE_SQL.includes('json_each'), true);
 assert.equal(fs.readFileSync(new URL('../src/admin/identity-work.js', import.meta.url), 'utf8').includes('identity-work-archive-evidence'), false);
