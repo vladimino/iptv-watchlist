@@ -46,9 +46,9 @@ export const CREDITS_MAX=60;
 export const OWNER_ENTRIES_MAX=64;
 export const LOCALIZATION_SOURCES_MAX=10;
 export const FILM_AGGREGATE_ROUTE='/api/internal/film-aggregate';
-const LINKS_KEY='letterboxd/facts/links.json';
-const RECORD_PREFIX='letterboxd/facts/films/';
-const FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
+export const LINKS_KEY='letterboxd/facts/links.json';
+export const RECORD_PREFIX='letterboxd/facts/films/';
+export const FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/,TMDB=/^[1-9]\d{0,11}$/;
 
 export const digestOf=value=>'sha256:'+sha256Hex(JSON.stringify(value));
@@ -130,13 +130,13 @@ export function aliases(resolution){
 
 // ---- ratings evidence: personal facts and candidate coverage (decision 6b) ----
 // R1: the ratings marker and the ratings_view rows of the authorized aliases (primary key lookups).
-const RATINGS_HEAD_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
+export const RATINGS_HEAD_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
  +'(SELECT json_group_array(json_array(alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at)) FROM ratings_view WHERE alias_id IN (SELECT value FROM json_each(?))) AS view';
 // R2/R3: the parts of owned documents, BOUNDED IN THE SAME STATEMENT that returns them. The CTE measures each key (parts, bytes, distinct etags) over
 // ratings_document's primary key; the LEFT JOIN returns the part rows only for a key that is within the caps AND has one etag, evaluated in one snapshot, so a
 // document that was replaced by a larger one is never materialized (it answers one row with no body, whose measure shows the overflow). A key with no part
 // has no row at all (absent). The measure reads part rows server-side (bounded by the document, never returned).
-const BOUNDED_DOCUMENTS_SQL='WITH g AS (SELECT key,COUNT(*) AS parts,COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes,COUNT(DISTINCT etag) AS etags,MIN(etag) AS etag FROM ratings_document WHERE key IN (SELECT value FROM json_each(?)) GROUP BY key) '
+export const BOUNDED_DOCUMENTS_SQL='WITH g AS (SELECT key,COUNT(*) AS parts,COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes,COUNT(DISTINCT etag) AS etags,MIN(etag) AS etag FROM ratings_document WHERE key IN (SELECT value FROM json_each(?)) GROUP BY key) '
  +'SELECT g.key AS key,g.parts AS parts,g.bytes AS bytes,g.etags AS etags,g.etag AS etag,d.part AS part,d.body AS body FROM g LEFT JOIN ratings_document d ON d.key=g.key AND g.parts<=? AND g.bytes<=? AND g.etags=1 ORDER BY g.key,d.part';
 // The ownership proof of the candidates (decision 6b, step 5): the claim rows of each candidate (scheme, value), whether its Film is a redirect source, and the
 // retirement decisions of the candidate movie ids. Both lists are LIMITed (cap + 1) before they are materialized. Index use: film_external_id_by_scheme_value,
@@ -144,9 +144,9 @@ const BOUNDED_DOCUMENTS_SQL='WITH g AS (SELECT key,COUNT(*) AS parts,COALESCE(SU
 const SETTLEMENT_COLUMNS="(SELECT json_group_array(json_array(film_id,scheme,value,trusted,conflicting,redirected,present)) FROM (SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,(SELECT COUNT(*) FROM film_redirect r WHERE r.from_id=e.film_id) AS redirected,(SELECT COUNT(*) FROM film f WHERE f.id=e.film_id) AS present FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') LIMIT ?)) AS claims,"
  // The decisions are read by movie id and superseded in memory, as the resolver does: supersedes_seq has no index.
  +'(SELECT json_group_array(json_array(seq,kind,movie_id,supersedes_seq)) FROM (SELECT seq,kind,movie_id,supersedes_seq FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each(?)) LIMIT ?)) AS retired';
-const SETTLEMENT_SQL='SELECT '+SETTLEMENT_COLUMNS;
+export const SETTLEMENT_SQL='SELECT '+SETTLEMENT_COLUMNS;
 // The after-statement of the ratings sections: the marker, the etag of every document read (part 0), the ratings_view rows and the settlement rows.
-const RATINGS_AFTER_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
+export const RATINGS_AFTER_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
  +'(SELECT json_group_array(json_array(key,etag)) FROM ratings_document WHERE part=0 AND key IN (SELECT value FROM json_each(?))) AS etags,'
  +'(SELECT json_group_array(json_array(alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at)) FROM ratings_view WHERE alias_id IN (SELECT value FROM json_each(?))) AS view,'
  +SETTLEMENT_COLUMNS;
@@ -187,7 +187,7 @@ async function readBoundedDocuments(db,keys,maxParts,maxBytes){
 // This is the shape check G1 needs, not the promotion-grade link proof of ADR 0184. A malformed record is never read as "no edge".
 const validLid=value=>typeof value==='string'&&LID.test(value)&&!value.startsWith('tmdb_');
 const validMovie=value=>typeof value==='string'?TMDB.test(value):Number.isSafeInteger(value)&&value>0&&TMDB.test(String(value));
-function recordEdge(record,key){
+export function recordEdge(record,key){
  if(!record||typeof record!=='object'||Array.isArray(record))throw sectionError('ratings_document_malformed');
  if(record.schemaVersion!==undefined&&record.schemaVersion!==1)throw sectionError('ratings_document_malformed');
  if(record.factKey!==undefined&&record.factKey!==key)throw sectionError('ratings_document_malformed');
@@ -206,7 +206,7 @@ function recordEdge(record,key){
  return hop;
 }
 const viewRow=r=>({aliasId:String(r[0]),factKey:String(r[1]),watched:r[2]==null?null:Number(r[2]),rating:r[3]==null?null:Number(r[3]),watchlist:r[4]==null?null:Number(r[4]),ratingKnown:Number(r[5])===1,updatedAt:r[6]??null});
-const candidatePair=alias=>{
+export const candidatePair=alias=>{
  const at=alias.indexOf(':');
  const scheme=alias.slice(0,at),value=alias.slice(at+1);
  if(scheme==='letterboxd'&&LID.test(value)&&!value.startsWith('tmdb_'))return ['letterboxd',value];
@@ -220,14 +220,14 @@ function activeRetired(rows){
  return [...new Set(decisions.filter(d=>d.kind==='retire'&&!superseded.has(d.seq)).map(d=>d.movie))].sort();
 }
 const EMPTY_SETTLEMENT={claims:[],retired:[],overflow:false};
-function settlementOf(r){
+export function settlementOf(r){
  const claims=list(r.claims),decisions=list(r.retired);
  const overflow=claims.length>SETTLEMENT_ROWS_MAX||decisions.length>SETTLEMENT_ROWS_MAX;
  return {claims:claims.slice(0,SETTLEMENT_ROWS_MAX).map(c=>({film:String(c[0]),scheme:String(c[1]),value:String(c[2]),trusted:Number(c[3])===1,conflicting:Number(c[4])===1,redirected:Number(c[5])>0,present:Number(c[6])>0})).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1),retired:activeRetired(decisions.slice(0,SETTLEMENT_ROWS_MAX)),overflow};
 }
 // A candidate belongs elsewhere only through ANOTHER Film's single trusted, non-conflicting claim: no other row of any trust for that value, the Film exists and
 // is not a redirect source, and (for a movie id) no non-superseded retirement. Anything else, including the survivor's own retired movie claim, is unresolved.
-function settledElsewhere(pair,settlement,survivor){
+export function settledElsewhere(pair,settlement,survivor){
  const rows=settlement.claims.filter(r=>r.scheme===pair[0]&&r.value===pair[1]);
  if(rows.length!==1)return false;
  const [owner]=rows;

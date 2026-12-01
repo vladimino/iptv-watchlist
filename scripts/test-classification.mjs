@@ -225,6 +225,9 @@ export const FILES={
  "d1-migration-window-production.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v56.mjs": {
+  "suite": "core"
+ },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
@@ -1175,6 +1178,9 @@ export const FILES={
  "film-history.mjs": {
   "suite": "core"
  },
+ "film-history-route-audit.mjs": {
+  "suite": "core"
+ },
  "film-page.mjs": {
   "suite": "core"
  },
@@ -1875,6 +1881,10 @@ export const FILES={
  "prediction-identity-observation.mjs": {
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
+ },
+ "prediction-coverage-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."
  },
  "prediction-identity-reader.mjs": {
   "suite": "core",

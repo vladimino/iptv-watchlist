@@ -4786,6 +4786,18 @@ async function readFilmHistorySource(env,key,readR2){
 }
 // A typed domain error is a 503, never a partial answer built from a copy the domain does not own.
 async function filmHistoryRoute(env,url){
+ // AIR-651: the Film/Person marker chooses the contract. Before it is open the legacy route stays. Held or unreadable refuses the whole answer
+ // (503), with no legacy fallback. Open answers through the multi-alias reader; merging this path is the public switch.
+ if(typeof FilmHistoryAggregate!=='undefined'&&typeof FilmHistorySources!=='undefined'&&typeof CanonicalCatalogReader!=='undefined'){
+  let gate;
+  try{gate=await CanonicalCatalogReader.catalogReaderGate(env);}
+  catch(error){
+   const code=String(error?.code||'');
+   if(code==='film_person_held'||code==='film_person_unavailable')return json({error:'identity_unavailable',reason:code},503);
+   throw error;
+  }
+  if(gate.mode==='d1')return filmHistoryAggregateRoute(env,url);
+ }
  try{return await filmHistoryRouteRead(env,url);}
  catch(error){
   const code=String(error?.code||'');
@@ -4793,6 +4805,12 @@ async function filmHistoryRoute(env,url){
   if(code.startsWith('ratings_'))return json({error:'ratings_unavailable',reason:code},503);
   throw error;
  }
+}
+async function filmHistoryAggregateRoute(env,url){
+ const filmId=url.searchParams.get('filmId');
+ if(typeof filmId!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(filmId))return json({error:'filmId must be 1–80 letters, digits, "_" or "-"'},400);
+ const out=await FilmHistoryAggregate.readFilmHistory(env,filmId,{limit:url.searchParams.get('limit'),cursor:url.searchParams.get('cursor'),sources:FilmHistorySources.createFilmHistorySources(env)});
+ return json(out.body,out.http);
 }
 async function filmHistoryRouteRead(env,url){
  const filmId=url.searchParams.get('filmId');

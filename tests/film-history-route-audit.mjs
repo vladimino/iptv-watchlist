@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {sha256Hex} from '../src/sha256-sync.js';
+import {HISTORY_SOURCE_KEYS} from '../src/film-history-sources.js';
+import {loadBundle,Probe,effectsOf} from './get-write-audit-lib.mjs';
+
+// The same stored shapes as tests/film-history-work.mjs, served by the built Worker.
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-history-route-'));
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
+const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
+const at='2026-11-25T10:00:00.000Z';
+function canonical(value){
+ if(Array.isArray(value))return value.map(canonical);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])]));
+ return value;
+}
+const hashOf=value=>sha256Hex(JSON.stringify(canonical(value)));
+const bodyCurrent={predictedRating:4,probability4Plus:0.5,confidence:'high',generatedAt:'2026-11-01T00:00:00.000Z',runId:'run-current',tasteProfileVersion:1,tasteProfileHash:'p'};
+const bodyPast={predictedRating:3,probability4Plus:0.4,confidence:'low',generatedAt:'2026-10-01T00:00:00.000Z',runId:'run-past'};
+const aliasBody={predictedRating:4.5,probability4Plus:0.6,confidence:'high',generatedAt:'2026-11-02T00:00:00.000Z',runId:'run-alias'};
+const hashCurrent=hashOf(bodyCurrent),hashPast=hashOf(bodyPast),hashAlias=hashOf(aliasBody);
+const keyCurrent='enrichment/films/tmdb_5/predictions/versions/'+hashCurrent+'.json';
+const keyPast='enrichment/films/tmdb_5/predictions/versions/'+hashPast+'.json';
+const keyAlias='enrichment/films/a1/predictions/versions/'+hashAlias+'.json';
+const profileBody={profileHash:'p',version:1};
+const fact={schemaVersion:1,factKey:'tmdb-5',links:{letterboxd:'a1',tmdb:'5'},redirectTo:null,migrating:null,rating:{value:4,observedAt:'2026-09-06T10:00:00.000Z',source:'owner',observationId:'o1'},ratingHistory:[{kind:'first_observed',recordedAt:'2026-09-06T10:00:00.000Z',value:4,observedAt:'2026-09-06T10:00:00.000Z',source:'owner',observationId:'o1'}]};
+const diary={schemaVersion:1,entries:{
+ keep:{key:'day:lid:a1|2026-09-03',identity:{type:'letterboxd_lid',value:'a1'},keyBasis:'identity_date',watchedDate:'2026-09-03',viewings:1,viewingsCertain:true,rewatch:false,rewatchRows:0,rewatchUnknownRows:0,aliases:[],firstObservedAt:'2026-09-28T10:00:00.000Z',observedAt:'2026-09-28T10:00:00.000Z',page:1,changes:[]},
+ stranger:{key:'day:lid:stranger|2026-09-04',identity:{type:'letterboxd_lid',value:'stranger'},keyBasis:'identity_date',watchedDate:'2026-09-04',viewings:1,viewingsCertain:true,rewatch:false,observedAt:'2026-09-28T10:00:00.000Z'},
+}};
+const legacyLog=[{filmId:'tmdb_5',observedAt:'2026-09-07T10:00:00.000Z',before:null,after:4,source:'scan'},{filmId:'a1',observedAt:'2026-09-08T10:00:00.000Z',before:4,after:4,source:'scan'},{filmId:'stranger',observedAt:'2026-09-09T10:00:00.000Z',before:1,after:1,source:'scan'}];
+const schema=path.join(root,'schema.sqlite');
+sqlite(schema,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+const world=path.join(root,'world.sqlite');
+fs.copyFileSync(schema,world);
+const putDoc=(key,value)=>{const text=JSON.stringify(value);sqlite(world,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(sha256Hex(text))},${q(at)})`);};
+sqlite(world,[
+ "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
+ "UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1",
+ "UPDATE prediction_domain_authority SET mode='d1',writes='open' WHERE id=1",
+ "UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",
+ `INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:5',1,${q(at)})`,`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:5',1,${q(at)})`,
+ `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:5','tmdb','5',1,0),('film:tmdb:5','letterboxd','a1',1,0)`,
+].join(';\n'));
+putDoc('letterboxd/facts/links.json',{'tmdb:5':'tmdb-5','letterboxd:a1':'tmdb-5'});
+putDoc('letterboxd/facts/films/tmdb-5.json',fact);
+putDoc(HISTORY_SOURCE_KEYS.diaryHistory,diary);
+putDoc(HISTORY_SOURCE_KEYS.diaryState,{lastOutcome:'complete',coverage:{reachedEnd:true}});
+sqlite(world,`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_5','tmdb-5',1,4,NULL,1,${q(at)}),('a1','tmdb-5',1,4,NULL,1,${q(at)})`);
+sqlite(world,`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_5',${q(keyCurrent)},${q(hashCurrent)},${q(at)},'{}'),('a1',${q(keyAlias)},${q(hashAlias)},${q(at)},'{}')`);
+sqlite(world,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES ('tmdb_5',${q('2026-10-02T00:00:00.000Z')},${q(keyPast)},${q(hashPast)},'{}')`);
+sqlite(world,`INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,'p',1,${q(at)},'profiles/p',${q(hashOf(profileBody))},'null')`);
+const snapshot=new Map([[keyCurrent,JSON.stringify(bodyCurrent)],[keyPast,JSON.stringify(bodyPast)],[keyAlias,JSON.stringify(aliasBody)],['profiles/p',JSON.stringify(profileBody)],[HISTORY_SOURCE_KEYS.legacyLog,JSON.stringify(legacyLog)]].map(([key,text])=>[key,{text,customMetadata:{}}]));
+const scenario={name:'history-work',spec:{label:'AIR-651 work fixture',d1:{mirrors:'none'},seeded:false},dbFile:world,snapshot};
+
+const bundle=await loadBundle();
+const probe=Probe(bundle);
+const page=await probe.run(scenario,['/api/enrichment/history?filmId=tmdb_5&limit=1',{method:'GET'}]);
+assert.equal(effectsOf(page).join(','),'','open history writes nothing');
+assert.ok(page.queries>0&&page.queries<=40,'statements '+page.queries);
+const body=JSON.parse(page.body);
+assert.equal(page.status,200);
+assert.equal(body.contract,'film-history-aggregate/v1');
+assert.ok(body.history.events.length>0,'authorized events');
+assert.ok(body.history.events.some(event=>String(event.storageId||'').includes('a1')||String(event.identity||'').includes('a1')),'an alias event is on the page');
+assert.ok(!JSON.stringify(body.history.events).includes('stranger'),'the stranger diary entry is not an event');
+assert.ok(body.history.page.nextCursor,'the first page has a cursor');
+const next=await probe.run(scenario,['/api/enrichment/history?filmId=tmdb_5&limit=1&cursor='+encodeURIComponent(body.history.page.nextCursor),{method:'GET'}]);
+assert.equal(next.status,200);
+assert.equal(JSON.parse(next.body).history.page.offset,1);
+const broken=path.join(root,'broken.sqlite');
+fs.copyFileSync(world,broken);
+sqlite(broken,`UPDATE ratings_document SET body='{',etag=${q('f'.repeat(64))} WHERE key=${q(HISTORY_SOURCE_KEYS.diaryHistory)}`);
+const degraded=await probe.run({...scenario,dbFile:broken,live:null},['/api/enrichment/history?filmId=tmdb_5&limit=2',{method:'GET'}]);
+assert.equal(effectsOf(degraded).join(','),'');
+const degradedBody=JSON.parse(degraded.body);
+assert.ok(degradedBody.history.status!=='present'&&degradedBody.history.reason,'a broken Diary is a typed partial or refusal');
+
+const heldFile=path.join(root,'held.sqlite');
+fs.copyFileSync(world,heldFile);
+sqlite(heldFile,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
+const held=await probe.run({...scenario,dbFile:heldFile,live:null},['/api/enrichment/history?filmId=tmdb_5',{method:'GET'}]);
+assert.deepEqual([held.status,JSON.parse(held.body).reason],[503,'film_person_held']);
+
+const prepared=path.join(root,'prepared.sqlite');
+fs.copyFileSync(schema,prepared);
+sqlite(prepared,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
+const beforeOpen=await probe.run({...scenario,dbFile:prepared,snapshot:new Map(),live:null},['/api/enrichment/history?filmId=tmdb_5',{method:'GET'}]);
+assert.equal(beforeOpen.status,503);
+assert.equal(JSON.parse(beforeOpen.body).reason,'film_person_unavailable');
+probe.restore();
+console.log('film-history route: built Worker on the work fixture, aliases, cursor, degradation, held and prepared');
