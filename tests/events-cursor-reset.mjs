@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 const app = fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
 function harness() {
   const requests = [];
-  let script = [];
+  let script = [], responder = null;
   const list = {innerHTML: ''};
   const toasts = {children: [], appendChild(node) {node.parentNode = toasts; toasts.children.push(node); return node;}, removeChild(node) {toasts.children.splice(toasts.children.indexOf(node), 1);}};
   const live = vm.createContext({
@@ -24,13 +24,13 @@ function harness() {
   live.fetch = async (url, options = {}) => {
     requests.push(String(url) + (options.signal?.aborted ? ' aborted' : ''));
     if (options.signal?.aborted) return {ok: false, status: 499};
-    const next = script.shift();
+    const next = responder ? responder(String(url)) : script.shift();
     if (!next || next === 'fail') return {ok: false, status: 500};
     if (next.status) return {ok: false, status: next.status};
     return {ok: true, status: 200, json: async () => next};
   };
   vm.runInContext(app, live);
-  return {live, requests, list, toasts, setScript(next) {script = next;}};
+  return {live, requests, list, toasts, setScript(next) {script = next;}, setResponder(fn) {responder = fn;}};
 }
 const ev = (id, at, extra = {}) => ({id, at: new Date(at).toISOString(), type: 'epg', films: 1, archive: 0, future: 0, broadcasts: 1, ...extra});
 const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map(match => match[1]);
@@ -142,6 +142,51 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
   const announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
   assert.equal(announced.join(), 'Lnew');
+}
+
+// One refresh has five requests for two streams. A long indexed-only prefix on an unchanged feed must not make the legacy scan restart ahead of its own continuation,
+// and neither it nor the seq catch-up may starve the other: both finish over a few refreshes, every seq once, no archive toast.
+{
+  const {live, requests, setResponder} = harness();
+  const row = n => ev('s' + n, 4e6 + n * 1e3, {seq: n});
+  const pageOf = (hi, lo, cursor, tail = []) => ({events: [...Array.from({length: hi - lo + 1}, (_, i) => row(hi - i)), ...tail], cursor, head: {seq: 120}});
+  const feed = {
+    '/api/events': pageOf(120, 101, 'c1'),
+    '/api/events?cursor=c1': pageOf(100, 81, 'c2'),
+    '/api/events?cursor=c2': pageOf(80, 61, 'c3'),
+    '/api/events?cursor=c3': pageOf(60, 41, 'c4'),
+    '/api/events?cursor=c4': pageOf(40, 21, 'c5'),
+    '/api/events?cursor=c5': {...pageOf(20, 2, null, [ev('Lnew', 3e6), ev('B', 1e5)])}
+  };
+  setResponder(url => {
+    if (feed[url]) return feed[url];
+    const after = /after=(\d+)/.exec(url);
+    if (after) {const from = Number(after[1]) + 1; return {events: Array.from({length: Math.max(0, Math.min(20, 120 - from + 1))}, (_, i) => row(from + i)), head: {seq: 120}};}
+    return {status: 500};
+  });
+  const baseline = {events: [ev('s1', 4e6 + 1e3, {seq: 1}), ev('B', 1e5)], cursor: null, head: {seq: 1}};
+  setResponder(url => url === '/api/events' ? baseline : null);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  setResponder(url => {
+    if (feed[url]) return feed[url];
+    const after = /after=(\d+)/.exec(url);
+    if (after) {const from = Number(after[1]) + 1; return {events: Array.from({length: Math.max(0, Math.min(20, 120 - from + 1))}, (_, i) => row(from + i)), head: {seq: 120}};}
+    return {status: 500};
+  });
+  const per = [];
+  for (let i = 0; i < 5; i++) {
+    requests.length = 0;
+    assert.equal(await live.loadEvents(false, {quiet: true}), true);
+    per.push(requests.length);
+  }
+  assert.ok(per.every(n => n <= 5), 'five-request total per refresh: ' + per.join());
+  assert.equal(vm.runInContext('toastSeq', live), 120, 'seq catch-up completed');
+  assert.equal(vm.runInContext('toastPending.join()', live), '', 'legacy continuation completed');
+  const announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
+  assert.equal(announced.length, 120, 'seq 2..120 and Lnew once each');
+  assert.equal(new Set(announced).size, 120);
+  assert.ok(announced.includes('Lnew') && !announced.includes('B') && !announced.includes('s1'));
+  assert.equal(per[per.length - 1], 1, 'a settled unchanged feed costs one request');
 }
 
 console.log('events-cursor-reset ok');

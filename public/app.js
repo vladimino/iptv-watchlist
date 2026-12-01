@@ -3301,7 +3301,10 @@ function validToastEvent(event){return !!event&&typeof event==='object'&&typeof 
 // first seen id: that record and everything after it is archive, never new. One refresh reads at most TOAST_GAP_MAX_PAGES pages in total; a scan that ends before its boundary
 // leaves its cursor in `toastPending` (newest gap first), and the next refresh, ordinary or not, continues them in that order, so a long gap, or several, are delivered over
 // several refreshes instead of being dropped. Journal paging and type search only observe the archive: they never mark a record as seen, so they cannot hide a pending gap.
-let toastPending=[],toastGapGen=new Map();
+let toastPending=[],toastGapGen=new Map(),toastHeadStart=null;
+// `toastHeadStart` is the first-page cursor whose newest-gap scan has already been planned: an unchanged cursor is the same prefix, so it is not read again ahead of its own
+// continuation in `toastPending`. The five-request total is shared: the legacy streams (that scan, then each pending cursor) split what is left, half of it is kept for the seq catch-up
+// when the head is ahead of the watermark, and what a stream does not use flows to the next one, so neither side can starve the other on an unchanged feed.
 // An owed gap remembers its floor: the refresh generation that preceded it. Only a record seen at or before that floor is the gap's boundary; a record announced since (the newer
 // prefix) is skipped, so a rejected cursor can be rebased onto the merged feed without losing the unseen middle or announcing the archive.
 let toastSeq=0,toastSeqReady=false;
@@ -3360,8 +3363,8 @@ async function toastCatchUp(head,budget,signal){
 }
 async function toastPlan(data,more,signal){
  const head=publicationHead(data);
- if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,gens:toastGapGen,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:null};
- const budget={left:TOAST_GAP_MAX_PAGES-1},events=[],pending=[],gens=new Map(),followed=new Set(),newFloor=toastGen;
+ if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,gens:toastGapGen,headStart:toastHeadStart,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:null};
+ let budget={left:TOAST_GAP_MAX_PAGES-1};const events=[],pending=[],gens=new Map(),followed=new Set(),newFloor=toastGen;
  const indexActive=head!==null||toastSeqReady;
  const legacy=indexActive?data.events.filter(event=>!Number.isInteger(event?.seq)):data.events;
  // The boundary is legacy-only: an indexed id seen earlier says nothing about the legacy rows below it.
@@ -3378,20 +3381,28 @@ async function toastPlan(data,more,signal){
   events.push(...again.events);
   if(again.pending)owe(again.pending,floor);
  };
- if(data.cursor&&!pageSeen){followed.add(data.cursor);const first=await toastScan(legacy,data.cursor,budget,signal,indexActive);if(first.stopGen!==undefined)firstStop=first.stopGen;await settle(first,newFloor);}
- else events.push(...legacy);
- for(const cursor of toastPending){
+ const catchNeeded=head!==null&&toastSeqReady&&head>toastSeq,reserve=catchNeeded?Math.floor(budget.left/2):0;
+ const runHead=!!data.cursor&&!pageSeen&&data.cursor!==toastHeadStart;
+ const todo=toastPending.filter(cursor=>!(runHead&&cursor===data.cursor));
+ let streams=(runHead?1:0)+todo.length,headStart=toastHeadStart;
+ const share=()=>Math.max(0,Math.ceil((budget.left-reserve)/Math.max(1,streams--)));
+ const within=async fn=>{const take=share(),outer=budget,sub={left:take};budget=sub;try{return await fn();}finally{budget=outer;outer.left-=take-sub.left;}};
+ if(runHead){
+  followed.add(data.cursor);
+  await within(async()=>{const first=await toastScan(legacy,data.cursor,budget,signal,indexActive);if(first.stopGen!==undefined)firstStop=first.stopGen;if(!first.rejected)headStart=data.cursor;await settle(first,newFloor);});
+ }else{events.push(...legacy);if(!data.cursor||pageSeen)headStart=null;}
+ for(const cursor of todo){
   if(followed.has(cursor))continue;
   const floor=toastGapGen.get(cursor)??Infinity;
-  await settle(await toastScan([],cursor,budget,signal,indexActive,floor),floor);
+  await within(async()=>settle(await toastScan([],cursor,budget,signal,indexActive,floor),floor));
  }
- if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,gens,seqReady:true,seq:head,archiveThrough:head};
+ if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,gens,headStart,seqReady:true,seq:head,archiveThrough:head};
  if(head!==null&&toastSeqReady){
   const caught=await toastCatchUp(head,budget,signal);
   events.push(...caught.events,...data.events.filter(event=>Number.isInteger(event?.seq)&&event.seq<=toastSeq));
-  return {events,pending,gens,seqReady:true,seq:caught.seq,archiveThrough:toastSeq};
+  return {events,pending,gens,headStart,seqReady:true,seq:caught.seq,archiveThrough:toastSeq};
  }
- return {events,pending,gens,seqReady:false,seq:toastSeq,archiveThrough:null};
+ return {events,pending,gens,headStart,seqReady:false,seq:toastSeq,archiveThrough:null};
 }
 function validEventRecord(e){return !!e&&typeof e==='object'&&typeof e.id==='string'&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at));}
 function noteEventsForToasts(events,archiveThrough=null){
@@ -3408,11 +3419,11 @@ function noteEventsForToasts(events,archiveThrough=null){
  if(fresh.length)pumpToasts();
 }
 let eventResetting=false;
-function snapshotEvents(){return {cursor:eventCursor,events:[...loadedEvents.values()],pending:[...toastPending],gens:new Map(toastGapGen),seen:new Set(eventPaging.seen),stuck:eventPaging.stuck,error:eventPaging.error};}
+function snapshotEvents(){return {cursor:eventCursor,events:[...loadedEvents.values()],pending:[...toastPending],gens:new Map(toastGapGen),headStart:toastHeadStart,seen:new Set(eventPaging.seen),stuck:eventPaging.stuck,error:eventPaging.error};}
 function restoreEvents(saved){
  eventCursor=saved.cursor;loadedEvents.clear();
  for(const event of saved.events)loadedEvents.set(event.id,event);
- toastPending=saved.pending;toastGapGen=saved.gens;eventPaging.seen=saved.seen;eventPaging.stuck=saved.stuck;eventPaging.error=saved.error;
+ toastPending=saved.pending;toastGapGen=saved.gens;toastHeadStart=saved.headStart;eventPaging.seen=saved.seen;eventPaging.stuck=saved.stuck;eventPaging.error=saved.error;
 }
 async function loadEvents(more=false,options={}){
  if((eventLoading||eventResetting)&&!options.duringReset)return 'busy';
@@ -3451,7 +3462,7 @@ async function loadEvents(more=false,options={}){
    for(const event of older)loadedEvents.set(event.id,event);
   }
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
-  if(!more)try{if(plan.seqReady){toastSeqReady=true;toastSeq=plan.seq;}noteEventsForToasts(plan.events,plan.archiveThrough);toastPending=plan.pending;toastGapGen=plan.gens;}catch{}
+  if(!more)try{if(plan.seqReady){toastSeqReady=true;toastSeq=plan.seq;}noteEventsForToasts(plan.events,plan.archiveThrough);toastPending=plan.pending;toastGapGen=plan.gens;toastHeadStart=plan.headStart;}catch{}
   if(more&&cursor){
    // A cursor that was already requested, or that comes back unchanged, is not progress: the scroll stops and offers the retry. The type search keeps its own check.
    eventPaging.seen.add(cursor);
