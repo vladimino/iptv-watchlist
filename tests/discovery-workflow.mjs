@@ -1664,4 +1664,34 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  clearWorkflowAdmission();
 }
 
+// AIR-744. The first interrupted continuation of an instance with no recovery object arms one ordinary delay, then the due successor.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const id=elect(0);
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:null});
+ const binding=env.DISCOVERY_WORKFLOW;
+ const previousGet=binding.get;
+ binding.get=async()=>({status:'complete'});
+ const armed=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(armed.reason,'recovery_waiting',JSON.stringify(armed));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ assert.ok(Date.parse(armed.dueAt)>Date.now());
+ assert.equal(creates.length,0);
+ const due=records.get('epg/discovery-workflow.json');
+ due.recovery.dueAt=new Date(Date.now()-1000).toISOString();
+ due.phase='stopped';
+ due.reason='interrupted';
+ set('epg/discovery-workflow.json',due);
+ const successor=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(successor.started,true,JSON.stringify(successor));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ assert.equal(creates.length,1);
+ binding.get=previousGet;
+ clearWorkflowAdmission();
+}
+
 console.log('Discovery workflow: retired selector ignored, delegated requests, fail-closed without Workflow admission, renewal past 12, backoff, fencing, recovery, cron reconcile and an inert binding passed');

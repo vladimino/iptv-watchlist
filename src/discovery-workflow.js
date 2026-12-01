@@ -1066,7 +1066,18 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
  }
  if(verdict?.permit==='eligible'){
-  const recovery={attempts:current.recovery?.attempts||0,reason:'interrupted',at:current.recovery?.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,checkpoint:current.recovery.checkpoint};
+  // The first interrupted continuation of an instance that has never had a recovery object is the ordinary first arm.
+  // An attempt that already exists, with or without a hop note, keeps its count.
+  if(!current.recovery){
+   const failure={...workflowFailure(null,'interrupted',Date.now()),checkpoint:checkpointIdentity(continuation)};
+   const next={...current,phase:'stopped',reason:'interrupted',recovery:failure,waitingUntil:failure.dueAt,updatedAt:new Date().toISOString()};
+   const written=await writeWorkflowStateSoft(env,next,state.etag);
+   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+   return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:failure.dueAt};
+  }
+  const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
   const written=await writeWorkflowStateSoft(env,next,state.etag);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
