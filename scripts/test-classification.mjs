@@ -630,6 +630,12 @@ export const FILES={
  "catalog-film.mjs": {
   "suite": "core"
  },
+ "catalog-film-aggregate.mjs": {
+  "suite": "core"
+ },
+ "catalog-film-aggregate-route.mjs": {
+  "suite": "core"
+ },
  "catalog-poster-footer.mjs": {
   "suite": "core"
  },
@@ -1110,6 +1116,9 @@ export const FILES={
   "suite": "core"
  },
  "event-publication-adapters.mjs": {
+  "suite": "core"
+ },
+ "event-publication-s1.mjs": {
   "suite": "core"
  },
  "event-publication-writer.mjs": {

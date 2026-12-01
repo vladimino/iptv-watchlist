@@ -36,6 +36,12 @@ Examples: choosing an indexed batch size is delegated; accepting a multi-week ba
 
 This boundary is not new production authorization. Existing accepted ADRs, domain authority, security, resource safety, named owner holdpoints and L0-L3 rules remain binding. Where a current accepted contract conflicts with a proposed improvement, explicitly supersede or amend it through the established ADR process before implementation; do not waive it by relabeling the decision as engineering.
 
+### Accepted ADR authorizes implementation
+
+**Accepted ADR is implementation authorization.** An explicitly accepted ADR authorizes implementation, tests, documentation, independent review and routine delivery of its agreed scope once the relevant work item is ready and prerequisites are satisfied. Do not request or enforce a separate Implementation GO merely because the ADR was initially delivered as design-only, or because a historical ADR, registry entry, card or handoff says implementation needs another GO. This owner-approved process rule supersedes those redundant procedural clauses across existing and future ADRs, including ADR 0184 and ADR 0234, without changing their technical decisions or historical approval records. An explicit owner hold on a specific outcome or unresolved material decision still applies; an extra gate must identify a concrete uncovered risk and the exact operation it protects, not simply repeat approval of implementation. Routine merge and deploy remain subject to independent review, exact-head CI and existing delivery checks. Inert delivery must remain inert when activation is separately gated. This rule grants no new production activation, migration, backfill, manual producer run, flag, Task, Access, data write or L2/L3 authorization, and does not override priorities, prerequisites, owner product acceptance or the ADR merge gate.
+
+For historical records, apply the current rule at review and handoff: do not reopen or amend each ADR merely to remove redundant Implementation GO wording. A specific owner decision to defer a work item, preserve inert behavior, require evidence before activation, or stop a high-impact operation is not a redundant implementation gate. The Coordinator records the original accepted decision and the applicable work item, rather than asking the owner to approve implementation again.
+
 ## Authorization levels
 
 Classify by **effect and reversibility**, not API method, record count, apparent task size or tool name.
