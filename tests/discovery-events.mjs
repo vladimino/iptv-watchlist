@@ -778,6 +778,78 @@ resetAll();seed({count:3});elect();
  assert.equal(terminal.status,'idle','a terminal stop is not an overdue recovery');
 }
 
+// 16b. AIR-745: the 30 Nov 2026 shape. The executor stopped for `interrupted`, the continuation is paused on it, there is no recovery, and the cheap-pass reading has no remainder.
+// Two closes share one accumulator: the hour of the last useful deltas and the next hour of zeros are both an interruption, the deltas are counted once, and the remainder stays null.
+{
+ resetAll();seed({stage:'paused',remaining:null,reason:'interrupted',count:3});
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+ set('epg/discovery-status.json',{schemaVersion:2,stage:'partial',programmeRunId:GENERATION,hopId:'hop-cheap',checked:0,remaining:null,cheapRemaining:null,error:null,at:iso});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:20,instanceId:INSTANCE,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:null,recovery:null,report:call('newDiscoveryReport')(null)});
+ await call('settleWorkflowIfOwner')(env,INSTANCE,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:254,added:13,reused:0,screenedOut:0,touched:0,tmdbCalls:352,remaining:null,cheapRemaining:null,error:null},INSTANCE+':20',GENERATION)}));
+ await closed({started:false,reason:'stopped',programmeRunId:GENERATION},22);
+ await closed({started:false,reason:'stopped',programmeRunId:GENERATION},23);
+ const [busy,quiet]=reports();
+ assert.equal(busy.status,'interrupted');assert.equal(busy.reason,'interrupted');assert.equal(busy.queueEmpty,false);
+ assert.equal(busy.added,13);assert.equal(busy.checked,254);assert.equal(busy.tmdbCalls,352);assert.equal(busy.remaining,null);
+ assert.equal(quiet.status,'interrupted');assert.equal(quiet.added,0);assert.equal(quiet.checked,0);assert.equal(quiet.remaining,null);assert.equal(quiet.queueEmpty,false);
+ assert.equal(busy.added+quiet.added,13,'the deltas of the first hour are not counted again');
+ // No continuation, a foreign one, and an unreadable queue are not a healthy idle when the stop is not terminal.
+ const unconfirmed=async(label,setup)=>{
+  resetAll();seed({stage:'paused',remaining:null,count:3});
+  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:20,instanceId:INSTANCE,phase:'stopped',reason:'step_failure',updatedAt:iso,waitingUntil:null,recovery:null});
+  setup();
+  await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
+  const [event]=reports();assert.equal(event.status,'blocked',label);assert.equal(event.reason,'unknown',label);assert.equal(event.queueEmpty,false,label);assert.notEqual(event.status,'idle',label);
+ };
+ // A same-generation continuation that does not prove an empty queue, with a non-terminal stop and no recovery, is not a success.
+ resetAll();seed({stage:'complete',remaining:0,reason:null,count:3});
+ set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+ set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:GENERATION,hopId:'other-hop',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null,at:iso});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:1,instanceId:INSTANCE,phase:'stopped',reason:'step_failure',updatedAt:iso,waitingUntil:null,recovery:null});
+ await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
+ assert.equal(reports()[0].status,'blocked');assert.equal(reports()[0].reason,'unknown');assert.equal(reports()[0].queueEmpty,false);assert.notEqual(reports()[0].status,'idle');
+ // The executor reason of another generation is not this report's interruption or terminal idle.
+ resetAll();seed({stage:'paused',remaining:12,count:3});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:OTHER,series:1,instanceId:INSTANCE,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:null,recovery:null});
+ await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
+ assert.notEqual(reports()[0].status,'interrupted');assert.equal(reports()[0].status,'blocked');assert.equal(reports()[0].reason,'unknown');
+ await unconfirmed('missing continuation',()=>{records.delete('epg/resolver-continuation.json');});
+ await unconfirmed('foreign continuation',()=>{set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,programmeRunId:OTHER});});
+ const realGet=bucket.get;
+ await unconfirmed('unreadable queue',()=>{set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,programmeRunId:GENERATION});bucket.get=async(key,...rest)=>{if(key==='epg/resolver-continuation.json')throw new Error('unread');return realGet(key,...rest);};});
+ bucket.get=realGet;
+ // A failed close after a successful interrupted read names the interruption. When the journal also refuses the notice, it waits in the v3 carrier, which the previous decoder never reads.
+ resetAll();seed({stage:'paused',remaining:null,count:3});
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:20,instanceId:INSTANCE,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:null,recovery:null});
+ const realWrite=context.DiscoveryAuthority.writeWorkflow;
+ context.DiscoveryAuthority.writeWorkflow=async()=>({handled:true,saved:false});
+ const refused=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
+ assert.equal(refused.closed,false);assert.equal(notices()[0].kind,'report_failed');assert.equal(notices()[0].status,'interrupted');
+ failEventPuts=true;
+ const queued=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},1);
+ failEventPuts=false;context.DiscoveryAuthority.writeWorkflow=realWrite;
+ assert.equal(queued.notice,'queued');
+ const v3=records.get('events/discovery-report-faults-v3.json')?.faults||[];
+ assert.equal(v3.length,1);assert.equal(v3[0].length,6);assert.equal(ledger().length,0);assert.equal(ledgerV2().length,0,'an interrupted notice never shares the ledgers the previous Worker rewrites');
+ // The Worker before AIR-745: five statuses, four- and five-element tuples, and it never opens the v3 key. Rewriting the two ledgers it owns leaves the v3 bytes in place.
+ const PREV_STATUSES=[null,'failed','waiting','blocked','stalled'];
+ const prevDecode=tuple=>{
+  if(!Array.isArray(tuple)||(tuple.length!==4&&tuple.length!==5))return null;
+  const status=tuple[3];
+  if(!Number.isInteger(status)||status<0||status>=PREV_STATUSES.length)return null;
+  return {status:PREV_STATUSES[status]};
+ };
+ assert.equal(prevDecode(v3[0]),null);
+ const v3Before=JSON.stringify(records.get('events/discovery-report-faults-v3.json'));
+ set(FAULT_KEY,{schemaVersion:2,faults:[[GENERATION.replace(/-/g,'').slice(0,12),'20261111T10',3,1]]});
+ assert.equal(JSON.stringify(records.get('events/discovery-report-faults-v3.json')),v3Before,'a previous reader rewriting its own ledgers does not drop the v3 notice');
+ const delivered=await call('deliverDiscoveryReportFaults')(env);
+ assert.equal(delivered.delivered>=1,true);
+ assert.equal(notices().some(event=>event.status==='interrupted'&&event.kind==='report_failed'),true,'the current reader still delivers the interrupted notice after that rewrite');
+ assert.equal((records.get('events/discovery-report-faults-v3.json')?.faults||[]).length,0);
+}
+
 // 17. AIR-595: a series that drains with the legacy alias sweep still open (23 Nov 2026 22:00 UTC): the last chunk leaves no backlog, the continuation pauses on
 // `chunk_budget` (the sweep keeps it from `complete`), the executor stops for good on `backlog_empty`. The full evidence of that one chunk proves the queue empty;
 // anything missing, unknown, of another hop or of another generation does not, and a real idle stays idle.
@@ -808,7 +880,8 @@ resetAll();seed({count:3});elect();
   await idle('continuation: '+label,()=>drained({continuation:patch}))();
  // A terminal stop for another reason is a real idle with whatever backlog it read; the executor record of another generation proves nothing for this one.
  const stale=await idle('record: stale_generation',()=>drained({record:{reason:'stale_generation'}}))();assert.equal(stale.reason,'stale_generation');
- await idle('record: another generation',()=>drained({record:{programmeRunId:OTHER}}))();
+ // Another generation's terminal reason is not this hour's healthy idle.
+ drained({record:{programmeRunId:OTHER}});const foreign=await hourOf();assert.equal(foreign.status,'blocked');assert.equal(foreign.reason,'unknown');assert.notEqual(foreign.status,'idle');
  // A non-terminal stop with a recovery due is not idle and never empty.
  drained({record:{reason:'step_failure',recovery:{attempts:1,reason:'step_failure',at:iso,dueAt:new Date(BASE-60000).toISOString(),quarantined:false}}});
  const overdue=await hourOf();assert.equal(overdue.status,'stalled');assert.equal(overdue.queueEmpty,false);
