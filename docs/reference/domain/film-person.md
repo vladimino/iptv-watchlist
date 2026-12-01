@@ -1,5 +1,7 @@
 # Film and Person — domain lifecycle contract
 
+> **Pending decision:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Proposed) would replace this derived-only contract with a stored Canonical Person. Nothing on this page changes until it is Accepted and delivered.
+
 **Role:** active technical reference for the **implemented lifecycle contract**. The domain modules stay storage-neutral; **current production storage** for canonical Film/Person is D1 (`film_person_authority` `d1`/`open`, generation 2 as of 16 Nov 2026 UTC). GitHub main and authorized runtime diagnostics are still required for live marker claims.
 
 - **Accepted target, not live:** Accepted [ADR 0217](../../adr/0217-source-independent-film-admission.md) (AIR-643, architecture only) is the **accepted target, not live behavior**: until its cards are delivered, every Film is admitted only with a TMDB movie, and no lid-only Film exists. A minting id (`film:tmdb:<n>`, `film:lb:<lid>`, the historical `film:<lid>`) records only how a Film was first created. It is a stable entity key, never a current claim.
