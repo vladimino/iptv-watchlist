@@ -524,10 +524,19 @@ function interruptedRefusalRecord(recovery,verdict,now){
  const attempts=recovery?.attempts||0,at=new Date(now).toISOString(),reason=verdict?.reason||'refused';
  if(interruptedRetry(reason)){
   if(recovery?.wait===reason&&Date.parse(recovery.dueAt||'')>now)return recovery;
-  return {attempts,reason:'interrupted',at,dueAt:new Date(now+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString(),quarantined:false,wait:reason};
+  return {attempts,reason:'interrupted',at,dueAt:new Date(now+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString(),quarantined:false,wait:reason,...(recovery?.checkpoint?{checkpoint:recovery.checkpoint}:{})};
  }
  if(recovery?.hold===reason)return recovery;
- return {attempts,reason:'ineligible',at,dueAt:null,quarantined:false,hold:reason};
+ return {attempts,reason:'ineligible',at,dueAt:null,quarantined:false,hold:reason,...(recovery?.checkpoint?{checkpoint:recovery.checkpoint}:{})};
+}
+function checkpointIdentity(record){
+ if(!record||typeof record!=='object')return null;
+ return {hopId:typeof record.hopId==='string'?record.hopId:null,interruptions:Number.isInteger(record.interruptions)?record.interruptions:0,at:typeof record.at==='string'?record.at:null};
+}
+function sameCheckpoint(recovery,continuation){
+ const seen=recovery?.checkpoint,now=checkpointIdentity(continuation);
+ if(!seen||!now)return false;
+ return seen.hopId===now.hopId&&seen.interruptions===now.interruptions&&seen.at===now.at;
 }
 function successorBlock(recovery){
  if(recovery?.quarantined)return 'recovery_exhausted';
@@ -542,7 +551,7 @@ function runningRecovery(recovery){
  const due=Date.parse(recovery.dueAt||'');
  // A rollover or successor keeps a backoff that has not elapsed. Clearing it would run the killing chunk in the new invocation immediately.
  if(recovery.reason==='interrupted'&&Number.isFinite(due)&&due>Date.now())return {...recovery,dueAt:new Date(due).toISOString()};
- return {attempts:recovery.attempts||0,reason:recovery.reason||null,at:recovery.at||null,dueAt:null,quarantined:false,...(recovery.wait?{wait:recovery.wait}:{})};
+ return {attempts:recovery.attempts||0,reason:recovery.reason||null,at:recovery.at||null,dueAt:null,quarantined:false,...(recovery.wait?{wait:recovery.wait}:{}),...(recovery.checkpoint?{checkpoint:recovery.checkpoint}:{})};
 }
 function workflowRecoveryGate(record,now){
  if(record?.recovery?.quarantined||record?.reason==='recovery_exhausted')return {action:'exhausted'};
@@ -652,7 +661,8 @@ function workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,
  const interruptedStop=outcome.summary?.discoveryReason==='interrupted';
  // The chunk key is stored in the same compare-and-swap as the attempt. A replay of a landed checkpoint finds the key and keeps the attempt it already counted.
  const replayed=interruptedStop&&Array.isArray(record?.report?.seen)&&record.report.seen.includes(chunkKey);
- const recovery=interruptedStop?(replayed?record.recovery||null:workflowFailure(sameRun?record?.recovery:null,'interrupted',now)):null;
+ const counted=interruptedStop?(replayed?record.recovery||null:workflowFailure(sameRun?record?.recovery:null,'interrupted',now)):null;
+ const recovery=counted&&outcome.continuation?{...counted,checkpoint:checkpointIdentity(outcome.continuation)}:counted;
  return {phase:recovery?.quarantined?'stopped':'running',reason:recovery?.quarantined?'recovery_exhausted':null,programmeRunId:pinned,series,chunksThisInstance:chunks,lastProgress:outcome.summary||null,waitingUntil:recovery?.dueAt||null,recovery,
   lastUsefulProgressAt:outcome.usefulProgress?at:(sameRun&&record.lastUsefulProgressAt)||null,usefulProgressTrackedSince:(sameRun&&record.usefulProgressTrackedSince)||at,
   invocation:{statements:meter.statements,batches:meter.batches},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
@@ -671,11 +681,10 @@ async function runWorkflowChunk(env,meter,options={}){
   const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true}:{})});
   const saved=outcome?.diagnostic?.saved?.owned===true;
   const busy=outcome?.stage==='busy'||outcome?.discovery?.reason==='busy';
-  // AIR-687: `progress` only says the checkpoint was saved and this hop owned it (also for an error or a collision retry); it keeps driving the stall counter. `usefulProgress` is real queue movement read from the
-  // actual summary shape: a checked candidate (the count includes the cheap pass), a touched Film, an assigned or replayed slot, or a revalidated decision. A checkpoint-only chunk is never useful progress.
   const usefulProgress=saved&&chunkUsefulProgress(outcome);
   const verdict=outcome?.recovery?.permit?outcome.recovery:outcome?.diagnostic?.interruptedRecovery?.permit?outcome.diagnostic.interruptedRecovery:null;
-  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved,refusal:verdict};
+  let continuation=null;try{continuation=(await readContinuation(env)).record;}catch{continuation=null;}
+  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved,refusal:verdict,continuation};
  }catch(e){
   logWorkflowFailure('chunk',e,meter);
   let after=null;
@@ -1033,15 +1042,17 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  if(current?.recovery?.hold)return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const continuation=(await readContinuation(env)).record;
  if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted'))return null;
+ // A platform crash still spends an attempt, including when the proof would now be a refusal. A normal completion
+ // spends one only when the continuation is a different hop from the one this attempt already noted: that is a
+ // landed interruption whose progress write was lost. The same hop is the deferred exit of a refusal that ran no chunk.
+ if(status!=='complete'||!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
  try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
- // The checkpoint did not change, so this completion is the deferred exit of a refusal whose write was lost, not a new
- // hop death. Once the blocker has cleared, the same attempt is admitted again and the real gate runs. A platform
- // errored or terminated instance is not that exit: the caller charges it.
+ // The noted hop did not change, so this completion is the deferred exit of a refusal whose write was lost, not a new
+ // hop death. Once the blocker has cleared, the same attempt is admitted again and the real gate runs.
  if(verdict?.permit==='eligible'){
-  if(status!=='complete')return null;
-  const recovery={attempts:current.recovery?.attempts||0,reason:'interrupted',at:current.recovery?.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false};
+  const recovery={attempts:current.recovery?.attempts||0,reason:'interrupted',at:current.recovery?.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,checkpoint:current.recovery.checkpoint};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
   const written=await writeWorkflowStateSoft(env,next,state.etag);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1508,6 +1519,21 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
      if(isWindowBusy(rolled.reason)){await step.sleepUntil(stepName('window-sleep'),new Date(windowWakeAt(rolled)));continue;}
      if(!rolled.started)await finish('rollover-stop','rollover_uncertain');
      return {stopped:true,reason:rolled.started?'rollover':'rollover_uncertain',chunks,instanceId:ownId,successor:rolled};
+    }
+    if(recoverInterrupted){
+     const noted=await persist('interrupted-note',async()=>{
+      const owned=await workflowOwnerGate(env,ownId,series);
+      if(!owned.owned)return {notOwner:true};
+      const state=await readWorkflowState(env);
+      const current=(await readContinuation(env)).record;
+      const prior=state.record?.recovery;
+      if(sameCheckpoint(prior,current))return {saved:true};
+      const recovery={...(prior||{attempts:0,reason:'interrupted',at:new Date().toISOString(),dueAt:null,quarantined:false}),checkpoint:checkpointIdentity(current)};
+      const settled=await settleWorkflowIfOwner(env,ownId,{recovery});
+      return settled.saved===true?{saved:true}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
+     },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
+     if(noted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
+     if(noted.kind==='deferred')return deferredExit('interrupted_note',noted.cause);
     }
     const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted});});
     if(outcome.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};

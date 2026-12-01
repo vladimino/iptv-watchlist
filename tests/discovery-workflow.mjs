@@ -1423,7 +1423,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
  set('epg/resolver-lease.json',{expiresAt:Date.now()+60000});
  const id=elect(0);
- const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false,checkpoint:{hopId:'4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',interruptions:2,at:iso}};
  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
  const binding=env.DISCOVERY_WORKFLOW;
  const previousGet=binding.get;
@@ -1475,7 +1475,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  db.sql("UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1");
  db.sql("UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id="+quote(GENERATION)+", madrid_run_key="+quote(day)+", finalized_run_id="+quote(GENERATION)+" WHERE id=1");
  const continuation={stage:'paused',reason:'interrupted',at:iso,hopId:'4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',remainingChunks:9,programmeRunId:GENERATION,interruptions:2};
- const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false,checkpoint:{hopId:'4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',interruptions:2,at:iso}};
  const workflow={schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:elect(0),phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4};
  db.sql("UPDATE discovery_continuation SET revision=1, programme_run_id="+quote(GENERATION)+", payload_json="+quote(JSON.stringify(continuation))+" WHERE id=1");
  db.sql("UPDATE discovery_workflow SET revision=1, instance_id="+quote(workflow.instanceId)+", programme_run_id="+quote(GENERATION)+", series=0, payload_json="+quote(JSON.stringify(workflow))+" WHERE id=1");
@@ -1539,7 +1539,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
  set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
  const id=elect(0);
- const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false,checkpoint:{hopId:'4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',interruptions:2,at:iso}};
  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
  const binding=env.DISCOVERY_WORKFLOW;
  const previousGet=binding.get;
@@ -1574,6 +1574,50 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,'missing_secret',JSON.stringify(held));
  assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
  env.TMDB_API_READ_ACCESS_TOKEN=token;
+ binding.get=previousGet;
+ context.advanceDiscovery=realAdvance;
+ clearWorkflowAdmission();
+}
+
+// AIR-744. A new interrupted hop whose progress write was lost is counted. An errored instance is counted even when the proof is refused.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ const noted={hopId:HOP,interruptions:2,at:iso};
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const id=elect(0);
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false,checkpoint:noted};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ const quiet={async do(_name,fn){return fn();},async sleepUntil(){}};
+ context.advanceDiscovery=async()=>{
+  const current=records.get('epg/resolver-continuation.json');
+  set('epg/resolver-continuation.json',{...current,interruptions:3,at:new Date().toISOString()});
+  failWorkflowPuts=10000;
+  return {stage:'paused',checked:0,discovery:{reason:'interrupted',remainingChunks:9},diagnostic:{saved:{owned:true}}};
+ };
+ const lost=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},quiet);
+ assert.equal(lost.deferred,true,JSON.stringify(lost));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.checkpoint.interruptions,2);
+ failWorkflowPuts=0;
+ const binding=env.DISCOVERY_WORKFLOW;
+ const previousGet=binding.get;
+ binding.get=async()=>({status:'complete'});
+ const counted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(counted.reason,'recovery_exhausted',JSON.stringify(counted));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,5);
+ assert.equal(creates.length,0);
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/resolver-lease.json',{expiresAt:Date.now()+60000});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ binding.get=async()=>({status:'errored'});
+ const crashed=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(crashed.reason,'recovery_exhausted',JSON.stringify(crashed));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,5);
+ assert.notEqual(records.get('epg/discovery-workflow.json').recovery.wait,'lease_live');
+ assert.equal(creates.length,0);
  binding.get=previousGet;
  context.advanceDiscovery=realAdvance;
  clearWorkflowAdmission();
