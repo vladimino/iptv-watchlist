@@ -1,9 +1,11 @@
 # ADR 0235: The Discovery Workflow resumes an interrupted series on the same generation
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-11-30
+**Decision date:** 2026-12-01
+**Approval source:** [Product Owner decision on PR #1205](https://github.com/vladimino/iptv-watchlist/pull/1205#issuecomment-7303700695). Selected policy: four automatic recovery attempts on the existing 1/5/15/60-minute backoff; a transient infrastructure or proof refusal does not spend an attempt; after four failed recovery attempts the series is quarantined until a new EPG generation; a non-retryable proof refusal stays held until that generation. The existing proof gate, owner compare-and-swap, generation fence and resource limits stay mandatory. HTTP recovery stays refused. This is not a heap fix and authorizes no manual production operation.
 **Related work:** [AIR-744](https://trello.com/c/LDuOWUZn), [ADR 0088](0088-guarded-interrupted-discovery-recovery.md), [ADR 0089](0089-shared-orchestration-reliability-contract.md)
-**Supersedes:** On acceptance, the Workflow half of ADR 0088 decisions 1 and 5. The HTTP confirm stays refused. ADR 0088's proof gate is unchanged.
+**Supersedes:** The Workflow half of ADR 0088 decisions 1 and 5. The HTTP confirm stays refused. ADR 0088's proof gate is unchanged.
 
 ## Context
 
