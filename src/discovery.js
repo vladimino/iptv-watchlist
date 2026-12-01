@@ -907,6 +907,10 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    }
   }
  };
+ // ADR 0232 (AIR-697): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or a schema below 59 does nothing, and a refusal never fails the chunk.
+ if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
+  try{await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,now:Date.now()});}catch{}
+ }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
  const touchAfter=typeof last?.touchAfter==='string'?last.touchAfter:'';
  const sameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;

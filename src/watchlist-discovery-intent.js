@@ -66,6 +66,17 @@ async function ensureWatchlistDiscovery(env,nowMs){
  try{summary=await readSummary(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  if(!summary?.ok)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
  if(!summary.present||summary.capture!=='capture')return {started:false,action:'dormant',reason:summary.present?'capture_off':'schema_absent'};
+ // Post-close handoff reconcile (ADR 0232 decision 2). Best effort: a refusal leaves the handoff pending and never blocks the wake decision below.
+ if(summary.sourceAhead===true||summary.pendingHandoff===true){
+  const advance=typeof advanceHandoff==='function'?advanceHandoff:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.advanceHandoff:null);
+  if(typeof advance==='function'){
+   let moved=null;
+   try{moved=await advance(env,{now});}catch{moved=null;}
+   if(moved?.advanced>0){
+    try{const again=await readSummary(env);if(again?.ok)summary=again;}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
+   }
+  }
+ }
  let lease;
  try{lease=await DiscoveryAuthority.readLease(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  if(!lease?.handled)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
