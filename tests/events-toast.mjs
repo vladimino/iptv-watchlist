@@ -257,14 +257,15 @@ assert.equal(renders, before);
   assert.equal(requests.length, 1);
   const burst = Array.from({length: 20}, (_, i) => indexed('pub' + (i + 3), i + 3, 400000 + i));
   requests.length = 0;
-  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: burst, head: {seq: 25}}, {events: [], head: {seq: 25}, incomplete: true}];
+  // An indexed-only first page says nothing about the legacy rows below it: the cursor page is read down to the seen legacy boundary `e`.
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: burst, head: {seq: 25}}, {events: [], head: {seq: 25}, incomplete: true}];
   assert.equal(await loadEvents(false, {quiet: true}), true);
   assert.ok(requests.some(url => url === '/api/events?after=2'));
   assert.equal(watermark(), 22, 'watermark stops at the last contiguous row before the hole');
   assert.equal(toastQueue.length + region.children.length, 20);
   advance(10000); advance(10000); advance(10000); advance(10000); advance(10000);
   requests.length = 0;
-  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
   await loadEvents(false, {quiet: true});
   assert.ok(requests.includes('/api/events?after=22'));
   assert.equal(watermark(), 24);
