@@ -80,5 +80,33 @@ assert.notEqual(missed.film?.predictionUnknown,true,'legacy forecast is kept whe
 assert.deepEqual(missed.film.directors,[{id:'director/d5',name:'Режиссёр'}]);
 assert.deepEqual(missed.film.actors,[{id:'actor/a5',name:'Актёр'}]);
 
+// AIR-656/AIR-649: a cast above the 200-per-role read bound is a partial page on both paths. The 60-credit display selection of the aggregate never replaces the canonical page.
+const bigWorld=await buildFilmWorld({open:true});
+const bigDb=d1Standin(bigWorld.dbFile);
+const people=(role,n)=>Array.from({length:n},(_,i)=>`('person:${role}/${role[0]}b${i}','${role}/${role[0]}b${i}',1,'${T}')`).join(',');
+const names=(role,n,status)=>Array.from({length:n},(_,i)=>`('person:${role}/${role[0]}b${i}','localization','${status}','${role} ${i}','${T}')`).join(',');
+const credits=(role,n)=>Array.from({length:n},(_,i)=>`('film:tmdb:5','person:${role}/${role[0]}b${i}','${role}',${i})`).join(',');
+bigDb.sql(`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${people('director',3)},${people('actor',230)};
+INSERT INTO person_dimension (person_id,dimension,status,value,updated_at) VALUES ${names('director',3,'reviewed')},${names('actor',230,'reviewed')};
+INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ${credits('director',3)},${credits('actor',230)};`);
+const bigGet=async()=>{
+ const response=await bundle.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/5'),{DB:bigDb,BUCKET:env.BUCKET},{waitUntil(){}});
+ return {status:response.status,body:await response.json()};
+};
 globalThis.catalogFilmAggregateConsumer=false;
-console.log('catalog-film-aggregate-route: inert by default; seam-on projects shows and keeps both credit roles; below open and a missing schema stay on the legacy page');
+const bigOff=await bigGet();
+globalThis.catalogFilmAggregateConsumer=true;
+const bigOn=await bigGet();
+for(const [label,result] of [['seam off',bigOff],['seam on',bigOn]]){
+ assert.equal(result.status,200,label+': '+JSON.stringify(result.body).slice(0,300));
+ assert.equal(result.body.film.directors.length,3,label+': every director is kept');
+ assert.equal(result.body.film.actors.length,200,label+': the actor range is the canonical 200, not the 60-credit display selection');
+ assert.equal(result.body.film.creditsPartial,true,label+': a cast above the bound is reported partial');
+}
+assert.deepEqual(bigOn.body.film.directors,bigOff.body.film.directors,'credits parity: directors');
+assert.deepEqual(bigOn.body.film.actors,bigOff.body.film.actors,'credits parity: actors');
+assert.equal(bigOn.body.film.creditsPartial,bigOff.body.film.creditsPartial,'credits parity: partial flag');
+assert.equal(bigOn.body.aggregate.contract,'film-aggregate/v1');
+
+globalThis.catalogFilmAggregateConsumer=false;
+console.log('catalog-film-aggregate-route: inert by default; seam-on projects shows and keeps both credit roles; below open and a missing schema stay on the legacy page; a cast above 200 per role is the same partial page with the seam on or off');
