@@ -60,9 +60,43 @@ export function buildReference(root=ROOT){
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
 export const serialize=data=>JSON.stringify(data,null,1)+'\n';
+// The v56 window reference (AIR-742): fingerprints of versions 56..61 only. It does not rewrite the historical 38..54 reference, and it does not
+// accept the one-token canonical_producer_chain alternate. That alternate stays a named, unconfirmed observation until a live read and an explicit decision.
+export function buildV56Reference(root=ROOT){
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air742-reference-'));
+ try{
+  const file=path.join(directory,'chain.sqlite');
+  const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=61).sort();
+  let previous=null;const data={format:1,window:'v56',baseVersion:56,endVersion:61,base:null,transient:[],acceptedAlternates:{},knownUnconfirmedAlternate:{
+   name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',accepted:false,
+   reason:'The AIR-603 alternate (versions 38-54 only) is not granted for 56-61. A live read must show this exact fingerprint and nothing else, and the owner must accept it, before any apply.'
+  },steps:{}};
+  for(const name of names){
+   const version=Number(name.slice(0,4));
+   sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
+   if(version<56)continue;
+   const now=snapshot(file);
+   if(version>56)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
+    const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
+    if(match&&!now.has(match[1])&&!(previous&&previous.has(match[1])))data.transient.push(match[1]);
+   }
+   if(version===56)data.base=Object.fromEntries([...now].sort(([a],[b])=>a<b?-1:1));
+   else{
+    const set={},del=[];
+    for(const [objectName,value] of now)if(!previous.has(objectName)||JSON.stringify(previous.get(objectName))!==JSON.stringify(value))set[objectName]=value;
+    for(const objectName of previous.keys())if(!now.has(objectName))del.push(objectName);
+    data.steps[String(version)]={set:Object.fromEntries(Object.entries(set).sort(([a],[b])=>a<b?-1:1)),del:del.sort()};
+   }
+   previous=now;
+  }
+  data.transient=[...new Set(data.transient)].sort();
+  return data;
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+}
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
 if(invoked){
- const text=serialize(buildReference());
- if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,'scripts/d1-migration-window-reference.json'),text);
+ const v56=process.argv.includes('--v56');
+ const text=serialize(v56?buildV56Reference():buildReference());
+ if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
  else process.stdout.write(text);
 }
