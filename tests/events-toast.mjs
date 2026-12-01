@@ -128,6 +128,8 @@ assert.equal(d({type: 'discovery', kind: 'report_failed', status: 'waiting', rea
 const hour = (e) => d({type: 'discovery', kind: 'hour', status: 'running', checked: 0, added: 0, ...e});
 assert.equal(hour({status: 'empty', queueEmpty: true}), 'Очередь пуста', 'confirmed empty queue, no work');
 assert.equal(hour({status: 'idle'}), 'запуска не требовалось');
+assert.equal(hour({status: 'interrupted', reason: 'interrupted', checked: 254, added: 13, tmdbCalls: 352, remaining: null}), 'Discovery прерван и сам не продолжится · Проверено 254, найдено 13 · остаток неизвестен');
+assert.equal(hour({status: 'interrupted', checked: 0, added: 0, remaining: null}), 'Discovery прерван и сам не продолжится · остаток неизвестен');
 assert.equal(hour({}), 'полезного прогресса за час нет');
 assert.equal(hour({remaining: 12}), 'полезного прогресса за час нет · в очереди 12');
 assert.equal(hour({checked: 1418, added: 53, remaining: 284}), 'Проверено 1\u00a0418, найдено 53 · в очереди 284', 'active progress');
@@ -153,11 +155,25 @@ assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 2, openRe
 assert.equal(d({type: 'canonical_producer', outcome: 'held'}), 'нужно решение владельца');
 assert.equal(d({type: 'watchlist'}), '', 'missing arrays are not an unchanged composition');
 assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав без изменений');
+assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: 'effect_failed', total: null, added: [], removed: []}), 'Не завершена обработка предыдущего обновления');
+assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: '<img>', added: [], removed: []}), 'Причина не из известного списка.');
+assert.equal(d({type: 'watchlist', added: []}), '', 'one empty array is not an unchanged composition');
+assert.equal(d({type: 'watchlist', removed: [{}, {}]}), 'удалено 2');
+assert.equal(d({type: 'watchlist', outcome: null, status: null, added: [], removed: []}), '');
+assert.equal(d({type: 'watchlist', status: 'error', outcome: 'error', reason: 'constructor', added: [], removed: []}), 'Причина не из известного списка.');
 // The badge comes from the production classification.
 await refresh(page([ev('cp', 40000, 'canonical_producer', {outcome: 'stopped', reason: 'storage_error'}), ev('cq', 39000, 'enrichment', {stage: 'complete', delta: {added: 1, updated: 0, failed: 0}}), ev('e', 10000)]));
 assert.equal(region.children.length, 2);
 assert.match(region.children[0].innerHTML, /Успех/, 'complete enrichment is a success (oldest first)');
 assert.match(region.children[1].attrs['aria-label'], /Обновление каталога/);
+advance(10000);
+
+// A one-sided legacy diff must not throw inside the toast pump, and the next event still appears.
+await refresh(page([ev('side', 60000, 'watchlist', {added: []}), ev('next', 61000, 'started', {film: {title: 'Дальше', year: 2001}}), ev('e', 10000)]));
+assert.equal(region.children.length, 2, 'the one-sided watchlist toast does not stop the queue');
+assert.match(labels().join('\n'), /Обновлён watchlist/);
+assert.match(labels().join('\n'), /Начал смотреть: Дальше/);
+assert.doesNotMatch(labels().join('\n'), /состав без изменений/);
 advance(10000);
 
 // Cap and continuation: 14 new events, pages of two, five pages per refresh; the rest is read by the next refresh and stops at the seen boundary.

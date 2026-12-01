@@ -719,6 +719,20 @@ async function runPhase(env, port, ctx, name, allowed, step, nameOf) {
   }
   return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'step_cap'};
 }
+function watchlistWakeLog(outcome, reason) {
+  try { console.log(JSON.stringify({event: 'watchlist_discovery_wake', outcome, reason: typeof reason === 'string' ? reason.slice(0, 48) : null})); } catch {}
+}
+async function noteWatchlistWake(env, now) {
+  if (typeof ensureWatchlistDiscovery !== 'function') return null;
+  try {
+    const wake = await ensureWatchlistDiscovery(env, now);
+    if (wake && wake.started !== true && wake.action !== 'dormant' && wake.action !== 'idle' && wake.action !== 'reuse' && wake.reason && wake.reason !== 'handed_off' && wake.reason !== 'capture_off' && wake.reason !== 'schema_absent') watchlistWakeLog('refused', wake.reason);
+    return wake;
+  } catch (error) {
+    watchlistWakeLog('failed', String(error?.code || error?.message || 'wake_failed'));
+    return {started: false, reason: 'wake_failed'};
+  }
+}
 export async function run(env, payload, step, hooks = {}) {
   const key = typeof payload?.slotKey === 'string' ? payload.slotKey : null, series = Number.isInteger(payload?.series) ? payload.series : 0, epoch = Number.isInteger(payload?.epoch) ? payload.epoch : -1;
   if (!key || !parseSlotKey(key)) return {stopped: true, reason: 'invalid_payload'};
@@ -746,6 +760,7 @@ export async function run(env, payload, step, hooks = {}) {
   // Phase 2. Attempted once per run; a Diary failure or rate limit does not cancel it, and its failure does not undo phase 1 (T8).
   const watchlist = await runPhase(env, ports.watchlist, ctx, 'watchlist', WATCHLIST_OUTCOMES, step, nameOf);
   await advance({phase: 'reconciliation', watchlist_outcome: watchlist.outcome, watchlist_at: watchlist.at});
+  if (['committed', 'no_change'].includes(watchlist.outcome)) await noteWatchlistWake(env, now());
   // Between the scan and the reconciliation: the causal effects of the snapshot this run just promoted are applied NOW, so the films it removed are in the Ratings queue before phase 3 looks them up (the accepted
   // sequence). Best effort and bounded: an effect that cannot be applied stays pending and is retried by the next run; it never fails the slot.
   let effectsResult = null;
@@ -789,6 +804,7 @@ export async function run(env, payload, step, hooks = {}) {
     if (!adm.ok) return {closed: false, reason: adm.reason};
     if (adm.slot.closedAt) return {closed: true, again: true};
     const status = [ratings.outcome, watchlist.outcome].includes('interrupted') ? 'interrupted' : (ratings.outcome === 'error' && ['error', 'unavailable'].includes(watchlist.outcome)) ? 'error' : 'finished';
+    await noteWatchlistWake(env, now());
     const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist: watchlistFinal, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
     return {closed: result.closed === true, status, reason: result.reason};
   });

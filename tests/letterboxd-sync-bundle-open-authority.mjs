@@ -298,4 +298,57 @@ const assigned = rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE progra
 assert.equal(assigned, 0, 'the due lap does not assign a film the discovery admission does not hold');
 assert.ok(dueLap.assignment.film_absent >= 1, 'the due lap reports the missing discovery admission: ' + JSON.stringify(dueLap.assignment));
 
+// G. The real Sync.run reaches the wake before close. Capture on, one admitted successor while the slot is still open, then a busy refusal that still closes the slot.
+const wakeLogs = [];
+context.console = {log(line) { wakeLogs.push(String(line)); }, error() {}, warn() {}};
+const syncEpoch = rows("SELECT epoch FROM letterboxd_sync_mode WHERE id=1")[0].epoch;
+const installed = await run('WatchlistDiscoveryAck.installWatermark(__env,{now:' + airAt + ',epoch:' + syncEpoch + '})');
+assert.equal(installed.outcome, 'installed', JSON.stringify(installed));
+const createdDuring = [];
+airEnv.DISCOVERY_WORKFLOW = {
+  async create(request) {
+    const open = rows("SELECT closed_at FROM letterboxd_slot WHERE closed_at IS NULL");
+    createdDuring.push({id: request.id, openSlots: open.length});
+    return {id: request.id};
+  },
+  async get() { return {status: async () => ({status: 'running'})}; }
+};
+context.__env = airEnv;
+db.sql("UPDATE discovery_status SET programme_run_id='" + AIR + "', payload_json='" + JSON.stringify({programmeRunId: AIR, hopId: 'hop-drain', remaining: 0, cheapRemaining: 0, deferred: 0, waitingRetry: 0}).replace(/'/g, "''") + "' WHERE id=1");
+await run("DiscoveryAuthority.writeContinuation(__env," + JSON.stringify({stage: 'complete', reason: null, at: '2026-11-30T09:00:00.000Z', hopId: 'hop-drain', remainingChunks: 0, nextCatchUpAt: null, retryAt: null, programmeRunId: AIR}) + ",null)");
+await run("DiscoveryAuthority.writeWorkflow(__env," + JSON.stringify({schemaVersion: 1, programmeRunId: AIR, series: 0, instanceId: 'discovery_' + AIR + '_0', phase: 'stopped', reason: 'complete', updatedAt: '2026-11-30T09:00:00.000Z', waitingUntil: null, chunksThisInstance: 1, lastProgress: null, recovery: null}) + ",null)");
+env.DISCOVERY_WORKFLOW = airEnv.DISCOVERY_WORKFLOW;
+addFilm('N3', 'wake-film', '8103', 'Wake Film', 2026);
+list = [...list, 'N3'];
+const wakeSlot = await slot(T('2026-11-30T16:00:00Z'));
+assert.equal(wakeSlot.result.reason, 'complete', JSON.stringify(wakeSlot.result));
+assert.equal(createdDuring.length, 1, 'one admitted successor: ' + JSON.stringify(createdDuring));
+assert.equal(createdDuring[0].openSlots, 1, 'the successor is created while the Sync slot is still open');
+assert.equal(rows("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='" + wakeSlot.started.slot + "'")[0].closed, 1);
+const heldWake = createdDuring.length;
+db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at=" + (T('2026-11-30T22:00:00Z') + 600000) + " WHERE id=1");
+const refusedSlot = await slot(T('2026-11-30T22:00:00Z'));
+assert.equal(refusedSlot.result.reason, 'complete', JSON.stringify(refusedSlot.result));
+assert.equal(createdDuring.length, heldWake, 'a busy wake creates nothing');
+assert.ok(wakeLogs.some(line => line.includes('"outcome":"refused"') && line.includes('"reason":"busy"')), wakeLogs.join('\n'));
+
+// A fresh schema stopped at 58 has no ack tables. The same Sync.run stays dormant and still closes the slot.
+const partialRoot = path.join(root, 'schema58.sqlite');
+const through58 = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name) && name < '0059').sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+{ const r = sqliteSync(['-bail', partialRoot], {input: 'PRAGMA foreign_keys=ON;\n' + through58 + '\n' + OPEN}); assert.equal(r.status, 0, r.stderr); }
+const partial = d1Standin(partialRoot);
+const partialEnv = {...env, DB: partial, DISCOVERY_WORKFLOW: {async create() { throw new Error('schema 58 does not create'); }, async get() { return {status: async () => ({status: 'absent'})}; }}};
+context.__env = partialEnv;
+await run("LetterboxdRatings.writeDocument(__env,'enrichment/removal-rating-lookups.json',null,{schemaVersion:2,films:{},droppedRefs:0,migratedAt:'2026-10-31T00:00:00.000Z'})");
+await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}})");
+const partialPorts = run('letterboxdPorts')(partialEnv);
+await LetterboxdSync.switchMode(partialEnv, {action: 'close_admission', target: 'cloudflare'}, partialPorts, T('2026-11-30T08:00:00Z'));
+{ const mode = await LetterboxdSync.readMode(partialEnv); const done = await LetterboxdSync.switchMode(partialEnv, {action: 'complete', expectEpoch: mode.epoch, expectRevision: mode.revision}, partialPorts, T('2026-11-30T08:00:00Z')); assert.equal(done.completed, true, JSON.stringify(done)); }
+clock = T('2026-11-30T14:30:00Z');
+const partialStarted = await LetterboxdSync.ensure(partialEnv, {now: clock});
+const partialRun = await LetterboxdSync.run(partialEnv, {slotKey: partialStarted.slot, series: 0, epoch: 1}, step, {now: () => clock, ports: partialPorts});
+assert.equal(partialRun.reason, 'complete', JSON.stringify(partialRun));
+assert.equal(partial.sql("SELECT version FROM schema_contract WHERE id=1")[0].version, 58);
+assert.equal(partial.sql("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='watchlist_discovery_ack'")[0].n, 0);
+
 console.log('letterboxd-sync-bundle-open-authority ok');
