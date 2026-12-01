@@ -523,8 +523,11 @@ function interruptedRetry(reason){return INTERRUPTED_RETRY_REASONS.has(reason);}
 function interruptedRefusalRecord(recovery,verdict,now){
  const attempts=recovery?.attempts||0,at=new Date(now).toISOString(),reason=verdict?.reason||'refused';
  if(interruptedRetry(reason)){
-  if(recovery?.wait===reason&&Date.parse(recovery.dueAt||'')>now)return recovery;
-  return {attempts,reason:'interrupted',at,dueAt:new Date(now+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString(),quarantined:false,wait:reason,...(recovery?.checkpoint?{checkpoint:recovery.checkpoint}:{})};
+  const existing=Date.parse(recovery?.dueAt||''),waitUntil=now+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0];
+  if(recovery?.wait===reason&&existing>now)return recovery;
+  // A refusal does not pull an already armed failure delay forward.
+  const dueAt=existing>waitUntil?existing:waitUntil;
+  return {attempts,reason:'interrupted',at,dueAt:new Date(dueAt).toISOString(),quarantined:false,wait:reason,...(recovery?.checkpoint?{checkpoint:recovery.checkpoint}:{})};
  }
  if(recovery?.hold===reason)return recovery;
  return {attempts,reason:'ineligible',at,dueAt:null,quarantined:false,hold:reason,...(recovery?.checkpoint?{checkpoint:recovery.checkpoint}:{})};
@@ -1043,14 +1046,25 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  const continuation=(await readContinuation(env)).record;
  if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted'))return null;
  // A platform crash still spends an attempt, including when the proof would now be a refusal. A normal completion
- // spends one only when the continuation is a different hop from the one this attempt already noted: that is a
- // landed interruption whose progress write was lost. The same hop is the deferred exit of a refusal that ran no chunk.
- if(status!=='complete'||!sameCheckpoint(current.recovery,continuation))return null;
+ // spends one only when this attempt noted a hop and the continuation is a different one: that is a landed
+ // interruption whose progress write was lost. No note means the chunk never became runnable, so the attempt stays.
+ if(status!=='complete')return null;
+ if(current.recovery?.checkpoint&&!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
  try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
- // The noted hop did not change, so this completion is the deferred exit of a refusal whose write was lost, not a new
- // hop death. Once the blocker has cleared, the same attempt is admitted again and the real gate runs.
+ const armedUntil=Date.parse(current.recovery?.dueAt||'');
+ const armed=Number.isFinite(armedUntil)&&armedUntil>Date.now();
+ // The hop did not change, or was never noted. A future delay already stored by a counted interruption is kept and
+ // the record is settled stopped, with no second charge and no earlier admission.
+ if(armed){
+  const next={...current,phase:'stopped',reason:'interrupted',waitingUntil:current.recovery.dueAt,updatedAt:new Date().toISOString()};
+  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
+ }
  if(verdict?.permit==='eligible'){
   const recovery={attempts:current.recovery?.attempts||0,reason:'interrupted',at:current.recovery?.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,checkpoint:current.recovery.checkpoint};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};

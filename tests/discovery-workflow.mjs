@@ -1623,4 +1623,45 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  clearWorkflowAdmission();
 }
 
+// AIR-744. No note means no chunk, so attempt 4 is not charged. A counted delay is not pulled forward when the stop write is lost.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ set('epg/resolver-lease.json',{expiresAt:Date.now()+60000});
+ const id=elect(0);
+ const attempts4={attempts:4,reason:'interrupted',at:iso,dueAt:new Date(Date.now()-1000).toISOString(),quarantined:false};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:0,recovery:attempts4});
+ const quiet={async do(_name,fn){return fn();},async sleepUntil(){}};
+ failWorkflowPuts=10000;
+ const deferred=await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:0},quiet);
+ assert.equal(deferred.deferred,true,JSON.stringify(deferred));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.checkpoint,undefined);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ failWorkflowPuts=0;
+ const binding=env.DISCOVERY_WORKFLOW;
+ const previousGet=binding.get;
+ binding.get=async()=>({status:'complete'});
+ const kept=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(kept.reason,'recovery_waiting',JSON.stringify(kept));
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.wait,'lease_live');
+ assert.equal(creates.length,0);
+ records.delete('epg/resolver-lease.json');
+ const due=new Date(Date.now()+15*60*1000).toISOString();
+ const counted={attempts:4,reason:'interrupted',at:iso,dueAt:due,quarantined:false,checkpoint:{hopId:HOP,interruptions:2,at:iso}};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'running',updatedAt:iso,chunksThisInstance:1,recovery:counted});
+ const settled=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(settled.reason,'recovery_waiting',JSON.stringify(settled));
+ assert.equal(settled.dueAt,due);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.dueAt,due);
+ assert.equal(records.get('epg/discovery-workflow.json').phase,'stopped');
+ assert.equal(creates.length,0);
+ binding.get=previousGet;
+ clearWorkflowAdmission();
+}
+
 console.log('Discovery workflow: retired selector ignored, delegated requests, fail-closed without Workflow admission, renewal past 12, backoff, fencing, recovery, cron reconcile and an inert binding passed');
