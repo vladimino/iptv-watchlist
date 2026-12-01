@@ -733,7 +733,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.ok(single.calls.queries<=40,'statements '+single.calls.queries);
 }
 
-// ---- Dormant: the legacy contract is untouched and nothing serves this reader ----
+// ---- The aggregate history section stays pending. The history route serves this reader only while the marker is open. ----
 {
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(!build.includes('src/film-history-aggregate.js'),'the module stays out of the bundle');
@@ -752,8 +752,9 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const legacyRoute=fs.readFileSync('src/enrichment.js','utf8');
  assert.ok(legacyRoute.includes('filmHistoryPageRequest(url.searchParams)')&&legacyRoute.includes('catalogFilmIdentityBridge'),'the legacy route still bridges strictly');
  const contractText=fs.readFileSync('docs/reference/api/film-history.md','utf8');
- assert.match(contractText,/Multi-alias history \(AIR-650/,'the reference states the offline contract');
- assert.match(contractText,/not live/i,'the reference says it is not live before the consumer migration');
+ assert.match(contractText,/Multi-alias history \(AIR-650/,'the reference states the multi-alias contract');
+ assert.match(contractText,/while the Film\/Person marker is open/,'the route serves the reader only while the marker is open');
+ assert.match(contractText,/history_migration_pending/,'the aggregate history section stays pending');
 }
 
 // AIR-648 bundled parity: the real built scope (dist/server/index.js, Worker-like context) assembles and reads the same history as the offline module over the SAME D1 world and the SAME
