@@ -111,4 +111,39 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   assert.equal(live.document.getElementById('toast-region').children.length, shown);
 }
 
+// A rejected cursor of an owed gap is rebased on its own boundary: the seen prefix A is skipped, the unseen middle down to the baseline B is read within the budget, exactly once.
+{
+  const {live, requests, setScript} = harness();
+  const page = (names, cursor, extra = {}) => ({events: names.map((id, i) => ev(id, 9e6 - Number(id.replace(/\D/g, '') || 0) * 1e3 - i)), cursor, ...extra});
+  setScript([{events: [ev('B', 1e5)], cursor: null}]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  setScript([page(['A1', 'A2'], 'p2'), page(['A3', 'A4'], 'p3'), page(['A5', 'A6'], 'p4'), page(['A7', 'A8'], 'p5'), page(['A9', 'A10'], 'p6')]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.equal(vm.runInContext('toastPending.join()', live), 'p6');
+  requests.length = 0;
+  // 0057 applied, writer off: head.seq null, the merged feed is the same legacy rows under new cursors; the old cursor p6 is rejected.
+  setScript([page(['A1', 'A2'], 'm2', {head: {seq: null}}), {status: 400}, page(['A3', 'A4'], 'm3'), page(['A5', 'A6'], 'm4'), page(['A7', 'A8'], 'm5')]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.equal(vm.runInContext('toastPending.join()', live), 'm5', 'the owed gap survives the budget as a rebased cursor');
+  assert.ok(requests.length <= 5);
+  setScript([page(['A1', 'A2'], 'm2', {head: {seq: null}}), page(['A9', 'A10'], 'm6'), page(['M1', 'M2'], 'm7'), page(['M3', 'B'], 'm8')]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  assert.equal(vm.runInContext('toastPending.join()', live), '');
+  const announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live).sort();
+  assert.equal(announced.join(), ['A1', 'A10', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'M1', 'M2', 'M3'].sort().join(), 'each id once, B and the archive never announced');
+}
+
+// A seen indexed-only first page must not hide new legacy rows below it.
+{
+  const {live, setScript} = harness();
+  setScript([{events: [ev('i1', 5e6, {seq: 1}), ev('B', 1e5)], cursor: null, head: {seq: 1}}]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  setScript([{events: [ev('i1', 5e6, {seq: 1})], cursor: 'c2', head: {seq: 1}}, {events: [ev('Lnew', 4e6), ev('B', 1e5)], cursor: null, head: {seq: 1}}]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  const announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
+  assert.equal(announced.join(), 'Lnew');
+}
+
 console.log('events-cursor-reset ok');
+// Pending toast lifetime timers would hold the process open for tens of seconds.
+process.exit(0);
