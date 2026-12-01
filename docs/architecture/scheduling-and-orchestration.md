@@ -149,7 +149,7 @@ The diagram above is the live tick. The historical R2-to-D1 projector sequence (
 
 The cron expression is `0 * * * *` (it was `37 * * * *` until AIR-348; Madrid is a whole-hour offset, so an hourly UTC cron has a tick at Madrid 17:00 in CET and CEST, and each daily `ensure` decides due itself from the Madrid date). Since AIR-482, as a best-effort mitigation only (not an isolation guarantee, the OOM allocator is unproven), the tick starts `reconcileDiscoveryWorkflow` (which closes the hourly Discovery report) first and starts EPG `ensure` and the monitor together when that reconcile settles or after a 45 s head start. A reconcile or report close still pending at 45 s overlaps the other members in the same invocation and stays exposed to the same memory kill. A rejected reconcile never blocks the other members. The tick does not call the legacy Ratings executor: no code creates an `iptv-ratings` Workflow instance, and the Ratings phase runs only inside the Letterboxd Sync (cron `30 * * * *`). The EPG `ensure` creates the daily Workflow instance once the run is due. The Discovery reconcile acts on a missing intent or a dead instance. Each reconcile attempt is a Workers Log `discovery_workflow_reconcile`; a green cron is not a Discovery recovery. The enrichment projector is not a member of this tick ([ADR 0155](../adr/0155-retire-enrichment-projector-cron.md)). `D1_ENRICHMENT_WRITE` does not start a run. A `projector_window` row that is already held still refuses Discovery admission until it expires; this retirement does not ignore that fence.
 
-**Discovery fast recovery tick (AIR-534, [ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md), Accepted).** The Worker has a second cron trigger, `1-59/2 * * * *` (every two minutes on odd minutes, never minute 0). It calls only `reconcileDiscoveryRecovery`: no chunk, no TMDB, no EPG, Ratings or Monitor, and no hourly report. It is a fallback for a killed, completed or errored instance, a lost or uncertain wake, an overdue recovery and a missed EPG handoff (no record, or a record of an older generation than the published one); the EPG-publication fast start and the durable `step.sleepUntil` of a live instance ([ADR 0098](../adr/0098-discovery-workflow-step-failure-recovery.md)) stay primary. The captured-handoff re-arm (`rearmWatchlistDiscovery`) and its admission confirmation are present and uncalled: no cron, Sync run or Discovery reconcile invokes them. Capture stays off, and schemas 58 and 59 are not applied by a deploy.
+**Discovery fast recovery tick (AIR-534, [ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md), Accepted).** The Worker has a second cron trigger, `1-59/2 * * * *` (every two minutes on odd minutes, never minute 0). It calls only `reconcileDiscoveryRecovery`: no chunk, no TMDB, no EPG, Ratings or Monitor, and no hourly report. It is a fallback for a killed, completed or errored instance, a lost or uncertain wake, an overdue recovery and a missed EPG handoff (no record, or a record of an older generation than the published one); the EPG-publication fast start and the durable `step.sleepUntil` of a live instance ([ADR 0098](../adr/0098-discovery-workflow-step-failure-recovery.md)) stay primary. A captured handoff re-arms through `rearmWatchlistDiscovery` only when the owner carries `ownerKind: watchlist` or the same-generation checkpoint is a drained `complete` or `backlog_empty` lap and capture owes work. The fast tick, the hourly reconcile and the direct ensure reach that boundary before the ordinary stopped-intent return, including a drained `complete` checkpoint. The Sync run calls it best-effort after the watchlist phase and again before the slot closes, and logs a typed `watchlist_discovery_wake` failure; it does not reconcile after the close. `watchlist-discovery-ack.js` is in the Worker bundle so those calls can read the summary. `confirmWatchlistAdmission` advances the owner revision in the same batch that still requires the continuation revision, the capture generation, the programme pin and no live lease. The platform create follows that commit and does not write the owner first. A foreign lease, a moved checkpoint or a platform instance that is already complete, errored or terminated creates nothing. A finished platform instance takes the existing bounded recovery stop. A pre-create `starting` or `uncertain` watchlist owner does not fall through to an ordinary create. A running owner whose continuation has left `watchlist_admission` uses ordinary recovery. Capture off and a missing schema 59 leave that ordinary recovery unchanged. A deploy does not apply schemas 58 or 59 and does not turn capture on.
 
 ```mermaid
 sequenceDiagram
@@ -165,8 +165,16 @@ sequenceDiagram
     opt Instance alive, same run
         W->>CF: Read instance status
     end
-    alt Nothing to do
-        Note over W: Alive, not due, terminal, quarantined, or cannot decide
+    alt Captured handoff owed
+        Note over W: Drained complete or backlog_empty, capture owes work
+        W->>D1: Claim the owner in the confirmation batch
+        alt Refused
+            W-->>Fast: Nothing created
+        else Accepted
+            W->>CF: Create that same id
+        end
+    else Nothing to do
+        Note over W: Alive, not due, ordinary terminal, quarantined, or cannot decide
         W-->>Fast: No-op, no write
     else Needs a decision
         Note over W: No record, older run, dead instance, or due

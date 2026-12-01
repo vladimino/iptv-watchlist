@@ -128,6 +128,8 @@ assert.equal(d({type: 'discovery', kind: 'report_failed', status: 'waiting', rea
 const hour = (e) => d({type: 'discovery', kind: 'hour', status: 'running', checked: 0, added: 0, ...e});
 assert.equal(hour({status: 'empty', queueEmpty: true}), 'Очередь пуста', 'confirmed empty queue, no work');
 assert.equal(hour({status: 'idle'}), 'запуска не требовалось');
+assert.equal(hour({status: 'interrupted', reason: 'interrupted', checked: 254, added: 13, tmdbCalls: 352, remaining: null}), 'Discovery прерван и сам не продолжится · Проверено 254, найдено 13 · остаток неизвестен');
+assert.equal(hour({status: 'interrupted', checked: 0, added: 0, remaining: null}), 'Discovery прерван и сам не продолжится · остаток неизвестен');
 assert.equal(hour({}), 'полезного прогресса за час нет');
 assert.equal(hour({remaining: 12}), 'полезного прогресса за час нет · в очереди 12');
 assert.equal(hour({checked: 1418, added: 53, remaining: 284}), 'Проверено 1\u00a0418, найдено 53 · в очереди 284', 'active progress');

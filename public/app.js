@@ -327,8 +327,10 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
   const response=await fetch('/api/catalog/film/'+encodeURIComponent(tmdb),{headers:{Accept:'application/json'}});
   let body=null;try{body=await response.json();}catch{}
   const status=typeof body?.status==='string'?body.status:'';
-  if(response.ok&&status==='found'&&body.film&&String(body.film.tmdbId)===tmdb&&body.film.canonicalIdentity==='tmdb:'+tmdb){
-   next={state:'found',film:body.source==='mirror'&&body.readOnly===true?{...body.film,mirrorCopy:true}:body.film,programmeRunId:body.programmeRunId||null,at:Date.now()};
+   if(response.ok&&status==='found'&&body.film&&String(body.film.tmdbId)===tmdb&&body.film.canonicalIdentity==='tmdb:'+tmdb){
+   const film=body.source==='mirror'&&body.readOnly===true?{...body.film,mirrorCopy:true}:{...body.film};
+   if(body.aggregate)film.aggregate=body.aggregate;
+   next={state:'found',film,programmeRunId:body.programmeRunId||null,at:Date.now()};
    if(body.source==='mirror'&&body.readOnly===true){next.mirror=true;noteDegraded('film:'+tmdb,body,'mirror');}
    else if(clearDegraded('film:'+tmdb)&&programmeReady&&typeof renderPreservingScroll==='function')renderPreservingScroll();
   }
@@ -639,6 +641,7 @@ function eventPresentationStatus(event){
    const status=event.status;
    if(event.kind==='hour'){
     if(status==='failed'||status==='stalled')return 'error';
+    if(status==='interrupted')return 'interrupted';
     if(status==='waiting'||status==='blocked')return 'warning';
     if(event.incomplete===true||!int(event.checked)||!int(event.added)||event.queueUnreadable===true)return 'warning';
     // AIR-695: a `running` hour with 0 new films AND 0 observations processed (and no empty queue) is the card titled «полезного прогресса за час нет»: a warning, never a success.
@@ -648,7 +651,7 @@ function eventPresentationStatus(event){
     // may still be running (`running`). Processed observations without new films, or an empty queue, are not a warning. A missing or unrecognised status is confirmed by nothing else: no result.
     return status==='idle'||status==='empty'||status==='running'?'success':null;
    }
-   if(event.kind==='report_failed')return status==='failed'||status==='stalled'?'error':'warning';
+   if(event.kind==='report_failed')return status==='failed'||status==='stalled'?'error':status==='interrupted'?'interrupted':'warning';
    // Legacy per-chain card (`kind=run`, written before ADR 0111): `finished` is a confirmed end, `stopped` (a refusal) and `kind=empty` (no stored result) have no outcome.
    if(status==='failed'||status==='stalled')return 'error';
    if(status==='superseded')return 'interrupted';
@@ -1170,10 +1173,22 @@ function evidenceConfidenceHtml(value,fingerprintHash){
 function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predictedRating))return '';const signals=(Array.isArray(prediction.matchSignals)?prediction.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim()).slice(0,3).map(item=>item.trim());const risk=typeof prediction.mainRisk==='string'?prediction.mainRisk.trim():'';if(!signals.length&&!risk)return '';const signalText=signals.length<2?escapeHTML(signals[0]||''):signals.length===2?`${escapeHTML(signals[0])} и ${escapeHTML(signals[1])}`:`${signals.slice(0,-1).map(item=>escapeHTML(item)).join(', ')} и ${escapeHTML(signals.at(-1))}`;return `<div class="film-why">${signals.length?`<p><span>Совпадает со вкусом</span> ${signalText}</p>`:''}${risk?`<p><span>Основной риск</span> ${escapeHTML(risk)}</p>`:''}</div>`;}
 function setFilmHtml(id,html){const node=$('#'+id);if(node)node.innerHTML=html;}
 function availableShows(film,now=viewingClock()){const model=viewingWindow(now);return (film?.shows||[]).map(show=>({...show,start:showStart(show)})).filter(show=>show.start!==null&&(inArchive(model,show)||inFuture(model,show))).sort((a,b)=>a.start-b.start||String(a.channel||'').localeCompare(String(b.channel||''),'ru'));}
+// AIR-649: an aggregate section that is not present or absent did not prove a negative. The page must not say the fact is missing.
+function aggregateUnproved(film,section,field){
+ if(section==='predictions'&&film?.predictionUnknown)return true;
+ if(section==='availability'&&film?.showsUnknown)return true;
+ if(section==='personal'&&field==='rating'&&film?.ratingUnknown)return true;
+ if(section==='personal'&&field==='watched'&&film?.watchedUnknown)return true;
+ const block=film?.aggregate?.[section];
+ const status=block?field?block.fields?.[field]?.status??(block.fields?undefined:block.status):block.status:undefined;
+ if(status==='present'||status==='absent')return false;
+ if(status!==undefined)return true;
+ return false;
+}
 // A catalog page carries its own current prediction and fingerprint (null when none is current); a watchlist film reads the view index.
 // AIR-475: a permanent catalog page carries the owner's known rating and watched mark from the API (the ratings domain), not from the loaded watchlist index.
-function filmItem(film){return film?.catalogRoute?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,watched:film.watched===true}:filmEnrichmentItem(film);}
-function filmScore(film){const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">Оценка Letterboxd не сохранена</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">Прогноз ещё не готов</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!rated&&item.watched!==true?'':rating}</div>${filmWhy(prediction)}</section>`;}
+function filmItem(film){return film?.catalogRoute?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
+function filmScore(film){const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">${aggregateUnproved(film,'personal','rating')?'Оценка неизвестна — неполная запись не значит, что оценки нет':'Оценка Letterboxd не сохранена'}</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">'+(aggregateUnproved(film,'predictions')?'Прогноз неизвестен — неполная запись не значит, что прогноза нет':'Прогноз ещё не готов')+'</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!rated&&item.watched!==true&&!aggregateUnproved(film,'personal','rating')&&film?.aggregate?.personal?.fields?.rating?.status!=='absent'?'':rating}</div>${filmWhy(prediction)}</section>`;}
 function filmSynopsis(film){const text=String(film.synopsis||'').trim();return `<section class="film-section"><h2>Синопсис</h2>${text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>'}</section>`;}
 function filmPeople(label,people,key){if(!people?.length)return '';return `<div class="film-people-row"><h3>${label}</h3><div class="film-people">${creditLinks(people,key)}</div></div>`;}
 function filmCredits(film){const directors=filmPeople(film.directors?.length>1?'Режиссёры':'Режиссёр',film.directors,'directors'),actors=filmPeople('В ролях',film.actors,'actors');return `<section class="film-section"><h2>Люди</h2>${directors||actors?directors+actors:'<p class="film-missing">Режиссёр и актёры не указаны</p>'}</section>`;}
@@ -1220,6 +1235,7 @@ function filmAvailabilityHead(avail,now,count){
  return `<div class="film-avail-head" data-availability="${avail.state}">${pill}${note}</div>${hint}`;
 }
 function filmAvailability(film){
+ if(film?.showsUnknown&&!savedCopyFilm(film))return `<section class="film-section film-availability" aria-label="Показы"><h2>Показы</h2><p class="film-missing">Показы неизвестны: неполное расписание не значит, что показов нет</p></section>`;
  if(savedCopyFilm(film)){
   // A saved copy: the historical schedule as stored, with no phase, archive deadline or «скоро» claim; current availability is unverified.
   const saved=savedShows(film).sort((a,b)=>a.start-b.start);
@@ -1442,6 +1458,7 @@ function lastChanceBadge(film){
  return lastChanceMark(archiveDeadline(film));
 }
 function catalogIsDiscoveryNew(film){
+ if(film?.watchedUnknown||film?.ratingUnknown||aggregateUnproved(film,'personal','watched')||aggregateUnproved(film,'personal','rating'))return false;
  if(film?.watched===true||film?.actualRating!=null)return false;
  const item=filmEnrichmentItem(film);
  return item.watched!==true&&item.actualRating==null;
@@ -3037,6 +3054,7 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
    :status==='waiting'?'Discovery ждёт повтора'
    :status==='blocked'&&event.reason==='epg_priority'?DISCOVERY_EPG_PAUSE_TITLE
    :status==='blocked'?'Discovery не запустился: временный отказ'
+   :status==='interrupted'?'Discovery прерван и сам не продолжится'
    :status==='empty'||empty?'Очередь Discovery пуста'
    :status==='idle'?'Discovery не работает: запуска не требовалось'
    :added>0?`Найдено новых фильмов: ${added}`
@@ -3051,7 +3069,7 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
  else if(event.type==='discovery'&&event.kind==='report_failed'){
   // ADR 0118: the REPORT of an hour could not be completed. No counters and no queue facts are drawn (none were read), and Discovery is named only when the
   // reconcile of that firing confirmed a state that needs attention; every sentence is fixed text chosen by `status`.
-  const state=event.status==='failed'?'Discovery остановлен после повторных ошибок':event.status==='stalled'?'Discovery остановлен: восстановление просрочено':event.status==='waiting'?'Discovery ждёт повтора':event.status==='blocked'?'Discovery не запустился: временный отказ':null;
+  const state=event.status==='failed'?'Discovery остановлен после повторных ошибок':event.status==='stalled'?'Discovery остановлен: восстановление просрочено':event.status==='interrupted'?'Discovery прерван и сам не продолжится':event.status==='waiting'?'Discovery ждёт повтора':event.status==='blocked'?'Discovery не запустился: временный отказ':null;
   // AIR-595: the close was refused by the EPG-priority pause (ADR 0135), the planned wait for the programme update, not a fault of the report. It names the pause and
   // says nothing about results: deltas of the period, if any, are still in the open accumulator. It promises no resumption (a failed or stalled chain does not resume by
   // itself); it says only when the gate lifts. An independent confirmed state and an independent queue read failure (`fault`) are still named beside it.
@@ -3151,14 +3169,14 @@ function eventToastDetail(event){
    return parts.length?parts.join(', '):(counted&&['complete','completed'].includes(event.stage)?'очередь проверена':'');
   }
   case 'discovery':{
-   const num=v=>v.toLocaleString('ru'),state={failed:'Discovery остановлен после повторных ошибок',stalled:'Discovery остановлен: восстановление просрочено',waiting:'Discovery ждёт повтора',blocked:'Discovery не запустился: временный отказ'}[event.status],pause=event.reason==='epg_priority'?'приостановлен на время обновления программы':'';
+   const num=v=>v.toLocaleString('ru'),state={failed:'Discovery остановлен после повторных ошибок',stalled:'Discovery остановлен: восстановление просрочено',interrupted:'Discovery прерван и сам не продолжится',waiting:'Discovery ждёт повтора',blocked:'Discovery не запустился: временный отказ'}[event.status],pause=event.reason==='epg_priority'?'приостановлен на время обновления программы':'';
    if(event.kind==='report_failed')return [pause||'отчёт за час не удалось сформировать',state||'',event.fault==='queue_unreadable'?'очередь не прочитана':''].filter(Boolean).join(' · ');
    if(event.kind!=='hour')return '';
    if(event.incomplete===true||!int(event.checked)||!int(event.added))return 'отчёт за час неполный';
    const empty=event.queueEmpty===true,work=event.checked>0||event.added>0,left=int(event.remaining)&&event.remaining>0?event.remaining:0;
    const head=event.status==='blocked'&&pause?pause:state||(work?'':empty?'Очередь пуста':event.status==='idle'?'запуска не требовалось':event.status==='running'?'полезного прогресса за час нет':'');
    const counters=work?`Проверено ${num(event.checked)}, ${event.added>0?`найдено ${num(event.added)}`:'новых нет'}`:'';
-   const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':'';
+   const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':event.status==='interrupted'&&!int(event.remaining)?'остаток неизвестен':'';
    return [head,counters,queue].filter(Boolean).join(' · ');
   }
   case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
