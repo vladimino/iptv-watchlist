@@ -90,7 +90,7 @@ export function archiveEvidenceDisposition({admission, evidence, archive, code, 
 // admission-only disposition, reason and film. Agreement keeps the stored admission proof and the source reason.
 const EVIDENCE_OUTCOME = new Set(['evidence_conflict', 'evidence_film_unresolved']);
 
-function applyVerifiedVerdict(row, verdict) {
+export function applyVerifiedVerdict(row, verdict) {
   if (!verdict) return row;
   const newProof = verdict.film?.proof === 'identity_evidence';
   if (verdict.regression === true || newProof || EVIDENCE_OUTCOME.has(verdict.reason)) {

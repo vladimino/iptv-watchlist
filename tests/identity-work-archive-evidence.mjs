@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {archiveEvidenceDisposition, evidenceBeforeFilter} from '../src/domain/identity-work-archive-evidence.js';
 import {admissionProof, candidateRows, filterRows, pageCandidateRows} from '../src/domain/identity-work-inventory.js';
-import {LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
+import {ELEMENT_MAX_BYTES, GROUP_CODES, LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, evidenceCandidatePage, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
@@ -229,7 +229,7 @@ assert.equal(inventory.find(row => row.shortCode === 'pending1').reason, 'still_
 // The supported bounds are the admission cap of the route (5000 rows) and the 2 MiB document cap (about 11 096 typical entries).
 // Fixture: every code has its own surviving Film with its own trusted movie, half of the admissions name a Film that does not
 // exist, every third code has a second live row naming another Film, every fourth code reaches its Film through a redirect.
-const seedArchive = (n, name) => {
+const seedArchive = (n, name, {conflictFrom = null} = {}) => {
  const target = path.join(root, name + '.sqlite');
  fs.copyFileSync(file, target);
  const codes = Array.from({length: n}, (_, i) => 'c' + String(i).padStart(5, '0'));
@@ -242,7 +242,7 @@ const seedArchive = (n, name) => {
   const via = i % 4 === 0 ? 'film:old' + i : 'film:s' + i;
   if (i % 4 === 0) out.push(`INSERT INTO film_redirect (from_id, to_film_id, at) VALUES ('film:old${i}', 'film:s${i}', '${AT}');`);
   out.push(assertRow(key('a', i), via, codes[i], String(1000 + i)) + ';');
-  if (i % 3 === 0) out.push(assertRow(key('b', i), 'film:s' + ((i + 1) % n), codes[i], String(1000 + ((i + 1) % n))) + ';');
+  if (conflictFrom === null ? i % 3 === 0 : i >= conflictFrom) out.push(assertRow(key('b', i), 'film:s' + ((i + 1) % n), codes[i], String(1000 + ((i + 1) % n))) + ';');
   adm.push(i % 2 === 0 ? 'film:s' + i : 'film:missing' + i);
  }
  out.push('COMMIT;');
@@ -306,12 +306,102 @@ for (const bad of [0, -1, 1.5, '800', null, undefined]) {
  assert.equal(refused.reason, 'budget_invalid');
 }
 assert.equal((await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: small.codes, budget: null})).reason, 'budget_invalid');
-// Bytes, not characters: a list of multi-byte values is split by its real size and stays under the cap.
-const wide = Array.from({length: 40}, (_, i) => 'é'.repeat(430) + i);
-const wideRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: wide});
-assert.equal(wideRead.status, 'read');
-assert.equal(wideRead.stats.maxPayload <= PAYLOAD_MAX, true);
-assert.equal(wideRead.stats.liveQueries, 2);
+// Bytes, not characters: an element is accepted by its UTF-8 size, so 50 of them always stay under the payload cap.
+const accepted = Array.from({length: 50}, (_, i) => 'é'.repeat(120) + i);
+const acceptedRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: accepted});
+assert.equal(acceptedRead.status, 'read');
+assert.equal(acceptedRead.stats.rejected, 0);
+assert.equal(acceptedRead.stats.liveQueries, 1);
+assert.equal(acceptedRead.stats.maxPayload <= PAYLOAD_MAX, true);
+const tooWide = 'é'.repeat(130);
+assert.equal(tooWide.length < ELEMENT_MAX_BYTES, true);
+const tooWideRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: [CODE, tooWide]});
+assert.equal(tooWideRead.stats.rejected, 1);
+// Bounded continuation (activation contract). Candidate rows of one archive are decided in groups of GROUP_CODES in cursor order.
+const verifiedDoc = codes => ({schemaVersion: 1, archiveSha256: SHA, candidates: Object.fromEntries(codes.map(code => [code, {code, state: 'verified', reason: null, name: 'F ' + code, year: 2001, rating: 4, chunk: 0, observedAt: AT, registeredAt: AT}])), checkpoint: {cursor: null, stopped: null}});
+const admissionsOf = (codes, adm) => codes.map((code, i) => ({archive_sha256: SHA, source_code: code, tmdb: String(1000 + i), film_id: adm[i]}));
+const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
+ const served = [];
+ const requests = [];
+ let after = '';
+ for (let guard = 0; guard < 200; guard++) {
+  const page = await evidenceCandidatePage(env, SHA, {rows, admissions, query, after, room, budget});
+  assert.equal(page.status, 'ok');
+  requests.push(page);
+  served.push(...page.rows);
+  assert.equal(page.spent.queries <= REQUEST_BUDGET.queries, true);
+  if (page.exhausted) return {served, requests};
+  assert.equal(page.last > after || after === '', true, 'the cursor never goes backwards');
+  assert.notEqual(page.last, after, 'every request makes progress');
+  after = page.last;
+ }
+ throw new Error('the walk did not end');
+};
+{
+ const eq = seedArchive(703, 'eq');
+ const admissions = admissionsOf(eq.codes, eq.adm);
+ const rows = candidateRows(verifiedDoc(eq.codes), SHA, {nowMs: Date.parse(AT), admissions, isRetryable: () => false});
+ const env2 = {DB: d1Standin(eq.target, {maxBinds: 100})};
+ const everything = await readArchiveEvidence(env2, SHA, {codes: eq.codes, filmIds: eq.adm});
+ for (const query of [{disposition: null, includeResolved: true, q: null}, {disposition: null, includeResolved: false, q: null}, {disposition: 'needs_owner_review', includeResolved: false, q: null}, {disposition: null, includeResolved: true, q: 'c0004'}]) {
+  const whole = evidenceBeforeFilter({rows, verdictFor: code => verdictFromRead(everything, {code, admission: admissionProof(admissions, SHA, code)}), query, after: '', room: 100000});
+  const paged = await walk(env2, rows, admissions, query);
+  assert.deepEqual(paged.served.map(row => [row.shortCode, row.disposition, row.reason, row.film && row.film.proof]), whole.rows.map(row => [row.shortCode, row.disposition, row.reason, row.film && row.film.proof]));
+  assert.equal(paged.requests.every(page => page.evidence.unreadable === 0), true);
+ }
+ // a page that is full stops reading: 25 rows of this archive need one group of reads, not the whole archive
+ const first = await evidenceCandidatePage(env2, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, after: '', room: 25});
+ assert.equal(first.spent.groups, 1);
+ assert.equal(first.exhausted, false);
+ assert.equal(first.rows.length, 25);
+ assert.equal(first.last, first.rows[24].shortCode);
+ assert.equal(first.spent.queries < REQUEST_BUDGET.queries / 10, true);
+ // the caller never gets more than the provider allowance
+ assert.equal((await readArchiveEvidence(env2, SHA, {codes: eq.codes.slice(0, 5), budget: {queries: 5000}})).budget, REQUEST_BUDGET.queries);
+ assert.equal((await evidenceCandidatePage(env2, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, room: 25, budget: {queries: 0}})).reason, 'budget_invalid');
+ // the first group of a request is always decided; with no usable budget it keeps the admission-only verdict and says why
+ const starved = await evidenceCandidatePage(env2, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, after: '', room: 100000, budget: {queries: 1}});
+ assert.equal(starved.exhausted, false);
+ assert.equal(starved.evidence.stoppedBy, 'budget');
+ assert.equal(starved.evidence.byReason.budget >= 1, true);
+ assert.equal(starved.rows.every(row => row.reason !== 'evidence_conflict'), true);
+ assert.notEqual(starved.last, '');
+}
+{
+ // A document at the 2 MiB size: the page that needs the whole archive spends the request budget, hands back the last code it
+ // examined and the next request continues there. Nothing is unreadable and the conflicts at the end of the order all arrive.
+ const N = 11096;
+ const late = seedArchive(N, 'late', {conflictFrom: N - 30});
+ const admissions = admissionsOf(late.codes, late.adm);
+ const rows = candidateRows(verifiedDoc(late.codes), SHA, {nowMs: Date.parse(AT), admissions, isRetryable: () => false});
+ const rowStats = {read: 0, written: 0};
+ const lateEnv = {DB: d1Standin(late.target, {maxBinds: 100, rowStats})};
+ const query = {disposition: null, includeResolved: false, q: null};
+ const walked = await walk(lateEnv, rows, admissions, query, {budget: {queries: 100000}});
+ assert.equal(walked.requests.length >= 2, true);
+ assert.equal(walked.requests.length <= 8, true);
+ assert.equal(walked.requests.every(page => page.spent.queries <= REQUEST_BUDGET.queries), true);
+ assert.equal(walked.requests.every(page => page.evidence.unreadable === 0), true);
+ assert.equal(walked.requests[0].evidence.stoppedBy, 'budget');
+ assert.equal(walked.served.length, 30);
+ assert.equal(walked.served.every(row => row.reason === 'evidence_conflict'), true);
+ assert.deepEqual(walked.served.map(row => row.shortCode), late.codes.slice(N - 30));
+ assert.equal(rowStats.written, 0);
+ console.log('identity-work-archive-evidence continuation ' + N + ' codes: ' + walked.requests.length + ' requests, queries ' + walked.requests.map(page => page.spent.queries).join('+'));
+}
+// Values that are not short codes or Film ids are refused before they reach a statement.
+{
+ const long = 'x'.repeat(ELEMENT_MAX_BYTES + 1);
+ const refusedRead = await readArchiveEvidence(env, SHA, {codes: [CODE, long], filmIds: [long, 'film:stored']});
+ assert.equal(refusedRead.status, 'read');
+ assert.equal(refusedRead.stats.rejected, 1);
+ assert.equal(refusedRead.stats.maxPayload <= PAYLOAD_MAX, true);
+ const bad = verdictFromRead(refusedRead, {code: long, admission: {filmId: 'film:stored', tmdb: '42'}});
+ assert.equal(bad.film.proof, 'film_rated_admission');
+ assert.equal(verdictFromRead(refusedRead, {code: long, admission: null}).coverage.readReason, 'invalid_value');
+ assert.equal((await readArchiveEvidence(env, SHA, {codes: [long]})).reason, 'page');
+}
+assert.equal(GROUP_CODES, LIST_CHUNK);
 assert.equal(LIST_CHUNK, 50);
 assert.equal(MOVIE_SQL.includes('json_each'), true);
 assert.equal(fs.readFileSync(new URL('../src/admin/identity-work.js', import.meta.url), 'utf8').includes('identity-work-archive-evidence'), false);
