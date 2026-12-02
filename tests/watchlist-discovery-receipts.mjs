@@ -30,7 +30,7 @@ sqlite(base,fs.readFileSync('migrations/0059_watchlist_discovery_ack.sql','utf8'
 const refused=path.join(root,'refused.sqlite');
 fs.copyFileSync(base,refused);
 assert.notEqual(sqliteSync(['-bail',refused],{input:fs.readFileSync('migrations/0059_watchlist_discovery_ack.sql','utf8'),encoding:'utf8'}).status,0);
-sqlite(base,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1; UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='prog-1', published_programme_run_id='prog-1' WHERE id=1; UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(NOW+3600000)+", programme_run_id='prog-1' WHERE id=1; UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='prog-1' WHERE id=1;");
+sqlite(base,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1; UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='prog-1', published_programme_run_id='prog-1' WHERE id=1; UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(Date.now()+86400000)+", programme_run_id='prog-1' WHERE id=1; UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='prog-1' WHERE id=1;");
 const slot="INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('"+SLOT+"','"+T+"',1,'inst',1,'finished','done','run',0,0,NULL,NULL,NULL,'finished','"+T+"','committed','"+T+"',NULL,'done','"+T+"','"+T+"','"+T+"',1,'write');";
 sqlite(base,slot);
 sqlite(base,"INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'"+T+"',1,'write');");
@@ -123,4 +123,32 @@ const absent=path.join(root,'absent.sqlite');
 sqlite(absent,chain('0058_watchlist_discovery_handoff.sql'));
 assert.equal((await Ack.recordPendingReceipts(d1Standin(absent),{leaseId:'lease-1',programmeGeneration:'prog-1',now:NOW})).outcome,'absent');
 assert.equal((await Ack.advanceHandoff(d1Standin(absent),{now:NOW})).advanced,0,'a schema below 59 advances nothing');
+// The lease is enforced by the database clock inside the fenced batch. A caller clock that is stale (still before the expiry) authorizes nothing.
+const stale=path.join(root,'stale.sqlite');
+fs.copyFileSync(foreign,stale);
+sqlite(stale,"UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(Date.now()-5000)+" WHERE id=1; UPDATE letterboxd_sync_mode SET epoch=3 WHERE id=1;");
+const generationOf=file=>rows(file,"SELECT generation FROM discovery_authority WHERE id=1")[0].generation;
+const staleGeneration=generationOf(stale);
+const expired=await Ack.recordPendingReceipts(d1Standin(stale),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>Date.now()-60000,now:Date.now()-60000});
+assert.equal(expired.ok,false,JSON.stringify(expired));
+assert.equal(rows(stale,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack WHERE lid='lb4'")[0].n,0,'no receipt after the lease expired');
+assert.equal(generationOf(stale),staleGeneration,'no authority generation mutation after expiry');
+// A lease that expires between two receipt writes authorizes only the first.
+const between=path.join(root,'between.sqlite');
+fs.copyFileSync(foreign,between);
+sqlite(between,"UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(Date.now()+86400000)+" WHERE id=1; UPDATE letterboxd_sync_mode SET epoch=3 WHERE id=1;");
+const betweenBase=d1Standin(between);
+const fiveFilms=await Watchlist.publishSnapshot(betweenBase,[film(1),film(2),film(3),film(4),film(5)],{scanId:'five',observedAt:T,runId:'run-five',slotKey:SLOT2},{now:NOW,epoch:3});
+assert.equal(fiveFilms.ok,true,JSON.stringify(fiveFilms));
+const betweenGeneration=generationOf(between);
+let batches=0;
+const expiring={prepare:sql=>betweenBase.prepare(sql),batch:async statements=>{const out=await betweenBase.batch(statements);if(++batches===1)sqlite(between,"UPDATE discovery_lease SET expires_at="+(Date.now()-5000)+" WHERE id=1;");return out;}};
+const cut=await Ack.recordPendingReceipts(expiring,{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>Date.now()-60000,now:Date.now()-60000});
+assert.equal(cut.ok,false,JSON.stringify(cut));
+assert.equal(cut.recorded,1,'only the write before the expiry stands');
+assert.equal(rows(between,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack WHERE watchlist_version=3")[0].n,1);
+assert.equal(generationOf(between),betweenGeneration+1,'exactly one authority generation bump');
+// Valid-owner control on the same fixture.
+sqlite(between,"UPDATE discovery_lease SET expires_at="+(Date.now()+86400000)+" WHERE id=1;");
+assert.equal((await Ack.recordPendingReceipts(betweenBase,{leaseId:'lease-1',programmeGeneration:'prog-1'})).ok,true);
 console.log('watchlist discovery receipts ok');

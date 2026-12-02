@@ -220,8 +220,18 @@ const acked=await Ack.acknowledgeChange(db,{snapshotId:change.snapshot_id,kind:c
 assert.equal(acked.ok,true,JSON.stringify(acked));
 // The post-close step is the existing wake path: ensureWatchlistDiscovery marks the receipted handoff done and moves the watermark before it decides anything else.
 const behind=db.sql('SELECT version FROM watchlist_discovery_watermark')[0].version;
-await run('ensureWatchlistDiscovery(__env,Date.now())');
-assert.equal(db.sql('SELECT version FROM watchlist_discovery_watermark')[0].version,Number(behind)+1,'the wake path advanced the watermark');
+// A successful advance followed by a typed unreadable summary fails closed: no create, no claim, no re-arm; the durable advance stays.
+const attemptsBefore=attempts.length,ownerBefore=JSON.stringify(json(await run('DiscoveryAuthority.readWorkflow(__env)')).record),chainBefore=JSON.stringify(json(await run('DiscoveryAuthority.readContinuation(__env)')).record);
+run("globalThis.__reads=0;globalThis.readHandoffSummary=async env=>{globalThis.__reads++;return globalThis.__reads===1?WatchlistDiscoveryAck.readHandoffSummary(env):{ok:false,reason:'unavailable',idle:false};};");
+const failedClosed=json(await run('ensureWatchlistDiscovery(__env,Date.now())'));
+run('delete globalThis.readHandoffSummary');
+assert.equal(failedClosed.action,'fail_closed',JSON.stringify(failedClosed));
+assert.equal(failedClosed.reason,'watchlist_unreadable');
+assert.equal(failedClosed.started,false);
+assert.equal(attempts.length,attemptsBefore,'no create after an unreadable summary');
+assert.equal(JSON.stringify(json(await run('DiscoveryAuthority.readWorkflow(__env)')).record),ownerBefore,'no claim');
+assert.equal(JSON.stringify(json(await run('DiscoveryAuthority.readContinuation(__env)')).record),chainBefore,'no re-arm');
+assert.equal(db.sql('SELECT version FROM watchlist_discovery_watermark')[0].version,Number(behind)+1,'the wake path advanced the watermark and the advance is durable');
 assert.equal(db.sql("SELECT status FROM watchlist_effect WHERE effect='discovery_handoff' ORDER BY rowid DESC LIMIT 1")[0].status,'done');
 db.sql("UPDATE discovery_lease SET expires_at="+(NOW-1000)+" WHERE id=1");
 const dueSummary=await Ack.readHandoffSummary(db);

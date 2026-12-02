@@ -2,7 +2,9 @@
 // A deploy does not apply migration 0059 and does not set capture. Below schema 59 every call reports the contract absent and writes nothing.
 
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
-const DISCOVERY_FENCE="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>? AND programme_run_id=?) AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)";
+// Expiry is enforced by the database clock inside the fenced batch, never by a value the caller read earlier (the same expression as the Discovery re-arm).
+const DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const DISCOVERY_FENCE="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>"+DB_NOW+" AND programme_run_id=?) AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)";
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 const OBJECTS=['watchlist_discovery_ack','watchlist_discovery_ack_forward','watchlist_discovery_ack_no_delete','watchlist_discovery_ack_due','watchlist_effect_handoff','watchlist_discovery_watermark','watchlist_discovery_watermark_forward','watchlist_discovery_watermark_no_delete'];
 const HAS_ACK='EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version)';
@@ -101,7 +103,7 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  if(!existing&&state!=='pending')return {ok:false,reason:'shape'};
  if(existing&&!Number.isInteger(expectedRevision))return {ok:false,reason:'shape'};
  const stamp=iso(now);
- const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,now,programmeGeneration,programmeGeneration]];
+ const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,programmeGeneration,programmeGeneration]];
  const proved=[FENCE_SQL,[]];
  const settledOk="(?<>'settled' OR (? IS NOT NULL AND ?='ready' AND ? IN ('ready','absent') AND COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key)) IS NOT NULL AND COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), CASE WHEN closed_at IS NOT NULL THEN slot_status END)='finished'))";
  const mutation=existing
@@ -174,7 +176,7 @@ const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid
 
 // The current lawful Discovery owner records one pending receipt per captured change that has none. Bounded, oldest version first, idempotent: a change that already has a receipt is not read again.
 // A refused or conflicting write stops the batch and is reported; it never throws and never settles anything.
-export async function recordPendingReceipts(source,{leaseId,programmeGeneration,now=Date.now(),limit=25}={}){
+export async function recordPendingReceipts(source,{leaseId,programmeGeneration,clock=Date.now,limit=25}={}){
  const db=database(source);
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
@@ -189,6 +191,7 @@ export async function recordPendingReceipts(source,{leaseId,programmeGeneration,
  }catch{return {ok:false,reason:'unavailable'};}
  let recorded=0;
  for(const row of rows){
+  const now=clock();
   const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),state:'pending',dueAt:iso(now+PENDING_RECEIPT_DUE_MS),programmeGeneration,reason:'pending'},{leaseId,now});
   if(!result.ok)return {ok:false,reason:result.reason,recorded};
   recorded++;

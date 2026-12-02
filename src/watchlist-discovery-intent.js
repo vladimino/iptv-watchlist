@@ -73,7 +73,12 @@ async function ensureWatchlistDiscovery(env,nowMs){
    let moved=null;
    try{moved=await advance(env,{now});}catch{moved=null;}
    if(moved?.advanced>0){
-    try{const again=await readSummary(env);if(again?.ok)summary=again;}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
+    // The summary after an advance is read under the same contract as the first one: an unreadable, absent or non-capture reading fails closed (capture proven off is dormant) and keeps the durable advance.
+    let again;
+    try{again=await readSummary(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
+    if(!again?.ok)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
+    if(!again.present||again.capture!=='capture')return {started:false,action:'dormant',reason:again.present?'capture_off':'schema_absent'};
+    summary=again;
    }
   }
  }
