@@ -43,20 +43,26 @@ const allLanes = await measure('/api/admin/identity-work?limit=25');
 const limboOnly = await measure('/api/admin/identity-work?type=film&limit=25');
 assert.equal(candidateLane.body.coverage.letterboxd_rated_candidate.page.state, 'read_whole');
 assert.equal(candidateLane.body.rows.length, 25);
+// The all-lanes request has to reach the candidate document too, and cover every lane the route has, or its count would not include them.
+assert.deepEqual(Object.keys(allLanes.body.coverage).sort(), ['diary_identity', 'epg_observation', 'film', 'letterboxd_rated_candidate', 'watchlist_admission']);
+assert.equal(allLanes.body.coverage.letterboxd_rated_candidate.page.state, 'read_whole');
+assert.equal(allLanes.body.rows.some(row => row.type === 'letterboxd_rated_candidate'), true);
 console.log('identity-work route at marker d1 (703 verified candidates in the page archive, audit Limbo world): candidate lane ' + candidateLane.queries + ' D1 queries, film lane only ' + limboOnly.queries + ', all lanes ' + allLanes.queries + '; R2 reads ' + candidateLane.r2Reads + ' / ' + limboOnly.r2Reads + ' / ' + allLanes.r2Reads);
 // The audit world has no Discovery observations. Limbo reads the shows of its observations in statements of SHOW_READ_CHUNK keys and the index
-// is capped, so a full index adds at most ceil(cap / chunk) statements. That is derived from the code's own two constants, not measured.
+// is capped, so a full index adds at most ceil(cap / chunk) statements. That is derived from the code's own two constants, not measured. It is the one
+// extrapolation here: the other variable reads of the route (the Limbo issue reads, the Watchlist admission page, the diary document) are not shown bounded by
+// this fixture, so the result is an estimate for this world and not a universal bound.
 const authoritySource = fs.readFileSync('src/discovery-authority.js', 'utf8');
 const bindCap = Number(/const BIND_CAP\s*=\s*(\d+)/.exec(authoritySource)?.[1]);
 assert.match(authoritySource, /const SHOW_READ_CHUNK\s*=\s*BIND_CAP\s*-\s*20\s*;/);
 const chunk = bindCap - 20;
 assert.equal(Number.isInteger(chunk) && chunk > 0, true);
 const fullIndex = Math.ceil(OBSERVATION_INDEX_MAX_ITEMS / chunk);
-const worstAllLanes = allLanes.queries + fullIndex;
-console.log('worst case of the whole route: ' + allLanes.queries + ' measured + ' + fullIndex + ' for a full observation index (' + OBSERVATION_INDEX_MAX_ITEMS + ' / ' + chunk + ') = ' + worstAllLanes + ' of a reserve of ' + ROUTE_QUERY_RESERVE);
+const estimateAllLanes = allLanes.queries + fullIndex;
+console.log('estimate for the whole route: ' + allLanes.queries + ' measured on this fixture + ' + fullIndex + ' extrapolated for a full observation index (' + OBSERVATION_INDEX_MAX_ITEMS + ' / ' + chunk + ') = ' + estimateAllLanes + ' against a reserve of ' + ROUTE_QUERY_RESERVE);
 // The reserve has to cover the biggest request of the route, with the evidence read on top.
-assert.equal(worstAllLanes < ROUTE_QUERY_RESERVE, true);
-assert.equal(worstAllLanes + REQUEST_BUDGET.queries < 1000, true);
+assert.equal(estimateAllLanes < ROUTE_QUERY_RESERVE, true);
+assert.equal(estimateAllLanes + REQUEST_BUDGET.queries < 1000, true);
 assert.equal(REQUEST_BUDGET.queries + ROUTE_QUERY_RESERVE, 1000);
 probe.restore();
 console.log('identity-work-route-queries: ok');

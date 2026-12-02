@@ -12,7 +12,31 @@ const IW_PAGE_TEXT={read_whole:'документ архива прочитан �
 const IW_EVIDENCE_TEXT={retry_alone:'часть запроса ушла на пробу крупных групп, код нужно проверить отдельно',code_over_budget:'один код не помещается в бюджет запросов',budget_too_small:'бюджет запросов слишком мал для одного кода',budget:'бюджет запросов',evidence_read:'ошибка чтения хранилища',redirect_read:'ошибка чтения хранилища',invalid_value:'значение вне схемы',not_in_read:'код не был прочитан'};
 function iwEvidenceText(evidence){return Object.entries(evidence?.byReason||{}).map(([reason,count])=>iwEscape(IW_EVIDENCE_TEXT[reason]||reason)+': '+iwEscape(String(count))).join(', ');}
 function iwEvidenceIncomplete(evidence){return Boolean(evidence)&&evidence.status==='incomplete';}
-function iwEvidenceDegraded(evidence){return Boolean(evidence)&&(iwEvidenceIncomplete(evidence)||Number(evidence.unreadable)>0);}
+// `earlier` is what the pages before this one left behind for the same query (see iwEvidenceRecord); it is part of the list on screen.
+function iwEvidenceEarlier(evidence){const e=evidence?.earlier;return Boolean(e)&&(Number(e.unreadable)>0||(Array.isArray(e.blocked)&&e.blocked.length>0));}
+function iwEvidenceDegraded(evidence){return Boolean(evidence)&&(iwEvidenceIncomplete(evidence)||Number(evidence.unreadable)>0||iwEvidenceEarlier(evidence));}
+// What a finished page leaves for the pages after it, for the SAME query: its unreadable candidates and a final incomplete code. A `retry_alone`
+// page leaves nothing (the page after it is the retry), and a clean page leaves nothing. Rows of an earlier page stay on screen, so what was
+// not fully decided on it stays flagged. A new query starts from null.
+function iwEvidenceRecord(history,evidence){
+ const next={pages:history?.pages||0,verified:history?.verified||0,unreadable:history?.unreadable||0,byReason:{...(history?.byReason||{})},blocked:[...(history?.blocked||[])]};
+ if(!evidence)return next;
+ let left=false;
+ if(Number(evidence.unreadable)>0){
+  left=true;next.unreadable+=Number(evidence.unreadable);next.verified+=Number(evidence.verified)||0;
+  for(const [reason,count] of Object.entries(evidence.byReason||{}))next.byReason[reason]=(next.byReason[reason]||0)+Number(count);
+ }
+ if(evidence.status==='incomplete'&&evidence.reason!=='retry_alone'&&evidence.blocked){left=true;next.blocked.push(String(evidence.blocked));}
+ if(left)next.pages+=1;
+ return next;
+}
+// The coverage shown for the page just loaded, with what the pages before it left behind. The candidate lane is only touched when it is there.
+function iwWithEarlier(coverage,history){
+ if(!history||!(history.unreadable>0||history.blocked.length))return coverage;
+ const lane=coverage?.letterboxd_rated_candidate;
+ if(!lane)return coverage;
+ return {...coverage,letterboxd_rated_candidate:{...lane,page:{...(lane.page||{}),evidence:{...(lane.page?.evidence||{}),earlier:{pages:history.pages,unreadable:history.unreadable,verified:history.verified,byReason:history.byReason,blocked:history.blocked}}}}};
+}
 const IW_ENUMERATION_TEXT={listing_truncated:'листинг префиксов обрезан на 1000',unindexed_archives:'есть архивы, которых нет в реестре',registry_orphans:'в реестре есть архивы, которых нет в хранилище',listing_unavailable:'листинг префиксов не прочитан',registry_unreadable:'реестр не читается',registry_invalid:'реестр неизвестного формата',registry_oversized:'реестр больше допустимого'};
 const IW_ERROR_TEXT={unknown_type:'Неизвестный тип.',unknown_disposition:'Неизвестное состояние.',invalid_query:'Запрос поиска не подходит.',invalid_limit:'Недопустимый размер страницы.',storage_unavailable:'Хранилище сейчас недоступно.',network:'Запрос не дошёл до сервера.',method_not_allowed:'Метод не разрешён.',stale_pin:'Данные изменились после первой страницы.',stale_cursor:'Страница больше не соответствует документу.'};
 
@@ -103,6 +127,10 @@ function iwCandidateSummary(entry){
   lines.push('<li class="iw-warn"><b>Evidence прочитан не полностью.</b> У '+iwEscape(String(ev.unreadable))+' из '+iwEscape(String(ev.verified))+' проверенных кандидатов показан вердикт только по admission ('+iwEvidenceText(ev)+'). Это не полное решение.</li>');
  }else if(ev&&ev.stoppedBy==='budget'){
   lines.push('<li><b>Страница остановлена по бюджету запросов.</b> Проверенная часть решена полностью; продолжите «Показать ещё».</li>');
+ }
+ if(iwEvidenceEarlier(ev)){
+  const e=ev.earlier;
+  lines.push('<li class="iw-warn"><b>Раньше в этом списке:</b> '+(Number(e.unreadable)>0?'у '+iwEscape(String(e.unreadable))+' проверенных кандидатов показан вердикт только по admission ('+iwEvidenceText(e)+')':'')+(Number(e.unreadable)>0&&e.blocked?.length?'; ':'')+(e.blocked?.length?'не проверены коды: '+e.blocked.map(code=>iwEscape(String(code))).join(', '):'')+'. Это относится к уже загруженным страницам этого запроса и не является полным решением.</li>');
  }
  if(entry.selected)lines.push('<li><b>Выбран один архив '+iwEscape(iwShort(entry.selected))+'.</b> Это не покрытие всех архивов.</li>');
  return lines.join('');
