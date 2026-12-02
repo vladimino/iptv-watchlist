@@ -52,6 +52,7 @@ const loadJSON=async(env,key,options=null)=>{
     const generation=env.epgPin?.authority==='d1'?env.epgPin.generation:live.generation;
     const document=await PublishedEpg.readDocumentAt(env,run,key==='watchlist.json'?'watchlist':'programme',generation);
     if(key==='programme.json'&&!document){const error=new Error('published_epg_unavailable');error.code='published_epg_unavailable';throw error;}
+    if(key==='programme.json'&&document&&typeof document==='object')PROGRAMME_READ_FENCE.set(document,{run,generation});
     return document;
    }
    const stagedName=key==='epg/discovery-latest.json'?'discovery-latest.json':key==='epg/discovered-films.json'?'discovered-films.json':null;

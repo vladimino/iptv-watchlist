@@ -1804,6 +1804,10 @@ export const FILES={
  "prediction-materialization.mjs": {
   "suite": "core"
  },
+ "prediction-held-drain-reads.mjs": {
+  "suite": "core",
+  "note": "Read counts inside the stage_drain window (stored queue, programme). No heap or wall-clock bound."
+ },
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
