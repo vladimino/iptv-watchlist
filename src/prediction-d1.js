@@ -84,7 +84,7 @@ export function fenceSeedPair(seed){
  return null;
 }
 // A candidate belongs elsewhere only through ANOTHER Film's single trusted, non-conflicting claim: no other row of any trust for that value, the Film exists and is no redirect source, and for a movie id
-// no non-superseded retirement (the rule of `settledElsewhere` in src/film-aggregate.js; tests/prediction-commit-fence.mjs holds the two equal on a matrix).
+// no non-superseded retirement (the G1 `settledElsewhere` rule of the Film page aggregate; tests/prediction-commit-fence.mjs holds the two equal on a matrix).
 export function fenceSettledElsewhere(pair,claims,retired,survivor){
  const rows=claims.filter(row=>row.scheme===pair[0]&&row.value===pair[1]);
  if(rows.length!==1)return false;
