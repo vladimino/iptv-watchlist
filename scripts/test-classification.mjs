@@ -742,6 +742,10 @@ export const FILES={
  "discovery-catalog-read-census.mjs": {
   "suite": "core"
  },
+ "discovery-chunk-catalog-projection.mjs": {
+  "suite": "core",
+  "note": "The chunk reads a projection of the catalog and the stored record of a Film only where it touches, gates or rewrites it, and persists the same decisions, admissions and shows as with every Film in full. Results, fences and refusals, not a heap target."
+ },
  "discovery-chunk-catalog-read-census.mjs": {
   "suite": "core"
  },
