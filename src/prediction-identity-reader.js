@@ -3,7 +3,9 @@
 // Coverage and the commit fence are later slices. The result is an identity and holder proof, not a
 // permission to predict: coverage is not read here.
 //
-// A missing, held, moved or partial read defers. It is never returned as an empty snapshot. Every
+// A missing, moved or partial read defers. It is never returned as an empty snapshot. The prediction marker's `writes` column is the import fence of the r2 mode
+// (ADR 0162 decision 1), not part of the rule that serves a domain: `mode` d1 with `writes` held is the normal state after activation and never defers here, and a flip of it
+// is not a movement. A real hold (the Film/Person or ratings cutover, a lease) is read elsewhere. Every
 // coexisting pointer, fingerprint and lineage row is kept on the token. The value passed to the pure
 // observation has one dominant class per spelling: a verified pointer, otherwise a fingerprint, otherwise
 // a lineage row. Two occupied spellings are multi_holder. An unverified pointer stays unproven for that
@@ -178,7 +180,7 @@ export async function readPredictionIdentityObservations(env,queueIds){
  try{finalMarker=await readMarker(db);}catch{finalMarker=null;}
  try{second=await resolveFilmIdentityBatch(counted,ids,{budget:createStatementBudget(3+Math.max(ids.length,1)*(IDENTITY_MAX_ROUNDS+2))});}
  catch{second=null;}
- const authorityMoved=!marker||!finalMarker||marker.generation!==finalMarker.generation||marker.queueGeneration!==finalMarker.queueGeneration||marker.profileGeneration!==finalMarker.profileGeneration||marker.writes!==finalMarker.writes||marker.mode!==finalMarker.mode;
+ const authorityMoved=!marker||!finalMarker||marker.generation!==finalMarker.generation||marker.queueGeneration!==finalMarker.queueGeneration||marker.profileGeneration!==finalMarker.profileGeneration||marker.mode!==finalMarker.mode;
  const bagSignature=bag=>JSON.stringify(['pointer','fingerprint','lineage'].map(kind=>(bag[kind]||[]).map(row=>[row.r2Key,row.contentSha256,row.stamp??null,row.attrs??null])));
  const movedSpellings=new Set();
  if(!facts||!finalFacts){for(const spelling of new Set(spellings))movedSpellings.add(spelling);}
@@ -203,7 +205,6 @@ export async function readPredictionIdentityObservations(env,queueIds){
   const same=again&&again.http===found.http&&again.verdict===found.verdict&&again.filmId===found.filmId&&again.capture?.digest===capture.digest&&JSON.stringify(spellingsOf(again))===JSON.stringify(authorized);
   if(!same)return {...defer(queueId,'identity_moved'),token};
   if(!marker)return {...defer(queueId,'facts_unavailable'),token};
-  if(marker.writes==='held'||finalMarker?.writes==='held')return {...defer(queueId,'held'),token};
   if(authorityMoved)return {...defer(queueId,'identity_moved'),token};
   if(!facts)return {...defer(queueId,'facts_unavailable'),token};
   const coexisting=[];

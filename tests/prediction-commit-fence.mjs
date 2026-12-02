@@ -155,18 +155,82 @@ for(const [label,setup,basis] of [['complete',setupFull,'coverage_complete'],['d
   for(const kind of ['fingerprint','predictions'])await assert.rejects(()=>proven(target,'lid-a',kind,p),casError,label+' ('+kind+')');
   assert.equal(everything(target),was,label+': nothing was written');
  }
- // Held and moved authorities refuse, never fall back.
+ // The marker's `writes` column is the import fence of the r2 mode (ADR 0162 decision 1): d1 with writes held is the normal state after activation and is neither required nor refused. The actual holds
+ // of Film/Person and ratings still refuse, and a marker that is not d1 never falls back.
  const held=blank();setupEmpty(held);leased(held);const heldProof=await proofFor(held,'lid-a','lid-a');
- sqlite(held,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
- await assert.rejects(()=>proven(held,'lid-a','fingerprint',heldProof),code('prediction_domain_unavailable'),'prediction writes held');
- sqlite(held,"UPDATE prediction_domain_authority SET writes='open' WHERE id=1;UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
+ sqlite(held,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
  await assert.rejects(()=>proven(held,'lid-a','fingerprint',heldProof),casError,'Film/Person authority held');
  sqlite(held,"UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1");
  await proven(held,'lid-a','fingerprint',heldProof);assert.equal(facts(held).f,1,'open again, the same proof commits');
+ const notD1=blank();setupEmpty(notD1);leased(notD1);const notD1Proof=await proofFor(notD1,'lid-a','lid-a');
+ sqlite(notD1,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1");
+ for(const kind of ['fingerprint','predictions'])await assert.rejects(()=>proven(notD1,'lid-a',kind,notD1Proof),code('prediction_domain_unavailable'),'a marker that is not d1 refuses and never falls back ('+kind+')');
+ assert.deepEqual(facts(notD1),{f:0,p:0,l:0});
  // The legacy writer never reads a proof: a proof-shaped object beside it changes nothing.
  const old=blank();setupEmpty(old);
  await PredictionD1.saveMutable({...envFor(old,{guard:null}),[Symbol.for('iptv.prediction.commitProof')]:{key:'tmdb_7',statements:[['UPDATE prediction_domain_cas SET ok=0 WHERE id=1',[]]]}},keyOf('lid-a','fingerprint'),await fingerprintFor('lid-a'));
  assert.equal(facts(old).f,1,'legacy saveMutable is unchanged and ignores a proof');
+}
+
+// 2b. Production-shaped marker, ADR 0162 decision 1: mode d1 with writes held. The reader qualifies, both guarded saves commit, and every real guard still binds.
+{
+ const heldBlank=setup=>{const file=blank();setup(file);sqlite(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");return leased(file);};
+ for(const [label,setup,basis] of [['D6-A',setupEmpty,'d6a'],['complete',setupFull,'coverage_complete']]){
+  for(const kind of ['fingerprint','predictions']){
+   const file=heldBlank(setup);
+   const item=await cover(file,'lid-a');
+   assert.equal(item.basis,basis,label+': the reader qualifies on d1/held');
+   assert.equal(item.token.identity.writes,'held','the marker value is carried');
+   const built=buildPredictionCommitProof(item,'lid-a');assert.equal(built.ok,true,built.reason);
+   const g=generation(file);
+   await proven(file,'lid-a',kind,built.proof);
+   assert.equal(generation(file),g+1,label+' '+kind+' commits on d1/held');
+  }
+ }
+ // A unique holder, with its staged row settled in the same batch, on d1/held.
+ {
+  const body={ok:true};
+  const bodies=new Map([['enrichment/films/lid-a/predictions.json',JSON.stringify(body)]]);
+  const file=heldBlank(f=>{setupEmpty(f);sqlite(f,pointerRow('lid-a','enrichment/films/lid-a/predictions.json',sha(body)));});
+  stageRow(file);
+  const proof=await proofFor(file,'lid-a','lid-a',bodies);
+  await proven(file,'lid-a','predictions',proof,{extra:stageExtra()});
+  assert.equal(rows(file,'SELECT COUNT(*) AS c FROM prediction_batch_stage')[0].c,0,'the staged row is settled on d1/held');
+ }
+ // A moved proof is still refused, a real competing save included.
+ {
+  const file=heldBlank(setupEmpty);
+  const proof=await proofFor(file,'lid-a','lid-a');
+  await legacy(file,'tmdb_7','fingerprint');
+  const was=everything(file);
+  for(const kind of ['fingerprint','predictions'])await assert.rejects(()=>proven(file,'lid-a',kind,proof),casError,'a competing write is seen on d1/held ('+kind+')');
+  assert.equal(everything(file),was);
+ }
+ // The import fence is not the lease guard: a missing guard and a stale lease still refuse on d1/held.
+ {
+  const file=heldBlank(setupEmpty);
+  const proof=await proofFor(file,'lid-a','lid-a');
+  await assert.rejects(()=>proven(file,'lid-a','fingerprint',proof,{guard:null}),code('prediction_domain_guard_required'),'no guard');
+  sqlite(file,`UPDATE prediction_lease SET document_json=${q(JSON.stringify({runId:'run-1',epoch:6,submitGate:{token:'gate-1'}}))}`);
+  await assert.rejects(()=>proven(file,'lid-a','fingerprint',proof),casError,'an advanced epoch');
+  assert.deepEqual(facts(file),{f:0,p:0,l:0});
+ }
+ // The actual holds still hold on d1/held: a ratings cutover hold defers the coverage; a Film/Person cutover hold refuses the write.
+ {
+  const file=heldBlank(setupEmpty);
+  sqlite(file,"UPDATE ratings_domain_authority SET cutover='held',generation=generation+1 WHERE id=1");
+  const item=await cover(file,'lid-a');
+  assert.equal(item.readReason,'ratings_held');
+  assert.equal(buildPredictionCommitProof(item,'lid-a').ok,false);
+ }
+ // A marker that is not d1 defers the reader and refuses the writer, held or open.
+ {
+  const file=heldBlank(setupEmpty);
+  sqlite(file,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1");
+  const item=await cover(file,'lid-a');
+  assert.equal(item.read,'defer');assert.equal(item.write,'none');
+  assert.equal(buildPredictionCommitProof(item,'lid-a').ok,false);
+ }
 }
 
 // 3. Same-key and other-key facts after the proof (decision 8's negative and holder predicates), with REAL competing writes that advance the generation (T0 proof, T1 competing commit, T2 authority read, T3 commit).
@@ -416,6 +480,7 @@ await moved('a settled candidate movie of another Film is retired',setupMovie,fi
   ['no records',proof=>{proof.ratings.records=[];}],
   ['no seeds',proof=>{proof.ratings.seeds={present:[],absent:[],roots:[]};}],
   ['no roots',proof=>{proof.ratings.seeds.roots=[];}],
+  ['a seed dropped from both lists and from the roots (a partial seed set)',proof=>{proof.ratings.seeds.present=proof.ratings.seeds.present.filter(seed=>seed!=='tmdb:7');proof.ratings.seeds.roots=proof.ratings.seeds.roots.filter(row=>row[0]!=='tmdb:7');}],
   ['a seed moved from present to absent',proof=>{proof.ratings.seeds.absent=[proof.ratings.seeds.present.pop()];proof.ratings.seeds.roots.pop();}],
   ['a basis that does not match the seeds',proof=>{proof.ratings.basis='d6a';}],
   ['aliases dropped from a record',proof=>{proof.ratings.records[0][3]=[];}],
@@ -442,6 +507,19 @@ await moved('a settled candidate movie of another Film is retired',setupMovie,fi
   await proven(hopFile,'lid-a','fingerprint',hop);assert.equal(facts(hopFile).f,1,'the real hop proof commits');
  }
 
+
+ // Two settled candidates: truncating the pairs and their settlement together, with the candidates left intact, must be refused (the pairs are re-derived from the candidates).
+ {
+  const twoFile=blank();film(twoFile,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);film(twoFile,'film:other',[['letterboxd','lid-b']]);film(twoFile,'film:third',[['letterboxd','lid-c']]);
+  putDocument(twoFile,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','tmdb:7':'fact-a','letterboxd:lid-b':'fact-a','letterboxd:lid-c':'fact-a'});putRecord(twoFile,'fact-a',{letterboxd:'lid-a',tmdb:'7'});leased(twoFile);
+  const twoProof=await proofFor(twoFile,'lid-a','lid-a');
+  assert.equal(twoProof.ratings.pairs.length,2,'two candidates, two pairs');
+  for(const [label,change] of [['one pair and its settlement row dropped together',proof=>{proof.ratings.pairs=proof.ratings.pairs.slice(1);proof.ratings.settlement.claims=proof.ratings.settlement.claims.slice(1);}],['one pair dropped, settlement kept',proof=>{proof.ratings.pairs=proof.ratings.pairs.slice(1);}],['one candidate, its pair and its settlement dropped together',proof=>{proof.ratings.candidates=proof.ratings.candidates.slice(1);proof.ratings.pairs=proof.ratings.pairs.slice(1);proof.ratings.settlement.claims=proof.ratings.settlement.claims.slice(1);}]]){
+   const proof=clone(twoProof);change(proof);
+   for(const kind of ['fingerprint','predictions'])await assert.rejects(()=>proven(twoFile,'lid-a',kind,proof),invalid,label+' ('+kind+')');
+  }
+  await proven(twoFile,'lid-a','fingerprint',twoProof);assert.equal(facts(twoFile).f,1,'the full two-candidate proof commits');
+ }
  // A request through an old Film: the Films and redirects of the chain are part of the evidence, and dropping any of them is refused.
  {
   const oldFile=blank();film(oldFile,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);film(oldFile,'film:old',[['letterboxd','lid-old']]);
