@@ -1127,6 +1127,9 @@ export const FILES={
  "event-publication-s1.mjs": {
   "suite": "core"
  },
+ "event-publication-s2.mjs": {
+  "suite": "core"
+ },
  "event-publication-writer.mjs": {
   "suite": "core"
  },
