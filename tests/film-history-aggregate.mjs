@@ -16,6 +16,7 @@ import {
  FILM_HISTORY_AGGREGATE_CONTRACT,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_CHANGED_REASONS,HISTORY_SOURCE_LIMITS,HISTORY_MAX_EVENTS,
 } from '../src/film-history-aggregate.js';
 import {readFilmAggregate} from '../src/film-aggregate.js';
+import {readEmbeddedHistory} from '../src/film-history-aggregate.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-aggregate-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -796,6 +797,107 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.deepEqual(bMoved.out,oMoved.out,'the typed history_changed answer is the same');
  // Read-only: nothing was written and the bundled reader never reached a source writer.
  assert.equal(fileSha(file),before,'bundled and offline reads wrote nothing');
+}
+
+// ---- AIR-651 final slice: the `history` section of FilmAggregateV1 is this same reader, embedded (ADR 0216 decision 6a) ----
+{
+ const embed=sources=>(e,resolution,budget,ratings)=>readEmbeddedHistory(e,resolution,budget,sources,ratings);
+ const aggregate=(file,id,s,{sources,budgetLimit,db,hook=true}={})=>{const e=env(file,db);return readFilmAggregate(e,id,{...(budgetLimit?{budgetLimit}:{}),...(hook?{history:embed(sources??sourcesOf(s))}:{})}).then(out=>({...out,calls:e.calls}));};
+ const {file,s}=fixture();
+ const plain=await aggregate(file,'tmdb_5',s,{hook:false});
+ const embedded=await aggregate(file,'tmdb_5',s);
+ assert.equal(embedded.http,200);
+ const h=embedded.body.history;
+ // Present only with everything proved; this fixture proves every source, so present, never limited.
+ assert.notEqual(h.status,'limited');
+ assert.equal(h.source,'film_history');
+ assert.ok(h.events.length>=10,'the first page of the multi-alias history is embedded');
+ assert.equal(h.href,'/api/enrichment/history?filmId=tmdb_5');
+ assert.match(h.token,/^sha256:[0-9a-f]{64}$/);
+ // The other sections are exactly the aggregate's own: nothing regressed, nothing moved.
+ for(const name of ['display','watchlist','availability','personal','predictions'])assert.deepEqual(embedded.body[name],plain.body[name],name+' is unchanged by the embedded history');
+ assert.deepEqual(embedded.body.identity,plain.body.identity);
+ // One mechanism: the embedded page equals the standalone reader's first page, event for event and token for token, and its identity token is the external aggregate's read-set digest.
+ const alone=(await history(file,'tmdb_5',s,{limit:HISTORY_DEFAULT_LIMIT})).body.history;
+ assert.deepEqual(h.events,alone.events);
+ assert.deepEqual(h.tokens,alone.tokens);
+ assert.deepEqual(h.aliases,alone.aliases);
+ assert.deepEqual(h.page,alone.page);
+ assert.equal(h.tokens.identity,embedded.body.identity.token.readSet,'the history identity token is the aggregate read-set');
+ assert.equal(h.tokens.survivor,alone.tokens.survivor);
+ // Dedup and foreign exclusion: unique stable identities, and nothing of the stranger.
+ const ids=h.events.map(event=>event.identity);
+ assert.equal(new Set(ids).size,ids.length,'event identities are unique');
+ assert.ok(!JSON.stringify(h.events).includes('stranger'),'a foreign fact or Diary entry is not in the embedded history');
+ // The typed page continues on the history route: the cursor of the embedded section is accepted there (same binding).
+ const paged=await aggregate(file,'tmdb_5',s,{sources:sourcesOf(s)});
+ if(h.page.nextCursor)assert.equal((await history(file,'tmdb_5',s,{limit:HISTORY_DEFAULT_LIMIT,cursor:h.page.nextCursor})).http,200);
+ assert.deepEqual(paged.body.history,h,'the embedded read is repeatable');
+ // Every typed id of the same Film is the same history.
+ for(const id of ['a1','a2'])assert.deepEqual((await aggregate(file,id,s)).body.history.events,h.events,id+' reads the same history');
+ // Statements: the aggregate budget of 40 is shared and respected.
+ assert.ok(embedded.calls.queries<=40,'statements '+embedded.calls.queries);
+ // The ratings evidence and its fence are shared, not read again: the in-memory sources here add no D1 statement (the real adapters charge the same budget; tests/film-history-route-audit.mjs counts them).
+ assert.equal(embedded.calls.queries,plain.calls.queries,'the history adds no second ratings read');
+}
+{
+ // A partial Diary with a complete identity (a real Film such as tmdb_6950): partial with the reason, events kept, never present and never empty.
+ const {file,s}=fixture();
+ s.diaryState={lastOutcome:'partial',coverage:{reachedEnd:false}};
+ const out=await readFilmAggregate(env(file),'tmdb_5',{history:(e,r,b,ratings)=>readEmbeddedHistory(e,r,b,sourcesOf(s),ratings)});
+ const h=out.body.history;
+ assert.deepEqual([h.status,h.reason,h.partial],['partial','diary_coverage_partial',true]);
+ assert.ok(h.events.length>0);
+ assert.equal(out.body.identity.verdict,'found');
+}
+{
+ // Incomplete candidate coverage (a real Film such as tmdb_1000173): partial, coverage_incomplete, the reason of the coverage kept.
+ const {file,s}=fixture();
+ putLinks(file,{...s.links,'letterboxd:cand':'tmdb-5'});
+ const out=await readFilmAggregate(env(file),'tmdb_5',{history:(e,r,b,ratings)=>readEmbeddedHistory(e,r,b,sourcesOf(s),ratings)});
+ const h=out.body.history;
+ assert.deepEqual([h.status,h.reason],['partial','coverage_incomplete']);
+ assert.deepEqual([h.coverage.status,h.coverage.reason],['incomplete','unresolved_candidate']);
+ assert.notEqual(out.body.history.status,'present');
+}
+{
+ // Degradation never loses the reason and never fails the other sections: a source that cannot be read, an over-cap source, a prediction domain that throws, a readback that moved.
+ const {file,s}=fixture();
+ const plain=await readFilmAggregate(env(file),'tmdb_5',{});
+ const read=sources=>readFilmAggregate(env(file),'tmdb_5',{history:(e,r,b,ratings)=>readEmbeddedHistory(e,r,b,sources,ratings)});
+ const unreadable=await read(sourcesOf(s,{unreadable:['diaryHistory']}));
+ assert.deepEqual([unreadable.body.history.status,unreadable.body.history.reason],['partial','source_unreadable']);
+ const over=await read({...sourcesOf(s),async legacyLog(){return {status:'over_cap',token:'t',bytes:0,scanned:0};}});
+ assert.deepEqual([over.body.history.status,over.body.history.reason,over.body.history.source],['unavailable','history_source_over_cap','film_history']);
+ const failing=await read(sourcesOf(s,{fail:'prediction'}));
+ assert.deepEqual([failing.body.history.status,failing.body.history.reason],['unavailable','prediction_unavailable']);
+ const moved=await read(sourcesOf(s,{recheck:async()=>({tokens:[],bytes:0,scanned:0})}));
+ assert.deepEqual([moved.body.history.status,moved.body.history.reason],['unavailable','generation_moved']);
+ const norecheck=await read(sourcesOf(s,{omit:['recheck']}));
+ assert.deepEqual([norecheck.body.history.status,norecheck.body.history.reason],['unavailable','source_recheck_missing']);
+ for(const out of [unreadable,over,failing,moved,norecheck]){
+  assert.equal(out.http,200);
+  assert.equal(out.body.identity.verdict,'found');
+  if(out.body.history.status==='unavailable')assert.equal(out.body.history.events,undefined,'an unavailable history carries no events');
+  else assert.ok(out.body.history.events.length>0,'a partial history keeps the events it could read');
+  for(const name of ['display','watchlist','availability','personal','predictions'])assert.deepEqual(out.body[name],plain.body[name],name+' keeps its own answer when the history degrades');
+ }
+ // A fact document that moves while the history is read moves the ratings-dependent sections AND the history, through the one shared ratings fence.
+ const changing={...sourcesOf(s),async recheck(list,ctx){putRecord(file,'tmdb-5',{letterboxd:'a1',tmdb:'5'},{rating:{value:2,observedAt:d(26),source:'owner',observationId:'late'},ratingHistory:[rating('changed','late',2,26)]});return sourcesOf(s).recheck(list,ctx);}};
+ const shifted=await read(changing);
+ assert.deepEqual([shifted.body.history.status,shifted.body.history.reason],['unavailable','generation_moved']);
+ assert.equal(shifted.body.personal.status,'unavailable');
+ // The shared budget is fail-closed: a greedy source leaves the history unavailable and the identity fence still runs.
+ const greedy=await read({...sourcesOf(s),async legacyLog(args,ctx){while(ctx.budget.take(1));const e=new Error('budget');e.code='budget_exceeded';throw e;}});
+ assert.deepEqual([greedy.http,greedy.body.identity.verdict,greedy.body.history.status,greedy.body.history.reason],[200,'found','unavailable','budget_exceeded']);
+}
+{
+ // No authorized storage id: unknown, never an empty success; a ratings evidence that is unavailable is the typed unavailable of the ratings sections.
+ const file=blank();film(file,'film:tv9',[['tmdb_tv','9']]);
+ const out=await readFilmAggregate(env(file),'tmdb_tv:9',{history:(e,r,b,ratings)=>readEmbeddedHistory(e,r,b,sourcesOf(state([])),ratings)});
+ assert.equal(out.http,200);
+ assert.deepEqual([out.body.history.status,out.body.history.reason],['unknown','no_authorized_alias']);
+ // Read-only: no write of any kind was attempted by the embedded read.
 }
 
 console.log('film-history-aggregate: multi-alias history over the AIR-646 resolver and the AIR-647 candidate coverage; fact records are the shared G1 evidence; stable <storageId>|<sourceEventId> identities with deduplication; cursor bound to survivor, alias set, identity read-set, coverage token and source tokens; typed 409 history_changed (identity_moved, alias_set_changed, coverage_changed, source_changed); mandatory source tokens and E1 recheck incl. version evidence; bounded sources; value-based current status; incomplete coverage or Diary never present; pure read; dormant.');

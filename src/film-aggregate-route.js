@@ -7,7 +7,8 @@ import {readFilmReadiness} from './film-readiness-composition.js';
 import {workerPredictionReader} from './film-readiness-binding.js';
 
 // `predictionReader` is injected by tests; the Worker's own (the prediction domain's rule and registry) is the default.
-export function handleFilmAggregateRoute(request,env,{predictionReader=null}={}){
+// `history` (AIR-651) is the Worker's multi-alias history reader (env,resolution,budget,ratings) -> section; without it the aggregate keeps the legacy limited/unavailable history section.
+export function handleFilmAggregateRoute(request,env,{predictionReader=null,history=null}={}){
  const reader=predictionReader??workerPredictionReader();
- return handleFilmAggregateRequest(request,env,{read:(database,id)=>readFilmReadiness(database,id,{predictionReader:reader})});
+ return handleFilmAggregateRequest(request,env,{read:(database,id)=>readFilmReadiness(database,id,{predictionReader:reader,history})});
 }

@@ -15,15 +15,15 @@ import {beginPredictionEvidence,finishPredictionEvidence} from './film-readiness
 // is supplied the observation and its expected context are read HERE, inside the request's shared statement budget and before the final identity fence (src/film-readiness-reader.js:
 // two reserved statements, the second one after every section read). Without it, `prediction` (the caller's own observation and context) is used exactly as before.
 // Every failure of the reader is `no evidence`, never an error and never a negative.
-export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,predictionReader=null}={}){
+export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,predictionReader=null,history=null}={}){
  if(predictionReader==null){
-  const result=await readFilmAggregate(env,input,budgetLimit==null?{}:{budgetLimit});
+  const result=await readFilmAggregate(env,input,{...(budgetLimit==null?{}:{budgetLimit}),history});
   return finish(result,prediction);
  }
  let evidence=null;
  const result=await readFilmAggregateIdentity(env,input,{budgetLimit:budgetLimit??REQUEST_STATEMENT_BUDGET,sections:async(resolution,budget)=>{
   const begun=await beginPredictionEvidence(env,resolution,budget,predictionReader);
-  const sections=await readSections(env,resolution,budget);
+  const sections=await readSections(env,resolution,budget,{history});
   const body={identity:{filmId:resolution.filmId,token:resolution.token},...sections};
   try{evidence=await finishPredictionEvidence(env,resolution,body,budget,begun,predictionReader);}catch{evidence=null;}
   return sections;

@@ -405,6 +405,27 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence)
  }};
 }
 
+// AIR-651 final slice (ADR 0216 decision 6a): the SAME reader embedded as the `history` section of FilmAggregateV1. No second mechanism: it is readOpenHistory over the
+// ratings evidence the aggregate already read (`ratings`, the G1 read of readSections) and the aggregate's own counted budget. The ratings fence is the aggregate's shared
+// after-read, which runs after this read and moves the section with the other ratings-dependent sections, so the fence here is a pass-through. The first page (offset 0, the default
+// limit) is embedded; `page.nextCursor` is the cursor of GET /api/enrichment/history (same survivor, alias, identity, coverage and source binding), which is where the rest is read.
+// A failure is the typed section of the standalone reader (`unavailable` with its reason), never an empty or present history; the aggregate keeps answering for its other sections.
+export async function readEmbeddedHistory(env,resolution,budget,sources,ratings,{limit=HISTORY_DEFAULT_LIMIT}={}){
+ const page={limit,offset:0,cursor:null};
+ const set=authorizedAliases(resolution);
+ if(!set.storageIds.length)return {status:'unknown',reason:'no_authorized_alias',source:'film_history',token:null,tokenStatus:'unavailable'};
+ if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing').history;
+ let out;
+ try{out=await readOpenHistory(resolution,budget,sources,page,set,ratings,async()=>true);}
+ catch(error){out=unavailableHistory(reasonOf(error),{source:error?.source??null});}
+ const history=out.history;
+ if(history.status==='present'||history.status==='partial'){
+  const id=set.movies.length?'tmdb_'+[...set.movies].sort()[0]:[...set.lids].sort()[0];
+  return {...history,source:'film_history',token:digestOf(history.tokens),href:'/api/enrichment/history?filmId='+encodeURIComponent(id)};
+ }
+ return {...history,source:'film_history'};
+}
+
 // One page of one Film's history for a typed id (decision 2). -> {http, body}.
 //  200 `{contract, identity, history}`; the identity verdicts of the resolver for 400/404/409/410/503 carry no history; a moved identity fence is
 //  503 `identity_moved`; a cursor that no longer matches is 409 `{error:'history_changed', reason}`; a malformed limit or cursor is 400 before any read.
