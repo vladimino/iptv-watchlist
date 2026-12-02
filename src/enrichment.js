@@ -4197,11 +4197,14 @@ function stageOriginStale(item,profile,registry){
  return null;
 }
 const DRAIN_KEEP_ON_STAGE=new Set(['blocked','storage_error']);
-// AIR-748: the programme a start already holds is the current one while the published generation has not moved; a stage that needs "the current programme" then does not decode a second copy of the same document.
+// AIR-748: the programme a caller already holds is the current one only when the publication fence it was read at is still the live one. A same-run patch (`patchProgramme`, `saveWatchlist`) changes the document in place and
+// advances the generation, so the run id is not enough: the document's recorded (run, generation) must equal `PublishedEpg.currentGeneration` now. A document with no recorded fence (the R2 programme, a pinned read, anything that is
+// not a D1 published read) or a moved fence is read again, as before; an unreadable fence is never taken for "unchanged".
 async function reusableProgramme(env,known){
- if(!known?.runId)return loadJSON(env,'programme.json');
- let pointer;try{pointer=await loadJSON(env,EPG_GENERATION_KEY);}catch{return loadJSON(env,'programme.json');}
- return pointer?.programmeRunId===known.runId?known:loadJSON(env,'programme.json');
+ const read=known&&typeof known==='object'?PROGRAMME_READ_FENCE.get(known):undefined;
+ if(!read||typeof PublishedEpg==='undefined')return loadJSON(env,'programme.json');
+ let live;try{live=await PublishedEpg.currentGeneration(env);}catch{return loadJSON(env,'programme.json');}
+ return live&&live.programmeRunId===read.run&&live.generation===read.generation&&!env?.epgPin?known:loadJSON(env,'programme.json');
 }
 // `held` is what the calling start already holds: its programme and its queue (read under the lease, a few seconds before). The drain reads neither again and decodes no further copy of them (AIR-748: a start with a held stage
 // kept three copies of each, and the queue write of the final settlement ran on top of all of them).
@@ -4213,7 +4216,7 @@ async function drainBatchStage(env,run,gate,profile,held=null){
  const registry=(await fingerprintRegistryDigests()).registry;
  const freshness=await predictionFreshness(env,profile);
  const source=await loadJSON(env,ENRICHMENT_KEY+'sources/'+run.runId+'.json')||{};
- const report=held?.report?await reusableProgramme(env,held.report):await loadJSON(env,'programme.json');
+ let report=held?.report?await reusableProgramme(env,held.report):await loadJSON(env,'programme.json');
  const queue=held?.queue||await loadJSON(env,predictionQueueKey);
  const watchlist=new Map(eligibleEnrichmentFilms(report&&Array.isArray(report.films)?report:{films:[]}).map(f=>[String(f.id),f]));
  const guarded={...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:gate.epoch,token:gate.token}};
@@ -4268,7 +4271,8 @@ async function drainBatchStage(env,run,gate,profile,held=null){
  if(settled.length&&run.mode==='queued'){
   const current=profile;
   try{
-   await atStage('queue_refresh',async()=>{const stored=await currentPredictionQueue(env,report,current,'batch_progress');if(!stored||!settled.length)return stored;return await batchGuardedCommit(env,ctx,async()=>await mutatePredictionQueue(ctx.guarded,guardedSettle(await advanceContext(env,report,current,stored),settled,'batch_progress'),'batch_progress',stored))||stored;});
+   // The programme is checked against the live publication fence again before the settlement: a patch published during the drain is read, an unchanged one is not decoded a second time.
+   await atStage('queue_refresh',async()=>{report=await reusableProgramme(env,report);const stored=await currentPredictionQueue(env,report,current,'batch_progress');if(!stored||!settled.length)return stored;return await batchGuardedCommit(env,ctx,async()=>await mutatePredictionQueue(ctx.guarded,guardedSettle(await advanceContext(env,report,current,stored),settled,'batch_progress'),'batch_progress',stored))||stored;});
   }catch{/* the next submit of this run repeats settlement */}
  }
  if(remove.size)await dropStagedRows(ctx.guarded,[...remove].map(id=>rows.find(row=>row.filmId===id)));

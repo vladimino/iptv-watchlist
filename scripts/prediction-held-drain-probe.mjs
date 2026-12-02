@@ -1,15 +1,17 @@
 // AIR-748: paired offline probe of a labelled batch_start that finds a NON-EMPTY held stage (the `stage_drain` stage), against the same start with an EMPTY stage.
-// Usage: node --expose-gc scripts/prediction-held-drain-probe.mjs --mode forced|natural|alloc [--held 7] [--films 900] [--programme-films 7100] [--shows 6] [--top 20]
+// Usage: node --expose-gc scripts/prediction-held-drain-probe.mjs --mode forced|natural|alloc [--held 7] [--films 900] [--programme-films 7100] [--shows 6] [--top 20] [--published]
 // Fixture: the AIR-630 fixture (D1 prediction + auxiliary authority, `films` admitted catalog films with `shows` showings each) plus a published programme document of `programme-films`
 // films (the AIR-630 harness left `programme.json` empty, so every programme reader was free there). Run A (a labelled start of 7 films) holds `--held` of its manifest items through
-// `batch/hold` and is completed; run B is the next labelled start, the one measured. `--held 0` is the control: the same history, an empty stage.
+// `batch/hold` and is completed; run B is the next labelled start, the one measured. `--published` serves the programme from the D1 published generation (`PublishedEpg`), the production path; without it the programme is an R2 object (a stand-in with no publication fence). `--held 0` is the control: the same history, an empty stage.
 // `forced`/`natural`: heapUsed + external (MiB) at every stage boundary line and every D1 statement / R2 get / R2 put of run B, tagged with the innermost stage open at that point
 // (`forced` runs gc() first, so it is the retained set; `natural` is what V8 had not yet collected). `alloc`: V8's sampling heap profiler over run B, allocated volume per function.
 // Local Node stand-in numbers: not a workerd bound. The sqlite stand-in and the in-memory R2 are part of every figure.
 import assert from 'node:assert/strict';
 import inspector from 'node:inspector';
-import {flowWorld,labelStarts,auxStage} from '../tests/prediction-d1-flow-lib.mjs';
+import * as PublishedEpg from '../src/published-epg.js';
+import {flowWorld,labelStarts,auxStage,sql} from '../tests/prediction-d1-flow-lib.mjs';
 const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);return i>=0?process.argv[i+1]:fallback;};
+const published=process.argv.includes('--published');
 const mode=arg('mode','forced'),held=Number(arg('held',7)),films=Number(arg('films',900)),programmeFilms=Number(arg('programme-films',7100)),shows=Number(arg('shows',6)),topN=Number(arg('top',20));
 assert.ok(['forced','natural','alloc'].includes(mode),'--mode forced|natural|alloc');assert.ok(held>=0&&held<=7,'--held 0..7');
 if(mode!=='alloc')assert.ok(typeof globalThis.gc==='function','run with --expose-gc');
@@ -19,9 +21,19 @@ const rich=n=>({genres:['Drama','Crime','Thriller'],actors:Array.from({length:12
 const w=await flowWorld({films,extra:rich,aux:'d1'});labelStarts(true);
 // The published programme: the first `programmeFilms` catalog films with their showings (what `loadJSON('programme.json')` returns to the Worker).
 // Programme ids (`wl_N`) are distinct from the catalog ids (`tmdb_N`), as the watchlist films of production are: an id in both would be queued twice.
-w.records.set('programme.json',{runId:'p1',films:Array.from({length:programmeFilms},(_,i)=>({id:'wl_'+(i+1),title:'wl_'+(i+1),year:2020,...rich(i+1)}))});
-// The published-generation pointer, as production answers it from D1 (`PublishedEpg.currentGeneration`): the programme a start holds is then reusable by a stage that needs the current one.
-w.records.set('epg/published-generation.json',{phase:'published',programmeRunId:'p1'});
+const programme={runId:'p1',films:Array.from({length:programmeFilms},(_,i)=>({id:'wl_'+(i+1),title:'wl_'+(i+1),year:2020,...rich(i+1)}))};
+if(published){
+ // The programme is the D1 published generation (`PublishedEpg`, as production serves it): every programme read is a D1 read through `readDocumentAt`, and a read records the publication fence it was made at.
+ sql(w.file,"UPDATE published_epg_authority SET mode='d1', cutover='open' WHERE id=1");
+ w.ctx.PublishedEpg=PublishedEpg;
+ const P='11111111-1111-4111-8111-111111111111';programme.runId=P;
+ const out=await PublishedEpg.publishGeneration(w.env,{programmeRunId:P,phase:'published',expectedProgrammeRunId:null,programme,watchlist:{films:programme.films.slice(0,400).map(f=>({id:f.id,title:f.title}))}});
+ if(out.replay!==false)throw new Error('publish '+JSON.stringify(out));
+}else{
+ // The R2 stand-in: `programme.json` is an R2 object and the published-generation pointer an R2 record. It carries no publication fence, so a stage that wants the current programme reads it again.
+ w.records.set('programme.json',programme);
+ w.records.set('epg/published-generation.json',{phase:'published',programmeRunId:'p1'});
+}
 {const r=await w.api('queue/reconcile',{});assert.equal(r.status,200,'reconcile '+r.status);}
 const quiet=console.log;console.log=(...a)=>{try{if(JSON.parse(a.join(' ')).event==='discovery_catalog_read')return;}catch{/* not JSON */}quiet(...a);};
 const body={scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:7};
@@ -62,7 +74,7 @@ if(mode!=='alloc'){
  out.stages=[...byStage.values()].map(e=>({stage:e.stage,samples:e.samples,first:round(e.firstMiB),last:round(e.lastMiB),max:round(e.maxMiB)}));
  out.boundaries=samples.filter(s=>/^(entry|exit) /.test(s.what)).map(s=>({at:s.what,mib:round(s.mib)}));
  const drain=([...calls.d1,...calls.r2]).filter(([k])=>k.startsWith('stage_drain |')).map(([k,n])=>({call:k.slice(14),n}));
- out.stageDrainCalls=drain;
+ out.programmeSource=published?'D1 published generation (PublishedEpg)':'R2 stand-in';out.stageDrainCalls=drain;
  out.drainTop=samples.map((s,i)=>({...s,i})).filter(s=>s.stage==='stage_drain').sort((a,b)=>b.mib-a.mib).slice(0,8).map(s=>({mib:round(s.mib),i:s.i,at:s.what.slice(0,90)}));
  out.drainSeries=samples.filter(s=>s.stage==='stage_drain').filter((s,i)=>i%25===0).map(s=>round(s.mib));
 }else{
