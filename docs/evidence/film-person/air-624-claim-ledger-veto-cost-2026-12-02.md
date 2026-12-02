@@ -16,23 +16,43 @@ The reduction of `same_work(letterboxd_lid, tmdb_movie)` merged in #1190 grew th
 | one assert withdrawn by many rows (`fan`), merged walk | 4 624 | 12 472 | 40 456 | 145 576 | 552 424 | 2 152 552 | ×3.9, quadratic |
 | a withdrawal chain (`chain`), merged walk | 24 037 | 124 669 | 787 245 | 5 563 277 | 41 763 917 | 323 519 949 | ×7.8, **cubic** |
 
-A 256-link chain took about 4 s in the `sqlite3` shell (about 10 ms of that is process start). No such chain exists or is expected: the withdrawals of one proposition are owner actions, and the realistic size is a handful of rows. The point is the shape, not the size: a ledger with no cap must not have a cost that is a power of its size, because the veto also runs **inside the write batch**.
+A 256-link chain took about 4 s in the `sqlite3` shell (the shell start is about 3 ms). No such chain exists or is expected: the withdrawals of one proposition are owner actions, and the realistic size is a handful of rows. The point is the shape, not the size: a ledger with no cap must not have a cost that is a power of its size, because the veto also runs **inside the write batch**.
 
-## Change: one step per row, newest to oldest
+## Change: a fast walk for the ledger as the writers produce it, the earlier closure as the fallback
 
-For this proposition the schema guarantees a withdrawal follows its target: every `same_work` row is Film-bound, and a Film-bound scoped `refutes` must name an existing row (`film_identity_evidence_scope_target`, migration 0042; only an unbound owner row may name a target that arrives later, and the initial slice refuses unbound rows other than `candidate_for`). `seq` is the causal order. The walk now visits the rows from the newest to the oldest, one step per row: a row is in force when no row naming it as its scope is already in force. A step is one seek on `film_identity_evidence_scope_ref` and one substring test on the in-force keys. Semantics are unchanged: an even chain restores the target, an odd chain withdraws it, one live withdrawal among several is enough, a superseded row is never in the walk, and a cycle is unresolved. A withdrawal that does **not** follow its target (a cycle, or a forward edge a later migration might admit) is `identity_evidence_unresolved` in both the SQL and the JS reduction; no stored ledger of this proposition can produce one today.
+`seq` is AUTOINCREMENT, every writer omits it, and a Film-bound scoped `refutes` must name an existing row (`film_identity_evidence_scope_target`, migration 0042), so in the ledger the writers produce a withdrawal has a higher `seq` than its target. For that ledger the reduction now visits the rows of the proposition from the newest to the oldest, one step per row: a row is in force when no row naming it as its scope is already in force (one seek on `film_identity_evidence_scope_ref` and a substring test on the in-force keys). Semantics are unchanged: an even chain restores the target, an odd chain withdraws it, one live withdrawal among several is enough, a superseded row is never in the walk.
 
-| Shape (rows) | 8 | 16 | 32 | 64 | 128 | 256 | Growth per doubling at 256 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `wide`, new walk | 1 715 | 3 003 | 5 579 | 10 731 | 21 035 | 41 643 | ×1.98, linear |
-| `fan`, new walk | 2 077 | 3 485 | 6 301 | 11 933 | 23 197 | 45 725 | ×1.97, linear |
-| `chain`, new walk | 2 077 | 3 468 | 6 252 | 11 821 | 22 957 | 45 229 | ×1.97, linear |
+**The `seq` order is not guaranteed by the schema.** Migration 0041 accepts an explicit `seq` (it only refuses a duplicate) and the scope trigger checks existence and proposition, not order. A target inserted with `seq` 100 and a valid withdrawal inserted later with `seq` 50 is schema-valid; ADR 0184 says a withdrawal withdraws the named key whenever it is present. A first version of this change answered `identity_evidence_unresolved` for such an edge, which changed the accepted semantics; the review of PR #1213 caught it. The reduction now checks whether **any** edge of the proposition has a lower `seq` than its target. If none does, the fast walk answers. If one does, the closure walk of #1190 answers instead: it grows the in-force keys one settled row at a time, is correct for any causal order, and a row that never settles (a cycle) makes the reduction `identity_evidence_unresolved`. The JS reduction is that closure for every input, so the SQL fast path is a pure optimisation and `tests/claim-ledger-veto.mjs` compares the two on the real migrations, including rows whose `seq` was scrambled (half of the 60 random ledgers; at least 6 contain a withdrawal below its target), the deterministic counterexample (target `seq` 100, withdrawal `seq` 50, with an even chain on top, in three `seq` orders), a stored-cycle case (the target trigger dropped in a scratch database; a cycle cannot be stored for this Film-bound proposition) and a scoped `refutes` whose target is absent.
 
-The 256-link chain is now about 14 ms in the same shell, and its answer is unchanged (even chain: the owner assert is back and lifts `restricts`; 255 links: still restricted).
+### Measured VM steps, fast walk
+
+| Shape (rows) | 256 | 1 024 | 4 096 | Growth per 4× rows |
+| --- | ---: | ---: | ---: | --- |
+| many independent asserts (`wide`) | 46 560 | 184 800 | 737 760 | ×3.97, ×3.99: linear |
+| one assert withdrawn by many rows (`fan`) | 52 237 | 206 605 | 824 077 | ×3.96, ×3.99: linear |
+| a withdrawal chain (`chain`) | 54 018 | 213 763 | 852 739 | ×3.96, ×3.99: linear |
+
+(The 8 to 256 row series of the first measurement agrees: 1 715 to 41 643 for `wide`, 2 077 to 45 229 for the 256-link chain, against 3 250 to 1 487 778 and 24 037 to 323 519 949 for the walk of #1190.)
+
+### Wall time and the byte work behind the steps
+
+VM steps are not the whole cost. Each step appends to a growing key string (65 bytes per in-force row) and tests it with `instr`, and the ranking is materialised, so the **bytes moved grow faster than the steps**: about quadratically in the in-force rows, at about 65 bytes per row per step. Representative wall time in the `sqlite3` shell, minus its start (best of three, local, one core), whole reduction:
+
+| Shape | 256 rows | 1 024 rows | 4 096 rows |
+| --- | ---: | ---: | ---: |
+| `wide` | 18 ms | 91 ms | 1 591 ms |
+| `fan` | 20 ms | 94 ms | 1 454 ms |
+| `chain` | 19 ms | 88 ms | 1 187 ms |
+
+So the walk is linear in VM steps and mildly superlinear in time: ×4.6 to ×5 per 4× rows up to 1 024 rows, and ×13 to ×17 from 1 024 to 4 096 rows, where the key string is about 266 KB. The answer is **not a cap**: no row or depth ceiling is applied, and none is proposed here. It is a measurement: a handful of rows (the realistic size of one lid and TMDB movie) costs microseconds to a few milliseconds, a few hundred rows tens of milliseconds, and the superlinear byte work only matters above about a thousand rows of one proposition, which no writer produces. These are local SQLite timings, not D1 durations; the production size of a proposition is still unmeasured (see "Not done"). If a production read ever shows a proposition in the thousands, the next step is a change to the walk (for example one `instr` per withdrawal edge against a smaller set), not a ceiling.
+
+### Measured cost of the closure fallback
+
+Only a ledger with a withdrawal below its target in `seq` reaches it (no writer produces one). A chain whose `seq` runs against its causal order, VM steps and time: 16 links 120 394 (15 ms), 32 links 817 002 (30 ms), 64 links 6 038 442 (95 ms), 128 links 46 474 282 (769 ms): cubic, as before. It is reached only for such a ledger, is correct for any order, and is bounded by the size of one proposition.
 
 ## Query plan (SQLite 3.45, real indexes)
 
-- The rows of the proposition are read through `film_identity_evidence_object (object_kind, object_value)`, that is, every row whose **object** is that TMDB movie, then filtered by subject. This is a correction of the wording of #1190, which said the subject index: the plan does not use `film_identity_evidence_subject`. The rows read per evaluation are the `same_work` rows of all lids for that movie plus its `candidate_for` rows, a handful for a real movie. The reduction evaluates the filtered set about nine times (once per `live` test); that constant is included in the step counts above.
+- The rows of the proposition are read through `film_identity_evidence_object (object_kind, object_value)`, that is, every row whose **object** is that TMDB movie, then filtered by subject. This is a correction of the wording of #1190, which said the subject index: the plan does not use `film_identity_evidence_subject`. The rows read per evaluation are the `same_work` rows of all lids for that movie plus its `candidate_for` rows, a handful for a real movie. The reduction evaluates the filtered set about nine times (once per `live` test); that constant is included in the step counts above. The plan shown is the fast path; the closure fallback adds its own scans of the proposition.
 - Each superseded-row test is a covering seek on `film_identity_evidence_superseded_once`; each withdrawal lookup is a seek on `film_identity_evidence_scope_ref`; the newest-to-oldest pointer is an automatic covering index on the in-memory ranking. No full scan of `film_identity_evidence`.
 - The string tests cost memory comparison over a key list of at most 65 bytes per row, so they do not change the step counts; at 256 rows the list is about 17 KB.
 
@@ -53,7 +73,7 @@ Consequence for the activation: the fence alone turns a vetoed pair into a faile
 
 ## Parity
 
-`tests/claim-ledger-veto.mjs` now also runs 60 seeded random ledgers of one proposition (up to 12 rows: restricts, page-check and owner asserts, reconstructed and rootless rows, proposition-level and scoped refutes, supersessions) and asserts that the SQL reason, the JS reduction, the guard boolean and `readClaimLedgerVeto` agree on every one that the schema accepts, that at least 48 of them are accepted and that at least three different verdicts are reached. The cost test asserts that four times the rows costs less than 4.6 times the steps for each shape and that 256 rows stay below 200 000 steps. Run against the walk merged in #1190 it fails on the first shape (101 922 to 1 487 778 steps), so it guards the change.
+`tests/claim-ledger-veto.mjs` runs 60 seeded random ledgers of one proposition (up to 12 rows: restricts, page-check and owner asserts, reconstructed and rootless rows, proposition-level and scoped refutes, supersessions; half with an explicit, scrambled `seq`) and asserts that the SQL reason, the JS reduction, the guard boolean and `readClaimLedgerVeto` agree on every one that the schema accepts, that at least 48 of them are accepted, that at least 6 have a withdrawal below its target in `seq` and that at least three different verdicts are reached. The cost test asserts that four times the rows costs less than 4.6 times the VM steps for each shape and that 256 rows stay below 200 000 steps (a regression guard, not a product ceiling); run against the walk of #1190 it fails on the first shape (101 922 to 1 487 778 steps).
 
 ## Reproduce
 

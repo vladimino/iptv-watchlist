@@ -49,10 +49,10 @@ function seed(file){
  const index=JSON.stringify({'letterboxd:AAA1':key,'tmdb:1':key});
  assert.equal(sqlite(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('AAA1','"+key+"',NULL,NULL,1,0,'"+U+"'),('tmdb_1','"+key+"',NULL,NULL,1,0,'"+U+"');INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/facts/links.json',0,"+q(index)+",'"+sha(index)+"','"+U+"'),('letterboxd/facts/films/"+key+".json',0,"+q(text)+",'"+sha(text)+"','"+U+"');").status,0);
 }
-function evidenceSql({key,kind='letterboxd_lid',value='AAA1',relation='same_work',objectKind='tmdb_movie',objectValue='1',polarity,route,method,root='root-live',scope=null,supersedes=null,origin='live',order=null,film=FID}){
+function evidenceSql({key,kind='letterboxd_lid',value='AAA1',relation='same_work',objectKind='tmdb_movie',objectValue='1',polarity,route,method,root='root-live',scope=null,supersedes=null,origin='live',order=null,film=FID,seq=null}){
  const run=origin==='reconstruction'?"'run-1','record-1'":'NULL,NULL';
  const at=origin==='live'?"'"+U+"'":'NULL';
- return "INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("+[q(key),q(film),q(kind),q(value),q(relation),q(objectKind),q(objectValue),q(polarity),q(route),q(method),q(root),q(scope),q(supersedes),at,q(origin),run,q('req-'+key),q(U),order==null?'NULL':String(order)].join(',')+")";
+ return "INSERT INTO film_identity_evidence ("+(seq==null?"":"seq,")+"evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("+[...(seq==null?[]:[String(seq)]),q(key),q(film),q(kind),q(value),q(relation),q(objectKind),q(objectValue),q(polarity),q(route),q(method),q(root),q(scope),q(supersedes),at,q(origin),run,q('req-'+key),q(U),order==null?'NULL':String(order)].join(',')+")";
 }
 function evidence(file,options){
  const sql=evidenceSql(options);
@@ -253,7 +253,7 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
   {polarity:'refutes',route:'owner_action',method:'owner_statement',scoped:true},
   {polarity:'refutes',route:'ratings_diary',method:'page_check',scoped:true},
  ];
- const verdicts=new Set();let built=0;
+ const verdicts=new Set();let built=0,reordered=0;
  for(let round=0;round<60;round++){
   const count=2+Math.floor(random()*11);
   const keys=[],specs=[];
@@ -266,6 +266,8 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
    else if(keys.length&&kind.polarity==='asserts'&&kind.route==='owner_action'&&random()<0.15)options.supersedes=pick(keys);
    keys.push(id);specs.push(options);
   }
+  // half of the rounds give the rows an explicit, scrambled `seq`: the schema accepts it (0041 only refuses a duplicate), so a withdrawal can sit BEFORE its target in `seq`
+  if(round%2===1){const used=new Set();for(const options of specs){let value;do{value=1+Math.floor(random()*5000);}while(used.has(value));used.add(value);options.seq=value;}}
   // a random shape the schema refuses (for example a supersession of a row of another kind) is rebuilt without its supersessions
   let file=database();
   let result=sqlite(file,'BEGIN;\n'+specs.map(evidenceSql).join(';\n')+';\nCOMMIT;');
@@ -276,6 +278,8 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
   }
   built++;
   const loaded=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin FROM film_identity_evidence WHERE relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value='AAA1' AND object_kind='tmdb_movie' AND object_value='1' ORDER BY seq");
+  const seqOf=new Map(loaded.map(row=>[row.evidence_key,row.seq]));
+  if(loaded.some(row=>row.scope_evidence_key&&seqOf.has(row.scope_evidence_key)&&row.seq<seqOf.get(row.scope_evidence_key)))reordered++;
   const expected=classifyClaimLedger(loaded)?.reason??null;
   assert.equal(one(file,bound(claimLedgerReasonSql()))??null,expected,'round '+round);
   assert.equal(one(file,'SELECT '+bound(claimLedgerGuard('AAA1','1').sql)),expected==null?1:0,'guard, round '+round);
@@ -283,7 +287,51 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
   verdicts.add(expected);
  }
  assert.ok(built>=48,'most random ledgers are valid on the schema ('+built+' of 60)');
+ assert.ok(reordered>=6,'enough random ledgers have a withdrawal below its target in seq, so the closure walk is compared too ('+reordered+')');
  assert.ok(verdicts.size>=3,'the random ledgers reach several different verdicts ('+[...verdicts].join(',')+')');
+}
+
+{ // readiness: the causal order is not the `seq` order. ADR 0184: a withdrawal withdraws the named key whenever it is present, wherever the two sit in `seq`.
+ // The schema accepts an explicit `seq` (0041 refuses only a duplicate) and the scope trigger checks existence and proposition, not order.
+ const assign=key('fwd-assign'),w1=key('fwd-w1'),w2=key('fwd-w2');
+ const build=(seqs,withLift)=>{
+  const file=database();
+  evidence(file,{key:assign,polarity:'asserts',route:'owner_action',method:'owner_statement',root:sha('fwd'),order:1,seq:seqs[0]});
+  evidence(file,{key:key('fwd-r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('fwd-r')});
+  evidence(file,{key:w1,polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('fwd-w1'),scope:assign,order:2,seq:seqs[1]});
+  if(seqs[2]!=null)evidence(file,{key:w2,polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('fwd-w2'),scope:w1,order:3,seq:seqs[2]});
+  return file;
+ };
+ // target at seq 100, its withdrawal inserted later at seq 50: the assert is withdrawn, so restricts stands (the earlier reducer answered unresolved)
+ const backwards=build([100,50]);
+ assert.deepEqual(rows(backwards,"SELECT seq FROM film_identity_evidence WHERE evidence_key='"+assign+"' OR evidence_key='"+w1+"' ORDER BY seq").map(row=>row.seq),[50,100],'the real migrations store a withdrawal below its target in seq');
+ await agree(backwards,'identity_evidence_restricted');
+ // the same ledger in natural order gives the same answer
+ await agree(build([null,null]),'identity_evidence_restricted');
+ // a second withdrawal, below the first: an even chain restores the assert, whatever the seq order
+ await agree(build([100,50,20]),null);
+ await agree(build([20,50,100]),null);
+ await agree(build([50,100,20]),null);
+ // a row inserted after those gets a seq above every explicit one (the restricts row took 101) and the natural order resumes
+ evidence(backwards,{key:key('fwd-later'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('fwd-later')});
+ assert.equal(Number(one(backwards,"SELECT seq FROM film_identity_evidence WHERE evidence_key='"+key('fwd-later')+"'")),102);
+ await agree(backwards,null);
+}
+
+{ // readiness: a cycle cannot be stored by the schema for this proposition, so the closure walk is shown on a database with the target trigger dropped (test-only DDL)
+ const file=database();
+ assert.equal(sqlite(file,'DROP TRIGGER film_identity_evidence_scope_target').status,0);
+ const a=key('cyc-a'),b=key('cyc-b');
+ evidence(file,{key:a,polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('cyc-a'),scope:b,order:1});
+ evidence(file,{key:b,polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('cyc-b'),scope:a,order:2});
+ evidence(file,{key:key('cyc-lift'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('cyc-lift')});
+ await agree(file,'identity_evidence_unresolved');
+ // and a scoped refutes whose target is absent withdraws nothing and is not a proposition-level refutes: restricts stands
+ const dangling=database();
+ assert.equal(sqlite(dangling,'DROP TRIGGER film_identity_evidence_scope_target').status,0);
+ evidence(dangling,{key:key('dangling'),polarity:'refutes',route:'owner_action',method:'owner_statement',root:sha('dangling'),scope:key('absent'),order:1});
+ evidence(dangling,{key:key('d-r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('d-r')});
+ await agree(dangling,'identity_evidence_restricted');
 }
 
 { // readiness: the guard inside the ACTUAL fenced claim batch. The planner does not call the veto, so the guard is the only thing standing between a late ledger row and the write.
