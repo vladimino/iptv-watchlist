@@ -92,3 +92,15 @@ Allocated volume of one such start by the sampling profiler: about 1,030 MiB; th
 What this does and does not show. **The kill was not reproduced:** the retained set of the rebuild at production count shape is about 59 MiB in Node (about 75-85 MiB with the bundle's own 28 MiB), well under 128 MiB. What is established offline is a large allocation churn inside the rebuild (about 1 GB per start, 270 MiB of it from two per-film functions) and that predictions, ratings and Russian text add only a few MiB to the retained set. What is not established: which allocation crossed the workerd limit, whether garbage that V8 had not yet collected (large strings and row arrays) is what crossed it, and what the 34 silent seconds were (about 250 D1 calls and the per-film judgment loops are candidates). The rebuild logs no boundary between the catalog read and the queue write, so the next kill would localize no better than this one.
 
 What would discriminate (none of it done): sub-stage boundary lines inside the rebuild (after the input reads, after membership and lid-only filtering, after the judgment loop, around the queue write), which cost one log line each; and removing the per-film allocation churn (memoizing the schema vocabulary per target), which is measurable offline as allocated volume and as natural-GC peak but would not by itself prove the kill fixed.
+
+### Scaling of the rebuild with catalog size, and a hard cap of the stored queue (2 Dec 2026, offline)
+
+Same probe, forced GC, catalog scaled with the stored predictions (44%) and ratings (34%) in proportion, one run per size:
+
+| catalog films | stored predictions | `queue_refresh` entry | `queue_refresh` highest | `persist` highest |
+| --- | --- | --- | --- | --- |
+| 3,375 | 1,485 | 20.2 | 28.3 | 27.2 |
+| 6,750 | 2,970 | 22.1 | 38.0 | 37.3 |
+| 13,498 | 5,939 | 25.5 | 58.9 | 57.1 |
+
+The retained set of the rebuild grows by about 2.4 MiB per 1,000 films (Node, MiB of `heapUsed + external`). A linear extrapolation to 100,000 films, which is **not a measurement**, gives about 250 MiB above the entry level, so the working set of the rebuild is a function of the catalog size and not of the work a start needs (a manifest of 5 to 7 films). The stored queue is a chunked document capped at 900,000 characters (`PREDICTION_QUEUE_CHARS`, ADR 0078); production holds 327,469 characters for 13,854 films (about 24 characters per film), so by the same linear extrapolation the cap is reached near 38,000 films, whatever the memory.
