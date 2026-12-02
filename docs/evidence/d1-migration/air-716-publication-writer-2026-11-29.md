@@ -13,7 +13,7 @@
 - An existing row with the same id and a different type is `event_publication_identity`. Its `seq` does not move, and `publicationReady` stays false. An event without `pub: 2` does not insert and is ready without an index row.
 - `tests/event-publication-adapters.mjs` loads the ratings module and calls `reconcileEvent`. A corrupt existing payload stays in place, no index row is inserted, and the pending event remains owed with its attempt count increased. A Discovery hour replacement of `report_failed` or a provisional report keeps the first `occurred_at`. Repeating that report, and a later notice for the same id, acknowledge the stored report. A replacement whose readback fails is repaired by the next call without a new `seq`. The same file loads the Worker. An open interval from `20261129T01` publishes hour `T02` at `events/pub/`. Closing at `T05` and appending `T08-` leaves `T02` on that key only; hours `T05`, `T06` and `T07` are legacy and have no pub twin. `deliverDiscoveryReportFaults` keeps both ledger objects when the event-object put throws, then removes the v4 hour `T04` and v5 hour `T03` tuples after the put succeeds. `enrichRecentRemovalRatings` leaves a pub-key payload with no `pub: 2` unchanged and still rates the next valid row. A pub-key object with `pub: 2` and a conflicting index type is not overwritten. A compare-and-swap that loses its etag reads the next object and refuses a different type before writing it.
 - `deliverDiscoveryReportFaults` is exercised. An event-object put failure and a later `event_publication` insert failure each leave both ledger tuples in place and insert no index row. The following call stores `pub: 2` at `events/pub/` for the v4 hour `T04` and the v5 hour `T03` and reads both rows back. An already rated watchlist pub payload whose index insert fails stays unresolved and is not rewritten; the next call inserts the matching row and resolves the reference. A pub payload that is already rated but has no `pub: 2` is refused without a write. A legacy key whose stored object has `pub: 2` is refused before the compare-and-swap.
-- S0 does not exercise mode-2 fault, acknowledgement and retry for EPG, Watchlist, Started, the Letterboxd slot or ratings delivery. Those are S1. Canonical producer, catalog tick, posters and taste profile are S2 below. Prediction `batch_v2` and the rest of the Discovery fault and interval matrix remain S3. A production database is not used.
+- S0 does not exercise mode-2 fault, acknowledgement and retry for EPG, Watchlist, Started, the Letterboxd slot or ratings delivery. Those are S1. Canonical producer, catalog tick, posters and taste profile are S2 below. Prediction `batch_v2` and the rest of the Discovery fault and interval matrix are S3 below. A production database is not used.
 
 ## S1
 
@@ -30,9 +30,33 @@
 | Weekly poster report | `catalog-poster-weekly` `run` (only the shared poster core is a stand-in) | put failure, lost put reply, insert failure, lost insert reply, readback failure, checkpoint write failure after the index row | R2 checkpoint outbox entry frozen `pub: 2` with `deliveredAt` null, read back before the retry | The next firing acknowledges it with the same row; a legacy entry that failed stays owed and is delivered legacy after the flag is on |
 | Taste profile | `PUT /api/enrichment/profile` through the Worker, replayed by the same request | put failure, lost put reply, insert failure, lost insert reply, readback failure | version record carries `publicationMode: 2`; the response says `publicationEvent.recorded: false` | The replay (409 `version_not_increasing`) indexes the stored event or finds the row and keeps it; a legacy version whose event failed is delivered legacy on the replay after the flag is on. With prediction authority `d1` the committed D1 pointer carries `publicationMode` and `tasteProfileEventExpected`, the replay rebuilds the `pub: 2` event from it, and the profile pointer, its generation and the `prediction_profile` row count do not move again |
 
-Temporary changes that acknowledged on failure, acknowledged before the payload commit, swallowed a readback failure, forced the tick acknowledgement, or dropped the stored mode were each rejected by this test. Prediction `batch_v2` and the remaining Discovery cases stay S3.
+Temporary changes that acknowledged on failure, acknowledged before the payload commit, swallowed a readback failure, forced the tick acknowledgement, or dropped the stored mode were each rejected by this test. Prediction `batch_v2` and the remaining Discovery cases are S3 below.
 
 S2 final checkout `d219f22` (the S2 test commit `acfe206` with main `bfbb453` merged, 2 Dec 2026): `npm run test:all` core 677/677 (wall 440.4 s), non-functional 39/39 (wall 325.1 s), `npm run build` green, `npm run hooks:install` ran. This note and the PR description were updated after that run; no code changed.
+
+## S3
+
+`tests/event-publication-s3.mjs` closes the matrix. Same harness rules as S2: scratch SQLite through every migration, an in-memory bucket, a put failure, a lost put reply, an insert failure, a lost insert reply, a readback failure, and a failed acknowledgement after the index row is confirmed. No production read or write; the flag and the hour intervals are test values.
+
+| Family | Real entrypoint | What is proved |
+| --- | --- | --- |
+| Discovery hour boundary | `closeHourlyDiscoveryReport` for ten consecutive hours with intervals `[H1,H5)` and `[H8,)` | H0 and H5 to H7 are written to `events/items/` with no index row; H1 to H4, H8 and H9 to `events/pub/` with a row. The mode is a function of the hour key only |
+| Discovery normal report | the executor record `outbox`, `deliverDiscoveryOutbox` | each fault leaves one frozen report in the record outbox; the retry after the interval is closed (H2 stays inside `[H1,H5)`) delivers it as `pub: 2`, keeps `seq`, `occurred_at` and `published_at`, and leaves no legacy twin |
+| Discovery notice and both ledgers | real close without a record, `deliverDiscoveryReportFailure`, `deliverDiscoveryReportFaults` | the four-, five- and six-element tuples land in `discovery-report-faults.json`, `-v2.json` and `-v3.json`. Tuples queued before the rollback (H2, H3, H4) and after the reactivation (H9) drain as `pub: 2`; the tuple queued after the rollback boundary (H6) drains legacy. A journal outage evicts nothing and a lost insert reply keeps its row and `seq` |
+| Replacement | the report of the same hour over the notice or a provisional report | the report replaces the payload and never the row; a replacement that reaches R2 before the index insert commits the missing row and the tuple is then found delivered; a replacement whose insert fails stays in the outbox until the row is read back; a provisional never replaces a provisional, a report or a notice |
+| `batch_v2` prediction | `complete` on the real Worker with the auxiliary state in D1, the outbox row from `admitAuxEvent`, retry by the next batch start | the row freezes `pub: 2` and the `events/pub/` journal key at admission. R2 put failure, insert failure, a lost put reply followed by an insert failure and a lost acknowledgement leave the row `pending`; a lost insert reply and a readback failure heal inside the same delivery with one row. With the flag rolled back, the retry still delivers `pub: 2` once and keeps `seq`. A row admitted with the flag off stays `events/items/` after the flag is on |
+
+Whole-matrix cross-check (each row names the file that proves it; no case is claimed by two files without a reason):
+
+| Family | Test |
+| --- | --- |
+| shared writer, schema, index readback, replacement | `tests/event-publication-writer.mjs`, `tests/migration-0057-event-publication.mjs` |
+| EPG, Watchlist, Started, ratings, Letterboxd slot, removal references | `tests/event-publication-s1.mjs`, `tests/started-d1.mjs`, `tests/ratings-queue-v2.mjs`, `tests/event-publication-adapters.mjs` |
+| catalog tick, canonical producer, posters, taste profile (R2 and D1 pointer) | `tests/event-publication-s2.mjs` |
+| Discovery hour identities and both ledgers, `batch_v2` | `tests/event-publication-s3.mjs`, with the key-level cases in `tests/event-publication-adapters.mjs` |
+| merged read of the two key families | `tests/event-feed.mjs` |
+
+Temporary changes that acknowledged a Discovery outbox entry on failure, made the interval end inclusive, let a provisional replace a provisional, dropped a ledger tuple on failure, settled a `batch_v2` row without the write, and never admitted `pub: 2` in the auxiliary outbox were each rejected by this test.
 
 ## Not claimed
 
