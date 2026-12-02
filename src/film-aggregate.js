@@ -597,7 +597,7 @@ async function displaySection(db,fence,resolution){
  return {section,after};
 }
 
-// ---- history (decision 6a): limited or unavailable without the activation's reader; with it (AIR-651) readSections embeds the multi-alias history ----
+// ---- history (decision 6a): limited or unavailable, never present in v1 ----
 // The legacy route bridges through catalogFilmIdentityBridge (src/canonical-catalog-reader.js), which accepts a Film only when the owner is not a redirect source,
 // none of its tmdb or letterboxd claims is untrusted or conflicting, it holds at most one trusted claim of each scheme and no other Film or untrusted row names
 // those values. The eligibility is taken from the SAME fenced identity read-set (the survivor's claims); a retired movie claim, which the bridge still counts, is
@@ -620,7 +620,7 @@ function historySection(resolution,set,coverage){
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:
 // every section answers for itself.
-export async function readSections(env,resolution,budget,{history=null}={}){
+export async function readSections(env,resolution,budget){
  const db=countedDatabase(database(env),budget);
  const set=aliases(resolution);
  const out={},afters=[];
@@ -650,13 +650,6 @@ export async function readSections(env,resolution,budget,{history=null}={}){
  const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution));
  out.display=display.section;
  if(display.after)afters.push(['display',display.after]);
- // AIR-651: with the activation's history reader the section is the multi-alias history itself (decision 6a), read here over the SAME ratings evidence and budget, BEFORE the shared
- // after-reads, so the ratings fence below also covers the facts it used. Without a reader (offline default, the catalog projector) the legacy limited/unavailable section stays.
- let historyRead=false;
- if(history&&ratingsAvailable&&set.storageIds.length){
-  try{out.history=await history(env,resolution,budget,ratings);historyRead=true;}
-  catch{out.history=unavailable('history_unavailable');historyRead=true;}
- }
  // The after-reads of every section (E1). A ratings movement degrades both ratings-dependent sections and the history link (G1: ratings evidence is not identity).
  let ratingsHeld=ratingsAvailable;
  for(const [name,after] of afters){
@@ -664,23 +657,19 @@ export async function readSections(env,resolution,budget,{history=null}={}){
   try{same=await after();}catch{same=false;}
   if(same)continue;
   const moved=unavailable('generation_moved');
-  if(name==='ratings'){ratingsHeld=false;out.personal=moved;if(out.predictions.coverage)out.predictions=moved;if(historyRead)out.history=moved;}
+  if(name==='ratings'){ratingsHeld=false;out.personal=moved;if(out.predictions.coverage)out.predictions=moved;}
   else out[name]=moved;
  }
  if(!ratingsHeld)coverage={status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
  // AIR-673: attached after the after-reads, so a section that moved stays `unavailable` and carries nothing.
  if(out.predictions&&out.predictions.status!=='unavailable'){const eligibility=await eligibilitySection(db,resolution);if(eligibility)out.predictions={...out.predictions,eligibility};}
- if(!historyRead){
-  if(!history)out.history=historySection(resolution,set,coverage);
-  else if(!ratingsAvailable)out.history=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason,{source:'film_history'});
-  else out.history={status:'unknown',reason:'no_authorized_alias',source:'film_history',token:null,tokenStatus:'unavailable'};
- }
+ out.history=historySection(resolution,set,coverage);
  return {display:out.display,watchlist:out.watchlist,availability:out.availability,personal:out.personal,predictions:out.predictions,history:out.history};
 }
 
 // FilmAggregateV1 for one typed id. -> {http, body}. 400/404/409/410/503 carry the identity only; 200 carries every section.
-export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET,history=null}={}){
- return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget,{history})});
+export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET}={}){
+ return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget)});
 }
 
 // The internal GET route of AIR-648, NOT registered in the Worker (dormant). GET and HEAD only; the typed id is the `id` query parameter. Pure read (ADR 0107).
