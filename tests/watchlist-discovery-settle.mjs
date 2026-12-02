@@ -31,7 +31,7 @@ sqlite(base,fs.readFileSync('migrations/0059_watchlist_discovery_ack.sql','utf8'
 const refused=path.join(root,'refused.sqlite');
 fs.copyFileSync(base,refused);
 assert.notEqual(sqliteSync(['-bail',refused],{input:fs.readFileSync('migrations/0059_watchlist_discovery_ack.sql','utf8'),encoding:'utf8'}).status,0);
-sqlite(base,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1; UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='prog-1', published_programme_run_id='prog-1' WHERE id=1; UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(Date.now()+86400000)+", programme_run_id='prog-1' WHERE id=1; UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='prog-1' WHERE id=1;");
+sqlite(base,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1; UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='prog-1', published_programme_run_id='prog-1' WHERE id=1; UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(Date.now()+86400000*30)+", programme_run_id='prog-1' WHERE id=1; UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='prog-1' WHERE id=1;");
 const slot="INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('"+SLOT+"','"+T+"',1,'inst',1,'finished','done','run',0,0,NULL,NULL,NULL,'finished','"+T+"','committed','"+T+"',NULL,'done','"+T+"','"+T+"','"+T+"',1,'write');";
 sqlite(base,slot);
 sqlite(base,"INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'"+T+"',1,'write');");
@@ -178,14 +178,73 @@ const claimRace=await settle({clock:later(32400000),assign:positive,candidatesFo
 assert.equal(state('lb9').state,'pending','a moved identity refuses the terminal write');
 assert.equal(claimRace.refused>=1,true,JSON.stringify(claimRace));
 
+// The immutable receipt contract (migration 0059) on the production sequence: identity is bound by a pending write first, then the occurrence is cancelled. The stored identity must survive.
+const live=[...raceBase,film(9)];
+addFilm(10);
+assert.equal((await publishFresh([...live,film(10)],'add10')).ok,true);
+await record();
+await settle({clock:later(40000000),assign:positive});
+assert.deepEqual([state('lb10').state,state('lb10').reason,state('lb10').identity],['pending','coverage_pending','film:tmdb_10'],'identity is bound on a pending receipt');
+assert.equal((await publishFresh(live,'rm10')).ok,true);
+await record();
+const cancelled=await settle({clock:later(50000000),assign:positive,limit:25});
+assert.equal(cancelled.ok,true,JSON.stringify(cancelled));
+assert.deepEqual([state('lb10').state,state('lb10').reason,state('lb10').identity],['cancelled','superseded','film:tmdb_10'],'the cancellation keeps the stored identity');
+// The same with a superseding re-add: the older add is cancelled with its identity, the newer one stays pending.
+addFilm(11);
+assert.equal((await publishFresh([...live,film(11)],'add11')).ok,true);
+await record();
+await settle({clock:later(60000000),assign:positive});
+assert.equal(state('lb11').identity,'film:tmdb_11');
+assert.equal((await publishFresh(live,'rm11')).ok,true);
+assert.equal((await publishFresh([...live,film(11)],'readd11')).ok,true);
+await record();
+await settle({clock:later(70000000),assign:positive,limit:25});
+const lb11=rows(file,"SELECT kind, watchlist_version AS version, state, reason, identity FROM watchlist_discovery_ack WHERE lid='lb11' ORDER BY watchlist_version");
+assert.deepEqual(lb11.map(r=>[r.kind,r.state,r.reason,r.identity]),[['added','cancelled','superseded','film:tmdb_11'],['removed','cancelled','removal',null],['added','pending','coverage_pending','film:tmdb_11']]);
+// A trusted claim that moves after an identity was bound is never written over the receipt: typed `identity_changed`, stored identity kept, and it does not block other due work.
+addFilm(13);addFilm(14,{ready:true});addFilm(15);
+sqlite(file,"DELETE FROM film_external_id WHERE film_id='film:tmdb_14'");
+assert.equal((await publishFresh([...live,film(11),film(13),film(15)],'add1315')).ok,true);
+await record();
+await settle({clock:later(80000000),assign:positive});
+assert.equal(state('lb13').identity,'film:tmdb_13');
+sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE film_id='film:tmdb_13' AND scheme='letterboxd'; INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_14','letterboxd','lb13',1,0)");
+const moved=await settle({clock:later(90000000),assign:positive,candidatesFor:withCoverage(['obs-x']),limit:25});
+assert.equal(moved.ok,true,JSON.stringify(moved));
+assert.deepEqual([state('lb13').state,state('lb13').reason,state('lb13').identity],['pending','identity_changed','film:tmdb_13'],'a moved claim stays pending with the stored identity');
+assert.equal(state('lb15').state,'settled','other due work is not poisoned');
+// A conflicting duplicate claim is ambiguity at the terminal write too (the guard matches the resolver).
+addFilm(16);
+assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'add16')).ok,true);
+await record();
+const ambiguous=await settle({clock:later(100000000),assign:positive,candidatesFor:async()=>{sqlite(file,"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_14','letterboxd','lb16',0,1)");return {complete:true,keys:['obs-16']};}});
+assert.equal(state('lb16').state,'pending','a conflicting claim added before the commit refuses the terminal write');
+
 // Error reporting: a thrown read keeps its reason and the progress so far; ok is never overwritten.
 const flaky=path.join(root,'flaky.sqlite');
 fs.copyFileSync(file,flaky);
 const flakyDb=d1Standin(flaky);
 let reads=0;
 const failing={prepare:sql=>{if(/FROM film_external_id/.test(sql)&&++reads>1)throw new Error('d1 read failed');return flakyDb.prepare(sql);},batch:statements=>flakyDb.batch(statements)};
-const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:later(36000000),limit:25});
+const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:later(105000000),limit:25});
 assert.equal(failed.ok,false,JSON.stringify(failed));
 assert.equal(failed.reason,'unavailable');
 assert.equal(typeof failed.pending,'number','the progress so far is reported');
+// An old-generation pending receipt is cancelled under the current lease: a lawful pending re-pin first, then the terminal write that keeps the stored generation.
+addFilm(20);
+assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16),film(20)],'add20')).ok,true);
+await record();
+await settle({clock:later(110000000),assign:positive});
+assert.equal(state('lb20').identity,'film:tmdb_20');
+const before20=rows(file,"SELECT programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20'")[0];
+assert.equal(before20.programme,'prog-1');
+sqlite(file,"UPDATE discovery_authority SET programme_run_id='prog-2', published_programme_run_id='prog-2'; UPDATE discovery_lease SET programme_run_id='prog-2'; UPDATE published_epg_authority SET programme_run_id='prog-2';");
+assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'rm20')).ok,true);
+assert.equal((await Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2'})).ok,true);
+const repinned=await Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2',assign:positive,clock:later(120000000),limit:25});
+assert.equal(repinned.ok,true,JSON.stringify(repinned));
+const after20=rows(file,"SELECT state, reason, identity, programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20' AND kind='added'")[0];
+assert.deepEqual([after20.state,after20.reason,after20.identity,after20.programme],['cancelled','superseded','film:tmdb_20','prog-2'],'cancelled under the current generation, identity kept');
+assert.equal(after20.revision,before20.revision+2,'one pending re-pin and one terminal transition');
 console.log('watchlist discovery settle ok');

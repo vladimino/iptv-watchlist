@@ -105,16 +105,25 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
   for(const row of due){
    const now=clock();
    let revision=Number(row.revision),identity=row.identity,programme=row.programme;
-   const write=async fields=>{
+   // The immutable receipt contract (migration 0059): a stored identity is never changed or cleared, and a terminal transition keeps the stored programme generation. So a terminal write of a receipt pinned
+   // to an earlier generation is preceded by a lawful pending re-pin, and every write carries the stored identity unless it binds one for the first time.
+   const send=async fields=>{
     const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),programmeGeneration,expectedIdentity:identity,expectedProgramme:programme,expectedRevision:revision,...fields},{leaseId,now:clock()});
     if(result.ok){revision+=1;identity=fields.identity??identity;programme=programmeGeneration;}
     return result;
+   };
+   const write=async fields=>{
+    if(fields.state!=='pending'&&programme!==programmeGeneration){
+     const pinned=await send({state:'pending',dueAt:iso(clock()),reason:'repinned',identity});
+     if(!pinned.ok)return pinned;
+    }
+    return send({...fields,identity:identity??fields.identity??null});
    };
    const closedAt=row.ack_closed_at||row.slot_closed_at||null;
    const finished=row.slot_status==='finished'||row.ack_slot_status==='finished';
    const breach=closedAt&&now-Date.parse(closedAt)>SETTLE_CEILING_MS?'ceiling':null;
    let result,expected;
-   if(row.kind==='removed'){expected='cancelled';result=await write({state:'cancelled',reason:'removal',identity:null});}
+   if(row.kind==='removed'){expected='cancelled';result=await write({state:'cancelled',reason:'removal'});}
    else{
     const occurrence=await occurrenceOf(db,row);
     const found=occurrence==='live'?await resolveIdentity(db,row.lid):{verdict:'unresolved'};
@@ -128,8 +137,10 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
       tally=await resolveShowings(found.filmId,cov.keys,assign);
      }else coverage={provided:true,complete:false};
     }
-    const decision=decideSettlement({occurrence,identity:found,metadata:ready?'ready':'pending',coverage,tally});
-    if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason,identity:null});}
+    let decision=decideSettlement({occurrence,identity:found,metadata:ready?'ready':'pending',coverage,tally});
+    // A trusted claim that moved after an identity was bound is never written over the receipt: it stays pending, typed, with the stored identity, until an owner-reviewed path decides.
+    if(decision.state!=='cancelled'&&identity!==null&&decision.identity!==undefined&&decision.identity!==identity)decision={state:'pending',reason:'identity_changed',identity};
+    if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason});}
     else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true});}
     else{expected='pending';result=await write({state:'pending',dueAt:iso(now+SETTLE_RETRY_MS),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
    }
