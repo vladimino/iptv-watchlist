@@ -66,6 +66,22 @@ async function ensureWatchlistDiscovery(env,nowMs){
  try{summary=await readSummary(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  if(!summary?.ok)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
  if(!summary.present||summary.capture!=='capture')return {started:false,action:'dormant',reason:summary.present?'capture_off':'schema_absent'};
+ // Post-close handoff reconcile (ADR 0232 decision 2). Best effort: a refusal leaves the handoff pending and never blocks the wake decision below.
+ if(summary.sourceAhead===true||summary.pendingHandoff===true){
+  const advance=typeof advanceHandoff==='function'?advanceHandoff:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.advanceHandoff:null);
+  if(typeof advance==='function'){
+   let moved=null;
+   try{moved=await advance(env,{now});}catch{moved=null;}
+   if(moved?.advanced>0){
+    // The summary after an advance is read under the same contract as the first one: an unreadable, absent or non-capture reading fails closed (capture proven off is dormant) and keeps the durable advance.
+    let again;
+    try{again=await readSummary(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
+    if(!again?.ok)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
+    if(!again.present||again.capture!=='capture')return {started:false,action:'dormant',reason:again.present?'capture_off':'schema_absent'};
+    summary=again;
+   }
+  }
+ }
  let lease;
  try{lease=await DiscoveryAuthority.readLease(env);}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  if(!lease?.handled)return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};
