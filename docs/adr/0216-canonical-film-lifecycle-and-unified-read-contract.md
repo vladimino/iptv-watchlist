@@ -5,7 +5,7 @@
 **Recorded at:** 2026-11-25, from `main` `a537c9c7`. Revised the same day after the [independent technical review](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7156435200) of `bb1605aa` the [second review](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7156853568) of `cfc48c6d`, the [third review](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7156969487) of `c08984ee`, the [owner's instruction adding choice G](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7157683873) from the AIR-627 audit, the [fourth review](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7159940391) of `d7ec6d22`, and the [consolidated owner-choice handoff](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7161307943).  
 **Approval source:** [Product Owner disposition of 25 Nov 2026](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7161412265), recorded verbatim by the Coordinator from the owner's conversation: «Давай принимать уже», accepting the design with the selections A2, B3, C2, D2, E1, F1, G1 ([exact choices](https://github.com/vladimino/iptv-watchlist/pull/991#issuecomment-7161307943)) as reviewed at `8d0715af` in the [final technical review](https://github.com/vladimino/iptv-watchlist/pull/991#pullrequestreview-6056975282). The later wording change `f9dc217e` only states that review's fail-closed coverage obligations in the contract. This is an architecture acceptance only, with no implementation, migration, promotion or production GO.  
 **Related work:** [AIR-628](https://trello.com/c/zwJum962), companion audit [AIR-627](https://trello.com/c/IOERZ9GI). Coordinated with, and not extending, Accepted [ADR 0214](0214-film-metadata-per-field-provenance.md) (per-field metadata provenance, AIR-613) and Accepted [ADR 0215](0215-identity-evidence-full-model.md) (full identity evidence model, AIR-616).  
-**Supersedes:** None. It amends no accepted decision.  
+**Supersedes:** None. Amended on 2026-12-02 by the [AIR-651 amendment](#amendment-2026-12-02-air-651-history-on-demand-and-the-statement-ceiling) in two points only: the aggregate `history` section of decision 6a and the statement ceiling of decision 7. The original text below is preserved as the historical decision.  
 **Superseded by:** None for the ADR as a whole. Only the `GET /api/d1/films/<id>` row of decision 11 ("Stays an operator view") is superseded, by [ADR 0223](0223-retire-unused-d1-catalog-http-views.md); choice F1 is unchanged and F2 remains a rejected alternative. The text below is preserved as the historical decision.
 
 ## Context
@@ -165,6 +165,8 @@ Every section reads every **authorized** alias (decision 6b) and:
 
 #### 6a. History before and after its migration
 
+> **Amended 2026-12-02 (AIR-651):** the aggregate `history` section is a typed on-demand pointer to the delivered history route, not `history_migration_pending`. See the [amendment](#amendment-2026-12-02-air-651-history-on-demand-and-the-statement-ceiling). The text below is the historical decision.
+
 Until the multi-alias history migration (delivery graph step 6) is delivered, the aggregate does **not** advertise complete history:
 
 - `history.status` is `limited` with `reason: history_migration_pending` when the survivor has exactly one authorized lid, candidate coverage (decision 6b) is `complete`, the requested id is `tmdb_<n>` or that lid, and the legacy route accepts it. `href` points to the legacy route, which answers under its own contract and its own completeness notes.
@@ -223,7 +225,7 @@ Each limit is per request. Overflow never truncates to a negative.
 | --- | --- | --- |
 | identity rows read (steps 0–5) | 64 claim rows, 8 redirect hops, 16 Films | whole aggregate `409 conflict`, `reason: identity_fanout` |
 | authorized aliases per scheme | 8 | affected sections `partial`, `budget_exceeded` |
-| D1 statements per request | 40; the final identity capture is reserved first, then the coverage reads | sections not yet read are `unavailable`, `budget_exceeded`; the identity capture still runs |
+| D1 statements per request | 40 (historical; **amended to 80**, see the [AIR-651 amendment](#amendment-2026-12-02-air-651-history-on-demand-and-the-statement-ceiling)); the final identity capture is reserved first, then the coverage reads | sections not yet read are `unavailable`, `budget_exceeded`; the identity capture still runs |
 | candidate discovery | see decision 6b | coverage `incomplete`, `discovery_cap` |
 | current shows returned | 50 | `availability` `partial` |
 | credits returned | 60 | `display.credits` `partial` |
@@ -397,6 +399,19 @@ Every case asserts no false `404`, no false rating and no false prediction. Synt
 | — | optional | Indexed reverse lookup replacing the link walk, with proved parity | 3 | its own card |
 
 False-negative protection is part of step 3 and never waits for steps 7–8.
+
+## Amendment 2026-12-02 (AIR-651): history on demand and the statement ceiling
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-02 (Europe/Madrid).  
+**Approval source:** [Product Owner decision recorded by the Coordinator on the AIR-651 card](https://trello.com/c/qOmC8529#comment-6b10563197f6a3037c94e388), from the owner's conversation: «если никаких настоящих блокеров нет, давай увеличивать в любом случае» (about the 40 D1 statements) and «я поддерживаю загрузку истории отдельно от информации про фильм. это не основной use case использования страницы фильма». The Controller records the same decision on the pull request (ADR merge gate).  
+**Selected option:** history loaded on demand, not inlined by default (the original design of decision 7, "History is never inlined"), with one counted ceiling of 80 D1 statements per self-contained read request. The alternative of embedding the history events in the aggregate was measured and rejected: on a small multi-alias Film the history route alone costs 37 statements and the aggregate without it about 30, so the combination exceeds 40 and is not needed by any consumer.
+
+**Decision 6a, as amended.** The aggregate `history` section is `{status: "limited", reason: "history_on_demand", source: "film_history", token: null, tokenStatus: "unavailable", survivor, href}`. It reads no history source. `href` is `/api/enrichment/history?filmId=<alias>` where the alias is one the survivor owns through a trusted, non-conflicting claim that survived the identity fence (the lowest `tmdb_<n>` first, else the first authorized lid), so the route resolves the same survivor, never a raw requested key. A Film with no authorized storage alias answers `unknown`, `no_authorized_alias`, with no `href`. The section is never `present` and never claims completeness; `present`, `partial`, `conflict` or `unavailable` are the answer of the history route, under the cursor binding and typed invalidation the original decision requires and the route now delivers (AIR-650, AIR-651). The status `limited` remains used only by `history`. The pointer does not depend on candidate coverage or on a ratings movement, which degrade `personal` and `predictions`. No second reader, no second API and no include-all embedding is introduced without a concrete consumer.
+
+**Decision 7, as amended.** `REQUEST_STATEMENT_BUDGET` is 80, one counted ceiling for each self-contained read request (the aggregate or the history), batches included. It is an engineering parameter, not a product limit: 40 was not a proven runtime limit, and 80 is derived from the measured work (37 for the history alone, about 30 for the aggregate, each with its E1 recheck) with headroom. It is not a floor for new work: a read still reserves the final identity fence first, every section and every source still pays its after-read or recheck inside the ceiling, and an exhausted ceiling is `budget_exceeded`, never a shortened read. The byte, entry and alias limits are unchanged, and no before-read authority is cached in place of a fresh after-read. A future need beyond 80 is justified by the actual provider limits and measured work, not by reducing function to fit.
+
+**What does not change.** The identity read-set fence, the cursor binding, `409 history_changed` reasons, stable event identities and deduplication, the strict Started and recovery writers, and every production gate. This amendment authorizes no migration, flag, Task, Access change or production operation.
 
 ## Rollback and fencing
 

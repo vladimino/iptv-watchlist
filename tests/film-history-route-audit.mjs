@@ -61,7 +61,7 @@ const bundle=await loadBundle();
 const probe=Probe(bundle);
 const page=await probe.run(scenario,['/api/enrichment/history?filmId=tmdb_5&limit=1',{method:'GET'}]);
 assert.equal(effectsOf(page).join(','),'','open history writes nothing');
-assert.ok(page.queries>0&&page.queries<=40,'statements '+page.queries);
+assert.ok(page.queries>0&&page.queries<=80,'statements '+page.queries);
 const body=JSON.parse(page.body);
 assert.equal(page.status,200);
 assert.equal(body.contract,'film-history-aggregate/v1');

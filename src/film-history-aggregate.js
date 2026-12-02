@@ -1,6 +1,6 @@
 // AIR-650 / ADR 0216 (Accepted), delivery graph step 6, decision 6a: the multi-alias Film history reader and its cursor contract.
 // Bundled. GET /api/enrichment/history calls this reader only while the Film/Person marker is open (AIR-651). Before open the legacy route remains.
-// A held marker is 503 with no legacy fallback. The aggregate `history` section stays limited or unavailable. This module reads and writes nothing of its own:
+// A held marker is 503 with no legacy fallback. The aggregate `history` section is a typed `limited` pointer to this route (AIR-651, ADR 0216 amendment): the events are loaded on demand here, never inlined. This module reads and writes nothing of its own:
 // the D1 reads are the AIR-646 resolver and the AIR-647 candidate coverage (single plain SELECTs behind the counted binding); every other source
 // is an injected reader that the activation card wires to the owning domain, under the contract below.
 //
@@ -24,7 +24,7 @@
 //   bytes, scanned  what the reader read and examined; they must not exceed `limits` (the reader stops before materializing past them and answers
 //           `over_cap`; the reader here re-checks what was reported). A reader filters at the source with `args` (the authorized ids), so unrelated
 //           entries of a shared document are never materialized.
-//   budget  the request's counted 40-statement budget object; a D1-backed reader charges it and throws {code:'budget_exceeded'} when it cannot pay.
+//   budget  the request's counted statement budget object (REQUEST_STATEMENT_BUDGET); a D1-backed reader charges it and throws {code:'budget_exceeded'} when it cannot pay.
 // `recheck(list, {budget, limits})` is REQUIRED and is a source read like the others: it re-reads the token and status (or absence predicate) of every item
 // of `list` after all reads (E1) and answers {tokens:[{source,key,status,token}], bytes, scanned}; the reader compares them with what it read. It charges the
 // same counted budget and answers within `limits.recheck`; a budget error is the typed `budget_exceeded`, never a "move". The shared ratings fence runs after it.

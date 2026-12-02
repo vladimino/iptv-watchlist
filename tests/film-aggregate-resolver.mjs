@@ -351,7 +351,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
   assert.ok(e.calls.queries<=limit,limit+': '+e.calls.queries+' statements');
   if(limit===REQUEST_STATEMENT_BUDGET){assert.equal(out.http,200);assert.equal(e.calls.queries,REQUEST_STATEMENT_BUDGET,'sections spend the rest, the fence its reservation');}
  }
- assert.equal(REQUEST_STATEMENT_BUDGET,40);
+ assert.equal(REQUEST_STATEMENT_BUDGET,80,'ADR 0216 decision 7 as amended by AIR-651: one counted ceiling of 80 statements per self-contained read request');
 }
 
 // The resolver writes nothing and touches neither R2 nor the network: the database file is byte-identical after every kind of read.

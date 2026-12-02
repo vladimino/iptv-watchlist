@@ -18,7 +18,7 @@
 // statement can return is capped (cap + 1 proves an overflow). Every statement is served by a primary key or an existing index.
 //
 // Domain markers are read inline in each section's statement with the same served-state rule as the domain's own reader (ratings d1/open, prediction d1,
-// published EPG d1/open, Watchlist d1 with open writes for the source): one statement per snapshot keeps the 40-statement budget. A missing table, a
+// published EPG d1/open, Watchlist d1 with open writes for the source): one statement per snapshot keeps the shared statement budget. A missing table, a
 // malformed row or a refused marker makes the section `unavailable`, never a negative.
 import {sha256Hex} from './sha256-sync.js';
 import {CREDIT_SELECTION_SQL,database} from './film-person-authority.js';
@@ -402,7 +402,7 @@ function personalSection(ratings,set){
  };
  const statuses=Object.values(fields).map(f=>f.status);
  const status=statuses.includes('conflict')?'conflict':statuses.every(x=>x==='present'||x==='absent')&&complete&&!missing.length?'present':'partial';
- return {status,source:'d1:ratings_view',token,fields,...(missing.length?{missingAliases:missing}:{}),...(set.overflow?{reason:'budget_exceeded'}:{}),coverage:ratings.coverage,diary:{status:'unavailable',reason:'history_migration_pending'}};
+ return {status,source:'d1:ratings_view',token,fields,...(missing.length?{missingAliases:missing}:{}),...(set.overflow?{reason:'budget_exceeded'}:{}),coverage:ratings.coverage,diary:{status:'unavailable',reason:'history_on_demand'}};
 }
 
 // ---- predictions (decision 5: prediction_pointer of the authorized storage ids; never prediction_current) ----
@@ -597,25 +597,17 @@ async function displaySection(db,fence,resolution){
  return {section,after};
 }
 
-// ---- history (decision 6a): limited or unavailable, never present in v1 ----
-// The legacy route bridges through catalogFilmIdentityBridge (src/canonical-catalog-reader.js), which accepts a Film only when the owner is not a redirect source,
-// none of its tmdb or letterboxd claims is untrusted or conflicting, it holds at most one trusted claim of each scheme and no other Film or untrusted row names
-// those values. The eligibility is taken from the SAME fenced identity read-set (the survivor's claims); a retired movie claim, which the bridge still counts, is
-// treated as not proved. Anything not proved withholds the href.
-function legacyBridgeEligible(resolution){
- if(resolution.verdict!=='found'||resolution.redirectedFrom.length)return false;
- const own=resolution.claims.filter(c=>c.scheme==='tmdb'||c.scheme==='letterboxd');
- if(own.some(c=>!c.trusted||c.conflicting||c.retired||c.competing))return false;
- return own.filter(c=>c.scheme==='tmdb').length<=1&&own.filter(c=>c.scheme==='letterboxd').length<=1;
-}
-// Computed AFTER every section fence: it depends on the candidate coverage (decision 6a), so a coverage that did not hold gives no href.
-function historySection(resolution,set,coverage){
- const base={reason:'history_migration_pending',token:null,tokenStatus:'unavailable'};
- const requested=resolution.requested;
- const lid=set.lids.length===1?set.lids[0]:null;
- const viaLegacy=lid&&!set.overflow&&coverage.status==='complete'&&legacyBridgeEligible(resolution)&&(requested.scheme==='tmdb_movie'&&set.movies.includes(requested.value)||requested.scheme==='letterboxd_lid'&&requested.value===lid);
- if(viaLegacy)return {status:'limited',...base,href:'/api/enrichment/history?filmId='+encodeURIComponent(requested.scheme==='tmdb_movie'?'tmdb_'+requested.value:lid)};
- return {status:'unavailable',...base};
+// ---- history (decision 6a, amended by AIR-651): a typed pointer to the history route, never the events ----
+// The history is loaded on demand by the existing GET /api/enrichment/history (the multi-alias reader of AIR-650 over the same resolver, authorized aliases, candidate coverage and source tokens). This section
+// reads nothing of the history, so it states neither a present history nor its completeness: `limited`, reason `history_on_demand`, with the typed `href` and the survivor it was derived for. The href names
+// an alias the survivor owns through a trusted, non-conflicting claim that survived the identity fence (`tmdb_<n>` first, else the first authorized lid), so the route resolves the SAME survivor; the raw
+// requested key is never the fallback, and a Film without an authorized alias gets no href. The ratings fence is not involved: the route reads and fences its own evidence.
+function historySection(resolution,set){
+ const base={source:'film_history',token:null,tokenStatus:'unavailable'};
+ if(!set.storageIds.length)return {status:'unknown',reason:'no_authorized_alias',...base};
+ const movie=[...set.movies].sort()[0],lid=[...set.lids].sort()[0];
+ const filmId=movie!==undefined?'tmdb_'+movie:lid;
+ return {status:'limited',reason:'history_on_demand',...base,survivor:resolution.filmId,href:'/api/enrichment/history?filmId='+encodeURIComponent(filmId)};
 }
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:
@@ -650,7 +642,7 @@ export async function readSections(env,resolution,budget){
  const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution));
  out.display=display.section;
  if(display.after)afters.push(['display',display.after]);
- // The after-reads of every section (E1). A ratings movement degrades both ratings-dependent sections and the history link (G1: ratings evidence is not identity).
+ // The after-reads of every section (E1). A ratings movement degrades both ratings-dependent sections (G1: ratings evidence is not identity); the history pointer reads no evidence and is not moved by it.
  let ratingsHeld=ratingsAvailable;
  for(const [name,after] of afters){
   let same;
@@ -663,7 +655,7 @@ export async function readSections(env,resolution,budget){
  if(!ratingsHeld)coverage={status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
  // AIR-673: attached after the after-reads, so a section that moved stays `unavailable` and carries nothing.
  if(out.predictions&&out.predictions.status!=='unavailable'){const eligibility=await eligibilitySection(db,resolution);if(eligibility)out.predictions={...out.predictions,eligibility};}
- out.history=historySection(resolution,set,coverage);
+ out.history=historySection(resolution,set);
  return {display:out.display,watchlist:out.watchlist,availability:out.availability,personal:out.personal,predictions:out.predictions,history:out.history};
 }
 
