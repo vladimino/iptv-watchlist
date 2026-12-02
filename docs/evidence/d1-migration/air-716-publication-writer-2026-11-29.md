@@ -32,6 +32,8 @@
 
 Temporary changes that acknowledged on failure, acknowledged before the payload commit, swallowed a readback failure, forced the tick acknowledgement, or dropped the stored mode were each rejected by this test. Prediction `batch_v2` and the remaining Discovery cases stay S3.
 
+S2 final checkout `d219f22` (the S2 test commit `acfe206` with main `bfbb453` merged, 2 Dec 2026): `npm run test:all` core 677/677 (wall 440.4 s), non-functional 39/39 (wall 325.1 s), `npm run build` green, `npm run hooks:install` ran. This note and the PR description were updated after that run; no code changed.
+
 ## Not claimed
 
 Production still has no publication index applied and the flag is not set. This note does not claim a production cutover. The writer stays inert: absent, empty and `off` do not admit, and this checkout does not set the flag or apply migration 0057. `npm ci` on the executor machine needs `--ignore-scripts` because `core.hooksPath` is already set, so the repository hooks were not installed there. The suite and the build were run on that checkout anyway.
