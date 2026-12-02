@@ -599,15 +599,14 @@ async function displaySection(db,fence,resolution){
 
 // ---- history (decision 6a, amended by AIR-651): a typed pointer to the history route, never the events ----
 // The history is loaded on demand by the existing GET /api/enrichment/history (the multi-alias reader of AIR-650 over the same resolver, authorized aliases, candidate coverage and source tokens). This section
-// reads nothing of the history, so it states neither a present history nor its completeness: `limited`, reason `history_on_demand`, with the typed `href` and the survivor it was derived for. The href names
-// an alias the survivor owns through a trusted, non-conflicting claim that survived the identity fence (`tmdb_<n>` first, else the first authorized lid), so the route resolves the SAME survivor; the raw
-// requested key is never the fallback, and a Film without an authorized alias gets no href. The ratings fence is not involved: the route reads and fences its own evidence.
+// reads nothing of the history, so it states neither a present history nor its completeness: `limited`, reason `history_on_demand`, with the typed `href` and the survivor it was derived for. The href is bound to the
+// CANONICAL Film id of the survivor, never to a claim: a claim (a lid, a tmdb number) can be reassigned between this answer and the follow-up GET, the canonical id cannot. The route resolves the canonical id like any
+// other typed id (a Film that has since been merged answers its current survivor with the `redirected` verdict, so the caller sees `identity.filmId` differ from `survivor`); it never resolves another Film by a moved
+// alias. A Film without an authorized storage alias has no history to load: `unknown`, no href. The ratings fence is not involved: the route reads and fences its own evidence.
 function historySection(resolution,set){
  const base={source:'film_history',token:null,tokenStatus:'unavailable'};
  if(!set.storageIds.length)return {status:'unknown',reason:'no_authorized_alias',...base};
- const movie=[...set.movies].sort()[0],lid=[...set.lids].sort()[0];
- const filmId=movie!==undefined?'tmdb_'+movie:lid;
- return {status:'limited',reason:'history_on_demand',...base,survivor:resolution.filmId,href:'/api/enrichment/history?filmId='+encodeURIComponent(filmId)};
+ return {status:'limited',reason:'history_on_demand',...base,survivor:resolution.filmId,href:'/api/enrichment/history?filmId='+encodeURIComponent(resolution.filmId)};
 }
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:

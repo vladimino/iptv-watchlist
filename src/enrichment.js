@@ -4788,15 +4788,17 @@ async function readFilmHistorySource(env,key,readR2){
 async function filmHistoryRoute(env,url){
  // AIR-651: the Film/Person marker chooses the contract. Before it is open the legacy route stays. Held or unreadable refuses the whole answer
  // (503), with no legacy fallback. Open answers through the multi-alias reader; merging this path is the public switch.
- if(typeof FilmHistoryAggregate!=='undefined'&&typeof FilmHistorySources!=='undefined'&&typeof CanonicalCatalogReader!=='undefined'){
+ if(typeof FilmHistoryAggregate!=='undefined'&&typeof FilmHistorySources!=='undefined'&&typeof CanonicalCatalogReader!=='undefined'&&typeof FilmAggregate!=='undefined'&&typeof FilmAggregateResolver!=='undefined'&&typeof FilmPersonAuthority!=='undefined'){
+  // AIR-651 review: the gate's own statements are part of this request, so they are charged to the SAME ceiling the reader then continues on (REQUEST_STATEMENT_BUDGET per HTTP request, not per module).
+  const requestBudget=FilmAggregateResolver.createStatementBudget(FilmAggregateResolver.REQUEST_STATEMENT_BUDGET);
   let gate;
-  try{gate=await CanonicalCatalogReader.catalogReaderGate(env);}
+  try{const gateDatabase=FilmPersonAuthority.database(env);gate=await CanonicalCatalogReader.catalogReaderGate(gateDatabase&&typeof gateDatabase.prepare==='function'?{...env,DB:FilmAggregate.countedDatabase(gateDatabase,requestBudget)}:env);}
   catch(error){
    const code=String(error?.code||'');
    if(code==='film_person_held'||code==='film_person_unavailable')return json({error:'identity_unavailable',reason:code},503);
    throw error;
   }
-  if(gate.mode==='d1')return filmHistoryAggregateRoute(env,url);
+  if(gate.mode==='d1')return filmHistoryAggregateRoute(env,url,FilmAggregateResolver.REQUEST_STATEMENT_BUDGET-requestBudget.used);
  }
  try{return await filmHistoryRouteRead(env,url);}
  catch(error){
@@ -4806,10 +4808,11 @@ async function filmHistoryRoute(env,url){
   throw error;
  }
 }
-async function filmHistoryAggregateRoute(env,url){
+// While the marker is open `filmId` is any typed id of ADR 0216 decision 2: `tmdb_<n>`, a Letterboxd id, or the canonical `film:...` id that the aggregate's history pointer names. The resolver validates the typed id itself.
+async function filmHistoryAggregateRoute(env,url,budgetLimit=FilmAggregateResolver.REQUEST_STATEMENT_BUDGET){
  const filmId=url.searchParams.get('filmId');
- if(typeof filmId!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(filmId))return json({error:'filmId must be 1–80 letters, digits, "_" or "-"'},400);
- const out=await FilmHistoryAggregate.readFilmHistory(env,filmId,{limit:url.searchParams.get('limit'),cursor:url.searchParams.get('cursor'),sources:FilmHistorySources.createFilmHistorySources(env)});
+ if(typeof filmId!=='string'||!/^[a-zA-Z0-9_:-]{1,80}$/.test(filmId))return json({error:'filmId must be 1–80 letters, digits, ":", "_" or "-"'},400);
+ const out=await FilmHistoryAggregate.readFilmHistory(env,filmId,{limit:url.searchParams.get('limit'),cursor:url.searchParams.get('cursor'),budgetLimit,sources:FilmHistorySources.createFilmHistorySources(env)});
  return json(out.body,out.http);
 }
 async function filmHistoryRouteRead(env,url){

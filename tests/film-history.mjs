@@ -374,12 +374,15 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
 {
  vm.runInContext([
   'globalThis.__gate=CanonicalCatalogReader.catalogReaderGate;',
-  'FilmHistoryAggregate={async readFilmHistory(env,filmId,options){globalThis.__seen=options.cursor;return {http:200,body:{contract:"film-history-aggregate-v1",identity:{verdict:"found"},history:{status:"present",events:[],page:{limit:50,offset:0,total:0,nextCursor:null},current:{},notes:[],partial:false}}};}};',
+  'FilmHistoryAggregate={async readFilmHistory(env,filmId,options){globalThis.__seen=options.cursor;globalThis.__limit=options.budgetLimit;return {http:200,body:{contract:"film-history-aggregate-v1",identity:{verdict:"found"},history:{status:"present",events:[],page:{limit:50,offset:0,total:0,nextCursor:null},current:{},notes:[],partial:false}}};}};',
   'FilmHistorySources={createFilmHistorySources(){return {};}};',
+  // The route charges its gate to the request ceiling and hands the rest to the reader (AIR-651 review): stand-ins for the two scoped helpers it uses.
+  'FilmAggregateResolver={REQUEST_STATEMENT_BUDGET:80,createStatementBudget(limit){return {limit,used:0};}};',
+  'FilmAggregate={countedDatabase(db){return db;}};',
   'CanonicalCatalogReader.catalogReaderGate=async()=>({mode:"d1",generation:1,state:"open"});'
  ].join('\n'),ctx);
  const open=await history('filmId=nothing&cursor=h1.0.aa');
- assert.equal(open.status,200);assert.equal(open.data.contract,'film-history-aggregate-v1');assert.equal(ctx.__seen,'h1.0.aa');assert.equal(open.data.schemaVersion,undefined);
+ assert.equal(open.status,200);assert.equal(open.data.contract,'film-history-aggregate-v1');assert.equal(ctx.__seen,'h1.0.aa');assert.equal(ctx.__limit,80,'the reader continues on the request ceiling minus the gate statements');assert.equal(open.data.schemaVersion,undefined);
  vm.runInContext(`CanonicalCatalogReader.catalogReaderGate=async()=>{const error=new Error('film_person_held');error.code='film_person_held';throw error;};`,ctx);
  const held=await history('filmId=nothing');
  assert.deepEqual([held.status,held.data.error,held.data.reason],[503,'identity_unavailable','film_person_held']);

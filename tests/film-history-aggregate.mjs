@@ -15,7 +15,7 @@ import {
  readFilmHistory,buildAliasHistory,factsFromEvidence,parseHistoryPage,parseHistoryCursor,encodeHistoryCursor,historyCursorMismatch,historyEventId,
  FILM_HISTORY_AGGREGATE_CONTRACT,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_CHANGED_REASONS,HISTORY_SOURCE_LIMITS,HISTORY_MAX_EVENTS,
 } from '../src/film-history-aggregate.js';
-import {readFilmAggregate} from '../src/film-aggregate.js';
+import {readFilmAggregate,countedDatabase} from '../src/film-aggregate.js';
 import {REQUEST_STATEMENT_BUDGET} from '../src/film-aggregate-resolver.js';
 import {HISTORY_SOURCE_KEYS} from '../src/film-history-sources.js';
 
@@ -747,9 +747,9 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  if(fs.existsSync('dist/server/index.js')){const count=text=>text.split(FILM_HISTORY_AGGREGATE_CONTRACT).length-1;assert.equal(count(fs.readFileSync('dist/server/index.js','utf8')),count(fs.readFileSync('src/film-history-aggregate.js','utf8')),'the built bundle holds the reader only as an unrouted scope');}
  // The aggregate's own `history` section is a typed on-demand pointer to this route (AIR-651, ADR 0216 amendment of 6a): `limited`, never `present`, no events, the same survivor and an alias it owns.
  const aggregate=await readFilmAggregate(env(world({lids:['l5']})),'tmdb_5');
- assert.deepEqual([aggregate.body.history.status,aggregate.body.history.reason,aggregate.body.history.href,aggregate.body.history.survivor],['limited','history_on_demand','/api/enrichment/history?filmId=tmdb_5','film:tmdb:5']);
+ assert.deepEqual([aggregate.body.history.status,aggregate.body.history.reason,aggregate.body.history.href,aggregate.body.history.survivor],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5']);
  const multi=await readFilmAggregate(env(world()),'tmdb_5');
- assert.deepEqual([multi.body.history.status,multi.body.history.href],['limited','/api/enrichment/history?filmId=tmdb_5']);
+ assert.deepEqual([multi.body.history.status,multi.body.history.href],['limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
  // The legacy route keeps its strict single-lid bridge and its offset cursor; its writers (Started, recovery) are not touched by this module.
  const legacyRoute=fs.readFileSync('src/enrichment.js','utf8');
  assert.ok(legacyRoute.includes('filmHistoryPageRequest(url.searchParams)')&&legacyRoute.includes('catalogFilmIdentityBridge'),'the legacy route still bridges strictly');
@@ -812,24 +812,34 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
   assert.ok(!seen.some(text=>text.includes(key)),'the aggregate reads no history source: '+key);
 }
 {
- // A request that needs more than the former 40 statements still completes inside the new ceiling, and the extra work is counted on the SAME budget (no uncounted side channel).
+ // REAL counted SQL, not a mocked take(): a source that runs actual single statements and an actual batch through the counted binding. A request past the former 40 statements is served inside the new
+ // ceiling, every statement (single and batched) is counted on the stand-in, and the same answer comes back; an unbounded source stops at the ceiling with the typed budget_exceeded and the final identity fence run.
  assert.equal(REQUEST_STATEMENT_BUDGET,80);
  const {file,s}=fixture();
  const base=sourcesOf(s);
  const baseline=await history(file,'tmdb_5',s,{limit:100,sources:base});
- const spend=n=>({...base,async legacyLog(args,ctx){for(let i=0;i<n;i++)if(!ctx.budget.take(1)){const e=new Error('budget');e.code='budget_exceeded';throw e;}return base.legacyLog(args,ctx);}});
- let used=null;
- const heavy={...spend(45),async recheck(list,ctx){used=ctx.budget.used;return base.recheck(list,ctx);}};
- const over40=await history(file,'tmdb_5',s,{limit:100,sources:heavy});
- assert.equal(over40.http,200);
- assert.ok(used>40,'the request is past the former ceiling when its recheck runs: '+used);
- assert.notEqual(over40.body.history.status,'unavailable','a read between 41 and 80 statements is served, not refused');
- assert.deepEqual(over40.body.history.events,baseline.body.history.events,'the extra counted work does not change the answer');
- // Past the new ceiling: the typed budget_exceeded, the identity fence still run, nothing shortened or invented.
- const past=await history(file,'tmdb_5',s,{limit:100,sources:spend(REQUEST_STATEMENT_BUDGET)});
+ const total=calls=>calls.queries+calls.statements;
+ const sqlSource=(e,{single=0,batched=0,unbounded=false})=>({...base,async legacyLog(args,ctx){
+  const db=countedDatabase(e.DB,ctx.budget);
+  for(let i=0;i<single;i++)await db.prepare('SELECT 1 AS n').first();
+  if(batched)await db.batch(Array.from({length:batched},()=>db.prepare('SELECT 2 AS n').bind()));
+  if(unbounded)for(;;)await db.prepare('SELECT 3 AS n').first();
+  return base.legacyLog(args,ctx);
+ }});
+ const e1=env(file);
+ const served=await readFilmHistory(e1,'tmdb_5',{limit:100,sources:sqlSource(e1,{single:30,batched:12})});
+ assert.equal(served.http,200);
+ assert.ok(total(e1.calls)>40,'real statements past the former ceiling: '+total(e1.calls));
+ assert.ok(total(e1.calls)<=REQUEST_STATEMENT_BUDGET,'inside the new one: '+total(e1.calls));
+ assert.ok(e1.calls.statements>=12,'the batch is on the stand-in as separate statements');
+ assert.notEqual(served.body.history.status,'unavailable','a read between 41 and 80 statements is served, not refused: '+JSON.stringify([served.body.history.reason,total(e1.calls)]));
+ assert.deepEqual(served.body.history.events,baseline.body.history.events,'the extra counted work does not change the answer');
+ const e2=env(file);
+ const past=await readFilmHistory(e2,'tmdb_5',{limit:100,sources:sqlSource(e2,{unbounded:true})});
  assert.equal(past.http,200);
  assert.deepEqual([past.body.identity.verdict,past.body.history.status,past.body.history.reason,past.body.history.events],['found','unavailable','budget_exceeded',undefined]);
- // The aggregate under a limit of 80: sections served; under a ceiling too small for them the sections degrade typed, never a partial value presented as complete.
+ assert.equal(total(e2.calls),REQUEST_STATEMENT_BUDGET,'the ceiling is spent exactly, the reserved final identity fence included');
+ // The aggregate under the same ceiling: sections served; under a ceiling too small for them the sections degrade typed, never a partial value presented as complete.
  const full=await readFilmAggregate(env(file),'tmdb_5');
  assert.equal(full.http,200);
  assert.equal(full.body.personal.status,'present');

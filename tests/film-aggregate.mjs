@@ -114,17 +114,17 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.equal(body.personal.status,'present');
  assert.deepEqual([body.personal.fields.rating.status,body.personal.fields.rating.value],['present',4]);
  assert.deepEqual(body.personal.fields.rating.storageIds,['l5','tmdb_5'],'one fact reachable through two aliases is one value');
- // History (AIR-651, ADR 0216 amendment of 6a): a typed on-demand pointer to the multi-alias history route, never the events and never `present`. It names the survivor and an alias the survivor owns.
- assert.deepEqual([body.history.status,body.history.reason,body.history.href,body.history.survivor,body.history.source,body.history.token],['limited','history_on_demand','/api/enrichment/history?filmId=tmdb_5','film:tmdb:5','film_history',null]);
+ // History (AIR-651, ADR 0216 amendment of 6a): a typed on-demand pointer to the multi-alias history route, never the events and never `present`. It names the canonical survivor, which no claim reassignment can move.
+ assert.deepEqual([body.history.status,body.history.reason,body.history.href,body.history.survivor,body.history.source,body.history.token],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5','film_history',null]);
  assert.deepEqual(Object.keys(body.history).sort(),['href','reason','source','status','survivor','token','tokenStatus'],'the pointer carries no events, no cursor and no completeness claim');
  assert.ok(calls.queries+calls.statements<=REQUEST_STATEMENT_BUDGET,'statements '+calls.queries);
  // Requested by the lid: same Film, same prediction.
  const byLid=await read(file,'l5');
- // The href is derived from the survivor's authorized claims, not from the raw requested key: a lid request points at the same survivor as `tmdb_<n>` does.
- assert.deepEqual([byLid.body.identity.verdict,byLid.body.predictions.status,byLid.body.history.href,byLid.body.history.survivor],['found','present','/api/enrichment/history?filmId=tmdb_5','film:tmdb:5']);
- // The canonical film: id is not a valid history filmId (the route takes `tmdb_<n>` or a lid), so it is never the href either: the survivor's own alias is.
+ // The href is the canonical survivor id, not a claim and not the raw requested key: a lid request points at the same survivor as `tmdb_<n>` does.
+ assert.deepEqual([byLid.body.identity.verdict,byLid.body.predictions.status,byLid.body.history.href,byLid.body.history.survivor],['found','present','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5']);
+ // Requested by its canonical id: the same pointer.
  const byFilm=await read(file,'film:tmdb:5');
- assert.deepEqual([byFilm.body.history.status,byFilm.body.history.href],['limited','/api/enrichment/history?filmId=tmdb_5']);
+ assert.deepEqual([byFilm.body.history.status,byFilm.body.history.href],['limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
  // Test 18 / predictions none: no pointer under any authorized key and complete coverage.
  const none=world();
  const noneOut=await read(none,'tmdb_5');
@@ -141,7 +141,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.deepEqual(out.body.predictions.current.map(p=>p.storageId),['a1','a2']);
  assert.equal(out.body.personal.fields.rating.status,'present','one fact (tmdb-5) through three aliases is one value, not a conflict');
  assert.deepEqual(out.body.personal.fields.rating.storageIds,['a1','a2','tmdb_5']);
- assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.href],['limited','history_on_demand','/api/enrichment/history?filmId=tmdb_5'],'several authorized lids: one pointer, the route reads every alias');
+ assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.href],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Atmdb%3A5'],'several authorized lids: one pointer, the route reads every alias');
  // Two distinct facts under two aliases with different ratings: conflict, both values with their storage ids, no winner.
  const split=world({lids:['b1','b2'],links:{'tmdb:5':'tmdb-5','letterboxd:b1':'tmdb-5','letterboxd:b2':'lb-b2'}});
  putRecord(split,'lb-b2',{letterboxd:'b2'});
@@ -814,19 +814,19 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
 
 // AIR-651 (amendment of 6a): the history pointer follows the survivor's authorized claims only. It reads no history, so its status does not depend on coverage or on a ratings movement.
 {
- // A stable Film with two trusted movie claims and one lid: the pointer names the lowest authorized movie alias; the history route reads every alias of the survivor.
+ // A stable Film with two trusted movie claims and one lid: the pointer is the canonical id; the history route reads every alias of the survivor.
  const multi=world({lids:['l5'],links:{'tmdb:5':'tmdb-5','tmdb:6':'tmdb-5','letterboxd:l5':'tmdb-5'}});
  claim(multi,'film:tmdb:5','tmdb','6');
  const m=await read(multi,'l5');
  assert.equal(m.body.identity.verdict,'found');
- assert.deepEqual([m.body.history.status,m.body.history.href,m.body.history.survivor],['limited','/api/enrichment/history?filmId=tmdb_5','film:tmdb:5']);
+ assert.deepEqual([m.body.history.status,m.body.history.href,m.body.history.survivor],['limited','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5']);
  // The control: one movie claim and one lid.
  const single=world();
- assert.equal((await read(single,'l5')).body.history.href,'/api/enrichment/history?filmId=tmdb_5');
- // A lid-only Film (no movie claim) points at its lid.
+ assert.equal((await read(single,'l5')).body.history.href,'/api/enrichment/history?filmId=film%3Atmdb%3A5');
+ // A lid-only Film (no movie claim) points at its canonical id too.
  const lidOnly=blank();film(lidOnly,'film:lid:z1',[['letterboxd','z1']]);
  const lo=await read(lidOnly,'z1');
- assert.deepEqual([lo.body.identity.verdict,lo.body.history.status,lo.body.history.href,lo.body.history.survivor],['found','limited','/api/enrichment/history?filmId=z1','film:lid:z1']);
+ assert.deepEqual([lo.body.identity.verdict,lo.body.history.status,lo.body.history.href,lo.body.history.survivor],['found','limited','/api/enrichment/history?filmId=film%3Alid%3Az1','film:lid:z1']);
  // A Film with no authorized storage alias (a TV-only claim) has no pointer: unknown, never an href to a raw key.
  const tvOnly=blank();film(tvOnly,'film:tv9',[['tmdb_tv','9']]);
  const tv=await read(tvOnly,'tmdb_tv:9');
@@ -837,11 +837,11 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  const e=env(moving,{onQuery:text=>{if(!moved&&text.includes('FROM prediction_pointer')){moved=true;putLinks(moving,{...BASE_INDEX,'letterboxd:late':'tmdb-5'});}}});
  const out=await readFilmAggregate(e,'tmdb_5');
  assert.ok(moved);
- assert.deepEqual([out.body.personal.reason,out.body.predictions.reason,out.body.history.status,out.body.history.href],['generation_moved','generation_moved','limited','/api/enrichment/history?filmId=tmdb_5']);
+ assert.deepEqual([out.body.personal.reason,out.body.predictions.reason,out.body.history.status,out.body.history.href],['generation_moved','generation_moved','limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
  // A held ratings domain: the ratings sections are unavailable; the pointer is still the pointer (the history route answers its own typed unavailable).
  const held=world();sqlite(held,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
  const heldOut=await read(held,'l5');
- assert.deepEqual([heldOut.body.personal.status,heldOut.body.history.status,heldOut.body.history.href],['unavailable','limited','/api/enrichment/history?filmId=tmdb_5']);
+ assert.deepEqual([heldOut.body.personal.status,heldOut.body.history.status,heldOut.body.history.href],['unavailable','limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
 }
 
 // P1 (review 4): the display title is built from the rows the token covers, one statement, and parity with the loader's own mapping.
