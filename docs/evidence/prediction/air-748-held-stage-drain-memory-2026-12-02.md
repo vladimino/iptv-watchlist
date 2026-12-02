@@ -68,3 +68,27 @@ The AIR-630 interruption, replay and fencing tests (`prediction-published-interr
 - The settlement's own queue write (decode, deep copy, encode) is unchanged and still the largest transient of a drain; normal starts do the same in `persist`.
 - The probe's programme is a count-shaped fixture; the production programme document was not measured.
 - The first (`persist`) kill of the window, every other memory kill, per-row `readFilmState` (read twice per held row) and the source revisions the drain rewrites per added film are not changed here.
+
+## Follow-up: the first natural canary died in `queue_refresh`, before the drain (2 Dec 2026, offline slice, not reproduced)
+
+After the drain change was deployed (Worker version `6201eedf`), the first natural start (one S7 Task, no manual start) ended with `Worker exceeded memory limit` at 19:29:37 UTC, HTTP 503, wall 50 s, CPU 2.0 s. The drain was not reached, so this is **not** a refutation of the drain change; it is a different stage. Bounded L0 reads only (Worker telemetry with `dry: true`, SELECT-only D1 aggregates with `rows_written` 0); no write, Task, lease or flag action.
+
+Telemetry of that one request (UTC): `start_claim` 19:28:47.7; `preflight` 19:28:48.8-19:28:54.5 (5.7 s); `settle_previous` and `catalog_gate` under one second; `queue_refresh` entered 19:28:55.7; `discovery_catalog_read` (13,498 rows, 2.1 s) logged 19:29:03.4; **then no line for 34 s**; kill 19:29:37.4. The start was a generation-switch start (the stored queue was built for the previous programme run), so `queue_refresh` is the full queue rebuild (`buildPredictionQueue`). The Worker's two-minute Discovery fast cron fired at 19:29:30 (its idle cost is one record read and one pointer read); no other prediction request was in flight.
+
+Production aggregates read the same day (all SELECT-only): `discovery_admission` current 13,498 rows, 24.2 MB of `payload_json` (average 1.8 KB, largest 4.7 KB); `prediction_fingerprint` 5,970 rows, 4.48 MB; `prediction_pointer` 5,970 rows, 5.35 MB; `ratings_view` 4,533 rows; stored queue 9 chunks, 327 KB; published programme 1.85 MB and watchlist 1.15 MB; 18.8 thousand show rows for about 7.4 thousand films. The built Worker bundle alone holds 28 MiB after a forced GC on load (Node).
+
+Offline probe `scripts/prediction-queue-refresh-probe.mjs` (published D1 programme, 13,498 admitted films with Russian titles and synopses, 5,970 stored fingerprints and predictions cloned from one real commit and padded to the production sizes, 4,533 ratings overlaid on the view index as production does, then a new programme generation published over the queue's; the measured start is the labelled start that rebuilds the queue; forced GC at every stage boundary and D1 / R2 call; Node 22):
+
+| | highest retained set, MiB |
+| --- | --- |
+| `queue_refresh` | 58.9 (entry 25.5) |
+| `persist` | 57.1 |
+| control: ASCII payloads, no ratings | 57.2 / 55.4 |
+| `queue_refresh`, natural GC (garbage included) | 154.7 |
+| `persist`, natural GC | 268 |
+
+Allocated volume of one such start by the sampling profiler: about 1,030 MiB; the largest Worker-code frames are `predictionTransitionCompatibility` (144 MiB), `fingerprintSchemaVocabulary` (127 MiB: a fresh clone of the schema vocabulary on every per-film judgment) and the catalog read (66 MiB). A heap-limited Node run (`--max-old-space-size` 96, 128, 160) aborted already while building the fixture, so it says nothing about the start.
+
+What this does and does not show. **The kill was not reproduced:** the retained set of the rebuild at production count shape is about 59 MiB in Node (about 75-85 MiB with the bundle's own 28 MiB), well under 128 MiB. What is established offline is a large allocation churn inside the rebuild (about 1 GB per start, 270 MiB of it from two per-film functions) and that predictions, ratings and Russian text add only a few MiB to the retained set. What is not established: which allocation crossed the workerd limit, whether garbage that V8 had not yet collected (large strings and row arrays) is what crossed it, and what the 34 silent seconds were (about 250 D1 calls and the per-film judgment loops are candidates). The rebuild logs no boundary between the catalog read and the queue write, so the next kill would localize no better than this one.
+
+What would discriminate (none of it done): sub-stage boundary lines inside the rebuild (after the input reads, after membership and lid-only filtering, after the judgment loop, around the queue write), which cost one log line each; and removing the per-film allocation churn (memoizing the schema vocabulary per target), which is measurable offline as allocated volume and as natural-GC peak but would not by itself prove the kill fixed.
