@@ -733,9 +733,9 @@ async function catalogFilmRoute(env,tmdbId){
  });
  // The forecast, the fingerprint and the owner's facts of exactly the two verified spellings come from the D1 domains that own them while those are d1 and open, whether or not the R2 view index holds the
  // keys (the index is only the seed and the fallback of a domain that is not d1). Two bounded reads per domain, nothing written; an unreadable domain is a 503, never a stale mirror.
- // AIR-649: the permanent page reads the FilmAggregate sections whenever Film/Person is open. There is no feature flag: `catalogFilmAggregateConsumer===false` is a test-only hook (never set in production) that lets a test compare the page with the previous read.
- // The aggregate read happens first. The page's separate prediction and ratings overlays are skipped only once it answered; below open, and when the aggregate schema is absent, the page stays the previous read, including its 503.
- const aggregateSeam=globalThis.catalogFilmAggregateConsumer!==false&&typeof FilmReadinessComposition!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined';
+ // AIR-649 stays inert on a deployed Worker: `catalogFilmAggregateConsumer` is a test seam, unset in production, until a separate owner GO.
+ // The seam does not skip the prediction and ratings reads until Film/Person is open and the aggregate schema answered. Below open, and when the schema is absent, the page stays the legacy read, including its 503.
+ const aggregateSeam=globalThis.catalogFilmAggregateConsumer===true&&typeof FilmReadinessComposition!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined';
  let aggregate=null,aggregateActive=false,aggregateFailed=false;
  if(aggregateSeam){
   try{
