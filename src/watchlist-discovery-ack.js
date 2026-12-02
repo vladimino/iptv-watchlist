@@ -170,8 +170,8 @@ export async function readHandoffSummary(source){
  }catch{return {ok:false,reason:'unavailable',idle:false};}
 }
 
-// Interim due time of a receipt that this slice records as pending. Settlement (the targeted resolver) replaces it in the next slice; until then a pending receipt is retried by the ordinary tick.
-const PENDING_RECEIPT_DUE_MS=120000;
+// A receipt is recorded due now: the same chunk settles it without a deliberate wait. Settlement reschedules an unresolved one with its own due time.
+const PENDING_RECEIPT_DUE_MS=0;
 const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id WHERE s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version) ORDER BY s.version, c.kind, c.lid LIMIT ?";
 
 // The current lawful Discovery owner records one pending receipt per captured change that has none. Bounded, oldest version first, idempotent: a change that already has a receipt is not read again.

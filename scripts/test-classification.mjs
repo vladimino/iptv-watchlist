@@ -947,6 +947,12 @@ export const FILES={
  "watchlist-discovery-receipts.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-settle-bundle.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-wake.mjs": {
   "suite": "core"
  },
