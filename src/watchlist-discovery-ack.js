@@ -1,8 +1,10 @@
-// ADR 0232, AIR-697. Durable occurrence receipts and the contiguous watermark. Dormant: the Worker does not import this module.
+// ADR 0232, AIR-697. Durable occurrence receipts and the contiguous watermark. Capture off and a schema below 59 make every entry point a no-op.
 // A deploy does not apply migration 0059 and does not set capture. Below schema 59 every call reports the contract absent and writes nothing.
 
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
-const DISCOVERY_FENCE="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>? AND programme_run_id=?) AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)";
+// Expiry is enforced by the database clock inside the fenced batch, never by a value the caller read earlier (the same expression as the Discovery re-arm).
+const DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const DISCOVERY_FENCE="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>"+DB_NOW+" AND programme_run_id=?) AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)";
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 const OBJECTS=['watchlist_discovery_ack','watchlist_discovery_ack_forward','watchlist_discovery_ack_no_delete','watchlist_discovery_ack_due','watchlist_effect_handoff','watchlist_discovery_watermark','watchlist_discovery_watermark_forward','watchlist_discovery_watermark_no_delete'];
 const HAS_ACK='EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version)';
@@ -101,7 +103,7 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  if(!existing&&state!=='pending')return {ok:false,reason:'shape'};
  if(existing&&!Number.isInteger(expectedRevision))return {ok:false,reason:'shape'};
  const stamp=iso(now);
- const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,now,programmeGeneration,programmeGeneration]];
+ const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,programmeGeneration,programmeGeneration]];
  const proved=[FENCE_SQL,[]];
  const settledOk="(?<>'settled' OR (? IS NOT NULL AND ?='ready' AND ? IN ('ready','absent') AND COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key)) IS NOT NULL AND COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), CASE WHEN closed_at IS NOT NULL THEN slot_status END)='finished'))";
  const mutation=existing
@@ -166,4 +168,49 @@ export async function readHandoffSummary(source){
   const at=watermark?Number(watermark.version):null;
   return {ok:true,present:true,idle:false,capture:wake.mode,captureGeneration:Number(wake.generation),baseline:at===null?'missing':'installed',watermark:at,current:Number(current.version),sourceAhead:at!==null&&Number(current.version)>at,pendingHandoff,nextDue};
  }catch{return {ok:false,reason:'unavailable',idle:false};}
+}
+
+// Interim due time of a receipt that this slice records as pending. Settlement (the targeted resolver) replaces it in the next slice; until then a pending receipt is retried by the ordinary tick.
+const PENDING_RECEIPT_DUE_MS=120000;
+const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id WHERE s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version) ORDER BY s.version, c.kind, c.lid LIMIT ?";
+
+// The current lawful Discovery owner records one pending receipt per captured change that has none. Bounded, oldest version first, idempotent: a change that already has a receipt is not read again.
+// A refused or conflicting write stops the batch and is reported; it never throws and never settles anything.
+export async function recordPendingReceipts(source,{leaseId,programmeGeneration,clock=Date.now,limit=25}={}){
+ const db=database(source);
+ const schema=await readAckSchema(source);
+ if(!schema.ok)return schema;
+ if(!schema.present)return {ok:true,outcome:'absent',recorded:0};
+ if(typeof leaseId!=='string'||!leaseId||typeof programmeGeneration!=='string'||!programmeGeneration)return {ok:false,reason:'shape'};
+ let wake,rows;
+ try{
+  wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
+  if(wake?.mode!=='capture')return {ok:true,outcome:'off',recorded:0};
+  if(!await one(db,'SELECT 1 AS n FROM watchlist_discovery_watermark WHERE id=1'))return {ok:false,reason:'uninstalled'};
+  rows=await many(db,UNACKNOWLEDGED,[Math.max(1,Math.min(100,Number(limit)||25))]);
+ }catch{return {ok:false,reason:'unavailable'};}
+ let recorded=0;
+ for(const row of rows){
+  const now=clock();
+  const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),state:'pending',dueAt:iso(now+PENDING_RECEIPT_DUE_MS),programmeGeneration,reason:'pending'},{leaseId,now});
+  if(!result.ok)return {ok:false,reason:result.reason,recorded};
+  recorded++;
+ }
+ return {ok:true,outcome:recorded?'recorded':'none',recorded};
+}
+
+// The Watchlist-side post-close step, called by the existing fast, hourly, direct and Sync-close wake path. It advances the contiguous watermark one version at a time while the next
+// version is closed and fully receipted. It does not touch the Discovery fence, the lease or the closed slot, and a version that is not ready is a wait, not a failure.
+export async function advanceHandoff(source,{now=Date.now(),max=5}={}){
+ const db=database(source);
+ let epoch;
+ try{epoch=Number((await one(db,"SELECT epoch FROM letterboxd_sync_mode WHERE id=1 AND mode='cloudflare'"))?.epoch);}catch{return {ok:false,reason:'unavailable'};}
+ if(!Number.isInteger(epoch))return {ok:true,outcome:'no_writer',advanced:0};
+ let advanced=0,last={ok:true,outcome:'idle'};
+ for(let i=0;i<max;i++){
+  last=await reconcileHandoff(source,{now,epoch});
+  if(!last.ok||last.outcome!=='advanced')break;
+  advanced++;
+ }
+ return {...last,advanced};
 }

@@ -944,6 +944,9 @@ export const FILES={
  "watchlist-discovery-intent.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-wake.mjs": {
   "suite": "core"
  },
@@ -1125,6 +1128,9 @@ export const FILES={
   "suite": "core"
  },
  "event-publication-s1.mjs": {
+  "suite": "core"
+ },
+ "event-publication-s2.mjs": {
   "suite": "core"
  },
  "event-publication-writer.mjs": {
