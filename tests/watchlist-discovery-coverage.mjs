@@ -1,0 +1,89 @@
+// AIR-697 / ADR 0232 decision 6: the bounded candidate lookup rides existing indexes (query-plan evidence), returns typed coverage, and never reports absence.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Coverage from '../src/watchlist-discovery-coverage.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-coverage-'));
+const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const file=path.join(root,'a.sqlite');
+const sql=text=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const out=r.stdout.trim();return out?JSON.parse(out):[];};
+{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<='0059_watchlist_discovery_ack.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);}
+const RUN='prog-cov',T=new Date().toISOString();
+const normalize=value=>String(value).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const db=d1Standin(file);
+
+// Query-plan evidence. The planner must SEEK discovery_observation by its primary key range and published_epg_show by its primary key prefix; a SCAN of either is a failure.
+const literal=(text,params)=>{let i=0;return text.replace(/\?/g,()=>"'"+String(params[i++]).replaceAll("'","''")+"'");};
+const plan=text=>{const r=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
+const rangePlan=plan(literal(Coverage.rangeSql(2),['film 1|','film 1}',RUN,'film one|','film one}',RUN]));
+assert.match(rangePlan,/SEARCH o USING (COVERING )?INDEX (discovery_observation_residence \(residence=\? AND observation_key>\? AND observation_key<\?\)|sqlite_autoindex_discovery_observation_1 \(source_key=\? AND observation_key>\? AND observation_key<\?\))/,rangePlan);
+assert.doesNotMatch(rangePlan,/SCAN o/,rangePlan);
+assert.match(rangePlan,/SEARCH d USING INDEX sqlite_autoindex_discovery_decision_1 \(observation_key=\?\)/,'the decision of each candidate is a primary key seek');
+assert.match(plan(literal(Coverage.HELD_SQL,[RUN,'film:tmdb_1'])),/SEARCH published_epg_show USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
+
+const film=(n,title)=>sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_${n}',1,'tmdb_${n}','${title}','${T}')`);
+film(1,'Film 1');
+sql(`INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_1',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
+sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ('film:tmdb_1','title','Film One')`);
+const observe=(key,{year=2000,status=null,film=null,retry=null}={})=>sql(`INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','${key}','active','${RUN}','${key.split('|')[0]}','${key}',${year===null?'NULL':year},1,'{}')`)&&(status?sql(`INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, retry_at, decision_hash, payload_json) VALUES ('${key}','${RUN}',1,'${status}',${film?"'movie'":'NULL'},${film?`'${film}'`:'NULL'},${film?"'1'":'NULL'},${retry?`'${retry}'`:'NULL'},'h','{}')`):null);
+const look=(extra={})=>Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,...extra});
+
+// Nothing found: complete, no candidate, no showing, and never a claim of absence.
+const empty=await look();
+assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,nextDueMs:null,absentProven:false});
+// Title ranges: every year of a title, every alias; a longer title that merely starts with the same letters is NOT matched.
+observe('film 1|2000',{status:'verified',film:'film:tmdb_1'});
+observe('film 1|',{year:null});
+observe('film one|1999',{year:1999});
+observe('film one|2000');
+observe('film 10|2000',{status:'verified',film:'film:tmdb_1'});
+observe('film 11|',{year:null});
+const found=await look();
+assert.deepEqual(found.keys,['film 1|2000'],'the verified observation of this Film is a candidate; "film 10" is another title and is not matched');
+assert.equal(found.unresolved,2,'an unverified observation with no year and an unverified one of the same year are unresolved; a different known year is another film');
+assert.equal(found.complete,true);
+assert.equal(found.absentProven,false);
+// Verified for another Film: not ours.
+observe('film one|2001',{year:2001});
+sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_2',1,'tmdb_2','Other','${T}'); INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','film 1|2000b','active','${RUN}','film 1','x',2000,1,'{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('film 1|2000b','${RUN}',1,'verified','movie','film:tmdb_2','2','h','{}')`);
+const other=await look();
+assert.equal(other.unresolved,2,'a verified decision for another Film is resolved and not ours');
+assert.deepEqual(other.keys,['film 1|2000']);
+// Cooldown: an unresolved candidate with a future retry time carries the earliest one as the durable due time.
+const future=new Date(Date.now()+3600000).toISOString(),sooner=new Date(Date.now()+1800000).toISOString();
+observe('film one|',{year:null,status:'needs_verification',retry:future});
+observe('film 1|1999x',{year:2000,status:'needs_verification',retry:sooner});
+sql("UPDATE discovery_observation SET normalized_title='film 1' WHERE observation_key='film 1|1999x'");
+const cooled=await look();
+assert.equal(cooled.nextDueMs,Date.parse(sooner),'the earliest retry time of an unresolved candidate');
+// Already assigned showings are read from the authoritative D1 rows (primary key prefix).
+assert.equal((await look()).held,false);
+sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('${RUN}','film:tmdb_1','c',1,'epg',NULL)`);
+assert.equal((await look()).held,true,'a showing the generation already holds is positive evidence');
+sql(`DELETE FROM published_epg_show WHERE film_id='film:tmdb_1'`);
+// Another generation's observations and an inactive residence are not candidates.
+sql("UPDATE discovery_observation SET programme_run_id='other' WHERE observation_key='film 1|2000'");
+assert.deepEqual((await look()).keys,[],'an observation of another generation is not a candidate');
+sql(`UPDATE discovery_observation SET programme_run_id='${RUN}' WHERE observation_key='film 1|2000'`);
+// More titles than the cap is a typed incomplete coverage, never a shortened list.
+sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ${Array.from({length:Coverage.TITLES_MAX+5},(_,i)=>`('film:tmdb_1','title','Alias ${i}')`).join(',')}`);
+const capped=await look();
+assert.equal(capped.complete,false);
+assert.equal(capped.reason,'titles_cap');
+// More than one statement batch of titles is still complete (all titles are looked up).
+sql(`DELETE FROM film_alias WHERE value LIKE 'Alias %'`);
+sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ${Array.from({length:Coverage.RANGE_BATCH*2+3},(_,i)=>`('film:tmdb_1','title','Batch ${i}')`).join(',')}`);
+const beforeBatch=await look();
+sql("INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','batch 62|2000','active','"+RUN+"','batch 62','x',2000,1,'{}')");
+const batched=await look();
+assert.equal(batched.complete,true);
+assert.equal(batched.unresolved,beforeBatch.unresolved+1,'a title in the last batch is found');
+// Shape and read errors are typed and never a settlement input.
+assert.deepEqual(await Coverage.lookupCoverage(db,{filmId:'',programmeGeneration:RUN,normalize}),{complete:false,reason:'shape'});
+const failing={prepare:sqlText=>{if(/FROM discovery_observation/.test(sqlText))throw new Error('d1 read failed');return db.prepare(sqlText);}};
+assert.deepEqual(await Coverage.lookupCoverage(failing,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize}),{complete:false,reason:'unavailable'});
+console.log('watchlist discovery coverage ok');

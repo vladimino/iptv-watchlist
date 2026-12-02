@@ -18,8 +18,9 @@ const ackStart=bundle.indexOf('const WatchlistDiscoveryAck='),ackEnd=bundle.inde
 assert.ok(start>0&&mid>start&&ackStart>0&&ackEnd>ackStart,'the built Worker carries the Discovery authority and the receipt scopes');
 assert.match(bundle.slice(ackStart,ackEnd),/const WatchlistDiscoverySettle=/,'the settlement scope is bundled after the receipt scope');
 const world=vm.createContext({console,crypto:webcrypto,TextEncoder,TextDecoder,Date,Map,Set,JSON,Math,Number,String,Array,Object,Promise});
-vm.runInContext(bundle.slice(start,mid)+'\n'+bundle.slice(ackStart,ackEnd)+'\nglobalThis.DiscoveryAuthority=DiscoveryAuthority;globalThis.Ack=WatchlistDiscoveryAck;globalThis.Settle=WatchlistDiscoverySettle;\n',world);
-const {DiscoveryAuthority:Authority,Ack,Settle}=world;
+vm.runInContext(bundle.slice(start,mid)+'\n'+bundle.slice(ackStart,ackEnd)+'\nglobalThis.DiscoveryAuthority=DiscoveryAuthority;globalThis.Ack=WatchlistDiscoveryAck;globalThis.Settle=WatchlistDiscoverySettle;globalThis.Coverage=WatchlistDiscoveryCoverage;\n',world);
+const {DiscoveryAuthority:Authority,Ack,Settle,Coverage}=world;
+const normalize=text=>String(text).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-settle-bundle-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -31,8 +32,8 @@ sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
 const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
 const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});
 env.discoveryLease=taken.lease;
-const item={key:'obs-1',title:'Film 1',normalizedTitle:'film 1',year:2000,durations:[90],shows:[{channelId:'c',channel:'Channel c',start:START,end:START+90*MIN}],seenInLatestSnapshot:true,lastAiring:START};
-const item2={key:'obs-2',title:'Film 102',normalizedTitle:'film 102',year:2000,durations:[90],shows:[{channelId:'d',channel:'Channel d',start:START+4*3600000,end:START+4*3600000+90*MIN}],seenInLatestSnapshot:true,lastAiring:START};
+const item={key:'film 1|2000',title:'Film 1',normalizedTitle:'film 1',year:2000,durations:[90],shows:[{channelId:'c',channel:'Channel c',start:START,end:START+90*MIN}],seenInLatestSnapshot:true,lastAiring:START};
+const item2={key:'film 102|2000',title:'Film 102',normalizedTitle:'film 102',year:2000,durations:[90],shows:[{channelId:'d',channel:'Channel d',start:START+4*3600000,end:START+4*3600000+90*MIN}],seenInLatestSnapshot:true,lastAiring:START};
 await Authority.ingestLedger(env,{programmeRunId:RUN,handoff:true,lease:taken.lease,items:(async function*(){yield item;yield item2;})()});
 sql(`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','${T}','x','${T}')`);
 sql(`INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('${RUN}','programme',0,'film:tmdb_101')`);
@@ -43,7 +44,7 @@ sql(`UPDATE discovery_lease SET programme_run_id='${RUN}'`);
 const decision={status:'verified',filmId:'film:tmdb_101',tmdbId:'101',canonicalIdentity:'tmdb:101',identitySource:'known_epg_alias',evidenceKey:Authority.evidenceKey(item)};
 await Authority.writeDecisionDelta(env,{[item.key]:{previous:null,next:decision}});
 const payload=JSON.stringify({confirmedSlots:[{channelId:'c',start:START,tmdbId:'101'}]});
-sql(`UPDATE discovery_observation SET payload_json='${payload.replaceAll("'","''")}', confirmed_tmdb_id=NULL WHERE observation_key='obs-1'`);
+sql(`UPDATE discovery_observation SET payload_json='${payload.replaceAll("'","''")}', confirmed_tmdb_id=NULL WHERE observation_key='film 1|2000'`);
 
 // Canonical Film with its trusted Letterboxd claim and ready core metadata; a second Watchlist film has no identity yet.
 sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_101',1,'tmdb_101','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_101','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_101',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
@@ -54,7 +55,7 @@ const db=d1Standin(file);
 assert.equal((await Ack.installWatermark(env,{now:Date.now(),epoch:3})).outcome,'installed');
 for(const n of [102,103])sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_${n}',1,'tmdb_${n}','Film ${n}','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_${n}','letterboxd','lb${n}',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_${n}',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
 // obs-2: a verified decision for a Film the generation has neither published nor admitted, so the real guard answers film_absent.
-{await Authority.writeDecisionDelta(env,{[item2.key]:{previous:null,next:{status:'verified',filmId:'film:tmdb_102',tmdbId:'102',canonicalIdentity:'tmdb:102',identitySource:'known_epg_alias',evidenceKey:Authority.evidenceKey(item2)}}});sql(`UPDATE discovery_observation SET payload_json='${JSON.stringify({confirmedSlots:[{channelId:'d',start:item2.shows[0].start,tmdbId:'102'}]})}' WHERE observation_key='obs-2'`);}
+{await Authority.writeDecisionDelta(env,{[item2.key]:{previous:null,next:{status:'verified',filmId:'film:tmdb_102',tmdbId:'102',canonicalIdentity:'tmdb:102',identitySource:'known_epg_alias',evidenceKey:Authority.evidenceKey(item2)}}});sql(`UPDATE discovery_observation SET payload_json='${JSON.stringify({confirmedSlots:[{channelId:'d',start:item2.shows[0].start,tmdbId:'102'}]})}' WHERE observation_key='film 102|2000'`);}
 const published=await Watchlist.publishSnapshot(db,[{id:'lb1',title:'Film 1',year:2000,url:'https://letterboxd.com/film/film-1/'},{id:'lb102',title:'Film 102',year:2000,url:'https://letterboxd.com/film/film-102/'},{id:'lb103',title:'Film 103',year:2000,url:'https://letterboxd.com/film/film-103/'}],{scanId:'b',observedAt:T,runId:'run-b',slotKey:'2026-12-02T1300'},{now:Date.now(),epoch:3});
 assert.equal(published.ok,true,JSON.stringify(published));
 const leaseId=taken.lease.id;
@@ -63,15 +64,14 @@ const recorded=await Ack.recordPendingReceipts(env,{leaseId,programmeGeneration:
 assert.equal(recorded.recorded,3,JSON.stringify(recorded));
 const calls=[];
 const assign=(key,filmId)=>{calls.push([key,filmId]);return Authority.assignObservationSlots(env,{observationKey:key,programmeRunId:RUN,expectedFilmId:filmId},{lease:{...env.discoveryLease,id:leaseId}});};
-const keysFor={'film:tmdb_101':['obs-1'],'film:tmdb_102':['obs-2'],'film:tmdb_103':['obs-1']};
-const settled=await Settle.settleReadyReceipts(env,{leaseId,programmeGeneration:RUN,assign,candidatesFor:async filmId=>({complete:true,keys:keysFor[filmId]||[]})});
+const settled=await Settle.settleReadyReceipts(env,{leaseId,programmeGeneration:RUN,assign,candidatesFor:async filmId=>filmId==='film:tmdb_103'?{complete:true,keys:['film 1|2000'],unresolved:0}:Coverage.lookupCoverage(env,{filmId,programmeGeneration:RUN,normalize})});
 assert.equal(settled.ok,true,JSON.stringify(settled));
 const row=lid=>sql("SELECT state, reason, identity, metadata_state, serving_state FROM watchlist_discovery_ack WHERE lid='"+lid+"'")[0];
 // The ready Film settles through the REAL guard, which wrote its showing.
 assert.deepEqual(row('lb1'),{state:'settled',reason:null,identity:'film:tmdb_101',metadata_state:'ready',serving_state:'ready'});
 assert.equal(sql("SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='"+RUN+"' AND film_id='film:tmdb_101'")[0].n,1,'the real slot guard wrote the showing');
 // The real guard answers film_absent for a Film the generation neither published nor admitted: that is unknown, never availability and never absence.
-const guard=await assign('obs-2','film:tmdb_102');
+const guard=await assign('film 102|2000','film:tmdb_102');
 assert.equal(guard.reason,'film_absent','the real guard reports film_absent');
 assert.deepEqual(row('lb102'),{state:'pending',reason:'showings_unknown',identity:'film:tmdb_102',metadata_state:'ready',serving_state:'unknown'});
 assert.equal(sql("SELECT COUNT(*) AS n FROM published_epg_show WHERE film_id='film:tmdb_102'")[0].n,0);
