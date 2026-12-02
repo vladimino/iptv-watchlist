@@ -33,12 +33,13 @@ function guardStatements(env){
 // AIR-712 S3 (ADR 0229 decision 8): the proof-aware writer. `saveProven` is the ONLY entry that carries a proof, and it is a separate entry from `saveMutable` on purpose: the legacy
 // entry never reads a proof and behaves exactly as before, so no caller is ambiguous about whether a proof was required. A proven write needs (1) the commit guard of a runner that holds the lease
 // and the submit gate, (2) a structured proof of version 1 that this module validates and turns into SQL ITSELF (a caller supplies facts to compare, never SQL), and (3) a prediction authority that is
-// ready, in d1 mode and open for writes. Anything missing, malformed or refused throws a typed error before any statement runs, and nothing falls back to the R2 object or to the legacy write.
+// ready and in d1 mode. The marker's `writes` column is the import fence of the r2 mode (ADR 0162 decision 1) and `held` is the normal state after activation, so it is neither required nor refused here;
+// the hold that matters for a run is the lease the guard names. Anything missing, malformed or refused throws a typed error before any statement runs, and nothing falls back to the R2 object or to the legacy write.
 //
 // The predicates ride in the SAME D1 batch as the write, after the generation compare-and-swap and the guard and before the first fact row, as CHECK-fenced
 // `UPDATE prediction_domain_cas SET ok=(<predicate>)`: a false predicate rolls the whole batch back, evaluated against the facts as they are AT COMMIT (a read before the write cannot give that).
 // Bound values are compared as SETS (the slice has exactly N rows and every bound row is one of them), so no ordering of a JSON aggregate is relied on and an absence is a count of zero.
-//   state:    prediction authority d1/open, Film/Person authority d1/open, ratings marker d1/open at the bound generation. The prediction and Film/Person GENERATIONS are not bound: they advance on every
+//   state:    prediction authority d1 (writes open or held, see above), Film/Person authority d1/open, ratings marker d1/open at the bound generation. The prediction and Film/Person GENERATIONS are not bound: they advance on every
 //             unrelated write, and every identity input the proof used is bound by value below, so an unrelated advance neither needs to nor may refuse this write;
 //   identity: the Film exists, is no redirect source, and its revision (absent is the implicit 0), claim rows (by pair and the Film's own, every scheme including tmdb_tv), the redirect and revision rows of
 //             every Film on the way, and the retirement and restore ledger of every claimed movie are exactly the proof's;
@@ -172,8 +173,8 @@ export function commitProofStatements(proof,filmId,kind){
  const settlementPairs=rowsOf(ratings.pairs,'ss');
  if(!sameSet(settlementPairs.map(pairKey),derivedPairs.map(pairKey)))throw invalidProof();
  const statements=[];
- // state: prediction d1/open, Film/Person d1/open, ratings d1/open at the bound generation; a prediction also needs the profile generation it was made under
- statements.push(fact("(SELECT COUNT(*) FROM prediction_domain_authority WHERE id=1 AND mode='d1' AND writes='open'"+(kind==='predictions'?' AND profile_generation=?':'')+")=1 AND (SELECT COUNT(*) FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open')=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1",kind==='predictions'?[state.profileGeneration,ratings.generation]:[ratings.generation]));
+ // state: prediction d1 (writes open or held), Film/Person d1/open, ratings d1/open at the bound generation; a prediction also needs the profile generation it was made under
+ statements.push(fact("(SELECT COUNT(*) FROM prediction_domain_authority WHERE id=1 AND mode='d1' AND writes IN ('open','held')"+(kind==='predictions'?' AND profile_generation=?':'')+")=1 AND (SELECT COUNT(*) FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open')=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1",kind==='predictions'?[state.profileGeneration,ratings.generation]:[ratings.generation]));
  // identity: Films on the way, their revisions and redirects
  const idList=JSON.stringify(ids);
  statements.push(fact(SET('film','id IN (SELECT value FROM json_each(?))')+' AND (SELECT COUNT(*) FROM film WHERE id IN (SELECT value FROM json_each(?)) AND id IN (SELECT value FROM json_each(?)))=?',[idList,present.length,idList,JSON.stringify(present),present.length]));
@@ -219,7 +220,7 @@ export async function saveProven(env,key,value,proof){
  if(!guard||!text(guard.runId)||!Number.isInteger(guard.epoch)||!text(guard.token))throw failed('prediction_domain_guard_required');
  const statements=commitProofStatements(proof,filmId,kind);
  const authority=await readPredictionAuthority(env?.DB,env);
- if(authority.mode!=='d1'||authority.ready!==true||authority.writes!=='open')throw failed('prediction_domain_unavailable');
+ if(authority.mode!=='d1'||authority.ready!==true)throw failed('prediction_domain_unavailable');
  if(kind==='fingerprint')await saveFingerprint(env,filmId,value,authority,statements);
  else await savePredictions(env,filmId,value,authority,statements);
  return {handled:true};
