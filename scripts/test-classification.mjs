@@ -944,6 +944,9 @@ export const FILES={
  "watchlist-discovery-intent.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-wake.mjs": {
   "suite": "core"
  },
@@ -1125,6 +1128,9 @@ export const FILES={
   "suite": "core"
  },
  "event-publication-s1.mjs": {
+  "suite": "core"
+ },
+ "event-publication-s2.mjs": {
   "suite": "core"
  },
  "event-publication-writer.mjs": {
@@ -1884,6 +1890,10 @@ export const FILES={
  "prediction-identity-observation.mjs": {
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
+ },
+ "prediction-commit-fence.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S3: the proof-aware writer saveProven and the dormant proof builder: same-batch identity, facts and coverage fence for fingerprint and prediction writes, guard required, real lease rows. No runner call and no proof supplier until S4."
  },
  "prediction-coverage-reader.mjs": {
   "suite": "core",
