@@ -10,6 +10,12 @@ export const LIVE_PAGE = 100;
 // One statement carries at most this many list values, and the JSON of that list stays under PAYLOAD_MAX bytes.
 export const LIST_CHUNK = 50;
 export const PAYLOAD_MAX = 32 * 1024;
+// One request budget for the whole read, not only a per-statement bound. Cloudflare allows 1000 D1 queries per Worker
+// invocation (Workers Paid, https://developers.cloudflare.com/d1/platform/limits/). The read gets that limit minus a reserve
+// for what the same request already reads (Limbo lanes, admission proof, registry). Exhausting it is `unreadable`, never "no evidence".
+export const D1_QUERIES_PER_INVOCATION = 1000;
+export const ROUTE_QUERY_RESERVE = 200;
+export const REQUEST_BUDGET = {queries: D1_QUERIES_PER_INVOCATION - ROUTE_QUERY_RESERVE};
 const HOPS = 8;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -36,14 +42,17 @@ export const REDIRECT_SQL = 'WITH RECURSIVE seed(origin) AS (SELECT value FROM j
 
 export const MOVIE_SQL = "SELECT film_id, value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?))";
 
-const unreadable = reason => ({status: 'unreadable', reason, negative: false});
+// An unreadable read keeps the reason and what was spent, so a caller can report degraded coverage instead of losing it.
+const unreadable = (reason, stats = null, budget = null) => ({status: 'unreadable', reason, negative: false, stats, budget});
+const encoder = new TextEncoder();
+const bytesOf = value => encoder.encode(value).length;
 
 function chunks(values) {
   const out = [];
   let batch = [];
   let bytes = 2;
   for (const value of values) {
-    const extra = JSON.stringify(value).length + (batch.length ? 1 : 0);
+    const extra = bytesOf(JSON.stringify(value)) + (batch.length ? 1 : 0);
     if (batch.length && (batch.length >= LIST_CHUNK || bytes + extra > PAYLOAD_MAX)) {
       out.push(batch);
       batch = [];
@@ -58,21 +67,27 @@ function chunks(values) {
 
 const shortOf = row => row.subjectKind === 'letterboxd_short_code' ? String(row.subjectValue) : row.objectKind === 'letterboxd_short_code' ? String(row.objectValue) : '';
 
-export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
+export async function readArchiveEvidence(env, archive, {codes, filmIds, budget = REQUEST_BUDGET} = {}) {
   if (!HEX64.test(archive || '')) return unreadable('archive');
   if (!Array.isArray(codes) || codes.length < 1) return unreadable('page');
   const db = database(env);
   if (!db) return unreadable('database');
+  if (!budget || !Number.isInteger(budget.queries) || budget.queries < 1) return unreadable('budget_invalid');
   const codeSet = new Set(codes);
   const byCode = new Map();
   const codeOfKey = new Map();
   const filmFromEvidence = [];
   const reconstructed = new Set();
-  const stats = {queries: 0, liveQueries: 0, rows: 0, maxPayload: 0};
+  const stats = {queries: 0, liveQueries: 0, rows: 0, maxPayload: 0, payloadBytes: 0};
   const ask = async (sql, params) => {
+    if (stats.queries >= budget.queries) throw Object.assign(new Error('budget'), {budget: true});
     stats.queries += 1;
     if (sql === LIVE) stats.liveQueries += 1;
-    for (const param of params) if (typeof param === 'string' && param.startsWith('[')) stats.maxPayload = Math.max(stats.maxPayload, param.length);
+    for (const param of params) if (typeof param === 'string' && param.startsWith('[')) {
+      const size = bytesOf(param);
+      stats.maxPayload = Math.max(stats.maxPayload, size);
+      stats.payloadBytes += size;
+    }
     const page = await many(db, sql, params);
     if (Array.isArray(page)) stats.rows += page.length;
     return page;
@@ -83,7 +98,7 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
       let after = '';
       for (;;) {
         const page = await ask(LIVE, [archive, after, wanted, wanted]);
-        if (!Array.isArray(page)) return unreadable('evidence_read');
+        if (!Array.isArray(page)) return unreadable('evidence_read', stats, budget.queries);
         for (const raw of page) {
           const row = present(raw);
           const code = shortOf(row);
@@ -96,39 +111,39 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds} = {}) {
         }
         if (page.length < LIVE_PAGE) break;
         const next = page[page.length - 1].evidence_key;
-        if (!next || next === after) return unreadable('evidence_read');
+        if (!next || next === after) return unreadable('evidence_read', stats, budget.queries);
         after = next;
       }
       const marks = await ask(RECONSTRUCTED, [archive, wanted, wanted]);
-      if (!Array.isArray(marks)) return unreadable('evidence_read');
+      if (!Array.isArray(marks)) return unreadable('evidence_read', stats, budget.queries);
       for (const row of marks) if (codeSet.has(row.code)) reconstructed.add(row.code);
     }
-  } catch {
-    return unreadable('evidence_read');
+  } catch (error) {
+    return unreadable(error?.budget ? 'budget' : 'evidence_read', stats, budget.queries);
   }
   const keys = [];
   for (const list of byCode.values()) for (const row of list) if (row.evidenceKey) keys.push(row.evidenceKey);
   try {
     for (const group of chunks(keys)) {
       const found = await ask(WITHDRAWN_KEYS, [JSON.stringify(group)]);
-      if (!Array.isArray(found)) return unreadable('evidence_read');
+      if (!Array.isArray(found)) return unreadable('evidence_read', stats, budget.queries);
       for (const row of found) {
         const code = row.evidence_key && codeOfKey.get(row.evidence_key);
         const list = code && byCode.get(code);
         if (list) list.push({polarity: 'refutes', scopeEvidenceKey: row.evidence_key, sourceOrder: null});
       }
     }
-  } catch {
-    return unreadable('evidence_read');
+  } catch (error) {
+    return unreadable(error?.budget ? 'budget' : 'evidence_read', stats, budget.queries);
   }
   const ids = [...new Set([...filmFromEvidence, ...(Array.isArray(filmIds) ? filmIds : [])].filter(id => typeof id === 'string' && id))];
   let resolved;
   try {
     resolved = await resolveFilms(db, ids, ask);
-  } catch {
-    return unreadable('redirect_read');
+  } catch (error) {
+    return unreadable(error?.budget ? 'budget' : 'redirect_read', stats, budget.queries);
   }
-  return {status: 'read', archive, codes: codeSet, byCode, reconstructed, resolved, stats};
+  return {status: 'read', archive, codes: codeSet, byCode, reconstructed, resolved, stats, budget: budget.queries};
 }
 
 async function resolveFilms(db, ids, ask) {
@@ -179,7 +194,7 @@ function present(row) {
 export function verdictFromRead(read, {code, admission} = {}) {
   const archive = read && read.archive;
   const resolved = read && read.resolved instanceof Map ? read.resolved : new Map();
-  if (!read || read.status !== 'read' || !(read.codes instanceof Set) || !read.codes.has(code) || !(read.byCode instanceof Map)) return archiveEvidenceDisposition({admission, evidence: 'unreadable', archive, code, resolved});
+  if (!read || read.status !== 'read' || !(read.codes instanceof Set) || !read.codes.has(code) || !(read.byCode instanceof Map)) return archiveEvidenceDisposition({admission, evidence: 'unreadable', archive, code, resolved, readReason: read && read.status === 'unreadable' ? read.reason : 'not_in_read'});
   const own = read.byCode.get(code) || [];
   const evidence = read.reconstructed && read.reconstructed.has(code)
     ? [...own, {origin: 'reconstruction', route: 'letterboxd_rated_archive', sourceScope: archive, subjectKind: 'letterboxd_short_code', subjectValue: code}]
