@@ -36,22 +36,29 @@ The worst case per read is one live and one reconstruction query per 50 codes, o
 
 ## Bounded continuation (inert, not wired)
 
-`evidenceCandidatePage` walks the candidate rows in short-code order after the cursor and reads the evidence of the verified ones in groups of 50 codes only as far as the page needs it. A full page stops reading. A page that has spent the request budget stops **before** the group it could not read and returns the last short code it examined, so the next request continues there. The first group of a request is always decided: if it cannot be read, its rows keep the admission-only verdict and the result says why, so every request makes progress. The filter is applied per row after the verdict, so a regression hidden by the admission-only filter reaches the page, and the cursor never goes backwards. A short or empty page with `exhausted: false` is expected and the caller continues. No archive is unreadable because of its size and there is no permanent ceiling.
+`evidenceCandidatePage` walks the candidate rows in short-code order after the cursor and reads the evidence of the verified ones in groups sized to the budget that is left, only as far as the page needs it. A full page stops reading. A group denser than its estimate is halved and read again, so it is reduced and never skipped. A spent budget stops the page before the group it could not read, and the cursor is the last code **decided**, so the next request continues there. A group that was never read is never passed: when nothing can be decided at all the result is `incomplete`, names the blocked code, keeps the cursor and is not an exhausted scan. The filter is applied per decided row, so a regression hidden by the admission-only filter reaches the page. No archive is unreadable because of its size and there is no permanent ceiling.
 
 | Case | Result |
 | --- | --- |
 | 703 codes, four filters (all, unresolved, one disposition, `q`) | the paged rows equal the whole-archive decision row for row, disposition, reason and Film proof; 0 unreadable |
 | First page of 25 rows | one group, far below the budget |
-| 11 096 verified codes (a 2 MiB document) with the only conflicts at the end of the order, default filter | 3 requests, queries 800 + 535 + 5, each within the budget, 0 unreadable, all 30 conflicts delivered in order, 0 rows written |
-| Budget of 1 query | the first group is served admission-only with `byReason.budget`, `exhausted: false`, the cursor moves |
-| Caller asks for more than the allowance | clamped to the budget (800) |
-| List element longer than 256 bytes, or a budget that is not a positive integer | the code is `invalid_value` and not sent, an invalid Film id is dropped, `budget_invalid` is refused; 50 elements of at most 256 bytes always stay under the 32 KiB cap |
+| 11 096 verified codes (a 2 MiB document) with the only conflicts at the end of the order, default filter | 3 requests, queries 798 + 535 + 5, each within the budget, 0 unreadable, all 30 conflicts delivered in order, 0 rows written |
+| 50 verified codes, five conflicts at positions 45 to 49, unresolved filter, budget 6 (a 50-code group needs 7 by estimate) | the group is reduced to 25, the first request stops with the cursor on the 25th code, the next one reads the rest; all five conflicts are delivered, 0 unreadable |
+| Same archive with 3 000 live rows on the 4th code, caller budget 60 | `incomplete` / `budget_too_small`, `blocked` is not later than that code, the cursor stays before it, nothing after it is served |
+| Same dense archive with the whole allowance | decided completely, the late conflicts arrive |
+| Budget of 1 query | `incomplete` / `budget_too_small`, cursor unchanged, no rows, `complete: false` |
+| Storage error | each group keeps its admission-only verdict, `evidence.unreadable` equals `evidence.verified`, `byReason.evidence_read`, `complete: false` |
+| Caller asks for more than the allowance, or a budget that is not a positive integer | clamped to 800, or `budget_invalid` |
+| 40 valid codes of 290 four-byte characters (46 KB of list) | split into more lists by UTF-8 size, none rejected, largest list under 32 KiB |
+| A code of 301 characters, a Film id without the `film:` prefix | refused and counted in `stats.rejected` (`invalid_value` for the code); a valid 405-character Film id is kept |
 
-What it still costs: a request that has to scan most of a very large archive to fill a filtered page (for example the unresolved list of an archive whose verified rows are almost all resolved) spends its whole budget and returns a short page, and the walk takes several requests. That is the price of not hiding a regression, and the owner page already continues until `nextCursor` is `null`.
+Validation follows the schema and not an arbitrary cap: a stored short code is 1 to 300 characters (migration 0041), a Film id is `film:` plus a suffix (`film.id CHECK LIKE 'film:%'`, evidence `film_id` 6 to 300 characters), an evidence key is exactly 64 hex characters.
+
+What it still costs: a request that has to scan most of a very large archive to fill a filtered page (for example the unresolved list of an archive whose verified rows are almost all resolved) spends its whole budget and returns a short page, and the walk takes several requests. That is the price of not hiding a regression. Before activation the route has to treat the `incomplete` page explicitly (see the reference): the owner page already handles an empty page with a `nextCursor`.
 
 ## What a failed read means
 
-One read that cannot finish is `unreadable` with its reason, the queries spent and the budget; inside the continuation only the group it belongs to is affected. Each verified row of that group keeps its admission-only verdict (the stored admission, or `evidence_unreadable` without one) and carries `coverage.readReason`, never a negative. The page returns `evidence: {verified, unreadable, byReason, stoppedBy}` so the route can expose degraded coverage.
+One read that cannot finish is `unreadable` with its reason, the queries spent and the budget; inside the continuation only the group it belongs to is affected. Each verified row of that group keeps its admission-only verdict (the stored admission, or `evidence_unreadable` without one) and carries `coverage.readReason`, never a negative, and the page is `complete: false`. The page returns `evidence: {verified, unreadable, byReason, stoppedBy, blocked}` so the route can expose degraded coverage.
 
 ## Activation plan (not delivered, needs a separate owner activation GO)
 
@@ -62,12 +69,13 @@ Minimal diff, `src/admin/identity-work.js`, candidate branch after `candidateRow
 ```text
 - const served=pageCandidateRows(filterRows(all,query),place.after,limit-rows.length);
 + const served=await evidenceCandidatePage(env,sha,{rows:all,admissions,query,after:place.after,room:limit-rows.length});
-+ page.evidence=served.evidence;
++ page.evidence={...served.evidence,status:served.status,reason:served.reason||null,complete:served.complete};
   rows.push(...served.rows);
++ if(served.status==='incomplete')break;   // reported, no cursor: never a loop and never an exhausted scan
   if(!served.exhausted){next={lane,sha,after:served.last,etag:read.etag};break;}
 ```
 
-Also in the activation PR: bundle the module like the other scoped sources, expose `page.evidence` under `coverage.letterboxd_rated_candidate.page`, add the new `film_identity_evidence`, `film_redirect` and `film_external_id` `SELECT`s to the GET side-effect baseline and audit, update the route tests, and measure the queries of the whole route. The cursor now names the last short code examined, not only the last served; the document-etag check is unchanged.
+Also in the activation PR: bundle the module like the other scoped sources, expose `page.evidence` under `coverage.letterboxd_rated_candidate.page`, add the new `film_identity_evidence`, `film_redirect` and `film_external_id` `SELECT`s to the GET side-effect baseline and audit, update the route tests, and measure the queries of the whole route. The cursor now names the last short code decided, not only the last served; the document-etag check is unchanged. The owner page must show an `incomplete` page (blocked code, reason) in the page coverage and not as an empty queue; a page with rows or none and a `nextCursor` is already handled.
 
 Rollback: restore the one replaced line (the admission-only `pageCandidateRows(filterRows(...))`); no ledger, flag, Task or data change is involved.
 

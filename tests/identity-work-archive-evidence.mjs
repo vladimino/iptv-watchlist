@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {archiveEvidenceDisposition, evidenceBeforeFilter} from '../src/domain/identity-work-archive-evidence.js';
 import {admissionProof, candidateRows, filterRows, pageCandidateRows} from '../src/domain/identity-work-inventory.js';
-import {ELEMENT_MAX_BYTES, GROUP_CODES, LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, evidenceCandidatePage, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
+import {CODE_MAX_CHARS, GROUP_CODES, LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, evidenceCandidatePage, groupQueryEstimate, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
@@ -306,17 +306,23 @@ for (const bad of [0, -1, 1.5, '800', null, undefined]) {
  assert.equal(refused.reason, 'budget_invalid');
 }
 assert.equal((await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: small.codes, budget: null})).reason, 'budget_invalid');
-// Bytes, not characters: an element is accepted by its UTF-8 size, so 50 of them always stay under the payload cap.
+// List elements are validated by the schema they come from (a stored short code is 1 to 300 characters), and lists are split by UTF-8 size.
 const accepted = Array.from({length: 50}, (_, i) => 'é'.repeat(120) + i);
 const acceptedRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: accepted});
 assert.equal(acceptedRead.status, 'read');
 assert.equal(acceptedRead.stats.rejected, 0);
 assert.equal(acceptedRead.stats.liveQueries, 1);
-assert.equal(acceptedRead.stats.maxPayload <= PAYLOAD_MAX, true);
-const tooWide = 'é'.repeat(130);
-assert.equal(tooWide.length < ELEMENT_MAX_BYTES, true);
-const tooWideRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: [CODE, tooWide]});
-assert.equal(tooWideRead.stats.rejected, 1);
+// 40 valid codes of 290 four-byte characters are 46 KB of list: valid values are split into more lists, never dropped.
+const emoji = Array.from({length: 40}, (_, i) => '😀'.repeat(CODE_MAX_CHARS - 10) + i);
+const emojiRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: emoji});
+assert.equal(emojiRead.status, 'read');
+assert.equal(emojiRead.stats.rejected, 0);
+assert.equal(emojiRead.stats.liveQueries >= 2, true);
+assert.equal(emojiRead.stats.maxPayload <= PAYLOAD_MAX, true);
+const beyondSchema = '😀'.repeat(CODE_MAX_CHARS + 1);
+const beyondRead = await readArchiveEvidence({DB: d1Standin(small.target, {maxBinds: 100})}, SHA, {codes: [CODE, beyondSchema]});
+assert.equal(beyondRead.stats.rejected, 1);
+assert.equal(verdictFromRead(beyondRead, {code: beyondSchema, admission: null}).coverage.readReason, 'invalid_value');
 // Bounded continuation (activation contract). Candidate rows of one archive are decided in groups of GROUP_CODES in cursor order.
 const verifiedDoc = codes => ({schemaVersion: 1, archiveSha256: SHA, candidates: Object.fromEntries(codes.map(code => [code, {code, state: 'verified', reason: null, name: 'F ' + code, year: 2001, rating: 4, chunk: 0, observedAt: AT, registeredAt: AT}])), checkpoint: {cursor: null, stopped: null}});
 const admissionsOf = (codes, adm) => codes.map((code, i) => ({archive_sha256: SHA, source_code: code, tmdb: String(1000 + i), film_id: adm[i]}));
@@ -326,10 +332,11 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  let after = '';
  for (let guard = 0; guard < 200; guard++) {
   const page = await evidenceCandidatePage(env, SHA, {rows, admissions, query, after, room, budget});
-  assert.equal(page.status, 'ok');
   requests.push(page);
   served.push(...page.rows);
   assert.equal(page.spent.queries <= REQUEST_BUDGET.queries, true);
+  if (page.status === 'incomplete') return {served, requests, incomplete: page};
+  assert.equal(page.status, 'ok');
   if (page.exhausted) return {served, requests};
   assert.equal(page.last > after || after === '', true, 'the cursor never goes backwards');
   assert.notEqual(page.last, after, 'every request makes progress');
@@ -359,13 +366,63 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  // the caller never gets more than the provider allowance
  assert.equal((await readArchiveEvidence(env2, SHA, {codes: eq.codes.slice(0, 5), budget: {queries: 5000}})).budget, REQUEST_BUDGET.queries);
  assert.equal((await evidenceCandidatePage(env2, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, room: 25, budget: {queries: 0}})).reason, 'budget_invalid');
- // the first group of a request is always decided; with no usable budget it keeps the admission-only verdict and says why
+ // A budget that cannot read one code is `incomplete`: nothing is passed, the cursor does not move, and it is not an exhausted scan.
  const starved = await evidenceCandidatePage(env2, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, after: '', room: 100000, budget: {queries: 1}});
+ assert.equal(starved.status, 'incomplete');
+ assert.equal(starved.reason, 'budget_too_small');
  assert.equal(starved.exhausted, false);
- assert.equal(starved.evidence.stoppedBy, 'budget');
- assert.equal(starved.evidence.byReason.budget >= 1, true);
- assert.equal(starved.rows.every(row => row.reason !== 'evidence_conflict'), true);
- assert.notEqual(starved.last, '');
+ assert.equal(starved.complete, false);
+ assert.equal(starved.last, '');
+ assert.deepEqual(starved.rows, []);
+ assert.equal(starved.evidence.blocked, rows.find(row => row.status === 'verified').shortCode);
+ assert.equal(groupQueryEstimate(1) > 1, true);
+ // A genuine storage failure keeps the admission-only verdict of its group, visibly, and is not a complete decision.
+ const down = await evidenceCandidatePage({DB: {prepare() {throw new Error('d1 down');}}}, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, after: '', room: 100000});
+ assert.equal(down.status, 'ok');
+ assert.equal(down.complete, false);
+ assert.equal(down.evidence.unreadable, down.evidence.verified);
+ assert.equal(down.evidence.byReason.evidence_read, down.evidence.verified);
+ assert.equal(down.rows.every(row => row.film === null || row.film.proof === 'film_rated_admission'), true);
+ {
+  // The decisive late row. 50 verified codes are one group; the budget cannot read all 50 at once, so the group is reduced to what fits
+  // and the page continues after the last code it DECIDED. Five conflicts sit at positions 45 to 49 and the unresolved filter hides every other row.
+  const lateSmall = seedArchive(50, 'late50', {conflictFrom: 45});
+  const lateAdmissions = admissionsOf(lateSmall.codes, lateSmall.adm);
+  const lateRows = candidateRows(verifiedDoc(lateSmall.codes), SHA, {nowMs: Date.parse(AT), admissions: lateAdmissions, isRetryable: () => false});
+  const lateEnv2 = {DB: d1Standin(lateSmall.target, {maxBinds: 100})};
+  const unresolved = {disposition: null, includeResolved: false, q: null};
+  assert.equal(groupQueryEstimate(50) > 6, true);
+  assert.equal(groupQueryEstimate(25) <= 6, true);
+  const reduced = await walk(lateEnv2, lateRows, lateAdmissions, unresolved, {budget: {queries: 6}});
+  assert.equal(reduced.incomplete, undefined);
+  assert.equal(reduced.requests.length >= 2, true);
+  assert.equal(reduced.requests[0].last, lateSmall.codes[24]);
+  assert.equal(reduced.requests[0].evidence.stoppedBy, 'budget');
+  assert.equal(reduced.requests.every(page => page.complete), true);
+  assert.deepEqual(reduced.served.map(row => row.shortCode), lateSmall.codes.slice(45));
+  assert.equal(reduced.served.every(row => row.reason === 'evidence_conflict'), true);
+  // A code with so many live rows that it needs more than the whole request budget alone is incomplete and named, never passed.
+  const denseFile = path.join(root, 'dense.sqlite');
+  fs.copyFileSync(lateSmall.target, denseFile);
+  const denseRows = Array.from({length: 3000}, (_, k) => assertRow((k + 1).toString(16).padStart(64, 'd'), 'film:s3', lateSmall.codes[3], String(7000 + k)) + ';').join('\n');
+  const denseSeed = sqliteSync(['-bail', denseFile], {input: 'BEGIN;\n' + denseRows + '\nCOMMIT;', encoding: 'utf8', maxBuffer: 1 << 28});
+  assert.equal(denseSeed.status, 0, denseSeed.stderr);
+  const denseEnv = {DB: d1Standin(denseFile, {maxBinds: 100})};
+  const tight = await walk(denseEnv, lateRows, lateAdmissions, unresolved, {budget: {queries: 60}});
+  assert.equal(tight.incomplete.status, 'incomplete');
+  assert.equal(tight.incomplete.reason, 'budget_too_small');
+  // `blocked` is the first code of the group that could not be read: the cursor cannot move past it, and it is never later than the dense code.
+  assert.equal(tight.incomplete.evidence.blocked <= lateSmall.codes[3], true);
+  assert.equal(tight.incomplete.last === '' || tight.incomplete.last < tight.incomplete.evidence.blocked, true);
+  assert.equal(tight.incomplete.last < lateSmall.codes[3], true);
+  assert.equal(tight.incomplete.exhausted, false);
+  assert.equal(tight.incomplete.complete, false);
+  assert.equal(tight.served.every(row => row.shortCode < lateSmall.codes[3]), true);
+  // With the whole allowance the same dense archive is decided completely: no code is skipped and the late conflicts arrive.
+  const roomy = await walk(denseEnv, lateRows, lateAdmissions, unresolved, {budget: {queries: 100000}});
+  assert.equal(roomy.incomplete, undefined);
+  assert.deepEqual(roomy.served.map(row => row.shortCode), lateSmall.codes.slice(45));
+ }
 }
 {
  // A document at the 2 MiB size: the page that needs the whole archive spends the request budget, hands back the last code it
@@ -389,17 +446,13 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  assert.equal(rowStats.written, 0);
  console.log('identity-work-archive-evidence continuation ' + N + ' codes: ' + walked.requests.length + ' requests, queries ' + walked.requests.map(page => page.spent.queries).join('+'));
 }
-// Values that are not short codes or Film ids are refused before they reach a statement.
+// A Film id that cannot exist (no `film:` prefix) is refused and counted; a valid long one is not dropped.
 {
- const long = 'x'.repeat(ELEMENT_MAX_BYTES + 1);
- const refusedRead = await readArchiveEvidence(env, SHA, {codes: [CODE, long], filmIds: [long, 'film:stored']});
+ const refusedRead = await readArchiveEvidence(env, SHA, {codes: [CODE], filmIds: ['not-a-film', 'film:' + 'x'.repeat(400), 'film:stored']});
  assert.equal(refusedRead.status, 'read');
  assert.equal(refusedRead.stats.rejected, 1);
- assert.equal(refusedRead.stats.maxPayload <= PAYLOAD_MAX, true);
- const bad = verdictFromRead(refusedRead, {code: long, admission: {filmId: 'film:stored', tmdb: '42'}});
- assert.equal(bad.film.proof, 'film_rated_admission');
- assert.equal(verdictFromRead(refusedRead, {code: long, admission: null}).coverage.readReason, 'invalid_value');
- assert.equal((await readArchiveEvidence(env, SHA, {codes: [long]})).reason, 'page');
+ assert.equal(refusedRead.resolved.has('film:' + 'x'.repeat(400)), true);
+ assert.equal(refusedRead.resolved.has('not-a-film'), false);
 }
 assert.equal(GROUP_CODES, LIST_CHUNK);
 assert.equal(LIST_CHUNK, 50);

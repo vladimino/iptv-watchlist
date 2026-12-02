@@ -17,9 +17,15 @@ export const PAYLOAD_MAX = 32 * 1024;
 export const D1_QUERIES_PER_INVOCATION = 1000;
 export const ROUTE_QUERY_RESERVE = 200;
 export const REQUEST_BUDGET = {queries: D1_QUERIES_PER_INVOCATION - ROUTE_QUERY_RESERVE};
-// A list element is a short code or a Film id. Longer than this is not one, so it is refused before it can reach a statement:
-// 50 elements of at most this size always stay under PAYLOAD_MAX, which is what keeps the bound by construction.
-export const ELEMENT_MAX_BYTES = 256;
+// List elements are validated by the schema they come from, not by an arbitrary cap. A short code is a stored evidence value:
+// film_identity_evidence.subject_value and object_value are CHECK length BETWEEN 1 AND 300 (migration 0041), counted in characters.
+// A Film id is `film:` plus a suffix (film.id CHECK LIKE 'film:%', which has no length bound; film_identity_evidence.film_id is 6 to 300
+// characters). An evidence key is exactly 64 hex characters. A value that cannot exist in the schema cannot carry evidence, so it is
+// refused and counted in `stats.rejected`; a valid one is never dropped. Lists are split by their UTF-8 size, and only a single value
+// that cannot fit one bound list at all is refused.
+export const CODE_MAX_CHARS = 300;
+const validCode = value => typeof value === 'string' && value.length > 0 && [...value].length <= CODE_MAX_CHARS;
+const validFilmId = value => typeof value === 'string' && value.startsWith('film:') && value.length > 5 && bytesOf(value) <= PAYLOAD_MAX;
 // The group of codes one continuation step reads.
 export const GROUP_CODES = LIST_CHUNK;
 const HOPS = 8;
@@ -82,9 +88,8 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds, budget 
   // The caller asks for a budget; it never gets more than the provider allowance minus the route reserve.
   const allowance = Math.min(budget.queries, REQUEST_BUDGET.queries);
   budget = {queries: allowance};
-  const validValue = value => typeof value === 'string' && value.length > 0 && bytesOf(value) <= ELEMENT_MAX_BYTES;
-  const invalid = new Set(codes.filter(code => !validValue(code)));
-  const codeSet = new Set(codes.filter(validValue));
+  const invalid = new Set(codes.filter(code => !validCode(code)));
+  const codeSet = new Set(codes.filter(validCode));
   if (codeSet.size < 1) return unreadable('page');
   const byCode = new Map();
   const codeOfKey = new Map();
@@ -135,6 +140,8 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds, budget 
   }
   const keys = [];
   for (const list of byCode.values()) for (const row of list) if (row.evidenceKey) keys.push(row.evidenceKey);
+  // An evidence key is a stored 64-hex value. Anything else is a read that cannot be trusted, not a key to drop.
+  if (keys.some(key => !HEX64.test(key))) return unreadable('evidence_read', stats, budget.queries);
   try {
     for (const group of chunks(keys)) {
       const found = await ask(WITHDRAWN_KEYS, [JSON.stringify(group)]);
@@ -148,7 +155,9 @@ export async function readArchiveEvidence(env, archive, {codes, filmIds, budget 
   } catch (error) {
     return unreadable(error?.budget ? 'budget' : 'evidence_read', stats, budget.queries);
   }
-  const ids = [...new Set([...filmFromEvidence, ...(Array.isArray(filmIds) ? filmIds : [])].filter(validValue))];
+  const wantedIds = [...filmFromEvidence, ...(Array.isArray(filmIds) ? filmIds : [])];
+  const ids = [...new Set(wantedIds.filter(validFilmId))];
+  stats.rejected += new Set(wantedIds.filter(id => !validFilmId(id))).size;
   let resolved;
   try {
     resolved = await resolveFilms(db, ids, ask);
@@ -174,6 +183,7 @@ async function resolveFilms(db, ids, ask) {
     const end = ends.get(id);
     if (!end || end.open) resolved.set(id, {status: 'unreadable'});
     else if (!end.present) resolved.set(id, {status: 'none'});
+    else if (!validFilmId(end.cur)) resolved.set(id, {status: 'unreadable'});
     else {resolved.set(id, {status: 'pending', filmId: end.cur}); survivors.push(end.cur);}
   }
   const unique = [...new Set(survivors)];
@@ -215,18 +225,26 @@ export function verdictFromRead(read, {code, admission} = {}) {
 }
 
 // Bounded continuation for one candidate page (activation contract, not wired). Candidate rows are walked in short-code order
-// after the cursor, and the evidence of the verified ones is read in groups of GROUP_CODES only as far as the page needs it.
-// A page that is full stops reading. A page that has spent the request budget stops BEFORE the group it could not read and
-// hands back the last short code it examined, so the next request continues there and every archive is traversed completely
-// however large it is. There is no permanent ceiling and no archive stays unreadable because of its size.
-// The first group of a request is always decided: if it cannot be read, its rows keep the admission-only verdict and the
-// result says why. After that a failed group ends the page, and a short or empty page with `exhausted: false` is expected.
-// `last` is the last short code that was served or examined, so a cursor never goes backwards. A cursor built from it is valid
-// for the same archive document only; the caller keeps its own etag check.
+// after the cursor, and the evidence of the verified ones is read in groups only as far as the page needs it.
+// - A full page stops reading.
+// - A group is sized to the budget that is left (groupQueryEstimate) and a group that turns out denser than that is halved and
+//   retried, so a dense group is reduced, never skipped. An attempt may spend at most half of what is left, so one dense group
+//   cannot burn the request.
+// - A spent budget stops the page BEFORE the group it could not read. `last` is the last short code actually decided, so the next
+//   request continues there and every archive is traversed completely however large it is.
+// - A group that was never read is never passed. When nothing could be decided at all (a single code that does not fit the whole
+//   request budget, or a caller budget that is too small for one code) the result is `incomplete` with the code that blocks it, the
+//   cursor does not move and the page cannot be taken for an exhausted scan.
+// - A read that genuinely fails (storage error) keeps the admission-only verdict of that group and is reported in
+//   `evidence.unreadable` and `complete: false`; it is never a complete decision.
+// `last` is the last short code decided, so a cursor never goes backwards. The caller keeps its own document-etag check.
+export const groupQueryEstimate = codes => 3 + 2 * Math.ceil((2 * codes) / LIST_CHUNK);
+
 export async function evidenceCandidatePage(env, archive, {rows, admissions, query, after = '', room, budget = REQUEST_BUDGET} = {}) {
   if (!Array.isArray(rows) || !Number.isInteger(room) || room < 1) return {status: 'refused', reason: 'page'};
   if (!budget || !Number.isInteger(budget.queries) || budget.queries < 1) return {status: 'refused', reason: 'budget_invalid'};
-  let remaining = Math.min(budget.queries, REQUEST_BUDGET.queries);
+  const allowance = Math.min(budget.queries, REQUEST_BUDGET.queries);
+  let remaining = allowance;
   const proofs = new Map();
   if (Array.isArray(admissions)) {
     for (const item of admissions) {
@@ -237,17 +255,20 @@ export async function evidenceCandidatePage(env, archive, {rows, admissions, que
   const admissionOf = code => admissions === null ? 'unreadable' : proofs.get(code) || null;
   const rest = after ? rows.filter(row => compareCodes(row.shortCode, after) > 0) : rows;
   const served = [];
-  const evidence = {verified: 0, unreadable: 0, byReason: {}, stoppedBy: null};
-  const spent = {queries: 0, groups: 0, rows: 0, payloadBytes: 0};
+  const evidence = {verified: 0, unreadable: 0, byReason: {}, stoppedBy: null, blocked: null};
+  const spent = {queries: 0, groups: 0, splits: 0, rows: 0, payloadBytes: 0};
+  const done = status => ({status, rows: served, exhausted: false, complete: false, last, evidence, spent, budget: allowance});
   let last = after;
   let at = 0;
-  let progressed = false;
+  let cap = GROUP_CODES;
   let more = false;
   while (at < rest.length) {
     if (served.length >= room) {more = true; break;}
+    let size = Math.min(cap, GROUP_CODES);
+    while (size > 1 && groupQueryEstimate(size) > remaining) size = Math.max(1, Math.floor(size / 2));
     let end = at;
     let verified = 0;
-    while (end < rest.length && verified < GROUP_CODES) {
+    while (end < rest.length && verified < size) {
       if (rest[end]?.status === 'verified') verified += 1;
       end += 1;
     }
@@ -255,20 +276,35 @@ export async function evidenceCandidatePage(env, archive, {rows, admissions, que
     const codes = group.filter(row => row?.status === 'verified').map(row => row.shortCode);
     let read = null;
     if (codes.length) {
-      if (remaining < 1) {
-        if (progressed) {evidence.stoppedBy = 'budget'; more = true; break;}
-        read = {status: 'unreadable', reason: 'budget'};
-      } else {
-        const filmIds = codes.map(code => admissionOf(code)).filter(proof => proof && proof !== 'unreadable').map(proof => proof.filmId);
-        read = await readArchiveEvidence(env, archive, {codes, filmIds, budget: {queries: remaining}});
-        if (read.stats) {
-          remaining -= read.stats.queries;
-          spent.queries += read.stats.queries;
-          spent.rows += read.stats.rows;
-          spent.payloadBytes += read.stats.payloadBytes;
+      if (remaining < groupQueryEstimate(codes.length)) {
+        // Not enough budget left to start this group. It is not read and not passed.
+        evidence.stoppedBy = 'budget';
+        evidence.blocked = codes[0];
+        if (last === after && !served.length) return {...done('incomplete'), reason: allowance >= REQUEST_BUDGET.queries ? 'code_over_budget' : 'budget_too_small'};
+        more = true;
+        break;
+      }
+      const attempt = codes.length > 1 ? Math.max(groupQueryEstimate(codes.length), Math.ceil(remaining / 2)) : remaining;
+      read = await readArchiveEvidence(env, archive, {codes, filmIds: codes.map(code => admissionOf(code)).filter(proof => proof && proof !== 'unreadable').map(proof => proof.filmId), budget: {queries: Math.min(attempt, remaining)}});
+      if (read.stats) {
+        remaining -= read.stats.queries;
+        spent.queries += read.stats.queries;
+        spent.rows += read.stats.rows;
+        spent.payloadBytes += read.stats.payloadBytes;
+      }
+      spent.groups += 1;
+      if (read.status !== 'read' && read.reason === 'budget') {
+        if (codes.length > 1) {
+          // A group denser than its estimate: halve it and read the halves. It is reduced, not skipped.
+          cap = Math.max(1, Math.floor(codes.length / 2));
+          spent.splits += 1;
+          continue;
         }
-        spent.groups += 1;
-        if (read.status !== 'read' && progressed) {evidence.stoppedBy = read.reason; more = true; break;}
+        evidence.stoppedBy = 'budget';
+        evidence.blocked = codes[0];
+        if (last === after && !served.length) return {...done('incomplete'), reason: allowance >= REQUEST_BUDGET.queries ? 'code_over_budget' : 'budget_too_small'};
+        more = true;
+        break;
       }
     }
     for (const row of group) {
@@ -285,10 +321,9 @@ export async function evidenceCandidatePage(env, archive, {rows, admissions, que
         decided = applyVerifiedVerdict(row, verdict);
       }
       last = row.shortCode;
-      if (filterRows([decided], query).length) {served.push(decided);}
+      if (filterRows([decided], query).length) served.push(decided);
     }
-    progressed = true;
     at = end;
   }
-  return {status: 'ok', rows: served, exhausted: !more, last, evidence, spent, budget: Math.min(budget.queries, REQUEST_BUDGET.queries)};
+  return {status: 'ok', rows: served, exhausted: !more, complete: evidence.unreadable === 0, last, evidence, spent, budget: allowance};
 }
