@@ -1,0 +1,250 @@
+// AIR-697 / ADR 0232: the owner settles due receipts from trusted identity, stored metadata and the guarded slot assignment; unknown stays pending and absence needs proven coverage.
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Watchlist from '../src/watchlist-d1.js';
+import * as Ack from '../src/watchlist-discovery-ack.js';
+import * as Settle from '../src/watchlist-discovery-settle.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-settle-'));
+const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const NOW=Date.parse('2026-11-30T01:40:00.000Z');
+const T=new Date(NOW).toISOString();
+const DUE=new Date(NOW+60000).toISOString();
+const SLOT='2026-11-30T0140';
+const film=(i)=>({id:'lb'+i,title:'Film '+i,year:2000,url:'https://letterboxd.com/film/film-'+i+'/'});
+const base=path.join(root,'base.sqlite');
+sqlite(base,chain('0058_watchlist_discovery_handoff.sql'));
+assert.equal((await Ack.readAckSchema(d1Standin(base))).present,false);
+const effectCopy=path.join(root,'effect.sqlite');
+fs.copyFileSync(base,effectCopy);
+assert.equal(spawnSync('sqlite3',['-bail',effectCopy],{input:'PRAGMA foreign_keys=ON; PRAGMA foreign_key_check(watchlist_effect);',encoding:'utf8'}).stdout,'');
+assert.notEqual(spawnSync('sqlite3',['-bail',effectCopy],{input:"PRAGMA foreign_keys=ON; INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES ('missing','discovery_handoff','pending',NULL,0,NULL);",encoding:'utf8'}).status,0,'the rebuilt effect still requires its snapshot');
+sqlite(base,fs.readFileSync('migrations/0059_watchlist_discovery_ack.sql','utf8'));
+const refused=path.join(root,'refused.sqlite');
+fs.copyFileSync(base,refused);
+assert.notEqual(sqliteSync(['-bail',refused],{input:fs.readFileSync('migrations/0059_watchlist_discovery_ack.sql','utf8'),encoding:'utf8'}).status,0);
+sqlite(base,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1; UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='prog-1', published_programme_run_id='prog-1' WHERE id=1; UPDATE discovery_lease SET lease_id='lease-1', expires_at="+(Date.now()+86400000*30)+", programme_run_id='prog-1' WHERE id=1; UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='prog-1' WHERE id=1;");
+const slot="INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('"+SLOT+"','"+T+"',1,'inst',1,'finished','done','run',0,0,NULL,NULL,NULL,'finished','"+T+"','committed','"+T+"',NULL,'done','"+T+"','"+T+"','"+T+"',1,'write');";
+sqlite(base,slot);
+sqlite(base,"INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'"+T+"',1,'write');");
+
+const file=path.join(root,'work.sqlite');
+fs.copyFileSync(base,file);
+const db=d1Standin(file);
+fs.copyFileSync(base,path.join(root,'early.sqlite'));
+assert.equal((await Ack.installWatermark(d1Standin(path.join(root,'early.sqlite')),{now:NOW,epoch:3})).outcome,'installed');
+const captured=path.join(root,'captured.sqlite');
+fs.copyFileSync(base,captured);
+sqlite(captured,"UPDATE watchlist_discovery_wake SET mode='capture', generation=1, updated_at='"+T+"' WHERE id=1;");
+assert.equal((await Ack.installWatermark(d1Standin(captured),{now:NOW,epoch:3})).reason,'captured');
+const installed=await Ack.installWatermark(db,{now:NOW,epoch:3});
+assert.equal(installed.outcome,'installed');
+assert.equal(installed.version,0);
+assert.equal(rows(file,"SELECT mode FROM watchlist_discovery_wake")[0].mode,'capture');
+
+const publish=(films,id)=>Watchlist.publishSnapshot(db,films,{scanId:id,observedAt:T,runId:'run-'+id,slotKey:SLOT},{now:NOW,epoch:3});
+const ack=(snapshotId,kind,lid,version,extra={})=>Ack.acknowledgeChange(db,{snapshotId,kind,lid,version,state:'pending',dueAt:DUE,programmeGeneration:'prog-1',identity:Object.prototype.hasOwnProperty.call(extra,'identity')?extra.identity:'film:'+lid,...extra},{now:NOW,leaseId:'lease-1'});
+
+const rec=(overrides={})=>Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',now:NOW,...overrides});
+
+const normalize=value=>String(value).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const clock=()=>Date.now()+300000;
+const FRESH=new Date().toISOString();
+// A fresh closed slot, so the ten-minute ceiling is not already past for the control cases.
+sqlite(file,"INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-02T1200','"+FRESH+"',1,'instf',3,'finished','done','runf',0,0,NULL,NULL,NULL,'finished','"+FRESH+"','committed','"+FRESH+"',NULL,'done','"+FRESH+"','"+FRESH+"','"+FRESH+"',1,'writef');");
+const publishFresh=(films,id)=>Watchlist.publishSnapshot(db,films,{scanId:id,observedAt:FRESH,runId:'run-'+id,slotKey:'2026-12-02T1200'},{now:Date.now(),epoch:3});
+const record=()=>Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1'});
+const settle=(extra={})=>Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',normalize,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock,...extra});
+const state=lid=>rows(file,"SELECT state, reason, identity, metadata_state, serving_state, breach, revision, due_at FROM watchlist_discovery_ack WHERE lid='"+lid+"'")[0];
+const addFilm=(n,{ready=true,title='Film '+n,year=2000}={})=>sqlite(file,"INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_"+n+"',1,'tmdb_"+n+"','"+title+"','"+T+"'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_"+n+"','letterboxd','lb"+n+"',1,0);"+(ready?" INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_"+n+"',1,"+year+",100,'s','p','u','[\"Drama\"]','{}','"+T+"');":""));
+const observe=(key,{title,year=2000,status='verified',film=null,tmdb=null,run='prog-1'}={})=>sqlite(file,"INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','"+key+"','active','"+run+"','"+normalize(title)+"','"+title+"',"+year+",1,'{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('"+key+"','"+run+"',1,'"+status+"',"+(film?"'movie'":'NULL')+","+(film?"'"+film+"'":'NULL')+","+(tmdb?"'"+tmdb+"'":'NULL')+",'h','{}');");
+
+// Pure decision table.
+const found={verdict:'found',filmId:'film:tmdb_1'};
+const tally=(positive,resolved,unknown)=>({positive,resolved,unknown});
+const cov={provided:true,complete:true};
+assert.equal(Settle.decideSettlement({occurrence:'removed',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'removed');
+assert.equal(Settle.decideSettlement({occurrence:'superseded',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'superseded');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'unresolved'},metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'identity_unresolved');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'ambiguous'},metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'identity_ambiguous');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'pending',coverage:cov,tally:tally(1,1,0)}).reason,'metadata_pending');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:{provided:false},tally:null}).reason,'coverage_pending','no coverage is never a terminal outcome');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:{provided:true,complete:false},tally:null}).reason,'coverage_incomplete');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,1)}).reason,'showings_unknown','an assigned candidate does not hide an unknown one');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,0)}).servingState,'ready');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(0,1,0)}).state,'pending','candidates that are not this Film do not prove absence');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(0,0,0)}).state,'pending','an empty lookup does not prove absence');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:{...cov,absentProven:true},tally:tally(0,0,0)}).servingState,'absent','only coverage that proves absence settles it');
+// The assignment classifier: film_absent and every other unproven skip are unknown; an empty or malformed result is unknown.
+const ok=(outcomes,skipped=[],reason=null)=>({outcomes,skipped,reason});
+assert.equal(Settle.classifyAssignment(ok({assigned:1})),'positive');
+assert.equal(Settle.classifyAssignment(ok({present:1})),'positive');
+assert.equal(Settle.classifyAssignment(ok({film_absent:1},[{reason:'film_absent'}],'film_absent')),'unknown','film_absent is never availability and never absence');
+assert.equal(Settle.classifyAssignment(ok({film_absent:1},[{reason:'film_absent'}],null)),'unknown','film_absent is unknown even when the guard reports no stop reason');
+assert.equal(Settle.classifyAssignment(ok({assigned:1,slot_absent:1},[{reason:'slot_absent'}])),'unknown');
+assert.equal(Settle.classifyAssignment(ok({slot_taken:1},[{reason:'slot_taken'}])),'not_ours');
+assert.equal(Settle.classifyAssignment(ok({})),'unknown');
+assert.equal(Settle.classifyAssignment(null),'unknown');
+assert.equal(Settle.classifyAssignment({outcomes:null,skipped:[]}),'unknown');
+
+// Fixtures: Film 1 has identity, metadata and a coverage; Film 2 has no metadata; Film 4 has no identity.
+addFilm(1);addFilm(2,{ready:false});
+const published=await publishFresh([film(1),film(2),film(4)],'three');
+assert.equal(published.ok,true,JSON.stringify(published));
+assert.equal((await record()).recorded,3);
+// Production wiring: no coverage port. Every added receipt stays pending with a typed reason and a real due time; nothing settles.
+const unwired=await settle();
+assert.equal(unwired.ok,true,JSON.stringify(unwired));
+assert.equal(unwired.settled,0);
+assert.equal(state('lb1').reason,'coverage_pending');
+assert.equal(state('lb2').reason,'metadata_pending');
+assert.equal(state('lb4').reason,'identity_unresolved');
+for(const lid of ['lb1','lb2','lb4']){assert.equal(state(lid).state,'pending');assert.equal(Date.parse(state(lid).due_at)>Date.now(),true);}
+// Complete coverage with a positive guard result settles, ready first; the others stay pending and never block it.
+const calls=[];
+const later=n=>()=>Date.now()+n;
+const positive=async(key,filmId)=>{calls.push([key,filmId]);return {outcomes:{assigned:1},skipped:[],reason:null};};
+const withCoverage=(keys,extra={})=>async(filmId)=>({complete:true,keys,...extra});
+const settled=await settle({clock:later(3600000),assign:positive,candidatesFor:withCoverage(['obs-1'])});
+assert.equal(settled.ok,true,JSON.stringify(settled));
+assert.deepEqual(calls,[['obs-1','film:tmdb_1']],'the guard is bound to the Film the candidate was selected for');
+assert.equal(state('lb1').state,'settled');
+assert.equal(state('lb1').serving_state,'ready');
+assert.equal(state('lb2').state,'pending');
+// An empty key list without a proof of absence stays unknown; a proof settles it as absent. An incomplete coverage stays pending.
+addFilm(5);
+const five=await publishFresh([film(1),film(2),film(4),film(5)],'four');
+assert.equal(five.ok,true);
+await record();
+await settle({clock:later(7200000),assign:positive,candidatesFor:withCoverage([])});
+assert.equal(state('lb5').reason,'showings_unknown');
+await settle({clock:later(10800000),assign:positive,candidatesFor:async()=>({complete:false,keys:[]})});
+assert.equal(state('lb5').reason,'coverage_incomplete');
+await settle({clock:later(14400000),assign:positive,candidatesFor:withCoverage([],{absentProven:true})});
+assert.equal(state('lb5').state,'settled');
+assert.equal(state('lb5').serving_state,'absent');
+// A mixed result (one assigned, one film_absent) stays pending.
+addFilm(6);
+await publishFresh([film(1),film(2),film(4),film(5),film(6)],'five');
+await record();
+const mixed=async key=>key==='k-a'?{outcomes:{assigned:1},skipped:[],reason:null}:{outcomes:{film_absent:1},skipped:[{reason:'film_absent'}],reason:'film_absent'};
+await settle({clock:later(18000000),assign:mixed,candidatesFor:withCoverage(['k-a','k-b'])});
+assert.equal(state('lb6').reason,'showings_unknown');
+// A thrown assignment is unknown, never a settlement.
+await settle({clock:later(21600000),assign:async()=>{throw new Error('boom');},candidatesFor:withCoverage(['k-a'])});
+assert.equal(state('lb6').reason,'showings_unknown');
+
+// Occurrence safety with real persistence: add v1 (lb7), remove v2, re-add v3. The v1 receipt is superseded and cannot settle on v3's membership; only the latest occurrence settles.
+addFilm(7);
+const members=[film(1),film(2),film(4),film(5),film(6)];
+const v1=await publishFresh([...members,film(7)],'add7');
+assert.equal(v1.ok,true);
+await record();
+const v2=await publishFresh(members,'remove7');
+assert.equal(v2.ok,true);
+await record();
+const v3=await publishFresh([...members,film(7)],'readd7');
+assert.equal(v3.ok,true);
+await record();
+const lb7=rows(file,"SELECT kind, watchlist_version AS version, state, reason FROM watchlist_discovery_ack WHERE lid='lb7' ORDER BY watchlist_version");
+assert.deepEqual(lb7.map(r=>r.kind),['added','removed','added']);
+await settle({clock:later(25200000),assign:positive,candidatesFor:withCoverage(['obs-7']),limit:25});
+const after=rows(file,"SELECT kind, watchlist_version AS version, state, reason FROM watchlist_discovery_ack WHERE lid='lb7' ORDER BY watchlist_version");
+assert.deepEqual(after.map(r=>[r.kind,r.state,r.reason]),[['added','cancelled','superseded'],['removed','cancelled','removal'],['added','settled',null]]);
+
+// Race: the occurrence is removed between the coverage read and the terminal write. The write is refused inside the fenced batch and the receipt stays pending.
+addFilm(8);
+const raceBase=[...members,film(7)];
+const added8=await publishFresh([...raceBase,film(8)],'add8');
+assert.equal(added8.ok,true);
+await record();
+const racedOut=await settle({clock:later(28800000),assign:positive,candidatesFor:async()=>{const out=await publishFresh(raceBase,'gone8');assert.equal(out.ok,true);return {complete:true,keys:['obs-8']};}});
+assert.equal(state('lb8').state,'pending','a removal between read and commit refuses the terminal write');
+assert.equal(racedOut.refused>=1,true,JSON.stringify(racedOut));
+// Race: the trusted claim moves to another Film between the identity read and the terminal write.
+addFilm(9);
+const added9=await publishFresh([...raceBase,film(9)],'add9');
+assert.equal(added9.ok,true);
+await record();
+const claimRace=await settle({clock:later(32400000),assign:positive,candidatesFor:async()=>{sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE value='lb9' AND scheme='letterboxd'");return {complete:true,keys:['obs-9']};}});
+assert.equal(state('lb9').state,'pending','a moved identity refuses the terminal write');
+assert.equal(claimRace.refused>=1,true,JSON.stringify(claimRace));
+
+// The immutable receipt contract (migration 0059) on the production sequence: identity is bound by a pending write first, then the occurrence is cancelled. The stored identity must survive.
+const live=[...raceBase,film(9)];
+addFilm(10);
+assert.equal((await publishFresh([...live,film(10)],'add10')).ok,true);
+await record();
+await settle({clock:later(40000000),assign:positive});
+assert.deepEqual([state('lb10').state,state('lb10').reason,state('lb10').identity],['pending','coverage_pending','film:tmdb_10'],'identity is bound on a pending receipt');
+assert.equal((await publishFresh(live,'rm10')).ok,true);
+await record();
+const cancelled=await settle({clock:later(50000000),assign:positive,limit:25});
+assert.equal(cancelled.ok,true,JSON.stringify(cancelled));
+assert.deepEqual([state('lb10').state,state('lb10').reason,state('lb10').identity],['cancelled','superseded','film:tmdb_10'],'the cancellation keeps the stored identity');
+// The same with a superseding re-add: the older add is cancelled with its identity, the newer one stays pending.
+addFilm(11);
+assert.equal((await publishFresh([...live,film(11)],'add11')).ok,true);
+await record();
+await settle({clock:later(60000000),assign:positive});
+assert.equal(state('lb11').identity,'film:tmdb_11');
+assert.equal((await publishFresh(live,'rm11')).ok,true);
+assert.equal((await publishFresh([...live,film(11)],'readd11')).ok,true);
+await record();
+await settle({clock:later(70000000),assign:positive,limit:25});
+const lb11=rows(file,"SELECT kind, watchlist_version AS version, state, reason, identity FROM watchlist_discovery_ack WHERE lid='lb11' ORDER BY watchlist_version");
+assert.deepEqual(lb11.map(r=>[r.kind,r.state,r.reason,r.identity]),[['added','cancelled','superseded','film:tmdb_11'],['removed','cancelled','removal',null],['added','pending','coverage_pending','film:tmdb_11']]);
+// A trusted claim that moves after an identity was bound is never written over the receipt: typed `identity_changed`, stored identity kept, and it does not block other due work.
+addFilm(13);addFilm(14,{ready:true});addFilm(15);
+sqlite(file,"DELETE FROM film_external_id WHERE film_id='film:tmdb_14'");
+assert.equal((await publishFresh([...live,film(11),film(13),film(15)],'add1315')).ok,true);
+await record();
+await settle({clock:later(80000000),assign:positive});
+assert.equal(state('lb13').identity,'film:tmdb_13');
+sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE film_id='film:tmdb_13' AND scheme='letterboxd'; INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_14','letterboxd','lb13',1,0)");
+const moved=await settle({clock:later(90000000),assign:positive,candidatesFor:withCoverage(['obs-x']),limit:25});
+assert.equal(moved.ok,true,JSON.stringify(moved));
+assert.deepEqual([state('lb13').state,state('lb13').reason,state('lb13').identity],['pending','identity_changed','film:tmdb_13'],'a moved claim stays pending with the stored identity');
+assert.equal(state('lb15').state,'settled','other due work is not poisoned');
+// A conflicting duplicate claim is ambiguity at the terminal write too (the guard matches the resolver).
+addFilm(16);
+assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'add16')).ok,true);
+await record();
+const ambiguous=await settle({clock:later(100000000),assign:positive,candidatesFor:async()=>{sqlite(file,"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_14','letterboxd','lb16',0,1)");return {complete:true,keys:['obs-16']};}});
+assert.equal(state('lb16').state,'pending','a conflicting claim added before the commit refuses the terminal write');
+
+// Error reporting: a thrown read keeps its reason and the progress so far; ok is never overwritten.
+const flaky=path.join(root,'flaky.sqlite');
+fs.copyFileSync(file,flaky);
+const flakyDb=d1Standin(flaky);
+let reads=0;
+const failing={prepare:sql=>{if(/FROM film_external_id/.test(sql)&&++reads>1)throw new Error('d1 read failed');return flakyDb.prepare(sql);},batch:statements=>flakyDb.batch(statements)};
+const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:later(105000000),limit:25});
+assert.equal(failed.ok,false,JSON.stringify(failed));
+assert.equal(failed.reason,'unavailable');
+assert.equal(typeof failed.pending,'number','the progress so far is reported');
+// An old-generation pending receipt is cancelled under the current lease: a lawful pending re-pin first, then the terminal write that keeps the stored generation.
+addFilm(20);
+assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16),film(20)],'add20')).ok,true);
+await record();
+await settle({clock:later(110000000),assign:positive});
+assert.equal(state('lb20').identity,'film:tmdb_20');
+const before20=rows(file,"SELECT programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20'")[0];
+assert.equal(before20.programme,'prog-1');
+sqlite(file,"UPDATE discovery_authority SET programme_run_id='prog-2', published_programme_run_id='prog-2'; UPDATE discovery_lease SET programme_run_id='prog-2'; UPDATE published_epg_authority SET programme_run_id='prog-2';");
+assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'rm20')).ok,true);
+assert.equal((await Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2'})).ok,true);
+const repinned=await Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2',assign:positive,clock:later(120000000),limit:25});
+assert.equal(repinned.ok,true,JSON.stringify(repinned));
+const after20=rows(file,"SELECT state, reason, identity, programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20' AND kind='added'")[0];
+assert.deepEqual([after20.state,after20.reason,after20.identity,after20.programme],['cancelled','superseded','film:tmdb_20','prog-2'],'cancelled under the current generation, identity kept');
+assert.equal(after20.revision,before20.revision+2,'one pending re-pin and one terminal transition');
+console.log('watchlist discovery settle ok');

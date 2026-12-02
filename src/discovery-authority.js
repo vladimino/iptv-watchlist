@@ -1638,6 +1638,8 @@ export async function assignObservationSlots(env,spec,context={}){
  let decision=null;
  try{decision=row?JSON.parse(row.payload_json):null;}catch{decision=null;}
  if(!row||!decision||row.status!=='verified'||row.media_kind!=='movie'||!row.film_id||!row.tmdb_id){outcomes.decision_changed++;return stop('decision_changed');}
+ // AIR-697: a targeted caller binds the Film it selected the observation for; a decision that now names another Film assigns nothing.
+ if(spec.expectedFilmId!==undefined&&String(row.film_id)!==String(spec.expectedFilmId)){outcomes.decision_changed++;return stop('decision_changed');}
  const observation=await one(db,"SELECT confirmed_tmdb_id, payload_json, programme_run_id, seen_in_latest FROM discovery_observation WHERE source_key='active' AND residence='active' AND observation_key=?",[key]);
  if(!observation||observation.seen_in_latest!==1){outcomes.observation_inactive++;return stop('observation_inactive');}
  if(observation.programme_run_id!==run){outcomes.stale_run++;return stop('stale_run');}

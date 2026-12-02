@@ -909,7 +909,11 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  };
  // ADR 0232 (AIR-697): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or a schema below 59 does nothing, and a refusal never fails the chunk.
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
-  try{await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,now:Date.now()});}catch{}
+  try{await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId});}catch{}
+  // ADR 0232 decisions 4 to 7: due receipts are settled, at most five per chunk, ready first. Identity and metadata come from stored state; showings settle only from a coverage a later slice proves (`candidatesFor`), so here every added receipt stays pending (`coverage_pending`). The slot assignment is bound to the Film the candidate was selected for. Never fails the chunk.
+  if(typeof WatchlistDiscoverySettle!=='undefined'){
+   try{await WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId},{lease})});}catch{}
+  }
  }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
  const touchAfter=typeof last?.touchAfter==='string'?last.touchAfter:'';
