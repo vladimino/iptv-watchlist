@@ -296,17 +296,25 @@ async function readFenceState(env){
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!['idle','loading','committed'].includes(row.transfer))throw failed('discovery_unavailable');
  return {ready:true,programmeRunId:row.programmeRunId??null,transfer:row.transfer,transferBatches:Number(row.transferBatches)};
 }
-// AIR-746: the stored records of the named current admissions, and nothing else: no authority, transfer or fence read. For a caller that already holds the Discovery lease and read the catalog
-// under the open gate in the same chunk (the resolver chunk reads a projection of the catalog and then a few Films in full): every write that caller makes is fenced by the lease and the
-// generation, so a record that changed since is refused at the write, and a Film the caller knows but this read does not return is the caller's typed `discovery_fence`, never an absence it may settle.
+// AIR-746: the stored records of the named current admissions for a caller that holds the Discovery lease (the resolver chunk reads a projection of the catalog and then a few Films in full).
+// The statement carries the fence of the writes next to the rows: `lease_ok` is the lease check of `fence()` (the lease row names this lease and has not expired) and `gate_ok` is the gate
+// of every admission write (`ADMISSION_FENCE_SQL`: authority `d1`/`open`, the programme of the lease, no catalog load in progress). A lease that was lost is the typed `discovery_lease`, a gate that moved is
+// the typed `discovery_fence`, and a Film the caller knows but this read does not return is the caller's `discovery_fence` too, never an absence it may settle. No authority or transfer statement is read apart from that.
+// Why that is the whole fence: every writer of `discovery_admission` (`upsertAdmissions`, `replaceCatalog`, `supersedeAdmissions`, `applyPosters`, `ownerPolicyExclude`) fences on `fence()`, so it must hold
+// the one lease row, and a lease id never returns to that row once another holder took it; a chunk whose lease is current at its write has therefore seen no other writer since it took the lease.
 // Each row passes the identity check of the whole-catalog read. `readAdmissionsById` above stays the reader for a caller without a lease; it costs about five statements more.
-export async function readAdmissionRecords(env,ids){
+export async function readAdmissionRecords(env,ids,context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
  const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
  const films=new Map();
+ const fenceSql=", EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?) AS lease_ok, EXISTS (SELECT 1 FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open'"+ADMISSION_FENCE_SQL+") AS gate_ok";
  for(let at=0;at<wanted.length;at+=ADMISSION_IDS_PER_QUERY){
   const slice=wanted.slice(at,at+ADMISSION_IDS_PER_QUERY);
-  const rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id FROM discovery_admission WHERE state='current' AND film_id IN ("+slice.map(()=>'?').join(',')+')',slice);
+  const rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id"+fenceSql+" FROM discovery_admission WHERE state='current' AND film_id IN ("+slice.map(()=>'?').join(',')+')',[lease.id,nowMs(),...slice]);
   for(const row of rows){
+   if(!Number(row.lease_ok))throw failed('discovery_lease');
+   if(!Number(row.gate_ok))throw failed('discovery_fence');
    let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
    row.payload_json=null;
    if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');

@@ -3,9 +3,12 @@
 //
 //  1. The projection keeps exactly the fields the index needs, carries a mark that is neither enumerated nor serialized, and leaves a catalog that is not a projection (the R2 path) untouched.
 //  2. A projected Film never reaches the admission gate or a record that is written back: the gate, `touchCanonicalFilm` and `catalogFilmFromDetail` refuse it.
-//  3. `hydrateCatalogFilms` reads only the Films it is asked for, in one statement, and a Film the index knows but the read does not return stops the chunk on the typed `discovery_fence`.
-//  4. The same chunks over the same data persist the same decisions, admissions (whole payloads) and show assignments with the projection as with full catalog objects (the behaviour before this
-//     change), through the three paths a candidate takes: an index title match, a search hit on a Film already in the catalog, and a new Film. The projection is what the chunk actually read.
+//  3. The read of a Film in full carries the fence of the writes: one statement, a lost lease is the typed `discovery_lease`, a moved gate (a catalog load, another programme, a held authority) or a Film that
+//     is gone is the typed `discovery_fence`.
+//  4. The rules that make that read a sufficient fence: every writer of `discovery_admission` needs the lease that is current, so a holder that is not the lease row's is refused and writes nothing.
+//  5. The same chunks over the same data persist the same decisions, admissions (whole payloads) and show assignments with the projection as with full catalog objects (the behaviour before this change),
+//     through the three paths a candidate takes; the title-match Films are read in the first by-id read, and the projection is what the chunk actually read.
+//  6. A real chunk interrupted between the projection, the read in full and the write: a Film gone, a lease lost, a catalog load, a held authority. The outcome is typed and nothing the chunk derived is written.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {flowWorld, sql} from './prediction-d1-flow-lib.mjs';
@@ -16,6 +19,7 @@ const RUN = 'p1', MIN = 60000, START = Date.now();
 const words = ['агент', 'семья', 'город', 'тайна', 'дорога', 'ночь', 'война', 'любовь'];
 const text = (seed, length) => {let out = ''; for (let i = 0; out.length < length; i++) out += words[(seed * 7 + i * 3) % words.length] + ' '; return out.trim();};
 const year = n => 1960 + n % 40;
+const code = error => error?.code ?? null;
 
 // 1. The projection.
 {
@@ -34,44 +38,95 @@ const year = n => 1960 + n % 40;
   // A catalog that is not a projection (the R2 document path) is used as it is: nothing to read.
   const plain = {tmdb_7: full};
   let statements = 0; world.hooks.query = () => {statements++;};
-  assert.equal(await ctx.hydrateCatalogFilms(world.env, plain, ['tmdb_7', 'tmdb_missing']), 0);
+  assert.equal(await ctx.hydrateCatalogFilms(world.env, plain, ['tmdb_7', 'tmdb_missing'], {id: 'unused'}), 0);
   assert.equal(statements, 0, 'no read for a catalog that is not a projection');
   assert.equal(plain.tmdb_7, full);
 }
 
-// 2 and 3. A projected Film is never gated or written back; hydration reads only what it is asked for.
+// 2 and 3. A projected Film is never gated or written back; the read in full carries the fence of the writes.
 {
   const world = await flowWorld({films: 40, policy: true, extra: n => ({overview: text(n, 300), genres: ['Drama'], actors: [{id: 'a' + n}]})});
-  const {ctx, env} = world;
-  sql(world.file, 'DROP TABLE IF EXISTS discovery_epg_priority');
+  const {ctx, env, file} = world;
+  sql(file, 'DROP TABLE IF EXISTS discovery_epg_priority');
+  const taken = await Authority.acquireLease({DB: d1Standin(file), BUCKET: env.BUCKET, discoveryLease: null}, {programmeRunId: null});
+  assert.ok(taken.lease, JSON.stringify(taken));
+  const lease = taken.lease;
   const project = vm.runInContext('catalogIndexProjection', ctx);
-  const loaded = (await Authority.routeRead(env, 'epg/discovered-films.json', {project})).value;
+  const load = async () => (await Authority.routeRead(env, 'epg/discovered-films.json', {project})).value;
+  const loaded = await load();
   assert.equal(Object.keys(loaded).length, 40);
   assert.equal(loaded.tmdb_3.overview, undefined, 'the catalog read kept no payload');
   assert.throws(() => ctx.touchCanonicalFilm(loaded.tmdb_3, {title: 'x'}, RUN, true, false), /discovery_catalog_film_not_hydrated/, 'a projected Film is not touched');
   assert.throws(() => ctx.catalogFilmFromDetail({id: 3, title: 'x', release_date: '2001-01-01'}, {title: 'x'}, loaded.tmdb_3, RUN, 'tmdb_3'), /discovery_catalog_film_not_hydrated/, 'a record is not built from a projection');
   const gateInput = [env, {programmeRunId: RUN}, {key: 'k', durations: [100], duration: 100}, {acceptedTmdbId: '3', status: 'accepted', considered: []}, {}, loaded, Date.now()];
   assert.throws(() => ctx.gateScoredCandidate(...gateInput), /discovery_catalog_film_not_hydrated/, 'the gate is not run on a projection');
-  // Hydration: one statement, only the named Films, in full.
-  const seen = []; world.hooks.query = text => {seen.push(String(text));};
-  assert.equal(await ctx.hydrateCatalogFilms(env, loaded, ['tmdb_3', 'tmdb_5', 'tmdb_3', 'not_in_the_catalog']), 2);
+  // One statement, only the named Films, in full.
+  const seen = []; world.hooks.query = statement => {seen.push(String(statement));};
+  assert.equal(await ctx.hydrateCatalogFilms(env, loaded, ['tmdb_3', 'tmdb_5', 'tmdb_3', 'not_in_the_catalog'], lease), 2);
   assert.equal(seen.length, 1, 'one statement for the whole set: ' + seen.join(' | '));
   assert.match(seen[0], /FROM discovery_admission WHERE state='current' AND film_id IN/);
+  assert.match(seen[0], /lease_ok/);
   assert.equal(loaded.tmdb_3.overview.length > 100, true, 'the stored record, whole');
   assert.equal(loaded.tmdb_5.genres[0], 'Drama');
   assert.equal(loaded.tmdb_4.overview, undefined, 'a Film that was not asked for stays a projection');
-  assert.equal(await ctx.hydrateCatalogFilms(env, loaded, ['tmdb_3']), 0, 'a Film already read is not read again');
+  assert.equal(await ctx.hydrateCatalogFilms(env, loaded, ['tmdb_3'], lease), 0, 'a Film already read is not read again');
   assert.doesNotThrow(() => ctx.touchCanonicalFilm(loaded.tmdb_3, {title: 'x', shows: []}, RUN, true, false), 'a hydrated Film is touched');
-  // A Film the index knows and the read does not return: the typed fence, never a partial record.
-  sql(world.file, "UPDATE discovery_admission SET state='superseded' WHERE film_id='tmdb_9'");
-  await assert.rejects(() => ctx.hydrateCatalogFilms(env, loaded, ['tmdb_9']), error => error.code === 'discovery_fence');
-  assert.equal(loaded.tmdb_9.overview, undefined, 'and the entry was not replaced');
-  // The by-id reader keeps the identity check of the whole-catalog read.
-  sql(world.file, "UPDATE discovery_admission SET canonical_identity='tmdb:999' WHERE film_id='tmdb_11'");
-  await assert.rejects(() => Authority.readAdmissionRecords(env, ['tmdb_11']), error => error.code === 'discovery_unavailable');
+  world.hooks.query = null;
+  const refuses = async (label, expected, change, restore) => {
+    const fresh = await load();
+    change();
+    await assert.rejects(() => ctx.hydrateCatalogFilms(env, fresh, ['tmdb_9'], lease), error => code(error) === expected, label);
+    assert.equal(fresh.tmdb_9.overview, undefined, label + ': the entry was not replaced');
+    restore();
+  };
+  const original = sql(file, 'SELECT lease_id, expires_at FROM discovery_lease WHERE id=1')[0];
+  await refuses('a Film that is gone', 'discovery_fence', () => sql(file, "UPDATE discovery_admission SET state='superseded' WHERE film_id='tmdb_9'"), () => sql(file, "UPDATE discovery_admission SET state='current' WHERE film_id='tmdb_9'"));
+  await refuses('another holder of the lease', 'discovery_lease', () => sql(file, "UPDATE discovery_lease SET lease_id='another-hop' WHERE id=1"), () => sql(file, `UPDATE discovery_lease SET lease_id='${original.lease_id}' WHERE id=1`));
+  await refuses('an expired lease', 'discovery_lease', () => sql(file, 'UPDATE discovery_lease SET expires_at=1 WHERE id=1'), () => sql(file, `UPDATE discovery_lease SET expires_at=${original.expires_at} WHERE id=1`));
+  await refuses('a catalog load in progress', 'discovery_fence', () => sql(file, "UPDATE discovery_transfer SET state='loading' WHERE id=1"), () => sql(file, "UPDATE discovery_transfer SET state='committed' WHERE id=1"));
+  await refuses('a held authority', 'discovery_fence', () => sql(file, "UPDATE discovery_authority SET cutover='held' WHERE id=1"), () => sql(file, "UPDATE discovery_authority SET cutover='open' WHERE id=1"));
+  await refuses('another programme', 'discovery_fence', () => sql(file, "UPDATE discovery_authority SET programme_run_id='another-run' WHERE id=1"), () => sql(file, 'UPDATE discovery_authority SET programme_run_id=NULL WHERE id=1'));
+  // The read keeps the identity check of the whole-catalog read, and needs a lease.
+  sql(file, "UPDATE discovery_admission SET canonical_identity='tmdb:999' WHERE film_id='tmdb_11'");
+  await assert.rejects(() => Authority.readAdmissionRecords(env, ['tmdb_11'], {lease}), error => code(error) === 'discovery_unavailable');
+  await assert.rejects(() => Authority.readAdmissionRecords({...env, discoveryLease: null}, ['tmdb_12'], {}), error => code(error) === 'discovery_lease');
+  assert.equal((await Authority.readAdmissionRecords(env, ['tmdb_12', 'tmdb_13'], {lease})).size, 2, 'and it reads when the fence holds');
+  await Authority.releaseLease({DB: d1Standin(file), BUCKET: env.BUCKET, discoveryLease: null}, lease);
 }
 
-// 4. The same chunks, the same persisted state, with the projection and with full catalog objects.
+// 4. The exclusivity the read relies on: a writer of `discovery_admission` that does not hold the current lease is refused and writes nothing.
+{
+  const world = await flowWorld({films: 12, policy: true, extra: n => ({overview: text(n, 200), genres: ['Drama'], actors: []})});
+  const {env, file} = world;
+  sql(file, 'DROP TABLE IF EXISTS discovery_epg_priority');
+  const holder = await Authority.acquireLease({DB: d1Standin(file), BUCKET: env.BUCKET, discoveryLease: null}, {programmeRunId: null});
+  assert.ok(holder.lease, JSON.stringify(holder));
+  const impostor = {id: 'impostor-hop'};
+  const stored = () => JSON.stringify(sql(file, 'SELECT film_id, state, payload_json FROM discovery_admission ORDER BY film_id, state'));
+  const generation = () => sql(file, 'SELECT generation FROM discovery_authority WHERE id=1')[0].generation;
+  const before = stored(), generationBefore = generation();
+  const film = {...JSON.parse(sql(file, "SELECT payload_json FROM discovery_admission WHERE film_id='tmdb_3'")[0].payload_json), overview: 'rewritten by a holder that is not the lease row\'s'};
+  const attempts = {
+    upsertAdmissions: () => Authority.upsertAdmissions(env, {tmdb_3: film}, {lease: impostor}),
+    replaceCatalog: () => Authority.replaceCatalog(env, {tmdb_3: film}, {lease: impostor}),
+    supersedeAdmissions: () => Authority.supersedeAdmissions(env, ['tmdb_3'], {lease: impostor}),
+    applyPosters: () => Authority.applyPosters(env, [{filmId: 'tmdb_3', tmdbId: '3', poster: 'https://image.example/p.jpg'}], {lease: impostor}),
+  };
+  for (const [name, attempt] of Object.entries(attempts)) {
+    let outcome = null;
+    try {outcome = await attempt();} catch (error) {outcome = {threw: code(error) || String(error.message)};}
+    const refused = ['discovery_fence', 'discovery_lease'].includes(outcome?.threw) || (Array.isArray(outcome?.written) && outcome.written.length === 0) || outcome?.superseded === 0 || /changed|lease|fence/.test(JSON.stringify(outcome));
+    assert.ok(refused, name + ' by a holder that is not the lease row\'s was not refused: ' + JSON.stringify(outcome));
+    assert.equal(stored(), before, name + ' wrote an admission');
+    assert.equal(generation(), generationBefore, name + ' moved the generation');
+  }
+  // The holder the lease row names can write.
+  const written = await Authority.upsertAdmissions(env, {tmdb_3: film}, {lease: holder.lease});
+  assert.deepEqual(written.written, ['tmdb_3']);
+  assert.notEqual(stored(), before);
+}
+
+// 5 and 6. A real chunk: the same results, and interrupted between the projection, the read in full and the write.
 const CATALOG = 120, DECIDED = 40;
 const bodyOf = n => ({overview: text(n, 400), genres: ['Drama'], actors: Array.from({length: 3}, (_, i) => ({id: 'tmdb_actor/' + (n + i), name: 'Актёр ' + (n + i)})), directors: [], poster: '/p' + n + '.jpg', shows: [{start: START}], ...(n >= 101 && n <= 106 ? {title: 'Фильм ' + n, original: 'Фильм ' + n} : {})});
 // Undecided observations: A (a catalog Film carries the very title: an index match), B (the search finds a Film that is in the catalog under another title), C (a Film the catalog lacks).
@@ -86,28 +141,29 @@ const tmdbYear = id => year(id >= 61 && id <= 66 ? id + 100 : id);
 
 const strip = value => Array.isArray(value) ? value.map(strip) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !/(^at$|At$|^hopId$|^generation$)/.test(key)).map(([key, item]) => [key, strip(item)])) : value;
 const parse = textValue => {try {return strip(JSON.parse(textValue));} catch {return textValue;}};
+const decisionsOf = file => sql(file, 'SELECT observation_key AS k, status, attempts, evidence_key, terminal_reason, tmdb_id, film_id, payload_json FROM discovery_decision ORDER BY observation_key').map(r => ({...r, payload_json: parse(r.payload_json)}));
+const admissionsOf = file => sql(file, 'SELECT film_id, state, tmdb_id, canonical_identity, payload_json FROM discovery_admission ORDER BY film_id, state').map(r => ({...r, payload_json: parse(r.payload_json)}));
 
-async function run(projection) {
+async function build(projection) {
   const world = await flowWorld({films: CATALOG, policy: true, extra: bodyOf});
-  const {file, env, ctx, hooks} = world;
+  const {file, env, ctx} = world;
   sql(file, 'DROP TABLE IF EXISTS discovery_epg_priority');
   if (!projection) vm.runInContext('catalogIndexProjection=function(film){return film;}', ctx);       // what the chunk did before: every Film in full
   const reads = {catalog: [], records: []};
   ctx.DiscoveryAuthority = {...Authority,
     routeRead: async (target, key, options) => {const routed = await Authority.routeRead(target, key, options); if (key === 'epg/discovered-films.json' && routed.handled) reads.catalog.push({project: typeof options?.project === 'function', sample: Object.values(routed.value)[0]}); return routed;},
-    readAdmissionRecords: async (target, ids) => {const found = await Authority.readAdmissionRecords(target, ids); reads.records.push([...new Set(ids)].length); return found;}};
+    readAdmissionRecords: async (target, ids, context) => {reads.records.push([...new Set(ids)]); return Authority.readAdmissionRecords(target, ids, context);}};
   sql(file, `INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-15T10:00:00Z','x','2026-11-15T10:00:00Z')`);
-  const members = Array.from({length: CATALOG}, (_, i) => `('${RUN}','programme',${i},'tmdb_${i + 1}')`).join(',');
-  sql(file, 'INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ' + members);
+  sql(file, 'INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ' + Array.from({length: CATALOG}, (_, i) => `('${RUN}','programme',${i},'tmdb_${i + 1}')`).join(','));
   const programme = {runId: RUN, films: Array.from({length: CATALOG}, (_, i) => ({id: 'tmdb_' + (i + 1), tmdbId: String(i + 1), title: 'tmdb_' + (i + 1), shows: []}))};
   sql(file, `INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('${RUN}','programme',0,'${JSON.stringify(programme).replace(/'/g, "''")}')`);
   sql(file, `UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
   await env.BUCKET.put('epg/published-generation.json', JSON.stringify({phase: 'published', programmeRunId: RUN}));
   env.TMDB_API_READ_ACCESS_TOKEN = 'test'; env.TMDB_REQUEST_INTERVAL_MS = 0;
   const response = (value, status = 200) => new Response(JSON.stringify(value), {status});
-  let tmdbCalls = 0;
+  const counters = {tmdbCalls: 0};
   ctx.fetch = async url => {
-    tmdbCalls++; const u = new URL(String(url));
+    counters.tmdbCalls++; const u = new URL(String(url));
     if (u.pathname.includes('/search/movie')) {
       const q = u.searchParams.get('query') || '', m = /^(Кино|Новинка|Фильм) (\d+)$/.exec(q);
       const id = m ? (m[1] === 'Кино' ? Number(m[2]) - 100 : Number(m[2])) : null;
@@ -131,24 +187,27 @@ async function run(projection) {
   const decided = observations.filter(o => o.decided);
   for (let at = 0; at < decided.length; at += 60) {
     const slice = decided.slice(at, at + 60), keys = slice.map(o => item(o, observations.indexOf(o)).key);
-    const evidence = Object.fromEntries(sql(file, "SELECT observation_key AS k, evidence_key AS e FROM discovery_observation WHERE observation_key IN (" + keys.map(k => "'" + k.replace(/'/g, "''") + "'").join(',') + ")").map(r => [r.k, r.e]));
+    const evidence = Object.fromEntries(sql(file, 'SELECT observation_key AS k, evidence_key AS e FROM discovery_observation WHERE observation_key IN (' + keys.map(k => "'" + k.replace(/'/g, "''") + "'").join(',') + ')').map(r => [r.k, r.e]));
     const delta = Object.fromEntries(slice.map((o, i) => [keys[i], {previous: null, next: {status: 'verified', filmId: 'tmdb_' + o.n, tmdbId: String(o.n), identitySource: 'tmdb_detail', anchor: [100], evidenceKey: evidence[keys[i]]}}]));
     const wrote = await Authority.writeDecisionDelta(setup, delta, {lease: taken.lease});
     assert.equal(wrote.written.length, slice.length);
   }
   await Authority.releaseLease(setup, taken.lease);
+  return {world, file, env, ctx, hooks: world.hooks, reads, counters};
+}
+const chunk = w => w.ctx.advanceDiscovery(w.env, {caller: 'internal', chunkBudgetMs: 300000});
+
+// 5. The same results with the projection and with full catalog objects.
+async function run(projection) {
+  const w = await build(projection);
   const outcomes = [];
-  for (let chunk = 0; chunk < 6; chunk++) {
-    const out = await ctx.advanceDiscovery(env, {caller: 'internal', chunkBudgetMs: 300000});
+  for (let i = 0; i < 6; i++) {
+    const out = await chunk(w);
     outcomes.push({stage: out?.stage, checked: out?.checked, added: out?.added, touched: out?.touched, error: out?.error || null});
     if (out?.stage === 'busy' || out?.stage === 'error') break;
   }
-  const decisions = sql(file, "SELECT observation_key AS k, status, attempts, evidence_key, terminal_reason, tmdb_id, film_id, payload_json FROM discovery_decision ORDER BY observation_key").map(r => ({...r, payload_json: parse(r.payload_json)}));
-  const admissions = sql(file, "SELECT film_id, state, tmdb_id, canonical_identity, payload_json FROM discovery_admission ORDER BY film_id, state").map(r => ({...r, payload_json: parse(r.payload_json)}));
-  const shows = sql(file, 'SELECT film_id, channel_id, start_ms, basis FROM published_epg_show ORDER BY film_id, channel_id, start_ms');
-  return {outcomes, decisions, admissions, shows, reads, tmdbCalls};
+  return {outcomes, decisions: decisionsOf(w.file), admissions: admissionsOf(w.file), shows: sql(w.file, 'SELECT film_id, channel_id, start_ms, basis FROM published_epg_show ORDER BY film_id, channel_id, start_ms'), reads: w.reads, tmdbCalls: w.counters.tmdbCalls};
 }
-
 const projected = await run(true), whole = await run(false);
 const progress = outcomes => outcomes.reduce((sum, o) => sum + (o.checked || 0), 0);
 assert.deepEqual(projected.outcomes.map(o => o.error), projected.outcomes.map(() => null), 'no chunk failed: ' + JSON.stringify(projected.outcomes));
@@ -169,8 +228,82 @@ for (const row of projected.admissions.filter(r => r.state === 'current')) {
 assert.ok(projected.reads.catalog.length >= 1 && projected.reads.catalog.every(read => read.project), 'the catalog was read with the projection');
 assert.equal(projected.reads.catalog[0].sample.overview, undefined, 'and the rows it returned carry no payload');
 assert.ok(whole.reads.catalog[0].sample.overview !== undefined, 'the comparison run holds every Film in full');
-const hydrated = projected.reads.records.reduce((sum, count) => sum + count, 0);
-assert.ok(hydrated > 0 && hydrated < projected.outcomes.length * (CATALOG / 2), 'a bounded set of Films was read in full: ' + JSON.stringify(projected.reads.records));
-assert.ok(projected.reads.records.length >= 2, 'a Film found by the search is read when it is found: ' + JSON.stringify(projected.reads.records));
+const hydrated = projected.reads.records.reduce((sum, ids) => sum + ids.length, 0);
+assert.ok(hydrated > 0 && hydrated < projected.outcomes.length * (CATALOG / 2), 'a bounded set of Films was read in full');
+// The first read covers the cheap pass AND the Films the alias index matches by title (the candidates of path A): ids, not the text of an iterator.
+const first = projected.reads.records[0];
+assert.ok(first.every(id => /^tmdb_\d+$/.test(id)), 'the first read names Films by id: ' + JSON.stringify(first));
+for (const n of A) assert.ok(first.includes('tmdb_' + n), 'the first read names the title match tmdb_' + n + ': ' + JSON.stringify(first));
+for (const n of B) assert.equal(first.includes('tmdb_' + (n - 100)), false, 'a Film only the search finds is not in the first read');
+assert.ok(projected.reads.records.slice(1).some(ids => ids.some(id => B.map(n => 'tmdb_' + (n - 100)).includes(id))), 'a Film found by the search is read when it is found');
 assert.ok(projected.admissions.some(row => row.film_id === 'tmdb_61' && /Кино 161/.test(JSON.stringify(row.payload_json))), 'the search hit on a catalog Film was rewritten on its stored record');
-console.log('discovery chunk catalog projection ok', JSON.stringify({chunks: projected.outcomes.length, added, hydrated, byIdReads: projected.reads.records.length}));
+
+// 6. A real chunk, interrupted. The change runs once, just before the first statement that matches `when`.
+const FIRST_READ = /lease_ok.*FROM discovery_admission WHERE state='current' AND film_id IN/, FIRST_WRITE = /INSERT INTO discovery_admission/;   // the read in full of the chunk carries `lease_ok`
+async function interrupted(when, change) {
+  const w = await build(true);
+  const before = {admissions: admissionsOf(w.file), decisions: decisionsOf(w.file)};
+  let fired = false;
+  w.hooks.query = statement => {const textValue = String(statement); if (!fired && when.test(textValue)) {fired = true; change(w, textValue);}};
+  let out = null, thrown = null;
+  try {out = await chunk(w);} catch (error) {thrown = error;}
+  assert.equal(fired, true, 'the interruption point was reached: ' + when);
+  return {w, before, out, thrown, after: {admissions: admissionsOf(w.file), decisions: decisionsOf(w.file)}};
+}
+// The typed outcome of an interrupted chunk, as the existing recovery reads it: a fence is a short revalidating `partial` (`failureKind: fence`), a lost lease ends the hop with the lease error, an authority that is
+// not open is the unavailable error (the chunk fails closed and the R2 ledger is not served).
+const kind = result => result.thrown ? code(result.thrown)
+  : result.out?.failureKind === 'fence' && result.out.fenceRevalidation === true && result.out.retryAt ? 'discovery_fence'
+  : ['discovery_lease', 'resolver lease lost'].includes(result.out?.error) ? 'discovery_lease' : (result.out?.error ?? 'none');
+const describe = result => JSON.stringify({thrown: result.thrown?.message, stage: result.out?.stage, error: result.out?.error, failureKind: result.out?.failureKind, fenceBasis: result.out?.fenceBasis});
+const idsOf = textValue => [...textValue.matchAll(/'(tmdb_\d+)'/g)].map(m => m[1]);
+const unchanged = (result, label, except = []) => {
+  const keep = rows => rows.filter(row => !except.includes(row.film_id));
+  assert.deepEqual(keep(result.after.admissions), keep(result.before.admissions), label + ': no admission was written');
+  assert.deepEqual(result.after.decisions, result.before.decisions, label + ': no decision was written');
+};
+// A Film gone between the projection and the read in full.
+{
+  let gone = null;
+  const r = await interrupted(FIRST_READ, (w, statement) => {gone = idsOf(statement)[0]; sql(w.file, `UPDATE discovery_admission SET state='superseded' WHERE film_id='${gone}'`);});
+  assert.equal(kind(r), 'discovery_fence', 'a Film gone is the typed fence: ' + describe(r));
+  unchanged(r, 'a Film gone', [gone]);
+}
+// The lease lost between the projection and the read in full.
+{
+  const r = await interrupted(FIRST_READ, w => sql(w.file, "UPDATE discovery_lease SET lease_id='another-hop' WHERE id=1"));
+  assert.equal(kind(r), 'discovery_lease', 'a lost lease is the typed lease error: ' + describe(r));
+  unchanged(r, 'a lost lease before the read');
+}
+// A catalog load in progress between the projection and the read in full.
+{
+  const r = await interrupted(FIRST_READ, w => sql(w.file, "UPDATE discovery_transfer SET state='loading' WHERE id=1"));
+  assert.equal(kind(r), 'discovery_fence', 'a catalog load is the typed fence: ' + describe(r));
+  assert.equal(r.out.fenceBasis, 'authority_loading', 'and it is recognised as the load: ' + describe(r));
+  unchanged(r, 'a catalog load before the read');
+}
+// A held authority, before the read in full and before the write: the chunk fails closed.
+for (const when of [FIRST_READ, FIRST_WRITE]) {
+  const r = await interrupted(when, w => sql(w.file, "UPDATE discovery_authority SET cutover='held' WHERE id=1"));
+  assert.equal(kind(r), 'discovery_unavailable', 'a held authority is not served: ' + describe(r));
+  unchanged(r, 'a held authority at ' + when);
+}
+// The lease lost between the read in full and the write: the write is refused and nothing the chunk derived is persisted.
+{
+  const r = await interrupted(FIRST_WRITE, w => sql(w.file, "UPDATE discovery_lease SET lease_id='another-hop' WHERE id=1"));
+  assert.equal(kind(r), 'discovery_lease', 'a lease lost before the write is typed: ' + describe(r));
+  unchanged(r, 'a lease lost before the write');
+}
+// A record replaced between the projection and the read in full (by a holder that is not the lease row's, outside the Worker's rules): the chunk builds on the record it read, not on the projection's snapshot.
+{
+  let replaced = null;
+  const r = await interrupted(FIRST_READ, (w, statement) => {
+    replaced = idsOf(statement)[0];
+    const row = sql(w.file, `SELECT payload_json FROM discovery_admission WHERE film_id='${replaced}' AND state='current'`)[0];
+    const film = {...JSON.parse(row.payload_json), poster: 'https://image.example/replaced.jpg'};
+    sql(w.file, `UPDATE discovery_admission SET payload_json='${JSON.stringify(film).replace(/'/g, "''")}' WHERE film_id='${replaced}' AND state='current'`);
+  });
+  const stored = r.after.admissions.find(row => row.film_id === replaced && row.state === 'current');
+  assert.equal(stored?.payload_json?.poster, 'https://image.example/replaced.jpg', 'the replaced record was not reverted to the projection\'s snapshot');
+}
+console.log('discovery chunk catalog projection ok', JSON.stringify({chunks: projected.outcomes.length, added, hydrated, byIdReads: projected.reads.records.length, firstRead: first.length}));

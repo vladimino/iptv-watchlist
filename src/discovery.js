@@ -253,12 +253,13 @@ function catalogIndexProjection(film){
  return out;
 }
 const isCatalogIndexProjection=film=>!!film&&typeof film==='object'&&film[CATALOG_INDEX_MARK]===true;
-// Replaces the projected entries named by `keys` with their stored records, in one by-id read of the chunk's own lease (`readAdmissionRecords`: one statement, no second authority read).
-// A Film that the index knows but the read does not return was retired or replaced since the index was read: the chunk stops on the typed fence instead of continuing on a partial record.
-async function hydrateCatalogFilms(env,films,keys){
+// Replaces the projected entries named by `keys` with their stored records, in one by-id read of the chunk's own lease (`readAdmissionRecords`: one statement that carries the lease and gate checks of the writes).
+// A lost lease is the typed `discovery_lease`, a moved gate the typed `discovery_fence`; a Film that the index knows but the read does not return was retired or replaced since the index was read and is
+// the typed fence too: the chunk stops instead of continuing on a partial record.
+async function hydrateCatalogFilms(env,films,keys,lease){
  const need=[...new Set((keys||[]).map(String))].filter(key=>isCatalogIndexProjection(films[key]));
  if(!need.length)return 0;
- const read=typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.readAdmissionRecords!=='function'?null:await DiscoveryAuthority.readAdmissionRecords(env,need);
+ const read=typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.readAdmissionRecords!=='function'?null:await DiscoveryAuthority.readAdmissionRecords(env,need,{lease});
  if(!(read instanceof Map))throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
  for(const key of need){
   const stored=read.get(key);
@@ -1001,14 +1002,14 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const walkComplete=selected.complete===true||selected.items.length>0;
  if(!selected.items.length&&selected.remaining>0&&!walkComplete){error='wall_budget';retryAt=new Date(Date.now()+PAGED_BUDGET_BACKOFF_MS).toISOString();}
  const films=(await loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection}))||{};
- const hydrate=keys=>hydrateCatalogFilms(env,films,keys);
+ const hydrate=keys=>hydrateCatalogFilms(env,films,keys,lease);
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  const nowSelect=Date.now();
  // AIR-746: the cheap pass reads a Film in full only to touch it: a verified decision, stored or just confirmed by an alias, on a hot candidate. The candidates the chunk will score are matched against
  // the alias index by title first, and the Films that match are what the admission gate reads next; one by-id read covers both. A Film the search finds later is read when it is found.
  await hydrate([
   ...[...selected.items,...selected.touches].filter(row=>candidateIsHot(row.candidate,nowSelect)).flatMap(row=>[row.decision?.status==='verified'?row.decision.tmdbId:null,row.candidate.confirmedTmdbId]),
-  ...selected.items.flatMap(row=>(aliasIndex.get(row.candidate.normalizedTitle)?.keys()||[])),
+  ...selected.items.flatMap(row=>[...(aliasIndex.get(row.candidate.normalizedTitle)?.keys()||[])]),   // `flatMap` flattens arrays, not iterators
  ].filter(id=>id!=null&&id!=='').map(id=>'tmdb_'+id));
  for(const row of [...selected.items,...selected.touches]){
   const candidate=row.candidate,stored=row.decision||null;
