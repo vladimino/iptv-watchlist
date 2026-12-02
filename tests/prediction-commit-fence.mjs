@@ -12,7 +12,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {readPredictionIdentityObservations} from '../src/prediction-identity-reader.js';
 import {readPredictionCoverage} from '../src/prediction-coverage-reader.js';
 import {LINKS_KEY,RECORD_PREFIX,buildPredictionCommitProof} from '../src/prediction-commit-fence.js';
-import {FACT_KEY,LINKS_KEY as AGGREGATE_LINKS_KEY,RECORD_PREFIX as AGGREGATE_RECORD_PREFIX} from '../src/film-aggregate.js';
+import {FACT_KEY,LINKS_KEY as AGGREGATE_LINKS_KEY,RECORD_PREFIX as AGGREGATE_RECORD_PREFIX,candidatePair,settledElsewhere} from '../src/film-aggregate.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 
 // The writer carries its own copy of the two document keys and the fact-key grammar (it is bundled without imports); they must be the aggregate's.
@@ -355,7 +355,7 @@ await moved('a settled candidate movie of another Film is retired',setupMovie,fi
  refused(edit(item,c=>{c.token.identity.owned=c.token.identity.owned.filter(row=>row.value!=='7');}),'lid-a','identity_unproven','an owned claim missing');
  refused(edit(item,c=>{c.token.identity.facts=c.token.identity.facts.slice(1);}),'lid-a','identity_unproven','a spelling without a fact bag');
  refused(edit(item,c=>{delete c.token.identity.facts[0].lineage;}),'lid-a','identity_unproven','a bag without a class');
- refused(edit(item,c=>{c.token.identity.facts[0].pointer=[{r2Key:'k',contentSha256:'s'}];}),'lid-a','holder_present','a first write over a holder row');
+ refused(edit(item,c=>{c.token.identity.facts[0].pointer=[{r2Key:'k',contentSha256:'s',stamp:null,attrs:[],bodyVerified:true}];}),'lid-a','holder_present','a first write over a holder row');
  refused(edit(item,c=>{c.token.identity.revisions=[{film:'film:a',revision:'1'}];}),'lid-a','revision_unproven','a revision that is no integer');
  refused(edit(item,c=>{c.token.identity.films=['film:other'];}),'lid-a','identity_unproven','the Film is not present');
  refused(edit(item,c=>{c.token.identity.retirements=[{seq:1,kind:'retire',movie:'7',supersedes:null}];}),'lid-a','identity_unproven','a ledger the authorized set disagrees with');
@@ -379,15 +379,200 @@ await moved('a settled candidate movie of another Film is retired',setupMovie,fi
  // The proof of an unmodified result is complete and carries no SQL.
  const built=buildPredictionCommitProof(item,'lid-a');
  assert.equal(built.ok,true);
- assert.deepEqual(Object.keys(built.proof).sort(),['authorized','claims','decisions','facts','films','key','ratings','survivor','version','write']);
+ assert.deepEqual(Object.keys(built.proof).sort(),['authorized','claims','decisions','facts','films','key','ratings','request','state','survivor','version','write']);
  assert.ok(!JSON.stringify(built.proof).includes('SELECT')&&!JSON.stringify(built.proof).includes('UPDATE'),'a proof carries facts, never SQL');
 }
 
-// 8. Statement, bind and payload bounds of the fence on real and on large proofs. Reported, not gated by time; the bounds are the prediction domain's own.
+// 8. The writer refuses PARTIAL evidence, not only malformed rows: every relation it depends on is re-derived from the evidence in the proof.
+{
+ const clone=value=>JSON.parse(JSON.stringify(value));
+ const invalid=code('prediction_domain_proof_invalid');
+ // 8.1 The reproduction of the review: only `authorized` is shortened, everything else is the real proof, and a real competing save lands under the dropped spelling.
+ for(const kind of ['fingerprint','predictions']){
+  const file=blank();setupEmpty(file);leased(file);
+  const proof=await proofFor(file,'lid-a','lid-a');
+  await legacy(file,'tmdb_7','fingerprint');
+  const was=everything(file);
+  await assert.rejects(()=>proven(file,'lid-a',kind,{...clone(proof),authorized:['lid-a']}),invalid,kind+': a shortened authorized list is refused although every row type is valid');
+  await assert.rejects(()=>proven(file,'lid-a',kind,proof),casError,kind+': the real proof sees the competing write');
+  assert.equal(everything(file),was,kind+': neither save committed');
+ }
+ // 8.2 Each piece of coverage evidence, dropped or altered on a real complete proof, is refused by the writer.
+ const full=blank();setupFull(full);leased(full);
+ const real=await proofFor(full,'lid-a','lid-a');
+ const hopFile=blank();
+ {film(hopFile,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);film(hopFile,'film:other',[['letterboxd','lid-b']]);
+  putDocument(hopFile,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','tmdb:7':'fact-a','letterboxd:lid-b':'fact-b'});
+  putRecord(hopFile,'fact-a',{letterboxd:'lid-a',tmdb:'7'},{redirectTo:'fact-b'});putRecord(hopFile,'fact-b',{letterboxd:'lid-b'});leased(hopFile);}
+ const hop=await proofFor(hopFile,'lid-a','lid-a');
+ assert.equal(hop.ratings.records.length,2,'a hop record is part of the evidence');
+ const mutants=[
+  ['no candidates',proof=>{proof.ratings.candidates=[];}],
+  ['no pairs',proof=>{proof.ratings.pairs=[];}],
+  ['no candidates and no pairs and no settlement',proof=>{proof.ratings.candidates=[];proof.ratings.pairs=[];proof.ratings.settlement=null;}],
+  ['no settlement',proof=>{proof.ratings.settlement=null;}],
+  ['settlement without its claim rows',proof=>{proof.ratings.settlement.claims=[];}],
+  ['a candidate that is not settled elsewhere',proof=>{proof.ratings.settlement.claims[0][3]=0;}],
+  ['no records',proof=>{proof.ratings.records=[];}],
+  ['no seeds',proof=>{proof.ratings.seeds={present:[],absent:[],roots:[]};}],
+  ['no roots',proof=>{proof.ratings.seeds.roots=[];}],
+  ['a seed moved from present to absent',proof=>{proof.ratings.seeds.absent=[proof.ratings.seeds.present.pop()];proof.ratings.seeds.roots.pop();}],
+  ['a basis that does not match the seeds',proof=>{proof.ratings.basis='d6a';}],
+  ['aliases dropped from a record',proof=>{proof.ratings.records[0][3]=[];}],
+  ['an unrelated record added',proof=>{proof.ratings.records.push(['fact-z',sha256('z'),null,[]]);}],
+  ['a link etag that is no text',proof=>{proof.ratings.linkEtag=null;}],
+  ['no request',proof=>{delete proof.request;}],
+  ['a request whose owner does not reach the survivor',proof=>{proof.request='lid-b';}],
+  ['no profile generation',proof=>{proof.state={};}],
+  ['an owned claim dropped',proof=>{proof.claims.owned=proof.claims.owned.slice(1);}],
+  ['an owned claim made untrusted',proof=>{proof.claims.owned[0][2]=0;}],
+  ['a claimed movie missing from the ledger list',proof=>{proof.decisions.movies=[];}],
+  ['a pair of the Film missing from the compared pairs',proof=>{proof.claims.pairs=proof.claims.pairs.slice(1);}],
+ ];
+ for(const [label,change] of mutants){
+  const proof=clone(real);change(proof);
+  for(const kind of ['fingerprint','predictions'])await assert.rejects(()=>proven(full,'lid-a',kind,proof),invalid,label+' ('+kind+')');
+ }
+ {
+  // The hop record is part of the closure: dropped, or its edge cut, the proof is refused.
+  for(const [label,change] of [['a hop record dropped',proof=>{proof.ratings.records=proof.ratings.records.filter(row=>row[0]!=='fact-b');}],['a hop edge cut',proof=>{proof.ratings.records.find(row=>row[0]==='fact-a')[2]=null;}]]){
+   const proof=clone(hop);change(proof);
+   await assert.rejects(()=>proven(hopFile,'lid-a','fingerprint',proof),invalid,label);
+  }
+  await proven(hopFile,'lid-a','fingerprint',hop);assert.equal(facts(hopFile).f,1,'the real hop proof commits');
+ }
+
+ // A request through an old Film: the Films and redirects of the chain are part of the evidence, and dropping any of them is refused.
+ {
+  const oldFile=blank();film(oldFile,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);film(oldFile,'film:old',[['letterboxd','lid-old']]);
+  sqlite(oldFile,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old','film:a','"+AT+"')");putDocument(oldFile,'letterboxd/facts/links.json',{});leased(oldFile);
+  const chainProof=await proofFor(oldFile,'lid-old','lid-a');
+  assert.equal(chainProof.request,'lid-old');
+  for(const [label,change] of [['the old Film missing from the compared Films',proof=>{proof.films.ids=proof.films.ids.filter(id=>id!=='film:old');proof.films.present=proof.films.present.filter(id=>id!=='film:old');proof.films.revisions=proof.films.revisions.filter(row=>row[0]!=='film:old');proof.films.redirects=[];}],['the redirect row dropped',proof=>{proof.films.redirects=[];}],['the request claim rows dropped',proof=>{proof.claims.rows=proof.claims.rows.filter(row=>row[0]!=='film:old');}],['the request pair dropped',proof=>{proof.claims.pairs=proof.claims.pairs.filter(pair=>pair[1]!=='lid-old');proof.claims.rows=proof.claims.rows.filter(row=>row[0]!=='film:old');}]]){
+   const proof=clone(chainProof);change(proof);
+   await assert.rejects(()=>proven(oldFile,'lid-a','fingerprint',proof),invalid,label);
+  }
+  await proven(oldFile,'lid-a','fingerprint',chainProof);assert.equal(facts(oldFile).f,1,'the real chain proof commits');
+ }
+ // 8.3 The builder refuses the same truncations on the token (the shared construction path), the coordinated one included.
+ const item=await cover(full,'lid-a');
+ const hopItem=await cover(blankHop(),'lid-a');
+ function blankHop(){const f=blank();film(f,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);film(f,'film:other',[['letterboxd','lid-b']]);putDocument(f,'letterboxd/facts/links.json',{'letterboxd:lid-a':'fact-a','tmdb:7':'fact-a','letterboxd:lid-b':'fact-b'});putRecord(f,'fact-a',{letterboxd:'lid-a',tmdb:'7'},{redirectTo:'fact-b'});putRecord(f,'fact-b',{letterboxd:'lid-b'});return f;}
+ const refused=(value,key,reason,label)=>assert.deepEqual(buildPredictionCommitProof(value,key),{ok:false,reason,key:null,proof:null},label||reason);
+ const edit=(base,change)=>{const copy=clone(base);change(copy);return copy;};
+ refused(edit(item,c=>{c.token.candidates=[];c.token.pairs=[];c.token.settlement=null;}),'lid-a','coverage_unproven','candidates, pairs and settlement truncated together');
+ refused(edit(hopItem,c=>{c.token.records=c.token.records.filter(record=>record.key!=='fact-b');}),'lid-a','coverage_unproven','a non-root hop record removed');
+ refused(edit(hopItem,c=>{c.token.records.find(record=>record.key==='fact-a').hop=null;}),'lid-a','coverage_unproven','a hop edge cut');
+ refused(edit(item,c=>{for(const record of c.token.records)record.aliases=[];}),'lid-a','coverage_unproven','the alias witnesses dropped');
+ refused(edit(item,c=>{delete c.token.records[0].aliases;}),'lid-a','coverage_unproven','a record without witnesses');
+ refused(edit(item,c=>{c.token.identity.profileGeneration=null;}),'lid-a','identity_unproven','no profile generation');
+ assert.equal(buildPredictionCommitProof(hopItem,'lid-a').ok,true,'the unmodified hop result builds');
+}
+
+// 9. Wrong or unverified holder evidence.
+{
+ const body={ok:true},holderSha=sha(body);
+ const bodies=new Map([['enrichment/films/lid-a/predictions.json',JSON.stringify(body)]]);
+ const file=blank();setupEmpty(file);sqlite(file,pointerRow('lid-a','enrichment/films/lid-a/predictions.json',holderSha));leased(file);
+ const item=await cover(file,'lid-a',bodies);
+ const copy=value=>JSON.parse(JSON.stringify(value));
+ const unverified=copy(item);unverified.token.identity.facts.find(bag=>bag.spelling==='lid-a').pointer[0].bodyVerified=false;
+ assert.deepEqual(buildPredictionCommitProof(unverified,'lid-a'),{ok:false,reason:'holder_unverified',key:null,proof:null},'a pointer whose body was not verified is not holder evidence');
+ const built=buildPredictionCommitProof(item,'lid-a');assert.equal(built.ok,true);
+ const bad=copy(built.proof);bad.facts.pointer[0][4]=0;
+ await assert.rejects(()=>proven(file,'lid-a','predictions',bad),code('prediction_domain_proof_invalid'),'the writer refuses a pointer that is not marked verified');
+ const wrong=copy(built.proof);wrong.facts.pointer[0][0]='tmdb_7';
+ await assert.rejects(()=>proven(file,'lid-a','predictions',wrong),code('prediction_domain_proof_invalid'),'a holder on another spelling than the selected key');
+ const none=copy(built.proof);none.facts.pointer=[];
+ await assert.rejects(()=>proven(file,'lid-a','predictions',none),code('prediction_domain_proof_invalid'),'a unique-holder proof without its holder');
+ const first=copy(built.proof);first.write='first_write';
+ await assert.rejects(()=>proven(file,'lid-a','predictions',first),code('prediction_domain_proof_invalid'),'a first-write claim over a holder');
+}
+
+// 10. Version attributes, not only body identity and stamp: the same body invalidated, re-versioned or re-profiled after the proof refuses the write.
+{
+ const body={ok:true},holderSha=sha(body);
+ const bodies=new Map([['enrichment/films/lid-a/predictions.json',JSON.stringify(body)]]);
+ const withPointer=file=>{setupEmpty(file);sqlite(file,`INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('lid-a',1,'ph','print-1',1,1,4,'enrichment/films/lid-a/predictions.json',${q(holderSha)},${q(AT)},'{}')`);};
+ const withFingerprint=file=>{setupEmpty(file);sqlite(file,`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('lid-a','print-1',1,1,${q(AT)},NULL,'k','s','{"produced":"generated"}')`);};
+ const withLineage=file=>{setupEmpty(file);sqlite(file,`INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profile_version,fingerprint_hash,r2_key,content_sha256,display_json) VALUES ('lid-a',${q(AT)},3,1,'print-1','k','s','{}')`);};
+ const cases=[
+  ['the same fingerprint body is invalidated',withFingerprint,"UPDATE prediction_fingerprint SET invalidated_at='2026-12-01T00:00:00.000Z' WHERE film_id='lid-a'",new Map()],
+  ['the fingerprint prompt version changes',withFingerprint,"UPDATE prediction_fingerprint SET prompt_version=2 WHERE film_id='lid-a'",new Map()],
+  ['the fingerprint schema version changes',withFingerprint,"UPDATE prediction_fingerprint SET schema_version=2 WHERE film_id='lid-a'",new Map()],
+  ['the fingerprint hash column changes',withFingerprint,"UPDATE prediction_fingerprint SET fingerprint_hash='print-2' WHERE film_id='lid-a'",new Map()],
+  ['the fingerprint provenance projection changes',withFingerprint,"UPDATE prediction_fingerprint SET features_json='{\"produced\":\"recovered\"}' WHERE film_id='lid-a'",new Map()],
+  ['the pointer taste profile version changes',withPointer,"UPDATE prediction_pointer SET taste_profile_version=2 WHERE film_id='lid-a'",bodies],
+  ['the pointer taste profile hash changes',withPointer,"UPDATE prediction_pointer SET taste_profile_hash='other' WHERE film_id='lid-a'",bodies],
+  ['the pointer fingerprint hash changes',withPointer,"UPDATE prediction_pointer SET fingerprint_hash='print-2' WHERE film_id='lid-a'",bodies],
+  ['the pointer fingerprint schema version changes',withPointer,"UPDATE prediction_pointer SET fingerprint_schema_version=2 WHERE film_id='lid-a'",bodies],
+  ['the pointer prompt version changes',withPointer,"UPDATE prediction_pointer SET prediction_prompt_version=2 WHERE film_id='lid-a'",bodies],
+  ['the pointer predicted rating changes',withPointer,"UPDATE prediction_pointer SET predicted_rating=2.5 WHERE film_id='lid-a'",bodies],
+  ['the lineage predicted rating changes',withLineage,"UPDATE prediction_lineage SET predicted_rating=1 WHERE film_id='lid-a'",new Map()],
+  ['the lineage profile version changes',withLineage,"UPDATE prediction_lineage SET taste_profile_version=2 WHERE film_id='lid-a'",new Map()],
+  ['the lineage fingerprint hash changes',withLineage,"UPDATE prediction_lineage SET fingerprint_hash='print-2' WHERE film_id='lid-a'",new Map()],
+ ];
+ for(const [label,setup,move,map] of cases)await moved(label,setup,file=>sqlite(file,move),{bodies:map,kinds:['predictions']});
+ // The display projection of a pointer is derived from the verified body and is deliberately not bound: changing it alone does not refuse.
+ const quiet=blank();withPointer(quiet);leased(quiet);
+ const quietProof=await proofFor(quiet,'lid-a','lid-a',bodies);
+ sqlite(quiet,"UPDATE prediction_pointer SET display_json='{\"x\":1}' WHERE film_id='lid-a'");
+ await proven(quiet,'lid-a','predictions',quietProof);
+ assert.equal(rows(quiet,'SELECT COUNT(*) AS c FROM prediction_pointer')[0].c,1,'a display-only change is not a version change');
+}
+
+// 11. The profile generation the prediction was made under: a prediction is refused after the profile moved, an unrelated generation advance is not, and a fingerprint does not depend on the profile.
+{
+ const bump=file=>sqlite(file,'UPDATE prediction_domain_authority SET profile_generation=profile_generation+1 WHERE id=1');
+ const file=blank();setupEmpty(file);leased(file);
+ const proof=await proofFor(file,'lid-a','lid-a');
+ bump(file);
+ const was=everything(file);
+ await assert.rejects(()=>proven(file,'lid-a','predictions',proof),casError,'a prediction under an obsolete profile generation is refused');
+ assert.equal(everything(file),was,'nothing was written');
+ await proven(file,'lid-a','fingerprint',proof);
+ assert.equal(facts(file).f,1,'a fingerprint is not profile-dependent');
+ const unrelated=blank();setupEmpty(unrelated);film(unrelated,'film:z',[['letterboxd','lid-z']]);leased(unrelated);
+ const unrelatedProof=await proofFor(unrelated,'lid-a','lid-a');
+ await legacy(unrelated,'lid-z','fingerprint');
+ await proven(unrelated,'lid-a','predictions',unrelatedProof);
+ assert.equal(facts(unrelated).p,1,'an unrelated prediction generation advance does not refuse a prediction');
+}
+
+// 12. The ordinary two-write path on one Film: a first fingerprint, a stale proof refused with the stage retained, then a FRESH proof of the now-unique holder and a successful prediction.
+{
+ const file=blank();setupEmpty(file);leased(file);stageRow(file);
+ const first=await proofFor(file,'lid-a','lid-a');
+ await proven(file,'lid-a','fingerprint',first,{extra:stageExtra()});
+ const afterFirst=everything(file);
+ await assert.rejects(()=>proven(file,'lid-a','predictions',first,{extra:stageExtra()}),casError,'the stale proof is refused');
+ assert.equal(everything(file),afterFirst,'the refusal leaves the fingerprint and the staged row');
+ const holder=await cover(file,'lid-a');
+ assert.equal(holder.write,'unique_holder','the Film now has exactly one holder');
+ const fresh=buildPredictionCommitProof(holder,'lid-a');
+ assert.equal(fresh.ok,true,fresh.reason);
+ await proven(file,'lid-a','predictions',fresh.proof,{extra:stageExtra()});
+ assert.deepEqual(facts(file),{f:1,p:1,l:0},'the fingerprint stays and the pointer is written');
+ assert.equal(rows(file,'SELECT COUNT(*) AS c FROM prediction_batch_stage')[0].c,0,'the prediction settled the staged row in its own batch');
+}
+
+// 13. The writer's two small copies of G1 rules equal the aggregate's on a matrix.
+{
+ const aliases=['letterboxd:abc','letterboxd:tmdb_9','letterboxd:','letterboxd:a b','tmdb:7','tmdb:0','tmdb:07','tmdb:123456789012','tmdb:1234567890123','imdb:1','x','','letterboxd:'+'a'.repeat(80),'letterboxd:'+'a'.repeat(81)];
+ for(const alias of aliases)assert.deepEqual(PredictionD1.fenceSeedPair(alias),candidatePair(alias),'candidate pair of '+JSON.stringify(alias));
+ const row=(over={})=>({film:'film:o',scheme:'letterboxd',value:'x',trusted:true,conflicting:false,redirected:false,present:true,...over});
+ const cases=[[[row()],[]],[[row({trusted:false})],[]],[[row({conflicting:true})],[]],[[row({redirected:true})],[]],[[row({present:false})],[]],[[row({film:'film:a'})],[]],[[row(),row({film:'film:p'})],[]],[[],[]],[[row({scheme:'tmdb',value:'7'})],[]],[[row({scheme:'tmdb',value:'7'})],['7']],[[row({scheme:'tmdb',value:'7'})],['8']]];
+ for(const [claims,retired] of cases){
+  const pair=claims[0]?[claims[0].scheme,claims[0].value]:['letterboxd','x'];
+  assert.equal(PredictionD1.fenceSettledElsewhere(pair,claims,retired,'film:a'),settledElsewhere(pair,{claims,retired},'film:a'),'settled elsewhere '+JSON.stringify([claims,retired]));
+ }
+}
+
+// 14. Statement, bind and payload bounds of the fence on real and on large proofs. Reported, not gated by time; the bounds are the prediction domain's own.
 {
  const report=[];
  const measure=(label,proof,filmId)=>{
-  const statements=PredictionD1.commitProofStatements(proof,filmId);
+  const statements=PredictionD1.commitProofStatements(proof,filmId,'predictions');
   const sizes=statements.map(([sql,params])=>new TextEncoder().encode(sql).length+params.reduce((sum,value)=>sum+(typeof value==='string'?new TextEncoder().encode(value).length+2:String(value).length),0));
   const binds=statements.map(([,params])=>params.length);
   assert.ok(Math.max(...binds)<=PredictionD1.PREDICTION_BIND_LIMIT&&Math.max(...sizes)<=PredictionD1.PREDICTION_STATEMENT_BYTES,label+' stays inside the domain bounds');
@@ -395,21 +580,32 @@ await moved('a settled candidate movie of another Film is retired',setupMovie,fi
  };
  const small=blank();setupEmpty(small);measure('D6-A minimal',await proofFor(small,'lid-a','lid-a'),'lid-a');
  const full=blank();setupFull(full);measure('complete with a settled candidate',await proofFor(full,'lid-a','lid-a'),'lid-a');
- // A large proof: 8 aliases per scheme, a unique holder with the full 80-row history, the four-record cap and eight settled candidates.
+ // A large proof: 8 aliases per scheme, a unique holder with the full 80-row history and a 2 KB feature projection, the four-record cap and eight settled candidates.
  const big=JSON.parse(JSON.stringify(await proofFor(full,'lid-a','lid-a')));
  big.write='unique_holder';
  big.authorized=['lid-a',...Array.from({length:7},(_,i)=>'lid-'+i),...Array.from({length:8},(_,i)=>'tmdb_'+(100+i))];
- big.facts.pointer=[['lid-a','enrichment/films/lid-a/predictions/'+'x'.repeat(60)+'.json','s'.repeat(64),AT]];
- big.facts.lineage=Array.from({length:80},(_,i)=>['lid-a','enrichment/films/lid-a/predictions/versions/'+'y'.repeat(64)+i+'.json','s'.repeat(64),'2026-11-'+String(1+(i%28)).padStart(2,'0')+'T'+String(i%24).padStart(2,'0')+':00:00.'+String(100+i)+'Z']);
- big.claims.pairs=big.authorized.map(spelling=>spelling.startsWith('tmdb_')?['tmdb',spelling.slice(5)]:['letterboxd',spelling]);
- big.claims.rows=[['film:a','letterboxd','lid-a',1,0],...big.claims.pairs.filter(pair=>pair[1]!=='lid-a').map(pair=>['film:a',...pair,1,0])];
- big.claims.owned=big.claims.rows.map(row=>row.slice(1));
+ const spellingPair=spelling=>spelling.startsWith('tmdb_')?['tmdb',spelling.slice(5)]:['letterboxd',spelling];
+ big.claims.pairs=big.authorized.map(spellingPair);
+ big.claims.rows=big.claims.pairs.map(pair=>['film:a',...pair,1,0]);
+ big.claims.owned=big.claims.pairs.map(pair=>[...pair,1,0]);
  big.decisions={movies:big.claims.pairs.filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]),rows:[]};
- big.ratings.records=Array.from({length:4},(_,i)=>['fact-'+i,sha256('r'+i)]);
- big.ratings.pairs=Array.from({length:8},(_,i)=>['letterboxd','cand-'+i]);
- big.ratings.settlement={claims:big.ratings.pairs.map((pair,i)=>['film:c'+i,...pair,1,0,0,1]),retired:[]};
+ big.facts={
+  pointer:[['lid-a','enrichment/films/lid-a/predictions/'+'x'.repeat(60)+'.json','s'.repeat(64),AT,1,[1,'h'.repeat(64),'f'.repeat(64),1,1,4.5]]],
+  fingerprint:[],
+  lineage:Array.from({length:80},(_,i)=>['lid-a','enrichment/films/lid-a/predictions/versions/'+'y'.repeat(64)+i+'.json','s'.repeat(64),'2026-11-'+String(1+(i%28)).padStart(2,'0')+'T'+String(i%24).padStart(2,'0')+':00:00.'+String(100+i)+'Z',[4,1,'f'.repeat(64)]]),
+ };
+ big.facts.fingerprint=[['lid-a','enrichment/films/lid-a/fingerprints/'+'z'.repeat(60)+'.json','s'.repeat(64),AT,['f'.repeat(64),1,1,null,JSON.stringify({features:'q'.repeat(2000)})]]];
+ const seeds=big.authorized.map(spelling=>{const pair=spellingPair(spelling);return pair[0]+':'+pair[1];});
+ const keys=['fact-0','fact-1','fact-2','fact-3'];
+ const candidates=Array.from({length:8},(_,i)=>'letterboxd:cand-'+i);
+ big.ratings={generation:4,linkEtag:sha256('links'),basis:'coverage_complete',
+  seeds:{present:seeds,absent:[],roots:seeds.map((seed,i)=>[seed,keys[i%4]])},
+  records:keys.map((key,at)=>[key,sha256(key),null,[...seeds.filter((seed,i)=>i%4===at),...candidates.filter((alias,i)=>i%4===at)]]),
+  candidates,pairs:candidates.map(alias=>['letterboxd',alias.slice(11)]),
+  settlement:{claims:candidates.map((alias,i)=>['film:c'+i,'letterboxd',alias.slice(11),1,0,0,1]),retired:[]}};
  big.films.ids=['film:a',...Array.from({length:8},(_,i)=>'film:c'+i)];big.films.present=[...big.films.ids];
- measure('large: 15 aliases, 80-row history, 4 records, 8 candidates',big,'lid-a');
+ big.films.revisions=[];big.films.redirects=[];
+ measure('large: 16 spellings, 80-row history, 4 records, 8 candidates',big,'lid-a');
  console.log(report.join('\n'));
 }
 

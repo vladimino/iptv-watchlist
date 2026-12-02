@@ -17,13 +17,18 @@ import {observePredictionIdentity} from './prediction-identity-observation.js';
 
 const CHUNK=80;
 const AUTHORITY_SQL='SELECT mode, generation, queue_generation AS queueGeneration, profile_generation AS profileGeneration, writes FROM prediction_domain_authority WHERE id=1';
-const FACT_SQL=`SELECT kind, film_id AS filmId, r2_key AS r2Key, content_sha256 AS contentSha256, stamp FROM (
- SELECT 'pointer' AS kind, film_id, r2_key, content_sha256, updated_at AS stamp FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))
+// `attrs` carries the mutable version attributes of each row that currentness, denial and reuse read, beside the body identity (r2_key, content_sha256) and the stamp:
+//   pointer:     taste profile version and hash, fingerprint hash, fingerprint schema version, prediction prompt version, predicted rating;
+//   fingerprint: fingerprint hash, schema version, prompt version, invalidated_at and the stored features (their provenance fields are outside the immutable body);
+//   lineage:     predicted rating, taste profile version, fingerprint hash.
+// Not carried, on purpose: `display_json` of a pointer and of a lineage row, a projection of the verified body that no decision reads.
+const FACT_SQL=`SELECT kind, film_id AS filmId, r2_key AS r2Key, content_sha256 AS contentSha256, stamp, attrs FROM (
+ SELECT 'pointer' AS kind, film_id, r2_key, content_sha256, updated_at AS stamp, json_array(taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating) AS attrs FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))
  UNION ALL
- SELECT 'fingerprint', film_id, r2_key, content_sha256, generated_at FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?))
+ SELECT 'fingerprint', film_id, r2_key, content_sha256, generated_at, json_array(fingerprint_hash,schema_version,prompt_version,invalidated_at,features_json) FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?))
  UNION ALL
- SELECT 'lineage', film_id, r2_key, content_sha256, replaced_at FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?))
-) ORDER BY kind, filmId, r2Key, contentSha256, stamp`;
+ SELECT 'lineage', film_id, r2_key, content_sha256, replaced_at, json_array(predicted_rating,taste_profile_version,fingerprint_hash) FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?))
+) ORDER BY kind, filmId, r2Key, contentSha256, stamp, attrs`;
 
 function defer(queueId,reason){
  return {queueId,status:'defer',reason,filmId:null,authorized:null,facts:null,representative:null,observation:null,token:null};
@@ -114,7 +119,10 @@ async function readFacts(db,ids){
   for(const row of rows){
    if(!row||typeof row.filmId!=='string'||!['pointer','fingerprint','lineage'].includes(row.kind))throw new Error('facts_malformed');
    const bag=grouped.get(row.filmId)||{pointer:[],fingerprint:[],lineage:[]};
-   bag[row.kind].push({r2Key:row.r2Key,contentSha256:row.contentSha256,stamp:row.stamp??null});
+   let attrs;
+   try{attrs=JSON.parse(row.attrs);}catch{throw new Error('facts_malformed');}
+   if(!Array.isArray(attrs))throw new Error('facts_malformed');
+   bag[row.kind].push({r2Key:row.r2Key,contentSha256:row.contentSha256,stamp:row.stamp??null,attrs});
    grouped.set(row.filmId,bag);
   }
  }
@@ -171,7 +179,7 @@ export async function readPredictionIdentityObservations(env,queueIds){
  try{second=await resolveFilmIdentityBatch(counted,ids,{budget:createStatementBudget(3+Math.max(ids.length,1)*(IDENTITY_MAX_ROUNDS+2))});}
  catch{second=null;}
  const authorityMoved=!marker||!finalMarker||marker.generation!==finalMarker.generation||marker.queueGeneration!==finalMarker.queueGeneration||marker.profileGeneration!==finalMarker.profileGeneration||marker.writes!==finalMarker.writes||marker.mode!==finalMarker.mode;
- const bagSignature=bag=>JSON.stringify(['pointer','fingerprint','lineage'].map(kind=>(bag[kind]||[]).map(row=>[row.r2Key,row.contentSha256,row.stamp??null])));
+ const bagSignature=bag=>JSON.stringify(['pointer','fingerprint','lineage'].map(kind=>(bag[kind]||[]).map(row=>[row.r2Key,row.contentSha256,row.stamp??null,row.attrs??null])));
  const movedSpellings=new Set();
  if(!facts||!finalFacts){for(const spelling of new Set(spellings))movedSpellings.add(spelling);}
  else{

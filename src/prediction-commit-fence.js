@@ -6,6 +6,9 @@
 // that is not settled on another Film, or a token whose recomputed authorized set differs from the one S2b reported. The identity capture of S2b is shared by a batch, so every set below is scoped to
 // THIS Film (its pairs, the Films its claims and the request meet, the movies it claims) and unrelated rows of the batch never enter the proof.
 //
+// The writer re-derives every relation it depends on (the authorized set from the Film's claim rows and the ledger, the seed set, the index roots and the records they reach, the candidates and their
+// settlement) from the evidence in the proof, so a truncated list is refused there as well; this builder is the shared construction path and carries the whole evidence, never a subset.
+//
 // A proof is evidence for one write and goes stale with it: after a first fingerprint the Film has a holder, so the next prediction needs a fresh read and a fresh proof.
 
 import {FACT_KEY,LINKS_KEY,RECORD_PREFIX,candidatePair,settledElsewhere} from './film-aggregate.js';
@@ -46,6 +49,7 @@ export function buildPredictionCommitProof(item,key){
  const authorized=rows(identity.authorized);
  if(!authorized||!authorized.length||authorized.some(spelling=>!pairOf(spelling))||new Set(authorized).size!==authorized.length)return refuse('identity_unproven');
  if(!text(key)||!authorized.includes(key))return refuse('key_not_authorized');
+ if(!Number.isInteger(identity.profileGeneration))return refuse('identity_unproven');
  const claims=rows(identity.claims),owned=rows(identity.owned),revisions=rows(identity.revisions),redirects=rows(identity.redirects),decisions=rows(identity.retirements),presentFilms=rows(identity.films),bags=rows(identity.facts);
  if(!claims||!owned||!revisions||!redirects||!decisions||!presentFilms||!bags)return refuse('identity_unproven');
  if(redirects.some(row=>!row||row.from===film))return refuse('identity_unproven');
@@ -98,8 +102,12 @@ export function buildPredictionCommitProof(item,key){
    const list=rows(bag[kind]);
    if(!list)return refuse('identity_unproven');
    for(const row of list){
-    if(!row||!text(row.r2Key)||!text(row.contentSha256)||!(row.stamp==null||text(row.stamp)))return refuse('identity_unproven');
-    facts[kind].push([bag.spelling,row.r2Key,row.contentSha256,row.stamp??null]);
+    if(!row||!text(row.r2Key)||!text(row.contentSha256)||!(row.stamp==null||text(row.stamp))||!Array.isArray(row.attrs))return refuse('identity_unproven');
+    // A pointer whose body was not verified against its hash is not holder evidence.
+    if(kind==='pointer'){
+     if(row.bodyVerified!==true)return refuse('holder_unverified');
+     facts.pointer.push([bag.spelling,row.r2Key,row.contentSha256,row.stamp??null,1,row.attrs]);
+    }else facts[kind].push([bag.spelling,row.r2Key,row.contentSha256,row.stamp??null,row.attrs]);
    }
   }
  }
@@ -118,13 +126,21 @@ export function buildPredictionCommitProof(item,key){
  const roots=token.seedRoots&&typeof token.seedRoots==='object'&&!Array.isArray(token.seedRoots)?token.seedRoots:null;
  if(!roots||!sameSet(Object.keys(roots),seedPresent)||Object.values(roots).some(root=>!text(root)||!FACT_KEY.test(root)))return refuse('coverage_unproven');
  const records=rows(token.records);
- if(!records||records.some(record=>!record||!text(record.key)||!FACT_KEY.test(record.key)||!(record.etag===null||text(record.etag)))||new Set(records.map(record=>record.key)).size!==records.length)return refuse('coverage_unproven');
- for(const root of Object.values(roots)){
+ if(!records||records.some(record=>!record||!text(record.key)||!FACT_KEY.test(record.key)||!text(record.etag)||!(record.hop===null||(text(record.hop)&&FACT_KEY.test(record.hop)))||!Array.isArray(record.aliases)||record.aliases.some(alias=>!text(alias)))||new Set(records.map(record=>record.key)).size!==records.length)return refuse('coverage_unproven');
+ // The records are exactly the closure of the roots over their hop edges: a dropped hop record or an unrelated one is refused.
+ const reached=new Set(Object.values(roots));
+ for(const root of [...reached]){
   const record=records.find(candidate=>candidate.key===root);
-  if(!record||record.etag===null)return refuse('coverage_unproven');
+  if(!record)return refuse('coverage_unproven');
+  if(record.hop!==null)reached.add(record.hop);
  }
+ if(!sameSet([...reached],records.map(record=>record.key)))return refuse('coverage_unproven');
+ // The candidates are exactly the index aliases that point at a reached record, minus the Film's own seeds.
+ const aliasSet=new Set(records.flatMap(record=>record.aliases));
+ const fromRecords=[...aliasSet].filter(alias=>!expected.includes(alias));
  const candidates=rows(token.candidates),settlementPairs=rows(token.pairs);
  if(!candidates||!settlementPairs)return refuse('coverage_unproven');
+ if(!sameSet(candidates,fromRecords))return refuse('coverage_unproven');
  const derived=[...new Set(candidates.map(candidatePair).map(pair=>pair?JSON.stringify(pair):null))];
  if(derived.includes(null))return refuse('coverage_unproven');
  if(!sameSet(derived,settlementPairs.map(pair=>JSON.stringify(pair))))return refuse('coverage_unproven');
@@ -145,7 +161,7 @@ export function buildPredictionCommitProof(item,key){
  }
 
  const proof={
-  version:1,key,survivor:film,write:item.write,
+  version:1,key,request:item.queueId,survivor:film,write:item.write,
   authorized:[...authorized].sort(),
   facts,
   films:{ids,present,revisions:revisionRows.map(row=>[row.film,row.revision]).sort((a,b)=>a[0]<b[0]?-1:1),redirects:redirectRows.map(row=>[row.from,row.to]).sort((a,b)=>a[0]<b[0]?-1:1)},
@@ -155,7 +171,13 @@ export function buildPredictionCommitProof(item,key){
    owned:own.map(row=>[row.scheme,row.value,bit(row.trusted),bit(row.conflicting)]),
   },
   decisions:{movies:[...movies].sort(),rows:ledger.map(row=>[row.seq,row.kind,String(row.movie),row.supersedes??null])},
-  ratings:{generation:token.generation,linkEtag:token.linkEtag,records:records.map(record=>[record.key,record.etag]),pairs:settlementPairs,settlement},
+  state:{profileGeneration:identity.profileGeneration},
+  ratings:{
+   generation:token.generation,linkEtag:token.linkEtag,basis:item.basis,
+   seeds:{present:[...seedPresent].sort(),absent:[...seedAbsent].sort(),roots:Object.entries(roots).sort((a,b)=>a[0]<b[0]?-1:1)},
+   records:records.map(record=>[record.key,record.etag,record.hop,[...record.aliases].sort()]).sort((a,b)=>a[0]<b[0]?-1:1),
+   candidates:[...candidates].sort(),pairs:settlementPairs,settlement,
+  },
  };
  return {ok:true,reason:null,key,proof};
 }
