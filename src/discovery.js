@@ -238,6 +238,35 @@ const VARIANT_DIAGNOSTIC={variantCalls:0,variantErrors:0,variantThrottled:0,vari
 const DISCOVERY_SCORE_PREVIEW_KEY='epg/discovery-score-preview.json';
 function filmScorerCandidate(film){return {tmdbId:String(film.tmdbId),title:film.title||'',original:film.original||'',aliases:film.aliases||[],year:film.year??null,runtime:film.runtime??null,trusted:film.canonicalIdentity==='tmdb:'+film.tmdbId};}
 function knownScorerCandidates(aliasIndex,candidate){return [...(aliasIndex.get(candidate.normalizedTitle)?.values()||[])].filter(film=>film?.tmdbId).map(filmScorerCandidate);}
+// AIR-746: the paged chunk reads the whole catalog only to index titles and to look a few Films up. The index needs these fields of a catalog Film and no more: the alias index
+// (`tmdbId`, `title`, `original`, `aliases`), the scorer and competitor rows (`year`, `runtime`, `canonicalIdentity`), the legacy alias scan (`movieTitles`), and the id the Film is stored under.
+// The projection is built as each row is parsed (the existing `project` option of the catalog read), so the whole-catalog payload (people, synopsis, posters, every showing) is never held.
+// A projected Film is marked with a symbol that is neither enumerated nor serialized; the chunk reads the stored record of a Film (`hydrateCatalogFilms`) before it reads any other field of it,
+// hands it to the admission gate or writes it back. A catalog that is not a projection (the R2 document path) carries no mark and is used as it is.
+const CATALOG_INDEX_FIELDS=['id','tmdbId','canonicalIdentity','title','original','aliases','year','runtime','movieTitles'];
+const CATALOG_INDEX_MARK=Symbol.for('iptv.discovery.catalogIndexProjection');
+function catalogIndexProjection(film){
+ if(!film||typeof film!=='object'||Array.isArray(film))return film;
+ const out={};
+ for(const field of CATALOG_INDEX_FIELDS)if(Object.hasOwn(film,field))out[field]=film[field];
+ Object.defineProperty(out,CATALOG_INDEX_MARK,{value:true});
+ return out;
+}
+const isCatalogIndexProjection=film=>!!film&&typeof film==='object'&&film[CATALOG_INDEX_MARK]===true;
+// Replaces the projected entries named by `keys` with their stored records, in one by-id read of the chunk's own lease (`readAdmissionRecords`: one statement, no second authority read).
+// A Film that the index knows but the read does not return was retired or replaced since the index was read: the chunk stops on the typed fence instead of continuing on a partial record.
+async function hydrateCatalogFilms(env,films,keys){
+ const need=[...new Set((keys||[]).map(String))].filter(key=>isCatalogIndexProjection(films[key]));
+ if(!need.length)return 0;
+ const read=typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.readAdmissionRecords!=='function'?null:await DiscoveryAuthority.readAdmissionRecords(env,need);
+ if(!(read instanceof Map))throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
+ for(const key of need){
+  const stored=read.get(key);
+  if(!stored||typeof stored!=='object')throw Object.assign(new Error('discovery_fence'),{code:'discovery_fence'});
+  films[key]=stored;
+ }
+ return need.length;
+}
 function verifiedConfirmation(decision,tmdbId){const id=String(tmdbId);return decision?.status==='verified'&&String(decision.tmdbId)===id?{authority:'verified_decision',tmdbId:id,evidence:{decision:{status:'verified',tmdbId:id,observationKey:decision.observationKey??null}}}:null;}
 function discoveryGateFacts(candidate,decision,now){const evidenceKey=candidateEvidence(candidate),same=!decision?.evidenceKey||decision.evidenceKey===evidenceKey;return {eligible:resolutionActionability(candidate,decision,now),activity:candidateActivity(candidate,now),evidenceChanged:!!decision&&!same,terminal:!!(decision?.terminalReason&&same)};}
 function detailCompetitors(aliasIndex,candidate,tmdbId,forms=[]){
@@ -260,6 +289,8 @@ function tmdbDetailFromMovie(movie){
 }
 function gateScoredCandidate(env,source,candidate,score,decisions,films,now,extra={}){
  const tmdbId=score.acceptedTmdbId==null?null:String(score.acceptedTmdbId),film=tmdbId?films['tmdb_'+tmdbId]||null:null,decision=decisions[candidate.key];
+ // AIR-746: the gate reads genres, synopsis and the identity of the accepted Film. A projected Film has none of them, and a verdict taken on it would be taken on a partial record.
+ if(isCatalogIndexProjection(film))throw new Error('discovery_catalog_film_not_hydrated');
  const durations=[...(candidate.durations||[]),candidate.duration].filter(value=>Number.isFinite(value));
  return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[]},competitors:extra.competitors||[],tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
 }
@@ -352,6 +383,8 @@ function movieAuthorityTitles(movie){
  return [...new Set([movie?.title,movie?.original_title,...localized,...alternates].filter(Boolean))];
 }
 function catalogFilmFromDetail(movie,candidate,old,programmeRunId,id,writeAvailability=true){
+ // AIR-746: this record is written back whole; built from a projection it would drop every field the projection does not carry.
+ if(isCatalogIndexProjection(old))throw new Error('discovery_catalog_film_not_hydrated');
  const people=(entries,prefix)=>(entries||[]).slice(0,10).map(person=>({id:prefix+'/'+person.id,name:person.name,original:person.name}));
  const localized=(movie.translations?.translations||[]).filter(item=>['ru','uk','en'].includes(item.iso_639_1)).map(item=>item.data?.title);
  const alternates=(movie.alternative_titles?.titles||[]).filter(item=>['RU','UA','US','GB'].includes(item.iso_3166_1)).map(item=>item.title);
@@ -364,6 +397,7 @@ const INDEPENDENT_TITLE_SOURCES=new Set(['tmdb_detail','owner']);
 const independentTitleEvidence=decision=>INDEPENDENT_TITLE_SOURCES.has(decision?.identitySource);
 const aliasTitleKey=value=>value?epgTitleParts(value).normalizedTitle:'';
 function touchCanonicalFilm(film,candidate,programmeRunId,writeAvailability=true,learnEpgTitles=false){
+ if(isCatalogIndexProjection(film))throw new Error('discovery_catalog_film_not_hydrated');
  const known=new Set([film.title,film.original,...(film.aliases||[])].map(aliasTitleKey).filter(Boolean));
  const observed=[candidate.title,...(candidate.rawTitles||[])].filter(Boolean).filter(title=>learnEpgTitles||known.has(aliasTitleKey(title)));
  const aliases=[...new Set([...(film.aliases||[]),...observed])];
@@ -966,9 +1000,16 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const maxPage=selected.items.length;
  const walkComplete=selected.complete===true||selected.items.length>0;
  if(!selected.items.length&&selected.remaining>0&&!walkComplete){error='wall_budget';retryAt=new Date(Date.now()+PAGED_BUDGET_BACKOFF_MS).toISOString();}
- const films=(await loadJSON(pinned,'epg/discovered-films.json'))||{};
+ const films=(await loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection}))||{};
+ const hydrate=keys=>hydrateCatalogFilms(env,films,keys);
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  const nowSelect=Date.now();
+ // AIR-746: the cheap pass reads a Film in full only to touch it: a verified decision, stored or just confirmed by an alias, on a hot candidate. The candidates the chunk will score are matched against
+ // the alias index by title first, and the Films that match are what the admission gate reads next; one by-id read covers both. A Film the search finds later is read when it is found.
+ await hydrate([
+  ...[...selected.items,...selected.touches].filter(row=>candidateIsHot(row.candidate,nowSelect)).flatMap(row=>[row.decision?.status==='verified'?row.decision.tmdbId:null,row.candidate.confirmedTmdbId]),
+  ...selected.items.flatMap(row=>(aliasIndex.get(row.candidate.normalizedTitle)?.keys()||[])),
+ ].filter(id=>id!=null&&id!=='').map(id=>'tmdb_'+id));
  for(const row of [...selected.items,...selected.touches]){
   const candidate=row.candidate,stored=row.decision||null;
   decisions[candidate.key]=stored;
@@ -1134,6 +1175,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     const observer=eligibility==='yes';
     const movie=await query('movie/'+previous.tmdbId+'?language=ru-RU&append_to_response=credits,translations,alternative_titles'+(observer?',images&include_image_language=ru,en,null':''));
     if(observer&&await noteCatalogSourceChange(env,previous.tmdbId,movie,lease)==='failed'){revalidation.deferred++;return 'break';}
+    // AIR-746: the gate below and the provenance write read this Film in full; the alias scan that selected the observation read its titles from the index.
+    await hydrate(['tmdb_'+previous.tmdbId]);
     const known=knownScorerCandidates(aliasIndex,candidate);
     // The fresh detail is the runtime evidence of the stored TMDB id, even when the alias index already holds that Film with an older runtime; other editions stay as competitors.
     // AIR-503 / ADR 0158: the movie-detail gate below already requires the observed title among the titles of this TMDB detail, so a stored alias that TMDB does not list cannot reconfirm a duration.
@@ -1256,6 +1299,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     recordUncertain(decisions,candidate,'no_confident_match',now);
     preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);
    }else{
+    // AIR-746: the gate reads the accepted Film in full (genres, synopsis, identity); the index holds only its titles.
+    if(score.acceptedTmdbId!=null)await hydrate(['tmdb_'+score.acceptedTmdbId]);
     let gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now);
     let movie=null;
     if(gate.outcome==='needs_verification'&&score.status==='accepted'&&score.acceptedTmdbId&&!ownerRejected(previous,score.acceptedTmdbId)){
@@ -1270,6 +1315,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
      if(knownTmdb.has(String(movie.id))){
       if(!await attachWatchlistShowing(env,source.programmeRunId,id,candidate,fence)||!await publishedGenerationMatches(env,source.programmeRunId))return programmeChanged();
      }else{
+      await hydrate([id]);
       const old=films[id];
       films[id]=catalogFilmFromDetail(movie,candidate,old,source.programmeRunId,id,writeAvailability);indexFilm(films[id]);if(!old)seedMovie=movie;
       filmEntry=[id,films[id]];

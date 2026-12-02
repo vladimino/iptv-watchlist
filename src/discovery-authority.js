@@ -296,6 +296,25 @@ async function readFenceState(env){
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!['idle','loading','committed'].includes(row.transfer))throw failed('discovery_unavailable');
  return {ready:true,programmeRunId:row.programmeRunId??null,transfer:row.transfer,transferBatches:Number(row.transferBatches)};
 }
+// AIR-746: the stored records of the named current admissions, and nothing else: no authority, transfer or fence read. For a caller that already holds the Discovery lease and read the catalog
+// under the open gate in the same chunk (the resolver chunk reads a projection of the catalog and then a few Films in full): every write that caller makes is fenced by the lease and the
+// generation, so a record that changed since is refused at the write, and a Film the caller knows but this read does not return is the caller's typed `discovery_fence`, never an absence it may settle.
+// Each row passes the identity check of the whole-catalog read. `readAdmissionsById` above stays the reader for a caller without a lease; it costs about five statements more.
+export async function readAdmissionRecords(env,ids){
+ const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
+ const films=new Map();
+ for(let at=0;at<wanted.length;at+=ADMISSION_IDS_PER_QUERY){
+  const slice=wanted.slice(at,at+ADMISSION_IDS_PER_QUERY);
+  const rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id FROM discovery_admission WHERE state='current' AND film_id IN ("+slice.map(()=>'?').join(',')+')',slice);
+  for(const row of rows){
+   let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   row.payload_json=null;
+   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
+   films.set(String(row.film_id),film);
+  }
+ }
+ return films;
+}
 export async function readAdmissionsById(env,ids){
  const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
  const opened=await readAuthority(env);
