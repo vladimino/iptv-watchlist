@@ -1882,6 +1882,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
  },
+ "prediction-commit-fence.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S3: dormant same-batch commit fence over the S2c proof; carried into saveFingerprint and savePredictions through env[COMMIT_PROOF]. No runner call and no proof supplier until S4."
+ },
  "prediction-coverage-reader.mjs": {
   "suite": "core",
   "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."

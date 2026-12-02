@@ -30,6 +30,17 @@ function guardStatements(env){
  if(!guard)return [];
  return [['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]]];
 }
+// AIR-712 S3 (ADR 0229 decision 8). `env[COMMIT_PROOF]={key,statements}` carries the identity, work-key and coverage predicates of one proven Film into the SAME D1 batch as its
+// fingerprint or prediction write, between the generation compare-and-swap with the commit guard and the first fact row. Each statement is one CHECK-fenced `UPDATE prediction_domain_cas`
+// that evaluates against the facts as they are at commit, so a moved proof rolls the whole batch back. A proof that is present but names another key, or carries no statement, aborts with
+// the same typed CAS error and writes nothing. No proof leaves the batch as it was: the proof is built outside the Worker (src/prediction-commit-fence.js) and nothing supplies it yet.
+export const COMMIT_PROOF=Symbol.for('iptv.prediction.commitProof');
+function proofStatements(env,key){
+ const proof=env?.[COMMIT_PROOF];
+ if(proof==null)return [];
+ if(proof.key!==key||!Array.isArray(proof.statements)||!proof.statements.length)throw failed('prediction_domain_cas');
+ return proof.statements;
+}
 const QUEUE_KEY='enrichment/prediction-queue.json';
 const PROFILE_KEY='enrichment/profile/current.json';
 const RUNNER_KEY='enrichment/runner-lease.json';
@@ -521,6 +532,7 @@ async function saveFingerprint(env,filmId,value,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
+  ...proofStatements(env,filmId),
   ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',[filmId,hash,features.fingerprintSchemaVersion??0,features.fingerprintPromptVersion,features.generatedAt,features.invalidatedAt,key,digest,JSON.stringify(features)]],
  ]);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/fingerprint.json',value);
@@ -549,6 +561,7 @@ async function savePredictions(env,filmId,bundle,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
+  ...proofStatements(env,filmId),
   ['DELETE FROM prediction_pointer WHERE film_id=?',[filmId]],
   ['DELETE FROM prediction_lineage WHERE film_id=?',[filmId]],
  ];

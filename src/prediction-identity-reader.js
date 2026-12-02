@@ -190,7 +190,7 @@ export async function readPredictionIdentityObservations(env,queueIds){
   const token={
    generation:capture.generation,digest:capture.digest,predictionGeneration:marker?.generation??null,queueGeneration:marker?.queueGeneration??null,profileGeneration:marker?.profileGeneration??null,writes:marker?.writes??null,
    survivor:found.filmId,authorized,facts:null,
-   revisions:capture.snapshot.revisions,redirects:capture.snapshot.redirects,retirements:capture.snapshot.decisions,claims:capture.snapshot.claimed,films:capture.snapshot.films,keys:capture.keys,
+   revisions:capture.snapshot.revisions,redirects:capture.snapshot.redirects,retirements:capture.snapshot.decisions,claims:capture.snapshot.claimed,owned:capture.snapshot.owned,films:capture.snapshot.films,keys:capture.keys,
   };
   const same=again&&again.http===found.http&&again.verdict===found.verdict&&again.filmId===found.filmId&&again.capture?.digest===capture.digest&&JSON.stringify(spellingsOf(again))===JSON.stringify(authorized);
   if(!same)return {...defer(queueId,'identity_moved'),token};
