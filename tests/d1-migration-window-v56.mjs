@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {D1Error} from '../scripts/d1-backfill.mjs';
@@ -18,7 +19,7 @@ const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(
 const A=(...args)=>['node','op',...args];
 const sh=text=>createHash('sha256').update(text).digest('hex');
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
-const params=(through,start,over={})=>({window:'v56',through,start,manifestSha256:Op.v56ManifestSha256(),operatorSha256:Op.operatorSha256(),...over});
+const params=(through,start,over={})=>({window:'v56',through,start,manifestSha256:Op.v56ManifestSha256(),operatorSha256:Op.operatorSha256(),quietUntilMs:MID+24*3600000,...over});
 const run=(binding,p,{ctx=tracker(),clock=at(MID)}={})=>Op.execute('apply',{binding,ctx,params:p,clock});
 const world=upTo=>{
  const file=migrated(upTo);
@@ -29,7 +30,7 @@ const world=upTo=>{
 {
  assert.equal(Op.V56_MANIFEST.length,5);
  assert.deepEqual(Op.V56_MANIFEST.map(item=>item.version),[57,58,59,60,61]);
- assert.deepEqual(Op.V56_TARGETS,[59,60,61]);
+ assert.deepEqual(Op.V56_TARGETS,[57,58,59,60,61],'every confirmed version is a legal per-file stop');
  for(const item of Op.V56_MANIFEST){
   const bytes=fs.readFileSync(item.file);
   assert.equal(sh(bytes),item.sha256);
@@ -42,8 +43,12 @@ const world=upTo=>{
 }
 
 {
- const good=['--target','iptv','--window','v56','--apply','--through','59','--start','56','--confirm','apply','--manifest-sha256',Op.v56ManifestSha256(),'--operator-sha256',Op.operatorSha256()];
+ const good=['--target','iptv','--window','v56','--apply','--through','59','--start','56','--confirm','apply','--manifest-sha256',Op.v56ManifestSha256(),'--operator-sha256',Op.operatorSha256(),'--quiet-until','2026-12-02T15:00:00Z'];
  assert.equal(Op.parseArgs(A(...good)).params.window,'v56');
+ assert.equal(Op.parseArgs(A(...good)).params.quietUntilMs,Date.parse('2026-12-02T15:00:00Z'));
+ for(const through of ['57','58'])assert.equal(Op.parseArgs(A(...good.map(value=>value==='59'?through:value))).params.through,Number(through));
+ assert.throws(()=>Op.parseArgs(A(...good.slice(0,-2))),error=>error.reason==='usage','the expiry of the external quiet proof is required');
+ for(const bad of ['2026-12-02 15:00','2026-12-02T15:00:00+01:00','tomorrow'])assert.throws(()=>Op.parseArgs(A(...good.slice(0,-1),bad)),error=>error.reason==='usage');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v56')).params.window,'v56');
  assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v38')),error=>error.reason==='usage');
  assert.throws(()=>Op.parseArgs(A(...good.map(value=>value==='59'?'54':value))),error=>error.reason==='usage');
@@ -58,7 +63,8 @@ const world=upTo=>{
  assert.equal(out.filesPinned,true);assert.equal(out.historicalManifestSha256,Op.manifestSha256());
  assert.deepEqual(out.plan[59].remaining,[57,58,59]);assert.equal(out.plan[59].decision,'apply');
  assert.deepEqual(out.plan[60].remaining,[57,58,59,60]);assert.deepEqual(out.plan[61].remaining,[57,58,59,60,61]);
- assert.equal(out.knownAlternateUnconfirmed,false);assert.equal(out.inert.ok,true);
+ assert.deepEqual(out.chain.acceptedAlternates,[]);assert.equal(out.inert.ok,true);
+ assert.deepEqual(out.plan[57].remaining,[57]);assert.deepEqual(out.plan[58].remaining,[57,58]);
  assert.ok(out.unobservable.some(item=>item.startsWith('EVENTS_PUBLICATION')));
  assert.equal(version(file),before);
  const applied=await run(db,params(59,56));
@@ -138,15 +144,45 @@ const world=upTo=>{
  const row=master.find(item=>item.name==='canonical_producer_chain');
  const swapped=row.sql.replace("substr(updated_at, 11, 1) = 'T'","substr(created_at, 11, 1) = 'T'");
  assert.notEqual(swapped,row.sql);
- const report=Op.chainReportV56({schemaVersion:56,master:master.map(item=>item.name==='canonical_producer_chain'?{...item,sql:swapped}:item)});
- assert.equal(report.verified,false);
- assert.deepEqual(report.acceptedAlternates,[]);
- assert.equal(report.knownAlternateUnconfirmed,true);
+ const withChain=(version,sqlText,extra=[])=>({schemaVersion:version,master:[...master.map(item=>item.name==='canonical_producer_chain'?{...item,sql:sqlText}:item),...extra]});
+ // positive: the exact alternate is accepted at every pin 56..61 (the reference of each pin carries the same table text)
+ for(const version of [56,57,58,59,60,61]){
+  const accepted=Op.chainReportV56(withChain(version,swapped));
+  assert.ok(accepted.acceptedAlternates.includes('table:canonical_producer_chain'),'pin '+version);
+  assert.ok(!accepted.changed.includes('table:canonical_producer_chain'));
+ }
+ const report=Op.chainReportV56(withChain(56,swapped));
+ assert.deepEqual(report.acceptedAlternates,['table:canonical_producer_chain']);
  const verdict=Op.decideV56({schemaVersion:56,chain:report,windowFacts:{},quiet:{},markers:{},control:{}},{through:59,nowMs:MID});
- assert.equal(verdict.decision,'predecessor_unverified');
- assert.equal(verdict.detail,'known_alternate_unconfirmed');
+ assert.notEqual(verdict.decision,'predecessor_unverified');
+ assert.deepEqual(Op.chainReportV56(withChain(56,row.sql)).acceptedAlternates,[]);
+ // negative: any other text of the table, a wrong hash, a different table, a version outside 56..61
+ const other=row.sql.replace("substr(updated_at, 11, 1) = 'T'","substr(created_at, 12, 1) = 'T'");
+ const wrongHash=Op.chainReportV56(withChain(56,other));
+ assert.equal(wrongHash.verified,false);assert.deepEqual(wrongHash.acceptedAlternates,[]);assert.deepEqual(wrongHash.changed,['table:canonical_producer_chain']);
+ const extra=master.find(item=>item.name==='canonical_producer_outcome');
+ const secondTable=Op.chainReportV56({schemaVersion:56,master:master.map(item=>item.name==='canonical_producer_chain'?{...item,sql:swapped}:item.name==='canonical_producer_outcome'?{...item,sql:extra.sql.replace('NOT NULL','')}:item)});
+ assert.equal(secondTable.verified,false);assert.deepEqual(secondTable.changed,['table:canonical_producer_outcome']);
+ const wrongType=Op.chainReportV56({schemaVersion:56,master:master.map(item=>item.name==='canonical_producer_chain'?{...item,type:'view',sql:swapped.replace('CREATE TABLE','CREATE VIEW')}:item)});
+ assert.equal(wrongType.verified,false);assert.deepEqual(wrongType.acceptedAlternates,[]);
+ assert.equal(Op.chainReportV56({schemaVersion:62,master}).verified,false);
+ assert.equal(Op.chainReportV56({schemaVersion:55,master}).verified,false);
+ // the historical window keeps its own range (38-54) and does not take the v56 acceptance
+ assert.equal(Op.V56_ALTERNATE.fromVersion,56);assert.equal(Op.V56_ALTERNATE.toVersion,61);
  const live=await Op.execute('status',{binding:db,clock:at(MID),params:{window:'v56'}});
- assert.equal(live.chain.knownAlternateUnconfirmed,false,'a scratch chain built from the files is the canonical text');
+ assert.equal(live.chain.verified,true);assert.deepEqual(live.chain.acceptedAlternates,[],'a scratch chain built from the files is the canonical text');
+ // the alternate is applied for real: scratch D1 carrying the observed text moves 56 to 61 and the table stays untouched
+ const alt=world(56);
+ const drifted=row.sql.replace("substr(updated_at, 11, 1) = 'T'","substr(created_at, 11, 1) = 'T'").replace(/'/g,"''");
+ const patched=spawnSync('sqlite3',['-bail',alt.file],{input:".dbconfig defensive off\nPRAGMA writable_schema=ON;\nUPDATE sqlite_master SET sql='"+drifted+"' WHERE name='canonical_producer_chain';\n",encoding:'utf8'});
+ assert.equal(patched.status,0,patched.stderr);
+ const status=await Op.execute('status',{binding:alt.db,clock:at(MID),params:{window:'v56'}});
+ assert.equal(status.chain.verified,true);assert.deepEqual(status.chain.acceptedAlternates,['table:canonical_producer_chain']);
+ assert.equal(status.plan[61].decision,'apply');
+ const after=await run(alt.db,params(61,56));
+ assert.deepEqual(after.applied.map(item=>item.version),[57,58,59,60,61]);
+ assert.deepEqual(after.after.chain.acceptedAlternates,['table:canonical_producer_chain']);
+ assert.equal(sql(alt.file,"SELECT sql FROM sqlite_master WHERE name='canonical_producer_chain'")[0].sql.includes("substr(created_at, 11, 1) = 'T' AND substr(updated_at, 12, 8)"),true);
 }
 
 {
@@ -311,7 +347,7 @@ const world=upTo=>{
 {
  const {file,db}=world(59);
  let n=0;
- const argv=A('--target','iptv','--window','v56','--apply','--through','60','--start','59','--confirm','apply','--manifest-sha256',Op.v56ManifestSha256(),'--operator-sha256',Op.operatorSha256());
+ const argv=A('--target','iptv','--window','v56','--apply','--through','60','--start','59','--confirm','apply','--manifest-sha256',Op.v56ManifestSha256(),'--operator-sha256',Op.operatorSha256(),'--quiet-until','2026-11-30T23:00:00Z');
  const deps={binding:db,bookmark:async()=>({bookmark:'bm-'+(++n)})};
  const {exit,result}=await Op.runD1MigrationWindowProduction({argv,deps,clock:at(MID)});
  assert.equal(exit,0);assert.equal(version(file),60);
@@ -329,3 +365,21 @@ const world=upTo=>{
 }
 
 console.log('d1-migration-window-v56: ok');
+
+{
+ const {file,db}=world(56);
+ await stop(run(db,params(59,56,{quietUntilMs:MID})),'quiet_proof_expired');
+ await stop(run(db,params(59,56,{quietUntilMs:undefined})),'quiet_proof_expired');
+ assert.equal(version(file),56);
+ // a proof that covers the first file but not the second sends the first and stops before the second
+ const stepping=()=>version(file)>=57?MID+600000:MID;
+ let calls=0;
+ const ctx=tracker();ctx.bookmarks={};
+ ctx.readBookmark=async()=>'bm'+(++calls);
+ const cut=await stop(run(db,params(59,56,{quietUntilMs:MID+300000}),{ctx,clock:stepping}),'quiet_proof_expired');
+ assert.equal(version(file),57,'the file inside the proof is applied, the next is not sent');
+ assert.deepEqual(cut.details.applied.map(item=>item.version),[57]);
+ assert.deepEqual(Object.keys(ctx.bookmarks),['before57'],'each file has its own bookmark before the final reread');
+ assert.equal((await run(db,params(58,57))).applied.map(item=>item.version).join(','),'58');
+ assert.equal(version(file),58);
+}

@@ -36,8 +36,8 @@ function linkOf(row, resolved) {
 // `admission` is the current proof `{filmId, tmdb}`, null, or 'unreadable'. `evidence` is rows or 'unreadable'.
 // `resolved` maps a raw film id to `{status:'film', filmId, tmdb}` | `{status:'unreadable'}` | `{status:'none'}`.
 // The admission id is resolved only for comparison. A resolved admission still reports the stored film id.
-export function archiveEvidenceDisposition({admission, evidence, archive, code, resolved} = {}) {
-  const coverage = {evidence: evidence === 'unreadable' ? 'unreadable' : 'read', qualifying: 0, reconstructedExcluded: false, filmUnresolved: 0, redirectUnreadable: false, negative: false};
+export function archiveEvidenceDisposition({admission, evidence, archive, code, resolved, readReason = null} = {}) {
+  const coverage = {evidence: evidence === 'unreadable' ? 'unreadable' : 'read', readReason: evidence === 'unreadable' ? readReason : null, qualifying: 0, reconstructedExcluded: false, filmUnresolved: 0, redirectUnreadable: false, negative: false};
   const stored = admission && admission !== 'unreadable' && TYPED.test(String(admission.tmdb)) && typeof admission.filmId === 'string' ? {filmId: admission.filmId, tmdb: String(admission.tmdb)} : null;
   const byAdmission = () => ({disposition: 'resolved', reason: null, film: {filmId: stored.filmId, proof: 'film_rated_admission'}, coverage, regression: false});
   if (evidence === 'unreadable') {
@@ -103,7 +103,20 @@ function applyVerifiedVerdict(row, verdict) {
 // the admission-only filter already dropped. Evidence has to be applied to every candidate of the archive document
 // before that filter, or a regression of a previously resolved row stays off the page. The cursor is the last short
 // code actually served, so the next round continues after that code.
+// The result also carries `evidence`, the coverage of the verified rows of the whole document: how many were decided,
+// how many had unreadable evidence and why. A legacy row kept for an unreadable read must not look fully checked.
 export function evidenceBeforeFilter({rows, verdictFor, query, after, room}) {
-  const decided = rows.map(row => row?.status === 'verified' ? applyVerifiedVerdict(row, verdictFor(row.shortCode)) : row);
-  return pageCandidateRows(filterRows(decided, query), after, room);
+  const evidence = {verified: 0, unreadable: 0, byReason: {}};
+  const decided = rows.map(row => {
+    if (row?.status !== 'verified') return row;
+    const verdict = verdictFor(row.shortCode);
+    evidence.verified += 1;
+    if (verdict?.coverage?.evidence === 'unreadable') {
+      const reason = verdict.coverage.readReason || 'unknown';
+      evidence.unreadable += 1;
+      evidence.byReason[reason] = (evidence.byReason[reason] || 0) + 1;
+    }
+    return applyVerifiedVerdict(row, verdict);
+  });
+  return {...pageCandidateRows(filterRows(decided, query), after, room), evidence};
 }

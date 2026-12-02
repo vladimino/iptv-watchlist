@@ -2564,13 +2564,15 @@
   "canonical_producer_outcome_v60",
   "watchlist_effect_v58"
  ],
- "acceptedAlternates": {},
- "knownUnconfirmedAlternate": {
-  "name": "canonical_producer_chain",
-  "type": "table",
-  "hash": "68a792a519e37cfe",
-  "accepted": false,
-  "reason": "The AIR-603 alternate (versions 38-54 only) is not granted for 56-61. A live read must show this exact fingerprint and nothing else, and the owner must accept it, before any apply."
+ "acceptedAlternates": {
+  "canonical_producer_chain": {
+   "type": "table",
+   "hash": "68a792a519e37cfe",
+   "canonicalHash": "068fdcaad8e8bc9d",
+   "fromVersion": 56,
+   "toVersion": 61,
+   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-61 by the owner decision of 2 Dec 2026 on AIR-719"
+  }
  },
  "steps": {
   "57": {
