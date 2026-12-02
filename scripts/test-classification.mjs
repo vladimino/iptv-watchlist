@@ -1884,7 +1884,7 @@ export const FILES={
  },
  "prediction-commit-fence.mjs": {
   "suite": "core",
-  "note": "AIR-712 S3: dormant same-batch commit fence over the S2c proof; carried into saveFingerprint and savePredictions through env[COMMIT_PROOF]. No runner call and no proof supplier until S4."
+  "note": "AIR-712 S3: the proof-aware writer saveProven and the dormant proof builder: same-batch identity, facts and coverage fence for fingerprint and prediction writes, guard required, real lease rows. No runner call and no proof supplier until S4."
  },
  "prediction-coverage-reader.mjs": {
   "suite": "core",

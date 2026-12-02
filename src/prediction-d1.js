@@ -30,16 +30,128 @@ function guardStatements(env){
  if(!guard)return [];
  return [['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]]];
 }
-// AIR-712 S3 (ADR 0229 decision 8). `env[COMMIT_PROOF]={key,statements}` carries the identity, work-key and coverage predicates of one proven Film into the SAME D1 batch as its
-// fingerprint or prediction write, between the generation compare-and-swap with the commit guard and the first fact row. Each statement is one CHECK-fenced `UPDATE prediction_domain_cas`
-// that evaluates against the facts as they are at commit, so a moved proof rolls the whole batch back. A proof that is present but names another key, or carries no statement, aborts with
-// the same typed CAS error and writes nothing. No proof leaves the batch as it was: the proof is built outside the Worker (src/prediction-commit-fence.js) and nothing supplies it yet.
-export const COMMIT_PROOF=Symbol.for('iptv.prediction.commitProof');
-function proofStatements(env,key){
- const proof=env?.[COMMIT_PROOF];
- if(proof==null)return [];
- if(proof.key!==key||!Array.isArray(proof.statements)||!proof.statements.length)throw failed('prediction_domain_cas');
- return proof.statements;
+// AIR-712 S3 (ADR 0229 decision 8): the proof-aware writer. `saveProven` is the ONLY entry that carries a proof, and it is a separate entry from `saveMutable` on purpose: the legacy
+// entry never reads a proof and behaves exactly as before, so no caller is ambiguous about whether a proof was required. A proven write needs (1) the commit guard of a runner that holds the lease
+// and the submit gate, (2) a structured proof of version 1 that this module validates and turns into SQL ITSELF (a caller supplies facts to compare, never SQL), and (3) a prediction authority that is
+// ready, in d1 mode and open for writes. Anything missing, malformed or refused throws a typed error before any statement runs, and nothing falls back to the R2 object or to the legacy write.
+//
+// The predicates ride in the SAME D1 batch as the write, after the generation compare-and-swap and the guard and before the first fact row, as CHECK-fenced
+// `UPDATE prediction_domain_cas SET ok=(<predicate>)`: a false predicate rolls the whole batch back, evaluated against the facts as they are AT COMMIT (a read before the write cannot give that).
+// Bound values are compared as SETS (the slice has exactly N rows and every bound row is one of them), so no ordering of a JSON aggregate is relied on and an absence is a count of zero.
+//   state:    prediction authority d1/open, Film/Person authority d1/open, ratings marker d1/open at the bound generation. The prediction and Film/Person GENERATIONS are not bound: they advance on every
+//             unrelated write, and every identity input the proof used is bound by value below, so an unrelated advance neither needs to nor may refuse this write;
+//   identity: the Film exists, is no redirect source, and its revision (absent is the implicit 0), claim rows (by pair and the Film's own, every scheme including tmdb_tv), the redirect and revision rows of
+//             every Film on the way, and the retirement and restore ledger of every claimed movie are exactly the proof's;
+//   facts:    the pointer, fingerprint and lineage rows of EVERY authorized spelling, the selected key included, are exactly the proof's (rows, not occupancy; an empty bag is a count of zero);
+//   coverage: the link document etag, every fact record read (or its absence), the claimed settlement rows with redirect and presence, and the active-retired candidate movies.
+// What this does not claim: a write to R2 is not part of the batch (an unreferenced immutable body may stay behind), and a competing writer that never carries this fence is not stopped by new code.
+const FENCE_LINKS_KEY='letterboxd/facts/links.json';
+const FENCE_RECORD_PREFIX='letterboxd/facts/films/';
+const FENCE_FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
+const FENCE_SPELLING=/^(?:tmdb_[1-9][0-9]{0,11}|[A-Za-z0-9_-]{1,80})$/;
+function invalidProof(){return failed('prediction_domain_proof_invalid');}
+const text=value=>typeof value==='string'&&value.length>0;
+const maybeText=value=>value===null||text(value);
+const bit=value=>value===0||value===1;
+const KINDS={s:text,n:maybeText,i:Number.isInteger,b:bit,m:value=>value===null||Number.isInteger(value)};
+// A table of typed rows: every row is an array of exactly the given kinds; anything else is a malformed proof, never an empty one.
+function rowsOf(value,shape){
+ if(!Array.isArray(value))throw invalidProof();
+ const seen=new Set();
+ for(const row of value){
+  if(!Array.isArray(row)||row.length!==shape.length)throw invalidProof();
+  for(let at=0;at<shape.length;at++)if(!KINDS[shape[at]](row[at]))throw invalidProof();
+  const id=JSON.stringify(row);
+  if(seen.has(id))throw invalidProof();
+  seen.add(id);
+ }
+ return value;
+}
+const SET=(table,keyed)=>'(SELECT COUNT(*) FROM '+table+' WHERE '+keyed+')=?';
+function fact(sql,params){return ['UPDATE prediction_domain_cas SET ok=('+sql+') WHERE id=1',params];}
+function spellingPair(spelling){return spelling.startsWith('tmdb_')?['tmdb',spelling.slice(5)]:['letterboxd',spelling];}
+export function commitProofStatements(proof,filmId){
+ if(!proof||typeof proof!=='object'||proof.version!==1||!text(proof.key)||proof.key!==filmId||!FENCE_SPELLING.test(proof.key))throw invalidProof();
+ const survivor=proof.survivor;
+ if(!text(survivor)||!survivor.startsWith('film:')||(proof.write!=='first_write'&&proof.write!=='unique_holder'))throw invalidProof();
+ const authorized=proof.authorized;
+ if(!Array.isArray(authorized)||!authorized.length||authorized.length>32||authorized.some(spelling=>!text(spelling)||!FENCE_SPELLING.test(spelling))||new Set(authorized).size!==authorized.length||!authorized.includes(proof.key))throw invalidProof();
+ const facts=proof.facts||{};
+ const pointer=rowsOf(facts.pointer,'sssn'),fingerprint=rowsOf(facts.fingerprint,'sssn'),lineage=rowsOf(facts.lineage,'sssn');
+ const held=[...pointer,...fingerprint,...lineage];
+ if(held.some(row=>!authorized.includes(row[0])))throw invalidProof();
+ if(proof.write==='first_write'&&held.length)throw invalidProof();
+ if(proof.write==='unique_holder'&&(!held.length||held.some(row=>row[0]!==proof.key)))throw invalidProof();
+ const films=proof.films||{};
+ const ids=films.ids;
+ if(!Array.isArray(ids)||!ids.length||ids.length>64||ids.some(id=>!text(id)||!id.startsWith('film:'))||new Set(ids).size!==ids.length||!ids.includes(survivor))throw invalidProof();
+ const present=films.present;
+ if(!Array.isArray(present)||present.some(id=>!ids.includes(id))||new Set(present).size!==present.length||!present.includes(survivor))throw invalidProof();
+ const revisions=rowsOf(films.revisions,'si'),redirects=rowsOf(films.redirects,'ss');
+ if(revisions.some(row=>!ids.includes(row[0]))||redirects.some(row=>!ids.includes(row[0])||row[0]===survivor))throw invalidProof();
+ const claims=proof.claims||{};
+ const pairs=rowsOf(claims.pairs,'ss'),claimRows=rowsOf(claims.rows,'sssbb'),owned=rowsOf(claims.owned,'ssbb');
+ const own=spellingPair(proof.key);
+ if(!claimRows.some(row=>row[0]===survivor&&row[1]===own[0]&&row[2]===own[1]&&row[3]===1&&row[4]===0))throw invalidProof();
+ if(!owned.some(row=>row[0]===own[0]&&row[1]===own[1]&&row[2]===1&&row[3]===0))throw invalidProof();
+ if(authorized.some(spelling=>{const pair=spellingPair(spelling);return !pairs.some(row=>row[0]===pair[0]&&row[1]===pair[1]);}))throw invalidProof();
+ const decisions=proof.decisions||{};
+ if(!Array.isArray(decisions.movies)||decisions.movies.some(movie=>!text(movie)))throw invalidProof();
+ const decisionRows=rowsOf(decisions.rows,'issm');
+ const ratings=proof.ratings||{};
+ if(!Number.isInteger(ratings.generation)||!text(ratings.linkEtag))throw invalidProof();
+ const records=rowsOf(ratings.records,'sn');
+ if(records.some(row=>!FENCE_FACT_KEY.test(row[0])))throw invalidProof();
+ const settlementPairs=rowsOf(ratings.pairs,'ss');
+ const statements=[];
+ // state
+ statements.push(fact("(SELECT COUNT(*) FROM prediction_domain_authority WHERE id=1 AND mode='d1' AND writes='open')=1 AND (SELECT COUNT(*) FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open')=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1",[ratings.generation]));
+ // identity: Films on the way, their revisions and redirects
+ const idList=JSON.stringify(ids);
+ statements.push(fact(SET('film','id IN (SELECT value FROM json_each(?))')+' AND (SELECT COUNT(*) FROM film WHERE id IN (SELECT value FROM json_each(?)) AND id IN (SELECT value FROM json_each(?)))=?',[idList,present.length,idList,JSON.stringify(present),present.length]));
+ statements.push(fact(SET('canonical_revision',"kind='film' AND id IN (SELECT value FROM json_each(?))")+" AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN canonical_revision r ON r.kind='film' AND r.id=json_extract(b.value,'$[0]') AND r.revision=json_extract(b.value,'$[1]'))=?",[idList,revisions.length,JSON.stringify(revisions),revisions.length]));
+ statements.push(fact(SET('film_redirect','from_id IN (SELECT value FROM json_each(?))')+' AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN film_redirect r ON r.from_id=json_extract(b.value,\'$[0]\') AND r.to_film_id=json_extract(b.value,\'$[1]\'))=?',[idList,redirects.length,JSON.stringify(redirects),redirects.length]));
+ // identity: claims by pair (any Film), the Film's own claims of every scheme
+ statements.push(fact("(SELECT COUNT(*) FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]'))=? AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN film_external_id e ON e.scheme=json_extract(b.value,'$[1]') AND e.value=json_extract(b.value,'$[2]') AND e.film_id=json_extract(b.value,'$[0]') AND e.trusted=json_extract(b.value,'$[3]') AND e.conflicting=json_extract(b.value,'$[4]'))=?",[JSON.stringify(pairs),claimRows.length,JSON.stringify(claimRows),claimRows.length]));
+ statements.push(fact("(SELECT COUNT(*) FROM film_external_id WHERE film_id=?)=? AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN film_external_id e ON e.film_id=? AND e.scheme=json_extract(b.value,'$[0]') AND e.value=json_extract(b.value,'$[1]') AND e.trusted=json_extract(b.value,'$[2]') AND e.conflicting=json_extract(b.value,'$[3]'))=?",[survivor,owned.length,JSON.stringify(owned),survivor,owned.length]));
+ // identity: the retirement and restore ledger of every claimed movie
+ statements.push(fact("(SELECT COUNT(*) FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each(?)))=? AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN tmdb_retirement_decision d ON d.seq=json_extract(b.value,'$[0]') AND d.kind=json_extract(b.value,'$[1]') AND d.movie_id=json_extract(b.value,'$[2]') AND d.supersedes_seq IS json_extract(b.value,'$[3]'))=?",[JSON.stringify(decisions.movies),decisionRows.length,JSON.stringify(decisionRows),decisionRows.length]));
+ // facts of every authorized spelling, the selected key included
+ const list=JSON.stringify(authorized);
+ for(const [table,stamp,rows] of [['prediction_pointer','updated_at',pointer],['prediction_fingerprint','generated_at',fingerprint],['prediction_lineage','replaced_at',lineage]]){
+  statements.push(fact("(SELECT COUNT(*) FROM "+table+" WHERE film_id IN (SELECT value FROM json_each(?)))=? AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN "+table+" p ON p.film_id=json_extract(b.value,'$[0]') AND p.r2_key=json_extract(b.value,'$[1]') AND p.content_sha256=json_extract(b.value,'$[2]') AND p."+stamp+" IS json_extract(b.value,'$[3]'))=?",[list,rows.length,JSON.stringify(rows),rows.length]));
+ }
+ // coverage: the link document, every record read, and the claimed settlement
+ statements.push(fact('(SELECT COUNT(*) FROM ratings_document WHERE key=? AND part=0 AND etag=?)=1',[FENCE_LINKS_KEY,ratings.linkEtag]));
+ for(const [factKey,etag] of records){
+  if(etag===null)statements.push(fact('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=0',[FENCE_RECORD_PREFIX+factKey+'.json']));
+  else statements.push(fact('(SELECT COUNT(*) FROM ratings_document WHERE key=? AND part=0 AND etag=?)=1',[FENCE_RECORD_PREFIX+factKey+'.json',etag]));
+ }
+ if(settlementPairs.length){
+  const settlement=ratings.settlement;
+  if(!settlement||typeof settlement!=='object')throw invalidProof();
+  const rows=rowsOf(settlement.claims,'sssbbbb');
+  if(!Array.isArray(settlement.retired)||settlement.retired.some(movie=>!text(movie))||new Set(settlement.retired).size!==settlement.retired.length)throw invalidProof();
+  const movies=settlementPairs.filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]);
+  statements.push(fact("(SELECT COUNT(*) FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]'))=? AND (SELECT COUNT(*) FROM json_each(?) b INNER JOIN film_external_id e ON e.scheme=json_extract(b.value,'$[1]') AND e.value=json_extract(b.value,'$[2]') AND e.film_id=json_extract(b.value,'$[0]') AND e.trusted=json_extract(b.value,'$[3]') AND e.conflicting=json_extract(b.value,'$[4]') AND (SELECT COUNT(*) FROM film_redirect r WHERE r.from_id=e.film_id)>0=json_extract(b.value,'$[5]') AND (SELECT COUNT(*) FROM film f WHERE f.id=e.film_id)>0=json_extract(b.value,'$[6]'))=?",[JSON.stringify(settlementPairs),rows.length,JSON.stringify(rows),rows.length]));
+  const active="SELECT COUNT(DISTINCT d.movie_id) FROM tmdb_retirement_decision d WHERE d.kind='retire' AND d.movie_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=d.seq)";
+  statements.push(fact('('+active+')=? AND ('+active+' AND d.movie_id IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(movies),settlement.retired.length,JSON.stringify(movies),JSON.stringify(settlement.retired),settlement.retired.length]));
+ }
+ return statements;
+}
+// The proof-aware writer. It never returns `handled:false` and never writes the R2 object.
+export async function saveProven(env,key,value,proof){
+ const kind=predictionMutableKey(key);
+ if(kind!=='fingerprint'&&kind!=='predictions')throw invalidProof();
+ const filmId=filmIdFrom(key,kind);
+ const guard=env?.[COMMIT_GUARD];
+ if(!guard||!text(guard.runId)||!Number.isInteger(guard.epoch)||!text(guard.token))throw failed('prediction_domain_guard_required');
+ const statements=commitProofStatements(proof,filmId);
+ const authority=await readPredictionAuthority(env?.DB,env);
+ if(authority.mode!=='d1'||authority.ready!==true||authority.writes!=='open')throw failed('prediction_domain_unavailable');
+ if(kind==='fingerprint')await saveFingerprint(env,filmId,value,authority,statements);
+ else await savePredictions(env,filmId,value,authority,statements);
+ return {handled:true};
 }
 const QUEUE_KEY='enrichment/prediction-queue.json';
 const PROFILE_KEY='enrichment/profile/current.json';
@@ -519,7 +631,7 @@ async function mirror(bucket,key,value,text){
  try{await bucket.put(key,text??JSON.stringify(value),{httpMetadata:{contentType:'application/json'}});}catch{/* the D1 commit stands; the mirror may lag */}
 }
 
-async function saveFingerprint(env,filmId,value,authority){
+async function saveFingerprint(env,filmId,value,authority,fence=[]){
  const hash=value?.fingerprintHash;
  if(typeof hash!=='string'||!hash)throw failed('prediction_domain_body_missing');
  const key=fingerprintKey(filmId,hash);
@@ -532,7 +644,7 @@ async function saveFingerprint(env,filmId,value,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
-  ...proofStatements(env,filmId),
+  ...fence,
   ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',[filmId,hash,features.fingerprintSchemaVersion??0,features.fingerprintPromptVersion,features.generatedAt,features.invalidatedAt,key,digest,JSON.stringify(features)]],
  ]);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/fingerprint.json',value);
@@ -547,7 +659,7 @@ function extraRunPre(env,runId){const extra=env?.[COMMIT_EXTRA];return extra&&ex
 function pointerColumns(record){
  return [record?.tasteProfileVersion??null,record?.tasteProfileHash??null,record?.fingerprintHash??null,record?.fingerprintSchemaVersion??null,record?.predictionPromptVersion??null,typeof record?.predictedRating==='number'?record.predictedRating:null,record?.r2Key,record?.contentSha256,record?.generatedAt||record?.updatedAt||record?.replacedAt||null];
 }
-async function savePredictions(env,filmId,bundle,authority){
+async function savePredictions(env,filmId,bundle,authority,fence=[]){
  const history=Array.isArray(bundle?.history)?bundle.history:[];
  if(history.length>PREDICTION_HISTORY_LIMIT)throw failed('prediction_domain_budget',undefined,'history_limit');
  const records=[...(bundle?.current?[bundle.current]:[]),...history];
@@ -561,7 +673,7 @@ async function savePredictions(env,filmId,bundle,authority){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
-  ...proofStatements(env,filmId),
+  ...fence,
   ['DELETE FROM prediction_pointer WHERE film_id=?',[filmId]],
   ['DELETE FROM prediction_lineage WHERE film_id=?',[filmId]],
  ];
