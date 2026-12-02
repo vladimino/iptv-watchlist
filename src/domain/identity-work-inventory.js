@@ -272,7 +272,9 @@ export function decodeCursor(raw, {key, limit}) {
   if (!object(payload) || payload.v !== 1 || payload.key !== key || payload.limit !== limit || typeof payload.pin !== 'string' || !Number.isInteger(payload.nowMs) || payload.nowMs <= 0 || !IDENTITY_LANES.includes(payload.lane)) return {error: 'stale_cursor'};
   if (payload.lane === 'letterboxd_rated_candidate') {
     if (typeof payload.after !== 'string' || (payload.sha !== null && !HEX64.test(String(payload.sha))) || (payload.etag !== null && typeof payload.etag !== 'string')) return {error: 'stale_cursor'};
-    return {pin: payload.pin, nowMs: payload.nowMs, cursor: {lane: payload.lane, sha: payload.sha, after: payload.after, etag: payload.etag}};
+    // `groupSize` is the one-request hint of the archive evidence continuation (ADR 0234 activation): 1 reads the code at the cursor alone. It is absent or 1, never another value.
+    if (payload.groupSize !== undefined && payload.groupSize !== 1) return {error: 'stale_cursor'};
+    return {pin: payload.pin, nowMs: payload.nowMs, cursor: {lane: payload.lane, sha: payload.sha, after: payload.after, etag: payload.etag, ...(payload.groupSize === 1 ? {groupSize: 1} : {})}};
   }
   // The Watchlist admission ledger is paged by KEYSET over a mutable D1 source: the position is the (first-seen version, lid) of the last row READ, and `gen` is the Watchlist authority generation of the page that minted it
   // (null before the first read), so a cursor never crosses an authority switch.

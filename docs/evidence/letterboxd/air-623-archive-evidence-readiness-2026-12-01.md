@@ -22,7 +22,16 @@ The gate is **BLOCKED**: there is no qualifying live row to confirm or contradic
 
 Budget: 800 D1 queries per read. It is derived from the provider limit, not from the product: D1 allows 1 000 queries per Worker invocation on Workers Paid ([D1 limits](https://developers.cloudflare.com/d1/platform/limits/)); the Workers page lists 10 000 subrequests by default since February 2026 ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/#subrequests), [changelog](https://developers.cloudflare.com/changelog/post/2026-02-11-subrequests-limit/)), and the stricter D1 figure is used. Other limits used: 100 bound parameters per query, 100 KB per statement, 2 MB per row, 50 MB per result.
 
-**Route reserve (200): the candidate lane is measured, the Limbo lanes are not.** `tests/identity-work-route-budget.mjs` runs the real functions of `src/admin/identity-work.js` at marker `d1` against the real Ratings store, the real admission authority and the sqlite D1 stand-in, with an R2 bucket that fails on any call. The candidate lane makes **23 D1 queries**: registry 2, archive list 10, candidate document 10, admissions 1. A request that also reads the Limbo lanes adds the Limbo reads, which are bounded by their own contract (the observation index is documented at about 40 statements) and are **not measured here**. So 200 is a margin over about 23 measured plus about 40 documented queries (about 65), not a proven figure for an all-lane request. The activation change has to measure the full route end to end and may change the reserve.
+**Route reserve (200): the whole route is measured on the real bundle.** `tests/identity-work-route-queries.mjs` runs the production bundle with the harness of the GET side-effect audit at admission marker `d1` against a D1 stand-in with the Ratings domain installed, a page archive of 703 verified candidates and the audit's Limbo world. The route is read only: no D1 or R2 write and no R2 read were seen.
+
+| Request | D1 queries |
+| --- | --- |
+| `type=letterboxd_rated_candidate&archive=<sha>&limit=25` (candidate lane: registry 2, archive list 10, document 10, admissions 1) | 23 |
+| `type=film&limit=25` (Film lane alone) | 3 |
+| `limit=25` (all lanes, the biggest request of the route in this world) | 36 |
+| all lanes with a full Discovery observation index (36 + `ceil(3000 / 80)` = 36 + 38, the 38 derived from `OBSERVATION_INDEX_MAX_ITEMS` and `SHOW_READ_CHUNK` read from the code, not measured) | 74 |
+
+So the worst case of the route is 74 queries against the reserve of 200, and with an evidence read of up to 800 the invocation stays under 1 000 (74 + 800 = 874). The audit world holds no Discovery observations, which is why the last row is derived. 200 remains a margin, not a product limit, and the activation change must repeat the measurement on the wired route. `tests/identity-work-route-budget.mjs` measures the candidate-lane functions alone and agrees (23).
 
 Fixture (offline, `maxBinds` 100): every code has its own surviving Film with its own trusted movie, half of the admissions name a Film that does not exist, every third code has a second live row naming another Film, every fourth code reaches its Film through a redirect. Writes are 0 in every case.
 
@@ -67,20 +76,22 @@ One read that cannot finish is `unreadable` with its reason, the queries spent a
 
 Gate: at least one qualifying live row exists (today 0), marker `d1` open, a verified candidate whose short code carries it.
 
+In place and inert (this change and the two before it): the pure decision, the reader and `evidenceCandidatePage` with bounded continuation, probing and the `retry_alone` contract; the cursor decoder that accepts the optional `groupSize` (absent or exactly 1); the owner page rendering of `coverage.letterboxd_rated_candidate.page.evidence` (incomplete with the blocked code and the retry or final reason, degraded with the unreadable count by reason, stopped by budget), which never reads such a page as an empty queue; the whole-route measurement; the read-only SQL audit of the reader (every statement is a read by the audit's own classifier and touches only `film_identity_evidence`, `film_redirect`, `film` and `film_external_id`).
+
 Minimal diff, `src/admin/identity-work.js`, candidate branch after `candidateRows`:
 
 ```text
 - const served=pageCandidateRows(filterRows(all,query),place.after,limit-rows.length);
-+ const served=await evidenceCandidatePage(env,sha,{rows:all,admissions,query,after:place.after,room:limit-rows.length});
++ const served=await evidenceCandidatePage(env,sha,{rows:all,admissions,query,after:place.after,room:limit-rows.length,groupSize:place.groupSize});
 + page.evidence={...served.evidence,status:served.status,reason:served.reason||null,complete:served.complete};
   rows.push(...served.rows);
 + if(served.status==='incomplete'){if(served.retry)next={lane,sha,after:place.after,etag:read.etag,groupSize:1};break;}   // reported; a retry runs in the NEXT request with the code alone, a final incomplete has no cursor
   if(!served.exhausted){next={lane,sha,after:served.last,etag:read.etag};break;}
 ```
 
-Also in the activation PR: bundle the module like the other scoped sources, expose `page.evidence` under `coverage.letterboxd_rated_candidate.page`, add the new `film_identity_evidence`, `film_redirect` and `film_external_id` `SELECT`s to the GET side-effect baseline and audit, update the route tests, and measure the queries of the whole route. The cursor now names the last short code decided, not only the last served; the document-etag check is unchanged. The owner page must show an `incomplete` page (blocked code, reason) in the page coverage and not as an empty queue; a page with rows or none and a `nextCursor` is already handled. The cursor gains an optional `groupSize` that the route passes to the next page once.
+Still to do in the activation change: bundle the reader like the other scoped sources, pass `place.groupSize` from the decoded cursor, add the three new tables' `SELECT`s to the GET side-effect baseline and audit, extend the route tests, and repeat the whole-route measurement on the wired route. The cursor now names the last short code decided, not only the last served; the document-etag check is unchanged.
 
-Rollback: restore the one replaced line (the admission-only `pageCandidateRows(filterRows(...))`); no ledger, flag, Task or data change is involved.
+Rollback: restore the one replaced line (the admission-only `pageCandidateRows(filterRows(...))`); no ledger, flag, Task or data change is involved. The cursor `groupSize` and the page rendering stay inert without the route change.
 
 Natural readback after the GO and one real qualifying live row: `GET /api/admin/identity-work?type=letterboxd_rated_candidate&archive=<sha>&include=resolved&limit=25`, read only, 0 rows written. Expected: that candidate shows `film.proof` `identity_evidence` or `film_rated_admission` with the same current survivor and movie as the evidence row, `coverage.letterboxd_rated_candidate.page.evidence.unreadable` 0 for the page, and the next pages reach the end of the archive through `nextCursor`.
 

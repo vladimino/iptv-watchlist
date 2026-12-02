@@ -89,6 +89,25 @@ const row = extra => ({key: 'lbc:' + SHA + ':Aa1', type: 'letterboxd_rated_candi
   assert.match(api.iwEmptyText({rows: [], nextCursor: 'c', coverage}), /нажмите «Показать ещё»/);
   assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage}), /Перечисление архивов частичное, поэтому это не означает, что работы нет/);
   assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage}), /пустота не доказана/);
+  // The archive evidence page coverage (ADR 0234). The route does not send it yet; when it does, an incomplete or degraded page never reads as an exhausted scan or an empty queue.
+  const evidenceLane = evidence => ({letterboxd_rated_candidate: {enumeration: {state: 'complete'}, counts: {state: 'absent', byStatus: {pending: 0, admitting: 0, needs_review: 0, verified: 0, removed: 0}}, page: {state: 'read_whole', archiveSha256: SHA, evidence}}});
+  const retry = api.iwCoverageHtml(evidenceLane({status: 'incomplete', reason: 'retry_alone', blocked: 'Aa1<', verified: 0, unreadable: 0, byReason: {}, complete: false}));
+  assert.match(retry, /Проверка evidence не завершена/); assert.match(retry, /Код Aa1&lt; не удалось проверить/); assert.match(retry, /проверить отдельно/); assert.match(retry, /нажмите «Показать ещё»/);
+  assert.match(retry, /не завершённый обход и не пустая очередь/);
+  const final = api.iwCoverageHtml(evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1', verified: 0, unreadable: 0, byReason: {}, complete: false}));
+  assert.match(final, /один код не помещается в бюджет запросов/); assert.doesNotMatch(final, /нажмите «Показать ещё»/);
+  const degraded = api.iwCoverageHtml(evidenceLane({status: 'ok', verified: 50, unreadable: 3, byReason: {evidence_read: 3}, complete: false}));
+  assert.match(degraded, /Evidence прочитан не полностью/); assert.match(degraded, /У 3 из 50 проверенных кандидатов показан вердикт только по admission/); assert.match(degraded, /ошибка чтения хранилища: 3/);
+  const stopped = api.iwCoverageHtml(evidenceLane({status: 'ok', verified: 50, unreadable: 0, byReason: {}, stoppedBy: 'budget', complete: true}));
+  assert.match(stopped, /остановлена по бюджету запросов/); assert.doesNotMatch(stopped, /не завершена|не полностью/);
+  const clean = api.iwCoverageHtml(evidenceLane({status: 'ok', verified: 50, unreadable: 0, byReason: {}, stoppedBy: null, complete: true}));
+  assert.doesNotMatch(clean, /Проверка evidence|Evidence прочитан|остановлена/);
+  assert.doesNotMatch(api.iwCoverageHtml(evidenceLane(undefined)), /Проверка evidence|Evidence прочитан/);
+  assert.match(api.iwVerdict({mode: 'ready', rows: [], nextCursor: null, coverage: evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1'})}), /Покрытие частичное/);
+  assert.match(api.iwVerdict({mode: 'ready', rows: [1], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 1, byReason: {evidence_read: 1}})}), /Покрытие частичное/);
+  assert.doesNotMatch(api.iwVerdict({mode: 'ready', rows: [1], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 0, byReason: {}})}), /Покрытие частичное/);
+  assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage: evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1'})}), /Проверка evidence не завершена или прочитана не полностью, пустота не доказана/);
+  assert.doesNotMatch(api.iwEmptyText({rows: [], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 0, byReason: {}})}), /Проверка evidence/);
   assert.match(api.iwErrorText('storage_unavailable'), /Хранилище сейчас недоступно/); assert.match(api.iwErrorText('weird<'), /weird&lt;/);
 }
 // client: params, pin only with a cursor, stale and error mapping, no write

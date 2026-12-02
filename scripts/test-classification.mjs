@@ -1438,6 +1438,9 @@ export const FILES={
  "identity-work-route-budget.mjs": {
   "suite": "core"
  },
+ "identity-work-route-queries.mjs": {
+  "suite": "core"
+ },
  "identity-work-inventory.mjs": {
   "suite": "core"
  },
