@@ -21,6 +21,12 @@
 // key): an id that is not the Film's work key is refused as `not_work_key`, never rerouted onto the work key; its work reappears on the work key at the next rebuild. A qualified plan is not the
 // pending set: currentness, `requiredWork`, same-key retry state and recovery are decided later, by the rebuild composition, from `plans`.
 //
+// REQUEST MODE AND THE REPRESENTATIVE. The persisted requests are NOT the admitted candidates: a stale queue, manifest or stage can name any spelling, in any order, alone or in a subset. So request mode
+// never derives the no-holder representative from the requests. It takes `admitted`, the candidates of the CURRENT admission (the same list `rebuild` receives, from the same admission path), and applies
+// the rebuild rule to them. A request is accepted only if it IS the work key that rule gives. Without `admitted` a request for a Film that has no holder is refused as `representative_unavailable`
+// (fail closed until the rebuild composition supplies the evidence); a Film with exactly one holder needs no representative, its work key is the holder and the order of the requests does not matter. A Film
+// with no spelling in `admitted` is refused as `not_admitted`. The planner never copies the admission rule and never infers the representative from the stored list.
+//
 // `retries` is {spelling: record} (a Map or a plain object) as S1 reads it; the records of other spellings of the Film defer it, the work key's own record is not decided here.
 
 import {readPredictionIdentityObservations} from './prediction-identity-reader.js';
@@ -79,12 +85,16 @@ const observationOf=item=>JSON.stringify([[...(item.authorized||[])].sort(),item
  * `results`: one entry per distinct candidate id in the order given: {queueId, filmId, action:'work'|'defer'|'collapsed', workKey, reason, layer, ...}.
  * `plans`: one entry per canonical Film that is work: {filmId, workKey, queueIds, reason, basis, identity, coverage}, the evidence a later proof is built from.
  */
-export async function planPredictionWork(env,queueIds,{retries=null,now=Date.now(),retryBudget=10,mode='rebuild',readers={}}={}){
+export async function planPredictionWork(env,queueIds,{retries=null,now=Date.now(),retryBudget=10,mode='rebuild',admitted=null,readers={}}={}){
  // `readers` lets a test hand the planner tampered or synthetic reader results; production callers never pass it and get the delivered readers.
  const readIdentity=readers.identity||readPredictionIdentityObservations,readCoverage=readers.coverage||readPredictionCoverage;
- const ids=[...new Set((Array.isArray(queueIds)?queueIds:[]).filter(id=>typeof id==='string'&&id))];
- if(!ids.length)return {results:[],plans:[],evidence:{identity:null,coverage:null,films:0,queueIds:0,carriers:0}};
+ const asked=[...new Set((Array.isArray(queueIds)?queueIds:[]).filter(id=>typeof id==='string'&&id))];
  const request=mode==='request';
+ // In request mode the current admission is read together with the requests, so a Film's spellings are grouped by one proof. The admission order comes first; it decides the representative.
+ const admission=request&&Array.isArray(admitted)?[...new Set(admitted.filter(id=>typeof id==='string'&&id))]:null;
+ const admittedSet=new Set(admission||[]);
+ const ids=request&&admission?[...new Set([...admission,...asked])]:asked;
+ if(!asked.length)return {results:[],plans:[],evidence:{identity:null,coverage:null,films:0,queueIds:0,carriers:0}};
  const identity=await readIdentity(env,ids);
  const found=new Map();
  for(let at=0;at<ids.length;at++)found.set(ids[at],identity.results[at]);
@@ -121,6 +131,17 @@ export async function planPredictionWork(env,queueIds,{retries=null,now=Date.now
    continue;
   }
   const holder=first.representative??null;
+  if(request){
+   // The no-holder representative comes from the CURRENT admission, never from the stored requests. A Film with no holder and no admission evidence is refused, a Film that the current admission does
+   // not contain is refused, and a Film with exactly one holder needs neither: its work key is the holder, whatever the order or the subset of the requests.
+   const eligible=admission?members.filter(id=>admittedSet.has(id)):members;
+   if(admission&&!eligible.length){films.set(filmId,{members,refusal:{reason:'not_admitted',layer:'work_key'}});continue;}
+   if(!admission&&holder===null){films.set(filmId,{members,refusal:{reason:'representative_unavailable',layer:'work_key'}});continue;}
+   const carrier=holder&&eligible.includes(holder)?holder:eligible[0];
+   films.set(filmId,{members,carrier});
+   carriers.push(found.get(carrier));
+   continue;
+  }
   const carrier=holder&&members.includes(holder)?holder:members[0];
   films.set(filmId,{members,carrier});
   carriers.push(found.get(carrier));
@@ -140,7 +161,8 @@ export async function planPredictionWork(env,queueIds,{retries=null,now=Date.now
   if(decision.action==='work')plans.push({filmId,workKey:decision.workKey,queueIds:film.members,reason:decision.reason,basis:cover?.basis??null,identity:item,coverage:cover});
  }
 
- const results=ids.map(id=>{
+ // Only the ids that were asked about are answered; in request mode the admission was read for the representative and is not echoed.
+ const results=asked.map(id=>{
   const item=found.get(id);
   if(item?.status!=='ready'||typeof item.filmId!=='string'){
    // An identity defer is typed and visible; a multi-holder Film also shows what it holds.
@@ -161,6 +183,6 @@ export async function planPredictionWork(env,queueIds,{retries=null,now=Date.now
   return {queueId:id,filmId:item.filmId,action:'collapsed',workKey:null,reason:'same_film',layer:'work_key',collapsedInto:decision.workKey,members:members.length};
  });
  // In request mode a plan exists only for a Film whose stored request named its work key: `plans` is never a way to route a wrong-key request onto the work key.
- const accepted=request?plans.filter(plan=>plan.queueIds.includes(plan.workKey)&&ids.includes(plan.workKey)):plans;
- return {results,plans:accepted,evidence:{identity:identity.evidence,coverage:coverage.evidence,films:groups.size,queueIds:ids.length,carriers:carriers.length,coverageInputs:coverage.results.length}};
+ const accepted=request?plans.filter(plan=>asked.includes(plan.workKey)):plans;
+ return {results,plans:accepted,evidence:{identity:identity.evidence,coverage:coverage.evidence,films:groups.size,queueIds:asked.length,admitted:admission?admission.length:null,carriers:carriers.length,coverageInputs:coverage.results.length}};
 }

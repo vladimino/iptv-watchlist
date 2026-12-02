@@ -47,7 +47,7 @@ const lineage=(file,spelling,hash,at=AT)=>sqlite(file,`INSERT INTO prediction_li
 const fingerprintRow=spelling=>`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,r2_key,content_sha256,features_json) VALUES (${q(spelling)},'h',1,1,${q(AT)},'k','s','{}')`;
 const lineageRow=spelling=>`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES (${q(spelling)},${q(AT)},'k','s','{}')`;
 const envOf=(file,bodies=new Map(),onQuery=null)=>({DB:d1Standin(file,{onQuery}),BUCKET:{async get(key){const text=bodies.get(key);return text==null?null:{text:async()=>text};}}});
-const plan=(file,ids,{bodies=new Map(),retries=null,now=Date.now(),onQuery=null,mode='rebuild'}={})=>planPredictionWork(envOf(file,bodies,onQuery),ids,{retries,now,mode});
+const plan=(file,ids,{bodies=new Map(),retries=null,now=Date.now(),onQuery=null,mode='rebuild',admitted=null}={})=>planPredictionWork(envOf(file,bodies,onQuery),ids,{retries,now,mode,admitted});
 const one=(answer,id)=>answer.results.find(entry=>entry.queueId===id);
 
 // The Outbreak-type lead: LID 21io and tmdb_6950 are one Film. D6-A (an empty link index) unless a scenario says otherwise.
@@ -253,20 +253,65 @@ for(const [label,insert] of [['fingerprint-only',fingerprintRow('tmdb_6950')],['
  assert.equal(await comparison(null),'unknown','no bags at all');
 }
 
-// 9. Persisted requests (mode `request`): a request that is not the Film's work key is refused as `not_work_key`, never rerouted. The work key itself is accepted.
+// 9. Persisted requests (mode `request`). The stored requests are NOT the admitted candidates: a stale queue, manifest or stage can name any spelling, alone, reversed or in a subset. The no-holder
+// representative therefore comes from `admitted`, the candidates of the CURRENT admission, and never from the stored list; a request is accepted only if it IS the work key; and without admission
+// evidence a request for a Film with no holder is refused. A Film with exactly one holder needs no representative.
 {
- const bodies=new Map(),file=blank();outbreak(file);pointer(file,'tmdb_6950',bodies);
- const wrong=await plan(file,['21io'],{bodies,mode:'request'});
- assert.deepEqual(wrong.results.map(r=>[r.queueId,r.action,r.reason,r.workKey]),[['21io','defer','not_work_key','tmdb_6950']],'the stored request names the lid, the work key is tmdb_6950');
- assert.equal(wrong.plans.length,0,'a wrong-key request is not work');
- const right=await plan(file,['tmdb_6950'],{bodies,mode:'request'});
- assert.deepEqual(right.results.map(r=>[r.action,r.workKey,r.reason]),[['work','tmdb_6950','unique_holder']]);
+ const accepted=answer=>answer.results.filter(r=>r.action==='work').map(r=>r.queueId);
+ const reasons=answer=>Object.fromEntries(answer.results.map(r=>[r.queueId,r.reason]));
+ // A unique holder: the work key is the holder, whatever the order, the subset or the admission evidence.
+ const bodies=new Map(),holder=blank();outbreak(holder);pointer(holder,'tmdb_6950',bodies);
+ for(const ids of [['21io'],['tmdb_6950'],['21io','tmdb_6950'],['tmdb_6950','21io']]){
+  for(const admitted of [null,['21io'],['tmdb_6950'],['21io','tmdb_6950'],['tmdb_6950','21io']]){
+   const answer=await plan(holder,ids,{bodies,mode:'request',admitted});
+   assert.deepEqual(accepted(answer),ids.includes('tmdb_6950')?['tmdb_6950']:[],'holder, requests '+ids+' admitted '+admitted);
+   if(ids.includes('21io'))assert.deepEqual([reasons(answer)['21io'],answer.results.find(r=>r.queueId==='21io').workKey],['not_work_key','tmdb_6950'],'the other spelling is refused, never rerouted');
+   assert.equal(answer.plans.length,ids.includes('tmdb_6950')?1:0,'holder plans, requests '+ids);
+  }
+ }
+ // No holder. The current admission is ['21io','tmdb_6950'], so the rebuild picks 21io.
  const none=blank();outbreak(none);
- const empty=await plan(none,['21io','tmdb_6950'],{mode:'request'});
- assert.deepEqual(empty.results.map(r=>[r.queueId,r.action,r.reason]),[['21io','work','d6a_first'],['tmdb_6950','defer','not_work_key']],'with no holder only the representative is a valid request; the other spelling is not queued');
- // Typed deferrals are unchanged in request mode and nothing is rerouted.
+ const rebuild=await plan(none,['21io','tmdb_6950']);
+ assert.equal(rebuild.plans[0].workKey,'21io');
+ const admitted=['21io','tmdb_6950'];
+ // the reproduction of the review: the other spelling ALONE is not made the work key by appearing alone
+ const alone=await plan(none,['tmdb_6950'],{mode:'request',admitted});
+ assert.deepEqual(alone.results.map(r=>[r.queueId,r.action,r.reason,r.workKey]),[['tmdb_6950','defer','not_work_key','21io']]);
+ assert.equal(alone.plans.length,0,'a stale non-representative request yields no plan');
+ for(const ids of [['21io'],['21io','tmdb_6950'],['tmdb_6950','21io']]){
+  const answer=await plan(none,ids,{mode:'request',admitted});
+  assert.deepEqual(accepted(answer),['21io'],'only the representative is accepted, requests '+ids);
+  assert.equal(answer.plans.length,1);assert.equal(answer.plans[0].workKey,rebuild.plans[0].workKey,'the request path agrees with the rebuild');
+  if(ids.includes('tmdb_6950'))assert.equal(reasons(answer).tmdb_6950,'not_work_key');
+ }
+ // the current admission decides: reversing it changes the representative, the stored order does not
+ const reversed=await plan(none,['21io','tmdb_6950'],{mode:'request',admitted:['tmdb_6950','21io']});
+ assert.deepEqual(accepted(reversed),['tmdb_6950']);assert.equal(reasons(reversed)['21io'],'not_work_key');
+ const rebuildReversed=await plan(none,['tmdb_6950','21io']);
+ assert.equal(rebuildReversed.plans[0].workKey,'tmdb_6950','the rebuild on the reversed admission agrees');
+ // admitted holds a subset of the Film's spellings: only that spelling can be the representative
+ assert.deepEqual(accepted(await plan(none,['21io','tmdb_6950'],{mode:'request',admitted:['tmdb_6950']})),['tmdb_6950']);
+ // no admission evidence: every request for a Film with no holder is refused, even the right one
+ for(const ids of [['21io'],['tmdb_6950'],['21io','tmdb_6950'],['tmdb_6950','21io']]){
+  const answer=await plan(none,ids,{mode:'request'});
+  assert.deepEqual(answer.results.map(r=>[r.action,r.reason,r.layer]),ids.map(()=>['defer','representative_unavailable','work_key']),'no admission evidence, requests '+ids);
+  assert.equal(answer.plans.length,0);
+ }
+ assert.equal((await plan(none,['21io'],{mode:'request',admitted:undefined})).results[0].reason,'representative_unavailable','an undefined admission is no evidence');
+ assert.equal((await plan(none,['21io'],{mode:'request',admitted:'21io'})).results[0].reason,'representative_unavailable','an admission that is not a list is no evidence');
+ // a Film the current admission does not contain is not admitted, holder or not
+ for(const admittedList of [[],['zzzz']]){
+  assert.deepEqual((await plan(none,['21io'],{mode:'request',admitted:admittedList})).results.map(r=>[r.action,r.reason]),[['defer','not_admitted']],'no spelling in the admission '+JSON.stringify(admittedList));
+  assert.deepEqual((await plan(holder,['tmdb_6950'],{bodies,mode:'request',admitted:admittedList})).results.map(r=>[r.action,r.reason]),[['defer','not_admitted']]);
+ }
+ // the selected no-holder key is an authorized spelling of the Film (S1 refuses anything else)
+ assert.ok(rebuild.plans[0].identity.authorized.includes(rebuild.plans[0].workKey));
+ // Known moved, conflicting and unproven deferrals are unchanged in request mode, and nothing is rerouted.
  const multi=blank(),multiBodies=new Map();outbreak(multi);pointer(multi,'21io',multiBodies);pointer(multi,'tmdb_6950',multiBodies);
- assert.equal((await plan(multi,['21io'],{bodies:multiBodies,mode:'request'})).results[0].reason,'multi_holder');
+ assert.equal((await plan(multi,['21io'],{bodies:multiBodies,mode:'request',admitted:['21io']})).results[0].reason,'multi_holder');
+ const partial=blank();film(partial,'film:outbreak',[['letterboxd','21io'],['tmdb','6950']]);
+ putDocument(partial,'letterboxd/facts/links.json',{'letterboxd:21io':'fact-a'});putRecord(partial,'fact-a',{letterboxd:'21io'});
+ assert.equal((await plan(partial,['21io'],{mode:'request',admitted:['21io']})).results[0].reason,'coverage_partial');
 }
 
 // 10. The input contract: the candidates are those the queue already admits, in its admission order, and for a Film with no holder the work key is the first spelling the queue admits. The ACTUAL
