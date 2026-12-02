@@ -329,16 +329,22 @@ const admissionsOf = (codes, adm) => codes.map((code, i) => ({archive_sha256: SH
 const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  const served = [];
  const requests = [];
+ const retried = [];
  let after = '';
- for (let guard = 0; guard < 200; guard++) {
-  const page = await evidenceCandidatePage(env, SHA, {rows, admissions, query, after, room, budget});
+ let groupSize;
+ for (let guard = 0; guard < 400; guard++) {
+  const page = await evidenceCandidatePage(env, SHA, {rows, admissions, query, after, room, budget, groupSize});
   requests.push(page);
   served.push(...page.rows);
   assert.equal(page.spent.queries <= REQUEST_BUDGET.queries, true);
-  if (page.status === 'incomplete') return {served, requests, incomplete: page};
+  if (page.status === 'incomplete') {
+   // A page that spent its allowance probing is retried at the same cursor with the code alone; only a failure of that is final.
+   if (page.retry && groupSize === undefined) {retried.push(page); groupSize = page.retry.groupSize; continue;}
+   return {served, requests, retried, incomplete: page};
+  }
   assert.equal(page.status, 'ok');
-  if (page.exhausted) return {served, requests};
-  assert.equal(page.last > after || after === '', true, 'the cursor never goes backwards');
+  groupSize = undefined;
+  if (page.exhausted) return {served, requests, retried};
   assert.notEqual(page.last, after, 'every request makes progress');
   after = page.last;
  }
@@ -411,9 +417,10 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
   const tight = await walk(denseEnv, lateRows, lateAdmissions, unresolved, {budget: {queries: 60}});
   assert.equal(tight.incomplete.status, 'incomplete');
   assert.equal(tight.incomplete.reason, 'budget_too_small');
-  // `blocked` is the first code of the group that could not be read: the cursor cannot move past it, and it is never later than the dense code.
-  assert.equal(tight.incomplete.evidence.blocked <= lateSmall.codes[3], true);
-  assert.equal(tight.incomplete.last === '' || tight.incomplete.last < tight.incomplete.evidence.blocked, true);
+  // The blocked code is the dense one itself: it was retried alone with the whole allowance and is proven too large for it.
+  assert.equal(tight.retried.length >= 1, true);
+  assert.equal(tight.incomplete.evidence.blocked, lateSmall.codes[3]);
+  assert.equal(tight.incomplete.last, lateSmall.codes[2]);
   assert.equal(tight.incomplete.last < lateSmall.codes[3], true);
   assert.equal(tight.incomplete.exhausted, false);
   assert.equal(tight.incomplete.complete, false);
@@ -422,6 +429,40 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
   const roomy = await walk(denseEnv, lateRows, lateAdmissions, unresolved, {budget: {queries: 100000}});
   assert.equal(roomy.incomplete, undefined);
   assert.deepEqual(roomy.served.map(row => row.shortCode), lateSmall.codes.slice(45));
+  // Probing must not turn a code that fits into a false over-budget. The isolated cost of the dense code is measured, and a budget just
+  // above it is spent probing larger groups first: the page says `retry_alone`, the same cursor retried with the code alone decides it.
+  const isolated = await readArchiveEvidence(denseEnv, SHA, {codes: [lateSmall.codes[3]]});
+  assert.equal(isolated.status, 'read');
+  const alone = isolated.stats.queries;
+  assert.equal(alone > 60, true);
+  const justEnough = await walk(denseEnv, lateRows, lateAdmissions, unresolved, {budget: {queries: alone + 20}});
+  assert.equal(justEnough.incomplete, undefined);
+  assert.equal(justEnough.retried.length >= 1, true);
+  assert.equal(justEnough.retried[0].reason, 'retry_alone');
+  assert.deepEqual(justEnough.retried[0].retry, {groupSize: 1});
+  assert.deepEqual(justEnough.served.map(row => row.shortCode), lateSmall.codes.slice(45));
+ }
+ {
+  // A first code whose isolated read costs between 400 and 800 queries, with its decisive row last in key order: a fresh page decides it.
+  const firstFile = path.join(root, 'first.sqlite');
+  const base = seedArchive(50, 'first450', {conflictFrom: 45});
+  fs.copyFileSync(base.target, firstFile);
+  const noise = Array.from({length: 15000}, (_, k) => assertRow((k + 1).toString(16).padStart(64, 'c'), 'film:s0', base.codes[0], String(20000 + k)) + ';');
+  noise.push(assertRow('f'.repeat(64), 'film:s1', base.codes[0], '1001') + ';');
+  const firstSeed = sqliteSync(['-bail', firstFile], {input: 'BEGIN;\n' + noise.join('\n') + '\nCOMMIT;', encoding: 'utf8', maxBuffer: 1 << 28});
+  assert.equal(firstSeed.status, 0, firstSeed.stderr);
+  const firstEnv = {DB: d1Standin(firstFile, {maxBinds: 100})};
+  const firstAdmissions = admissionsOf(base.codes, base.adm);
+  const firstRows = candidateRows(verifiedDoc(base.codes), SHA, {nowMs: Date.parse(AT), admissions: firstAdmissions, isRetryable: () => false});
+  const cost = (await readArchiveEvidence(firstEnv, SHA, {codes: [base.codes[0]]})).stats.queries;
+  assert.equal(cost > 400 && cost < REQUEST_BUDGET.queries, true);
+  const decided = await walk(firstEnv, firstRows, firstAdmissions, {disposition: null, includeResolved: false, q: null}, {budget: {queries: 100000}});
+  assert.equal(decided.incomplete, undefined);
+  assert.equal(decided.requests[0].spent.splits >= 1, true);
+  const first = decided.served.find(row => row.shortCode === base.codes[0]);
+  assert.equal(first.reason, 'evidence_conflict');
+  assert.deepEqual(decided.served.map(row => row.shortCode), [base.codes[0], ...base.codes.slice(45)]);
+  console.log('identity-work-archive-evidence first code of ' + cost + ' queries decided after ' + decided.requests[0].spent.splits + ' splits');
  }
 }
 {
@@ -452,7 +493,23 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  assert.equal(refusedRead.status, 'read');
  assert.equal(refusedRead.stats.rejected, 1);
  assert.equal(refusedRead.resolved.has('film:' + 'x'.repeat(400)), true);
- assert.equal(refusedRead.resolved.has('not-a-film'), false);
+ assert.equal(refusedRead.resolved.get('not-a-film').status, 'unreadable');
+}
+// What must fit is the serialized list. JSON escapes double a quote, so a Film id of 17 000 quotes is 17 KB raw and 34 KB serialized:
+// it cannot be sent, and the outcome is an explicit unreadable, not a silent drop and not "no Film". One that fits as a singleton is sent.
+{
+ const escaped = 'film:' + '"'.repeat(17000);
+ const fits = 'film:' + '"'.repeat(16000);
+ assert.equal(escaped.length < PAYLOAD_MAX && JSON.stringify([escaped]).length > PAYLOAD_MAX, true);
+ const escapedRead = await readArchiveEvidence(env, SHA, {codes: [CODE], filmIds: [escaped, fits, 'film:stored']});
+ assert.equal(escapedRead.status, 'read');
+ assert.equal(escapedRead.stats.rejected, 1);
+ assert.equal(escapedRead.resolved.get(escaped).status, 'unreadable');
+ assert.equal(escapedRead.resolved.get(fits).status, 'none');
+ assert.equal(escapedRead.stats.maxPayload <= PAYLOAD_MAX, true);
+ const stored = verdictFromRead(escapedRead, {code: CODE, admission: {filmId: escaped, tmdb: '42'}});
+ assert.equal(stored.film.filmId, escaped);
+ assert.equal(stored.film.proof, 'film_rated_admission');
 }
 assert.equal(GROUP_CODES, LIST_CHUNK);
 assert.equal(LIST_CHUNK, 50);

@@ -36,7 +36,7 @@ The worst case per read is one live and one reconstruction query per 50 codes, o
 
 ## Bounded continuation (inert, not wired)
 
-`evidenceCandidatePage` walks the candidate rows in short-code order after the cursor and reads the evidence of the verified ones in groups sized to the budget that is left, only as far as the page needs it. A full page stops reading. A group denser than its estimate is halved and read again, so it is reduced and never skipped. A spent budget stops the page before the group it could not read, and the cursor is the last code **decided**, so the next request continues there. A group that was never read is never passed: when nothing can be decided at all the result is `incomplete`, names the blocked code, keeps the cursor and is not an exhausted scan. The filter is applied per decided row, so a regression hidden by the admission-only filter reaches the page. No archive is unreadable because of its size and there is no permanent ceiling.
+`evidenceCandidatePage` walks the candidate rows in short-code order after the cursor and reads the evidence of the verified ones in groups sized to the budget that is left, only as far as the page needs it. A full page stops reading. A group denser than its estimate is halved and read again, so it is reduced and never skipped; a speculative attempt spends at most 4 times its estimate, so probing is cheap and the rest of the request is left for a single code. A spent budget stops the page before the group it could not read, and the cursor is the last code **decided**, so the next request continues there. A group that was never read is never passed: when nothing can be decided at all the result is `incomplete`, names the blocked code, keeps the cursor and is not an exhausted scan. `retry_alone` (part of the allowance went to probing, so nothing is proven) is retried at the same cursor with `groupSize: 1`; only `code_over_budget` / `budget_too_small` (failed alone with the whole allowance) is final. The filter is applied per decided row, so a regression hidden by the admission-only filter reaches the page. No archive is unreadable because of its size and there is no permanent ceiling.
 
 | Case | Result |
 | --- | --- |
@@ -44,12 +44,15 @@ The worst case per read is one live and one reconstruction query per 50 codes, o
 | First page of 25 rows | one group, far below the budget |
 | 11 096 verified codes (a 2 MiB document) with the only conflicts at the end of the order, default filter | 3 requests, queries 798 + 535 + 5, each within the budget, 0 unreadable, all 30 conflicts delivered in order, 0 rows written |
 | 50 verified codes, five conflicts at positions 45 to 49, unresolved filter, budget 6 (a 50-code group needs 7 by estimate) | the group is reduced to 25, the first request stops with the cursor on the 25th code, the next one reads the rest; all five conflicts are delivered, 0 unreadable |
-| Same archive with 3 000 live rows on the 4th code, caller budget 60 | `incomplete` / `budget_too_small`, `blocked` is not later than that code, the cursor stays before it, nothing after it is served |
+| Same archive with 3 000 live rows on the 4th code, caller budget 60 | the page says `retry_alone`, the retry alone also fails, so `incomplete` / `budget_too_small`; `blocked` is exactly that code, the cursor stays on the code before it, nothing after it is served |
+| Same dense code, budget just above its isolated cost | the first page spends part of it probing and says `retry_alone`; the same cursor retried with `groupSize: 1` decides it, all late conflicts arrive, nothing is final-incomplete |
+| First code whose isolated read costs 446 queries (15 001 live rows, its decisive conflicting row last in key order), default allowance | a fresh page decides it after 5 splits; it is delivered as `evidence_conflict` under the unresolved filter, followed by the late conflicts |
 | Same dense archive with the whole allowance | decided completely, the late conflicts arrive |
 | Budget of 1 query | `incomplete` / `budget_too_small`, cursor unchanged, no rows, `complete: false` |
 | Storage error | each group keeps its admission-only verdict, `evidence.unreadable` equals `evidence.verified`, `byReason.evidence_read`, `complete: false` |
 | Caller asks for more than the allowance, or a budget that is not a positive integer | clamped to 800, or `budget_invalid` |
-| 40 valid codes of 290 four-byte characters (46 KB of list) | split into more lists by UTF-8 size, none rejected, largest list under 32 KiB |
+| 40 valid codes of 290 four-byte characters (46 KB of list) | split into more lists by serialized size, none rejected, largest list under 32 KiB |
+| A Film id of 17 000 quotes (17 KB raw, 34 KB serialized), and one of 16 000 quotes | the first cannot fit one list: explicit `unreadable`, counted in `stats.rejected`, a stored admission is kept; the second is sent as a singleton list under 32 KiB |
 | A code of 301 characters, a Film id without the `film:` prefix | refused and counted in `stats.rejected` (`invalid_value` for the code); a valid 405-character Film id is kept |
 
 Validation follows the schema and not an arbitrary cap: a stored short code is 1 to 300 characters (migration 0041), a Film id is `film:` plus a suffix (`film.id CHECK LIKE 'film:%'`, evidence `film_id` 6 to 300 characters), an evidence key is exactly 64 hex characters.
@@ -71,14 +74,14 @@ Minimal diff, `src/admin/identity-work.js`, candidate branch after `candidateRow
 + const served=await evidenceCandidatePage(env,sha,{rows:all,admissions,query,after:place.after,room:limit-rows.length});
 + page.evidence={...served.evidence,status:served.status,reason:served.reason||null,complete:served.complete};
   rows.push(...served.rows);
-+ if(served.status==='incomplete')break;   // reported, no cursor: never a loop and never an exhausted scan
++ if(served.status==='incomplete'){if(served.retry)next={lane,sha,after:place.after,etag:read.etag,groupSize:1};break;}   // reported; a retry runs in the NEXT request with the code alone, a final incomplete has no cursor
   if(!served.exhausted){next={lane,sha,after:served.last,etag:read.etag};break;}
 ```
 
-Also in the activation PR: bundle the module like the other scoped sources, expose `page.evidence` under `coverage.letterboxd_rated_candidate.page`, add the new `film_identity_evidence`, `film_redirect` and `film_external_id` `SELECT`s to the GET side-effect baseline and audit, update the route tests, and measure the queries of the whole route. The cursor now names the last short code decided, not only the last served; the document-etag check is unchanged. The owner page must show an `incomplete` page (blocked code, reason) in the page coverage and not as an empty queue; a page with rows or none and a `nextCursor` is already handled.
+Also in the activation PR: bundle the module like the other scoped sources, expose `page.evidence` under `coverage.letterboxd_rated_candidate.page`, add the new `film_identity_evidence`, `film_redirect` and `film_external_id` `SELECT`s to the GET side-effect baseline and audit, update the route tests, and measure the queries of the whole route. The cursor now names the last short code decided, not only the last served; the document-etag check is unchanged. The owner page must show an `incomplete` page (blocked code, reason) in the page coverage and not as an empty queue; a page with rows or none and a `nextCursor` is already handled. The cursor gains an optional `groupSize` that the route passes to the next page once.
 
 Rollback: restore the one replaced line (the admission-only `pageCandidateRows(filterRows(...))`); no ledger, flag, Task or data change is involved.
 
 Natural readback after the GO and one real qualifying live row: `GET /api/admin/identity-work?type=letterboxd_rated_candidate&archive=<sha>&include=resolved&limit=25`, read only, 0 rows written. Expected: that candidate shows `film.proof` `identity_evidence` or `film_rated_admission` with the same current survivor and movie as the evidence row, `coverage.letterboxd_rated_candidate.page.evidence.unreadable` 0 for the page, and the next pages reach the end of the archive through `nextCursor`.
 
-Byte accounting uses the UTF-8 size of each element and list.
+Size accounting uses the exact serialized JSON of each list.
