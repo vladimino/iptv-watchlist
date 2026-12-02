@@ -29,8 +29,8 @@ const ctx = {
 };
 let renders = 0;
 vm.createContext(ctx);
-vm.runInContext(production + '\n' + block + '\nthis.api={loadEvents,toastQueue,toastActive,eventToastDetail,pending:()=>[...toastPending],seen:toastSeen};', ctx);
-const {loadEvents, toastQueue, toastActive, eventToastDetail, seen} = ctx.api;
+vm.runInContext(production + '\n' + block + '\nthis.api={loadEvents,toastQueue,toastActive,eventToastDetail,pending:()=>[...toastPending],gaps:toastPending,seen:toastSeen,watermark:()=>toastSeq,ready:()=>toastSeqReady};', ctx);
+const {loadEvents, toastQueue, toastActive, eventToastDetail, seen, watermark, ready} = ctx.api;
 const pending = () => Array.from(ctx.api.pending());
 const advance = ms => {now += ms; for (const [id, t] of [...timers]) if (t.at <= now) {timers.delete(id); t.f();}};
 const ev = (id, at, type = 'epg', extra = {}) => ({id, at: new Date(at).toISOString(), type, ...extra});
@@ -246,4 +246,62 @@ advance(10000);
 const before = renders;
 script = [{events: 'nope'}]; assert.equal(await loadEvents(false, {quiet: true}), false);
 assert.equal(renders, before);
+
+// AIR-717: seq baseline does not announce the archive. A later head reads ?after and stops on a hole.
+{
+  const indexed = (id, seq, at) => ev(id, at, 'epg', {seq, occurredAt: new Date(at - 3600000).toISOString()});
+  requests.length = 0;
+  assert.equal(await refresh({events: [indexed('s2', 2, 300000), indexed('s1', 1, 200000), ev('e', 10000)], cursor: 'm', head: {seq: 2}}), true);
+  assert.equal(ready(), true); assert.equal(watermark(), 2);
+  assert.equal(region.children.length, 0, 'indexed archive is not toasted at baseline');
+  assert.equal(requests.length, 1);
+  const burst = Array.from({length: 20}, (_, i) => indexed('pub' + (i + 3), i + 3, 400000 + i));
+  requests.length = 0;
+  // An indexed-only first page says nothing about the legacy rows below it: the cursor page is read down to the seen legacy boundary `e`.
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: burst, head: {seq: 25}}, {events: [], head: {seq: 25}, incomplete: true}];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.ok(requests.some(url => url === '/api/events?after=2'));
+  assert.equal(watermark(), 22, 'watermark stops at the last contiguous row before the hole');
+  assert.equal(toastQueue.length + region.children.length, 20);
+  advance(10000); advance(10000); advance(10000); advance(10000); advance(10000);
+  requests.length = 0;
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
+  await loadEvents(false, {quiet: true});
+  assert.ok(requests.includes('/api/events?after=22'));
+  assert.equal(watermark(), 24);
+  assert.ok(seen.has('hole') && seen.has('s2'));
+  const labelsNow = labels().join(' ');
+  assert.match(labelsNow, /Обновлён EPG/);
+  advance(10000);
+}
+
+// A legacy row beside an active index still uses the id boundary and does not move the seq watermark.
+{
+  toastQueue.length = 0;
+  const mark = watermark();
+  script = [{events: [ev('leg', 600000), ev('leg2', 610000), ev('s2', 300000, 'epg', {seq: 2})], cursor: null, head: {seq: mark}}];
+  await loadEvents(false, {quiet: true});
+  assert.equal(watermark(), mark);
+  assert.equal(region.children.length, 2);
+  advance(10000);
+}
+
+// Opaque cursor 400 drops the merged cursor and toastPending, then reloads the first page once.
+{
+  ctx.eventCursor = 'legacy-bucket'; ctx.loadedEvents.clear(); ctx.loadedEvents.set('old', ev('old', 1));
+  requests.length = 0;
+  script = [{ok: false, status: 400}, {events: [ev('fresh', 700000)], cursor: null, head: {seq: watermark()}}];
+  ctx.fetch = ctx.fetch;
+  const orig = ctx.fetch;
+  ctx.fetch = async url => {requests.push(url); const next = script.shift(); if (!next || next === 'fail') return {ok: false, status: 500}; if (next.ok === false) return {ok: false, status: next.status || 500}; return {ok: true, status: 200, json: async () => next};};
+  assert.equal(await loadEvents(true, {quiet: true}), true);
+  assert.equal(ctx.eventCursor, null);
+  assert.deepEqual(pending(), []);
+  assert.ok(ctx.loadedEvents.has('fresh'));
+  assert.ok(!ctx.loadedEvents.has('old'), 'a failed cursor does not keep the old page once the new first page is proven');
+  assert.deepEqual(requests, ['/api/events?cursor=legacy-bucket', '/api/events']);
+  ctx.fetch = orig;
+  advance(10000);
+}
+
 console.log('events-toast ok');

@@ -19,3 +19,5 @@ Second review follow-up, 1 Dec 2026, rebased on the then-current `main`: the sen
 Not read in this session: `EVENTS_PUBLICATION` and Discovery intervals, Workflow instances, Scheduled Tasks, in-flight Watchlist promotion, deployed Worker version. Those remain unobservable on the D1 status.
 
 This record is not a GO and does not accept the alternate for versions 56–61.
+
+> **Superseded in part, 2 Dec 2026:** the final sentence above no longer holds. See [AIR-719: alternate accepted for 56–61](air-719-v56-alternate-accepted-2026-12-02.md). The digests quoted in this record are those of the preparation commit.

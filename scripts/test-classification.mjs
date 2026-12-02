@@ -1133,6 +1133,9 @@ export const FILES={
  "events-pagination-ui.mjs": {
   "suite": "core"
  },
+ "events-cursor-reset.mjs": {
+  "suite": "core"
+ },
  "events-result-status.mjs": {
   "suite": "core"
  },
