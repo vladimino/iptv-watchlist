@@ -6,7 +6,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {sha256Hex} from '../src/sha256-sync.js';
 import {HISTORY_SOURCE_KEYS} from '../src/film-history-sources.js';
-import {loadBundle,Probe,effectsOf} from './get-write-audit-lib.mjs';
+import {loadBundle,Probe,effectsOf,TEAM,ADMIN_AUD,OWNER} from './get-write-audit-lib.mjs';
 
 // The same stored shapes as tests/film-history-work.mjs, served by the built Worker.
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-history-route-'));
@@ -79,6 +79,51 @@ const degraded=await probe.run({...scenario,dbFile:broken,live:null},['/api/enri
 assert.equal(effectsOf(degraded).join(','),'');
 const degradedBody=JSON.parse(degraded.body);
 assert.ok(degradedBody.history.status!=='present'&&degradedBody.history.reason,'a broken Diary is a typed partial or refusal');
+
+// AIR-651 final slice (ADR 0216 amendment of 6a and 7), through the built Worker. (1) The registered aggregate route answers a typed on-demand pointer and reads no history source; (2) a standalone history read
+// that needs more than the former 40 statements is served inside the new ceiling of 80 with every statement counted (batches included); (3) the pointer names the survivor the history route resolves.
+const AGGREGATE={MCP_ACCESS_TEAM_DOMAIN:TEAM,ADMIN_ACCESS_AUD:ADMIN_AUD,ADMIN_OWNER_EMAIL:OWNER};
+const aggregate=async(sc,id)=>probe.run(sc,['/api/internal/film-aggregate?id='+id,{method:'GET'}],{env:AGGREGATE,headers:{'Cf-Access-Jwt-Assertion':await probe.token({})}});
+{
+ const viaAggregate=await aggregate(scenario,'tmdb_5');
+ assert.equal(viaAggregate.status,200);
+ assert.equal(effectsOf(viaAggregate).join(','),'');
+ assert.equal(viaAggregate.d1Changed,false);
+ assert.deepEqual(viaAggregate.r2Reads,[],'the aggregate reads no history source (no rating log, no prediction body, no Diary): '+viaAggregate.r2Reads.join(','));
+ assert.ok(viaAggregate.queries>0&&viaAggregate.queries<=80,'aggregate statements '+viaAggregate.queries);
+ const section=JSON.parse(viaAggregate.body).history;
+ assert.deepEqual([section.status,section.reason,section.source,section.survivor,section.href,section.token],['limited','history_on_demand','film_history','film:tmdb:5','/api/enrichment/history?filmId=tmdb_5',null]);
+ assert.deepEqual(Object.keys(section).sort(),['href','reason','source','status','survivor','token','tokenStatus'],'no events, no cursor, no completeness claim');
+ // The pointer leads to the same survivor on the history route, for the film and for a lid request, never through the raw requested key.
+ const byLid=JSON.parse((await aggregate(scenario,'a1')).body).history;
+ assert.equal(byLid.href,section.href);
+ const followed=JSON.parse((await probe.run(scenario,[section.href,{method:'GET'}])).body);
+ assert.equal(followed.identity.filmId,section.survivor,'the href resolves the pointer\'s survivor');
+ assert.ok(['present','partial'].includes(followed.history.status),'the route answers a typed history: '+followed.history.status);
+}
+{
+ // A Film with more authorized aliases makes the history cost more than 40 statements, which the former ceiling refused: served inside 80, counted, answer typed.
+ const many=path.join(root,'many.sqlite');
+ fs.copyFileSync(world,many);
+ const extra=['a2','a3','a4','a5','a6'];
+ const links={'tmdb:5':'tmdb-5','letterboxd:a1':'tmdb-5',...Object.fromEntries(extra.map(lid=>['letterboxd:'+lid,'tmdb-5']))};
+ const linksText=JSON.stringify(links);
+ sqlite(many,[
+  `UPDATE ratings_document SET body=${q(linksText)},etag=${q(sha256Hex(linksText))} WHERE key='letterboxd/facts/links.json'`,
+  ...extra.map(lid=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:5','letterboxd',${q(lid)},1,0)`),
+  ...extra.map(lid=>`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(lid)},'tmdb-5',1,4,NULL,1,${q(at)})`),
+  ...extra.map(lid=>`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES (${q(lid)},${q('enrichment/films/'+lid+'/predictions/versions/'+hashAlias+'.json')},${q(hashAlias)},${q(at)},'{}')`),
+ ].join(';\n'));
+ const heavy=await probe.run({...scenario,dbFile:many,live:null},['/api/enrichment/history?filmId=tmdb_5&limit=50',{method:'GET'}]);
+ assert.equal(heavy.status,200);
+ assert.equal(effectsOf(heavy).join(','),'');
+ assert.ok(heavy.queries>40,'the read is past the former ceiling: '+heavy.queries);
+ assert.ok(heavy.queries<=80,'and inside the new one: '+heavy.queries);
+ const heavyBody=JSON.parse(heavy.body);
+ assert.notEqual(heavyBody.history.reason,'budget_exceeded','a read between 41 and 80 statements is served, not refused');
+ assert.ok(['present','partial'].includes(heavyBody.history.status),'typed answer: '+heavyBody.history.status+' '+heavyBody.history.reason);
+ assert.equal(heavyBody.history.aliases.lids.length,6,'every authorized alias is read');
+}
 
 const heldFile=path.join(root,'held.sqlite');
 fs.copyFileSync(world,heldFile);

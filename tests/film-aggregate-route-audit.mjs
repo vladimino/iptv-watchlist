@@ -59,6 +59,9 @@ const json=result=>JSON.parse(result.body);
  assert.ok(body.readiness&&typeof body.readiness==='object','a 200 answer carries the readiness object');
  for(const section of ['predictions','personal','history'])assert.ok(body[section],'section '+section);
  assert.ok(found.queries>0&&found.queries<=BUDGET,'the 200 read used '+found.queries+' statements');
+ // AIR-651: the history section is the typed on-demand pointer of the amended decision 6a, never `present` and never the events.
+ assert.deepEqual([body.history.status,body.history.reason,body.history.source,body.history.token,body.history.events],['limited','history_on_demand','film_history',null,undefined]);
+ assert.match(body.history.href,/^\/api\/enrichment\/history\?filmId=(tmdb_\d+|[A-Za-z0-9_-]+)$/,'the href names an alias of the survivor');
  // The same request twice with nothing moving is the same body (a repeat is a separate, equal probe).
  assert.equal((await withOwner(world,'GET',ROUTE+'?id=tmdb_5')).body,found.body);
  const head=await withOwner(world,'HEAD',ROUTE+'?id=tmdb_5');
