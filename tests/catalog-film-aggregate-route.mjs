@@ -1,5 +1,5 @@
-// AIR-649: the built Worker leaves the public film page on the legacy read until the test seam is on.
-// With the seam on, a seeded canonical Film is read through the readiness composition and an unproved fact is not the legacy negative.
+// AIR-649: the built Worker reads the public film page through the readiness composition whenever Film/Person is open. There is no flag:
+// `catalogFilmAggregateConsumer===false` is the test-only hook that serves the previous read for comparison. An unproved fact is never the legacy negative.
 import assert from 'node:assert/strict';
 import {buildFilmWorld,loadBundle} from './get-write-audit-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -26,9 +26,12 @@ const get=async id=>{
 globalThis.catalogFilmAggregateConsumer=false;
 let off=await get('5');
 assert.equal(off.status,200);
-assert.equal(off.body.aggregate,undefined,'a deployed Worker does not switch the page');
+assert.equal(off.body.aggregate,undefined,'the test hook serves the previous read');
 assert.equal(off.body.status,'found');
 
+delete globalThis.catalogFilmAggregateConsumer;
+const unset=await get('5');
+assert.equal(unset.body.aggregate?.contract,'film-aggregate/v1','a Worker with no hook set reads the aggregate at open (the deployed state)');
 globalThis.catalogFilmAggregateConsumer=true;
 const on=await get('5');
 assert.equal(on.status,200,JSON.stringify(on.body));
@@ -59,7 +62,7 @@ assert.notEqual(missing.body.status,'absent','an unreadable catalog is not absen
 
 globalThis.catalogFilmAggregateConsumer=false;
 off=await get('5');
-assert.equal(off.body.aggregate,undefined,'the seam turns back off');
+assert.equal(off.body.aggregate,undefined,'the hook turns the previous read back on');
 
 const closedWorld=await buildFilmWorld({open:false});
 const closedDb=d1Standin(closedWorld.dbFile);
@@ -109,4 +112,4 @@ assert.equal(bigOn.body.film.creditsPartial,bigOff.body.film.creditsPartial,'cre
 assert.equal(bigOn.body.aggregate.contract,'film-aggregate/v1');
 
 globalThis.catalogFilmAggregateConsumer=false;
-console.log('catalog-film-aggregate-route: inert by default; seam-on projects shows and keeps both credit roles; below open and a missing schema stay on the legacy page; a cast above 200 per role is the same partial page with the seam on or off');
+console.log('catalog-film-aggregate-route: default reads the aggregate at open; the test hook restores the previous page; projects shows and keeps both credit roles; below open and a missing schema stay on the legacy page; a cast above 200 per role is the same partial page with the seam on or off');
