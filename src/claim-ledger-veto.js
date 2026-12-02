@@ -11,78 +11,47 @@ import {failed,one} from './film-person-authority.js';
 const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value=? AND object_kind='tmdb_movie' AND object_value=?";
 
 // One indexed reduction of this proposition. A scoped refutes withdraws its target only while that row is itself in force.
-// SQLite cannot aggregate or scan a recursive table twice, so in-force keys grow one restored key at a time: a row is
-// appended only when every withdrawal that names it is already known to be out of force. An even chain restores the
-// target; an odd chain withdraws it; one live withdrawal among several is enough. A row that never settles is unresolved.
-// The walk is one subject index plus one step per in-force row of this proposition, not an all-pairs closure.
+// The ledger is append-only and `seq` is its causal order. For this proposition (always Film-bound) the schema only accepts a scoped
+// refutes whose target already exists (0041, 0042 `film_identity_evidence_scope_target`), so a withdrawal always has a higher `seq` than
+// its target. The walk therefore visits the rows of the proposition from the newest to the oldest, ONE step per row: a row is in force
+// when no row that names it as its scope is already in force; the in-force keys grow as a string, so a step is one index seek on
+// `film_identity_evidence_scope_ref` (the withdrawals of that row) plus a substring test. That makes an even chain restore the
+// target, an odd chain withdraw it, one live withdrawal among several enough, and a superseded row (never in `base`) withdraw nothing.
+// Cost: one index range of the proposition plus one step per row and per withdrawal edge, so linear in the rows of the proposition
+// with no cap (the measured VM steps of 256 rows are in docs/evidence/film-person/air-624-claim-ledger-veto-cost-2026-12-02.md).
+// A withdrawal that does not follow its target (a cycle, or a forward edge a later migration might admit) cannot be resolved by this
+// walk and is `identity_evidence_unresolved`, never a guess.
 export function claimLedgerReasonSql(){
  return `WITH RECURSIVE
 base AS (
- SELECT evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
+ SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
  FROM film_identity_evidence
  WHERE ${PROPOSITION}
  AND NOT EXISTS (SELECT 1 FROM film_identity_evidence sup WHERE sup.supersedes_key=film_identity_evidence.evidence_key)
 ),
-edge AS (
- SELECT evidence_key AS src, scope_evidence_key AS dst FROM base
- WHERE polarity='refutes' AND scope_evidence_key IS NOT NULL
+ord AS (SELECT evidence_key,row_number() OVER (ORDER BY seq DESC) AS rn FROM base),
+walk(rn,keys) AS (
+ SELECT 0,'/'
+ UNION ALL
+ SELECT ord.rn,walk.keys || CASE WHEN EXISTS (
+   SELECT 1 FROM film_identity_evidence w
+   WHERE w.scope_evidence_key=ord.evidence_key AND instr(walk.keys,'/'||w.evidence_key||'/')>0
+  ) THEN '' ELSE ord.evidence_key||'/' END
+ FROM walk JOIN ord ON ord.rn=walk.rn+1
 ),
-grow(keys) AS (
- SELECT '/' || ifnull(group_concat(evidence_key, '/'), '') || '/' FROM base
- WHERE NOT EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
- UNION
- SELECT grow.keys || (
-  SELECT base.evidence_key FROM base
-  WHERE instr(grow.keys, '/' || base.evidence_key || '/') = 0
-  AND EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
-  AND NOT EXISTS (
-   SELECT 1 FROM edge
-   WHERE edge.dst = base.evidence_key
-   AND (
-    instr(grow.keys, '/' || edge.src || '/') > 0
-    OR NOT EXISTS (
-     SELECT 1 FROM edge killer
-     WHERE killer.dst = edge.src AND instr(grow.keys, '/' || killer.src || '/') > 0
-    )
-   )
-  )
-  ORDER BY base.evidence_key LIMIT 1
- ) || '/'
- FROM grow
- WHERE (
-  SELECT base.evidence_key FROM base
-  WHERE instr(grow.keys, '/' || base.evidence_key || '/') = 0
-  AND EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
-  AND NOT EXISTS (
-   SELECT 1 FROM edge
-   WHERE edge.dst = base.evidence_key
-   AND (
-    instr(grow.keys, '/' || edge.src || '/') > 0
-    OR NOT EXISTS (
-     SELECT 1 FROM edge killer
-     WHERE killer.dst = edge.src AND instr(grow.keys, '/' || killer.src || '/') > 0
-    )
-   )
-  )
-  ORDER BY base.evidence_key LIMIT 1
- ) IS NOT NULL
-),
-settled AS (SELECT keys FROM grow ORDER BY length(keys) DESC LIMIT 1),
+settled AS (SELECT keys FROM walk ORDER BY rn DESC LIMIT 1),
 live AS (
- SELECT base.* FROM base, settled
+ SELECT base.* FROM base,settled
  WHERE base.scope_evidence_key IS NULL
- AND instr(settled.keys, '/' || base.evidence_key || '/') > 0
+ AND instr(settled.keys,'/'||base.evidence_key||'/')>0
 )
 SELECT CASE
  WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
- WHEN NOT EXISTS (SELECT 1 FROM settled) THEN 'identity_evidence_unresolved'
  WHEN EXISTS (
-  SELECT 1 FROM base, settled
-  WHERE instr(settled.keys, '/' || base.evidence_key || '/') = 0
-  AND NOT EXISTS (
-   SELECT 1 FROM edge, settled
-   WHERE edge.dst = base.evidence_key AND instr(settled.keys, '/' || edge.src || '/') > 0
-  )
+  SELECT 1 FROM ord d
+  JOIN film_identity_evidence w ON w.scope_evidence_key=d.evidence_key
+  JOIN ord s ON s.evidence_key=w.evidence_key
+  WHERE s.rn>d.rn
  ) THEN 'identity_evidence_unresolved'
  WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts')
   AND EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes') THEN 'identity_evidence_unresolved'
@@ -116,43 +85,28 @@ export function claimLedgerGuard(lid,tmdb){
 
 function owner(row){return row.route==='owner_action'&&row.method==='owner_statement';}
 
-// The same closure as claimLedgerReasonSql, on rows of this one proposition. A cycle is unresolved.
+// The same walk as claimLedgerReasonSql, on the rows of this one proposition in causal order (`seq`; the array order when a row has none).
+// A withdrawal that does not follow its target (a cycle included) is unresolved.
 export function classifyClaimLedger(rows){
  if(!Array.isArray(rows))throw failed('film_person_unavailable');
  const dead=new Set(rows.map(row=>row.supersedes_key).filter(Boolean));
- const base=rows.filter(row=>!dead.has(row.evidence_key));
- const edges=base.filter(row=>row.polarity==='refutes'&&row.scope_evidence_key).map(row=>[row.evidence_key,row.scope_evidence_key]);
- const out=new Map();
- for(const [src,dst] of edges){
-  if(!out.has(src))out.set(src,[]);
-  out.get(src).push(dst);
+ const base=rows.map((row,index)=>({row,seq:row.seq??index})).filter(({row})=>!dead.has(row.evidence_key)).sort((a,b)=>b.seq-a.seq).map(({row})=>row);
+ const position=new Map(base.map((row,index)=>[row.evidence_key,index]));
+ const withdrawers=new Map();
+ for(const row of rows){
+  if(!row.scope_evidence_key)continue;
+  if(!withdrawers.has(row.scope_evidence_key))withdrawers.set(row.scope_evidence_key,[]);
+  withdrawers.get(row.scope_evidence_key).push(row.evidence_key);
  }
- const color=new Map();
- const cyclic=node=>{
-  const state=color.get(node);
-  if(state==='visit')return true;
-  if(state==='done')return false;
-  color.set(node,'visit');
-  if((out.get(node)||[]).some(cyclic))return true;
-  color.set(node,'done');
-  return false;
- };
- if([...out.keys()].some(cyclic))return verdictOf('identity_evidence_unresolved');
- const incoming=new Map();
- for(const [src,dst] of edges){
-  if(!incoming.has(dst))incoming.set(dst,[]);
-  incoming.get(dst).push(src);
+ for(const [target,list] of withdrawers){
+  if(!position.has(target))continue;
+  if(list.some(key=>position.has(key)&&position.get(key)>position.get(target)))return verdictOf('identity_evidence_unresolved');
  }
- const present=new Set(base.map(row=>row.evidence_key));
- const memo=new Map();
- const force=key=>{
-  if(memo.has(key))return memo.get(key);
-  if(!present.has(key))return false;
-  const withdrawn=(incoming.get(key)||[]).some(force);
-  memo.set(key,!withdrawn);
-  return !withdrawn;
- };
- const live=base.filter(row=>row.scope_evidence_key==null&&force(row.evidence_key));
+ const inForce=new Set();
+ for(const row of base){
+  if(!(withdrawers.get(row.evidence_key)||[]).some(key=>inForce.has(key)))inForce.add(row.evidence_key);
+ }
+ const live=base.filter(row=>row.scope_evidence_key==null&&inForce.has(row.evidence_key));
  const ownerAsserts=live.filter(row=>owner(row)&&row.polarity==='asserts');
  const ownerRefutes=live.some(row=>owner(row)&&row.polarity==='refutes');
  const eligible=ownerAsserts.some(row=>row.origin==='live'&&row.source_root);
