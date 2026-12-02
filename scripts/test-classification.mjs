@@ -1432,6 +1432,9 @@ export const FILES={
  "identity-work-archive-evidence.mjs": {
   "suite": "core"
  },
+ "identity-work-route-budget.mjs": {
+  "suite": "core"
+ },
  "identity-work-inventory.mjs": {
   "suite": "core"
  },
