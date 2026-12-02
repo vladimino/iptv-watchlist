@@ -4,11 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
+import * as Authority from '../src/discovery-authority.js';
+import {madridInstant} from '../src/domain/orchestration-policy.js';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {flowWorld,sql,labelStarts,outboxRows} from './prediction-d1-flow-lib.mjs';
 labelStarts();
 
+const realNow=Date.now;
 const objects=new Map();let etag=1,failEventPuts=0,lostEventReplies=0;
 const eventKey=key=>String(key).startsWith('events/pub/')||String(key).startsWith('events/items/');
 const bucket={
@@ -16,6 +19,7 @@ const bucket={
  async head(key){return objects.has(key)?{etag:String(objects.get(key).etag)}:null;},
  async put(key,body,options={}){
   if(failEventPuts>0&&eventKey(key)){failEventPuts--;throw new Error('r2 down');}
+  if(failLedgerPuts>0&&String(key).startsWith('events/discovery-report-faults')){failLedgerPuts--;return null;}
   const current=objects.get(key);
   if(options.onlyIf?.etagDoesNotMatch==='*'&&current)return null;
   if(options.onlyIf?.etagMatches&&(!current||String(current.etag)!==String(options.onlyIf.etagMatches)))return null;
@@ -49,8 +53,10 @@ function withFaults(db){
  return db;
 }
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console:{log(){},warn(){},error(){}},Math,Object,Array,Number,String,Error,Promise,parseInt,isNaN,structuredClone,reviewedTitle:()=>null,EPG_GENERATION_KEY:'epg/generation.json'});
-vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.meta.url),'utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),ctx);
-vm.runInContext(fs.readFileSync(new URL('../src/discovery-workflow.js',import.meta.url),'utf8'),ctx);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),ctx);
+for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/discovery-workflow.js','src/worker.js'])
+ vm.runInContext(fs.readFileSync(file,'utf8').replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),ctx);
 
 const GEN='abcd1234ef56',STATE='epg/discovery-workflow.json';
 const hourKey=n=>'20261201T'+String(n).padStart(2,'0');
@@ -61,10 +67,23 @@ const legacyKey=n=>'events/items/'+String(9999999999999-Date.parse(hourIso(n))).
 const has=key=>objects.has(key);
 // Intervals of ADR 0230: H1 activates, rollback decided at H3 closes at H5, reactivation decided at H6 starts at H8.
 const OPEN='off:'+hourKey(1)+'-',CLOSED='off:'+hourKey(1)+'-'+hourKey(5),REACTIVATED=CLOSED+','+hourKey(8)+'-';
-let file,db,env;
-function reset(config){
- objects.clear();failEventPuts=0;lostEventReplies=0;failInserts=0;lostInserts=0;failReadbacks=0;armReadback=false;
- file=migrated(57);db=withFaults(d1Standin(file));
+let file,db,env,failWorkflowWrites=0,skipWorkflowWrites=0,failLedgerPuts=0;
+// The pause predicate reads the database clock inside the statement; the stand-in replaces it with the frozen test clock, as tests/epg-priority-gate.mjs does.
+const DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const FROZEN=madridInstant('2026-12-01',12,0);
+// Acknowledgement of a D1 executor record: the compare-and-swap batch of `writeWorkflow` can be refused after the index row is confirmed.
+function reset(config,{d1=false}={}){
+ objects.clear();failEventPuts=0;lostEventReplies=0;failInserts=0;lostInserts=0;failReadbacks=0;armReadback=false;failWorkflowWrites=0;skipWorkflowWrites=0;failLedgerPuts=0;
+ delete ctx.DiscoveryAuthority;
+ file=migrated(57);
+ db=withFaults(d1Standin(file,{rewrite:sql=>sql.split(DB_NOW).join('('+String(FROZEN)+')'),onBatch:async statements=>{if(failWorkflowWrites>0&&statements.some(item=>/UPDATE discovery_workflow SET/.test(item.text))){if(skipWorkflowWrites>0)skipWorkflowWrites--;else{failWorkflowWrites--;throw new Error('d1 acknowledgement down');}}}}));
+ if(d1){
+  // Yesterday's EPG is published and certified for GEN (no priority pause is owed before the afternoon arm time) and Discovery is the D1 owner of GEN. The clock is frozen at Madrid noon so the pause predicate is deterministic.
+  db.sql("UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+GEN+"', madrid_run_key='2026-11-30', finalized_run_id='"+GEN+"' WHERE id=1");
+  db.sql("UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+GEN+"', published_programme_run_id='"+GEN+"' WHERE id=1");
+  Date.now=()=>FROZEN;
+  ctx.DiscoveryAuthority=Authority;
+ }
  env={DB:db,BUCKET:bucket,EVENTS_PUBLICATION:config};
 }
 const withConfig=config=>({...env,EVENTS_PUBLICATION:config});
@@ -225,7 +244,168 @@ console.log('ledgers ok');
  assert.equal(objects.get(pubKey(3)).body.provisional,undefined);
  assert.equal(rowCount(),1);
 }
+{
+ // Any hour event, a provisional report included, may replace the notice of its hour (the accepted D5 replacement rule); the row and its time are kept.
+ reset(OPEN);objects.delete(STATE);
+ assert.equal((await close(env,3)).notice,'delivered');
+ const notice=rowOf(3);
+ const provisional={...ctx.discoveryHourEvent({at:hourIso(3),hourKey:hourKey(3),generation:GEN,status:'empty',reason:'queue_empty',report:ctx.newDiscoveryReport(hourIso(2)),queue:{remaining:0,empty:true,incomplete:false}}),provisional:true};
+ assert.equal(await ctx.putDiscoveryEvent(env,provisional),'written','a provisional report replaces the notice of its hour');
+ assert.equal(objects.get(pubKey(3)).body.provisional,true);assert.deepEqual(rowOf(3),notice);assert.equal(rowCount(),1);
+}
 console.log('replacement ok');
+
+// ---- 4b. The deployed D1 carrier of the executor record (DiscoveryAuthority d1/open): no R2 executor fallback ----
+const d1Record=async()=>(await Authority.readWorkflow(env)).record;
+const seedD1Record=async(lastClosed=null)=>{
+ const report=ctx.newDiscoveryReport(hourIso(0));report.lastClosedHour=lastClosed;
+ const written=await Authority.writeWorkflow(env,{programmeRunId:GEN,report,outbox:[]},null);
+ assert.equal(written.saved,true,'the D1 workflow record is seeded through the real authority');
+};
+for(const fault of ['insert_failure','acknowledgement_failure']){
+ // The close writes the record with the frozen report (first D1 write) and delivers it; the acknowledgement is the second D1 write.
+ reset(OPEN,{d1:true});await seedD1Record(hourKey(1));
+ if(fault==='insert_failure')failInserts=50;
+ if(fault==='acknowledgement_failure'){skipWorkflowWrites=1;failWorkflowWrites=1;}
+ const result=await close(env,2);
+ assert.equal(result.closed,true,fault);
+ assert.equal(objects.has(STATE),false,fault+': the executor record never falls back to R2');
+ const owed=await d1Record();
+ assert.equal(owed.outbox.length,1,fault+': the frozen report is in the D1 record outbox');
+ assert.equal(owed.outbox[0].id,idOf(2));
+ if(fault==='insert_failure'){assert.equal(rowOf(2),undefined,'no index row yet');assert.equal(has(pubKey(2)),true,'the payload landed, the index insert failed');}
+ else assert.ok(rowOf(2),'the index row is confirmed before the acknowledgement is lost');
+ failInserts=0;
+ const committed=rowOf(2);
+ // The interval is closed (rollback decided at H3, until H5): H2 stays new-mode. The reloaded drain clears the D1 outbox.
+ const rolledBack=withConfig(CLOSED);
+ const drained=await ctx.deliverDiscoveryOutbox(rolledBack);
+ assert.equal(drained.pending,0,fault);
+ assert.deepEqual((await d1Record()).outbox,[],fault+': the reloaded drain clears the D1 outbox');
+ const confirmed=rowOf(2);
+ assert.ok(confirmed);
+ if(committed)assert.deepEqual(confirmed,committed,fault+': seq, occurred_at and published_at are unchanged');
+ assert.equal(has(legacyKey(2)),false);assert.equal(objects.get(pubKey(2)).body.pub,2);
+ assert.equal(objects.has(STATE),false,fault+': still no R2 executor record');
+ assert.equal(rowCount(),1);
+}
+Date.now=realNow;delete ctx.DiscoveryAuthority;
+{
+ // Ledger cleanup compare-and-swap failure after the index row is confirmed: pending is unknown (null), the tuple stays, the next drain clears the same row.
+ reset(OPEN);objects.delete(STATE);
+ failEventPuts=1000;
+ assert.equal((await close(env,2)).notice,'queued');
+ failEventPuts=0;
+ failLedgerPuts=50;
+ const uncertain=await ctx.deliverDiscoveryReportFaults(env);
+ assert.equal(uncertain.pending,null,'a cleanup that cannot be confirmed answers pending null');
+ failLedgerPuts=0;
+ const confirmed=rowOf(2);
+ assert.ok(confirmed,'the row is confirmed');
+ assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,1,'the durable tuple is still present');
+ const next=await ctx.deliverDiscoveryReportFaults(env);
+ assert.equal(next.pending,0);
+ assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,0,'the next drain clears the same tuple');
+ assert.deepEqual(rowOf(2),confirmed);assert.equal(rowCount(),1);
+}
+console.log('d1 carrier ok');
+
+// ---- 4c. Pre-FROM hour H0 and replacements across activation, rollback and reactivation ----
+{
+ // A tuple owed for H0 before activation: the identity is legacy for ever; after activation it drains to the legacy key with no pub twin.
+ reset(undefined);objects.delete(STATE);
+ failEventPuts=1000;
+ assert.equal((await close(env,0)).notice,'queued');
+ failEventPuts=0;
+ assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,1);
+ const drained=await ctx.deliverDiscoveryReportFaults(withConfig(REACTIVATED));
+ assert.equal(drained.pending,0);
+ assert.equal(has(legacyKey(0)),true);assert.equal(has(pubKey(0)),false);assert.equal(rowOf(0),undefined);assert.equal(rowCount(),0);
+}
+{
+ // A legacy notice of H0 is replaced by the report of H0 after activation: the replacement stays at the legacy key, there is no pub twin and no row.
+ reset(undefined);objects.delete(STATE);
+ assert.equal((await close(env,0)).notice,'delivered');
+ assert.equal(objects.get(legacyKey(0)).body.kind,'report_failed');
+ seedRecord(null);
+ assert.equal((await close(withConfig(OPEN),0)).closed,true);
+ assert.equal(objects.get(legacyKey(0)).body.kind,'hour','the legacy payload was replaced in place');
+ assert.equal(has(pubKey(0)),false);assert.equal(rowOf(0),undefined);assert.equal(rowCount(),0);
+}
+for(const [name,config] of [['rollback',CLOSED],['reactivation',REACTIVATED]]){
+ // An in-interval notice (H3) is replaced after the interval is closed or reopened: the payload at the stable key is replaced, the row and its times are kept.
+ reset(OPEN);objects.delete(STATE);
+ assert.equal((await close(env,3)).notice,'delivered');
+ const notice=rowOf(3);
+ seedRecord(hourKey(2));
+ assert.equal((await close(withConfig(config),3)).closed,true,name);
+ assert.equal(objects.get(pubKey(3)).body.kind,'hour',name+': the report replaced the notice payload');
+ assert.deepEqual(rowOf(3),notice,name+': the row is untouched');
+ assert.equal(has(legacyKey(3)),false,name+': no legacy twin');assert.equal(rowCount(),1);
+}
+{
+ // The report of H6 (decided after the rollback boundary) replaces its legacy notice at the legacy key even though the flag is on again.
+ reset(REACTIVATED);objects.delete(STATE);
+ assert.equal((await close(env,6)).notice,'delivered');
+ assert.equal(objects.get(legacyKey(6)).body.kind,'report_failed');
+ seedRecord(hourKey(5));
+ assert.equal((await close(env,6)).closed,true);
+ assert.equal(objects.get(legacyKey(6)).body.kind,'hour');assert.equal(has(pubKey(6)),false);assert.equal(rowCount(),0);
+}
+console.log('across intervals ok');
+
+// ---- 4d. Provisional report from the real held projector window ----
+function armWindowStub(busy){
+ ctx.DiscoveryAuthority={
+  ownsKey:()=>false,readAuthority:async()=>({ready:false}),readWorkflow:async()=>({handled:false}),
+  writeWorkflow:busy?async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000,state:'held'};throw error;}:async()=>({handled:false,saved:false}),
+  routeRead:async()=>({handled:false}),routeWrite:async()=>({handled:false}),readContinuation:async()=>({handled:false}),writeContinuation:async()=>({handled:false}),
+  readLease:async()=>({handled:false}),acquireLease:async()=>({lease:null}),renewLease:async()=>({ok:true}),releaseLease:async()=>({handled:false}),
+ };
+}
+const settle=(lastClosed)=>{
+ const nowIso=new Date().toISOString();
+ const report=ctx.newDiscoveryReport(hourIso(0));report.lastClosedHour=lastClosed;
+ objects.set(STATE,{etag:++etag,body:{schemaVersion:1,programmeRunId:GEN,series:0,instanceId:'discovery_'+GEN+'_0',phase:'stopped',reason:'complete',updatedAt:nowIso,waitingUntil:null,recovery:null,report,outbox:[]}});
+ objects.set('epg/discovery-status.json',{etag:++etag,body:{schemaVersion:2,stage:'complete',programmeRunId:GEN,hopId:'hop-c',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,checked:0,error:null,at:nowIso}});
+ objects.set('epg/resolver-continuation.json',{etag:++etag,body:{stage:'complete',reason:null,at:nowIso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:GEN}});
+};
+const heldOutcome={started:false,reason:'stopped',programmeRunId:GEN};
+const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{scheduled:true,now:Date.parse(hourIso(n))+5*60000,wait:async()=>{}});
+{
+ // The window outlasts every try: the normal empty report is published provisional at the stable key with its row.
+ reset(OPEN);settle(hourKey(2));armWindowStub(true);
+ const result=await closeHeld(env,3);
+ assert.equal(result.provisional,true);assert.equal(result.closed,false);
+ assert.equal(objects.get(pubKey(3)).body.provisional,true);assert.equal(objects.get(pubKey(3)).body.pub,2);
+ const first=rowOf(3);assert.ok(first,'the provisional report is indexed');
+ // The interval is closed (rollback); a repeated firing of the same hour finds the same event.
+ assert.equal((await closeHeld(withConfig(CLOSED),3)).provisional,true);
+ assert.deepEqual(rowOf(3),first);assert.equal(rowCount(),1);assert.equal(has(legacyKey(3)),false);
+ // The window passes: the report of the same hour replaces the provisional payload and keeps the row.
+ armWindowStub(false);delete ctx.DiscoveryAuthority;
+ assert.equal((await close(withConfig(CLOSED),3)).closed,true);
+ assert.equal(objects.get(pubKey(3)).body.provisional,undefined,'the report replaced the provisional payload after the interval closed');
+ assert.deepEqual(rowOf(3),first);assert.equal(rowCount(),1);
+}
+{
+ // The journal refuses the provisional report: it falls to the notice path, nothing is claimed; the recovery delivers under the same stable key, then the report replaces it.
+ reset(OPEN);settle(hourKey(2));armWindowStub(true);
+ failEventPuts=1000;
+ const refused=await closeHeld(env,3);
+ assert.equal(refused.provisional,undefined);assert.equal(refused.notice,'queued');
+ failEventPuts=0;
+ assert.equal(rowCount(),0);assert.equal(has(pubKey(3)),false);
+ delete ctx.DiscoveryAuthority;
+ assert.equal((await ctx.deliverDiscoveryReportFaults(withConfig(CLOSED))).pending,0);
+ assert.equal(objects.get(pubKey(3)).body.kind,'report_failed');
+ const notice=rowOf(3);assert.ok(notice);
+ settle(hourKey(2));
+ assert.equal((await close(withConfig(CLOSED),3)).closed,true);
+ assert.equal(objects.get(pubKey(3)).body.kind,'hour');assert.deepEqual(rowOf(3),notice);assert.equal(rowCount(),1);
+}
+delete ctx.DiscoveryAuthority;
+console.log('provisional ok');
 
 // ---- 5. batch_v2 prediction: the D1 auxiliary outbox row freezes the mode and the journal key at admission; the delivery is owed until the index row is read back ----
 const resetFaults=()=>{failEventPuts=0;lostEventReplies=0;failInserts=0;lostInserts=0;failReadbacks=0;armReadback=false;};
