@@ -950,6 +950,9 @@ export const FILES={
  "watchlist-discovery-settle-bundle.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-settle-chunk.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-settle.mjs": {
   "suite": "core"
  },

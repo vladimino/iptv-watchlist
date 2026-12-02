@@ -69,58 +69,123 @@ const observe=(key,{title,year=2000,status='verified',film=null,tmdb=null,run='p
 
 // Pure decision table.
 const found={verdict:'found',filmId:'film:tmdb_1'};
-assert.equal(Settle.decideSettlement({member:false,identity:found,metadata:'ready',slots:{assigned:0,resolved:0,unknown:0},drained:true}).reason,'removed');
-assert.equal(Settle.decideSettlement({member:true,identity:{verdict:'unresolved'},metadata:'ready',slots:{assigned:0,resolved:0,unknown:0}}).reason,'identity_unresolved');
-assert.equal(Settle.decideSettlement({member:true,identity:{verdict:'ambiguous'},metadata:'ready',slots:{assigned:0,resolved:0,unknown:0}}).reason,'identity_ambiguous');
-assert.equal(Settle.decideSettlement({member:true,identity:found,metadata:'pending',slots:{assigned:0,resolved:0,unknown:0}}).reason,'metadata_pending');
-assert.equal(Settle.decideSettlement({member:true,identity:found,metadata:'ready',slots:{assigned:1,resolved:1,unknown:1}}).reason,'showings_unknown','one unknown candidate keeps it pending even beside an assigned one');
-assert.equal(Settle.decideSettlement({member:true,identity:found,metadata:'ready',slots:{assigned:1,resolved:1,unknown:0}}).servingState,'ready');
-assert.equal(Settle.decideSettlement({member:true,identity:found,metadata:'ready',slots:{assigned:0,resolved:1,unknown:0}}).servingState,'absent');
-assert.equal(Settle.decideSettlement({member:true,identity:found,metadata:'ready',slots:{assigned:0,resolved:0,unknown:0},drained:false}).state,'pending','an empty lookup is not proof of absence');
-assert.equal(Settle.decideSettlement({member:true,identity:found,metadata:'ready',slots:{assigned:0,resolved:0,unknown:0},drained:true}).servingState,'absent');
+const tally=(positive,resolved,unknown)=>({positive,resolved,unknown});
+const cov={provided:true,complete:true};
+assert.equal(Settle.decideSettlement({occurrence:'removed',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'removed');
+assert.equal(Settle.decideSettlement({occurrence:'superseded',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'superseded');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'unresolved'},metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'identity_unresolved');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'ambiguous'},metadata:'ready',coverage:cov,tally:tally(1,1,0)}).reason,'identity_ambiguous');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'pending',coverage:cov,tally:tally(1,1,0)}).reason,'metadata_pending');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:{provided:false},tally:null}).reason,'coverage_pending','no coverage is never a terminal outcome');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:{provided:true,complete:false},tally:null}).reason,'coverage_incomplete');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,1)}).reason,'showings_unknown','an assigned candidate does not hide an unknown one');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(1,1,0)}).servingState,'ready');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(0,1,0)}).state,'pending','candidates that are not this Film do not prove absence');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:cov,tally:tally(0,0,0)}).state,'pending','an empty lookup does not prove absence');
+assert.equal(Settle.decideSettlement({occurrence:'live',identity:found,metadata:'ready',coverage:{...cov,absentProven:true},tally:tally(0,0,0)}).servingState,'absent','only coverage that proves absence settles it');
+// The assignment classifier: film_absent and every other unproven skip are unknown; an empty or malformed result is unknown.
+const ok=(outcomes,skipped=[],reason=null)=>({outcomes,skipped,reason});
+assert.equal(Settle.classifyAssignment(ok({assigned:1})),'positive');
+assert.equal(Settle.classifyAssignment(ok({present:1})),'positive');
+assert.equal(Settle.classifyAssignment(ok({film_absent:1},[{reason:'film_absent'}],'film_absent')),'unknown','film_absent is never availability and never absence');
+assert.equal(Settle.classifyAssignment(ok({film_absent:1},[{reason:'film_absent'}],null)),'unknown','film_absent is unknown even when the guard reports no stop reason');
+assert.equal(Settle.classifyAssignment(ok({assigned:1,slot_absent:1},[{reason:'slot_absent'}])),'unknown');
+assert.equal(Settle.classifyAssignment(ok({slot_taken:1},[{reason:'slot_taken'}])),'not_ours');
+assert.equal(Settle.classifyAssignment(ok({})),'unknown');
+assert.equal(Settle.classifyAssignment(null),'unknown');
+assert.equal(Settle.classifyAssignment({outcomes:null,skipped:[]}),'unknown');
 
-// Existing Film with stored metadata and a verified observation: settled once, through the guarded assignment.
-addFilm(1);addFilm(2,{ready:false});addFilm(3);
-observe('obs-1',{title:'Film 1',film:'film:tmdb_1',tmdb:'1'});
-observe('obs-3-unverified',{title:'Film 3',status:null});
-const published=await publishFresh([film(1),film(2),film(3),film(4)],'four');
+// Fixtures: Film 1 has identity, metadata and a coverage; Film 2 has no metadata; Film 4 has no identity.
+addFilm(1);addFilm(2,{ready:false});
+const published=await publishFresh([film(1),film(2),film(4)],'three');
 assert.equal(published.ok,true,JSON.stringify(published));
-assert.equal((await record()).recorded,4);
-const assigned=[];
-const ready=await settle({assign:async key=>{assigned.push(key);return {outcomes:{assigned:2},skipped:[],reason:null};}});
-assert.equal(ready.ok,true,JSON.stringify(ready));
-assert.deepEqual(assigned,['obs-1'],'only the verified candidate of this Film goes through the slot guard');
-assert.deepEqual(state('lb1'),{state:'settled',reason:null,identity:'film:tmdb_1',metadata_state:'ready',serving_state:'ready',breach:null,revision:2,due_at:state('lb1').due_at});
-// Not ready items never block a ready one and carry a real next due time.
+assert.equal((await record()).recorded,3);
+// Production wiring: no coverage port. Every added receipt stays pending with a typed reason and a real due time; nothing settles.
+const unwired=await settle();
+assert.equal(unwired.ok,true,JSON.stringify(unwired));
+assert.equal(unwired.settled,0);
+assert.equal(state('lb1').reason,'coverage_pending');
 assert.equal(state('lb2').reason,'metadata_pending');
-assert.equal(state('lb3').reason,'showings_unknown','an unverified candidate is unknown, never absent');
 assert.equal(state('lb4').reason,'identity_unresolved');
-for(const lid of ['lb2','lb3','lb4']){assert.equal(state(lid).state,'pending');assert.equal(Date.parse(state(lid).due_at)>Date.now(),true);}
-assert.equal(ready.settled,1);
-assert.equal(ready.pending,3);
-// A settled receipt is not read again; a repeat changes nothing (idempotent).
-const repeat=await settle();
-assert.equal(repeat.settled,0);
-assert.equal(state('lb1').revision,2);
-// A receipt that is not yet due is left alone.
-assert.equal((await Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',normalize,assign:async()=>{throw new Error('never');},clock:()=>Date.now()})).pending,0);
-// Metadata arrives: the next due slice settles it as absent only with proven coverage; without it the film stays unknown.
-sqlite(file,"INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_2',1,2000,100,'s','p','u','[\"Drama\"]','{}','"+T+"');");
-const later=()=>Date.now()+3600000;
-await settle({clock:later});
-assert.equal(state('lb2').reason,'showings_unknown','no candidate and no proven coverage is unknown');
-await settle({clock:()=>Date.now()+7200000,drained:true});
-assert.equal(state('lb2').state,'settled');
-assert.equal(state('lb2').serving_state,'absent');
-// A removal cancels only its own occurrence: lb4 leaves the Watchlist and is cancelled, lb3 stays.
-const removed=await publishFresh([film(1),film(2),film(3)],'three');
-assert.equal(removed.ok,true,JSON.stringify(removed));
-assert.equal((await record()).ok,true);
-await settle({clock:()=>Date.now()+10800000,drained:true});
-assert.equal(state('lb4').state,'cancelled');
-assert.equal(state('lb4').reason,'removed');
-assert.equal(state('lb3').state,'pending');
-assert.equal(rows(file,"SELECT state FROM watchlist_discovery_ack WHERE kind='removed' AND lid='lb4'")[0].state,'cancelled','the removal occurrence itself settles as cancelled');
-// Ceiling: a receipt whose closed slot is older than ten minutes carries a typed breach while pending, and a breach is never a success.
-assert.equal(state('lb3').breach,'ceiling');
+for(const lid of ['lb1','lb2','lb4']){assert.equal(state(lid).state,'pending');assert.equal(Date.parse(state(lid).due_at)>Date.now(),true);}
+// Complete coverage with a positive guard result settles, ready first; the others stay pending and never block it.
+const calls=[];
+const later=n=>()=>Date.now()+n;
+const positive=async(key,filmId)=>{calls.push([key,filmId]);return {outcomes:{assigned:1},skipped:[],reason:null};};
+const withCoverage=(keys,extra={})=>async(filmId)=>({complete:true,keys,...extra});
+const settled=await settle({clock:later(3600000),assign:positive,candidatesFor:withCoverage(['obs-1'])});
+assert.equal(settled.ok,true,JSON.stringify(settled));
+assert.deepEqual(calls,[['obs-1','film:tmdb_1']],'the guard is bound to the Film the candidate was selected for');
+assert.equal(state('lb1').state,'settled');
+assert.equal(state('lb1').serving_state,'ready');
+assert.equal(state('lb2').state,'pending');
+// An empty key list without a proof of absence stays unknown; a proof settles it as absent. An incomplete coverage stays pending.
+addFilm(5);
+const five=await publishFresh([film(1),film(2),film(4),film(5)],'four');
+assert.equal(five.ok,true);
+await record();
+await settle({clock:later(7200000),assign:positive,candidatesFor:withCoverage([])});
+assert.equal(state('lb5').reason,'showings_unknown');
+await settle({clock:later(10800000),assign:positive,candidatesFor:async()=>({complete:false,keys:[]})});
+assert.equal(state('lb5').reason,'coverage_incomplete');
+await settle({clock:later(14400000),assign:positive,candidatesFor:withCoverage([],{absentProven:true})});
+assert.equal(state('lb5').state,'settled');
+assert.equal(state('lb5').serving_state,'absent');
+// A mixed result (one assigned, one film_absent) stays pending.
+addFilm(6);
+await publishFresh([film(1),film(2),film(4),film(5),film(6)],'five');
+await record();
+const mixed=async key=>key==='k-a'?{outcomes:{assigned:1},skipped:[],reason:null}:{outcomes:{film_absent:1},skipped:[{reason:'film_absent'}],reason:'film_absent'};
+await settle({clock:later(18000000),assign:mixed,candidatesFor:withCoverage(['k-a','k-b'])});
+assert.equal(state('lb6').reason,'showings_unknown');
+// A thrown assignment is unknown, never a settlement.
+await settle({clock:later(21600000),assign:async()=>{throw new Error('boom');},candidatesFor:withCoverage(['k-a'])});
+assert.equal(state('lb6').reason,'showings_unknown');
+
+// Occurrence safety with real persistence: add v1 (lb7), remove v2, re-add v3. The v1 receipt is superseded and cannot settle on v3's membership; only the latest occurrence settles.
+addFilm(7);
+const members=[film(1),film(2),film(4),film(5),film(6)];
+const v1=await publishFresh([...members,film(7)],'add7');
+assert.equal(v1.ok,true);
+await record();
+const v2=await publishFresh(members,'remove7');
+assert.equal(v2.ok,true);
+await record();
+const v3=await publishFresh([...members,film(7)],'readd7');
+assert.equal(v3.ok,true);
+await record();
+const lb7=rows(file,"SELECT kind, watchlist_version AS version, state, reason FROM watchlist_discovery_ack WHERE lid='lb7' ORDER BY watchlist_version");
+assert.deepEqual(lb7.map(r=>r.kind),['added','removed','added']);
+await settle({clock:later(25200000),assign:positive,candidatesFor:withCoverage(['obs-7']),limit:25});
+const after=rows(file,"SELECT kind, watchlist_version AS version, state, reason FROM watchlist_discovery_ack WHERE lid='lb7' ORDER BY watchlist_version");
+assert.deepEqual(after.map(r=>[r.kind,r.state,r.reason]),[['added','cancelled','superseded'],['removed','cancelled','removal'],['added','settled',null]]);
+
+// Race: the occurrence is removed between the coverage read and the terminal write. The write is refused inside the fenced batch and the receipt stays pending.
+addFilm(8);
+const raceBase=[...members,film(7)];
+const added8=await publishFresh([...raceBase,film(8)],'add8');
+assert.equal(added8.ok,true);
+await record();
+const racedOut=await settle({clock:later(28800000),assign:positive,candidatesFor:async()=>{const out=await publishFresh(raceBase,'gone8');assert.equal(out.ok,true);return {complete:true,keys:['obs-8']};}});
+assert.equal(state('lb8').state,'pending','a removal between read and commit refuses the terminal write');
+assert.equal(racedOut.refused>=1,true,JSON.stringify(racedOut));
+// Race: the trusted claim moves to another Film between the identity read and the terminal write.
+addFilm(9);
+const added9=await publishFresh([...raceBase,film(9)],'add9');
+assert.equal(added9.ok,true);
+await record();
+const claimRace=await settle({clock:later(32400000),assign:positive,candidatesFor:async()=>{sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE value='lb9' AND scheme='letterboxd'");return {complete:true,keys:['obs-9']};}});
+assert.equal(state('lb9').state,'pending','a moved identity refuses the terminal write');
+assert.equal(claimRace.refused>=1,true,JSON.stringify(claimRace));
+
+// Error reporting: a thrown read keeps its reason and the progress so far; ok is never overwritten.
+const flaky=path.join(root,'flaky.sqlite');
+fs.copyFileSync(file,flaky);
+const flakyDb=d1Standin(flaky);
+let reads=0;
+const failing={prepare:sql=>{if(/FROM film_external_id/.test(sql)&&++reads>1)throw new Error('d1 read failed');return flakyDb.prepare(sql);},batch:statements=>flakyDb.batch(statements)};
+const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:later(36000000),limit:25});
+assert.equal(failed.ok,false,JSON.stringify(failed));
+assert.equal(failed.reason,'unavailable');
+assert.equal(typeof failed.pending,'number','the progress so far is reported');
 console.log('watchlist discovery settle ok');
