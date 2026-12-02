@@ -64,7 +64,7 @@ Whole-matrix cross-check (each row names the file that proves it; no case is cla
 
 Temporary changes that acknowledged a Discovery outbox entry on failure, made the interval end inclusive, let a provisional replace a provisional, dropped a ledger tuple on failure, settled a `batch_v2` row without the write, and never admitted `pub: 2` in the auxiliary outbox were each rejected by this test.
 
-S3 final checkout `c62d5f9` (main `3f1fa47`, 2 Dec 2026): `npm run test:all` core 679/679 (wall 371.0 s), non-functional 39/39 (wall 283.8 s), `npm run build` green, hooks active. This line and the PR description were written after that run; no code changed.
+S3 final checkout `be0a6ec` (the S3 test commits with main `b9c659e` merged, 2 Dec 2026): `npm run test:all` core 680/680 (wall 353.9 s), non-functional 39/39 (wall 289.9 s), `npm run build` green, hooks active. This line and the PR description were written after that run; no code changed.
 
 ## Not claimed
 
