@@ -1,0 +1,177 @@
+// AIR-624 (ADR 0184 amendment, Accepted, option B). The additional veto for one proposition:
+// same_work(letterboxd_lid, tmdb_movie), stored in canonical order.
+// Not called by the claim planner and not bundled. A later activation has to wire this same reduction;
+// this file does not change live claim behaviour.
+// Ratings marks stay the positive proof. Absence of a row is not a refusal.
+// Any in-force owner assert, including a reconstructed or null-root one, disagrees with an in-force owner
+// proposition-level refutes: unresolved. Only an eligible owner assert (live, known root) outranks a
+// verified contradiction or lifts restricts. A withdrawal chain has no depth cap. A cycle is unresolved.
+import {failed,one} from './film-person-authority.js';
+
+const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value=? AND object_kind='tmdb_movie' AND object_value=?";
+
+// One indexed reduction of this proposition. A scoped refutes withdraws its target only while that row is itself in force.
+// SQLite cannot aggregate or scan a recursive table twice, so in-force keys grow one restored key at a time: a row is
+// appended only when every withdrawal that names it is already known to be out of force. An even chain restores the
+// target; an odd chain withdraws it; one live withdrawal among several is enough. A row that never settles is unresolved.
+// The walk is one subject index plus one step per in-force row of this proposition, not an all-pairs closure.
+export function claimLedgerReasonSql(){
+ return `WITH RECURSIVE
+base AS (
+ SELECT evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
+ FROM film_identity_evidence
+ WHERE ${PROPOSITION}
+ AND NOT EXISTS (SELECT 1 FROM film_identity_evidence sup WHERE sup.supersedes_key=film_identity_evidence.evidence_key)
+),
+edge AS (
+ SELECT evidence_key AS src, scope_evidence_key AS dst FROM base
+ WHERE polarity='refutes' AND scope_evidence_key IS NOT NULL
+),
+grow(keys) AS (
+ SELECT '/' || ifnull(group_concat(evidence_key, '/'), '') || '/' FROM base
+ WHERE NOT EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
+ UNION
+ SELECT grow.keys || (
+  SELECT base.evidence_key FROM base
+  WHERE instr(grow.keys, '/' || base.evidence_key || '/') = 0
+  AND EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
+  AND NOT EXISTS (
+   SELECT 1 FROM edge
+   WHERE edge.dst = base.evidence_key
+   AND (
+    instr(grow.keys, '/' || edge.src || '/') > 0
+    OR NOT EXISTS (
+     SELECT 1 FROM edge killer
+     WHERE killer.dst = edge.src AND instr(grow.keys, '/' || killer.src || '/') > 0
+    )
+   )
+  )
+  ORDER BY base.evidence_key LIMIT 1
+ ) || '/'
+ FROM grow
+ WHERE (
+  SELECT base.evidence_key FROM base
+  WHERE instr(grow.keys, '/' || base.evidence_key || '/') = 0
+  AND EXISTS (SELECT 1 FROM edge WHERE edge.dst = base.evidence_key)
+  AND NOT EXISTS (
+   SELECT 1 FROM edge
+   WHERE edge.dst = base.evidence_key
+   AND (
+    instr(grow.keys, '/' || edge.src || '/') > 0
+    OR NOT EXISTS (
+     SELECT 1 FROM edge killer
+     WHERE killer.dst = edge.src AND instr(grow.keys, '/' || killer.src || '/') > 0
+    )
+   )
+  )
+  ORDER BY base.evidence_key LIMIT 1
+ ) IS NOT NULL
+),
+settled AS (SELECT keys FROM grow ORDER BY length(keys) DESC LIMIT 1),
+live AS (
+ SELECT base.* FROM base, settled
+ WHERE base.scope_evidence_key IS NULL
+ AND instr(settled.keys, '/' || base.evidence_key || '/') > 0
+)
+SELECT CASE
+ WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
+ WHEN NOT EXISTS (SELECT 1 FROM settled) THEN 'identity_evidence_unresolved'
+ WHEN EXISTS (
+  SELECT 1 FROM base, settled
+  WHERE instr(settled.keys, '/' || base.evidence_key || '/') = 0
+  AND NOT EXISTS (
+   SELECT 1 FROM edge, settled
+   WHERE edge.dst = base.evidence_key AND instr(settled.keys, '/' || edge.src || '/') > 0
+  )
+ ) THEN 'identity_evidence_unresolved'
+ WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts')
+  AND EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes') THEN 'identity_evidence_unresolved'
+ WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes')
+  OR (EXISTS (SELECT 1 FROM live WHERE polarity='refutes' AND method='page_check' AND NOT (route='owner_action' AND method='owner_statement'))
+   AND NOT EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts' AND origin='live' AND source_root IS NOT NULL))
+  THEN 'identity_evidence_refuted'
+ WHEN EXISTS (SELECT 1 FROM live WHERE polarity='restricts')
+  AND NOT EXISTS (SELECT 1 FROM live WHERE polarity='asserts' AND method='page_check' AND origin='live' AND source_root IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts' AND origin='live' AND source_root IS NOT NULL)
+  THEN 'identity_evidence_restricted'
+ ELSE NULL END AS reason`;
+}
+
+const VERDICT={identity_evidence_unresolved:'not_proved',identity_evidence_refuted:'conflict',identity_evidence_restricted:'not_proved'};
+
+export function verdictOf(reason){
+ if(reason==null)return null;
+ const verdict=VERDICT[reason];
+ if(!verdict)throw failed('film_person_unavailable');
+ return {verdict,reason};
+}
+
+// The boolean a later claim batch would assert. True when this reduction adds no refusal.
+export function claimLedgerGuard(lid,tmdb){
+ const sql='('+claimLedgerReasonSql()+') IS NULL';
+ const binds=(sql.match(/\?/g)||[]).length;
+ if(binds!==2)throw failed('film_person_unavailable');
+ return {sql,params:[lid,tmdb]};
+}
+
+function owner(row){return row.route==='owner_action'&&row.method==='owner_statement';}
+
+// The same closure as claimLedgerReasonSql, on rows of this one proposition. A cycle is unresolved.
+export function classifyClaimLedger(rows){
+ if(!Array.isArray(rows))throw failed('film_person_unavailable');
+ const dead=new Set(rows.map(row=>row.supersedes_key).filter(Boolean));
+ const base=rows.filter(row=>!dead.has(row.evidence_key));
+ const edges=base.filter(row=>row.polarity==='refutes'&&row.scope_evidence_key).map(row=>[row.evidence_key,row.scope_evidence_key]);
+ const out=new Map();
+ for(const [src,dst] of edges){
+  if(!out.has(src))out.set(src,[]);
+  out.get(src).push(dst);
+ }
+ const color=new Map();
+ const cyclic=node=>{
+  const state=color.get(node);
+  if(state==='visit')return true;
+  if(state==='done')return false;
+  color.set(node,'visit');
+  if((out.get(node)||[]).some(cyclic))return true;
+  color.set(node,'done');
+  return false;
+ };
+ if([...out.keys()].some(cyclic))return verdictOf('identity_evidence_unresolved');
+ const incoming=new Map();
+ for(const [src,dst] of edges){
+  if(!incoming.has(dst))incoming.set(dst,[]);
+  incoming.get(dst).push(src);
+ }
+ const present=new Set(base.map(row=>row.evidence_key));
+ const memo=new Map();
+ const force=key=>{
+  if(memo.has(key))return memo.get(key);
+  if(!present.has(key))return false;
+  const withdrawn=(incoming.get(key)||[]).some(force);
+  memo.set(key,!withdrawn);
+  return !withdrawn;
+ };
+ const live=base.filter(row=>row.scope_evidence_key==null&&force(row.evidence_key));
+ const ownerAsserts=live.filter(row=>owner(row)&&row.polarity==='asserts');
+ const ownerRefutes=live.some(row=>owner(row)&&row.polarity==='refutes');
+ const eligible=ownerAsserts.some(row=>row.origin==='live'&&row.source_root);
+ if(ownerAsserts.length&&ownerRefutes)return verdictOf('identity_evidence_unresolved');
+ const contradiction=live.some(row=>row.polarity==='refutes'&&row.method==='page_check'&&!owner(row));
+ if(ownerRefutes||(contradiction&&!eligible))return verdictOf('identity_evidence_refuted');
+ const restricts=live.some(row=>row.polarity==='restricts');
+ const lift=live.some(row=>row.polarity==='asserts'&&row.method==='page_check'&&row.origin==='live'&&row.source_root);
+ if(restricts&&!lift&&!eligible)return verdictOf('identity_evidence_restricted');
+ return null;
+}
+
+export async function readClaimLedgerVeto(db,{lid,tmdb}){
+ let row;
+ try{
+  row=await one(db,claimLedgerReasonSql(),[lid,tmdb]);
+ }catch(error){
+  throw failed('film_person_unavailable',error);
+ }
+ if(!row||typeof row!=='object'||!Object.hasOwn(row,'reason')||(row.reason!==null&&typeof row.reason!=='string'))throw failed('film_person_unavailable');
+ return verdictOf(row.reason);
+}
