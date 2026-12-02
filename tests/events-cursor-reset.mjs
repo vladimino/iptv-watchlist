@@ -186,7 +186,20 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   assert.equal(announced.length, 120, 'seq 2..120 and Lnew once each');
   assert.equal(new Set(announced).size, 120);
   assert.ok(announced.includes('Lnew') && !announced.includes('B') && !announced.includes('s1'));
-  assert.equal(per[per.length - 1], 1, 'a settled unchanged feed costs one request');
+  // A stable first cursor and head do not prove the legacy rows below the indexed prefix are unchanged: a late legacy row between the prefix and B is still announced, once.
+  feed['/api/events?cursor=c5'] = {...pageOf(20, 2, null, [ev('Lnew2', 3.5e6), ev('Lnew', 3e6), ev('B', 1e5)])};
+  const late = [];
+  for (let i = 0; i < 4; i++) {
+    requests.length = 0;
+    assert.equal(await live.loadEvents(false, {quiet: true}), true);
+    late.push(requests.length);
+  }
+  assert.ok(late.every(n => n <= 5), 'bounded re-probe: ' + late.join());
+  const after = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
+  assert.equal(after.length, 121, 'Lnew2 announced exactly once, nothing replayed');
+  assert.equal(new Set(after).size, 121);
+  assert.ok(after.includes('Lnew2') && !after.includes('B') && !after.includes('s1'));
+  assert.equal(vm.runInContext('toastSeq', live), 120);
 }
 
 console.log('events-cursor-reset ok');

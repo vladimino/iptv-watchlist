@@ -265,7 +265,7 @@ assert.equal(renders, before);
   assert.equal(toastQueue.length + region.children.length, 20);
   advance(10000); advance(10000); advance(10000); advance(10000); advance(10000);
   requests.length = 0;
-  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
   await loadEvents(false, {quiet: true});
   assert.ok(requests.includes('/api/events?after=22'));
   assert.equal(watermark(), 24);

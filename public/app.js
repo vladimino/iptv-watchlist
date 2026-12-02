@@ -3302,8 +3302,8 @@ function validToastEvent(event){return !!event&&typeof event==='object'&&typeof 
 // leaves its cursor in `toastPending` (newest gap first), and the next refresh, ordinary or not, continues them in that order, so a long gap, or several, are delivered over
 // several refreshes instead of being dropped. Journal paging and type search only observe the archive: they never mark a record as seen, so they cannot hide a pending gap.
 let toastPending=[],toastGapGen=new Map(),toastHeadStart=null;
-// `toastHeadStart` is the first-page cursor whose newest-gap scan has already been planned: an unchanged cursor is the same prefix, so it is not read again ahead of its own
-// continuation in `toastPending`. The five-request total is shared: the legacy streams (that scan, then each pending cursor) split what is left, half of it is kept for the seq catch-up
+// `toastHeadStart` is the first-page cursor whose newest-gap scan left a continuation in `toastPending`: while that continuation is outstanding an unchanged cursor is not read again ahead of it
+// (the same prefix); once nothing is outstanding the next refresh probes the head again, because a stable cursor does not prove the legacy rows below an indexed prefix are unchanged. The five-request total is shared: the legacy streams (that scan, then each pending cursor) split what is left, half of it is kept for the seq catch-up
 // when the head is ahead of the watermark, and what a stream does not use flows to the next one, so neither side can starve the other on an unchanged feed.
 // An owed gap remembers its floor: the refresh generation that preceded it. Only a record seen at or before that floor is the gap's boundary; a record announced since (the newer
 // prefix) is skipped, so a rejected cursor can be rebased onto the merged feed without losing the unseen middle or announcing the archive.
@@ -3396,6 +3396,8 @@ async function toastPlan(data,more,signal){
   const floor=toastGapGen.get(cursor)??Infinity;
   await within(async()=>settle(await toastScan([],cursor,budget,signal,indexActive,floor),floor));
  }
+ // A stable cursor proves nothing about the legacy rows below an indexed prefix, so the prefix is only skipped while a continuation is outstanding; once everything settled it is probed again.
+ if(!pending.length)headStart=null;
  if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,gens,headStart,seqReady:true,seq:head,archiveThrough:head};
  if(head!==null&&toastSeqReady){
   const caught=await toastCatchUp(head,budget,signal);
