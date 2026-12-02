@@ -306,7 +306,7 @@ export async function readPredictionCoverage(env,observations){
   const fresh=again?.results?.[readyIds.indexOf(plan.item.queueId)];
   if(!fresh||proofOf(fresh)!==proofOf(plan.item))return {...defer(plan.item,'identity_moved'),token:{...base,coverage:null}};
   const found=plan.settlement;
-  const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null})),candidates:plan.candidates,pairs:plan.pairs,settlement:found?{claims:found.claims,retired:found.retired}:null};
+  const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null,hop:typeof edges.get(key)?.hop==='string'?edges.get(key).hop:null,aliases:[...(reverse.get(key)||[])].sort()})),candidates:plan.candidates,pairs:plan.pairs,settlement:found?{claims:found.claims,retired:found.retired}:null};
   if(plan.moved||plan.failed)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_moved',write:'none',basis:null,commit:false,token};
   if(plan.bad)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_unreadable',write:'none',basis:null,commit:false,token};
   if(plan.deep)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'discovery_cap',write:'none',basis:null,commit:false,token};
