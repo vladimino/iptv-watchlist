@@ -15,6 +15,8 @@ import * as Chain from '../src/canonical-producer-chain.js';
 import * as Store from '../src/canonical-producer-store.js';
 import * as Events from '../src/canonical-producer-events.js';
 import * as Posters from '../src/catalog-poster-weekly.js';
+import * as PredictionD1 from '../src/prediction-d1.js';
+import * as PredictionAux from '../src/prediction-aux-d1.js';
 
 // The worker bundle puts these in one scope; the modules under test call them as globals.
 for(const name of ['admittedPubMode','commitPublishedPayload','indexPublishedEvent','readPublicationSchema','publicationAdmits'])globalThis[name]=Publication[name];
@@ -33,12 +35,13 @@ function world(){
  sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
  return file;
 }
-const objects=new Map();let etag=1,failPuts=0,lostReplies=0;
+const objects=new Map();let etag=1,failPuts=0,lostReplies=0,cpSkip=0,cpFail=0;
 const bucket={
  async get(key){return objects.has(key)?{etag:String(objects.get(key).etag),json:async()=>structuredClone(objects.get(key).body),text:async()=>JSON.stringify(objects.get(key).body)}:null;},
  async head(key){return objects.has(key)?{etag:String(objects.get(key).etag)}:null;},
  async put(key,body,options={}){
   if(failPuts>0&&String(key).startsWith('events/')){failPuts--;throw new Error('r2 down');}
+  if(cpFail>0&&key===Posters.CHECKPOINT_KEY){if(cpSkip>0)cpSkip--;else{cpFail--;throw new Error('r2 checkpoint down');}}
   const current=objects.get(key);
   if(options.onlyIf?.etagDoesNotMatch==='*'&&current)return null;
   if(options.onlyIf?.etagMatches&&(!current||String(current.etag)!==String(options.onlyIf.etagMatches)))return null;
@@ -47,22 +50,38 @@ const bucket={
   return {etag:String(etag)};
  },
 };
-let failInserts=0;
+// D1 faults: `failInserts` throws before the row exists; `lostInserts` commits the row and then throws (a lost reply);
+// `failReadbacks` lets the insert commit and then fails the readback that follows it; `failAcks` fails the durable acknowledgement
+// (tick delivered_at, producer outcome delivered) after the index row is confirmed.
+let failInserts=0,lostInserts=0,failReadbacks=0,failAcks=0,armReadback=false;
+const ACK=/UPDATE\s+catalog_enrichment_tick\s+SET\s+delivered_at|UPDATE\s+canonical_producer_outcome\s+SET\s+state='delivered'/i;
 function withFaults(db){
  const real=db.prepare.bind(db);
  db.prepare=sql=>{
   const statement=real(sql);
   const insert=/^\s*INSERT\s+INTO\s+event_publication/i.test(sql);
+  const readback=/FROM\s+event_publication/i.test(sql);
+  const ack=ACK.test(sql);
   const bind=statement.bind.bind(statement);
   statement.bind=function(...args){
    const bound=bind(...args);
-   if(insert){const run=bound.run.bind(bound);bound.run=async function(){if(failInserts>0){failInserts--;throw new Error('d1 down');}return run.apply(this,arguments);};}
+   if(insert){const run=bound.run.bind(bound);bound.run=async function(){
+    if(failInserts>0){failInserts--;throw new Error('d1 down');}
+    const result=await run.apply(this,arguments);
+    if(lostInserts>0){lostInserts--;throw new Error('d1 lost reply');}
+    if(failReadbacks>0){failReadbacks--;armReadback=true;}
+    return result;};}
+   if(readback||ack){const first=bound.first.bind(bound);bound.first=async function(){
+    if(ack&&failAcks>0){failAcks--;throw new Error('d1 ack down');}
+    if(readback&&armReadback){armReadback=false;throw new Error('d1 readback down');}
+    return first.apply(this,arguments);};}
    return bound;
   };
   return statement;
  };
  return db;
 }
+const rowFull=(file,id)=>rows(file,"SELECT seq,type,occurred_at,published_at,payload_key FROM event_publication WHERE id='"+id+"'")[0];
 const pubRow=(file,id)=>rows(file,"SELECT seq,type,occurred_at,payload_key FROM event_publication WHERE id='"+id+"'")[0];
 const pubObject=id=>objects.get('events/pub/'+id+'.json')?.body;
 const legacyObject=id=>[...objects.keys()].some(key=>key.startsWith('events/items/')&&key.endsWith('-'+id+'.json'));
@@ -101,7 +120,7 @@ const delivery=(env,ms)=>S.deliverTicks(env,{nowMs:Date.parse(T)+ms});
  assert.equal(tick.delivered_at,null,'an insert failure leaves the tick owed');
  assert.equal(pubObject('ce-00000001-0').pub,2);assert.equal(pubRow(file,'ce-00000001-0'),undefined);
  assert.equal(legacyObject('ce-00000001-0'),false,'no legacy twin is written for a frozen row');
- // Lost reply on a repeat put and then the insert succeeds: one row, one seq.
+ // The insert now succeeds: the stored payload is read, one row is written and the tick is acknowledged.
  stats=await delivery(env,6*HOUR);
  assert.equal(stats.delivered,1);
  const first=pubRow(file,'ce-00000001-0');
@@ -124,15 +143,36 @@ const delivery=(env,ms)=>S.deliverTicks(env,{nowMs:Date.parse(T)+ms});
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1,'one index row after the retry');
  assert.equal(tickState(file).delivered_at!==null,true);
 }
+for(const fault of ['lost_insert_reply','readback_failure','ack_failure']){
+ // After the index row exists (the post-commit boundary): the delivery is not acknowledged, the durable marker stays owed, and the retry keeps the row.
+ if(fault==='lost_insert_reply')lostInserts=1;
+ if(fault==='readback_failure')failReadbacks=1;
+ if(fault==='ack_failure')failAcks=1;
+ const {file,env}=await tickWorld('on');
+ const committed=rowFull(file,'ce-00000001-0');
+ assert.ok(committed,fault+': the index row is committed');
+ assert.equal(tickState(file).delivered_at,null,fault+': the durable marker stays owed');
+ assert.equal(tickState(file).pub_mode,2);
+ env.EVENTS_PUBLICATION='off';
+ const stats=await delivery(env,3*HOUR);
+ assert.equal(stats.delivered,1,fault);
+ assert.notEqual(tickState(file).delivered_at,null);
+ assert.deepEqual(rowFull(file,'ce-00000001-0'),committed,fault+': seq, occurred_at and published_at are the original ones');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+}
 {
- // Flag off at start: the row is legacy and keeps events/items/ whatever the flag says later.
+ // Flag off at start with a real delivery failure: the legacy delivery is owed, then the flag goes on and the retry is still legacy.
+ failPuts=3;
  const {file,env}=await tickWorld('off');
+ failPuts=0;
  assert.equal(tickState(file).pub_mode,null);
- assert.equal(tickState(file).delivered_at!==null,true);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
- assert.equal(legacyObject('ce-00000001-0'),true);assert.equal(pubObject('ce-00000001-0'),undefined);
+ assert.equal(tickState(file).delivered_at,null,'a failed legacy delivery stays owed');
+ assert.equal(legacyObject('ce-00000001-0'),false);
  env.EVENTS_PUBLICATION='on';
- assert.equal((await delivery(env,9*HOUR)).taken,0,'turning the flag on never re-delivers or re-modes a legacy row');
+ assert.equal((await delivery(env,3*HOUR)).delivered,1);
+ assert.equal(tickState(file).pub_mode,null,'turning the flag on never re-modes a legacy row');
+ assert.equal(legacyObject('ce-00000001-0'),true);assert.equal(pubObject('ce-00000001-0'),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 console.log('tick ok');
 
@@ -187,13 +227,39 @@ const outcome=file=>rows(file,'SELECT id,state,pub_mode,attempts,next_attempt_at
  assert.equal((await Events.drainOutcomes(env,{nowMs:T0+8*HOUR})).taken,0,'a delivered outcome is not taken again');
  assert.equal(pubRow(file,row.id).seq,indexed.seq);
 }
+for(const fault of ['lost_put_reply','lost_insert_reply','readback_failure','ack_failure']){
+ const {file,env}=await producerWorld('on');
+ const id=outcome(file).id;
+ if(fault==='lost_put_reply')lostReplies=1;
+ if(fault==='lost_insert_reply')lostInserts=1;
+ if(fault==='readback_failure')failReadbacks=1;
+ if(fault==='ack_failure')failAcks=1;
+ await Events.drainOutcomes(env,{nowMs:T0+HOUR});
+ assert.equal(outcome(file).state,'pending',fault+': the durable marker stays owed');
+ assert.equal(outcome(file).pub_mode,2);
+ let committed=null;
+ if(fault==='lost_put_reply'){assert.ok(pubObject(id),'the payload landed although the reply was lost');assert.equal(pubRow(file,id),undefined);}
+ else{committed=rowFull(file,id);assert.ok(committed,fault+': the index row is committed');}
+ env.EVENTS_PUBLICATION='off';
+ await Events.drainOutcomes(env,{nowMs:T0+3*HOUR});
+ assert.equal(outcome(file).state,'delivered',fault);
+ if(committed)assert.deepEqual(rowFull(file,id),committed,fault+': seq, occurred_at and published_at are the original ones');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+ assert.equal(pubRow(file,id).occurred_at,pubObject(id).at);
+}
 {
- // Flag off at the pass: the outcome is legacy and stays events/items/ after the flag is turned on.
+ // Flag off at the pass with a real delivery failure: the legacy outcome is owed, then the flag goes on and the retry is still legacy.
  const {file,env}=await producerWorld('off');
  const row=outcome(file);
  assert.equal(row.pub_mode,null);
+ failPuts=2;
+ await Events.drainOutcomes(env,{nowMs:T0+HOUR});
+ failPuts=0;
+ assert.equal(outcome(file).state,'pending','a failed legacy delivery stays owed');
+ assert.equal(legacyObject(row.id),false);
  env.EVENTS_PUBLICATION='on';
- assert.equal((await Events.drainOutcomes(env,{nowMs:T0+HOUR})).delivered,1);
+ assert.equal((await Events.drainOutcomes(env,{nowMs:T0+3*HOUR})).delivered,1);
+ assert.equal(outcome(file).state,'delivered');
  assert.equal(legacyObject(row.id),true);assert.equal(pubObject(row.id),undefined);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
@@ -251,33 +317,60 @@ function posterWorld(flag){
  assert.notEqual(outboxEntry().deliveredAt,null);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
 }
-{
- // Flag off when the entry is written: legacy forever, even when the flag is turned on before delivery would retry.
- const {file,env}=posterWorld('off');
+for(const fault of ['lost_insert_reply','readback_failure','checkpoint_ack_failure']){
+ // After the index row exists: the R2 checkpoint is the durable marker. It stays owed (the acknowledgement write fails or never happens) and the retry keeps the row.
+ const {file,env}=posterWorld('on');
+ if(fault==='lost_insert_reply')lostInserts=1;
+ if(fault==='readback_failure')failReadbacks=1;
+ if(fault==='checkpoint_ack_failure'){cpSkip=1;cpFail=1;}
  await Posters.run(env,{now:NOW});
- const entry=outboxEntry();
- assert.equal(entry.pub,undefined);assert.notEqual(entry.deliveredAt,null);
- assert.equal(legacyObject(POSTER_ID),true);assert.equal(pubObject(POSTER_ID),undefined);
+ cpSkip=0;cpFail=0;
+ const committed=rowFull(file,POSTER_ID);
+ assert.ok(committed,fault+': the index row is committed');
+ assert.equal(outboxEntry().deliveredAt,null,fault+': the durable checkpoint still owes the entry');
+ assert.equal(outboxEntry().pub,2);
+ env.EVENTS_PUBLICATION='off';
+ await Posters.run(env,{now:NOW+HOUR});
+ assert.notEqual(outboxEntry().deliveredAt,null,fault);
+ assert.deepEqual(rowFull(file,POSTER_ID),committed,fault+': seq, occurred_at and published_at are the original ones');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+}
+{
+ // Flag off when the entry is written, with a real delivery failure: the legacy entry is owed, then the flag goes on and the retry is still legacy.
+ const {file,env}=posterWorld('off');
+ failPuts=2;
+ await Posters.run(env,{now:NOW});
+ failPuts=0;
+ assert.equal(outboxEntry().pub,undefined);assert.equal(outboxEntry().deliveredAt,null,'a failed legacy delivery stays owed');
+ assert.equal(legacyObject(POSTER_ID),false);
  env.EVENTS_PUBLICATION='on';
  await Posters.run(env,{now:NOW+HOUR});
+ assert.notEqual(outboxEntry().deliveredAt,null);assert.equal(outboxEntry().pub,undefined);
+ assert.equal(legacyObject(POSTER_ID),true);assert.equal(pubObject(POSTER_ID),undefined);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 console.log('posters ok');
 
 // ---- taste profile: PUT /api/enrichment/profile writes the version record with the mode frozen, ensureTasteProfileEvent owes the event until the index row reads back ----
-const tasteCtx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console});
-vm.runInContext(['src/domain/film-person.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n'),tasteCtx);
-vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),tasteCtx);
-for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),tasteCtx);
+// The R2 context has no PredictionD1 (the profile pointer is the R2 object); the D1 context is the deployed D1-owned profile path (ADR 0194).
+function makeTasteCtx(withD1){
+ const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console,...(withD1?{PredictionD1,PredictionAux}:{})});
+ vm.runInContext(['src/domain/film-person.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n'),ctx);
+ vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),ctx);
+ for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
+ return ctx;
+}
+const tasteCtx=makeTasteCtx(false),tasteCtxD1=makeTasteCtx(true);
 const profile={ratingScale:'Letterboxd half-star steps',positiveSignals:['Good plans'],negativeSignals:['Stupid choices'],characterLogic:'Characters reason clearly',pace:'Prefer momentum',payoffEnding:'Payoff matters',genrePreferences:'Mysteries welcome',comedyPreferences:'Smart humor',horrorPreferences:'Rules matter',scifiAdventurePreferences:'Concept driven',actionPreferences:'Readable action',anchorFilms:[],hardSkips:['Gross-out'],calibration:'Be calibrated'};
 const TASTE_ID='taste-profile-1';
-async function putProfile(env,version=1){
- const response=await tasteCtx.worker.fetch(new Request('https://site.example/api/enrichment/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({schemaVersion:1,version,profile})}),env);
+async function putProfile(env,version=1,ctx=tasteCtx){
+ const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({schemaVersion:1,version,profile})}),env);
  return {status:response.status,data:await response.json()};
 }
-function tasteWorld(flag){
+function tasteWorld(flag,{d1=false}={}){
  objects.clear();
  const file=world();
+ if(d1)sqlite(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
  const env={DB:withFaults(d1Standin(file)),BUCKET:bucket,TMDB_REQUEST_INTERVAL_MS:0};
  if(flag)env.EVENTS_PUBLICATION=flag;
  return {file,env};
@@ -318,14 +411,62 @@ const versionRecord=()=>objects.get('enrichment/profile/versions/1.json')?.body;
  await putProfile(env);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
 }
-{
- // Flag off at publication: legacy for the life of the version, even when the flag is turned on before the replay.
- const {file,env}=tasteWorld('off');
+for(const fault of ['lost_insert_reply','readback_failure']){
+ // After the index row exists: the replay of the same publication finds it and keeps its seq and times.
+ const {file,env}=tasteWorld('on');
+ if(fault==='lost_insert_reply')lostInserts=1;else failReadbacks=1;
  const r=await putProfile(env);
- assert.equal(r.status,200);assert.equal(versionRecord().publicationMode,undefined);
- assert.equal(legacyObject(TASTE_ID),true);assert.equal(pubObject(TASTE_ID),undefined);
+ assert.equal(r.data.publicationEvent?.recorded,false,fault+': the response admits the event is owed');
+ const committed=rowFull(file,TASTE_ID);
+ assert.ok(committed,fault+': the index row is committed');
+ env.EVENTS_PUBLICATION='off';
+ assert.equal((await putProfile(env)).status,409);
+ assert.deepEqual(rowFull(file,TASTE_ID),committed,fault+': seq, occurred_at and published_at are the original ones');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+}
+{
+ // Flag off at publication with a real event failure: the legacy event is owed, then the flag goes on and the replay is still legacy.
+ const {file,env}=tasteWorld('off');
+ failPuts=3;
+ const r=await putProfile(env);
+ failPuts=0;
+ assert.equal(r.status,200);assert.equal(r.data.publicationEvent?.recorded,false);
+ assert.equal(versionRecord().publicationMode,undefined);
+ assert.equal(legacyObject(TASTE_ID),false,'the failed legacy event is owed');
  env.EVENTS_PUBLICATION='on';
- await putProfile(env);
+ assert.equal((await putProfile(env)).status,409);
+ assert.equal(legacyObject(TASTE_ID),true);assert.equal(pubObject(TASTE_ID),undefined);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
+}
+{
+ // The D1-owned profile path (prediction authority d1): the committed D1 pointer carries the frozen mode and the expectation marker, and the same-request replay
+ // rebuilds the event from it. A failed index write and its recovery never advance the profile pointer again.
+ const {file,env}=tasteWorld('on',{d1:true});
+ const authority=()=>rows(file,'SELECT mode,profile_generation AS generation FROM prediction_domain_authority WHERE id=1')[0];
+ const head=()=>PredictionD1.openProfile(env);
+ assert.equal(authority().mode,'d1');
+ failPuts=1;
+ let r=await putProfile(env,1,tasteCtxD1);
+ assert.equal(r.status,200);assert.equal(r.data.publicationEvent?.recorded,false);
+ let pointer=await head();
+ assert.equal(pointer.mode,'d1');assert.equal(pointer.value.version,1,'the D1 pointer is current');
+ assert.equal(pointer.value.publicationMode,2);assert.equal(pointer.value.tasteProfileEventExpected,true);
+ assert.equal(versionRecord().publicationMode,2);
+ assert.equal(pubObject(TASTE_ID),undefined);assert.equal(pubRow(file,TASTE_ID),undefined);
+ const generation=authority().generation;
+ env.EVENTS_PUBLICATION='off';
+ failInserts=1;
+ r=await putProfile(env,1,tasteCtxD1);
+ assert.equal(r.status,409);assert.equal(r.data.code,'version_not_increasing');
+ assert.equal(pubObject(TASTE_ID).pub,2,'the replay rebuilt a pub 2 event from the D1 pointer');assert.equal(pubRow(file,TASTE_ID),undefined);
+ r=await putProfile(env,1,tasteCtxD1);
+ assert.equal(r.status,409);
+ const indexed=rowFull(file,TASTE_ID);
+ assert.equal(indexed.type,'taste_profile');assert.equal(indexed.occurred_at,versionRecord().updatedAt);
+ assert.equal(authority().generation,generation,'the profile pointer does not advance again');
+ assert.equal((await head()).value.version,1);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM prediction_profile')[0].n,1);
+ await putProfile(env,1,tasteCtxD1);
+ assert.deepEqual(rowFull(file,TASTE_ID),indexed,'a further replay keeps the row');
 }
 console.log('taste ok');
