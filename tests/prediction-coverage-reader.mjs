@@ -215,3 +215,45 @@ assert.ok(measured.results.every(row=>row.read==='complete'&&row.commit===false)
 console.log('prediction-coverage-reader ok',{...measured.evidence,heap,films:measured.results.length,indexReads,recordReads,fatChunkRecords:fatAnswer.evidence.recordChunkRecords,fatChunkBytes:fatAnswer.evidence.recordChunkBytes});
 assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('prediction-coverage-reader'));
 assert.ok(!fs.readFileSync('build.mjs','utf8').includes('prediction-coverage-reader'));
+
+// ADR 0162 decision 1: the prediction marker's `writes` column is the import fence of the r2 mode, not a proof version predicate. A flip of it ONLY, between the opening identity read and the
+// closing identity read of the coverage, is not a movement; an actual generation movement still is.
+{
+ const flipped=blank();
+ film(flipped,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
+ putDocument(flipped,'letterboxd/facts/links.json',{});
+ const opening=await readPredictionIdentityObservations(env(flipped),['lid-a']);
+ assert.equal(opening.results[0].status,'ready');
+ assert.equal(opening.results[0].token.writes,'open');
+ sqlite(flipped,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+ const closed=(await readPredictionCoverage(env(flipped),opening.results)).results[0];
+ assert.equal(closed.read,'incomplete');
+ assert.equal(closed.readReason,'seeds_absent');
+ assert.equal(closed.write,'first_write');
+ assert.equal(closed.token.identity.writes,'open','the value read at the opening stays on the token as diagnostic data');
+ const back=blank();
+ film(back,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
+ putDocument(back,'letterboxd/facts/links.json',{});
+ sqlite(back,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+ const heldOpening=await readPredictionIdentityObservations(env(back),['lid-a']);
+ sqlite(back,"UPDATE prediction_domain_authority SET writes='open' WHERE id=1");
+ const reopened=(await readPredictionCoverage(env(back),heldOpening.results)).results[0];
+ assert.equal(reopened.write,'first_write','a flip back to open is equally not a movement');
+ // The actual movements still refuse.
+ const moved=blank();
+ film(moved,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
+ putDocument(moved,'letterboxd/facts/links.json',{});
+ const movedOpening=await readPredictionIdentityObservations(env(moved),['lid-a']);
+ sqlite(moved,"UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1");
+ const generationMoved=(await readPredictionCoverage(env(moved),movedOpening.results)).results[0];
+ assert.equal(generationMoved.readReason,'identity_moved');
+ assert.equal(generationMoved.write,'none');
+ const profile=blank();
+ film(profile,'film:a',[['letterboxd','lid-a'],['tmdb','7']]);
+ putDocument(profile,'letterboxd/facts/links.json',{});
+ const profileOpening=await readPredictionIdentityObservations(env(profile),['lid-a']);
+ sqlite(profile,"UPDATE prediction_domain_authority SET profile_generation=profile_generation+1 WHERE id=1");
+ assert.equal((await readPredictionCoverage(env(profile),profileOpening.results)).results[0].readReason,'identity_moved','a profile generation movement is still a movement');
+}
+
+console.log('prediction-coverage-reader: ok');

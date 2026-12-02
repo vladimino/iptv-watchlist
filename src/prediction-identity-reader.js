@@ -3,9 +3,9 @@
 // Coverage and the commit fence are later slices. The result is an identity and holder proof, not a
 // permission to predict: coverage is not read here.
 //
-// A missing, moved or partial read defers. The prediction marker's `writes` column is the import fence of the r2 mode (ADR 0162 decision 1), not part of the rule that
-// serves a domain: `mode` d1 with `writes` held is the normal state after activation and never defers here. A real hold (the Film/Person or ratings cutover, a lease) is read elsewhere.
-// A missing, moved or partial read defers. It is never returned as an empty snapshot. Every
+// A missing, moved or partial read defers. It is never returned as an empty snapshot. The prediction marker's `writes` column is the import fence of the r2 mode
+// (ADR 0162 decision 1), not part of the rule that serves a domain: `mode` d1 with `writes` held is the normal state after activation and never defers here, and a flip of it
+// is not a movement. A real hold (the Film/Person or ratings cutover, a lease) is read elsewhere. Every
 // coexisting pointer, fingerprint and lineage row is kept on the token. The value passed to the pure
 // observation has one dominant class per spelling: a verified pointer, otherwise a fingerprint, otherwise
 // a lineage row. Two occupied spellings are multi_holder. An unverified pointer stays unproven for that
