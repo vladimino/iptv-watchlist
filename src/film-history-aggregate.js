@@ -1,7 +1,6 @@
 // AIR-650 / ADR 0216 (Accepted), delivery graph step 6, decision 6a: the multi-alias Film history reader and its cursor contract.
-// DORMANT, OFFLINE: nothing in the Worker imports this module (it is not bundled and registers no route), so the legacy
-// GET /api/enrichment/history keeps its contract, the aggregate's `history` section stays `limited`/`unavailable`, and no consumer is switched.
-// The consumer migration and any activation are the next card (AIR-651), with its own owner GO. This module reads and writes nothing of its own:
+// Bundled. GET /api/enrichment/history calls this reader only while the Film/Person marker is open (AIR-651). Before open the legacy route remains.
+// A held marker is 503 with no legacy fallback. The aggregate `history` section stays limited or unavailable. This module reads and writes nothing of its own:
 // the D1 reads are the AIR-646 resolver and the AIR-647 candidate coverage (single plain SELECTs behind the counted binding); every other source
 // is an injected reader that the activation card wires to the owning domain, under the contract below.
 //

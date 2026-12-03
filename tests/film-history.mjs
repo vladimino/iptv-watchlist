@@ -370,4 +370,21 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
   ({data}=await history('filmId=lone4600',envFor('open')));assert.deepEqual(data.events.filter(e=>e.type==='diary_viewing').map(e=>e.watchedDate),['2026-10-01'],'ratings domain not installed: the R2 Diary is the source');
  }
 }
+// AIR-651: an open Film/Person marker answers through the multi-alias reader. Held does not fall back to the legacy page. Before open, the legacy page remains.
+{
+ vm.runInContext([
+  'globalThis.__gate=CanonicalCatalogReader.catalogReaderGate;',
+  'FilmHistoryAggregate={async readFilmHistory(env,filmId,options){globalThis.__seen=options.cursor;return {http:200,body:{contract:"film-history-aggregate-v1",identity:{verdict:"found"},history:{status:"present",events:[],page:{limit:50,offset:0,total:0,nextCursor:null},current:{},notes:[],partial:false}}};}};',
+  'FilmHistorySources={createFilmHistorySources(){return {};}};',
+  'CanonicalCatalogReader.catalogReaderGate=async()=>({mode:"d1",generation:1,state:"open"});'
+ ].join('\n'),ctx);
+ const open=await history('filmId=nothing&cursor=h1.0.aa');
+ assert.equal(open.status,200);assert.equal(open.data.contract,'film-history-aggregate-v1');assert.equal(ctx.__seen,'h1.0.aa');assert.equal(open.data.schemaVersion,undefined);
+ vm.runInContext(`CanonicalCatalogReader.catalogReaderGate=async()=>{const error=new Error('film_person_held');error.code='film_person_held';throw error;};`,ctx);
+ const held=await history('filmId=nothing');
+ assert.deepEqual([held.status,held.data.error,held.data.reason],[503,'identity_unavailable','film_person_held']);
+ vm.runInContext('CanonicalCatalogReader.catalogReaderGate=globalThis.__gate;',ctx);
+ const legacy=await history('filmId=nothing');
+ assert.equal(legacy.status,200);assert.ok(legacy.data.schemaVersion);assert.equal(legacy.data.contract,undefined);
+}
 console.log('Film history: validation, empty film, chronology, lineage gaps, version links, rationale per version, legacy log by both ids, no account URL, watchedAt unknown, rollback and re-apply, idempotent reads, paging and change refusal, ties, redirect, unreadable bundle, convergence overlay, Diary viewings by lid only (never slug), day-only ordering, day counts, lower bounds, unknown re-watch, undated entries, identity disagreement, Diary paging and change refusal, coverage and unreadable Diary passed');

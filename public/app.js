@@ -1273,7 +1273,22 @@ const HISTORY_NOTES={
  diary_rewatch_unknown:'Для части записей неизвестно, был ли это пересмотр.',
  diary_entry_without_date:'У части записей Diary нет даты — они в конце хронологии.',
  diary_same_day_order_unknown:'Просмотр стоит после событий того же дня: время просмотра неизвестно.',
- diary_entries_may_overlap:'Записи Diary с номером просмотра и без него за один день могут описывать один и тот же просмотр.'};
+ diary_entries_may_overlap:'Записи Diary с номером просмотра и без него за один день могут описывать один и тот же просмотр.',
+ coverage_incomplete:'Покрытие источников неполное.',
+ source_unreadable:'Один из источников истории не прочитан.',
+ ratings_facts_unproven:'Факты оценки не подтверждены.',
+ version_unverified:'Версия одного из прогнозов не подтверждена.',
+ no_authorized_alias:'Нет подтверждённого алиаса — история не собрана.',
+ history_too_large:'История слишком большая и не отдана целиком.',
+ over_cap:'Источник больше допустимого размера и не прочитан.',
+ history_source_over_cap:'Источник больше допустимого размера и не прочитан.',
+ budget_exceeded:'Запрос истории не уложился в бюджет чтения.',
+ generation_moved:'История сдвинулась во время чтения.',
+ history_source_unavailable:'Источник истории недоступен.',
+ prediction_unavailable:'Прогнозы сейчас недоступны.',
+ ratings_unavailable:'Оценки сейчас недоступны.',
+ no_authorized_alias:'Нет подтверждённого алиаса — история не собрана.',
+ source_recheck_missing:'Проверка источников недоступна.'};
 function viewingWord(n){return n%10===1&&n%100!==11?'просмотр':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'просмотра':'просмотров';}
 const historyRating=value=>Number.isFinite(value)?Number(value).toFixed(1):'без оценки';
 // An instant in Madrid time; a Diary calendar day as written, never shifted by a time zone.
@@ -1329,23 +1344,66 @@ function historyDiaryEvent(event){
 const HISTORY_TYPES={prediction:'Прогноз',rating:'Оценка',legacy_rating:'Оценка',diary_viewing:'Diary'};
 function historyEventHTML(event,currentIds,current){
  const when=event.atPrecision==='day'?(historyDay(event.at)||'дата неизвестна'):(historyInstant(event.at)||'время неизвестно');
- const body=event.type==='prediction'?historyPredictionEvent(event,currentIds.has(event.identity)?current.prediction:null):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event):'';
+ const predictionNow=currentIds.has(event.identity)?(historyTyped(current.prediction)?current.prediction.values.find(item=>item.storageId===event.storageId)||null:current.prediction):null;
+ const body=event.type==='prediction'?historyPredictionEvent(event,predictionNow):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event):'';
  if(!body)return '';
  const isCurrent=currentIds.has(event.identity);
  return `<li class="history-event history-${escapeHTML(event.type)}${isCurrent?' is-current':''}"><div class="history-when"><span class="history-type">${HISTORY_TYPES[event.type]}</span>${when}${isCurrent?'<span class="history-current">сейчас</span>':''}</div><div class="history-body">${body}</div></li>`;
 }
 // The current prediction is the bundle's current record; the current rating is the last event that applied its observation.
+function historyTyped(field){return !!field&&typeof field.status==='string'&&Array.isArray(field.values);}
 function historyCurrentIds(events,current){
- const ids=new Set(),prediction=events.find(event=>event.type==='prediction'&&event.position==='current');if(prediction)ids.add(prediction.identity);
- const observation=current?.rating?.observationId;
- if(observation){const applied=events.filter(event=>event.type==='rating'&&event.kind!=='rolled_back'&&event.observationId===observation).at(-1);if(applied)ids.add(applied.identity);}
+ const ids=new Set();
+ const prediction=current?.prediction;
+ if(historyTyped(prediction)){
+  const distinct=new Set(prediction.values.map(item=>JSON.stringify(item.value)));
+  if(prediction.status==='present'&&distinct.size===1){
+   const holders=new Set(prediction.values.map(item=>item.storageId));
+   for(const event of events)if(event.type==='prediction'&&event.position==='current'&&holders.has(event.storageId))ids.add(event.identity);
+  }
+ }else{const found=events.find(event=>event.type==='prediction'&&event.position==='current');if(found)ids.add(found.identity);}
+ const rating=current?.rating;
+ if(historyTyped(rating)){
+  const distinct=new Set(rating.values.map(item=>JSON.stringify(item.value)));
+  if(rating.status==='present'&&distinct.size===1){
+   const observations=new Set(rating.values.map(item=>item.provenance?.observationId).filter(Boolean));
+   for(const event of events)if(event.type==='rating'&&event.kind!=='rolled_back'&&observations.has(event.observationId))ids.add(event.identity);
+  }
+ }else if(rating?.observationId){const applied=events.filter(event=>event.type==='rating'&&event.kind!=='rolled_back'&&event.observationId===rating.observationId).at(-1);if(applied)ids.add(applied.identity);}
  return ids;
 }
+// The open marker returns {contract,identity,history}. A section without events and a page is a typed refusal, not an empty chronology.
+// Before open the route still returns the legacy page. Both become the fields this section renders.
+function historyPayload(page){
+ if(!page||typeof page!=='object')return null;
+ if(page.history&&typeof page.history==='object'){
+  const history=page.history,diary=(history.sources?.diaryHistory||[])[0]||null;
+  const snapshot={sources:{diary:{status:diary,link:null}}};
+  if(!Array.isArray(history.events)||!history.page)return {events:[],page:null,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:true,degraded:true,reason:history.reason||history.status||'unavailable',snapshot,identity:page.identity||null};
+  return {events:history.events,page:history.page,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:history.status!=='present'||!!history.partial,degraded:false,reason:history.reason||null,snapshot,identity:page.identity||null};
+ }
+ if(Array.isArray(page.events)&&page.page)return {...page,reason:null,degraded:false};
+ return null;
+}
+function historyValueText(field,read){
+ if(!historyTyped(field))return null;
+ if(field.status==='conflict')return 'конфликт: '+(field.values.map(read).filter(Boolean).join(' · ')||'разные значения');
+ if(field.status==='absent')return 'не сохранён';
+ if(field.status==='unknown')return 'не подтверждён';
+ const text=field.values.map(read).filter(Boolean).join(' · ');
+ return text+(field.status==='partial'?' · не полностью подтверждён':'');
+}
 function historySummary(data,events){
- const current=data.current||{},prediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
- const forecast=prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${prediction.generatedAt?` · ${historyInstant(prediction.generatedAt)}`:''}`:'не сохранён';
- const rating=current.rating?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
- const diaryText=diary?(diary.viewingCount?`${diary.viewingCount}${diary.viewingCountExact?'':'+'} ${viewingWord(diary.viewingCount)}${diary.lastWatchedAt?` · последний ${historyDay(diary.lastWatchedAt)}`:''}${diary.rewatches||!diary.rewatchesExact?` · пересмотров ${diary.rewatches}${diary.rewatchesExact?'':'+'}`:''}`:'записей нет')
+ const current=data.current||{},legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
+ const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidence?`уверенность ${confidence}`:'',item.storageId?`(${item.storageId})`:''].filter(Boolean).join(' ');});
+ const forecast=typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
+ const typedRating=historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
+ const rating=typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
+ const viewings=events.filter(event=>event.type==='diary_viewing');
+ const diaryLower=!diary&&viewings.length&&(!!data.partial||!!data.truncated||viewings.some(event=>event.viewingsCertain!==true)||viewings.some(event=>event.rewatch==='unknown'));
+ const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:!diaryLower,lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:!diaryLower&&viewings.every(event=>event.rewatch!=='unknown')}:null;
+ const diaryShown=diary||diaryFromEvents;
+ const diaryText=diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:'записей нет')
   :source?.status==='missing'?'история Diary не сохранена':source?.status==='unreadable'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':'нет данных';
  return `<dl class="history-summary"><div><dt>Прогноз</dt><dd>${forecast}</dd></div><div><dt>Оценка</dt><dd>${rating}</dd></div><div><dt>Diary</dt><dd>${diaryText}</dd></div></dl>`;
 }
@@ -1353,10 +1411,10 @@ function filmHistoryBody(){
  const {events,data}=filmHistory,current=data.current||{},currentIds=historyCurrentIds(events,current);
  const items=events.map(event=>historyEventHTML(event,currentIds,current)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
  const notes=(Array.isArray(data.notes)?data.notes:[]).map(note=>`<li>${escapeHTML(HISTORY_NOTES[note]||note)}</li>`).join('');
- const list=!items.length?'<p class="film-missing">Событий в истории нет</p>'
+ const list=!items.length?(data.partial?'<p class="history-warn" role="status">На этой странице нет событий: история неполная.</p>':'<p class="film-missing">Событий в истории нет</p>')
   :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
  return historySummary(data,events)
-  +(data.partial?'<p class="history-warn" role="status">История неполная: часть источников или версий не прочитана.</p>':'')
+  +(data.partial?'<p class="history-warn" role="status">История неполная: часть источников или версий не прочитана.'+(data.reason?` ${escapeHTML(HISTORY_NOTES[data.reason]||data.reason)}`:'' )+'</p>':'')
   +(filmHistory.truncated?'<p class="history-warn" role="status">Показана только начальная часть длинной истории.</p>':'')
   +list+(notes?`<details class="history-notes"><summary>Ограничения данных</summary><ul>${notes}</ul></details>`:'');
 }
@@ -1366,7 +1424,7 @@ function filmHistorySection(film){
  if(!valid)return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">История недоступна для этого идентификатора</p></section>`;
  if(!mine||filmHistory.status==='idle')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">Прогнозы, изменения оценки и просмотры из Diary в одной хронологии.</p><button type="button" class="history-action" data-history-action="open">Показать историю</button></section>`;
  if(filmHistory.status==='loading')return `<section class="film-section film-history" aria-label="История" aria-busy="true">${head}<p class="film-missing" role="status">Загружаем историю…</p></section>`;
- if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error===409?'История менялась во время чтения.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
+ if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error==='history_changed'?'История менялась между страницами.':filmHistory.error==='degraded'?`История не собрана. ${escapeHTML(HISTORY_NOTES[filmHistory.reason]||filmHistory.reason||'')}`:filmHistory.error===503?'История сейчас недоступна: идентичность фильма не подтверждена.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
  return `<section class="film-section film-history" aria-label="История">${head}${filmHistoryBody()}<button type="button" class="history-action" data-history-action="close">Скрыть историю</button></section>`;
 }
 function renderFilmHistory(){const film=currentFilm();if(film)setFilmHtml('film-screen-history',filmHistorySection(film));}
@@ -1381,20 +1439,24 @@ async function loadFilmHistory(filmId){
    do{
     const response=await fetch('/api/enrichment/history?filmId='+encodeURIComponent(filmId)+'&limit='+FILM_HISTORY_PAGE+(cursor?'&cursor='+encodeURIComponent(cursor):''));
     if(token!==filmHistory.token)return;
-    if(response.status===409&&cursor){changed=true;break;}
-    if(!response.ok)throw {status:response.status};
-    const page=await response.json();
+    const raw=response.ok||response.status===400||response.status===409?await response.json().catch(()=>null):null;
+    // Only a cursor that no longer matches restarts the session. A 503 identity or section fence, and any other 409, stop.
+    if(response.status===409&&cursor&&raw?.error==='history_changed'){changed=true;break;}
+    if(response.status===400&&cursor&&raw?.error==='invalid_request'){changed=true;break;}
+    if(!response.ok)throw {status:response.status,error:raw?.error||null};
+    const page=historyPayload(raw);
     if(token!==filmHistory.token)return;
-    if(!page||!Array.isArray(page.events)||!page.page)throw {status:null};
-    data=data?{...data,notes:page.notes,partial:data.partial||page.partial}:page;
+    if(!page)throw {status:null};
+    if(page.degraded)throw {status:'degraded',reason:page.reason};
+    data=data?{...data,notes:page.notes,partial:data.partial||page.partial,reason:page.reason||data.reason}:page;
     for(const event of page.events)if(event&&typeof event.identity==='string'&&!seen.has(event.identity))seen.set(event.identity,event);
     cursor=page.page.nextCursor||null;pages++;
    }while(cursor&&pages<FILM_HISTORY_MAX_PAGES);
-   if(changed){if(restarts>=FILM_HISTORY_RESTARTS)throw {status:409};continue;}
+   if(changed){if(restarts>=FILM_HISTORY_RESTARTS)throw {status:'history_changed'};continue;}
    filmHistory={...filmHistory,status:'ready',events:[...seen.values()],data,truncated:!!cursor};
    break;
   }
- }catch(error){if(token!==filmHistory.token)return;filmHistory={...filmHistory,status:'error',events:[],data:null,error:error?.status??null};}
+ }catch(error){if(token!==filmHistory.token)return;const code=error?.status==='history_changed'?'history_changed':error?.status==='degraded'?'degraded':error?.status??null;filmHistory={...filmHistory,status:'error',events:[],data:null,error:code,reason:error?.reason||null};}
  renderFilmHistory();
  // The pressed button is gone: keep keyboard focus in the section, on its heading.
  if(String(currentFilm()?.id??'')===String(filmId))$('#film-screen-history h2')?.focus?.({preventScroll:true});
@@ -3103,7 +3165,8 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
  if(event.type==='canonical_producer')body=canonicalProducerEventHTML(event);
  if(event.type==='catalog_enrichment')body=catalogEnrichmentEventHTML(event);
  if(event.type==='taste_profile'){const labels={ratingScale:'Изменена шкала оценок',positiveSignals:'Изменены положительные сигналы',negativeSignals:'Изменены отрицательные сигналы',characterLogic:'Изменена логика персонажей',pace:'Изменён темп',payoffEnding:'Изменены развязка и финал',genrePreferences:'Изменены жанровые предпочтения',comedyPreferences:'Изменены предпочтения для комедий',horrorPreferences:'Изменены предпочтения для хорроров',scifiAdventurePreferences:'Изменены предпочтения для фантастики и приключений',actionPreferences:'Изменены предпочтения для боевиков',anchorFilms:'Изменены опорные фильмы',hardSkips:'Изменены жёсткие исключения',calibration:'Изменена калибровка'},known=Array.isArray(event.changedFields)?event.changedFields.filter(field=>Object.hasOwn(labels,field)):[],phrase=event.scope==='identity'&&!known.length?'Содержание модели не изменилось':known.length===1?labels[known[0]]:known.length>1?'Изменены несколько разделов модели вкуса':'',impact=event.scope==='selective'?'Влияние: выборочное':event.scope==='global'?'Влияние: глобальное':'',from=Number.isInteger(event.fromVersion)?event.fromVersion:null,to=Number.isInteger(event.toVersion)?event.toVersion:null,version=from!==null&&to!==null?`Версия ${from} → ${to}`:to!==null?`Версия ${to}`:'';body=`<p>Модель вкуса обновлена</p>${version?`<p class="event-note">${version}</p>`:''}${phrase?`<p class="event-note">${phrase}</p>`:''}${impact?`<p class="event-note">${impact}</p>`:''}`;}
- return `<li class="activity-event" data-event-id="${escapeHTML(event.id)}"><div class="event-head"><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div>${body}</li>`;}
+ const occurred=typeof event.occurredAt==='string'&&Number.isFinite(Date.parse(event.occurredAt))&&event.occurredAt!==event.at?new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(event.occurredAt)):'';
+ return `<li class="activity-event" data-event-id="${escapeHTML(event.id)}"><div class="event-head"><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div>${body}${occurred?`<p class="event-note">Произошло: ${occurred}</p>`:''}</li>`;}
 function rememberActivityAnchor(scroll){
  if(!scroll||scroll.scrollTop<=0||typeof scroll.querySelectorAll!=='function')return null;
  const item=[...scroll.querySelectorAll('[data-event-id]')].find(node=>node.offsetTop+node.offsetHeight>scroll.scrollTop);
@@ -3131,7 +3194,7 @@ function restoreEventGroups(states){
 }
 function renderActivity(){
  const scroll=document.querySelector('.activity-scroll'),anchor=rememberActivityAnchor(scroll),position=scroll?scroll.scrollTop:0,groups=rememberEventGroups();
- const ordered=[...loadedEvents.values()].filter(event=>KNOWN_EVENT_TYPES.has(event&&event.type)).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||a.id.localeCompare(b.id)),olderById=new Map();
+ const ordered=[...loadedEvents.values()].filter(event=>KNOWN_EVENT_TYPES.has(event&&event.type)).sort((a,b)=>{const time=Date.parse(b.at)-Date.parse(a.at);if(time)return time;const aNew=Number.isInteger(a.seq),bNew=Number.isInteger(b.seq);if(aNew!==bNew)return aNew?-1:1;if(aNew)return b.seq-a.seq;return String(a.id).localeCompare(String(b.id));}),olderById=new Map();
  let older=null;
  for(const event of [...ordered].reverse())if(event.type==='enrichment'&&event.presentation!=='batch_v2_skipped'){olderById.set(event.id,older);older=event;}
  const filter=eventsScreen?eventTypeFilterId:'all',shown=ordered.filter(event=>eventMatchesFilters(event,filter,eventsScreen?eventResultFilterId:'all'));
@@ -3147,7 +3210,7 @@ function renderActivity(){
 // AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request in an ordinary refresh); `toastSeen` outlives loadedEvents resets.
 const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'};
 const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4,TOAST_GAP_MAX_PAGES=5;
-const toastSeen=new Set(),toastQueue=[],toastActive=new Map();let toastBaselined=false;
+const toastSeen=new Set(),toastSeenGen=new Map(),toastQueue=[],toastActive=new Map();let toastBaselined=false,toastGen=0;
 // One short line from fields the journal already shows; never a counter that the record does not carry.
 function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
@@ -3238,51 +3301,134 @@ function validToastEvent(event){return !!event&&typeof event==='object'&&typeof 
 // first seen id: that record and everything after it is archive, never new. One refresh reads at most TOAST_GAP_MAX_PAGES pages in total; a scan that ends before its boundary
 // leaves its cursor in `toastPending` (newest gap first), and the next refresh, ordinary or not, continues them in that order, so a long gap, or several, are delivered over
 // several refreshes instead of being dropped. Journal paging and type search only observe the archive: they never mark a record as seen, so they cannot hide a pending gap.
-let toastPending=[];
-async function toastScan(events,cursor,budget,signal){
+let toastPending=[],toastGapGen=new Map(),toastHeadStart=null;
+// `toastHeadStart` is the first-page cursor whose newest-gap scan left a continuation in `toastPending`: while that continuation is outstanding an unchanged cursor is not read again ahead of it
+// (the same prefix); once nothing is outstanding the next refresh probes the head again, because a stable cursor does not prove the legacy rows below an indexed prefix are unchanged. The five-request total is shared: the legacy streams (that scan, then each pending cursor) split what is left, half of it is kept for the seq catch-up
+// when the head is ahead of the watermark, and what a stream does not use flows to the next one, so neither side can starve the other on an unchanged feed.
+// An owed gap remembers its floor: the refresh generation that preceded it. Only a record seen at or before that floor is the gap's boundary; a record announced since (the newer
+// prefix) is skipped, so a rejected cursor can be rebased onto the merged feed without losing the unseen middle or announcing the archive.
+let toastSeq=0,toastSeqReady=false;
+function publicationHead(data){
+ if(!data||typeof data.head!=='object'||data.head===null||!Object.hasOwn(data.head,'seq'))return null;
+ const seq=data.head.seq;
+ if(seq==null)return 0;
+ return Number.isInteger(seq)&&seq>=0?seq:null;
+}
+async function toastScan(events,cursor,budget,signal,skipIndexed,floor=Infinity){
  const found=[];
  for(;;){
   for(const event of events){
-   if(validToastEvent(event)&&toastSeen.has(event.id))return {events:found,pending:null};
+   if(skipIndexed&&Number.isInteger(event?.seq))continue;
+   if(validToastEvent(event)&&toastSeen.has(event.id)){
+    const stopGen=toastSeenGen.get(event.id)||0;
+    if(stopGen<=floor)return {events:found,pending:null,stopGen};
+    continue;
+   }
    found.push(event);
   }
   if(!cursor)return {events:found,pending:null};
   if(budget.left<=0)return {events:found,pending:cursor};
   budget.left--;
   const response=await fetch('/api/events?cursor='+encodeURIComponent(cursor),signal?{signal}:undefined);
+  if(response.status===400)return {events:found,pending:null,rejected:true};
   if(!response.ok)throw new Error();
   const next=await response.json();
   if(!next||!Array.isArray(next.events))throw new Error();
   events=next.events.filter(validEventRecord);cursor=next.cursor;
  }
 }
-async function toastPlan(data,more,signal){
- if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending};
- const budget={left:TOAST_GAP_MAX_PAGES-1},events=[],pending=[];
- const noSeen=data.cursor&&data.events.length&&!data.events.some(e=>validToastEvent(e)&&toastSeen.has(e.id));
- if(noSeen){const scan=await toastScan(data.events,data.cursor,budget,signal);events.push(...scan.events);if(scan.pending)pending.push(scan.pending);}
- else events.push(...data.events);
- for(const cursor of toastPending){
-  const scan=await toastScan([],cursor,budget,signal);
-  events.push(...scan.events);if(scan.pending)pending.push(scan.pending);
+async function toastCatchUp(head,budget,signal){
+ const found=[];
+ let after=toastSeq;
+ if(!toastSeqReady||!(head>after))return {events:found,seq:toastSeq};
+ while(head>after){
+  if(budget.left<=0)return {events:found,seq:after};
+  budget.left--;
+  const response=await fetch('/api/events?after='+after,signal?{signal}:undefined);
+  if(!response.ok)throw new Error();
+  const next=await response.json();
+  if(!next||!Array.isArray(next.events))throw new Error();
+  let advanced=after,readable=0;
+  for(const event of next.events){
+   if(!validToastEvent(event))continue;
+   if(Number.isInteger(event.seq))advanced=event.seq;
+   readable++;
+   found.push(event);
+  }
+  if(next.incomplete||!readable)return {events:found,seq:advanced};
+  after=advanced;
+  if(next.events.length<20)return {events:found,seq:after};
  }
- return {events,pending};
+ return {events:found,seq:after};
+}
+async function toastPlan(data,more,signal){
+ const head=publicationHead(data);
+ if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,gens:toastGapGen,headStart:toastHeadStart,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:null};
+ let budget={left:TOAST_GAP_MAX_PAGES-1};const events=[],pending=[],gens=new Map(),followed=new Set(),newFloor=toastGen;
+ const indexActive=head!==null||toastSeqReady;
+ const legacy=indexActive?data.events.filter(event=>!Number.isInteger(event?.seq)):data.events;
+ // The boundary is legacy-only: an indexed id seen earlier says nothing about the legacy rows below it.
+ const seenAt=event=>validToastEvent(event)&&toastSeen.has(event.id)?(toastSeenGen.get(event.id)||0):null;
+ const pageSeen=legacy.some(event=>seenAt(event)!==null);
+ const owe=(cursor,floor)=>{pending.push(cursor);gens.set(cursor,Math.min(gens.get(cursor)??Infinity,floor));};
+ let firstStop=null;
+ const settle=async(scan,floor)=>{
+  events.push(...scan.events);
+  if(scan.pending){owe(scan.pending,floor);return;}
+  if(!scan.rejected||!data.cursor||(firstStop!==null&&firstStop<=floor)||legacy.some(event=>{const gen=seenAt(event);return gen!==null&&gen<=floor;}))return;
+  // The old cursor is gone: walk the merged feed from its first page instead, down to this gap's own boundary, within the same budget.
+  const again=await toastScan([],data.cursor,budget,signal,indexActive,floor);
+  events.push(...again.events);
+  if(again.pending)owe(again.pending,floor);
+ };
+ const catchNeeded=head!==null&&toastSeqReady&&head>toastSeq,reserve=catchNeeded?Math.floor(budget.left/2):0;
+ const runHead=!!data.cursor&&!pageSeen&&data.cursor!==toastHeadStart;
+ const todo=toastPending.filter(cursor=>!(runHead&&cursor===data.cursor));
+ let streams=(runHead?1:0)+todo.length,headStart=toastHeadStart;
+ const share=()=>Math.max(0,Math.ceil((budget.left-reserve)/Math.max(1,streams--)));
+ const within=async fn=>{const take=share(),outer=budget,sub={left:take};budget=sub;try{return await fn();}finally{budget=outer;outer.left-=take-sub.left;}};
+ if(runHead){
+  followed.add(data.cursor);
+  await within(async()=>{const first=await toastScan(legacy,data.cursor,budget,signal,indexActive);if(first.stopGen!==undefined)firstStop=first.stopGen;if(!first.rejected)headStart=data.cursor;await settle(first,newFloor);});
+ }else{events.push(...legacy);if(!data.cursor||pageSeen)headStart=null;}
+ for(const cursor of todo){
+  if(followed.has(cursor))continue;
+  const floor=toastGapGen.get(cursor)??Infinity;
+  await within(async()=>settle(await toastScan([],cursor,budget,signal,indexActive,floor),floor));
+ }
+ // A stable cursor proves nothing about the legacy rows below an indexed prefix, so the prefix is only skipped while a continuation is outstanding; once everything settled it is probed again.
+ if(!pending.length)headStart=null;
+ if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,gens,headStart,seqReady:true,seq:head,archiveThrough:head};
+ if(head!==null&&toastSeqReady){
+  const caught=await toastCatchUp(head,budget,signal);
+  events.push(...caught.events,...data.events.filter(event=>Number.isInteger(event?.seq)&&event.seq<=toastSeq));
+  return {events,pending,gens,headStart,seqReady:true,seq:caught.seq,archiveThrough:toastSeq};
+ }
+ return {events,pending,gens,headStart,seqReady:false,seq:toastSeq,archiveThrough:null};
 }
 function validEventRecord(e){return !!e&&typeof e==='object'&&typeof e.id==='string'&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at));}
-function noteEventsForToasts(events){
- const fresh=[];
+function noteEventsForToasts(events,archiveThrough=null){
+ const fresh=[],gen=++toastGen;
  for(const event of events){
   if(!validToastEvent(event)||toastSeen.has(event.id))continue;
-  toastSeen.add(event.id);
-  if(toastBaselined&&KNOWN_EVENT_TYPES.has(event.type))fresh.push(event);
+  toastSeen.add(event.id);toastSeenGen.set(event.id,gen);
+  const archive=archiveThrough!==null&&Number.isInteger(event.seq)&&event.seq<=archiveThrough;
+  if(toastBaselined&&KNOWN_EVENT_TYPES.has(event.type)&&!archive)fresh.push(event);
  }
  toastBaselined=true;
- fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.id.localeCompare(b.id));
+ fresh.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||(Number.isInteger(a.seq)&&Number.isInteger(b.seq)?a.seq-b.seq:0)||String(a.id).localeCompare(String(b.id)));
  toastQueue.push(...fresh);
  if(fresh.length)pumpToasts();
 }
+let eventResetting=false;
+function snapshotEvents(){return {cursor:eventCursor,events:[...loadedEvents.values()],pending:[...toastPending],gens:new Map(toastGapGen),headStart:toastHeadStart,seen:new Set(eventPaging.seen),stuck:eventPaging.stuck,error:eventPaging.error};}
+function restoreEvents(saved){
+ eventCursor=saved.cursor;loadedEvents.clear();
+ for(const event of saved.events)loadedEvents.set(event.id,event);
+ toastPending=saved.pending;toastGapGen=saved.gens;toastHeadStart=saved.headStart;eventPaging.seen=saved.seen;eventPaging.stuck=saved.stuck;eventPaging.error=saved.error;
+}
 async function loadEvents(more=false,options={}){
- if(eventLoading)return 'busy';
+ if((eventLoading||eventResetting)&&!options.duringReset)return 'busy';
  eventLoading=true;
  const cursor=more&&eventCursor?eventCursor:null;
  if(more){eventLoadingMore=true;eventPaging.error=null;}
@@ -3290,6 +3436,15 @@ async function loadEvents(more=false,options={}){
  syncActivityTail();
  try{
   const response=await fetch('/api/events'+(cursor?'?cursor='+encodeURIComponent(cursor):''),options.signal?{signal:options.signal}:undefined);
+  if(response.status===400&&cursor&&!options.cursorReset){
+   const saved=snapshotEvents();
+   eventResetting=true;eventLoading=false;
+   let recovered=false;
+   try{recovered=await loadEvents(false,{quiet:true,auto:true,cursorReset:true,replaceCursor:true,duringReset:true})===true;}finally{eventResetting=false;}
+   if(!recovered){restoreEvents(saved);renderActivity();return false;}
+   if(eventsScreen&&eventFilterActive()){cancelEventSearch();await startEventSearch();}
+   return true;
+  }
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.events))throw new Error();
@@ -3299,10 +3454,17 @@ async function loadEvents(more=false,options={}){
   // tab, a busy hour). Merging it would leave the events between the new page and the old list in no page the cursor will ever visit, so the list restarts from
   // the fresh page and the cursor, with a fresh prefetch budget and a fresh type search (an `exhausted` one described the old cursor); older events come back by scrolling, each exactly once.
   if(!more&&loadedEvents.size>0&&data.cursor&&!data.events.some(event=>loadedEvents.has(event.id))){loadedEvents.clear();eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();cancelEventSearch();}
-  const keepCursor=!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
-  for(const event of data.events)loadedEvents.set(event.id,event);
+  const keepCursor=!options.replaceCursor&&!more&&loadedEvents.size>0&&(eventPaging.seen.size>0||loadedEvents.size>20);
+  if(options.replaceCursor){loadedEvents.clear();for(const event of data.events)loadedEvents.set(event.id,event);eventPaging.seen.clear();eventPaging.stuck=false;resetEventPrefetch();}
+  else if(more){for(const event of data.events)loadedEvents.set(event.id,event);}
+  else{
+   const seenIds=new Set(data.events.map(event=>event.id)),older=[...loadedEvents.values()].filter(event=>!seenIds.has(event.id));
+   loadedEvents.clear();
+   for(const event of data.events)loadedEvents.set(event.id,event);
+   for(const event of older)loadedEvents.set(event.id,event);
+  }
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
-  if(!more)try{noteEventsForToasts(plan.events);toastPending=plan.pending;}catch{}
+  if(!more)try{if(plan.seqReady){toastSeqReady=true;toastSeq=plan.seq;}noteEventsForToasts(plan.events,plan.archiveThrough);toastPending=plan.pending;toastGapGen=plan.gens;toastHeadStart=plan.headStart;}catch{}
   if(more&&cursor){
    // A cursor that was already requested, or that comes back unchanged, is not progress: the scroll stops and offers the retry. The type search keeps its own check.
    eventPaging.seen.add(cursor);
@@ -3311,7 +3473,7 @@ async function loadEvents(more=false,options={}){
   eventsReady=true;
   // Only an older page that succeeded (or the explicit retry of a first-page failure) clears an error: a background refresh keeps an older-page error until «Повторить».
   if(more||eventPaging.error==='first')eventPaging.error=null;
-  activityNote=eventPaging.error?'Не удалось загрузить события.':eventPaging.stuck?'Архив событий не продвигается дальше.':(!more&&!data.events.length?'Здесь появятся события списка.':'');
+  activityNote=eventPaging.error?'Не удалось загрузить события.':eventPaging.stuck?'Архив событий не продвигается дальше.':(!more&&!data.events.length&&!data.cursor?'Здесь появятся события списка.':'');
   eventLoadingMore=false;
   renderActivity();
   if(!options.auto&&eventsScreen&&eventFilterActive()&&!eventSearch.controller&&eventSearch.state==='idle')startEventSearch();

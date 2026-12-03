@@ -1,5 +1,5 @@
 // AIR-651 / ADR 0216 decision 6a: read-only source adapters for the dormant multi-alias history reader.
-// DORMANT. No route calls them, and GET /api/enrichment/history is unchanged.
+// GET /api/enrichment/history calls these adapters only while the Film/Person marker is open. Before open the legacy route does not.
 // A body reaches JavaScript only after the same read has proved its byte size and etag. R2 uses head, then get
 // conditioned on that etag, and text() only when the returned size and etag still match. D1 selects a body only in a
 // statement whose predicates still show the measured octet length, contiguous parts and a single etag. Octets are

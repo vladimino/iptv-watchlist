@@ -117,6 +117,9 @@ function canonicalDiscoveryCandidate(item){
 }
 function dedupeShows(shows){return [...new Map((shows||[]).filter(show=>show&&Number.isFinite(Number(show.start))).map(show=>[`${show.channelId}:${show.start}`,show])).values()];}
 const EPG_GENERATION_KEY='epg/published-generation.json';
+// AIR-748: the publication fence a programme document was read at ({run, generation}), keyed by the document object. Only a D1 published read records it (`readDocumentAt` proves the generation before and after);
+// a document from any other source has no entry, so its revision is unknown. An in-place `patchProgramme` or `saveWatchlist` keeps the run id and advances the generation, so the run id alone proves nothing.
+const PROGRAMME_READ_FENCE=new WeakMap();
 function epgGenerationKey(runId,name){return `epg/generations/${runId}/${name}`;}
 function mergeDiscoveryCandidates(previous,latest,options={}){
  const replaceShows=options.replaceShows===true,latestKeys=new Set(),merged=new Map();

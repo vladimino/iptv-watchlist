@@ -225,6 +225,9 @@ export const FILES={
  "d1-migration-window-production.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v56.mjs": {
+  "suite": "core"
+ },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
@@ -304,6 +307,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-letterboxd-claim.mjs": {
+  "suite": "core"
+ },
+ "claim-ledger-veto.mjs": {
   "suite": "core"
  },
  "migration-window-v47-runtime-compat.mjs": {
@@ -736,6 +742,10 @@ export const FILES={
  "discovery-catalog-read-census.mjs": {
   "suite": "core"
  },
+ "discovery-chunk-catalog-projection.mjs": {
+  "suite": "core",
+  "note": "The chunk reads a projection of the catalog and the stored record of a Film only where it touches, gates or rewrites it, and persists the same decisions, admissions and shows as with every Film in full. Results, fences and refusals, not a heap target."
+ },
  "discovery-chunk-catalog-read-census.mjs": {
   "suite": "core"
  },
@@ -938,6 +948,18 @@ export const FILES={
  "watchlist-discovery-intent.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle-bundle.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle-chunk.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-wake.mjs": {
   "suite": "core"
  },
@@ -1121,10 +1143,19 @@ export const FILES={
  "event-publication-s1.mjs": {
   "suite": "core"
  },
+ "event-publication-s2.mjs": {
+  "suite": "core"
+ },
+ "event-publication-s3.mjs": {
+  "suite": "core"
+ },
  "event-publication-writer.mjs": {
   "suite": "core"
  },
  "events-pagination-ui.mjs": {
+  "suite": "core"
+ },
+ "events-cursor-reset.mjs": {
   "suite": "core"
  },
  "events-result-status.mjs": {
@@ -1170,6 +1201,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history.mjs": {
+  "suite": "core"
+ },
+ "film-history-route-audit.mjs": {
   "suite": "core"
  },
  "film-page.mjs": {
@@ -1403,6 +1437,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-work-archive-evidence.mjs": {
+  "suite": "core"
+ },
+ "identity-work-route-budget.mjs": {
   "suite": "core"
  },
  "identity-work-inventory.mjs": {
@@ -1786,6 +1823,10 @@ export const FILES={
  "prediction-materialization.mjs": {
   "suite": "core"
  },
+ "prediction-held-drain-reads.mjs": {
+  "suite": "core",
+  "note": "Read counts inside the stage_drain window (stored queue, programme). No heap or wall-clock bound."
+ },
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
@@ -1872,6 +1913,14 @@ export const FILES={
  "prediction-identity-observation.mjs": {
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
+ },
+ "prediction-commit-fence.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S3: the proof-aware writer saveProven and the dormant proof builder: same-batch identity, facts and coverage fence for fingerprint and prediction writes, guard required, real lease rows. No runner call and no proof supplier until S4."
+ },
+ "prediction-coverage-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."
  },
  "prediction-identity-reader.mjs": {
   "suite": "core",

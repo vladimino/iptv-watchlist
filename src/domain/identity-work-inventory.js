@@ -16,6 +16,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const MOVIE_ID = /^[1-9]\d{0,11}$/;
 
 const text = (left, right) => String(left ?? '').localeCompare(String(right ?? ''), 'en');
+// The order of candidate short codes, which is also the order a cursor continues in.
+export const compareCodes = text;
 const object = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 // The query is validated before it is applied: an unknown value is an error, never "everything".
