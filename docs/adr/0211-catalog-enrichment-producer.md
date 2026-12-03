@@ -11,6 +11,7 @@
 
 **Supersedes:** In part [ADR 0087](0087-rated-archive-film-admission.md) decision 4: metadata written onto the R2 admission entry.  
 **Superseded by:** In part by [ADR 0214](0214-film-metadata-per-field-provenance.md) (Accepted 2026-11-25), only while its provenance mode is `enforce`: decision 1 (fill-only), the decision 2 rule that a later answer of an earlier source never overwrites, and the decision 3b rule that values under a superseded anchor are never overwritten.
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Decision 3, Persons: "Person-name localization is not part of this record" is replaced; Person enrichment is in scope as the typed Person scope of the same orchestrator.  
 
 **Amended by ADR 0224:** Amended in part by [ADR 0224](0224-russian-first-catalog-metadata.md) (Accepted 2026-11-27, decision 2 only: language-aware field precedence and acquisition for synopsis, poster and genres; [owner disposition](https://github.com/vladimino/iptv-watchlist/pull/1045#issuecomment-7221071584)); original status and approval retained. All other clauses remain binding.
 

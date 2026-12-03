@@ -7,6 +7,7 @@
 **Related work:** [AIR-275](https://trello.com/c/4x7hH0gI), [AIR-201](https://trello.com/c/1uvzKiGg), [AIR-44](https://trello.com/c/ojtZjVc9), [ADR 0051](0051-d1-domain-r2-blobs.md), [ADR 0056](0056-d1-enrichment-write-through.md), [ADR 0058](0058-canonical-person-grouping.md), [ADR 0059](0059-person-identity-projection.md)
 **Supersedes:** [ADR 0059](0059-person-identity-projection.md) in part. That record left "loading this function from a Worker route or a D1 query" undecided. This record decides one route. The watchlist grid stays on the stored role id. The rest of 0059 stands.
 **Superseded by:** [ADR 0065](0065-finds-person-filter-d1-read.md) in part. The Finds actor and director filter reads this GET. The route, its bounds and the watchlist grid stay as decided here.
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The derived-only identity read is revised: reads move to the stored Canonical Person behind redirects.  
 
 ## Context
 

@@ -1,6 +1,6 @@
 # Canonical Person — identities, aliases and roles
 
-> **Pending decision:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Proposed) would replace this derived-only contract with a stored Canonical Person. Nothing on this page changes until it is Accepted and delivered.
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run.
 
 **Role:** active technical reference for the pure canonical Person contract, `src/domain/canonical-person.js`. Decision: [ADR 0058](../../adr/0058-canonical-person-grouping.md) (Accepted). Verified against the source on **2026-10-30**.
 

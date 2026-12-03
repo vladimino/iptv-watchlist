@@ -7,6 +7,7 @@
 **Related work:** [AIR-53](https://trello.com/c/gkuy1awG), [AIR-54](https://trello.com/c/yKtj1ahy), [film title review](../reference/domain/film-title-review.md), [person name review](../reference/domain/person-name-review.md)  
 **Supersedes:** None  
 **Superseded by:** [ADR 0081](0081-d1-authoritative-owner-reviews.md) in part, and only after `owner_review_authority.mode` is switched to `d1`. This R2 overlay remains the authoritative contract until then.
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The dictionary overlay for Persons is retired; the owner-reviewed overlay stays.  
 
 ## Context
 

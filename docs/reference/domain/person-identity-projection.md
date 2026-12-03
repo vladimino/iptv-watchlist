@@ -1,6 +1,6 @@
 # Person identity projection
 
-> **Pending decision:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Proposed) would replace this derived-only contract with a stored Canonical Person. Nothing on this page changes until it is Accepted and delivered.
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run.
 
 **Role:** consumer reference for one human across the watchlist and the catalog. Decision: [ADR 0059](../../adr/0059-person-identity-projection.md) (Accepted). The one route that calls it is [ADR 0062](../../adr/0062-d1-person-identity-read.md) (Accepted). The Finds actor and director filter reads that route ([ADR 0065](../../adr/0065-finds-person-filter-d1-read.md), Proposed). Implemented by `src/domain/person-identity-projection.js`, over the grouping in [the canonical Person contract](canonical-person.md). Verified against the source on **2026-10-31**.
 
