@@ -444,6 +444,9 @@ export const FILES={
  "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "migration-0062-canonical-person.mjs": {
+  "suite": "core"
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
