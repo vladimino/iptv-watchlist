@@ -85,6 +85,16 @@ set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scri
 - A `film_person_fence` failure of a unit right after the Film/Person marker moved is the expected, fail-closed result of the 5-second writer gate snapshot of a drain (AIR-688): the batch asserted the marker inside its own transaction, wrote nothing, dropped the snapshot, and the unit is retried from its receipt with a fresh read. It is not a fault of the unit. Rollback of the optimisation is a code revert (`drain(..., {gateReuse:false})` is the measured baseline); no data, flag or schedule is involved.
 - A part in `deferred_repair` is rechecked after 1, 6 and then every 24 hours and is set runnable again by a new code version, a source recovery or a changed response digest. It is never terminal.
 
+## Episode reports (AIR-737, inert until the gate)
+
+With the episode gate off nothing below applies: the producer publishes one event per terminal tick. With the gate on (owner operation, see [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md)):
+
+- Read-only state: `attempt_gen`, `reporting_baseline_gen` and `last_closed_gen` on the `catalog_enrichment` lease row, `boundary_through` and `boundary_revision` on the `catalog_enrichment_run` row, the notes above `last_closed_gen`, and the report rows. A generation above `last_closed_gen` with no note is an unknown total, not a fault. A report row with no publication index row (new mode) or no legacy object (legacy mode) is owed and is delivered by the next close, workflow boundary or reconcile.
+- A `member` tick has no journal event by design; the per-tick row, its counts and the Monitor are the diagnostics.
+- Do not run a manual drain, reconcile or delivery to clear an owed report, do not edit a note or report row (the triggers refuse it) and do not move the baseline. The reconcile cron already closes a stored witness or a control stop and delivers owed rows.
+- Rollback: a binary that knows episodes keeps closing and delivering; one that does not know them runs the per-tick path and leaves the frozen NULL-emission ticks owed. Code rollback never removes the columns or a published object.
+- Only the newest 24 report rows are examined per pass. More than 24 undelivered rows would have to be recovered by an owner-approved procedure; none is defined because none is expected.
+
 ## Pause
 
 A pause raises the control generation. No request starts after it; a request already sent may complete, and **nothing it returns is written**: every write asserts the generation. The newest run reports `draining` until it writes its stop entry. A code revert stops future runs but does not cancel a running one: the pause is the stop control. Resume keeps all pending work and the cutoff.

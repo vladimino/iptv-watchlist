@@ -1,4 +1,6 @@
-// AIR-735 / ADR 0233. Inert carriers for a Catalog Enrichment episode. The drain does not import this module.
+// AIR-735 / ADR 0233. The carriers of a Catalog Enrichment episode (the schema probe, the id helpers, the acquire/seal/note statements) and, from AIR-737, the PRODUCER: the gate-aware acquire, the best-effort note, the owed
+// transition, the boundary witness, the close and the delivery of the report rows. The Worker bundle concatenates this file (no imports); the store, drain and workflow call it as globals behind `typeof` guards, exactly as they
+// call the publication functions, so a bundle or a test without it keeps the legacy per-tick path. Nothing here sets `reporting_baseline_gen`: the gate stays off until the owner's separate activation.
 // A proven absence (version below 61, the repair outcome present, and none of the new objects) is the legacy path. A partial or unreadable schema is a
 // diagnostic and is not an active gate. The gate is active only when the schema is complete and the lease row holds both
 // reporting_baseline_gen and last_closed_gen. This file never sets those columns and never joins an effect batch.
@@ -150,3 +152,187 @@ export function episodeStoppedBatch({previousClosed,closedThrough,now,pubMode,at
  return [[EPISODE_SEAL_STOPPED,[previousClosed,closedThrough,now]],[EPISODE_SEAL_INSERT,[previousClosed,previousClosed,closedThrough,pubMode,at,countsJson,closedThrough]]];
 }
 export const EPISODE_NOTE_INSERT="INSERT INTO catalog_enrichment_episode_note (attempt_gen, partial, units, film_steps, errors, failed_statements, by_source_json, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+
+// ---- AIR-737: the producer ----
+// Every function takes the env (`env.DB`, `env.BUCKET`), never throws into the drain unless stated, and writes only the episode tables, the two lease/run columns the schema reserves and the Events payload of a report row.
+const epWhole=value=>{const n=Number(value);return value!==null&&value!==undefined&&Number.isInteger(n)&&n>=0?n:null;};
+const epSources=['letterboxd','tmdb','wikidata'];
+const epInstant=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value);
+export const EPISODE_STATE_SQL="SELECT (SELECT reporting_baseline_gen FROM projection_run WHERE projection='catalog_enrichment') AS baseline,(SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment') AS last_closed,(SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment') AS attempt_gen,(SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run') AS boundary_through,(SELECT boundary_revision FROM projection_run WHERE projection='catalog_enrichment_run') AS boundary_revision";
+// The schema verdict alone, one read-only probe. `ready` means the report/note/emission objects exist: a `member` tick is then never a user event, with the gate on or off.
+export async function readEpisodeVerdict(env){
+ try{return episodeSchemaVerdict(await env.DB.prepare(EPISODE_PROBE_SQL).first());}catch{return 'unreadable';}
+}
+// The gate-aware acquire. -> {acquired:true, leaseId, until, gen} (gen is the generation this statement allocated, or null: a read-back that only finds our reused lease id is the same incarnation, and a lost reply is not guessed)
+// or {acquired:false}. It throws only when the read-back itself fails, as `acquireLease` does.
+export async function acquireEpisodeLease(env,{leaseId,now,ttlMs=300000}){
+ const until=new Date(Date.parse(now)+ttlMs).toISOString();
+ let gen=null;
+ try{
+  const out=await env.DB.batch(episodeAcquireBatch(leaseId,until,now).map(([sql,params])=>env.DB.prepare(sql).bind(...params)));
+  const read=out?.[1]?.results?.[0];
+  if(Number(read?.changed)===1)gen=episodeObservedGeneration(Number(read.attempt_gen));
+ }catch{gen=null;}
+ const row=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
+ return row?.lease_id===leaseId?{acquired:true,leaseId,until:row.lease_until,gen}:{acquired:false,gen:null};
+}
+// The owed transition of one class: one immutable row per class and episode, frozen from the FIRST note of the open interval that observed a positive counter of that class. A later note, a second call and a reconcile
+// insert nothing more. Derived from the stored note, so a process that stopped after the note finds the same row on the next call.
+function episodeTransitionSql(klass){
+ const column=klass==='sql_warning'?'failed_statements':'errors';
+ return "INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json) SELECT 'ceep-'||(p.lc+1)||'-"+klass+"-1', p.lc+1, NULL, 'transition', '"+klass+"', ?, ?, json_object('observation',json_object('failedStatements',n.failed_statements,'errors',n.errors,'partial',n.partial)) FROM (SELECT last_closed_gen AS lc FROM projection_run WHERE projection='catalog_enrichment') p JOIN catalog_enrichment_episode_note n ON n.attempt_gen=(SELECT MIN(attempt_gen) FROM catalog_enrichment_episode_note WHERE attempt_gen>p.lc AND "+column+">0) WHERE p.lc IS NOT NULL ON CONFLICT(id) DO NOTHING";
+}
+export const EPISODE_TRANSITION_CLASSES=Object.freeze(['sql_warning','enrichment_error']);
+export function owedTransitionStatements({pubMode,now}){
+ return EPISODE_TRANSITION_CLASSES.map(klass=>[episodeTransitionSql(klass),[pubMode===2?2:null,now]]);
+}
+// The note of the attempt that observed `gen`, then the owed transitions, in ONE batch that is never part of an effect batch. A partial note keeps only what it knows for certain (the two failure counters).
+// counts: the drain's counters. partial: the attempt cannot claim that the counters include every effect it committed. -> true when the batch committed.
+export async function writeEpisodeNote(env,{gen,counts,partial,now,pubMode}){
+ if(!Number.isInteger(gen)||gen<1||!epInstant(now))return false;
+ const c=counts||{};
+ const units=partial?null:epWhole(c.units),steps=partial?null:epWhole(c.films),errors=epWhole(c.errors),failed=epWhole(c.failedStatements);
+ const complete=!partial&&units!==null&&steps!==null&&errors!==null&&failed!==null;
+ const bySource=complete&&c.bySource&&typeof c.bySource==='object'?JSON.stringify(c.bySource):null;
+ const statements=[[EPISODE_NOTE_INSERT,[gen,complete?0:1,complete?units:null,complete?steps:null,errors,failed,bySource,now]],...owedTransitionStatements({pubMode,now})];
+ try{await env.DB.batch(statements.map(([sql,params])=>env.DB.prepare(sql).bind(...params)));return true;}catch{return false;}
+}
+// The reconcile path of the same rule: a note was stored and the process stopped before the transition insert.
+export async function insertOwedTransitions(env,{pubMode,now}){
+ try{await env.DB.batch(owedTransitionStatements({pubMode,now}).map(([sql,params])=>env.DB.prepare(sql).bind(...params)));return true;}catch{return false;}
+}
+export async function readEpisodeState(env){
+ try{
+  const row=await env.DB.prepare(EPISODE_STATE_SQL).first();
+  if(!row||!Number.isInteger(row.baseline)||!Number.isInteger(row.last_closed))return null;
+  return {baseline:row.baseline,lastClosed:row.last_closed,attemptGen:Number.isInteger(row.attempt_gen)?row.attempt_gen:0,boundaryThrough:Number.isInteger(row.boundary_through)?row.boundary_through:null,boundaryRevision:Number.isInteger(row.boundary_revision)?row.boundary_revision:null};
+ }catch{return null;}
+}
+// The confirmed witness, stored only after the workflow's recheck found nothing runnable. It is the generation THIS instance's last drain observed, so a lease taken by another instance after our release is not folded in. It moves
+// forward only, and only above the last close. -> {through, revision} or null (an unstored witness leaves the generations in the open interval: they coalesce into a later one).
+export async function storeEpisodeBoundary(env,{gen}){
+ if(!Number.isInteger(gen)||gen<1)return null;
+ try{
+  await env.DB.prepare("UPDATE projection_run SET boundary_revision=COALESCE(boundary_revision,0)+1, boundary_through=? WHERE projection='catalog_enrichment_run' AND (boundary_through IS NULL OR boundary_through<=?) AND ?>COALESCE((SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'),2147483647) AND ?<=COALESCE((SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'),0)").bind(gen,gen,gen,gen).run();
+  const state=await readEpisodeState(env);
+  return state&&state.boundaryThrough===gen?{through:state.boundaryThrough,revision:state.boundaryRevision}:null;
+ }catch{return null;}
+}
+// The totals of an interval from its notes. Known only when EVERY generation of [lower, through] has a complete note; otherwise every total is null (unknown is not zero) and the positive observations of the notes that exist are kept
+// as a lower bound. -> {complete, empty, counts}
+export function episodeTotals(notes,lower,through){
+ const wanted=through-lower+1,seen=new Map();
+ for(const note of notes||[])if(Number.isInteger(Number(note.attempt_gen))&&note.attempt_gen>=lower&&note.attempt_gen<=through)seen.set(Number(note.attempt_gen),note);
+ const list=[...seen.values()];
+ const complete=wanted>=1&&list.length===wanted&&list.every(note=>Number(note.partial)===0&&['units','film_steps','errors','failed_statements'].every(key=>epWhole(note[key])!==null));
+ const sum=key=>list.reduce((total,note)=>total+(epWhole(note[key])||0),0);
+ if(complete){
+  const bySource={};
+  for(const note of list){
+   let parsed=null;try{parsed=note.by_source_json?JSON.parse(note.by_source_json):null;}catch{parsed=null;}
+   for(const source of epSources){const entry=parsed?.[source];if(entry&&typeof entry==='object'){const into=(bySource[source]||={requests:0,transport:0,failed:0,cooldownSkips:0});for(const key of Object.keys(into))into[key]+=epWhole(entry[key])||0;}}
+  }
+  const counts={units:sum('units'),filmSteps:sum('film_steps'),errors:sum('errors'),failedStatements:sum('failed_statements'),bySource};
+  return {complete:true,empty:counts.units===0&&counts.filmSteps===0&&counts.errors===0&&counts.failedStatements===0,counts};
+ }
+ const observation={errors:sum('errors'),failedStatements:sum('failed_statements')};
+ return {complete:false,empty:false,counts:{units:null,filmSteps:null,errors:null,failedStatements:null,bySource:null,...(observation.errors>0||observation.failedStatements>0?{observation}:{})}};
+}
+async function episodeNotes(env,lower,through){
+ const out=await env.DB.prepare('SELECT attempt_gen,partial,units,film_steps,errors,failed_statements,by_source_json FROM catalog_enrichment_episode_note WHERE attempt_gen BETWEEN ? AND ? ORDER BY attempt_gen').bind(lower,through).all();
+ return out?.results||[];
+}
+// Closes the open interval, best effort. kind 'quiescence' needs the stored witness of the expected revision; 'stopped' needs a paused or inactive control and no live lease. The interval's reports are inserted in the same batch
+// as the move of `last_closed_gen`; an EMPTY interval moves it and inserts nothing; a zero-length one (no generation above the last close) does nothing. A lost reply is settled by reading the row.
+// -> {closed, through, empty?, reason?}. Never throws.
+export async function closeEpisode(env,{kind,now,pubMode}){
+ try{
+  const state=await readEpisodeState(env);
+  if(!state)return {closed:false,reason:'gate_off'};
+  const lower=state.lastClosed+1;
+  const through=kind==='stopped'?state.attemptGen:state.boundaryThrough;
+  if(through===null||through<lower||through>state.attemptGen)return {closed:false,reason:'zero_length'};
+  if(kind==='quiescence'&&state.boundaryRevision===null)return {closed:false,reason:'no_witness'};
+  const totals=episodeTotals(await episodeNotes(env,lower,through),lower,through);
+  const countsJson=JSON.stringify({...totals.counts,boundary:kind==='stopped'?'stopped':'quiescence',generations:{from:lower,through}});
+  const mode=pubMode===2?2:null;
+  let batch;
+  if(kind==='stopped')batch=totals.empty?[[EPISODE_SEAL_STOPPED,[state.lastClosed,through,now]]]:episodeStoppedBatch({previousClosed:state.lastClosed,closedThrough:through,now,pubMode:mode,at:now,countsJson});
+  else batch=totals.empty?[[EPISODE_SEAL_QUIESCENCE,[through,state.boundaryRevision,state.lastClosed,through,state.boundaryRevision]]]:episodeQuiescenceBatch({previousClosed:state.lastClosed,cutoff:through,revision:state.boundaryRevision,pubMode:mode,at:now,countsJson});
+  try{await env.DB.batch(batch.map(([sql,params])=>env.DB.prepare(sql).bind(...params)));}catch{/* settled by the read below */}
+  const after=await readEpisodeState(env);
+  return after&&after.lastClosed>=through?{closed:true,through,empty:totals.empty,complete:totals.complete}:{closed:false,reason:'not_closed'};
+ }catch{return {closed:false,reason:'error'};}
+}
+// PURE. The Events payload of one report row, or null when the row is not a valid report. `at` is the occurrence time frozen on the row; a partial or missing total is null and a positive observation is named as one.
+export function episodeReportEvent(row){
+ if(!row||typeof row.id!=='string'||!['transition','final'].includes(row.kind)||!epInstant(row.occurred_at))return null;
+ let stored=null;try{stored=JSON.parse(row.counts_json);}catch{stored=null;}
+ if(!stored||typeof stored!=='object')return null;
+ const base={id:row.id,type:'catalog_enrichment',at:row.occurred_at,report:row.kind,...(Number(row.pub_mode)===2?{pub:2}:{})};
+ if(row.kind==='transition'){
+  if(!EPISODE_TRANSITION_CLASSES.includes(row.transition))return null;
+  const o=stored.observation&&typeof stored.observation==='object'?stored.observation:{};
+  return {...base,transition:row.transition,episode:{from:Number(row.lower_gen)},observation:{failedStatements:epWhole(o.failedStatements),errors:epWhole(o.errors),partial:Number(o.partial)===1}};
+ }
+ const bySource={};
+ for(const source of epSources){const entry=stored.bySource?.[source];if(entry&&typeof entry==='object')bySource[source]={requests:epWhole(entry.requests)??0,transport:epWhole(entry.transport)??0,failed:epWhole(entry.failed)??0,cooldownSkips:epWhole(entry.cooldownSkips)??0};}
+ const o=stored.observation&&typeof stored.observation==='object'?{errors:epWhole(stored.observation.errors),failedStatements:epWhole(stored.observation.failedStatements)}:null;
+ return {...base,boundary:stored.boundary==='stopped'?'stopped':'quiescence',episode:{from:Number(row.lower_gen),through:Number(row.closed_through)},counts:{units:epWhole(stored.units),filmSteps:epWhole(stored.filmSteps),errors:epWhole(stored.errors),failedStatements:epWhole(stored.failedStatements)},...(o?{observation:o}:{}),bySource};
+}
+export const episodeLegacyKey=event=>'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
+async function putEpisodeLegacy(env,event){
+ for(let attempt=0;attempt<2;attempt++){
+  try{await env.BUCKET.put(episodeLegacyKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return true;}
+  catch(error){if(/precondition|412|already exists/i.test(String(error?.message||error)))return true;}
+ }
+ return false;
+}
+export const EPISODE_DELIVERY_WINDOW=24,EPISODE_DELIVERY_MAX=8;
+// Delivers the owed report rows, oldest first, bounded. The report table is immutable and has no delivered marker: a row is delivered when its publication index row exists (new mode) or its legacy object exists (legacy mode).
+// Only the newest EPISODE_DELIVERY_WINDOW rows are examined, so a pass reads a bounded number of objects. A failed row never blocks the others. -> {taken, delivered, failed}
+export async function deliverEpisodeReports(env,{limit=EPISODE_DELIVERY_MAX}={}){
+ const stats={taken:0,delivered:0,failed:0};
+ try{
+  const out=await env.DB.prepare('SELECT id,lower_gen,closed_through,kind,transition,pub_mode,occurred_at,counts_json FROM catalog_enrichment_episode_report ORDER BY occurred_at DESC, id DESC LIMIT ?').bind(EPISODE_DELIVERY_WINDOW).all();
+  const rows=(out?.results||[]).slice().reverse();
+  if(!rows.length||typeof env?.BUCKET?.put!=='function')return stats;
+  const modeTwo=rows.filter(row=>Number(row.pub_mode)===2).map(row=>row.id);
+  let indexed=new Set();
+  if(modeTwo.length){try{indexed=new Set(((await env.DB.prepare('SELECT id FROM event_publication WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(modeTwo)).all())?.results||[]).map(row=>row.id));}catch{indexed=new Set();}}
+  for(const row of rows){
+   if(stats.taken>=limit)break;
+   const event=episodeReportEvent(row);
+   if(!event)continue;
+   if(Number(row.pub_mode)===2){
+    if(indexed.has(row.id))continue;
+    stats.taken++;
+    if(typeof commitPublishedPayload!=='function'){stats.failed++;continue;}
+    try{await commitPublishedPayload(env,event);stats.delivered++;}catch{stats.failed++;}
+    continue;
+   }
+   let there=null;try{there=await env.BUCKET.get(episodeLegacyKey(event));}catch{there=null;}
+   if(there)continue;
+   stats.taken++;
+   if(await putEpisodeLegacy(env,event))stats.delivered++;else stats.failed++;
+  }
+ }catch{/* delivery is retried by the next close or reconcile */}
+ return stats;
+}
+// The confirmed boundary of the workflow (after its recheck found nothing runnable): store the witness, close, deliver. Best effort, never blocks the instance.
+export async function episodeBoundary(env,{gen,now,pubMode}){
+ const witness=await storeEpisodeBoundary(env,{gen});
+ const closed=witness?await closeEpisode(env,{kind:'quiescence',now,pubMode}):{closed:false,reason:'no_witness'};
+ const delivery=await deliverEpisodeReports(env);
+ return {witness,closed,delivery};
+}
+// The reconcile / control-stop path: owed transitions, a close at a stored witness or a control stop, and the delivery of owed rows. It runs while the control is paused, inactive or active, and it needs no runnable work.
+// controlState: the control's state. Only a gate that is active does anything; a schema that is absent or partial is a no-op.
+export async function episodeMaintenance(env,{now,pubMode,controlState}){
+ const state=await readEpisodeState(env);
+ if(!state)return {gate:false};
+ const transitions=await insertOwedTransitions(env,{pubMode,now});
+ const closed=await closeEpisode(env,{kind:controlState==='paused'||controlState==='inactive'?'stopped':'quiescence',now,pubMode});
+ const delivery=await deliverEpisodeReports(env);
+ return {gate:true,transitions,closed,delivery};
+}

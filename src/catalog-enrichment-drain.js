@@ -201,16 +201,23 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
  const counts={films:0,signals:0,units:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
- const finish=(stop,extra={})=>({stop,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n}});
+ // AIR-737 / ADR 0233: `gen` is the generation this attempt's own acquire statement allocated (null when the gate is off, the lease was only found again, or the reply was lost); the workflow stores its witness from it.
+ const episode={gate:false,gen:null};
+ const finish=(stop,extra={})=>({stop,...extra,...(episode.gen!==null?{gen:episode.gen}:{}),counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n}});
  const control=await readControl(env);
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
  const leaseId='lease-'+runId;
- const lease=await acquireLease(env,{leaseId,now:clock()});
+ // The gate is active only for a complete schema whose lease row holds the baseline; anything else, a throwing probe included, is the legacy path (enrichment is never blocked by it).
+ try{episode.gate=typeof readEpisodeSchema==='function'&&(await readEpisodeSchema(env)).gateActive===true&&typeof acquireEpisodeLease==='function';}catch{episode.gate=false;}
+ const lease=episode.gate?await acquireEpisodeLease(env,{leaseId,now:clock()}):await acquireLease(env,{leaseId,now:clock()});
  if(!lease.acquired)return finish('lease_held');
+ episode.gen=Number.isInteger(lease.gen)?lease.gen:null;
  const tickId=runId;
  const handle=database(env);
- try{const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const sql=mode===2?"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,pub_mode) VALUES (?,?,'started','{}',2) ON CONFLICT(tick_id) DO NOTHING":"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES (?,?,'started','{}') ON CONFLICT(tick_id) DO NOTHING";await handle.prepare(sql).bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
+ let pubMode=null;
+ // `emission` is frozen on the tick at insert: with the gate on every new tick is a `member` and is never a user event; a tick of code that does not know episodes stays NULL and stays owed (ADR 0233).
+ try{pubMode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const columns=['tick_id','started_at','state','counts_json'],values=['?','?',"'started'","'{}'"];if(pubMode===2){columns.push('pub_mode');values.push('2');}if(episode.gate){columns.push('emission');values.push("'member'");}await handle.prepare("INSERT INTO catalog_enrichment_tick ("+columns.join(',')+") VALUES ("+values.join(',')+") ON CONFLICT(tick_id) DO NOTHING").bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
  // A NEW CODE VERSION is a repair event (ADR 0219 decision 7): a deploy is not a causal change the Worker can hook, so the first run of a new version makes every deferred repairable item runnable at once, whatever its old retry_at.
  try{
   const lease=(await repairGuard(handle,leaseId,generation,clock()));
@@ -223,6 +230,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   result=await loop();
  }finally{
   try{await handle.prepare("UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?").bind(result?.stop==='handover'||result?.stop==='idle'||result?.stop==='parked'?'finished':'stopped',clock(),JSON.stringify({...(result?.counts||counts),stop:result?.stop||'error',budget:{statements:budget.statements,handoverAt:budget.handoverAt}}),tickId).run();}catch{/* best effort */}
+  // The note of the attempt, best effort and never part of an effect batch. A loop that threw, or a Film that failed after its units may have committed, cannot claim that the counters include every committed effect: the note is partial.
+  if(episode.gen!==null&&typeof writeEpisodeNote==='function'){
+   try{await writeEpisodeNote(env,{gen:episode.gen,counts:result?.counts||{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n},partial:!result||counts.errors>0,now:clock(),pubMode});}catch{/* a missing note is an unknown total, never a failure */}
+  }
   try{await releaseLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
  }
  return result;
