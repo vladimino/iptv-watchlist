@@ -1,6 +1,7 @@
 # ADR 0224: Russian-first catalog metadata with verified language precedence
 
 **Status:** Accepted
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Film metadata is unchanged; Person names get their own order (owner, external, validated AI, historical bridge) with no English fallback for names.  
 
 **Original decision date:** 2026-11-27.
 
