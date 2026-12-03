@@ -157,13 +157,15 @@ const Monitor=(()=>{
  });
  // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
  // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.
- const eventPublicationFacts=(env)=>guarded(async()=>{
+ // The catalog tick carrier has no pending index, so its count is the new-mode subset of the catalog read's own single pass (`delivery.publication`), never a second scan.
+ const eventPublicationFacts=(env,catalogEnrichment)=>guarded(async()=>{
   if(typeof readPublicationMonitorFacts!=='function')return null;
-  try{return await readPublicationMonitorFacts(env);}catch{return {active:null,readable:false,reason:'event_publication_unreadable'};}
+  try{return await readPublicationMonitorFacts(env,{catalogTicks:catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment.delivery?.publication:undefined});}catch{return {active:null,readable:false,reason:'event_publication_unreadable'};}
  });
  async function collect(env,now,state){
   const epg=await epgFacts(env,now,state?.epgSeen||null);
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment,eventPublication]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now),eventPublicationFacts(env)]);
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
+  const eventPublication=await eventPublicationFacts(env,catalogEnrichment);
   return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication})};
  }
 

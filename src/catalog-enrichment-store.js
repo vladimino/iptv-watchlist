@@ -225,6 +225,19 @@ export async function recordFailure(env,{signal,now,error}){
 // BOUNDED, READ-ONLY D1 reads that the Monitor judges with `MonitorPolicy.evaluateCatalogEnrichment`: the control, the enabled scopes, the newest run and the run record, the drainer lease, the newest run that committed units,
 // the due and runnable Films, the oldest upstream transport streak per source, and the rows that need attention. D1 stays the authority of every fact here: the Monitor keeps no enrichment clock of its own.
 // A missing schema or a missing control row is NEUTRAL (`configured: false`), never an error. Nothing is written.
+// The undelivered terminal runs, ONE pass over the retained tick history (there is no pending index and the history is never deleted). AIR-718 reuses this pass for the new-mode subset
+// (`pub_mode = 2`) instead of adding a second scan: the extra aggregates are added only when the `pub_mode` column exists (a metadata lookup, not a table read), so a schema without migration
+// 0057 runs the unchanged statement. A failing metadata lookup also runs the unchanged statement and leaves `publication` out; it cannot change the catalog verdict.
+async function deliveryAggregate(handle){
+ let withMode=false;
+ try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
+ const base="SELECT COUNT(*) AS n,MIN(finished_at) AS oldest";
+ const where=" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL";
+ if(!withMode)return one(handle,base+where,[]);
+ const row=await one(handle,base+",COUNT(CASE WHEN pub_mode=2 THEN 1 END) AS pub_n,MIN(CASE WHEN pub_mode=2 THEN finished_at END) AS pub_oldest"+where,[]);
+ if(row&&row.pub_n!==null&&row.pub_n!==undefined&&Number.isInteger(Number(row.pub_n))&&Number(row.pub_n)>=0)row.publication={count:Number(row.pub_n),oldestAt:typeof row.pub_oldest==='string'?row.pub_oldest:null};
+ return row;
+}
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
@@ -243,7 +256,7 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,MIN(pending_since) AS since,COUNT(DISTINCT film_id) AS films FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair') AND pending_since IS NOT NULL GROUP BY source"),
   many(handle,"SELECT status,source,COUNT(*) AS n FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention') GROUP BY status,source"),
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
-  first("SELECT COUNT(*) AS n,MIN(finished_at) AS oldest FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL"),
+  deliveryAggregate(handle),
  ]);
  let run=null;
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
@@ -254,7 +267,9 @@ export async function readMonitorFacts(env,{now}){
   attention:attention.map(row=>({status:row.status,source:row.source,count:Number(row.n)})),
   repair:repair.map(row=>({source:row.source,count:Number(row.n),oldestAt:row.oldest})),
   // shown, never judged (the same rule as the canonical Producer's outcome delivery): undelivered terminal runs
-  delivery:{pending:Number(delivery?.n??0),oldestAt:delivery?.oldest??null}};
+  delivery:{pending:Number(delivery?.n??0),oldestAt:delivery?.oldest??null,
+   // AIR-718: the new-mode subset of the SAME pass, for the Events publication fact (never judged here). Absent when the column is not installed or the read could not provide it.
+   ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
 // ---- the run outbox and its delivery to the Events Log (ADR 0211 decision 5 as amended by ADR 0219) ----
