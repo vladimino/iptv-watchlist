@@ -31,13 +31,15 @@ The dormant repositories are `src/canonical-person-store.js`. The Worker does no
 | Check | Query | Expected |
 | --- | --- | --- |
 | Schema version | `SELECT version FROM schema_contract WHERE id=1` | `62` |
-| Tables | `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (...the ten names...)` | `10` |
+| Tables | exact-name count of the ten tables in `sqlite_master` (`VALIDATION_QUERIES.tables`) | `10` |
+| Indexes | exact-name count of the nine named indexes (`VALIDATION_QUERIES.indexes`) | `9` |
+| Triggers | exact-name count of the 43 named triggers (`VALIDATION_QUERIES.triggers`; names come from `PERSON_OBJECTS`, no LIKE patterns) | `43` |
 | Marker | `SELECT mode\|\|'/'\|\|claims\|\|'/'\|\|generation FROM canonical_person_authority WHERE id=1` | `legacy/off/0` |
+| Fence row | `SELECT COUNT(*) FROM canonical_person_cas WHERE id=1` | `1` |
 | No shadow row | the sum of `COUNT(*)` over the eight data tables | `0` |
-| Triggers | `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND (name LIKE 'canonical_person_%' OR name LIKE 'person_record_%' OR name LIKE 'person_key_claim_%' OR name LIKE 'person_redirect_%' OR name LIKE 'person_merge_%' OR name LIKE 'film_person_credit_record_%')` | `43` |
 | Legacy untouched | the four legacy Person table counts | equal to the before-state capture |
 
-Also read `PRAGMA foreign_key_check` (no row) and the index list of each new table. Nothing in the readback writes.
+Also read `PRAGMA foreign_key_check` (no row). Nothing in the readback writes. The dormant repositories fail closed: `readPersonSchema` reports `absent` only when none of the named objects exist and `invalid` for any partial or missing-row state. Every evidence write carries its commit-time fence even when the data is already stored, and a stored same-key conflict is cleared only by an explicit `corrections` entry with provenance.
 
 ## If the outcome is unknown
 
