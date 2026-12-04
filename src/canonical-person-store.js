@@ -96,7 +96,7 @@ function evidenceOf(item,recordId,at){
  // provenance_json of an evidence row is one append-only document in the existing column: the first observation as received and every later change of the row (a conflict, a trust change, a
  // correction) as an event. Nothing in it is overwritten, so the reason a key was quarantined and the decision that cleared it both survive (ADR 0236 decisions 1 and 2).
  const observation={source,obtained,observedAt,trusted:trust,provenance};
- return {recordId,scheme:item.scheme,value:item.value,trusted:trust,conflicting:conflicting?1:0,source,obtained,observedAt,provenance:JSON.stringify({observation,events:[]}),event:JSON.stringify({type:conflicting?'conflict':'observation',...observation})};
+ return {recordId,scheme:item.scheme,value:item.value,trusted:trust,conflicting:conflicting?1:0,source,obtained,observedAt,...(()=>{const event={type:conflicting?'conflict':'observation',...observation};return {provenance:JSON.stringify({observation,events:conflicting?[event]:[]}),event:JSON.stringify(event)};})()};
 }
 function aliasOf(item,recordId,at){
  if(!item||typeof item!=='object')throw failed('film_person_invalid');
@@ -122,6 +122,7 @@ function correctionOf(item,recordId,at){
 
 // A statement counts as a proof when it is a boolean SQL condition over the shadow tables. `replayItems` is the ONE definition of "this content is already stored": the planner evaluates it,
 // and the batch of a replay asserts it in the same transaction as the fence.
+const EVENT_STORED_BARE="EXISTS (SELECT 1 FROM json_each(provenance_json,'$.events') WHERE json_each.value=json(?))";
 const EVENT_STORED="EXISTS (SELECT 1 FROM json_each(person_record_external_id.provenance_json,'$.events') WHERE json_each.value=json(?))";
 function replayItems(person,records){
  const out=[];
@@ -129,8 +130,8 @@ function replayItems(person,records){
   out.push(['EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)',[record.recordId,person]]);
   // A stored conflict is kept by ordinary re-observation, so a conflicting row also satisfies the incoming evidence; a stored non-conflicting row must already carry the incoming flags.
   for(const item of record.evidence){
-   // A conflict observation is stored once its event is in the row's history; a non-conflicting one is stored when the row carries its flags or is already quarantined.
-   if(item.conflicting===1)out.push(['EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND person_id=? AND conflicting=1 AND (provenance_json IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(person_record_external_id.provenance_json,\'$.events\') WHERE json_each.value=json(?)) OR provenance_json=?))',[item.recordId,item.scheme,item.value,person,item.event,item.provenance]]);
+   // A conflict observation is stored once its event is in the row's history, whatever happened to the row afterwards: an already consumed event is never applied again (a later conflict generation is not reopened by an old redelivery).
+   if(item.conflicting===1)out.push(['EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND person_id=? AND '+EVENT_STORED+')',[item.recordId,item.scheme,item.value,person,item.event]]);
    else out.push(['EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND person_id=? AND (conflicting=1 OR (trusted=? AND conflicting=?)))',[item.recordId,item.scheme,item.value,person,item.trusted,item.conflicting]]);
   }
   for(const item of record.aliases)out.push(['EXISTS (SELECT 1 FROM person_record_alias WHERE record_id=? AND kind=? AND value=? AND source=?)',[item.recordId,item.kind,item.value,item.source]]);
@@ -191,13 +192,13 @@ export async function writeRecordEvidence(env,input){
    statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)'),[record.recordId,person]]);
    for(const item of record.evidence){
     // Ordinary (re-)observation never clears a stored conflict: a conflicting row stays conflicting and untrusted, a conflict may be ADDED, and only a first or a non-conflicting row follows the incoming trust.
-    statements.push(['INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,scheme,value) DO UPDATE SET conflicting=MAX(person_record_external_id.conflicting,excluded.conflicting),trusted=CASE WHEN MAX(person_record_external_id.conflicting,excluded.conflicting)=1 THEN 0 ELSE excluded.trusted END,provenance_json=json_insert(person_record_external_id.provenance_json,\'$.events[#]\',json(?)) WHERE (person_record_external_id.conflicting=0 AND (excluded.conflicting=1 OR person_record_external_id.trusted IS NOT excluded.trusted)) OR (excluded.conflicting=1 AND NOT '+EVENT_STORED+')',[item.recordId,person,item.scheme,item.value,item.trusted,item.conflicting,item.source,item.obtained,item.observedAt,item.provenance,item.event,item.event]]);
+    statements.push(['INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,scheme,value) DO UPDATE SET conflicting=MAX(person_record_external_id.conflicting,excluded.conflicting),trusted=CASE WHEN MAX(person_record_external_id.conflicting,excluded.conflicting)=1 THEN 0 ELSE excluded.trusted END,provenance_json=json_insert(person_record_external_id.provenance_json,\'$.events[#]\',json(?)) WHERE (excluded.conflicting=1 AND NOT '+EVENT_STORED+') OR (excluded.conflicting=0 AND person_record_external_id.conflicting=0 AND person_record_external_id.trusted IS NOT excluded.trusted)',[item.recordId,person,item.scheme,item.value,item.trusted,item.conflicting,item.source,item.obtained,item.observedAt,item.provenance,item.event,item.event]]);
     keys.set(item.scheme+'\u0000'+item.value,[item.scheme,item.value]);
    }
    for(const item of record.aliases)statements.push(['INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,kind,value,source) DO NOTHING',[item.recordId,person,item.kind,item.value,item.source,item.language,item.type,item.observedAt,item.provenance]]);
    for(const item of record.credits)statements.push(['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,record_id,role,source,source_ordinal) DO UPDATE SET character=COALESCE(film_person_credit_record.character,excluded.character),source_value=COALESCE(film_person_credit_record.source_value,excluded.source_value) WHERE (film_person_credit_record.character IS NULL AND excluded.character IS NOT NULL) OR (film_person_credit_record.source_value IS NULL AND excluded.source_value IS NOT NULL)',[item.filmId,item.recordId,person,item.role,item.source,item.sourceOrdinal,item.character,item.sourceValue,item.observedAt]]);
    for(const item of record.corrections){
-    statements.push(["UPDATE person_record_external_id SET conflicting=0,trusted=?,provenance_json=json_insert(provenance_json,'$.events[#]',json(?)) WHERE record_id=? AND scheme=? AND value=? AND conflicting=1",[item.trusted,item.event,item.recordId,item.scheme,item.value]]);
+    statements.push(["UPDATE person_record_external_id SET conflicting=0,trusted=?,provenance_json=json_insert(provenance_json,'$.events[#]',json(?)) WHERE record_id=? AND scheme=? AND value=? AND conflicting=1 AND NOT "+EVENT_STORED_BARE+"",[item.trusted,item.event,item.recordId,item.scheme,item.value,item.event]]);
     // The row must exist and carry exactly this correction afterwards (an absent row, or one a different correction already cleared, fails the batch).
     statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND conflicting=0 AND trusted=? AND '+EVENT_STORED+')'),[item.recordId,item.scheme,item.value,item.trusted,item.event]]);
     keys.set(item.scheme+'\u0000'+item.value,[item.scheme,item.value]);
