@@ -117,9 +117,9 @@ export async function reconcile(env,{clock}={}){
 // ---- AIR-737 / ADR 0233: the episode boundary ----
 // Best effort, gate-active only (a drain observes a generation only when the gate is on), never blocks an instance. The witness is stored only after the recheck found nothing runnable; the control stop does not need it.
 async function episodePubMode(env){try{return typeof admittedPubMode==='function'?await admittedPubMode(env):null;}catch{return null;}}
-async function episodeWitness(env,gen,clock){
+async function episodeWitness(env,gen,clock,instance,phase){
  if(typeof episodeBoundary!=='function'||!Number.isInteger(gen))return;
- try{await episodeBoundary(env,{gen,now:nowIso(clock),pubMode:await episodePubMode(env)});}catch{/* the reconcile closes it */}
+ try{await episodeBoundary(env,{gen,now:nowIso(clock),pubMode:await episodePubMode(env),instance,phase});}catch{/* the reconcile closes it */}
 }
 async function episodeStopOrReconcile(env,clock,controlState){
  if(typeof episodeMaintenance!=='function')return;
@@ -186,7 +186,8 @@ export async function run(rawEnv,payload,step,deps={}){
    // intent first, then the re-check: runnable work cancels the park
    const parked=await settle(env,id,'parked',{wakeAt:result.wakeAt});
    if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
-   await episodeWitness(env,result.gen,clock); // confirmed park: the cutoff is made durable before the wait
+   // confirmed park: the cutoff is made durable before the wait, bound to the instance and phase the record still names (a stale instance never seals a newer run)
+   if(parked)await episodeWitness(env,result.gen,clock,id,'parked');
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);
    await settle(env,id,'running');
@@ -194,10 +195,10 @@ export async function run(rawEnv,payload,step,deps={}){
    continue;
   }
   if(result.stop==='idle'){
-   await settle(env,id,'retired');
+   const retired=await settle(env,id,'retired');
    // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check
    if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
-   await episodeWitness(env,result.gen,clock); // confirmed quiescence: the cutoff is made durable before the instance retires
+   if(retired)await episodeWitness(env,result.gen,clock,id,'retired'); // confirmed quiescence: bound to the record this instance still owns
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated

@@ -208,16 +208,24 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
  const leaseId='lease-'+runId;
- // The gate is active only for a complete schema whose lease row holds the baseline; anything else, a throwing probe included, is the legacy path (enrichment is never blocked by it).
- try{episode.gate=typeof readEpisodeSchema==='function'&&(await readEpisodeSchema(env)).gateActive===true&&typeof acquireEpisodeLease==='function';}catch{episode.gate=false;}
- const lease=episode.gate?await acquireEpisodeLease(env,{leaseId,now:clock()}):await acquireLease(env,{leaseId,now:clock()});
+ // Admission is three-way (ADR 0233): `legacy` is PROVEN (no episode schema, or a complete schema with no baseline), `gate` is a complete schema with a consistent baseline, and `uncertain` is an unreadable or invalid probe.
+ // An uncertain probe is never read as legacy: it takes the gate-aware acquire when the episode code is present (the acquire statement is itself a no-op on a lease row without the columns), so effects continue and no NULL-emission tick is created.
+ let admission='legacy';
+ try{admission=typeof episodeAdmission==='function'?await episodeAdmission(env):'legacy';}catch{admission='uncertain';}
+ episode.gate=admission==='gate';
+ episode.uncertain=admission==='uncertain';
+ let lease=episode.gate||episode.uncertain?await acquireEpisodeLease(env,{leaseId,now:clock()}):await acquireLease(env,{leaseId,now:clock()});
+ // an uncertain probe on a lease row that lacks the episode columns cannot run the gate-aware statement: the plain acquire keeps the canonical effects running (no generation is observed)
+ if(!lease.acquired&&episode.uncertain)lease=await acquireLease(env,{leaseId,now:clock()});
  if(!lease.acquired)return finish('lease_held');
  episode.gen=Number.isInteger(lease.gen)?lease.gen:null;
  const tickId=runId;
  const handle=database(env);
  let pubMode=null;
  // `emission` is frozen on the tick at insert: with the gate on every new tick is a `member` and is never a user event; a tick of code that does not know episodes stays NULL and stays owed (ADR 0233).
- try{pubMode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const columns=['tick_id','started_at','state','counts_json'],values=['?','?',"'started'","'{}'"];if(pubMode===2){columns.push('pub_mode');values.push('2');}if(episode.gate){columns.push('emission');values.push("'member'");}await handle.prepare("INSERT INTO catalog_enrichment_tick ("+columns.join(',')+") VALUES ("+values.join(',')+") ON CONFLICT(tick_id) DO NOTHING").bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
+ try{pubMode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const columns=['tick_id','started_at','state','counts_json'],values=['?','?',"'started'","'{}'"];if(pubMode===2){columns.push('pub_mode');values.push('2');}const insert=async withEmission=>handle.prepare("INSERT INTO catalog_enrichment_tick ("+[...columns,...(withEmission?['emission']:[])].join(',')+") VALUES ("+[...values,...(withEmission?["'member'"]:[])].join(',')+") ON CONFLICT(tick_id) DO NOTHING").bind(tickId,clock()).run();
+  // an uncertain probe still tries the frozen `member` emission first: a tick that is NULL on an active schema would be delivered as a user event; only a missing column (a proven non-episode schema) falls back to the plain insert
+  if(episode.gate)await insert(true);else if(episode.uncertain){try{await insert(true);}catch{await insert(false);}}else await insert(false);}catch{/* the outbox never blocks the work */}
  // A NEW CODE VERSION is a repair event (ADR 0219 decision 7): a deploy is not a causal change the Worker can hook, so the first run of a new version makes every deferred repairable item runnable at once, whatever its old retry_at.
  try{
   const lease=(await repairGuard(handle,leaseId,generation,clock()));

@@ -79,7 +79,7 @@ function world({films=0,active=true,gate=true,publication=null,from=template}={}
  if(active)sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
  if(gate)sqlite(file,"INSERT INTO projection_run (projection,reporting_baseline_gen,last_closed_gen) VALUES ('catalog_enrichment',0,0) ON CONFLICT(projection) DO UPDATE SET reporting_baseline_gen=0,last_closed_gen=0");
  // the run record exists whenever a Workflow instance ran: the witness is stored on it
- if(gate)sqlite(file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{"phase":"retired","instance":null,"seq":0,"wakeAt":null,"successor":null,"at":null}') ON CONFLICT(projection) DO NOTHING`);
+ if(gate)sqlite(file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{"phase":"retired","instance":"wfi-a","seq":0,"wakeAt":null,"successor":null,"at":null}') ON CONFLICT(projection) DO NOTHING`);
  const w={file,created:[],bucket:bucketFor()};
  w.addFilms=ids=>sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join(''));
  w.addFilms(Array.from({length:films},(_,i)=>100+i));
@@ -107,7 +107,8 @@ async function attempt(w,{counts=null,partial=false,pubMode=null,note=true}={}){
  return got.gen;
 }
 const counts=(units,over={})=>({units,films:units,errors:0,failedStatements:0,bySource:{tmdb:{requests:units,transport:0,failed:0,cooldownSkips:0}},...over});
-const boundary=(w,gen,pubMode=null)=>Episode.episodeBoundary(w.env,{gen,now:clock(),pubMode});
+const boundary=(w,gen,pubMode=null,over={})=>Episode.episodeBoundary(w.env,{gen,now:clock(),pubMode,instance:'wfi-a',phase:'retired',...over});
+const free=w=>sqlite(w.file,"UPDATE projection_run SET summary_json='{\"phase\":\"retired\",\"instance\":null,\"seq\":0,\"wakeAt\":null,\"successor\":null,\"at\":null}' WHERE projection='catalog_enrichment_run'");
 const final=w=>reports(w.file).filter(row=>row.kind==='final');
 
 // ======== 1. proven absence and a present-but-off schema: the legacy per-tick path, nothing episode-shaped ========
@@ -300,7 +301,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  // the boundary is confirmed at generation 4, generation 5 is acquired before the reconcile: the close still ends at 4
  const v=world();
  for(const units of [1,2,3,4])await attempt(v,{counts:counts(units)});
- const witness=await Episode.storeEpisodeBoundary(v.env,{gen:4});
+ const witness=await Episode.storeEpisodeBoundary(v.env,{gen:4,instance:'wfi-a',phase:'retired'});
  assert.deepEqual([witness.through,witness.revision],[4,1]);
  dbFaults.fail=/UPDATE projection_run SET last_closed_gen/;
  assert.equal((await Episode.closeEpisode(v.env,{kind:'quiescence',now:clock(),pubMode:null})).closed,false,'the close failed');
@@ -314,19 +315,29 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  assert.equal(final(v)[1].id,'ceep-5-final');assert.equal(JSON.parse(final(v)[1].counts_json).units,50);
 }
 {
- // two boundaries before a reconcile: the later witness closes through the later cutoff (one coalesced interval); nothing is split
+ // two CONFIRMED witnesses before a reconcile never coalesce: the pending cutoff is sealed first, the second witness is stored only after it, and each interval keeps its own final and its own transition identities
  const w=world();
+ const store=gen=>Episode.storeEpisodeBoundary(w.env,{gen,instance:'wfi-a',phase:'retired'});
  for(const units of [1,2])await attempt(w,{counts:counts(units)});
- await Episode.storeEpisodeBoundary(w.env,{gen:2});
- for(const units of [3,4])await attempt(w,{counts:counts(units)});
- const second=await Episode.storeEpisodeBoundary(w.env,{gen:4});
- assert.equal(second.revision,2);
- await W.reconcile(w.env,{clock});
- assert.deepEqual([lease(w.file).closed,final(w).length,JSON.parse(final(w)[0].counts_json).units],[4,1,10]);
+ assert.deepEqual([(await store(2)).through],[2]);
+ await attempt(w,{counts:counts(3,{errors:1})}); // generation 3 belongs to the NEXT episode, with its own error transition
+ assert.equal(await store(3),null,'a pending cutoff is never overwritten by a newer witness');
+ assert.deepEqual(reports(w.file).filter(r=>r.kind==='transition').map(r=>r.id),['ceep-3-enrichment_error-1'],'the transition is assigned to the interval of its generation, not to the pending one');
+ const first=await boundary(w,3);
+ assert.equal(first.closed.closed,true);
+ assert.deepEqual(final(w).map(r=>[r.id,r.closed_through]),[['ceep-1-final',2],['ceep-3-final',3]]);
+ assert.equal(JSON.parse(final(w)[0].counts_json).units,3);assert.equal(JSON.parse(final(w)[0].counts_json).errors,0);
+ assert.equal(JSON.parse(final(w)[1].counts_json).errors,1);
+ // a stale owner never seals a newer run: the record names another instance
+ const z=world();
+ await attempt(z,{counts:counts(1)});
+ assert.equal(await Episode.storeEpisodeBoundary(z.env,{gen:1,instance:'wfi-other',phase:'retired'}),null,'the record names wfi-a');
+ assert.equal(await Episode.storeEpisodeBoundary(z.env,{gen:1,instance:'wfi-a',phase:'parked'}),null,'the record is retired, not parked');
+ assert.equal(run0(z.file).through,null);
  // a witness that cannot be stored leaves the generations in the open interval; they coalesce into the next close
  const v=world();
  await attempt(v,{counts:counts(1)});
- assert.equal(await Episode.storeEpisodeBoundary(v.env,{gen:9}),null,'a generation that was not taken is not a witness');
+ assert.equal(await Episode.storeEpisodeBoundary(v.env,{gen:9,instance:'wfi-a',phase:'retired'}),null,'a generation that was not taken is not a witness');
  assert.equal(lease(v.file).closed,0);
  await attempt(v,{counts:counts(2)});
  await boundary(v,2);
@@ -403,7 +414,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  const up=upstream();
  let yielded=0;
  const step={do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
- const out=await W.run(w.env,{instance:'ce-00000001'},step,{tools:{},fetchImpl:up,clock,shouldYield:async()=>(yielded++<2?{until:Date.parse(clock())+1000,evidence:'epg_stage'}:null)});
+ free(w);const out=await W.run(w.env,{instance:'ce-00000001'},step,{tools:{},fetchImpl:up,clock,shouldYield:async()=>(yielded++<2?{until:Date.parse(clock())+1000,evidence:'epg_stage'}:null)});
  assert.equal(out.stop,'idle');
  assert.equal(yielded>=2,true,'the run held at least twice');
  // the hold took generations but stored no witness; the one confirmed quiescence at the end did
@@ -416,7 +427,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  const v=world({films:2});
  const holdStep={do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
  let forever=0;
- const held=await W.run(v.env,{instance:'ce-00000001'},holdStep,{tools:{},fetchImpl:upstream(),clock,shouldYield:async()=>(forever++<1000?{until:Date.parse(clock())+1000,evidence:'epg_stage'}:null)});
+ free(v);const held=await W.run(v.env,{instance:'ce-00000001'},holdStep,{tools:{},fetchImpl:upstream(),clock,shouldYield:async()=>(forever++<1000?{until:Date.parse(clock())+1000,evidence:'epg_stage'}:null)});
  assert.notEqual(held.stop,'idle','the instance only held');
  assert.equal(lease(v.file).closed,0,'a hold is not quiescence');assert.equal(run0(v.file)?.through??null,null);
 }
@@ -429,7 +440,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  sqlite(w.file,`UPDATE projection_run SET lease_id='lease-live',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='catalog_enrichment'`);
  assert.equal((await Episode.closeEpisode(w.env,{kind:'stopped',now:clock(),pubMode:null})).closed,false);
  release(w.file);
- const out=await W.run(w.env,{instance:'ce-00000001'},{do:async(name,fn)=>fn()},{tools:{},fetchImpl:upstream(),clock});
+ free(w);const out=await W.run(w.env,{instance:'ce-00000001'},{do:async(name,fn)=>fn()},{tools:{},fetchImpl:upstream(),clock});
  assert.equal(out.stop,'paused');
  assert.equal(lease(w.file).closed,2);
  const [done]=final(w);
@@ -457,7 +468,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
 // ======== 12. the Workflow: a confirmed boundary closes before the instance retires; a replayed runId; throughput unchanged ========
 {
  const w=world({films:6});
- const out=await W.run(w.env,{instance:'ce-00000001'},{do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');}},{tools:{},fetchImpl:upstream(),clock});
+ free(w);const out=await W.run(w.env,{instance:'ce-00000001'},{do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');}},{tools:{},fetchImpl:upstream(),clock});
  assert.equal(out.stop,'idle');
  assert.equal(lease(w.file).closed,lease(w.file).attempt_gen);
  assert.equal(final(w).length,1);
@@ -469,7 +480,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  const up=upstream();
  let instance=1;
  for(let guard=0;guard<10;guard++){
-  const done=await W.run(v.env,{instance:'ce-'+String(instance++).padStart(8,'0')},{do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');}},{tools:{},fetchImpl:up,clock,budget:small});
+  free(v);const done=await W.run(v.env,{instance:'ce-'+String(instance++).padStart(8,'0')},{do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');}},{tools:{},fetchImpl:up,clock,budget:small});
   if(done.stop==='idle')break;
  }
  assert.equal(lease(v.file).attempt_gen>1,true,'several attempts ran');
@@ -507,6 +518,40 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  await Episode.episodeMaintenance(w.env,{now:clock(),pubMode:null,controlState:'paused'});
  assert.equal(lease(w.file).closed,1,'a control stop closes the open interval');
  assert.equal(final(w).length,1);assert.equal((await Episode.deliverEpisodeReports(w.env)).taken,0);
+}
+
+
+// ======== 14. delivery reachability, unknown by-source, an uncertain probe ========
+{
+ // NEW MODE: an old owed row stays reachable behind more than 24 newer, already published reports (anti-join on the publication index, not a newest-24 window)
+ const w=world();w.env.EVENTS_PUBLICATION='on';
+ const insert=(i,mode)=>"INSERT INTO catalog_enrichment_episode_report (id,lower_gen,closed_through,kind,transition,pub_mode,occurred_at,counts_json) VALUES ('ceep-"+i+"-final',"+i+","+i+",'final',NULL,"+(mode===2?2:'NULL')+",'2026-11-"+String(10+Math.floor(i/24)).padStart(2,'0')+"T"+String(i%24).padStart(2,'0')+":00:00.000Z','{\"units\":1,\"filmSteps\":1,\"errors\":0,\"failedStatements\":0,\"bySource\":null,\"boundary\":\"quiescence\"}');";
+ sqlite(w.file,Array.from({length:30},(_,i)=>insert(i+1,2)).join('\n'));
+ faults.putFail=1; // the OLDEST attempted row fails
+ let guard=0,stats;
+ do{stats=await Episode.deliverEpisodeReports(w.env);guard++;}while(stats.taken>0&&guard<12);
+ assert.equal(events(w).length,30,'every owed row is eventually delivered through the bounded passes, the old one included');
+ assert.equal(new Set(events(w).map(e=>e.id)).size,30);
+ // the unknown by-source stays null, never an empty object
+ const body=Episode.episodeReportEvent({id:'ceep-1-final',lower_gen:1,closed_through:1,kind:'final',pub_mode:null,occurred_at:'2026-11-10T00:00:00.000Z',counts_json:'{"units":null,"filmSteps":null,"errors":null,"failedStatements":null,"bySource":null,"boundary":"quiescence"}'});
+ assert.equal(body.bySource,null);assert.equal(body.counts.units,null);
+}
+{
+ // an UNCERTAIN probe on an active schema: effects continue, the tick is a frozen member, no per-tick event is emitted, and recovery is clean
+ const w=world({films:2});
+ const up=upstream();
+ let broken=true;
+ const base=w.env.DB;
+ const env={...w.env,DB:Object.assign(Object.create(base),{prepare(sql){if(broken&&/schema_contract/.test(sql)&&/AS reserved/.test(sql))throw new Error('probe down');return base.prepare(sql);}})};
+ const out=await D.drain(env,{runId:'run-u-1',clock,tools:{},fetchImpl:up});
+ assert.equal(out.counts.units>0,true,'canonical effects continue');
+ assert.equal(ticks(w.file).every(t=>t.emission==='member'),true,'an uncertain probe still freezes member emission');
+ let delivered=0;try{delivered=(await S.deliverTicks(env,{nowMs:Date.parse(T)+3600000*3})).delivered;}catch{/* publication fails closed while the probe is down */}
+ assert.equal(delivered,0,'a member tick is never emitted as a user event');
+ assert.equal(events(w).length,0);
+ broken=false;
+ assert.equal((await S.deliverTicks(w.env,{nowMs:Date.parse(T)+3600000*3})).delivered,0,'after recovery the member ticks are still not user events');
+ assert.equal(events(w).length,0);
 }
 
 console.log('catalog enrichment episode producer: ok');
