@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
-const active=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+// The historical chain is the frozen prefix up to 0057; an active migration after it (the Canonical Person 0058) is not part of it, as its number is also the original number of a held file.
+const active=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=57).sort();
 const hold=fs.readdirSync('migrations/on-hold').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 export const holdNames=()=>[...active,...hold].sort();
 export const holdRead=name=>fs.readFileSync((hold.includes(name)?'migrations/on-hold/':'migrations/')+name,'utf8');
