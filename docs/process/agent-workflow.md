@@ -39,6 +39,17 @@ Routine debugging of a known defect, inspection of code or logs, normal tests, b
 
 The Coordinator verifies this discipline when assigning and reviewing work. The Executor flags an unexplained objective, unnecessary investigation or material scope expansion before spending that effort. Do not create a new card, approval ceremony, fixed numerical threshold or automated CI gate merely to satisfy this rule.
 
+### RCA ends in a fix and acceptance
+
+An RCA of an operational defect is not the end of the work. The owner rule (4 Dec 2026, [AIR-772](https://trello.com/c/zUDQ3UiI)):
+
+- Carry the defect to a delivered fix and an acceptance that shows the real behaviour; a document, plan or ADR alone does not close it.
+- If the RCA is INCONCLUSIVE, record the exact gaps, add the observability that closes them, and fix the failure mechanism that is proven.
+- If a separate research scope is needed, say explicitly that finishing it is not the closure of the defect, and keep the defect open (or link the card that owns the fix).
+- Acceptance uses natural events or an agreed safe verification; do not manufacture production faults, and do not present green tests as proof of recovery in production.
+
+This adds no ceremony: it uses the existing card, Concept Review, ADR gate and `Верификация` state.
+
 ### Conditional Concept Review
 
 Choose the architectural direction while changing it is still cheap. This is an early part of the existing decision facilitation protocol, not a separate delivery phase for every ADR.
