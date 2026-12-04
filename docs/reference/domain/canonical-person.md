@@ -1,5 +1,7 @@
 # Canonical Person — identities, aliases and roles
 
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run.
+
 **Role:** active technical reference for the pure canonical Person contract, `src/domain/canonical-person.js`. Decision: [ADR 0058](../../adr/0058-canonical-person-grouping.md) (Accepted). Verified against the source on **2026-10-30**.
 
 This is a **read model**, not a writer. The [person identity projection](person-identity-projection.md) calls it with records the caller already loaded. The Worker bundle includes both only as the `PersonIdentity` scope in front of the [person identity GET](../api/d1-catalog.md#person-identity). The enrichment projector, the site filters and the other catalog views do not load it. It writes nothing, merges nothing in storage, mints no stored id and redirects nothing. Storing humans, and pointing a page at them, stays separate work.

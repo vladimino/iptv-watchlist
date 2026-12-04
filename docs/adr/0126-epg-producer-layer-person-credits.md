@@ -7,6 +7,7 @@
 **Related work:** [AIR-374](https://trello.com/c/ha7ais3w), [ADR 0125](0125-epg-producer-layer-film-facts.md), [ADR 0123](0123-producer-receipt-adapter-film-facts.md), [ADR 0119](0119-durable-canonical-write-receipts.md), [ADR 0120](0120-canonical-film-writers-identity-metadata-membership.md), [ADR 0117](0117-film-person-d1-handoff-owner-decisions.md), [offline evidence](../evidence/d1-migration/air-374-p3a-epg-person-credits-offline-2026-11-12.md)  
 **Supersedes:** None  
 **Superseded by:** None
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The Person state and credit producer layer becomes identity-first and record-keyed; the `dictionary` authority tier of the Person writers is removed.  
 
 ## Context
 
