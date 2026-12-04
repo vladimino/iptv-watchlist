@@ -2020,7 +2020,9 @@ async function advanceDiscovery(env,body={}){
   recoveryBudget=verdict.budget;
  }
  if(body.chunks===0){trace.branch='report_only';return {stage:current?.stage||'idle',checked:0,remaining:null,discovery:discoveryContract(current,runningOverride(health)),diagnostic:trace};}
- if(lease?.expiresAt>now){trace.branch='lease_live';return busyOutcome(current,trace,health.leaseExpiresAt);}
+ // AIR-751: the wait is the live lease's own expiry. `health.leaseExpiresAt` is null unless the record is `running`, so a hop killed after it took the lease but before it opened the record
+ // (a platform retry then meets a settled record under a live lease) used to carry no deadline and fell back to the hourly gate. The lease row is the fact that blocks this call.
+ if(lease?.expiresAt>now){trace.branch='lease_live';return busyOutcome(current,trace,health.leaseExpiresAt||(Number.isFinite(Number(lease.expiresAt))?new Date(Number(lease.expiresAt)).toISOString():null));}
  // Generation handoff: a checkpoint that does not belong to the published generation is superseded by a new
  // series for that generation (the checkpoint the commit would have queued), atomically against the record
  // read above. The superseded record's hop is never resumed and its decisions and statuses stay as written.
