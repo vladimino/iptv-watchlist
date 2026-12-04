@@ -512,8 +512,8 @@ const PENDING_CARRIERS=Object.freeze([
 export const PUBLICATION_MONITOR_SQL=Object.freeze(Object.fromEntries(PENDING_CARRIERS));
 export const PUBLICATION_CARRIER_NAMES=Object.freeze(['letterboxd_slot_event','canonical_producer_outcome','catalog_enrichment_tick','prediction_event_outbox']);
 const monitorTime=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(Date.parse(value)).toISOString():null;
-// Only a present, non-negative integer is a count. `Number(null)` is 0 and must never become a known zero.
-const validCount=value=>value!==null&&value!==undefined&&value!==''&&typeof value!=='boolean'&&Number.isInteger(Number(value))&&Number(value)>=0;
+// Only a non-negative integer number or a non-blank digit string is a count. `Number(null)`, `Number([])`, `Number(' ')` and `Number(false)` are 0 and must never become a known zero.
+const validCount=value=>(typeof value==='number'&&Number.isInteger(value)&&value>=0)||(typeof value==='string'&&/^\d+$/.test(value.trim()));
 function monitorAdmission(env){
  try{const config=publicationConfig(env);return config.admit?'on':'off';}catch{return 'invalid';}
 }

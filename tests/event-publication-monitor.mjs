@@ -127,7 +127,7 @@ for(const version of [56,61]){
 // Malformed receipts are never a known zero: Number(null) is 0, so only a present non-negative integer counts.
 {
  const file=migrated(61);
- for(const bad of [{count:null},{count:undefined},{count:'x'},{count:-1},{count:1.5},{count:true},null,'3']){
+ for(const bad of [{count:null},{count:undefined},{count:'x'},{count:-1},{count:1.5},{count:true},{count:' '},{count:''},{count:[]},{count:[3]},{count:{}},{count:'3.5'},{count:'-1'},null,'3']){
   const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:bad});
   assert.deepEqual(facts.pending.unknown,['catalog_enrichment_tick'],JSON.stringify(bad)+' is unknown');
  }
@@ -140,6 +140,31 @@ for(const version of [56,61]){
  }
  const nullHead={prepare(sql){const real=d1Standin(file).prepare(sql);return {first:async()=>/ORDER BY seq DESC/.test(sql)?{seq:null,published_at:null}:real.first()};}};
  assert.equal((await Publication.readPublicationMonitorFacts({DB:nullHead},{catalogTicks:{count:0,oldestAt:null}})).reason,'event_publication_head_unreadable','a malformed head is unreadable, never seq 0');
+}
+{
+ const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(migrated(61))},{catalogTicks:{count:' 3 ',oldestAt:null}});
+ assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,3,'a non-blank digit string is a count');
+}
+// The optional new-mode subset cannot change the existing catalog read: when only the enhanced statement (pub_n) is refused, the original aggregate runs once and the
+// existing facts and verdict are unchanged, the publication carrier unknown; when the original statement also fails, its failure is the existing one.
+{
+ const file=migrated(61);seed(file);
+ const now=Date.parse('2026-12-01T12:00:00.000Z');
+ const plain1=JSON.parse(JSON.stringify(await store(file)));
+ const seen=[];
+ const refused=await store(file,{onQuery:text=>{if(/FROM catalog_enrichment_tick WHERE state IN/.test(text))seen.push(/pub_n/.test(text)?'enhanced':'original');if(/pub_n/.test(text))throw new Error('d1 statement refused');}});
+ assert.deepEqual(seen,['enhanced','original'],'one fallback to the original aggregate, only after the failure');
+ const expected=JSON.parse(JSON.stringify(plain1));delete expected.delivery.publication;
+ assert.deepEqual(JSON.parse(JSON.stringify(refused)),expected,'delivery.pending and oldestAt are the original values; only the subset is missing');
+ assert.equal(refused.delivery.pending,3);assert.equal(refused.delivery.oldestAt,'2026-12-01T07:10:00.000Z');
+ const Policy=await import('../src/domain/monitor-policy.js');
+ const verdict=facts=>JSON.parse(JSON.stringify(Policy.evaluateCatalogEnrichment(facts,now)));
+ assert.deepEqual(verdict(refused),verdict(expected),'the catalog stream verdict is unchanged');
+ assert.notDeepEqual(verdict(refused),verdict({error:true}),'not the unreadable verdict of the existing stream');
+ assert.ok(!verdict(refused).issues.some(item=>/unreadable/.test(item.key)),'no unreadable issue');
+ assert.deepEqual((await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:refused.delivery.publication})).pending.unknown,['catalog_enrichment_tick']);
+ // the original statement failing as well keeps the existing failure semantics
+ await assert.rejects(()=>store(file,{onQuery:text=>{if(/FROM catalog_enrichment_tick WHERE state IN/.test(text))throw new Error('d1 down');}}));
 }
 // Boundedness: the plan of each count on the real v61 schema, with retained history (delivered rows are never deleted).
 {

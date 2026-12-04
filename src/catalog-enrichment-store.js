@@ -225,19 +225,31 @@ export async function recordFailure(env,{signal,now,error}){
 // BOUNDED, READ-ONLY D1 reads that the Monitor judges with `MonitorPolicy.evaluateCatalogEnrichment`: the control, the enabled scopes, the newest run and the run record, the drainer lease, the newest run that committed units,
 // the due and runnable Films, the oldest upstream transport streak per source, and the rows that need attention. D1 stays the authority of every fact here: the Monitor keeps no enrichment clock of its own.
 // A missing schema or a missing control row is NEUTRAL (`configured: false`), never an error. Nothing is written.
-// The undelivered terminal runs, ONE pass over the retained tick history (there is no pending index and the history is never deleted). AIR-718 reuses this pass for the new-mode subset
-// (`pub_mode = 2`) instead of adding a second scan: the extra aggregates are added only when the `pub_mode` column exists (a metadata lookup, not a table read), so a schema without migration
-// 0057 runs the unchanged statement. A failing metadata lookup also runs the unchanged statement and leaves `publication` out; it cannot change the catalog verdict.
+// The undelivered terminal runs, ONE pass over the retained tick history in steady state (there is no pending index and the history is never deleted). AIR-718 reuses this pass for the
+// new-mode subset (`pub_mode = 2`) instead of adding a second scan: the extra aggregates are added only when the `pub_mode` column exists (a metadata lookup, not a table read). The optional
+// subset must never change the existing catalog read: a failing metadata lookup, or a refusal of the enhanced statement alone, runs the ORIGINAL statement once and leaves `publication` out
+// (the publication carrier is then `unknown`). That fallback is the only exception to one scan, and only after a failure; if the original statement also fails its failure is the existing one.
+const countOf=value=>{
+ if(typeof value==='number')return Number.isInteger(value)&&value>=0?value:null;
+ if(typeof value==='string'&&/^\d+$/.test(value.trim()))return Number(value.trim());
+ return null;
+};
 async function deliveryAggregate(handle){
- let withMode=false;
- try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
  const base="SELECT COUNT(*) AS n,MIN(finished_at) AS oldest";
  const where=" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL";
- if(!withMode)return one(handle,base+where,[]);
- const row=await one(handle,base+",COUNT(CASE WHEN pub_mode=2 THEN 1 END) AS pub_n,MIN(CASE WHEN pub_mode=2 THEN finished_at END) AS pub_oldest"+where,[]);
- if(row&&row.pub_n!==null&&row.pub_n!==undefined&&Number.isInteger(Number(row.pub_n))&&Number(row.pub_n)>=0)row.publication={count:Number(row.pub_n),oldestAt:typeof row.pub_oldest==='string'?row.pub_oldest:null};
- return row;
+ let withMode=false;
+ try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
+ if(withMode){
+  try{
+   const row=await one(handle,base+",COUNT(CASE WHEN pub_mode=2 THEN 1 END) AS pub_n,MIN(CASE WHEN pub_mode=2 THEN finished_at END) AS pub_oldest"+where,[]);
+   const count=countOf(row?.pub_n);
+   if(row&&count!==null)row.publication={count,oldestAt:typeof row.pub_oldest==='string'?row.pub_oldest:null};
+   return row;
+  }catch{/* the optional subset failed: the original aggregate below decides the existing outcome */}
+ }
+ return one(handle,base+where,[]);
 }
+
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
