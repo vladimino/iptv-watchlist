@@ -1,4 +1,4 @@
--- Schema v62: the inert Canonical Person schema (ADR 0236, Accepted; decisions 1 to 4 and 11.1; AIR-752, card S1).
+-- Schema v58: the inert Canonical Person schema (ADR 0236, Accepted; decisions 1 to 4 and 11.1; AIR-752, card S1).
 -- INERT. A deploy does not apply this file. Applying it is card O1 (AIR-760), a separate owner GO. It writes no Person, no record, no
 -- evidence, no credit, no claim, no redirect and no merge. The only rows it writes are the authority marker (legacy, claims off,
 -- generation 0), its fence row and the schema_contract version. It changes no existing table, column, index, trigger or row: the legacy
@@ -9,18 +9,18 @@
 -- nothing reaches them. The Person revision fence is the existing `canonical_revision` (kind `person`); the receipts are the existing
 -- `canonical_write_receipt` (target kind `person`).
 -- A minted canonical Person row stores its own id as `person.role_id` (the legacy UNIQUE column stays; it stops being authority, decision 1).
--- It follows a complete version 61 and refuses anything else before it creates an object. The version becomes 62 and never goes down.
--- If another change takes 62 first, this file is renumbered at merge. Every GLOB pattern is far below the 50-byte D1 limit (see 0021).
+-- It follows a complete version 57 and refuses anything else before it creates an object. The version becomes 58 and never goes down.
+-- If another change takes 58 first, this file is renumbered at merge. Every GLOB pattern is far below the 50-byte D1 limit (see 0021).
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 61)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 57)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
   'film', 'person', 'person_external_id', 'person_alias', 'film_person_credit', 'film_person_authority', 'film_person_cas',
-  'canonical_revision', 'canonical_write_receipt', 'catalog_enrichment_episode_report'
- )) = 10
+  'canonical_revision', 'canonical_write_receipt'
+ )) = 9
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN (
   'canonical_person_authority', 'canonical_person_cas', 'person_record', 'person_record_external_id', 'person_record_alias',
@@ -323,6 +323,6 @@ INSERT INTO canonical_person_authority (id, mode, claims, generation, updated_at
 INSERT INTO canonical_person_cas (id, ok) VALUES (1, 1);
 
 UPDATE schema_contract
-SET version = 62,
-    note = 'Schema v62: inert Canonical Person schema (person_record, record evidence, lossless credits, claims, redirect, merge ledger, authority marker legacy/claims off). No Person row, no backfill. Follows a complete version 61.'
-WHERE id = 1 AND version = 61;
+SET version = 58,
+    note = 'Schema v58: inert Canonical Person schema (person_record, record evidence, lossless credits, claims, redirect, merge ledger, authority marker legacy/claims off). No Person row, no backfill. Follows a complete version 57.'
+WHERE id = 1 AND version = 57;

@@ -716,9 +716,9 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 
 `0057` through `0061` are one prepared manifest, `--window v56` of `scripts/d1-migration-window-production.mjs`, checkpoints 59, 60 and 61. The procedure is the [v56 window runbook](../../runbooks/d1-migration-window-v56-v61.md). None of these five files is applied by that preparation.
 
-## Canonical Person inert schema (schema v62, not applied)
+## Canonical Person inert schema (schema v58, not applied)
 
-`migrations/0062_canonical_person.sql` ([AIR-752](https://trello.com/c/zYq1m9RY), card S1 of [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md), Accepted; [runbook](../../runbooks/canonical-person-0062-apply.md)) follows a complete version 61 and is inert: it creates ten empty STRICT tables and writes only the marker, its fence and the version. The legacy `person`, `person_external_id`, `person_alias` and `film_person_credit` are unchanged and stay the authority until ADR 0236 O3.
+`migrations/0058_canonical_person.sql` ([AIR-752](https://trello.com/c/zYq1m9RY), card S1 of [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md), Accepted; [runbook](../../runbooks/canonical-person-0058-apply.md)) follows a complete version 57 and is inert: it creates ten empty STRICT tables and writes only the marker, its fence and the version. The legacy `person`, `person_external_id`, `person_alias` and `film_person_credit` are unchanged and stay the authority until ADR 0236 O3.
 
 - **`canonical_person_authority`** (one row, inserted `legacy`, claims `off`, generation 0; `claims` may be `enforce` only with mode `canonical`; every change raises the generation by one; never deleted) and the fence `canonical_person_cas`. The Person revision fence is the existing `canonical_revision` (kind `person`); receipts are the existing `canonical_write_receipt` (target kind `person`).
 - **`person_record`**: `record_id` (the legacy Person id, never changes, never deleted), `person_id` (its current membership), `source` (`letterboxd`, `tmdb`, `role`). Indexed by `(person_id, record_id)`.
@@ -728,7 +728,7 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 - **`person_redirect`** (a retired Person id resolves to its target, like `film_redirect`), **`person_merge`** (the append-only ledger: kind `merge` or `split`, basis, evidence digest, parent chain; the only update is the one-way write of `reverted_by`) and **`person_merge_member`** (immutable membership change per record).
 - Every shadow table accepts a write only while the Film/Person marker is `d1`/`open`. No Worker code reads or writes these tables: the dormant repositories are `src/canonical-person-store.js`. A minted canonical Person row stores its own id in the legacy `person.role_id`, which stays `UNIQUE NOT NULL` and stops being authority.
 
-Offline proof: `tests/migration-0062-canonical-person.mjs` (refusals, the legacy-duplicate apply, repeated trusted ids, competing owners after enforcement, an unresolved same-key conflict that cannot be re-claimed, lossless credits, foreign keys, query plans, atomicity, replay and the writer race).
+Offline proof: `tests/migration-0058-canonical-person.mjs` (refusals, the legacy-duplicate apply, repeated trusted ids, competing owners after enforcement, an unresolved same-key conflict that cannot be re-claimed, lossless credits, foreign keys, query plans, atomicity, replay and the writer race).
 
 ## Ratings projection fact-key index (schema v55, applied 28 Nov 2026)
 

@@ -1,4 +1,4 @@
-// AIR-752 (ADR 0236 card S1): migration 0062 (inert Canonical Person schema) and the dormant repositories of src/canonical-person-store.js.
+// AIR-752 (ADR 0236 card S1): migration 0058 (inert Canonical Person schema) and the dormant repositories of src/canonical-person-store.js.
 // Offline scratch sqlite only: nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/canonical-person-store.js';
 
-const M62=fs.readFileSync('migrations/0062_canonical_person.sql','utf8');
+const M58=fs.readFileSync('migrations/0058_canonical_person.sql','utf8');
 const run=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});
 const exec=(file,text)=>{const result=run(file,text);if(result.status!==0)throw new Error(result.stderr);return String(result.stdout);};
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
@@ -19,19 +19,19 @@ const AT='2026-12-03T10:00:00.000Z';
 const fails=(file,text,pattern,label)=>{const result=run(file,text);assert.notEqual(result.status,0,label+' must fail');assert.match(String(result.stderr),pattern,label);};
 
 // ---- the migration: refusals, inertness, legacy duplicates ----
-const v61=migrated(61);
-assert.equal(version(v61),61);
-const refuse=(file,label)=>{const before=dump(file),result=run(file,M62);assert.notEqual(result.status,0,label+' aborts');assert.equal(dump(file),before,label+' leaves the database unchanged');};
-refuse(copyOf(migrated(60)),'version 60');
+const v57=migrated(57);
+assert.equal(version(v57),57);
+const refuse=(file,label)=>{const before=dump(file),result=run(file,M58);assert.notEqual(result.status,0,label+' aborts');assert.equal(dump(file),before,label+' leaves the database unchanged');};
+refuse(copyOf(migrated(56)),'version 56');
 for(const [label,statement] of [
  ['missing contract','DELETE FROM schema_contract;'],
  ['name taken','CREATE TABLE person_record (x INTEGER);'],
  ['trigger name taken','CREATE TRIGGER person_merge_probe BEFORE INSERT ON film FOR EACH ROW BEGIN SELECT 1; END;'],
- ['version 62 already','UPDATE schema_contract SET version=62 WHERE id=1;'],
-]){const file=copyOf(v61);if(label!=='version 62 already')exec(file,statement);else exec(file,'DROP TRIGGER schema_contract_no_downgrade;'+statement);refuse(file,label);}
+ ['version 58 already','UPDATE schema_contract SET version=58 WHERE id=1;'],
+]){const file=copyOf(v57);if(label!=='version 58 already')exec(file,statement);else exec(file,'DROP TRIGGER schema_contract_no_downgrade;'+statement);refuse(file,label);}
 
 // Legacy duplicates and the shapes the legacy schema already allows: the same trusted TMDB id on two Person rows, a human under two roles and two sources.
-const seeded=copyOf(v61);
+const seeded=copyOf(v57);
 exec(seeded,`
 INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:1',1,'${AT}'),('film:tmdb:2',1,'${AT}');
 INSERT INTO person (id,role_id,contract_version,updated_at) VALUES
@@ -45,21 +45,28 @@ INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tm
 `);
 const legacyBefore=sql(seeded,"SELECT (SELECT COUNT(*) FROM person) p,(SELECT COUNT(*) FROM person_external_id) e,(SELECT COUNT(*) FROM person_alias) a,(SELECT COUNT(*) FROM film_person_credit) c")[0];
 const legacyDump=sql(seeded,'SELECT * FROM person_external_id ORDER BY person_id,scheme,value');
-exec(seeded,M62);
-assert.equal(version(seeded),62,'three legacy persons sharing one trusted key do not make the inert migration inapplicable');
+exec(seeded,M58);
+assert.equal(version(seeded),58,'three legacy persons sharing one trusted key do not make the inert migration inapplicable');
+// A real v57 to v58 step: every capability of the held migrations (watchlist handoff/ack, repair outcome, catalog enrichment episode) stays absent, and the Person schema does not depend on any of them.
+{
+ const held=['watchlist_effect_v58','watchlist_discovery_wake','watchlist_discovery_ack','watchlist_discovery_watermark','canonical_producer_outcome_v60','catalog_enrichment_episode_note','catalog_enrichment_episode_report','catalog_enrichment_attempt_gen','catalog_enrichment_tick_emission_frozen'];
+ assert.deepEqual(sql(seeded,"SELECT name FROM sqlite_master WHERE name IN ("+held.map(name=>"'"+name+"'").join(',')+")"),[],'no held capability exists after v57 to v58');
+ assert.deepEqual(sql(seeded,"SELECT name FROM pragma_table_info('projection_run') WHERE name IN ('attempt_gen','reporting_baseline_gen','last_closed_gen','boundary_through','boundary_revision')"),[],'no held projection_run column exists');
+ assert.deepEqual(sql(seeded,"SELECT name FROM pragma_table_info('canonical_producer_unit_result') WHERE name IN ('resolved_target','repair_outcome_id')"),[],'no held repair column exists');
+}
 assert.deepEqual(sql(seeded,"SELECT (SELECT COUNT(*) FROM person) p,(SELECT COUNT(*) FROM person_external_id) e,(SELECT COUNT(*) FROM person_alias) a,(SELECT COUNT(*) FROM film_person_credit) c")[0],legacyBefore,'legacy rows are untouched');
 assert.deepEqual(sql(seeded,'SELECT * FROM person_external_id ORDER BY person_id,scheme,value'),legacyDump);
 for(const table of ['person_record','person_record_external_id','person_record_alias','film_person_credit_record','person_key_claim','person_redirect','person_merge','person_merge_member'])assert.equal(sql(seeded,'SELECT COUNT(*) n FROM '+table)[0].n,0,table+' is created empty');
 assert.deepEqual(sql(seeded,'SELECT mode,claims,generation FROM canonical_person_authority'),[{mode:'legacy',claims:'off',generation:0}]);
 assert.equal(sql(seeded,'SELECT ok FROM canonical_person_cas')[0].ok,1);
-assert.notEqual(run(seeded,'UPDATE schema_contract SET version=61 WHERE id=1;').status,0,'no downgrade');
+assert.notEqual(run(seeded,'UPDATE schema_contract SET version=57 WHERE id=1;').status,0,'no downgrade');
 refuse(copyOf(seeded),'second apply');
 // The existing schema still has no unique owner of a trusted Person key: nothing new constrains the legacy table.
 assert.equal(sql(seeded,"SELECT COUNT(*) n FROM sqlite_master WHERE tbl_name='person_external_id' AND type='index' AND sql LIKE '%UNIQUE%'")[0].n,0);
 
 // ---- the whole chain ----
 const chain=migrated();
-assert.ok(Number(sql(chain,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=62);
+assert.ok(Number(sql(chain,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=58);
 const validation=file=>Object.fromEntries(Object.entries(Store.VALIDATION_QUERIES).map(([key,query])=>[key,sql(file,query)[0].value]));
 const clean=validation(copyOf(chain));
 for(const [key,value] of Object.entries(Store.EXPECTED_VALIDATION))assert.equal(clean[key],value,'validation '+key);
@@ -406,11 +413,11 @@ await assert.rejects(()=>Store.mintPersonId({name:'Ann'}),error=>error.code==='f
  const swapped=world();exec(swapped,'DROP TRIGGER person_key_claim_evidence; CREATE TABLE person_key_claim_evidence (x INTEGER);');
  assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(swapped)}),{verdict:'invalid'},'a table posing as the claim guard is not ready');
 }
-assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v61))}),{verdict:'absent'});
+assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v57))}),{verdict:'absent'});
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(chain))}),{verdict:'ready',mode:'legacy',claims:'off',generation:0});
-{const partial=copyOf(v61);exec(partial,'CREATE TABLE person_record (x INTEGER);');assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(partial)}),{verdict:'invalid'});}
+{const partial=copyOf(v57);exec(partial,'CREATE TABLE person_record (x INTEGER);');assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(partial)}),{verdict:'invalid'});}
 assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('down');}}}),{verdict:'unreadable'});
 const bundle=fs.readFileSync('build.mjs','utf8'),worker=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js').map(name=>fs.readFileSync('src/'+name,'utf8')).join('\n');
 assert.equal(bundle.includes('canonical-person-store'),false,'not bundled into the Worker');
 assert.equal(worker.includes('canonical-person-store'),false,'no module imports the dormant store');
-console.log('migration 0062 canonical person: ok');
+console.log('migration 0058 canonical person: ok');

@@ -1,4 +1,4 @@
-// AIR-752 / ADR 0236 (Accepted) card S1. The DORMANT D1 repositories of the Canonical Person schema (migrations/0062_canonical_person.sql).
+// AIR-752 / ADR 0236 (Accepted) card S1. The DORMANT D1 repositories of the Canonical Person schema (migrations/0058_canonical_person.sql).
 // Nothing in the Worker imports this module, it is not bundled and no route, job, Task or cron calls it; it needs the Canonical Person schema, which is applied only by card O1.
 // Until the ADR's O3 the legacy role/source rows stay authoritative: these functions maintain the DERIVED SHADOW (person_record, per-record evidence, lossless credits, the claim table)
 // and read it. They never write the legacy `person`, `person_external_id`, `person_alias` or `film_person_credit`, never change an authority marker and never enforce a claim by themselves:
@@ -12,11 +12,11 @@
 import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 
-export const PERSON_SCHEMA_VERSION=62;
+export const PERSON_SCHEMA_VERSION=58;
 export const PERSON_STATEMENT_CAP=60;
 export const SCHEMES=Object.freeze(['tmdb_person','imdb_nm','wikidata','letterboxd_person']);
 export const OBTAINED=Object.freeze(['credit','external_ids','bridge','owner','legacy']);
-// Every object of migration 0062, by exact name. A prefix count is not capability proof: readiness and the O1 validation check these names (tests/migration-0062-canonical-person.mjs compares them with the file).
+// Every object of migration 0058, by exact name. A prefix count is not capability proof: readiness and the O1 validation check these names (tests/migration-0058-canonical-person.mjs compares them with the file).
 export const PERSON_OBJECTS=Object.freeze({
  tables:Object.freeze(['canonical_person_authority','canonical_person_cas','person_record','person_record_external_id','person_record_alias','film_person_credit_record','person_key_claim','person_redirect','person_merge','person_merge_member']),
  indexes:Object.freeze(['person_record_by_person','person_record_external_id_by_key','person_record_alias_by_person','film_person_credit_record_by_person','film_person_credit_record_by_film','film_person_credit_record_by_record','person_redirect_by_target','person_merge_by_survivor','person_merge_member_by_record']),
@@ -227,7 +227,7 @@ export async function readPersonShadow(env,id){
  return {id:person,records,evidence,claims};
 }
 
-// The read-only validation O1 runs after the apply (see docs/runbooks/canonical-person-0062-apply.md). Every query returns one row with a `value`; none writes. Objects are checked by exact name.
+// The read-only validation O1 runs after the apply (see docs/runbooks/canonical-person-0058-apply.md). Every query returns one row with a `value`; none writes. Objects are checked by exact name.
 const quoted=names=>names.map(name=>"'"+name+"'").join(',');
 const count=(type,names)=>"SELECT COUNT(*) AS value FROM sqlite_master WHERE type='"+type+"' AND name IN ("+quoted(names)+")";
 export const VALIDATION_QUERIES=Object.freeze({
@@ -240,4 +240,4 @@ export const VALIDATION_QUERIES=Object.freeze({
  emptyRows:"SELECT (SELECT COUNT(*) FROM person_record)+(SELECT COUNT(*) FROM person_record_external_id)+(SELECT COUNT(*) FROM person_record_alias)+(SELECT COUNT(*) FROM film_person_credit_record)+(SELECT COUNT(*) FROM person_key_claim)+(SELECT COUNT(*) FROM person_redirect)+(SELECT COUNT(*) FROM person_merge)+(SELECT COUNT(*) FROM person_merge_member) AS value",
  legacyUntouched:"SELECT (SELECT COUNT(*) FROM person)||'/'||(SELECT COUNT(*) FROM person_external_id)||'/'||(SELECT COUNT(*) FROM person_alias)||'/'||(SELECT COUNT(*) FROM film_person_credit) AS value",
 });
-export const EXPECTED_VALIDATION=Object.freeze({schemaVersion:62,tables:PERSON_OBJECTS.tables.length,indexes:PERSON_OBJECTS.indexes.length,triggers:PERSON_OBJECTS.triggers.length,authority:'legacy/off/0',fence:1,emptyRows:0});
+export const EXPECTED_VALIDATION=Object.freeze({schemaVersion:58,tables:PERSON_OBJECTS.tables.length,indexes:PERSON_OBJECTS.indexes.length,triggers:PERSON_OBJECTS.triggers.length,authority:'legacy/off/0',fence:1,emptyRows:0});
