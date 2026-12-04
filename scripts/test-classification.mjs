@@ -444,6 +444,9 @@ export const FILES={
  "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "migration-0058-canonical-person.mjs": {
+  "suite": "core"
+ },
  "on-hold-migration-queue.mjs": {
   "suite": "core"
  },

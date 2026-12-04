@@ -1,6 +1,6 @@
 # Film and Person — domain lifecycle contract
 
-> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run.
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run. Card S1 ([AIR-752](https://trello.com/c/zYq1m9RY)) delivered the inert schema `0058` and dormant repositories (`src/canonical-person-store.js`) in the repository only; nothing is applied and the legacy shape described here stays authoritative ([schema](../data/d1-schema.md#canonical-person-inert-schema-schema-v58-not-applied)).
 
 **Role:** active technical reference for the **implemented lifecycle contract**. The domain modules stay storage-neutral; **current production storage** for canonical Film/Person is D1 (`film_person_authority` `d1`/`open`, generation 2 as of 16 Nov 2026 UTC). GitHub main and authorized runtime diagnostics are still required for live marker claims.
 
