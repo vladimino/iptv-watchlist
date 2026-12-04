@@ -256,6 +256,7 @@ export const CORE_WEIGHTS={
  'discovery-bounded-fence.mjs':2,
  'discovery-events.mjs':2,
  'discovery-fast-recovery.mjs':2,
+ 'discovery-busy-live-lease.mjs':2,
  'discovery-fence-collision.mjs':2,
  'discovery-ledger-archive.mjs':2,
  'discovery-revalidation.mjs':2,

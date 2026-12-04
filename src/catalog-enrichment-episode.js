@@ -1,11 +1,9 @@
-// AIR-735 / ADR 0233. The carriers of a Catalog Enrichment episode (the schema probe, the id helpers, the acquire/seal/note statements) and, from AIR-737, the PRODUCER: the gate-aware acquire, the best-effort note, the owed
-// transition, the boundary witness, the close and the delivery of the report rows. The Worker bundle concatenates this file (no imports); the store, drain and workflow call it as globals behind `typeof` guards, exactly as they
-// call the publication functions, so a bundle or a test without it keeps the legacy per-tick path. Nothing here sets `reporting_baseline_gen`: the gate stays off until the owner's separate activation.
-// A proven absence (version below 61, the repair outcome present, and none of the new objects) is the legacy path. A partial or unreadable schema is a
+// AIR-735 / ADR 0233. Inert carriers for a Catalog Enrichment episode. The drain does not import this module.
+// The probe reads no Watchlist handoff, ack or repair-outcome object (on hold, AIR-770): a higher schema_contract.version proves none of them.
+// The migration is on hold (AIR-770, migrations/on-hold), so the probe is object-based and carries no version floor: none of the episode objects or columns, over a complete legacy v56 or a complete 0057 publication shape, is a proven inert absence at ANY schema_contract.version. A partial or unreadable schema is a
 // diagnostic and is not an active gate. The gate is active only when the schema is complete and the lease row holds both
 // reporting_baseline_gen and last_closed_gen. This file never sets those columns and never joins an effect batch.
 const episodeNorm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
-export const EPISODE_SCHEMA_VERSION=61;
 export const EPISODE_OBJECTS=Object.freeze([
  'catalog_enrichment_episode_note','catalog_enrichment_episode_report',
  'catalog_enrichment_attempt_gen','catalog_enrichment_baseline_once','catalog_enrichment_last_closed_forward','catalog_enrichment_boundary_forward','catalog_enrichment_boundary_revision_forward',
@@ -69,9 +67,6 @@ const EPISODE_PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1)
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='projection_run') AS lease_sql,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_tick') AS tick_sql,"
  +"(SELECT type FROM sqlite_master WHERE type='table' AND name='event_publication') AS publication_kind,"
- +"(SELECT type FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_wake') AS wake_kind,"
- +"(SELECT type FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_ack') AS ack_kind,"
- +"(SELECT type FROM sqlite_master WHERE type='table' AND name='watchlist_discovery_watermark') AS watermark_kind,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='canonical_producer_outcome') AS outcome_sql,"
  +"(SELECT type FROM pragma_table_info('catalog_enrichment_tick') WHERE name='emission') AS emission_type,"
  +"(SELECT \"notnull\" FROM pragma_table_info('catalog_enrichment_tick') WHERE name='emission') AS emission_notnull,"
@@ -89,16 +84,20 @@ function emissionState(row){
  const bare=row.emission_default==null||row.emission_default===undefined;
  return row.emission_type==='TEXT'&&Number(row.emission_notnull)===0&&bare?'ok':'wrong';
 }
-export function episodeSchemaVerdict(row){
+// `publication` is the verdict of the publication schema probe (src/event-publication.js): 'absent' only for a complete schema below 57, 'active' only for a complete 0057 shape.
+export function episodeSchemaVerdict(row,publication=null){
  if(!row||typeof row!=='object')return 'invalid';
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
- const version=Number(row.version),reserved=Number(row.reserved);
- // the episode touches only the lease and tick tables: a proven-absent schema needs nothing from the held Watchlist or Producer capabilities (a v56 or v57 database has none of them)
- const predecessors=typeof row.lease_sql==='string'&&row.lease_sql.includes('CREATE TABLE projection_run')&&typeof row.tick_sql==='string'&&row.tick_sql.includes('catalog_enrichment_tick');
+ const reserved=Number(row.reserved);
+ const hasText=value=>typeof value==='string';
+ const baseTables=hasText(row.lease_sql)&&row.lease_sql.includes('CREATE TABLE projection_run')&&hasText(row.tick_sql)&&row.tick_sql.includes('catalog_enrichment_tick')&&hasText(row.outcome_sql);
+ // The predecessor is the exact publication capability, never a name, a substring or a version number: 'absent' is a complete legacy v56 shape (no object of the 0057 name, any kind, and no
+ // pub_mode column), 'active' is the complete 0057 shape. A view in the publication name, a partial shape or an unreadable catalogue is neither and fails closed.
+ const predecessors=baseTables&&(publication==='absent'||publication==='active');
  const leaseBare=LEASE_COLUMNS.every(name=>columnState(row,name)==='missing')&&emissionState(row)==='missing'&&!String(row.lease_sql||'').includes('attempt_gen');
- if(version<EPISODE_SCHEMA_VERSION)return reserved===0&&leaseBare&&predecessors?'absent':'invalid';
- if(reserved!==EPISODE_OBJECTS.length)return 'invalid';
+ if(reserved===0)return leaseBare&&predecessors?'absent':'invalid';
+ if(reserved!==EPISODE_OBJECTS.length||!(baseTables&&publication==='active'))return 'invalid';
  if(LEASE_COLUMNS.some(name=>columnState(row,name)!=='ok')||emissionState(row)!=='ok')return 'invalid';
  if(!episodeNorm(row.lease_sql).endsWith(episodeNorm(LEASE_TAIL))||!episodeNorm(row.tick_sql).endsWith(episodeNorm(EMISSION_TAIL)))return 'invalid';
  for(const name of EPISODE_OBJECTS){
@@ -118,7 +117,15 @@ export function episodeGateActive(lease){
 export async function readEpisodeSchema(env){
  try{
   const row=await env.DB.prepare(EPISODE_PROBE_SQL).first();
-  const verdict=episodeSchemaVerdict(row);
+  // The exact existing publication capability evidence (readPublicationSchema: table, index, triggers, pub_mode carriers). The bundle concatenates src modules into one scope, so the
+  // function is a bundle global (the same wiring catalog-enrichment-store.js uses); a scope without it cannot prove the predecessor and fails closed.
+  if(typeof readPublicationSchema!=='function')return {verdict:'invalid',gateActive:false};
+  let publication;
+  try{publication=await readPublicationSchema(env);}catch(error){
+   if(/unreadable/.test(String(error?.code||error?.message||error)))return {verdict:'unreadable',gateActive:false};
+   publication='invalid';
+  }
+  const verdict=episodeSchemaVerdict(row,publication);
   if(verdict!=='ready')return {verdict,gateActive:false};
   const lease=await env.DB.prepare("SELECT attempt_gen,reporting_baseline_gen,last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'").first();
   return {verdict:'ready',gateActive:episodeGateActive(lease)};
@@ -163,20 +170,19 @@ const epSources=['letterboxd','tmdb','wikidata'];
 const epInstant=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value);
 const EP_MAX=9007199254740991;
 export const EPISODE_STATE_SQL="SELECT (SELECT reporting_baseline_gen FROM projection_run WHERE projection='catalog_enrichment') AS baseline,(SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment') AS last_closed,(SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment') AS attempt_gen,(SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run') AS boundary_through,(SELECT boundary_revision FROM projection_run WHERE projection='catalog_enrichment_run') AS boundary_revision";
-// The three-way readiness every admission decision uses. `legacy` is PROVEN: a version below 61 with none of the episode objects and columns, or a complete schema whose baseline is NULL. `ready` is a complete schema (the gate may be on).
-// `uncertain` is everything else: an unreadable or invalid probe, a partial schema, a baseline with an inconsistent lease row. Unknown is never read as legacy.
-function episodeProbeState(row){
- const verdict=episodeSchemaVerdict(row);
- return verdict==='absent'?'legacy':verdict==='ready'?'ready':'uncertain';
+// The three-way readiness every admission decision uses, from the object-based probe (`readEpisodeSchema`, which proves the publication predecessor exactly). `legacy` is PROVEN: a complete schema with none of the episode
+// objects or columns, or a complete schema whose baseline is NULL. `ready` is a complete schema. `uncertain` is everything else: an unreadable or invalid probe, a partial schema. Unknown is never read as legacy.
+function episodeProbeState(schema){
+ return schema?.verdict==='absent'?'legacy':schema?.verdict==='ready'?'ready':'uncertain';
 }
-// -> 'legacy' | 'ready' | 'uncertain'. One read-only probe. Never throws.
+// -> 'legacy' | 'ready' | 'uncertain'. Never throws.
 export async function readEpisodeVerdict(env){
- try{return episodeProbeState(await env.DB.prepare(EPISODE_PROBE_SQL).first());}catch{return 'uncertain';}
+ try{return episodeProbeState(await readEpisodeSchema(env));}catch{return 'uncertain';}
 }
 // -> 'legacy' | 'gate' | 'uncertain'. `gate` is a ready schema whose lease row holds a consistent baseline; a ready schema with no baseline is `legacy`; a baseline with an inconsistent lease row is `uncertain`.
 export async function episodeAdmission(env){
  try{
-  const state=episodeProbeState(await env.DB.prepare(EPISODE_PROBE_SQL).first());
+  const state=episodeProbeState(await readEpisodeSchema(env));
   if(state!=='ready')return state;
   const lease=await env.DB.prepare("SELECT attempt_gen,reporting_baseline_gen,last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'").first();
   if(!lease||lease.reporting_baseline_gen===null||lease.reporting_baseline_gen===undefined)return 'legacy';

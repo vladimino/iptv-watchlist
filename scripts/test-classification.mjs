@@ -444,6 +444,13 @@ export const FILES={
  "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "on-hold-migration-queue.mjs": {
+  "suite": "core"
+ },
+ "on-hold-chain.mjs": {
+  "suite": "support",
+  "note": "AIR-770 library: the historical chain (active files up to 0057 plus the on-hold files by their original numbers) that the dormant Watchlist handoff, acknowledgement and repair-outcome proofs build. Executing this file runs no check; those tests import it."
+ },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
  },
@@ -749,6 +756,14 @@ export const FILES={
   "suite": "core",
   "note": "The chunk reads a projection of the catalog and the stored record of a Film only where it touches, gates or rewrites it, and persists the same decisions, admissions and shows as with every Film in full. Results, fences and refusals, not a heap target."
  },
+ "discovery-chunk-ledger-descriptor.mjs": {
+  "suite": "core",
+  "note": "The paged chunk asks the ledger reader for its descriptor and reads no observation or show row, and persists the same decisions, admissions and shows as the chunk that read the ledger whole. Behaviour and read shape, not a heap target."
+ },
+ "discovery-catalog-sql-projection.mjs": {
+  "suite": "core",
+  "note": "A projecting catalog reader lets D1 extract the fields it needs: the same own properties and values as the parsed payload (absent, null, types, unicode), the same typed failures, names checked against a pattern. Behaviour, not a heap target."
+ },
  "discovery-chunk-catalog-read-census.mjs": {
   "suite": "core"
  },
@@ -856,6 +871,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-fast-recovery.mjs": {
+  "suite": "core"
+ },
+ "discovery-busy-live-lease.mjs": {
   "suite": "core"
  },
  "discovery-fence-collision.mjs": {
