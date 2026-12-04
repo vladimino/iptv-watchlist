@@ -13,7 +13,7 @@ import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Authority from '../src/discovery-authority.js';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 
-const scenario=await buildScenario('d1');
+const scenario=await buildScenario('d1',{hold:true});
 const file=root+'/wake.sqlite';
 fs.copyFileSync(scenario.dbFile,file);
 const db=d1Standin(file);

@@ -103,14 +103,14 @@ fs.copyFileSync(v57,racedFile);
 sqlite(racedFile,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1;");
 let raced=false;
 const racedDb=d1Standin(racedFile,{onBatch(statements){
- if(raced||!statements.some(item=>/schema_contract WHERE id=1\)<58/.test(item.text)))return;
+ if(raced||!statements.some(item=>/COUNT\(\*\) FROM sqlite_master WHERE name IN \('watchlist_discovery_wake'/.test(item.text)))return;
  raced=true;
  sqlite(racedFile,M58);
  capture(racedFile);
 }});
 const racedOut=await publish(racedDb,[film(4)],'race');
 assert.equal(racedOut.ok,false);
-assert.equal(rows(racedFile,'SELECT version FROM watchlist_current')[0].version,0,'a pre-58 read does not commit after capture is installed');
+assert.equal(rows(racedFile,'SELECT version FROM watchlist_current')[0].version,0,'an absent-wake read does not commit after capture is installed');
 
 const kept=copy();
 capture(kept);

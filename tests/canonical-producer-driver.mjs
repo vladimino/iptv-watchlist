@@ -4,6 +4,7 @@
 // poison units (strike 1, 2, third), a systemic failure at count 1, the immediate re-plan, permanent and recoverable refusals, planner refusals (a malformed unit, more than 50 credits), a plan change, a concurrent step, a moved marker, an unresolved receipt,
 // the slice statement cap, the partial pass, exception isolation, the retry pass (due, not due, left plan, source changed, abandoned, recoverable unchanged and changed, still failing, systemic), the dictionary pass (resolver, owner-review cases, resume),
 // freshness at the consumer boundary, and the static dormancy. DRIVER_SRC points the file at a mutant copy of src/; DRIVER_TEMPLATE at a prebuilt template database.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,8 +29,8 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const template=path.join(root,'template.sqlite');
 if(process.env.DRIVER_TEMPLATE)fs.copyFileSync(process.env.DRIVER_TEMPLATE,template);
 else{
- const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
- assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ const chain=holdNames();
+ assert.equal(sqlite(template,chain.map(name=>holdRead(name)).join('\n')).status,0);
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 let n=0;
