@@ -607,7 +607,7 @@ async function readKey(env,key,gate,options=null){
  if(requested&&requested!==gate.programmeRunId)return null;
  if(key==='epg/discovery-resolution.json')return readDecisions(env,gate);
  if(key==='epg/discovered-films.json'||requested&&key.endsWith('discovered-films.json'))return readCatalog(env,gate,options);
- if(key==='epg/discovery-latest.json'||requested&&key.endsWith('discovery-latest.json'))return readLedger(env,gate);
+ if(key==='epg/discovery-latest.json'||requested&&key.endsWith('discovery-latest.json'))return readLedger(env,gate,options);
  if(key==='epg/discovery-status.json')return readPayload(env,'discovery_status');
  if(key==='epg/discovery-score-preview.json')return readScores(env,gate);
  if(key==='epg/resolver-continuation.json')return (await readContinuation(env)).record;
@@ -1044,10 +1044,12 @@ export async function streamActiveLedger(env,visit){
  if(!closedGate.ready||closedGate.generation!==opened.generation||closedGate.programmeRunId!==opened.programmeRunId||closedGate.transfer==='loading')throw failed('discovery_fence');
  return {handled:true,programmeRunId:opened.programmeRunId,itemCount,ledgerMode:opened.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
 }
-async function readLedger(env,gate){
+// AIR-746. `options.descriptor` is the paged chunk's request: it needs the ledger's size and archive, never its rows. It gets the descriptor the reader gives above READ_CAP
+// whatever the size, so the 13.9k observations and their 25.9k show rows are not materialized (about 28 MB of live heap beside the chunk's own state) only to be dropped.
+async function readLedger(env,gate,options=null){
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
- if(itemCount>READ_CAP)return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
+ if(itemCount>READ_CAP||options?.descriptor===true)return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
  const rows=await many(database(env),'SELECT observation_key, payload_json, evidence_key, seen_in_latest, last_seen_at, last_airing, confirmed_tmdb_id FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' ORDER BY observation_key');
  const showRows=await many(database(env),'SELECT observation_key, ordinal, channel_id, channel, start_ms, end_ms FROM discovery_observation_show WHERE source_key=\'active\' ORDER BY observation_key, ordinal');
  const shows=new Map();
