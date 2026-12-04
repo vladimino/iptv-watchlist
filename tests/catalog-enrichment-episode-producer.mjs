@@ -554,4 +554,21 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  assert.equal(events(w).length,0);
 }
 
+
+// ======== 15. a warning is delivered on the active path, before any close ========
+{
+ // the real drain observes a failed statement: the owed transition reaches the Events Log in the same step, while the episode is still open
+ const w=world({films:2});
+ dbFaults.fail=/INSERT INTO film_metadata/;
+ const up=upstream();
+ const out=await D.drain(w.env,{runId:'run-warn-1',clock,tools:{},fetchImpl:up});
+ dbFaults.fail=null;
+ const owed=reports(w.file).filter(row=>row.kind==='transition');
+ assert.equal(out.counts.errors>0&&out.counts.failedStatements>0,true,'the fault produced a real error and failed statements');
+ assert.deepEqual(owed.map(row=>row.id).sort(),['ceep-1-enrichment_error-1','ceep-1-sql_warning-1']);
+ assert.equal(events(w).filter(event=>event.report==='transition').length,2,'delivered on the active path');
+ assert.equal(final(w).length,0,'the episode is still open: nothing waited for the close');
+ assert.equal(lease(w.file).closed,0);
+}
+
 console.log('catalog enrichment episode producer: ok');

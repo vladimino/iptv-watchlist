@@ -24,3 +24,13 @@
 ## Not shown
 
 A production schema version, a production apply, the activation procedure, a natural run, the live Workflow, or the effect of `readEpisodeSchema` on a real D1 latency. The six cards of 29 Nov 2026 are a journal read, not an outbox census, and nothing here proves the 104. A deploy of this change does not apply migration `0061` and does not set the baseline.
+
+## Rework after the owner review (4 Dec 2026)
+
+Tested tree: the rework commit that follows 53028d4 on this branch (the exact SHA is in the PR comment). The core suite passed 687 of 687 files on the tree before the merge of `main`; the profile suites (`catalog-enrichment-monitor`, `event-publication-monitor`, `catalog-enrichment-store`, the episode producer) passed on the merged tree.
+
+- Two confirmed witnesses never coalesce: the pending cutoff is sealed first, a newer witness is refused until then, and notes and transitions follow the effective interval (generation 3 owes `ceep-3-enrichment_error-1`, finals `ceep-1-final` through 2 and `ceep-3-final` through 3). A stale instance and a wrong phase store no witness.
+- An unreadable probe is `uncertain`, not legacy: effects continue, the tick is a frozen `member`, no member tick is delivered during the outage or after recovery.
+- A real drain with a failed statement delivers its warning and error transitions in the same step, with the episode still open.
+- New-mode delivery reaches an old owed row behind 30 newer published reports (one failed first attempt, recovered by later bounded passes). A stored `bySource: null` stays null in the payload.
+- Not shown: legacy-mode coverage of an old row outside the per-pass selection (needs the additive carrier proposed on the PR; migration 0061 is untouched); the schema renumbering to 0058 belongs to AIR-770 and is not done here; the two nightly `canonical-producer-driver-mutation(-b)` timeouts are not yet diagnosed.

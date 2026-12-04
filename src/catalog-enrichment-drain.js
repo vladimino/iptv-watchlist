@@ -240,7 +240,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   try{await handle.prepare("UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?").bind(result?.stop==='handover'||result?.stop==='idle'||result?.stop==='parked'?'finished':'stopped',clock(),JSON.stringify({...(result?.counts||counts),stop:result?.stop||'error',budget:{statements:budget.statements,handoverAt:budget.handoverAt}}),tickId).run();}catch{/* best effort */}
   // The note of the attempt, best effort and never part of an effect batch. A loop that threw, or a Film that failed after its units may have committed, cannot claim that the counters include every committed effect: the note is partial.
   if(episode.gen!==null&&typeof writeEpisodeNote==='function'){
-   try{await writeEpisodeNote(env,{gen:episode.gen,counts:result?.counts||{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n},partial:!result||counts.errors>0,now:clock(),pubMode});}catch{/* a missing note is an unknown total, never a failure */}
+   let wrote=false;
+   try{wrote=await writeEpisodeNote(env,{gen:episode.gen,counts:result?.counts||{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n},partial:!result||counts.errors>0,now:clock(),pubMode});}catch{/* a missing note is an unknown total, never a failure */}
+   // a warning or error transition is delivered on the active path as soon as it is owed (bounded, no wait for the close); the reconcile is the recovery
+   if(wrote&&(Number(counts.errors)>0||Number(counts.failedStatements??counter.failed)>0||counter.failed>0)&&typeof deliverEpisodeReports==='function'){try{await deliverEpisodeReports(env,{limit:2});}catch{/* retried by the next step or reconcile */}}
   }
   try{await releaseLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
  }

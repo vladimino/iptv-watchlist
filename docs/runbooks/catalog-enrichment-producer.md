@@ -92,8 +92,8 @@ With the episode gate off nothing below applies: the producer publishes one even
 - Read-only state: `attempt_gen`, `reporting_baseline_gen` and `last_closed_gen` on the `catalog_enrichment` lease row, `boundary_through` and `boundary_revision` on the `catalog_enrichment_run` row, the notes above `last_closed_gen`, and the report rows. A generation above `last_closed_gen` with no note is an unknown total, not a fault. A report row with no publication index row (new mode) or no legacy object (legacy mode) is owed and is delivered by the next close, workflow boundary or reconcile.
 - A `member` tick has no journal event by design; the per-tick row, its counts and the Monitor are the diagnostics.
 - Do not run a manual drain, reconcile or delivery to clear an owed report, do not edit a note or report row (the triggers refuse it) and do not move the baseline. The reconcile cron already closes a stored witness or a control stop and delivers owed rows.
-- Rollback: a binary that knows episodes keeps closing and delivering; one that does not know them runs the per-tick path and leaves the frozen NULL-emission ticks owed. Code rollback never removes the columns or a published object.
-- Only the newest 24 report rows are examined per pass. More than 24 undelivered rows would have to be recovered by an owner-approved procedure; none is defined because none is expected.
+- Rollback: a binary that knows episodes keeps closing and delivering; a binary without the episode module is unsupported after the first member tick, close or report. Code rollback never removes the columns or a published object.
+- New-mode owed rows are found by an anti-join on the publication index and are not hidden by newer published rows. Legacy-mode coverage of an old row outside the per-pass oldest/newest selection is not proven until the delivery carrier proposed on the PR exists; do not hand-edit report rows.
 
 ## Pause
 
