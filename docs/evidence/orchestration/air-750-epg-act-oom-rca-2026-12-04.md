@@ -57,8 +57,34 @@ Per `scheduled()` in `src/worker.js`, the hourly cron runs `reconcileDiscoveryWo
 
 This is a **correlation**: the telemetry does not say which of the co-resident tasks (the XMLTV scan, or the cron's Discovery reconcile, Monitor or prediction-ordering work) allocated the memory that crossed the limit. The cron-side hypothesis is at least as likely as the EPG-side one.
 
-## Next step (needs no production run)
+## Update: which cron task was running
 
-Measure the cron side offline the same way (`reconcileDiscoveryWorkflow`, `Monitor.run`, `reconcilePredictionOrdering` at production footprint), then the two together in one process, to see which component dominates the combined live set. If the combined set is the mechanism, the fix is a scheduling or footprint change, which may be a material choice (for example not running the hourly work concurrently with the first EPG `act` steps) and goes to the owner before implementation.
+Lines of the `0 * * * *` invocation (UTC, same telemetry), in order, for the four days with a cron record in the window:
+
+| Day | Order of the cron lines | Ordering reconcile | Cron end | Workflow `act-1` start |
+| --- | --- | --- | --- | --- |
+| 29 Nov | Discovery reconcile 16:00:24, hour close refused (`epg_priority`) 16:00:26, Monitor 16:00:28, `discovery_catalog_read` 2.4 s 16:00:33 | `rebuilt`, 24.4 s, logged 16:00:50 | 16:00:50, `ok` | after 16:01:29 (scan entered 16:01:29.6) |
+| 30 Nov | same order, `discovery_catalog_read` 3.5 s at 16:00:48 | no line: still running | killed 16:01:22.2 | about 16:00:59 |
+| 2 Dec | same order, `discovery_catalog_read` 4.0 s at 16:00:46 | no line: still running | killed 16:01:20.5 | 16:00:56.8 |
+| 3 Dec | same order | `skipped` (`not_same_generation`), 1.5 s | 16:00:31.7, `ok` | 16:00:57 |
+
+`reconcilePredictionOrdering` logs its line only when it ends. On the two kill days it had not ended, so a queue rebuild (`buildPredictionQueue`) was still running when the Workflow's `act-1` started; on 29 Nov the same rebuild took 24.4 s and ended before `act-1`; on 3 Dec there was no rebuild. The `discovery_catalog_read` line is the rebuild's catalog read (AIR-630). This is an inference from log order, not a stack trace: the rebuild's lines are absent, not observed.
+
+**Offline measurement of that task** (`node --expose-gc scripts/prediction-queue-benchmark.mjs --films 13500 --shows 6 --scenario generation` at this checkout, Node, sqlite D1 stand-in, in-memory R2): the rebuild alone peaks at 97 MiB absolute (82 MiB above a 15 MiB baseline), 4.8 s. The AIR-630 record gives 97-102 MiB for the same step at head. Production wall time of the rebuild was 24.4 s on 29 Nov, so production I/O keeps it live about five times longer than offline.
+
+**What this supports and does not support.** The rebuild by itself is already about 97 MiB offline and the EPG scan adds about 21 MiB for the catalog parse and about 39 MiB retained by the scan on top of the shared bundle; together they exceed 128 MiB by any reading of these Node numbers, and the kills occur on the days they overlap. The sum is **not measured in one process**: Node heap plus external is a proxy, the harness (sqlite, in-memory R2) differs from workerd, and an overlap run in Node would not reproduce production's I/O timing. This is a strong correlation with a plausible mechanism, not a reproduced kill.
+
+## Not covered by this finding
+
+- 1 Dec (`seal_queue` tail, no hourly cron, 16:09): a different co-tenant or a single-task cause; not traced.
+- Whether other cron tasks (Monitor, Discovery reconcile) contribute: they logged and ended before the kill window on all days.
+
+## Options (material scheduling choice, owner decision before implementation)
+
+- **A. Serialize inside the cron:** run `EpgOrchestration.ensure` (which creates the daily Workflow) only after `reconcilePredictionOrdering` has ended. Small change; delays the EPG start by the rebuild time (about 25-35 s on rebuild days).
+- **B. Reuse the existing executor step lease:** the Workflow `act` already sleeps with `step_lease_held` when another holder has the step lease. Take that lease for the duration of the ordering rebuild, so `act-1` waits instead of overlapping. Reuses an existing mechanism and also protects later steps; the rebuild must tolerate a held lease (skip or wait) and the lease TTL has to cover its 25-35 s.
+- **C. Reduce the footprint further:** shrink the rebuild or the scan live set. Larger work, no safety bound against another co-tenant.
+
+Recommendation: B. One mechanism for one responsibility (never two EPG-relevant memory-heavy tasks in the isolate), no new scheduler or cap, no delay of EPG on days without a rebuild.
 
 Documentation impact: this evidence record and the [evidence index](../README.md); no runtime, API, storage, scheduler or architecture change.
