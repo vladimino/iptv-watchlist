@@ -441,7 +441,7 @@ export const FILES={
  "migration-0060-repair-outcome.mjs": {
   "suite": "core"
  },
- "migration-0058-catalog-enrichment-episode.mjs": {
+ "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
  "on-hold-migration-queue.mjs": {

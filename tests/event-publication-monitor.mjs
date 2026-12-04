@@ -23,7 +23,7 @@ const T='2026-12-01T10:00:00.000Z';
  assert.deepEqual(facts,{active:false,readable:true,admission:'off',head:null,pending:null,partial:false,uncounted:[]});
  assert.equal(queries.length,1,'only the schema probe');
 }
-// Real rows on the real schema (v57 and v58): a mode-2 pending, a legacy pending and a delivered row in EACH carrier, so the counts, the oldest time and the
+// Real rows on the real schema (v57): a mode-2 pending, a legacy pending and a delivered row in EACH carrier, so the counts, the oldest time and the
 // exclusions are proven on every carrier. The two Letterboxd and Producer carriers are seeded straight into the real tables (their writers need a vm world and a
 // chain; those paths are proven in event-publication-s1 and -s2), under the real constraints and triggers.
 const ARM='UPDATE film_person_baseline SET state=\'loading\',reference=\'t\' WHERE id=1;UPDATE film_person_baseline SET state=\'verified\' WHERE id=1;UPDATE film_person_authority SET mode=\'prepared\',generation=1 WHERE id=1;UPDATE film_person_authority SET mode=\'d1\',generation=2 WHERE id=1;';
@@ -83,9 +83,9 @@ const store=async(file,{onQuery=null}={})=>Store.readMonitorFacts({DB:d1Standin(
  const empty=await Publication.readPublicationMonitorFacts({DB:d1Standin(migrated(57))},{catalogTicks:{count:0,oldestAt:null}});
  assert.deepEqual(empty.pending,{known:0,oldestAt:null,byCarrier:{letterboxd_slot_event:0,canonical_producer_outcome:0,catalog_enrichment_tick:0,prediction_event_outbox:0},unknown:[]});
 }
-// 3. Real rows in every carrier, on v57 and on v58 (the migration window ends at 0058): mode-2 pending counted, legacy pending, delivered, started and
+// 3. Real rows in every carrier, on v57 (the active chain and the migration window end at 0057): mode-2 pending counted, legacy pending, delivered, started and
 // quarantined rows excluded; the tick carrier comes from the catalog read's single pass; totals and the oldest time are asserted.
-for(const version of [57,58]){
+for(const version of [57]){
  const file=migrated(version);seed(file);
  const aggregate=await store(file);
  assert.equal(aggregate.configured,true);
@@ -110,7 +110,7 @@ INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts
 }
 // One pass, never two: exactly one statement reads the undelivered terminal runs, with and without the column; a failing metadata lookup falls back to the
 // unchanged statement and cannot change the catalog read.
-for(const version of [56,58]){
+for(const version of [56,57]){
  const file=migrated(version);
  exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${T}','test');`);
  const seen=[];
@@ -118,7 +118,7 @@ for(const version of [56,58]){
  assert.equal(seen.length,1,version+': one scan statement over the tick history');
 }
 {
- const file=migrated(58);seed(file);
+ const file=migrated(57);seed(file);
  const aggregate=await store(file,{onQuery:text=>{if(/pragma_table_info/.test(text))throw new Error('d1 down');}});
  assert.equal(aggregate.configured,true);assert.equal(aggregate.delivery.pending,3);assert.equal(aggregate.delivery.publication,undefined,'no subset when the column check failed');
  const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
@@ -126,7 +126,7 @@ for(const version of [56,58]){
 }
 // Malformed receipts are never a known zero: Number(null) is 0, so only a present non-negative integer counts.
 {
- const file=migrated(58);
+ const file=migrated(57);
  for(const bad of [{count:null},{count:undefined},{count:'x'},{count:-1},{count:1.5},{count:true},{count:' '},{count:''},{count:[]},{count:[3]},{count:{}},{count:'3.5'},{count:'-1'},null,'3']){
   const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:bad});
   assert.deepEqual(facts.pending.unknown,['catalog_enrichment_tick'],JSON.stringify(bad)+' is unknown');
@@ -142,13 +142,13 @@ for(const version of [56,58]){
  assert.equal((await Publication.readPublicationMonitorFacts({DB:nullHead},{catalogTicks:{count:0,oldestAt:null}})).reason,'event_publication_head_unreadable','a malformed head is unreadable, never seq 0');
 }
 {
- const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(migrated(58))},{catalogTicks:{count:' 3 ',oldestAt:null}});
+ const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(migrated(57))},{catalogTicks:{count:' 3 ',oldestAt:null}});
  assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,3,'a non-blank digit string is a count');
 }
 // The optional new-mode subset cannot change the existing catalog read: when only the enhanced statement (pub_n) is refused, the original aggregate runs once and the
 // existing facts and verdict are unchanged, the publication carrier unknown; when the original statement also fails, its failure is the existing one.
 {
- const file=migrated(58);seed(file);
+ const file=migrated(57);seed(file);
  const now=Date.parse('2026-12-01T12:00:00.000Z');
  const plain1=JSON.parse(JSON.stringify(await store(file)));
  const seen=[];
@@ -166,9 +166,9 @@ for(const version of [56,58]){
  // the original statement failing as well keeps the existing failure semantics
  await assert.rejects(()=>store(file,{onQuery:text=>{if(/FROM catalog_enrichment_tick WHERE state IN/.test(text))throw new Error('d1 down');}}));
 }
-// Boundedness: the plan of each count on the real v58 schema, with retained history (delivered rows are never deleted).
+// Boundedness: the plan of each count on the real v57 schema, with retained history (delivered rows are never deleted).
 {
- const file=migrated(58);seed(file,{history:1500});
+ const file=migrated(57);seed(file,{history:1500});
  const plan=sql=>{const r=spawnSync('sqlite3',[file],{input:'EXPLAIN QUERY PLAN '+sql+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
  const SQL=Publication.PUBLICATION_MONITOR_SQL;
  assert.match(plan(SQL.letterboxd_slot_event),/SEARCH e USING INDEX letterboxd_slot_event_pending \(status=\?\)/);

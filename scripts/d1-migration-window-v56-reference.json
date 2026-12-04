@@ -2,7 +2,7 @@
  "format": 1,
  "window": "v56",
  "baseVersion": 56,
- "endVersion": 58,
+ "endVersion": 57,
  "base": {
   "actual_rating": [
    "table",
@@ -2567,8 +2567,8 @@
    "hash": "68a792a519e37cfe",
    "canonicalHash": "068fdcaad8e8bc9d",
    "fromVersion": 56,
-   "toVersion": 58,
-   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-58 by the owner decision of 2 Dec 2026 on AIR-719"
+   "toVersion": 57,
+   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-57 by the owner decision of 2 Dec 2026 on AIR-719"
   }
  },
  "steps": {
@@ -2628,86 +2628,6 @@
      "trigger",
      "canonical_producer_outcome",
      "96d27b1e11d47f2e"
-    ]
-   },
-   "del": []
-  },
-  "58": {
-   "set": {
-    "catalog_enrichment_attempt_gen": [
-     "trigger",
-     "projection_run",
-     "28852b4acd4042d3"
-    ],
-    "catalog_enrichment_baseline_once": [
-     "trigger",
-     "projection_run",
-     "d87fc9b18370ac31"
-    ],
-    "catalog_enrichment_boundary_forward": [
-     "trigger",
-     "projection_run",
-     "a93722b32eeb6cf5"
-    ],
-    "catalog_enrichment_boundary_revision_forward": [
-     "trigger",
-     "projection_run",
-     "8eb431c0bb3d7597"
-    ],
-    "catalog_enrichment_episode_note": [
-     "table",
-     "catalog_enrichment_episode_note",
-     "ca0d5f70fbbd5575"
-    ],
-    "catalog_enrichment_episode_note_no_delete": [
-     "trigger",
-     "catalog_enrichment_episode_note",
-     "a2ccc01011319aa5"
-    ],
-    "catalog_enrichment_episode_note_no_update": [
-     "trigger",
-     "catalog_enrichment_episode_note",
-     "79bace18f9b78afc"
-    ],
-    "catalog_enrichment_episode_note_write_once": [
-     "trigger",
-     "catalog_enrichment_episode_note",
-     "cbf0ca9472e5bcce"
-    ],
-    "catalog_enrichment_episode_report": [
-     "table",
-     "catalog_enrichment_episode_report",
-     "f2cafd4588c9304c"
-    ],
-    "catalog_enrichment_episode_report_no_delete": [
-     "trigger",
-     "catalog_enrichment_episode_report",
-     "13551e9cf906d0e0"
-    ],
-    "catalog_enrichment_episode_report_no_update": [
-     "trigger",
-     "catalog_enrichment_episode_report",
-     "ea07929d700d4bdc"
-    ],
-    "catalog_enrichment_last_closed_forward": [
-     "trigger",
-     "projection_run",
-     "80b7f502a5b58be7"
-    ],
-    "catalog_enrichment_tick": [
-     "table",
-     "catalog_enrichment_tick",
-     "5cec58ba2894e17b"
-    ],
-    "catalog_enrichment_tick_emission_frozen": [
-     "trigger",
-     "catalog_enrichment_tick",
-     "a12ec3181d09a2be"
-    ],
-    "projection_run": [
-     "table",
-     "projection_run",
-     "77fb362f7233207c"
     ]
    },
    "del": []

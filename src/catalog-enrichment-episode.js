@@ -1,10 +1,9 @@
 // AIR-735 / ADR 0233. Inert carriers for a Catalog Enrichment episode. The drain does not import this module.
 // The probe reads no Watchlist handoff, ack or repair-outcome object (on hold, AIR-770): a higher schema_contract.version proves none of them.
-// A proven absence (version below 58, a complete v56 shape without event_publication or a complete v57 shape with it, and none of the new objects) is the legacy path. A partial or unreadable schema is a
+// The migration is on hold (AIR-770, migrations/on-hold), so the probe is object-based and carries no version floor: none of the episode objects or columns, over a complete legacy v56 or a complete 0057 publication shape, is a proven inert absence at ANY schema_contract.version. A partial or unreadable schema is a
 // diagnostic and is not an active gate. The gate is active only when the schema is complete and the lease row holds both
 // reporting_baseline_gen and last_closed_gen. This file never sets those columns and never joins an effect batch.
 const episodeNorm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
-export const EPISODE_SCHEMA_VERSION=58;
 export const EPISODE_OBJECTS=Object.freeze([
  'catalog_enrichment_episode_note','catalog_enrichment_episode_report',
  'catalog_enrichment_attempt_gen','catalog_enrichment_baseline_once','catalog_enrichment_last_closed_forward','catalog_enrichment_boundary_forward','catalog_enrichment_boundary_revision_forward',
@@ -90,18 +89,15 @@ export function episodeSchemaVerdict(row,publication=null){
  if(!row||typeof row!=='object')return 'invalid';
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
- const version=Number(row.version),reserved=Number(row.reserved);
+ const reserved=Number(row.reserved);
  const hasText=value=>typeof value==='string';
  const baseTables=hasText(row.lease_sql)&&row.lease_sql.includes('CREATE TABLE projection_run')&&hasText(row.tick_sql)&&row.tick_sql.includes('catalog_enrichment_tick')&&hasText(row.outcome_sql);
- // AIR-770: the predecessor is the exact publication capability, never a name or a substring. v56 is a complete legacy shape (the publication probe says absent: no
- // object of the 0057 name, any kind, and no pub_mode column); v57 and later need the complete 0057 shape (the publication probe says active). A view in the publication
- // name, a missing table at v57, a partial or an unreadable catalogue is neither. The migration keeps its own exact v57 guard; that apply prerequisite is not this probe.
- const publicationAbsent=publication==='absent'&&version<57;
- const publicationPresent=publication==='active'&&version>=57;
- const predecessors=baseTables&&(publicationAbsent||publicationPresent);
+ // The predecessor is the exact publication capability, never a name, a substring or a version number: 'absent' is a complete legacy v56 shape (no object of the 0057 name, any kind, and no
+ // pub_mode column), 'active' is the complete 0057 shape. A view in the publication name, a partial shape or an unreadable catalogue is neither and fails closed.
+ const predecessors=baseTables&&(publication==='absent'||publication==='active');
  const leaseBare=LEASE_COLUMNS.every(name=>columnState(row,name)==='missing')&&emissionState(row)==='missing'&&!String(row.lease_sql||'').includes('attempt_gen');
- if(version<EPISODE_SCHEMA_VERSION)return reserved===0&&leaseBare&&predecessors?'absent':'invalid';
- if(reserved!==EPISODE_OBJECTS.length||!(baseTables&&publicationPresent))return 'invalid';
+ if(reserved===0)return leaseBare&&predecessors?'absent':'invalid';
+ if(reserved!==EPISODE_OBJECTS.length||!(baseTables&&publication==='active'))return 'invalid';
  if(LEASE_COLUMNS.some(name=>columnState(row,name)!=='ok')||emissionState(row)!=='ok')return 'invalid';
  if(!episodeNorm(row.lease_sql).endsWith(episodeNorm(LEASE_TAIL))||!episodeNorm(row.tick_sql).endsWith(episodeNorm(EMISSION_TAIL)))return 'invalid';
  for(const name of EPISODE_OBJECTS){

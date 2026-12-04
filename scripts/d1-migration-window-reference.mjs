@@ -60,20 +60,20 @@ export function buildReference(root=ROOT){
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
 export const serialize=data=>JSON.stringify(data,null,1)+'\n';
-// The v56 window reference (AIR-742, AIR-719): fingerprints of versions 56..58 only (AIR-770: the held Watchlist and repair files are not in this window). It does not rewrite the historical 38..54 reference. It accepts the ONE
-// canonical_producer_chain alternate of AIR-603 for versions 56..58: owner decision of 2 Dec 2026 on the AIR-719 card after a live read showed exactly this
+// The v56 window reference (AIR-742, AIR-719): fingerprints of versions 56..57 only (AIR-770: the held Watchlist, repair and episode files are not in this window). It does not rewrite the historical 38..54 reference. It accepts the ONE
+// canonical_producer_chain alternate of AIR-603 for versions 56..57: owner decision of 2 Dec 2026 on the AIR-719 card after a live read showed exactly this
 // single-token difference and 0/17 violations of the canonical CHECK. Same table, same type, same fingerprint; no production DDL rebuild, no change of 0023, no normalization.
 export const V56_ACCEPTED_ALTERNATES={
- canonical_producer_chain:{type:'table',hash:'68a792a519e37cfe',canonicalHash:'068fdcaad8e8bc9d',fromVersion:56,toVersion:58,
+ canonical_producer_chain:{type:'table',hash:'68a792a519e37cfe',canonicalHash:'068fdcaad8e8bc9d',fromVersion:56,toVersion:57,
   token:ACCEPTED_ALTERNATES.canonical_producer_chain.token,
-  reason:'AIR-603 one-token drift in the CHECK of updated_at, extended to 56-58 by the owner decision of 2 Dec 2026 on AIR-719'},
+  reason:'AIR-603 one-token drift in the CHECK of updated_at, extended to 56-57 by the owner decision of 2 Dec 2026 on AIR-719'},
 };
 export function buildV56Reference(root=ROOT){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air742-reference-'));
  try{
   const file=path.join(directory,'chain.sqlite');
-  const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=58).sort();
-  let previous=null;const data={format:1,window:'v56',baseVersion:56,endVersion:58,base:null,transient:[],acceptedAlternates:Object.fromEntries(Object.entries(V56_ACCEPTED_ALTERNATES).map(([name,{type,hash,canonicalHash,fromVersion,toVersion,reason}])=>[name,{type,hash,canonicalHash,fromVersion,toVersion,reason}])),steps:{}};
+  const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=57).sort();
+  let previous=null;const data={format:1,window:'v56',baseVersion:56,endVersion:57,base:null,transient:[],acceptedAlternates:Object.fromEntries(Object.entries(V56_ACCEPTED_ALTERNATES).map(([name,{type,hash,canonicalHash,fromVersion,toVersion,reason}])=>[name,{type,hash,canonicalHash,fromVersion,toVersion,reason}])),steps:{}};
   for(const name of names){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');

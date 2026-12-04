@@ -503,19 +503,18 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
    ...(Object.keys(details).length?{details}:{})}};
  }
 }
-// ---- AIR-742 / AIR-770: one ordered window v56 -> v57 (A) -> v58 (C). The historical 38..54 manifest above is not rewritten. ----
-// AIR-770: the Watchlist handoff/ack and repair-outcome files (former 0058-0060) are on hold (see migrations/README.md) and are not in this window; the Catalog Enrichment episode file is 0058 and follows 0057. The earlier 56 -> 61 manifest is historical and not executable: its digest no longer matches.
+// ---- AIR-742 / AIR-770: one ordered window v56 -> v57 (A). The historical 38..54 manifest above is not rewritten. ----
+// AIR-770: the Watchlist handoff/ack, repair-outcome and Catalog Enrichment episode files are held back (see migrations/README.md) and are not in this window: the active chain and this window end at 0057. The earlier 56 -> 61 and the provisional 56 -> 58 manifests are historical and not executable: their digests no longer match.
 export const V56_BASE=56;
-export const V56_END=58;
+export const V56_END=57;
 // Every confirmed version is a legal stop, so each file can be its own invocation with its own external quiet proof and expiry.
-export const V56_TARGETS=[57,58];
+export const V56_TARGETS=[57];
 export const V56_MANIFEST=[
  step(57,'event_publication','df19580b6c5e76c83ff1a14152b4d523f8ef5271','484a023622c3df4d00c81a35bee89b1271fb4dbf243d87280ee2e17ec8839f84','AIR-719'),
- step(58,'catalog_enrichment_episode','2c981dbb2bcce986c4bbc3268e4294fb295a5eb4','c823ce14e159cb5d0bc92b2e8d2ce2ba6e0e574e9ee019ea4ce03c9f29b31119','AIR-738'),
 ];
 export const V56_REFERENCE_FILE='scripts/d1-migration-window-v56-reference.json';
-// The one accepted alternate for 56-58 (owner decision 2 Dec 2026, AIR-719): this table, this type, this fingerprint, only inside this range. The loader refuses any other content.
-export const V56_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',canonicalHash:'068fdcaad8e8bc9d',fromVersion:56,toVersion:58};
+// The one accepted alternate for 56-57 (owner decision 2 Dec 2026, AIR-719): this table, this type, this fingerprint, only inside this range. The loader refuses any other content.
+export const V56_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',canonicalHash:'068fdcaad8e8bc9d',fromVersion:56,toVersion:57};
 const OUTCOME_COLUMNS='id, programme_run_id, input_generation, outcome, owner_epoch, at, run_recorded, pass_no, unit_count, n_applied, n_noop, n_kept, n_failed, open_at_completion, run_created_at, stopped_by, recovery_class, recovery, prior_state, handoff_count, takeover_count, relaunch_count, reopen_count, rebase_count, recovery_attempts, state, attempts, next_attempt_at, delivered_at, created_at';
 const UNIT_COLUMNS='origin, run_key, pass_no, kind, unit_id, fingerprint, unit_digest, state, retry_owner, request_id, code, attempts, prereq_stamp, next_attempt_at, settled_by, created_at, updated_at, settled_at';
 const EFFECT_COLUMNS='snapshot_id, effect, status, receipt, attempts, done_at';
@@ -625,17 +624,8 @@ export function inertProblems(facts,version){
    else if(column.n!==0)problems.push(name+':pub_mode_set');
   }
  }else if(facts.eventPublication?.present)problems.push('event_publication:present_early');
- if(version>=58){
-  if(!facts.baselineSet?.present)problems.push('episode_baseline:absent');
-  else if(facts.baselineSet.n!==0)problems.push('episode_baseline:set');
-  if(!facts.lastClosedSet?.present||facts.lastClosedSet.n!==0)problems.push('episode_last_closed:set');
-  if(!facts.attemptGenSet?.present||facts.attemptGenSet.n!==0)problems.push('attempt_gen:set');
-  if(!facts.boundaryThroughSet?.present||facts.boundaryThroughSet.n!==0)problems.push('boundary_through:set');
-  if(!facts.boundaryRevisionSet?.present||facts.boundaryRevisionSet.n!==0)problems.push('boundary_revision:set');
-  if(!facts.notes?.present||facts.notes.n!==0)problems.push('episode_note:not_empty');
-  if(!facts.reports?.present||facts.reports.n!==0)problems.push('episode_report:not_empty');
-  if(!facts.emissionSet?.present||facts.emissionSet.n!==0)problems.push('tick_emission:set');
- }
+ // The episode carriers are on hold: none of their objects or columns may exist in this window.
+ for(const [key,label] of [['baselineSet','episode_baseline'],['lastClosedSet','episode_last_closed'],['attemptGenSet','attempt_gen'],['boundaryThroughSet','boundary_through'],['boundaryRevisionSet','boundary_revision'],['emissionSet','tick_emission'],['notes','episode_note'],['reports','episode_report']])if(facts[key]?.present)problems.push(label+':present_early');
  return problems;
 }
 export function decideV56(state,{through,start=null,nowMs=Date.now(),apply=false}={}){
@@ -657,7 +647,7 @@ export function decideV56(state,{through,start=null,nowMs=Date.now(),apply=false
  if(!Number.isFinite(state.windowFacts?.enrichmentLease))return {decision:'state_unreadable',next:item.version};
  if(state.windowFacts.enrichmentLease>0)return {decision:'enrichment_lease_held',next:item.version};
  if(!Number.isFinite(state.windowFacts?.producerReleased))return {decision:'state_unreadable',detail:'producer_released',next:item.version};
- // 0057 alters canonical_producer_outcome. A released chain can be claimed again. 0058 (episode) does not touch that table.
+ // 0057 alters canonical_producer_outcome. A released chain can be claimed again. 
  if(state.windowFacts.producerReleased>0&&item.version===57)return {decision:'producer_released',next:item.version};
  if(!state.windowFacts.effectDigest||!state.windowFacts.outcomeDigest||!state.windowFacts.unitDigest)return {decision:'state_unreadable',detail:'before_image',next:item.version};
  return {decision:'apply',next:item.version};
@@ -690,7 +680,7 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
  if(command==='status'){
   const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V56_END).sort();
   return {operation:'status',window:'v56',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v56ReferenceSha256(root),historicalManifestSha256:manifestSha256(root),filesPinned:pins,
-   files:V56_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:item.version===57?'A':'C',scope:item.scope})),
+   files:V56_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:'A',scope:item.scope})),
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v56View(current),
    plan:Object.fromEntries(V56_TARGETS.map(target=>[target,{remaining:current.schemaVersion===null?null:planOf(target),...decideV56(current,{through:target,nowMs:decidedMs})}])),
    unobservable:['EVENTS_PUBLICATION and Discovery publication intervals (Worker bindings, not D1 rows)','Workflow instances, including one that has not taken a D1 lease yet','Scheduled Tasks','an in-flight Watchlist promotion that has not changed watchlist_effect yet','deployed Worker version','D1 account and UUID, checked by the transport'],

@@ -1,5 +1,5 @@
 // AIR-770: the active migration chain and the on-hold queue. Offline scratch sqlite only.
-// The Watchlist handoff, acknowledgement and canonical repair-outcome files (formerly 0058-0060) are not applied anywhere and are not part of the active chain. They live in
+// The Watchlist handoff, acknowledgement and canonical repair-outcome files (formerly 0058-0060) and the Catalog Enrichment episode file (formerly 0061) are not applied anywhere and are not part of the active chain. They live in
 // migrations/on-hold byte-for-byte, reserve no number, and no runtime probe takes a higher schema_contract.version as proof that any of their objects exists.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -16,19 +16,21 @@ const blob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+b
 // the active chain: unique, contiguous numbers; nothing of the on-hold queue in it
 const active=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 assert.deepEqual(active.map(name=>Number(name.slice(0,4))),active.map((_,i)=>i+1),'the active chain is contiguous from 0001 with one file per number');
-assert.equal(active[57],'0058_catalog_enrichment_episode.sql','the episode schema holds number 0058; a later legitimate migration may extend the chain');
-assert.ok(active.length>=58);
+assert.equal(active[56],'0057_event_publication.sql','the active chain reaches 0057; a later legitimate migration (Person S1 takes 0058) may extend it');
+assert.ok(active.length>=57);
+assert.ok(!active.some(name=>/catalog_enrichment_episode/.test(name)),'the episode migration is on hold, not in the active chain');
 
 // 0057 is byte-identical to the file applied and pinned by the window manifest
 const pin57=Op.V56_MANIFEST.find(item=>item.version===57);
 const bytes57=fs.readFileSync('migrations/0057_event_publication.sql');
 assert.equal(sha256(bytes57),pin57.sha256);assert.equal(blob(bytes57),pin57.blob);
 
-// the on-hold queue: exactly these files, with the bytes, blobs and hashes they had as 0058-0060
+// the on-hold queue: exactly these files, with the bytes, blobs and hashes they had as 0058-0061
 const HOLD={
  '0058_watchlist_discovery_handoff.sql':{blob:'6fc1e3d178af68f1e48c839dc491a448517998de',sha256:'e2168bd4c5a06b1986dd56d009177edfeb275f5dd5a0bebcc4a6cb8713d73203'},
  '0059_watchlist_discovery_ack.sql':{blob:'e2d1960d41e831f9920d6cc4b9cbdbf7446d130b',sha256:'eb15776841527fa3eea06537da7e26c48e207a54a5ef5257cfc24c6caa0bcd41'},
  '0060_canonical_producer_repair_outcome.sql':{blob:'9d7bf4e6528b728177d5db020f01e4c80a7193ab',sha256:'3d71c59084251cedf00afea0221c26ea222a002c05d77f7b55585c55200c3592'},
+ '0061_catalog_enrichment_episode.sql':{blob:'c17389d4b6f057d770d81bf8b5596f43443cee86',sha256:'b7940b30d01b26dced48898cb6eed657ef2ef17d2d3034b23c4a81e51a02e12a'},
 };
 const held=fs.readdirSync('migrations/on-hold').filter(name=>name.endsWith('.sql')).sort();
 assert.deepEqual(held,Object.keys(HOLD).sort());
@@ -38,14 +40,15 @@ for(const [name,pin] of Object.entries(HOLD)){
  assert.equal(sha256(bytes),pin.sha256,name+' sha256');assert.equal(blob(bytes),pin.blob,name+' git blob');
  assert.ok(readme.includes(name)&&readme.includes(pin.sha256)&&readme.includes(pin.blob),name+' is recorded in the on-hold README with its original provenance');
 }
-for(const word of ['AIR-770','AIR-743','AIR-710','reserves no number','next free number'])assert.ok(readme.includes(word),'README names '+word);
+for(const word of ['AIR-770','AIR-743','AIR-710','AIR-738','reserves no number','next free number'])assert.ok(readme.includes(word),'README names '+word);
 
 // no active path reads, applies or discovers the on-hold directory
 for(const file of ['scripts/d1-migration-window-production.mjs','scripts/d1-migration-window-reference.mjs','tests/prediction-d1-flow-lib.mjs','tests/migration-head.mjs']){
  assert.ok(!fs.readFileSync(file,'utf8').includes('on-hold'),file+' does not discover the on-hold queue');
 }
 assert.ok(Op.V56_MANIFEST.every(item=>!item.file.includes('on-hold')));
-assert.deepEqual(Op.V56_MANIFEST.map(item=>item.version),[57,58]);
+assert.deepEqual(Op.V56_MANIFEST.map(item=>item.version),[57]);
+assert.equal(Op.V56_END,57);assert.deepEqual(Op.V56_TARGETS,[57]);
 
 // the active chain has none of their objects
 const head=migrated();

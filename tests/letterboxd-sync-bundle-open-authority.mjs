@@ -335,7 +335,7 @@ assert.ok(wakeLogs.some(line => line.includes('"outcome":"refused"') && line.inc
 
 // A fresh schema stopped at 58 has no ack tables. The same Sync.run stays dormant and still closes the slot.
 const partialRoot = path.join(root, 'schema58.sqlite');
-const through58 = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name) && name < '0059').sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const through58 = holdNames().filter(name => name < '0059').map(name => holdRead(name)).join('\n');
 { const r = sqliteSync(['-bail', partialRoot], {input: 'PRAGMA foreign_keys=ON;\n' + through58 + '\n' + OPEN}); assert.equal(r.status, 0, r.stderr); }
 const partial = d1Standin(partialRoot);
 const partialEnv = {...env, DB: partial, DISCOVERY_WORKFLOW: {async create() { throw new Error('schema 58 does not create'); }, async get() { return {status: async () => ({status: 'absent'})}; }}};
