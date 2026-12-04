@@ -6,6 +6,9 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {acquireLease,renewLease} from '../src/catalog-enrichment-store.js';
 import * as Episode from '../src/catalog-enrichment-episode.js';
+import {readPublicationSchema} from '../src/event-publication.js';
+// The Worker bundle concatenates src modules into one scope; unbundled, the same function is the global the episode probe resolves.
+globalThis.readPublicationSchema=readPublicationSchema;
 
 const M58=fs.readFileSync('migrations/0058_catalog_enrichment_episode.sql','utf8');
 const run=(file,text)=>sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});
@@ -82,6 +85,23 @@ const v57NoPub=copyOf(v60);
 exec(v57NoPub,"DROP TABLE event_publication;");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v57NoPub)}),{verdict:'invalid',gateActive:false},'v57 without publication is invalid');
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v60)}),{verdict:'absent',gateActive:false},'complete v57 stays absent');
+// Real-schema regressions of the publication capability evidence: a present table with a missing index or frozen trigger is not absence and not ready.
+for(const [label,base,drop] of [['v57',v60,"DROP INDEX event_publication_by_type;"],['v58',seeded,"DROP INDEX event_publication_by_type;"]]){
+ const broken=copyOf(base);exec(broken,drop);
+ assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(broken)}),{verdict:'invalid',gateActive:false},label+' without the publication index');
+ const noTrigger=copyOf(base);
+ const triggerName=sql(noTrigger,"SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'event_publication%' LIMIT 1")[0].name;
+ exec(noTrigger,'DROP TRIGGER '+triggerName+';');
+ assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(noTrigger)}),{verdict:'invalid',gateActive:false},label+' without a frozen publication trigger');
+}
+const strayPubMode=copyOf(v56);
+exec(strayPubMode,"ALTER TABLE catalog_enrichment_tick ADD COLUMN pub_mode TEXT;");
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(strayPubMode)}),{verdict:'invalid',gateActive:false},'v56 with a stray pub_mode column and no publication table');
+// Malformed catalogue results are not proof of absence.
+for(const answer of [{},{results:null},undefined]){
+ const db={prepare:()=>({first:async()=>({}),all:async()=>answer,bind(){return this;}})};
+ assert.notEqual((await Episode.readEpisodeSchema({DB:db})).verdict,'absent','a malformed probe result is never absence');
+}
 const higher=copyOf(seeded);
 exec(higher,"UPDATE schema_contract SET version=59 WHERE id=1;");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(higher)}),{verdict:'ready',gateActive:false},'a higher version without the on-hold objects does not change the episode verdict');

@@ -97,6 +97,22 @@ for(const statements of [
  for(const statement of ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'off',0)",'CREATE TRIGGER watchlist_discovery_wake_forward BEFORE UPDATE ON watchlist_discovery_wake BEGIN SELECT 1; END','CREATE TRIGGER watchlist_discovery_wake_no_delete BEFORE DELETE ON watchlist_discovery_wake BEGIN SELECT 1; END'])sql(file,statement);
  assert.equal(Watchlist.wakeObjectsExact(sql(file,"SELECT type,name,tbl_name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_wake%'")),true);
 }
+{
+ // Wake catalogue answered without a results array: publish fails closed, nothing promoted.
+ const file=migrated();
+ sql(file,"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1");
+ const real=d1Standin(file);
+ const wrapped=new Proxy(real,{get:(target,key)=>key==='prepare'?text=>/FROM sqlite_master WHERE name IN \('watchlist_discovery_wake'/.test(text)?{all:async()=>({}),bind(){return this;},first:async()=>null}:target.prepare(text):target[key]});
+ const before=sql(file,'SELECT version FROM watchlist_current')[0].version;
+ const out=await Watchlist.publishSnapshot(wrapped,films(2),{scanId:'scan-m',observedAt:T,runId:'run-m',slotKey:'20261204-1000'},{now:NOW});
+ assert.deepEqual(out,{ok:false,reason:'unavailable'});
+ assert.equal(sql(file,'SELECT version FROM watchlist_current')[0].version,before);
+}
+// A catalogue read without an actual results array is neither presence nor absence.
+for(const answer of [{},{results:null},undefined]){
+ const db={prepare:()=>({bind(){return this;},first:async()=>null,all:async()=>answer})};
+ assert.equal((await Ack.readAckSchema(db)).ok,false,'ack: malformed catalogue result fails closed');
+}
 // The acknowledgement capability is object-based too: a higher version with every object absent is inert (no refusal), the held writers do nothing and add nothing.
 {
  const file=migrated();

@@ -121,12 +121,14 @@ export function episodeGateActive(lease){
 export async function readEpisodeSchema(env){
  try{
   const row=await env.DB.prepare(EPISODE_PROBE_SQL).first();
-  // The bundle cannot import: probe the publication table by exact kind here. Absent = no object of that name; active = a table; anything else (a same-name view, an index) is invalid.
-  let publication='invalid';
-  try{
-   const found=(await env.DB.prepare("SELECT type FROM sqlite_master WHERE name='event_publication'").all()).results||[];
-   publication=found.length===0?'absent':(found.length===1&&found[0].type==='table'?'active':'invalid');
-  }catch{return {verdict:'unreadable',gateActive:false};}
+  // The exact existing publication capability evidence (readPublicationSchema: table, index, triggers, pub_mode carriers). The bundle concatenates src modules into one scope, so the
+  // function is a bundle global (the same wiring catalog-enrichment-store.js uses); a scope without it cannot prove the predecessor and fails closed.
+  if(typeof readPublicationSchema!=='function')return {verdict:'invalid',gateActive:false};
+  let publication;
+  try{publication=await readPublicationSchema(env);}catch(error){
+   if(/unreadable/.test(String(error?.code||error?.message||error)))return {verdict:'unreadable',gateActive:false};
+   publication='invalid';
+  }
   const verdict=episodeSchemaVerdict(row,publication);
   if(verdict!=='ready')return {verdict,gateActive:false};
   const lease=await env.DB.prepare("SELECT attempt_gen,reporting_baseline_gen,last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'").first();

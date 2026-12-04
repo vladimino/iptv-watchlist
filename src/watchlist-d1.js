@@ -339,8 +339,9 @@ const WAKE_ABSENT_GUARD="(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+WA
 async function readDiscoveryWake(db){
  let rows;
  try{
-  rows=await many(db,WAKE_CATALOGUE_SQL);
+  rows=(await db.prepare(WAKE_CATALOGUE_SQL).all())?.results;
  }catch{return {ok:false};}
+ // A capability boundary needs an actual successful result array; a missing results member is not proof of absence.
  if(!Array.isArray(rows))return {ok:false};
  if(rows.length===0)return {ok:true,present:false,mode:'off',generation:0};
  if(!wakeObjectsExact(rows))return {ok:false};

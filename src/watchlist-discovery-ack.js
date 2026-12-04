@@ -44,14 +44,16 @@ export async function readAckSchema(source){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
  try{
-  const found=await many(db,"SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")",OBJECTS);
+  const catalogue=(await db.prepare("SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")").bind(...OBJECTS).all())?.results;
+  if(!Array.isArray(catalogue))return {ok:false,reason:'malformed'};
+  const found=catalogue;
   if(found.length===0)return {ok:true,present:false};
   if(found.length!==OBJECTS.length)return {ok:false,reason:'malformed'};
   for(const row of found){
    const expected=ACK_KINDS[row.name];
    if(!expected||row.type!==expected[0]||row.tbl_name!==expected[1])return {ok:false,reason:'malformed'};
   }
-  if(!wakeObjectsExact(await many(db,WAKE_CATALOGUE_SQL)))return {ok:false,reason:'malformed'};
+  if(!wakeObjectsExact((await db.prepare(WAKE_CATALOGUE_SQL).all())?.results))return {ok:false,reason:'malformed'};
   const wake=await one(db,"SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1");
   const marks=Number((await one(db,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark'))?.n);
   if(!wake||(wake.mode!=='off'&&wake.mode!=='capture')||!Number.isInteger(Number(wake.generation))||marks>1)return {ok:false,reason:'malformed'};
