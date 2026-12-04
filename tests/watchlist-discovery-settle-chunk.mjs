@@ -1,5 +1,6 @@
 // AIR-697 / ADR 0232: the REAL Discovery chunk entry (`resolveDiscoveryChunk`) records receipts and runs settlement; capture off and a schema below 59 leave it untouched.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,11 +16,11 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-chunk-'));
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const names=holdNames();
 let databases=0;
 const migrated=upTo=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
+ const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<=upTo).map(name=>holdRead(name)).join('\n'),encoding:'utf8'});
  if(result.status!==0)throw new Error(result.stderr||'migration failed');
  return file;
 };

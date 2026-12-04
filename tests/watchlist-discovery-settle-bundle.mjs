@@ -1,4 +1,5 @@
 // AIR-697 / ADR 0232: settlement in the BUILT Worker. The scope binds the receipt module, and the real guarded slot assignment (not a stub) writes the showing the Watchlist film is owed.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -22,10 +23,10 @@ vm.runInContext(bundle.slice(start,mid)+'\n'+bundle.slice(ackStart,ackEnd)+'\ngl
 const {DiscoveryAuthority:Authority,Ack,Settle}=world;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-settle-bundle-'));
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const names=holdNames();
 const file=path.join(root,'a.sqlite');
 const sql=(text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);const out=r.stdout.trim();return out?JSON.parse(out):[];};
-{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<='0059_watchlist_discovery_ack.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);}
+{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<='0059_watchlist_discovery_ack.sql').map(name=>holdRead(name)).join('\n'),encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);}
 const RUN='prog-bundle',T=new Date().toISOString(),START=Date.now()+3*3600000,MIN=60000;
 sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
 const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};

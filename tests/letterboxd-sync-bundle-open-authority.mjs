@@ -1,6 +1,7 @@
 // AIR-697 second slice. The BUNDLED Worker (dist/server/index.js, built here) runs whole Letterboxd Sync slots on the full migration chain with the authorities OPEN as in production: Film/Person d1/open,
 // Letterboxd admission d1, Watchlist d1, Ratings d1. The identity resolver, the canonical writer, the receipts and the membership reconciliation are the real ones; only the network is a deterministic
 // fixture (Letterboxd pages and the TMDB movie API). Offline: no network, no Cloudflare, nothing applied to production.
+import {holdNames, holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,7 +21,7 @@ const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8', maxB
 assert.equal(built.status, 0, built.stderr);
 const source = fs.readFileSync('dist/server/index.js', 'utf8');
 
-const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const chain = holdNames().map(name => holdRead(name)).join('\n');
 const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN = [
   "UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",
@@ -334,7 +335,7 @@ assert.ok(wakeLogs.some(line => line.includes('"outcome":"refused"') && line.inc
 
 // A fresh schema stopped at 58 has no ack tables. The same Sync.run stays dormant and still closes the slot.
 const partialRoot = path.join(root, 'schema58.sqlite');
-const through58 = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name) && name < '0059').sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const through58 = holdNames().filter(name => name < '0059').map(name => holdRead(name)).join('\n');
 { const r = sqliteSync(['-bail', partialRoot], {input: 'PRAGMA foreign_keys=ON;\n' + through58 + '\n' + OPEN}); assert.equal(r.status, 0, r.stderr); }
 const partial = d1Standin(partialRoot);
 const partialEnv = {...env, DB: partial, DISCOVERY_WORKFLOW: {async create() { throw new Error('schema 58 does not create'); }, async get() { return {status: async () => ({status: 'absent'})}; }}};
