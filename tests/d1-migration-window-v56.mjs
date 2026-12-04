@@ -216,7 +216,7 @@ const world=upTo=>{
   const publication=await readPublicationSchema({DB:d1Standin(file)});
   assert.equal(publication,version===56?'absent':'active','publication probe at '+version);
   const episode=await readEpisodeSchema({DB:d1Standin(file)});
-  assert.equal(episode.verdict,version===61?'ready':version===60?'absent':'invalid','episode probe at '+version);
+  assert.equal(episode.verdict,version===61?'ready':'absent','episode probe at '+version);
   assert.equal(episode.gateActive,false);
  }
 }

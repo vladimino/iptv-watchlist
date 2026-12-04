@@ -58,7 +58,7 @@ refuse(copyOf(seeded),'second apply');
 const env={DB:d1Standin(seeded)};
 assert.deepEqual(await Episode.readEpisodeSchema(env),{verdict:'ready',gateActive:false});
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v60)}),{verdict:'absent',gateActive:false});
-assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(migrated(59))}),{verdict:'invalid',gateActive:false},'schema 59 has no repair-outcome predecessor');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(migrated(59))}),{verdict:'absent',gateActive:false},'schema 59 has no episode object: proven absent, the probe needs no held capability (the migration itself still needs its own predecessors)');
 const partial=copyOf(v60);
 exec(partial,"CREATE TABLE catalog_enrichment_episode_note (x INTEGER);");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(partial)}),{verdict:'invalid',gateActive:false});
