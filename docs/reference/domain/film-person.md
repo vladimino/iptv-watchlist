@@ -410,3 +410,7 @@ Current limits that stay true meanwhile:
 - [`GET /api/d1/status`](../api/d1-catalog.md#d1-status-contract) (AIR-690) reports only the Film/Person schema version, marker state and generation, and the counts of Films, person role records and credits. It carries no ratings, prediction, Discovery or projector figure; those domains keep their own status contracts.
 - [`GET /api/enrichment/history?filmId=`](../api/film-history.md) bridges at most one trusted lid per Film.
 - Some historical prediction keys are reachable only through the ratings link and have no trusted canonical claim. ADR 0216 treats them as candidate aliases: they make a section `partial`, never `none`, and are never attributed until the ADR 0184 writer materializes a canonical claim for them.
+
+## Proposed target contract (not current behavior)
+
+[ADR 0237](../../adr/0237-d1-native-target-architecture.md) is **Proposed** and changes nothing on this page until it is Accepted and delivered. It proposes one system-level contract for Film identity (a typed external-id state per scheme, one `film.id` for every confirmed identifier, no external call on an ordinary read), for relating every domain fact to `film.id` when written, for deriving eligibility and priority from authoritative facts, and for retiring replaced legacy paths with an exit condition. The behavior described above is the current contract.

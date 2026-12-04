@@ -193,3 +193,23 @@ Film/Person is served only at marker `d1` / cutover `open`; `held` is the fail-c
 ## Batch_v2 auxiliary prediction state (ADR 0194, schemas v34 and v35; D1 authority since 24 Nov 2026)
 
 The stage, source, manifest and outbox families of batch_v2 were mutable R2 objects until the cutover of 24 Nov 2026 (ledger: [AIR-546](../evidence/d1-migration/air-546-mutable-r2-inventory-2026-11-20.md)). [ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md) (Accepted) moves them to D1 as one cohort behind the marker `prediction_aux_authority`; [AIR-553](https://trello.com/c/ouMIBO00) delivered the schema `0034`, the repository module, the Worker branches and an offline importer dormant; [AIR-554](https://trello.com/c/UrS1gflv) activated it: `0034` and `0035` (the import receipts and seal triggers of [ADR 0202](../adr/0202-prediction-aux-resumable-import-with-receipts.md)) were applied on 23 Nov 2026, the marker was closed at 07:55 UTC on 24 Nov, the dataset was imported in ordered receipted chunks, sealed and verified, and the marker moved to `d1` at generation 2 at 08:22:18 UTC ([cutover evidence](../evidence/prediction/air-554-cutover-2026-11-24.md)). The R2 objects were a frozen pre-cutover image, and since [AIR-591](https://trello.com/c/4QzVYakE) no Worker code serves, writes or falls back to them (retirement prescribed by ADR 0194 and [ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md); [evidence](../evidence/prediction/air-591-legacy-aux-r2-retirement-2026-11-29.md)): the Worker answers only while the marker reads `d1` and refuses every other state with a typed error, with zero access to the retired families. AIR-591 stage A deleted the pinned allowlist (2,286 keys); a later list of that scope was empty ([stage A](../evidence/prediction/air-591-stage-a-inventory-2026-11-29.md)). Credential revocation and keys outside that allowlist were not part of the deletion. The 30 November re-audit headed `batch-stage.json` and `event-outbox.json` absent and listed the event prefixes at 0 keys. It did not re-list every source and manifest. An unreadable, partial or unknown authority is `prediction_aux_unavailable` (fail closed), never `r2`; `d1` is one-way by trigger. D1 cannot fence an R2 object, so excluding the old R2 writers at the cutover is a procedure ([runbook](../runbooks/prediction-aux-state-cutover.md)), not a marker effect. The Events journal, the deferred-start receipts, the run diagnostics projection and the assessment sidecars keep their R2 contracts.
+
+## Target authority model (Proposed [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+This section is a proposed target and describes no live cutover. The tables and diagrams above remain the current contract. The target is a relational D1 system: D1 owns current structured facts, relationships and control state; R2 holds only justified immutable payloads, archives, backups and binary objects. Every domain fact is related to the canonical `film.id` when written, and each replaced path (mirror, fallback, replica, legacy holder) has a retirement outcome and an exit condition before a migration counts as complete.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: one film.id")]
+    domains[("Domain facts related by film.id at write:<br/>metadata, credits, Watchlist, availability,<br/>personal facts, predictions")]
+    control[("Control state: leases, retries,<br/>cooldowns, receipts, idempotency")]
+    r2[("R2: immutable payloads, archives,<br/>backups, binary objects")]
+    legacy["Compatibility mirrors, fallbacks,<br/>legacy holders"]
+    retire["Retired after proof:<br/>no ordinary runtime reader or writer"]
+    domains -->|"related at write"| film
+    control -.-> film
+    film -.->|"pointer to immutable payload"| r2
+    legacy -.->|"exit condition and operational proof"| retire
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class legacy,retire future
+```

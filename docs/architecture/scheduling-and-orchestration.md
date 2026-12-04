@@ -605,3 +605,23 @@ The binding `LETTERBOXD_WORKFLOW`, the cron `30 * * * *` and the mode row are th
 - **Legacy writer fence.** While the Letterboxd mode is `switching` or `cloudflare`, `RatingsOrchestration.externalGate` refuses `start` and `step` (`external_writer_fenced`), an old instance's `admit` is refused, so the two Diary writers can never both be admitted. Setting the Ratings mode to `external` alone is not that fence.
 
 Operating the slots is described in the [Letterboxd Sync runbook](../runbooks/letterboxd-sync.md); the numeric budgets are in the [orchestration reliability reference](../reference/orchestration-reliability.md#letterboxd-sync-slots).
+
+## Target derivation of work (Proposed [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The orchestration above is unchanged. In the proposed target a producer derives which Films need which process (metadata, credits, poster, availability matching, prediction, refresh) from authoritative facts, so every admitted Film is covered. Origin, Watchlist membership and availability set priority and never permanent eligibility. Only control state is persisted: leases, retries, cooldowns, in-flight operations, receipts and idempotency keys. An enrichment cohort is a rollout stage with an exit condition, not a permanent boundary.
+
+```mermaid
+flowchart TD
+    facts[("Authoritative facts: Film, metadata, membership,<br/>availability, personal facts, predictions")]
+    derive["Derive eligibility, readiness, freshness"]
+    priority["Priority from origin, membership, availability"]
+    select["Bounded indexed selection of Films"]
+    producer["Producer pass with per-Film isolation"]
+    control[("Control state: lease, retry, cooldown, receipt")]
+    facts --> derive --> select --> producer
+    priority --> select
+    producer --> control
+    control -.-> select
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class derive,priority future
+```

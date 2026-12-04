@@ -1,0 +1,260 @@
+# ADR 0237: D1-native target architecture: one cross-domain contract for identity, ownership, derivation and retirement
+
+**Status:** Proposed  
+**Original decision date:** not decided (Proposed, awaiting the Product Owner's ADR-specific disposition)  
+**Recorded at:** 2026-12-04, from `main` `e91c8b8`  
+**Approval source:** not documented (Proposed; this record is not mergeable until the owner decision is recorded under the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate))  
+**Related work:** [AIR-771](https://trello.com/c/JfHNRgxJ); informationally related, not prerequisites: [AIR-749](https://trello.com/c/CUd1OuQ0) (actual-state audit), [AIR-768](https://trello.com/c/rYrPyzwa) and [AIR-769](https://trello.com/c/z96Skw6c) (frozen domain successors), [AIR-770](https://trello.com/c/Ev1PUval) (held migration chain), [AIR-748](https://trello.com/c/awpxoPlJ), [AIR-747](https://trello.com/c/KJoj97xA)  
+**Supersedes:** None. It amends no Accepted record; clause dispositions below are proposals that take effect only through the explicit amendments of decision 9.  
+**Superseded by:** None
+
+## Context
+
+The migration to D1 moved storage authority domain by domain ([persistence and migration](../architecture/persistence-and-migration.md#authority-per-domain)). It was designed to end in a relational system: D1 as the single source of current structured facts, R2 for immutable payloads. The strategic direction is already written in [AGENTS.md](../../AGENTS.md#strategic-architecture-direction-target-not-runtime-status) as three principles (relational first, compute first, retirement is part of migration) and a canonical Film and Person model. What is missing is **one normative contract at the level of the whole system** that the domain ADRs can be checked against. Today the intent is spread over ADR 0154, 0162, 0186, 0203, 0207, 0213–0219, 0224, 0228–0232, 0234 and 0236, each correct for its own scope, and several of them preserve a document-era shape:
+
+- The Film read aggregate of [ADR 0216](0216-canonical-film-lifecycle-and-unified-read-contract.md) resolves personal and prediction facts through a Ratings link index and per-request candidate coverage (decision 5 and 6b), because those domains were keyed by Letterboxd id, `tmdb_<n>` and legacy storage keys, not by `film.id`.
+- Prediction candidate metadata is reported (AIR-748, PR 1217) to come through the published EPG document rather than a targeted canonical Film read. This is an unproven lead until AIR-749 states reachability; this ADR does not assert it.
+- Enrichment scopes ([ADR 0219](0219-discovery-film-enrichment-and-refresh.md)) are memberships with their own enable flags and cutoffs. They are a safe rollout device, but nothing yet says when a cohort ends or that it must never become a permanent eligibility boundary.
+- Compatibility mirrors, frozen R2 objects and fallback branches are documented as retained or retired one at a time, with no common rule for the exit.
+
+**What this record is not.** It is not a statement of production conformance; every "actual" cell below is the documented contract, to be reconciled with the AIR-749 findings and the live markers (read live, never from this page). It is not a physical schema, a migration, a flag, a backfill, a Scheduled Task or a production operation. It does not resume AIR-768 or AIR-769, change the scope of any running producer, or reopen [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (no proven conflict was found).
+
+**Concept Review outcome.** The handoff asked for a Concept Brief only for a genuinely open material fork. The four candidates named on the card were checked against the record; none is open at target level:
+
+| Candidate fork | Already decided by | Target-level consequence here |
+| --- | --- | --- |
+| Absence of an external id: proven absent versus failed lookup | [ADR 0217](0217-source-independent-film-admission.md) decision 3 (only `tmdb_none` admits; a `404` is distinct from other answers) and [ADR 0215](0215-identity-evidence-full-model.md) decision 8 (absence is per deterministic key, never "not checked") | INV-2 generalizes the rule to both external ids; no new product choice |
+| Personal absence semantics | ADR 0216 decision 5 (`watched:false` only from a stored row with complete coverage; a missing Diary entry is never "unwatched") | INV-5 states the three-valued rule for every domain; no new product choice |
+| Conflict resolution | [ADR 0213](0213-film-identity-evidence-ledger.md), ADR 0215 decision 6, ADR 0228 and ADR 0236 (evidence retained, never guessed, owner-gated correction, lossless merge and split) | INV-12 restates them; automatic guessing stays excluded |
+| Mutable event state versus immutable payload | [ADR 0230](0230-events-publication-index-in-d1.md) (D1 owns time, order and uniqueness; R2 keeps payload) and the approved product requirement (current canonical title shown, historical payload immutable) | INV-11 and the matrix row for Events |
+
+Domain-level variants (for example the exact prediction ownership transition, or the universal enrichment queue) remain with the frozen domain ADRs, which will raise their own Concept Briefs. If review finds a fork that was missed, work on the affected part stops and a brief is posted on AIR-771 before further detail.
+
+## Decision
+
+This record adopts one system-level contract made of fifteen invariants (decision 1), an authority matrix (decision 2), and rules for admission, ownership, derivation, coverage, naming, retirement and staging (decisions 3 to 10). Decisions 11 to 12 give the acceptance matrix and the unknowns. Nothing here is delivered, deployed or activated.
+
+### 1. Invariants
+
+| ID | Invariant |
+| --- | --- |
+| INV-1 | One admitted Film has one permanent `film.id`. Every confirmed identifier (Letterboxd id, TMDB id, redirects from merges) resolves to it through an indexed read: conceptually `getById`, `getByLID`, `getByTmdbId`. |
+| INV-2 | An external id has a typed state per scheme: `verified`, `proven_absent`, `unresolved` (a temporary failure or an unproven lookup) or `conflict`. Only `verified` or `proven_absent` under the admission rules of ADR 0217 may admit. `unresolved` and `conflict` never create another Film. A pending admission is work state and never a Film. |
+| INV-3 | An ordinary read (`getBy*`, detail, list, search, aggregate) makes no external call, writes nothing and performs no cross-domain attribution. Repair belongs to named writers ([ADR 0107](0107-get-head-read-side-effect-boundary.md)). |
+| INV-4 | Every domain fact is related to `film.id` **when it is written**. An external key (Letterboxd id, `tmdb_<n>`, a historical storage key, an EPG title) is source reference or lineage and is never the ordinary runtime owner or join key. |
+| INV-5 | Absence is distinguished from unknown in every domain. A reader reports `absent` only from a positive proof (a stored row or an explicit recorded null with complete coverage) and otherwise reports `unknown`. |
+| INV-6 | A Film has at most one logical **current prediction**, with lineage. Reading or writing it needs neither a personal rating nor an EPG show. |
+| INV-7 | Film metadata, localization, credits and posters change independently of EPG publication. EPG supplies availability and priority and is never the authority for Film metadata or for prediction eligibility. |
+| INV-8 | Eligibility, readiness, freshness, priority and candidate selection are derived from authoritative facts where efficient. Persisted state is limited to control state (decision 5) or a justified bounded projection. |
+| INV-9 | Every admitted Film is in every applicable lifecycle process: metadata and credits enrichment, poster enrichment, availability matching, prediction and refresh, attribution of personal facts and history. Origin, membership and availability set priority and never permanent eligibility. A cohort is a staged rollout with an exit condition, never a permanent exclusion. |
+| INV-10 | There is one canonical Russian-first display-title policy and one search contract (decision 7), shared by every consumer. |
+| INV-11 | A historical Event payload is immutable. Its display title is the current canonical title at read time; the original text stays in the payload. Time, order and uniqueness of an Event are owned by D1. |
+| INV-12 | A real identity conflict is resolved explicitly, with its evidence preserved. A guessed value never replaces an unknown or conflicting fact. Merge, redirect and split are lossless and reversible; a corrected ownership is recorded, not overwritten. |
+| INV-13 | Retirement is part of done. A migration names the readers, writers, keys, queues, mirrors, fallbacks and controls it replaces, plans their retirement with an exit condition, and proves ordinary runtime no longer depends on them. Temporary compatibility carries its own exit condition. |
+| INV-14 | Selecting or showing N Films reads those N Films, not the whole collection, unless a proven reason is recorded. Reads are indexed and bounded; a display cap is not a storage cap. |
+| INV-15 | Existing safety semantics are preserved and not hard-wired to their current mechanism: policy exclusions, per-Film isolation of the producer pass ([ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md), AIR-711), claim revocation and veto ([ADR 0184](0184-ratings-confirmed-letterboxd-claim-on-existing-film.md) (claim-planner ledger amendment), AIR-624), and the Watchlist freshness contract (AIR-697, at most ten minutes from normal Sync completion for the Film to reach identity, core metadata and availability or a correct absence). |
+
+### 2. Authority matrix
+
+"Actual" is the documented contract per the [authority table](../architecture/persistence-and-migration.md#authority-per-domain) and the Accepted ADRs; markers, generations and flags are read live. "Target" is what this ADR requires. "Transitional" names compatibility that needs a retirement outcome under decision 8. Physical table names are deliberately not fixed here.
+
+| Domain | Facts | Owner and single writer | Canonical keys and relationships | Read contract | Storage and payload boundary | Actual / Target / Transitional |
+| --- | --- | --- | --- | --- | --- | --- |
+| Canonical Film identity | Film, identity claims, aliases, redirects, typed external-id state, identity evidence | Film/Person domain; fenced canonical adapters and the admission coordinator (ADR 0207, 0217) | `film.id`; claims for Letterboxd id and TMDB id; `film_redirect` | Indexed `getById`, `getByLID`, `getByTmdbId`; same entity, no external call | D1 only. R2 holds immutable evidence sources and recovery artifacts, never a value | **Actual:** D1 `open` for Film/Person; lid-only admission and evidence ledger delivered dormant. **Target:** typed external-id state (INV-2) and one admission convergence. **Transitional:** historical keys as lineage |
+| Film metadata, localization, title | Per-field metadata with provenance, localization sources, effective title, owner reviews | Same single canonical writer (ADR 0214, 0224) | `film.id` | Display section by indexed read; no EPG dependency | D1. R2 `metadata.json` and `admin/owner-reviews.json` are compatibility mirrors | **Actual:** D1 authority with mirrors. **Target:** no mirror read in the ordinary path. **Transitional:** mirrors until their exit condition |
+| Credits and Person | Credits, canonical Person, records, names, portraits | Person domain per ADR 0236 | `person.id`, `film.id`, role on the credit | Complete reverse filmography by keyset page | D1. Portrait bytes are R2 binary objects | **Actual:** role/source Person records. **Target:** ADR 0236 unchanged. **Transitional:** per ADR 0236 decision 11 |
+| Watchlist membership | Membership, order, version, last scan | Letterboxd Sync (ADR 0186, 0203) | Verified Letterboxd claim to `film.id` | Indexed membership read by `film.id` | D1 pointer and snapshot rows. `watchlist.json` is a mirror | **Actual:** D1 authority, mirror retained. **Target:** membership relates to `film.id` at write; no consumer reads the mirror. **Transitional:** mirror |
+| Availability | Shows of the published generation, derived window | EPG publication (ADR 0079, 0142) | Show row to `film.id` at write; EPG title is a source reference | Indexed availability read by `film.id` | D1 generation. R2 programme objects are mirrors | **Actual:** published generation in D1 with mirrors; EPG documents also carry film display fields for some consumers (to be confirmed by AIR-749). **Target:** availability and priority only (INV-7). **Transitional:** document fields and mirrors |
+| Personal facts | Ratings, watched, Diary | Ratings domain (ADR 0084) | Fact to `film.id` at write; external lids kept as lineage | Indexed read by `film.id`; `watched:false` only from a proven row | D1 documents and view. Raw archives and events in R2 | **Actual:** keyed by Letterboxd and TMDB ids, resolved through the Ratings link index (ADR 0216). **Target:** attributed to `film.id` at write. **Transitional:** link index until attribution is complete and proven |
+| Predictions | Current prediction, lineage, fingerprint, profile versions, queue control | Prediction domain (ADR 0078, 0194, 0229) | One current pointer per `film.id`; historical holders are lineage | Targeted read by `film.id`; no Ratings or EPG dependency (INV-6) | D1 pointers and queue. Immutable version bodies in R2 | **Actual:** storage keys are Letterboxd, TMDB or legacy keys; candidate metadata path under audit. **Target:** ownership by `film.id`, detailed by the prediction domain ADR. **Transitional:** historical holders for reconciliation only |
+| Discovery observations | Observations, decisions, candidate scores | Discovery (ADR 0085) | Its own keys until admission | Domain reads | D1 ledger; archive segments in R2 | **Actual and Target:** an observation is not a Film. **Transitional:** none |
+| Admission work state | Pending admission, retries, reservations | Admission coordinator | Source key, never `film.id` | Control reads | D1 control state | **Target:** explicitly work state (INV-2) |
+| Producer control state | Leases, retries, cooldowns, in-flight operations, receipts, idempotency | Each producer, fenced | Operation keys | Control reads | D1 | Retained (decision 5) |
+| Events | Order, time, uniqueness, payload reference | Events publication index (ADR 0230) | Event key; Film reference by `film.id` | Index read; title resolved at read | D1 index. R2 immutable payload | **Actual:** accepted design. **Target:** INV-11 |
+| Owner preferences | Filter presets, Started marks, owner reviews | Own domains | Own keys; Film reference by `film.id` | Domain reads | D1 | Retained |
+| R2 | Immutable payloads, archives, backups, raw inputs, binary objects | Named writers only | Content or run keys | Via a D1 pointer | Object storage | Retained where justified; never a competing operational authority |
+
+```mermaid
+flowchart TD
+    ext["External sources: Letterboxd, TMDB, EPG feed"]
+    adm["Admission coordinator: verifies identifiers, typed external-id state"]
+    pend[("Admission work state: pending, retries")]
+    film[("Canonical Film: one film.id, claims, aliases, redirects")]
+    meta[("Metadata, localization, title, credits")]
+    person[("Canonical Person, credits")]
+    watch[("Watchlist membership")]
+    avail[("Availability: shows of published generation")]
+    pers[("Personal facts: ratings, watched, Diary")]
+    pred[("Predictions: one current prediction per Film")]
+    ctl[("Control state: leases, retries, cooldowns, receipts")]
+    r2[("R2: immutable payloads, archives, backups, binary objects")]
+    ext --> adm
+    adm -.-> pend
+    adm --> film
+    film --- meta
+    film --- person
+    watch -->|"related by film.id at write"| film
+    avail -->|"related by film.id at write"| film
+    pers -->|"related by film.id at write"| film
+    pred -->|"related by film.id at write"| film
+    ctl -.-> film
+    meta -.->|"pointer"| r2
+    pred -.->|"version bodies"| r2
+```
+
+### 3. Identity-first admission
+
+- Admission resolves identity before anything else is related to the Film. It obtains and verifies the TMDB id and the Letterboxd id wherever they exist, and records each scheme's typed state (INV-2).
+- A `proven_absent` state needs positive proof by the rules already Accepted (ADR 0217 decision 3 for TMDB; page-check proof for a lid). A timeout, a rate limit, an unreadable or truncated answer or a missing coverage is `unresolved`: it defers admission or leaves the Film as it is and never mints a second `film.id`.
+- A `conflict` (two Films claim one id, a verified id reassigned) is recorded with its evidence under ADR 0213, 0215 and 0228 and resolved by the existing explicit, owner-gated paths. No automatic merge or guess.
+- Pending admission lives in work state keyed by the source reference. It carries no `film.id`, appears in no catalog, search or lifecycle process, and ends either in admission to an existing or new Film or in a recorded refusal.
+- Lid-only admission keeps its Accepted shape (ADR 0217). This ADR neither activates nor cancels any lid-only branch; the earlier cancelled lid-only branches stay cancelled until a separate decision.
+- Historical reconciliation (duplicate Films, wrongly attributed facts) is a bounded, evidence-driven, lossless operation per INV-12: redirect and preserve, never delete evidence.
+
+### 4. Domain ownership and attribution
+
+- Predictions, personal facts, Watchlist membership, availability, credits and history are written against `film.id` (INV-4). A fact that arrives keyed only by an external id is resolved to `film.id` by the admission path before it is stored, or it stays in its source domain as an observation. It does not become an independent identity.
+- One logical current prediction per Film (INV-6). Whether a prediction exists is a fact of the prediction domain; the absence of a rating, an EPG show or a Watchlist membership is not a reason for the absence of a prediction. Historical storage holders are used to reconcile into the single current prediction and are never a normal planner input. The transition (reconciliation, cutover, retirement, conflict handling among several holders) belongs to the prediction ownership ADR (AIR-768), which must satisfy this record.
+- Film metadata changes through the one canonical writer, independent of EPG (INV-7). An EPG update changes availability and priority; it changes no model input by itself. A metadata correction needs no EPG republication.
+- Canonical Person keeps ADR 0236 whole: role-neutral identity, normalized credits, source records and evidence retained, reversible and fenced merge and split, complete reverse filmography.
+
+### 5. Compute first: derived versus persisted
+
+Derived from authoritative facts, with no persisted copy required: lifecycle eligibility (which processes apply), readiness (ADR 0218 decision 4), freshness against source versions, priority (membership, availability, user interest), and candidate selection for a producer or for prediction. Selection reads indexed facts for the chosen Films (INV-14).
+
+Persisted only as one of:
+
+| Class | Examples | Justification required |
+| --- | --- | --- |
+| Control state | leases, retries, cooldowns, in-flight operations, receipts, idempotency keys, admission work state | Cannot be recomputed without losing safety or double-doing work |
+| Owner decisions and evidence | owner reviews, locks, identity evidence, merge ledger | History and provenance; not derivable |
+| Bounded projection with an owner | effective localization (ADR 0218), the Watchlist membership projection (ADR 0203), ratings view | A stated read cost the index cannot meet, one writer, a stated consistency rule and a retirement or review point |
+
+The burden of proof is on the additional persisted state: a proposal names why indexed computation is insufficient, who owns it, how consistency and lifecycle are kept, and when it is retired. The AIR-697 freshness contract, per-Film isolation and the veto semantics are requirements on whatever mechanism is chosen, not endorsements of the current one.
+
+### 6. Universal lifecycle coverage
+
+Every admitted Film is covered by metadata and credits enrichment, poster enrichment, availability matching, prediction and refresh, and attribution of existing personal facts and history (INV-9). Origin of admission, Watchlist membership and availability raise priority. A Film that leaves the Watchlist or the EPG stays in the lifecycle. A cohort (rated, Watchlist, Discovery, history) is a rollout stage: each carries an exit condition (all members covered and proven) and, once met, the scope flag and cutoff are retired. Missing upstream facts are not fabricated. This ADR changes no running producer scope; AIR-769 details the enrichment queue.
+
+### 7. Title and search
+
+- One canonical Russian-first display title (ADR 0224) with fallback, original and alternative titles for search and protected owner overrides, used by Film pages, lists, Events and Admin. A consumer reads the current canonical title and never keeps a private name authority.
+- One search contract for the main page and Admin over every known Film: canonical, original and alternative titles and supported ids, one result per `film.id`, and a permanent detail page independent of Watchlist, Finds, EPG, ratings or predictions. Membership and availability are filters, not the catalog boundary. Policy exclusions and real evidence and safety semantics remain.
+
+### 8. Retirement: disposition of replaced paths
+
+Each entry is retained, simplified, migrated or retired. "Exit" is the condition for the last two. Disposition is proposed; the actual presence and reachability of each path is for AIR-749 to state.
+
+| Path | Disposition | Exit condition and proof |
+| --- | --- | --- |
+| Ratings coverage as a runtime condition for reading or producing a prediction (ADR 0216 decision 6b) | Retire | Predictions read by `film.id`; scenario "prediction without personal rating" passes; no reader consults coverage |
+| Ratings link index as the way to find a Film's personal facts | Migrate | Personal facts attributed to `film.id` at write; parity proven; index kept only as lineage |
+| EPG document (`programme.json`, `published_epg_document`) as a source of Film metadata for any consumer | Retire | Consumers read canonical Film metadata by `film.id`; scenario "metadata update without EPG republish" passes |
+| JSON queue or stage replicas that duplicate D1 control state | Retire | Already governed per family by ADR 0162 and ADR 0194; no runtime reader or writer remains |
+| Historical prediction holders as a normal planner or reader input | Simplify | Reconciled into one current prediction per Film; kept as lineage only |
+| R2 compatibility mirrors (`watchlist.json`, `metadata.json`, programme objects, owner-review mirror) | Retire | Zero ordinary readers proven; the retirement follows each domain's own gate and owner decision, not this ADR |
+| Frozen `titles.json` and `people.json`, the static name dictionary | Retire | ADR 0236 decision 10; no runtime or build input |
+| Local `*_DB_OPTIONAL=standin` and `r2` marker branches in production code | Retire | Tests move to independent fixtures; ADR 0162 decision 2 toolchain retirement complete |
+| Enrichment scope flags and cutoffs | Retire when each cohort is covered | Decision 6 exit condition |
+| Compare-only, one-off and historical operator tooling | Retire | Documented non-executable first, then removed |
+| Legacy holders of any fact in the target path | Retire | Named in the domain ADR's retirement list with proof |
+
+Retirement keeps necessary history, provenance, conflict evidence and safety guarantees (INV-12, INV-15). Code rollback never reverts D1 or R2 data, markers, Access or schedules, and retirement of data (as opposed to code) is a separately approved operation.
+
+### 9. Cross-ADR clauses
+
+Proposed dispositions. No Accepted record is changed by this ADR; any amend or supersede takes effect only through a later explicit owner-approved amendment or superseding ADR, at which point the registry rows are updated.
+
+| ADR and clause | Disposition | Note |
+| --- | --- | --- |
+| 0154 (prediction eligibility independent of EPG) | Retain | Matches INV-6 and INV-7 |
+| 0162 decisions 1 to 5 (marker rule, toolchain retirement) | Retain | INV-13 completes decision 2 for the remaining stand-ins |
+| 0186, 0203 (Watchlist authority and projection) | Retain | Membership relates to `film.id` at write; mirror retirement per decision 8 |
+| 0207, 0217 (admission coordinator, lid-only admission) | Retain | Typed state (INV-2) generalizes decision 3; no proof rule changes |
+| 0213, 0215 (identity evidence) | Retain | INV-12 restates them |
+| 0214 (per-field provenance) | Retain | Decision 10 already extended by ADR 0219 |
+| 0216 decision 1 (lifecycle), 2 to 4 (input grammar, identity read-set, fence) | Retain | Read contract stays |
+| 0216 decision 5 rows `personal` and `predictions`, decision 6b (coverage) | **Amend (proposed)** | Target reads by `film.id`; coverage obligations retire with the Ratings link index per decision 8. The amendment belongs to the prediction and personal-facts domain ADR; until it is Accepted, ADR 0216 is binding as written |
+| 0216 "computed per request, not a new table" | Retain | A shared aggregate is optional; direct indexed reads are the contract |
+| 0218 decisions 1 to 4 (derived readiness, narrow dimension state) | Retain | Matches INV-8 |
+| 0219 decisions 1, 2, 5 to 8 (one producer, inbox, priority, execution, repair, credits) | Retain | Decision 6 of this ADR constrains scopes |
+| 0219 decisions 3 and 11 (scopes as enabled memberships with cutoffs) | **Amend (proposed)** | Scopes are rollout stages with an exit condition; detailed by AIR-769 |
+| 0224 (Russian-first metadata) | Retain | INV-10 |
+| 0228 (per-Film isolation) | Retain | INV-15 |
+| 0229 (ordinary prediction work uses the proven storage key) | **Supersede in part (proposed)** | Its "one proven existing storage key" rule is a bridge for historical holders; the prediction ownership ADR replaces it with ownership by `film.id` and keeps its deferral-with-diagnostics safety for unproven states |
+| 0230 (Events publication index) | Retain | INV-11 |
+| 0232 (Watchlist admission wakes Discovery) | Retain | Priority, not eligibility |
+| 0234 (identity-work inventory evidence) | Retain | Evidence rule unchanged |
+| 0236 (Canonical Person) | Retain | Not reopened |
+| 0184 (confirmed Letterboxd claim and its claim-planner ledger amendment) | Retain | INV-15 |
+
+### 10. Staging
+
+Foundation, then domain migrations, then retirement, then product acceptance. Each stage is a set of atomic cards registered at roadmap reconciliation after this ADR is decided; this record registers none and grants no GO.
+
+1. **Foundation.** Reconcile with AIR-749 (actual state, reachability, the Predictions metadata lead). Typed external-id state and admission convergence. Direct indexed seams for `getById`, `getByLID`, `getByTmdbId`. Canonical title and search contract definition.
+2. **Domain migrations**, one domain at a time, smallest coupling first, each with its own ADR where a material decision remains: prediction ownership (AIR-768), universal enrichment coverage (AIR-769), availability and EPG relating to `film.id` at write, personal-fact attribution, title and search consumers, Events title at read.
+3. **Retirement** per decision 8, each path with bounded parity, a cutover and rollback boundary, and operational proof.
+4. **Product acceptance** by the scenarios of decision 11 on natural runs and recorded owner acceptance.
+
+Every production step (schema apply, backfill, activation, flag, Task) needs its own operation-specific owner authorization under [L0 to L3](../process/authorization-and-escalation.md). Accepting this ADR authorizes the design and its domain ADRs, not a production operation.
+
+### 11. Invariant and acceptance matrix
+
+Each scenario is proved by tests on the real schema first and by a bounded read-only observation or a natural run where production behavior is claimed.
+
+| Scenario | Invariant | Proof |
+| --- | --- | --- |
+| The same Film is returned through its Letterboxd id and its TMDB id | INV-1 | Test: three lookups return one `film.id`; redirect after a merge resolves to the survivor |
+| A temporary lookup failure creates no second Film | INV-2 | Test: failure injected at admission leaves one `film.id` and a pending work item; replay converges |
+| A proven absence of a TMDB id admits under the existing rule; a failure or conflict does not | INV-2, INV-12 | Test per state |
+| A prediction is read and written for a Film with no rating | INV-5, INV-6 | Test with no personal fact and no show |
+| An EPG update changes priority and availability and no model input | INV-7 | Test: metadata unchanged by a republish; model input digest unchanged |
+| A metadata update is visible with no EPG republication | INV-7 | Test: canonical write only, consumer shows the change |
+| Aliases and title agree across main page, Film page, Admin and Events | INV-10, INV-11 | One fixture, every consumer |
+| Search finds a Film with no membership, show or rating, one result per Film | INV-10 | Test and permalink read |
+| All admitted Films are covered by every applicable lifecycle process | INV-9 | Coverage query over Films, with named exclusions and reasons |
+| Merge and conflict history is preserved | INV-12 | Test: evidence and redirects intact; split restores ownership |
+| Selecting N Films does not read the whole collection | INV-14 | Query-plan or statement-count test |
+| Persisted state is justified | INV-8 | Each persisted state names reason, owner, consistency rule and retirement |
+| After retirement no ordinary runtime path depends on a legacy owner | INV-13 | Reader and writer inventory with zero hits, then a bounded observation |
+| An absent or unknown fact is not reported as the other | INV-5 | Test per domain |
+| Existing safety semantics still hold | INV-15 | The existing suites for ADR 0228, ADR 0184 and the AIR-697 contract stay green |
+
+### 12. Unknowns and reconciliation with AIR-749
+
+Not established here, and not assumed:
+
+- Whether prediction candidate metadata still comes from the published EPG document on the deployed code, and under what condition (reachability).
+- Which consumers still read mirrors or EPG document fields for Film display.
+- The present markers, generations, flags and counts: they are read live.
+- Whether the Ratings link index and the prediction storage keys have unattributed or conflicting holders, and how many.
+- The exact shape of the main-page and Admin search today.
+
+AIR-749 reports each as verified compliant, confirmed gap, planned fix or unknown. Where a finding contradicts a row of decision 2 or 8, the row is corrected before acceptance, not the finding.
+
+## Alternatives considered
+
+- **Document-first or competing authorities as an equal target** (keep per-domain documents and aggregate parity). Rejected by the approved intent; not elaborated.
+- **One mandatory shared aggregate** for every read. Rejected: a required aggregate re-creates whole-collection reads and a second consumer-facing authority; direct indexed reads are the contract (ADR 0216 stays an optional composition).
+- **Amend every Accepted ADR in place.** Rejected by the supersession policy; amendments go through explicit owner-approved records (decision 9).
+- **Split into one ADR per principle.** Rejected: the principles are tested together (for example "prediction without rating" needs INV-4, INV-5 and INV-6), and a single contract keeps the domain ADRs consistent.
+
+## Consequences
+
+Domain ADRs and cards have one contract to be reviewed against, and the architecture review checks have normative text to cite. Cost: three Accepted clauses are proposed for amendment or partial supersession, the prediction and personal-facts domains need attribution to `film.id`, and the retirement list adds delivery work that is not feature work. Risks: attribution at write needs a safe historical reconciliation path (decision 3 and 4) that is large and must stay lossless; the staged order must not leave two live owners of one fact (INV-13 and the per-domain gates). Nothing here changes runtime behavior until the domain ADRs and their cards are delivered and separately activated.
+
+## Recovery and migration boundary
+
+This record is documentation only. Reverting it is an ordinary reviewed documentation revert and changes no data. It authorizes no schema apply, backfill, flag, Scheduled Task, Access change, cutover, retry or lease reset. A later domain migration has its own recovery boundary; a code rollback never reverts D1 or R2 data or markers.
+
+## Evidence
+
+- **Original decision:** [AIR-771](https://trello.com/c/JfHNRgxJ) handoff of 4 December 2026; strategic direction in [AGENTS.md](../../AGENTS.md).
+- **Implementation:** none.
+- **Dated verification:** `not recorded`; the matrix cites documented contracts at `main` `e91c8b8`, not production readbacks.
+- **Uncertainty:** decision 12.
+
+## Follow-ups
+
+Roadmap reconciliation and registration of atomic cards after the owner's decision. The frozen domain ADRs ([AIR-768](https://trello.com/c/rYrPyzwa), [AIR-769](https://trello.com/c/z96Skw6c)) receive detailed contracts against this record. The AIR-749 audit report reconciles decision 2 and decision 8.
