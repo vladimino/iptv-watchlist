@@ -219,6 +219,7 @@ await run(db,params(58,56));
 {
  const {readPublicationSchema}=await import('../src/event-publication.js');
  const {readEpisodeSchema}=await import('../src/catalog-enrichment-episode.js');
+ globalThis.readPublicationSchema=(await import('../src/event-publication.js')).readPublicationSchema;
  for(const version of [56,57,58]){
   const {file}=world(version);
   const publication=await readPublicationSchema({DB:d1Standin(file)});
