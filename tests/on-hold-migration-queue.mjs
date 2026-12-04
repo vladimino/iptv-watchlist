@@ -77,6 +77,10 @@ for(const statements of [
  ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)'],
  ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'capture',1)"],
  ['CREATE VIEW watchlist_discovery_wake_forward AS SELECT 1 AS x'],
+ // Same names, wrong kinds: a table plus two same-name views is not the wake capability.
+ ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'capture',1)",'CREATE VIEW watchlist_discovery_wake_forward AS SELECT 1 AS x','CREATE VIEW watchlist_discovery_wake_no_delete AS SELECT 1 AS x'],
+ // Right kinds, wrong attached table.
+ ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'capture',1)",'CREATE TABLE other_t (id INTEGER)','CREATE TRIGGER watchlist_discovery_wake_forward BEFORE UPDATE ON other_t BEGIN SELECT 1; END','CREATE TRIGGER watchlist_discovery_wake_no_delete BEFORE DELETE ON other_t BEGIN SELECT 1; END'],
 ]){
  const file=migrated();
  sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
@@ -85,6 +89,13 @@ for(const statements of [
  const out=await publishOn(file,2);
  assert.deepEqual(out,{ok:false,reason:'unavailable'},'a partial wake install fails closed');
  assert.equal(sql(file,'SELECT version FROM watchlist_current')[0].version,before,'nothing was promoted');
+}
+{
+ // A complete, correctly shaped wake is read as present.
+ const file=migrated();
+ sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
+ for(const statement of ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'off',0)",'CREATE TRIGGER watchlist_discovery_wake_forward BEFORE UPDATE ON watchlist_discovery_wake BEGIN SELECT 1; END','CREATE TRIGGER watchlist_discovery_wake_no_delete BEFORE DELETE ON watchlist_discovery_wake BEGIN SELECT 1; END'])sql(file,statement);
+ assert.equal(Watchlist.wakeObjectsExact(sql(file,"SELECT type,name,tbl_name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_wake%'")),true);
 }
 // The acknowledgement capability is object-based too: a higher version with every object absent is inert (no refusal), the held writers do nothing and add nothing.
 {

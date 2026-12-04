@@ -85,22 +85,23 @@ function emissionState(row){
  const bare=row.emission_default==null||row.emission_default===undefined;
  return row.emission_type==='TEXT'&&Number(row.emission_notnull)===0&&bare?'ok':'wrong';
 }
-export function episodeSchemaVerdict(row){
+// `publication` is the verdict of the publication schema probe (src/event-publication.js): 'absent' only for a complete schema below 57, 'active' only for a complete 0057 shape.
+export function episodeSchemaVerdict(row,publication=null){
  if(!row||typeof row!=='object')return 'invalid';
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
  const version=Number(row.version),reserved=Number(row.reserved);
  const hasText=value=>typeof value==='string';
  const baseTables=hasText(row.lease_sql)&&row.lease_sql.includes('CREATE TABLE projection_run')&&hasText(row.tick_sql)&&row.tick_sql.includes('catalog_enrichment_tick')&&hasText(row.outcome_sql);
- const pubOnOutcome=hasText(row.outcome_sql)&&row.outcome_sql.includes('pub_mode'),pubOnTick=hasText(row.tick_sql)&&row.tick_sql.includes('pub_mode');
- const publicationAbsent=(row.publication_kind==null)&&!pubOnOutcome&&!pubOnTick;
- const publicationPresent=row.publication_kind==='table'&&pubOnOutcome&&pubOnTick;
- // AIR-770: the legacy path is proven for two complete shapes. v56: no event_publication and no pub_mode column. v57: event_publication and pub_mode on the carriers.
- // A mixture of the two is a partial schema. The migration keeps its own exact v57 guard; that apply prerequisite is not a runtime absence predicate.
+ // AIR-770: the predecessor is the exact publication capability, never a name or a substring. v56 is a complete legacy shape (the publication probe says absent: no
+ // object of the 0057 name, any kind, and no pub_mode column); v57 and later need the complete 0057 shape (the publication probe says active). A view in the publication
+ // name, a missing table at v57, a partial or an unreadable catalogue is neither. The migration keeps its own exact v57 guard; that apply prerequisite is not this probe.
+ const publicationAbsent=publication==='absent'&&version<57;
+ const publicationPresent=publication==='active'&&version>=57;
  const predecessors=baseTables&&(publicationAbsent||publicationPresent);
  const leaseBare=LEASE_COLUMNS.every(name=>columnState(row,name)==='missing')&&emissionState(row)==='missing'&&!String(row.lease_sql||'').includes('attempt_gen');
  if(version<EPISODE_SCHEMA_VERSION)return reserved===0&&leaseBare&&predecessors?'absent':'invalid';
- if(reserved!==EPISODE_OBJECTS.length||!publicationPresent)return 'invalid';
+ if(reserved!==EPISODE_OBJECTS.length||!(baseTables&&publicationPresent))return 'invalid';
  if(LEASE_COLUMNS.some(name=>columnState(row,name)!=='ok')||emissionState(row)!=='ok')return 'invalid';
  if(!episodeNorm(row.lease_sql).endsWith(episodeNorm(LEASE_TAIL))||!episodeNorm(row.tick_sql).endsWith(episodeNorm(EMISSION_TAIL)))return 'invalid';
  for(const name of EPISODE_OBJECTS){
@@ -120,7 +121,13 @@ export function episodeGateActive(lease){
 export async function readEpisodeSchema(env){
  try{
   const row=await env.DB.prepare(EPISODE_PROBE_SQL).first();
-  const verdict=episodeSchemaVerdict(row);
+  // The bundle cannot import: probe the publication table by exact kind here. Absent = no object of that name; active = a table; anything else (a same-name view, an index) is invalid.
+  let publication='invalid';
+  try{
+   const found=(await env.DB.prepare("SELECT type FROM sqlite_master WHERE name='event_publication'").all()).results||[];
+   publication=found.length===0?'absent':(found.length===1&&found[0].type==='table'?'active':'invalid');
+  }catch{return {verdict:'unreadable',gateActive:false};}
+  const verdict=episodeSchemaVerdict(row,publication);
   if(verdict!=='ready')return {verdict,gateActive:false};
   const lease=await env.DB.prepare("SELECT attempt_gen,reporting_baseline_gen,last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'").first();
   return {verdict:'ready',gateActive:episodeGateActive(lease)};

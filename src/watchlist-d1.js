@@ -331,15 +331,19 @@ export const pointerGuard=pin=>[GUARD("CASE WHEN (SELECT COUNT(*) FROM watchlist
 // Some but not all, or any unreadable catalogue, is invalid and fails closed. The absent guard is re-asserted inside the promotion batch, so a migration that lands
 // between this read and the commit aborts the batch whole.
 const WAKE_OBJECTS=['watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete'];
+const WAKE_KINDS=Object.freeze({watchlist_discovery_wake:['table','watchlist_discovery_wake'],watchlist_discovery_wake_forward:['trigger','watchlist_discovery_wake'],watchlist_discovery_wake_no_delete:['trigger','watchlist_discovery_wake']});
+// The three wake objects with their exact kinds and attached tables. A same-name view, or a trigger on another table, is not the capability.
+export const wakeObjectsExact=rows=>Array.isArray(rows)&&rows.length===WAKE_OBJECTS.length&&WAKE_OBJECTS.every(name=>rows.some(row=>row?.name===name&&row.type===WAKE_KINDS[name][0]&&row.tbl_name===WAKE_KINDS[name][1]));
+export const WAKE_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(name=>"'"+name+"'").join(',')+")";
 const WAKE_ABSENT_GUARD="(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(name=>"'"+name+"'").join(',')+"))=0";
 async function readDiscoveryWake(db){
- let names;
+ let rows;
  try{
-  names=await many(db,"SELECT name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(()=>'?').join(',')+")",WAKE_OBJECTS);
+  rows=await many(db,WAKE_CATALOGUE_SQL);
  }catch{return {ok:false};}
- const installed=new Set(names.map(row=>row.name));
- if(installed.size===0)return {ok:true,present:false,mode:'off',generation:0};
- if(installed.size!==WAKE_OBJECTS.length)return {ok:false};
+ if(!Array.isArray(rows))return {ok:false};
+ if(rows.length===0)return {ok:true,present:false,mode:'off',generation:0};
+ if(!wakeObjectsExact(rows))return {ok:false};
  let row;
  try{row=await one(db,'SELECT mode, generation, (SELECT COUNT(*) FROM watchlist_discovery_wake) AS n FROM watchlist_discovery_wake WHERE id=1');}catch{return {ok:false};}
  if(!row||Number(row.n)!==1||(row.mode!=='off'&&row.mode!=='capture')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0)return {ok:false};

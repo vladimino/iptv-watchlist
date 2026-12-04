@@ -1,6 +1,10 @@
 // ADR 0232, AIR-697. Durable occurrence receipts and the contiguous watermark. Capture off and a schema below 59 make every entry point a no-op.
 // A deploy does not apply migration 0059 and does not set capture. Below schema 59 every call reports the contract absent and writes nothing.
 
+// Same exact-kind wake check as watchlist-d1.js (the bundle cannot import): the table plus two triggers attached to it. A same-name view is not the capability.
+const WAKE_KINDS={watchlist_discovery_wake:'table',watchlist_discovery_wake_forward:'trigger',watchlist_discovery_wake_no_delete:'trigger'};
+const WAKE_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ('watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete')";
+const wakeObjectsExact=rows=>Array.isArray(rows)&&rows.length===3&&Object.entries(WAKE_KINDS).every(([name,type])=>rows.some(row=>row?.name===name&&row.type===type&&row.tbl_name==='watchlist_discovery_wake'));
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
 // Expiry is enforced by the database clock inside the fenced batch, never by a value the caller read earlier (the same expression as the Discovery re-arm).
 const DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
@@ -47,8 +51,7 @@ export async function readAckSchema(source){
    const expected=ACK_KINDS[row.name];
    if(!expected||row.type!==expected[0]||row.tbl_name!==expected[1])return {ok:false,reason:'malformed'};
   }
-  const wakeObjects=await many(db,"SELECT name FROM sqlite_master WHERE name IN ('watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete')");
-  if(wakeObjects.length!==3)return {ok:false,reason:'malformed'};
+  if(!wakeObjectsExact(await many(db,WAKE_CATALOGUE_SQL)))return {ok:false,reason:'malformed'};
   const wake=await one(db,"SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1");
   const marks=Number((await one(db,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark'))?.n);
   if(!wake||(wake.mode!=='off'&&wake.mode!=='capture')||!Number.isInteger(Number(wake.generation))||marks>1)return {ok:false,reason:'malformed'};

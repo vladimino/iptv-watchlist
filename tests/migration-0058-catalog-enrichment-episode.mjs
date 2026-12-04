@@ -75,6 +75,13 @@ assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(migrated(55))}),{
 const noPub=copyOf(seeded);
 exec(noPub,"DROP TABLE event_publication;");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(noPub)}),{verdict:'invalid',gateActive:false},'v58 without its publication predecessor is not ready');
+const viewPub=copyOf(v56);
+exec(viewPub,"CREATE VIEW event_publication AS SELECT 1 AS seq;");
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(viewPub)}),{verdict:'invalid',gateActive:false},'a same-name view is not proof of publication absence');
+const v57NoPub=copyOf(v60);
+exec(v57NoPub,"DROP TABLE event_publication;");
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v57NoPub)}),{verdict:'invalid',gateActive:false},'v57 without publication is invalid');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v60)}),{verdict:'absent',gateActive:false},'complete v57 stays absent');
 const higher=copyOf(seeded);
 exec(higher,"UPDATE schema_contract SET version=59 WHERE id=1;");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(higher)}),{verdict:'ready',gateActive:false},'a higher version without the on-hold objects does not change the episode verdict');
