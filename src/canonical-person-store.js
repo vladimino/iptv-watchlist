@@ -91,10 +91,10 @@ function evidenceOf(item,recordId,at){
  const obtained=item.obtained??'credit';
  if(!OBTAINED.includes(obtained))throw failed('film_person_invalid');
  const trusted=flag(item.trusted),conflicting=flag(item.conflicting,false);
- const source=text(item.source,64),observedAt=text(item.observedAt??at,32),provenance=item.provenance===undefined?null:item.provenance;
+ const source=text(item.source,64),observedAt=text(conflicting?item.observedAt:(item.observedAt??at),32),provenance=item.provenance===undefined?null:item.provenance;
  const trust=trusted&&!conflicting?1:0;
- // provenance_json of an evidence row is one append-only document in the existing column: the first observation as received and every later change of the row (a conflict, a trust change, a
- // correction) as an event. Nothing in it is overwritten, so the reason a key was quarantined and the decision that cleared it both survive (ADR 0236 decisions 1 and 2).
+ // provenance_json of an evidence row is one append-only document in the existing column: the first observation as received and every later change of the row (a conflict or a trust change) as an
+ // event. Nothing in it is overwritten, so the reason a key was quarantined survives. A conflict's `observedAt` is the SOURCE's observation time and is required (an invocation time would make a retry a new event).
  const observation={source,obtained,observedAt,trusted:trust,provenance};
  return {recordId,scheme:item.scheme,value:item.value,trusted:trust,conflicting:conflicting?1:0,source,obtained,observedAt,...(()=>{const event={type:conflicting?'conflict':'observation',...observation};return {provenance:JSON.stringify({observation,events:conflicting?[event]:[]}),event:JSON.stringify(event)};})()};
 }
@@ -109,20 +109,9 @@ function creditOf(item,recordId,at){
  if(typeof item.filmId!=='string'||!/^film:.+/.test(item.filmId))throw failed('film_person_invalid');
  return {filmId:item.filmId,recordId,role:item.role,source:text(item.source,64),sourceOrdinal:ordinal(item.sourceOrdinal),character:optional(item.character),sourceValue:optional(item.sourceValue),observedAt:text(item.observedAt??at,32)};
 }
-// An explicit, provenance-carrying correction of a quarantined (conflicting) key. Ordinary re-observation never clears a conflict (ADR 0236 decision 2: the key regains trust only when the evidence
-// is corrected); a correction names the reason and the source of the proof, is stored on the row and is the only way to clear it from this module. S2's resolver may issue it on an owner decision.
-function correctionOf(item,recordId,at){
- if(!item||typeof item!=='object'||!validKey(item.scheme,item.value))throw failed('film_person_invalid');
- const proof=item.provenance;
- if(!proof||typeof proof!=='object'||Array.isArray(proof))throw failed('film_person_invalid');
- const trusted=flag(item.trusted)?1:0;
- const event=JSON.stringify({type:'correction',trusted,at,reason:text(proof.reason,500),source:text(proof.source,64),ref:optional(proof.ref,300)});
- return {recordId,scheme:item.scheme,value:item.value,trusted,event};
-}
 
 // A statement counts as a proof when it is a boolean SQL condition over the shadow tables. `replayItems` is the ONE definition of "this content is already stored": the planner evaluates it,
 // and the batch of a replay asserts it in the same transaction as the fence.
-const EVENT_STORED_BARE="EXISTS (SELECT 1 FROM json_each(provenance_json,'$.events') WHERE json_each.value=json(?))";
 const EVENT_STORED="EXISTS (SELECT 1 FROM json_each(person_record_external_id.provenance_json,'$.events') WHERE json_each.value=json(?))";
 function replayItems(person,records){
  const out=[];
@@ -136,14 +125,13 @@ function replayItems(person,records){
   }
   for(const item of record.aliases)out.push(['EXISTS (SELECT 1 FROM person_record_alias WHERE record_id=? AND kind=? AND value=? AND source=?)',[item.recordId,item.kind,item.value,item.source]]);
   for(const item of record.credits)out.push(['EXISTS (SELECT 1 FROM film_person_credit_record WHERE film_id=? AND record_id=? AND role=? AND source=? AND source_ordinal=? AND (? IS NULL OR character IS NOT NULL) AND (? IS NULL OR source_value IS NOT NULL))',[item.filmId,item.recordId,item.role,item.source,item.sourceOrdinal,item.character,item.sourceValue]]);
-  for(const item of record.corrections)out.push(['EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND conflicting=0 AND trusted=? AND '+EVENT_STORED+')',[item.recordId,item.scheme,item.value,item.trusted,item.event]]);
  }
  return out;
 }
 
-// Writes the shadow of ONE Person: its source records, per-record evidence, aliases and lossless credits, explicit corrections of quarantined keys, and recomputes the claims of the trusted keys it
+// Writes the shadow of ONE Person: its source records, per-record evidence, aliases and lossless credits, and recomputes the claims of the trusted keys it
 // touched when claims are enforced.
-// input: {personId, expectedRevision, at, records:[{recordId, source:'letterboxd'|'tmdb'|'role', externalIds?, aliases?, credits?, corrections?}], receiptMark?, guards?}
+// input: {personId, expectedRevision, at, records:[{recordId, source:'letterboxd'|'tmdb'|'role', externalIds?, aliases?, credits?}], receiptMark?, guards?}
 // externalIds: {scheme, value (a string of the scheme's form), trusted: boolean, conflicting?: boolean, source, obtained?, observedAt?, provenance?}. A record's evidence rows are keyed by that record and are
 // never moved, copied or deleted here. A record that already belongs to ANOTHER Person fails the batch (`film_person_precondition`).
 export async function writeRecordEvidence(env,input){
@@ -151,8 +139,10 @@ export async function writeRecordEvidence(env,input){
  if(!Array.isArray(input.records)||input.records.length<1||input.records.length>10)throw failed('film_person_invalid');
  const records=input.records.map(item=>{
   const recordId=personId(item?.recordId);
+  // S1 stores conflicts but never clears them: resolving a quarantined key needs a causal, generation-bound command that belongs to S2's resolver (ADR 0236 decision 2). Fail closed.
+  if(item?.corrections!==undefined)throw failed('film_person_invalid');
   if(!SOURCES.has(item.source))throw failed('film_person_invalid');
-  return {recordId,source:item.source,evidence:(item.externalIds||[]).map(entry=>evidenceOf(entry,recordId,at)),aliases:(item.aliases||[]).map(entry=>aliasOf(entry,recordId,at)),credits:(item.credits||[]).map(entry=>creditOf(entry,recordId,at)),corrections:(item.corrections||[]).map(entry=>correctionOf(entry,recordId,at))};
+  return {recordId,source:item.source,evidence:(item.externalIds||[]).map(entry=>evidenceOf(entry,recordId,at)),aliases:(item.aliases||[]).map(entry=>aliasOf(entry,recordId,at)),credits:(item.credits||[]).map(entry=>creditOf(entry,recordId,at))};
  });
  const tail=fenced.receiptTail(input.receiptMark,{kind:'person',id:person});
  const guards=[];
@@ -197,12 +187,6 @@ export async function writeRecordEvidence(env,input){
    }
    for(const item of record.aliases)statements.push(['INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,kind,value,source) DO NOTHING',[item.recordId,person,item.kind,item.value,item.source,item.language,item.type,item.observedAt,item.provenance]]);
    for(const item of record.credits)statements.push(['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,record_id,role,source,source_ordinal) DO UPDATE SET character=COALESCE(film_person_credit_record.character,excluded.character),source_value=COALESCE(film_person_credit_record.source_value,excluded.source_value) WHERE (film_person_credit_record.character IS NULL AND excluded.character IS NOT NULL) OR (film_person_credit_record.source_value IS NULL AND excluded.source_value IS NOT NULL)',[item.filmId,item.recordId,person,item.role,item.source,item.sourceOrdinal,item.character,item.sourceValue,item.observedAt]]);
-   for(const item of record.corrections){
-    statements.push(["UPDATE person_record_external_id SET conflicting=0,trusted=?,provenance_json=json_insert(provenance_json,'$.events[#]',json(?)) WHERE record_id=? AND scheme=? AND value=? AND conflicting=1 AND NOT "+EVENT_STORED_BARE+"",[item.trusted,item.event,item.recordId,item.scheme,item.value,item.event]]);
-    // The row must exist and carry exactly this correction afterwards (an absent row, or one a different correction already cleared, fails the batch).
-    statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND conflicting=0 AND trusted=? AND '+EVENT_STORED+')'),[item.recordId,item.scheme,item.value,item.trusted,item.event]]);
-    keys.set(item.scheme+'\u0000'+item.value,[item.scheme,item.value]);
-   }
   }
   if(authority.claims==='enforce')for(const [scheme,value] of keys.values())statements.push(...claimStatements(scheme,value,expected+1));
   statements.push([fenced.BUMP,['person',person,at]]);

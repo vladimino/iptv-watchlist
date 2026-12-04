@@ -167,66 +167,40 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  assert.equal(refresh.already,true,'the refresh is a replay of the quarantined state');
  assert.deepEqual(sql(file,"SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='person:tmdb_director/190' AND scheme='tmdb_person'"),[{trusted:0,conflicting:1}],'the quarantine survives ordinary re-observation');
  assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0);
- // A correction needs provenance: a reason and a source.
- for(const bad of [undefined,{},{reason:'owner confirmed'},{source:'owner'},{reason:'',source:'owner'}])await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:bad}]}]}),error=>error.code==='film_person_invalid');
- // A correction of a row that is not conflicting fails the batch (and nothing is written).
- await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:{reason:'x',source:'owner'}}]}]}),error=>/film_person_precondition|film_person_unavailable/.test(error.code));
- const proof={reason:'owner review: same human, duplicate credit page',source:'owner',ref:'review-1'};
- const corrected=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:proof}]}]});
- assert.deepEqual(corrected,{id:'person:tmdb_actor/190',revision:rev5+1,already:false});
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),1,'a justified correction claims the key again');
- assert.match(sql(file,"SELECT provenance_json p FROM person_record_external_id WHERE record_id='person:tmdb_director/190' AND scheme='tmdb_person'")[0].p,/owner review: same human/,'the correction is stored on the row');
- const again=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5+1,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:proof}]}]});
- assert.equal(again.already,true,'the same correction replayed is a no-op');
- // Lossless provenance: the first observation (with its provenance), a conflict with distinct provenance, an ordinary refresh, an explicit correction and a later second conflict and correction all
- // stay in the row's history; nothing is overwritten and every replay is idempotent.
+ // S1 never clears a quarantined key: an explicit correction needs a causal, generation-bound command that belongs to S2's resolver. The repository fails closed, with nothing written.
+ {
+  const stateOf=()=>JSON.stringify(sql(file,"SELECT record_id,scheme,value,trusted,conflicting,provenance_json FROM person_record_external_id ORDER BY record_id,scheme,value"));
+  const snapshot=stateOf(),revNow=revision(file,'person:tmdb_actor/190');
+  for(const shape of [[],[{scheme:'tmdb_person',value:'190',trusted:true,provenance:{reason:'owner review',source:'owner'}}]])await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:revNow,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:shape}]}),error=>error.code==='film_person_invalid','corrections are not part of the S1 contract');
+  assert.equal(stateOf(),snapshot,'a refused correction wrote nothing');assert.equal(revision(file,'person:tmdb_actor/190'),revNow);
+  assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0,'the claim quarantine stands');
+ }
+ // Lossless provenance and retry-stable conflict identity: the first observation (with its provenance), a conflict with distinct provenance, an ordinary refresh and a retry with a NEW execution time
+ // all leave the evidence in the row's history, nothing is overwritten and a redelivery is idempotent.
  {
   const rec='person:tmdb_director/190',events=()=>sql(file,"SELECT json_extract(e.value,'$.type') t,e.value v FROM person_record_external_id r,json_each(r.provenance_json,'$.events') e WHERE r.record_id='"+rec+"' AND r.scheme='wikidata' AND r.value='Q190' ORDER BY e.key");
-  const rv=()=>revision(file,'person:tmdb_actor/190');
+  const rv=()=>revision(file,'person:tmdb_actor/190'),at2='2026-12-09T09:00:00.000Z';
   await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',{provenance:{page:'first-seen'}})]}]});
   const doc=()=>JSON.parse(sql(file,"SELECT provenance_json p FROM person_record_external_id WHERE record_id='"+rec+"' AND scheme='wikidata' AND value='Q190'")[0].p);
   assert.deepEqual(doc().observation.provenance,{page:'first-seen'},'the first observation keeps its provenance');
   const conflict={conflicting:true,source:'letterboxd',observedAt:'2026-12-04T10:00:00.000Z',provenance:{disagrees:'letterboxd page names another person'}};
-  const c1=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]});
-  assert.equal(c1.already,false);
+  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]})).already,false);
   assert.deepEqual(events().map(row=>row.t),['conflict']);
   assert.deepEqual(JSON.parse(events()[0].v).provenance,conflict.provenance,'the conflict evidence is stored with its own provenance');
   assert.deepEqual(doc().observation.provenance,{page:'first-seen'},'the original observation is not overwritten by the conflict');
-  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]})).already,true,'the same conflict observation replays idempotently');
-  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190')]}]})).already,true,'an ordinary refresh leaves the quarantine and the history alone');
-  const fix1={scheme:'wikidata',value:'Q190',trusted:true,provenance:{reason:'owner: same human',source:'owner',ref:'r-1'}};
-  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix1]}]});
-  assert.deepEqual(events().map(row=>row.t),['conflict','correction']);
-  assert.equal(JSON.parse(events()[1].v).reason,'owner: same human');
-  assert.deepEqual(JSON.parse(events()[0].v).provenance,conflict.provenance,'the correction does not replace the conflict evidence');
+  // Retry/replan with a later execution time `at` and a fresh revision: the same source observation is the same event.
+  assert.equal((await write(file,{at:at2,personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]})).already,true,'a retry with a new execution time is a no-op');
+  assert.equal(events().length,1);
+  // An ordinary refresh leaves the quarantine and the history alone; a conflict without its source observation time is refused.
+  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190')]}]})).already,true);
+  await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[{scheme:'wikidata',value:'Q190',trusted:false,conflicting:true,source:'tmdb'}]}]}),error=>error.code==='film_person_invalid','a conflict needs the source observation time');
+  // A genuinely new conflict observation (another source or time) is a second event, both kept; the key stays quarantined.
   const conflict2={...conflict,source:'tmdb',observedAt:'2026-12-05T10:00:00.000Z',provenance:{disagrees:'second dispute'}};
-  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]});
-  assert.deepEqual(sql(file,"SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='"+rec+"' AND scheme='wikidata' AND value='Q190'"),[{trusted:0,conflicting:1}],'a later conflict quarantines the corrected key again');
-  const fix2={...fix1,provenance:{reason:'owner: second review',source:'owner',ref:'r-2'}};
-  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix2]}]});
-  assert.deepEqual(events().map(row=>row.t),['conflict','correction','conflict','correction'],'every decision stays in the history');
-  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix2]}]})).already,true,'the last correction replays idempotently');
-  assert.deepEqual(doc().observation.provenance,{page:'first-seen'},'the original observation survives the whole sequence');
-  // Out-of-order redelivery with a CURRENT revision (a normal replan): an already consumed event is never applied to a later conflict generation.
-  const state=()=>JSON.stringify(sql(file,"SELECT trusted,conflicting,provenance_json FROM person_record_external_id WHERE record_id='"+rec+"' AND scheme='wikidata' AND value='Q190'"));
-  const claims=()=>count(file,'person_key_claim',"scheme='wikidata' AND value='Q190'");
-  // C1 -> R1 -> replayed C1: a no-op, the resolved conflict is not reopened.
-  const before=state(),revBefore=rv();
-  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]})).already,true,'an old consumed conflict does not reopen the resolved key');
-  assert.equal(state(),before);assert.equal(rv(),revBefore);
-  // A genuinely new conflict C3 -> the old correction R1 redelivered (stale proof) is refused and does not resolve C3.
-  const conflict3={...conflict,source:'letterboxd',observedAt:'2026-12-06T10:00:00.000Z',provenance:{disagrees:'third dispute'}};
-  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict3)]}]});
-  const quarantined=state(),claimsBefore=claims();
-  await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix1]}]}),error=>/film_person_precondition|film_person_unavailable/.test(error.code),'a consumed correction is refused against a later conflict');
-  assert.equal(state(),quarantined,'the stale correction changed nothing');assert.equal(claims(),claimsBefore);
-  // The old conflict C2 redelivered while C3 stands is a no-op as well, and a genuinely new correction still resolves C3.
-  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]})).already,true);
-  assert.equal(state(),quarantined);
-  const fix3={...fix1,provenance:{reason:'owner: third review',source:'owner',ref:'r-3'}};
-  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix3]}]});
-  assert.deepEqual(events().map(row=>row.t),['conflict','correction','conflict','correction','conflict','correction']);
-  assert.equal(claims(),1,'only the genuinely new correction restores the claim');
+  await write(file,{at:at2,personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]});
+  assert.deepEqual(events().map(row=>row.t),['conflict','conflict']);
+  assert.deepEqual(sql(file,"SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='"+rec+"' AND scheme='wikidata' AND value='Q190'"),[{trusted:0,conflicting:1}]);
+  assert.equal((await write(file,{at:'2026-12-10T09:00:00.000Z',personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]})).already,true,'the second conflict replays idempotently');
+  assert.equal(events().length,2);
  }
  // A conflicting row never takes a claim and never blocks the schema: a conflicting evidence row of a second Person is admitted (it is quarantined, not owned).
  const rev6=revision(file,'person:tmdb_actor/191');
