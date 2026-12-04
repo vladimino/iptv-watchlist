@@ -36,4 +36,10 @@ Four events of one run on one day. The lease row itself was not read (it has exp
 
 ## Offline regression
 
-`tests/continuation-diagnostics.mjs` case 2: a live lease of another hop under a settled (`paused`) record now asserts `discovery.nextCatchUpAt` equals the lease expiry. The assertion fails without the change. `npm run test:all` and `npm run build` pass locally. A full SQLite-D1 chunk + Workflow + recovery regression with the negative cases from the card is **not** part of this change.
+`tests/discovery-busy-live-lease.mjs` (core suite) runs the real `runDiscoveryWorkflow` loop over the real chunk (`advanceDiscovery`) and the real `discovery-authority` on the SQLite D1 stand-in. The first `chunk` step finds a lease that a killed first attempt took (live in D1) under a settled `paused` record, which is the retry of the 02 December event.
+
+1. **Resume:** the `busy-sleep` ends exactly at the lease expiry (not at the hour boundary); after it the next chunk of the same instance writes durable decisions, with no cron in between. Without the change the sleep ended at the hour boundary and the assertion fails.
+2. **Foreign live lease:** a lease still live after the sleep is waited for again at its own expiry, nothing is written, the hour boundary is never reached.
+3. **Generation change** while waiting: the instance stops with `stale_generation` and writes nothing for the old generation.
+
+`tests/continuation-diagnostics.mjs` case 2 keeps the engine-level assertion. The EPG-priority, projector-window, unknown-commit, permanent-error and interrupted-recovery branches are not changed by this fix and keep their existing tests (AIR-687, AIR-744, AIR-534, AIR-492, AIR-682); no new case for them was added. `npm test` (687 files), `npm run test:all` and `npm run build` pass locally.
