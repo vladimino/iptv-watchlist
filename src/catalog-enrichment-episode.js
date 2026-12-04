@@ -135,8 +135,10 @@ export function episodeObservedGeneration(returned){
  return Number.isInteger(returned)?returned:null;
 }
 // Takes a free or expired lease. The following read is what a D1 batch returns: changes() is 1 only when this statement allocated the generation.
-export const EPISODE_ACQUIRE_SQL="UPDATE projection_run SET lease_id=?, lease_until=?, started_at=?, attempt_gen=COALESCE(attempt_gen,0)+1 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL AND (lease_id IS NULL OR lease_until<=?)";
-export const EPISODE_ACQUIRE_READ="SELECT changes() AS changed, attempt_gen, reporting_baseline_gen AS baseline FROM projection_run WHERE projection='catalog_enrichment'";
+// ONE statement takes a free or expired lease on a PRESENT schema and, in the same statement, allocates a generation only when the baseline and the close are set (the gate is on). With the gate off it takes the lease and
+// allocates nothing, so no new incarnation of an active gate can start untracked, and the read-back is the atomic evidence of which case it was.
+export const EPISODE_ACQUIRE_SQL="UPDATE projection_run SET lease_id=?, lease_until=?, started_at=?, attempt_gen=CASE WHEN reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL THEN COALESCE(attempt_gen,0)+1 ELSE attempt_gen END WHERE projection='catalog_enrichment' AND (lease_id IS NULL OR lease_until<=?)";
+export const EPISODE_ACQUIRE_READ="SELECT changes() AS changed, attempt_gen, reporting_baseline_gen AS baseline, last_closed_gen AS closed FROM projection_run WHERE projection='catalog_enrichment'";
 export function episodeAcquireBatch(leaseId,until,now){
  return [[EPISODE_ACQUIRE_SQL,[leaseId,until,now,now]],[EPISODE_ACQUIRE_READ,[]]];
 }
@@ -184,45 +186,34 @@ export async function episodeAdmission(env){
 // The gate-aware acquire. -> {acquired:true, leaseId, until, gen} (gen is the generation this statement allocated, or null: a read-back that only finds our reused lease id is the same incarnation, and a lost reply is not guessed)
 // or {acquired:false}. It throws only when the read-back itself fails, as `acquireLease` does.
 export async function acquireEpisodeLease(env,{leaseId,now,ttlMs=300000}){
- const until=new Date(Date.parse(now)+ttlMs).toISOString();
- let gen=null;
- try{
-  const out=await env.DB.batch(episodeAcquireBatch(leaseId,until,now).map(([sql,params])=>env.DB.prepare(sql).bind(...params)));
-  const read=out?.[1]?.results?.[0];
-  if(Number(read?.changed)===1)gen=episodeObservedGeneration(Number(read.attempt_gen));
- }catch{gen=null;}
- const row=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
- return row?.lease_id===leaseId?{acquired:true,leaseId,until:row.lease_until,gen}:{acquired:false,gen:null};
+ const got=await resolveEpisodeAdmission(env,{leaseId,now,ttlMs});
+ return got.mode==='gate'||got.mode==='off'?{acquired:got.acquired===true,leaseId:got.leaseId,until:got.until,gen:got.mode==='gate'?got.gen:null}:{acquired:false,gen:null};
 }
-// The admission of ONE drain, resolved against atomic evidence (ADR 0233). -> {mode:'legacy'} | {mode:'unresolved'} | {mode:'gate', acquired, leaseId?, until?, gen}
-//  - `legacy`: the schema is proven absent (the probe, or a missing column on the lease row) or the baseline is proven NULL (the gate is off). The caller takes the plain lease and the per-tick path.
-//  - `gate`: the baseline is a proven integer, from the acquire statement's own read or from the lease row. This function took (or failed to take) the lease; `gen` is the generation the statement allocated, null for a lost reply.
-//  - `unresolved`: the probe and every read of the lease row failed. Nothing is guessed: the caller still takes the plain lease so canonical effects continue, freezes no tick identity and emits nothing.
-// The acquire statement is itself the evidence: it allocates a generation only when the baseline is non-NULL, so a read-back that shows no change and a NULL baseline proves the gate is off.
+// The admission of ONE drain, resolved against atomic evidence (ADR 0233). -> {mode:'legacy'} | {mode:'unresolved'} | {mode:'gate'|'off', acquired, leaseId, until, gen}
+//  - `legacy`: the schema is PROVEN absent (the probe, or a missing episode column). The caller takes the plain lease and the per-tick path.
+//  - `gate` / `off`: a PRESENT schema. The gate-aware acquire took (or failed to take) the lease; `gen` is the generation its statement allocated (gate only, null for a reused lease id or a lost reply, which stays a missing note).
+//    `off` is a proven NULL baseline: the same statement took the lease without allocating, and the run keeps the per-tick path.
+//  - `unresolved`: neither the acquire nor any read of the lease row could tell. The caller must NOT start effects (an active gate would get an untracked incarnation): it takes the existing error backoff.
 export async function resolveEpisodeAdmission(env,{leaseId,now,ttlMs=300000}){
- const probe=await episodeAdmission(env);
- if(probe==='legacy')return {mode:'legacy'};
+ if(await readEpisodeVerdict(env)==='legacy')return {mode:'legacy'};
  const until=new Date(Date.parse(now)+ttlMs).toISOString();
- let read=null,batchOk=false;
+ let read=null,missingColumn=false;
  try{
   const out=await env.DB.batch(episodeAcquireBatch(leaseId,until,now).map(([sql,params])=>env.DB.prepare(sql).bind(...params)));
-  read=out?.[1]?.results?.[0]||null;batchOk=!!read;
- }catch{batchOk=false;}
- if(batchOk&&Number(read.changed)===1){
-  const row=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
-  return {mode:'gate',acquired:row?.lease_id===leaseId,leaseId,until:row?.lease_until,gen:episodeObservedGeneration(Number(read.attempt_gen))};
- }
- let baseline=batchOk?(Number.isInteger(read.baseline)?read.baseline:null):undefined,lease=null,missingColumn=false;
- if(baseline===undefined){
-  try{lease=await env.DB.prepare("SELECT lease_id,lease_until,reporting_baseline_gen AS baseline FROM projection_run WHERE projection='catalog_enrichment'").first();baseline=lease&&Number.isInteger(lease.baseline)?lease.baseline:null;}
-  catch(error){missingColumn=/no such column/i.test(String(error?.message||error));baseline=undefined;}
- }
+  read=out?.[1]?.results?.[0]||null;
+ }catch(error){read=null;missingColumn=/no such column/i.test(String(error?.message||error));}
  if(missingColumn)return {mode:'legacy'};
- if(baseline===null)return {mode:'legacy'};
- if(baseline===undefined)return {mode:'unresolved'};
- // a proven baseline: the gate is on, the lease is held by us (a lost reply, generation unknown) or by another holder
- const row=lease||await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
- return {mode:'gate',acquired:row?.lease_id===leaseId,leaseId,until:row?.lease_until,gen:null};
+ let row=null;
+ if(!read){
+  try{row=await env.DB.prepare("SELECT lease_id,lease_until,attempt_gen,reporting_baseline_gen AS baseline,last_closed_gen AS closed FROM projection_run WHERE projection='catalog_enrichment'").first();}
+  catch(error){return /no such column/i.test(String(error?.message||error))?{mode:'legacy'}:{mode:'unresolved'};}
+  if(!row)return {mode:'legacy'}; // no lease row yet: nothing the gate could be counting, the plain acquire creates it
+ }
+ const view=read||row;
+ const active=Number.isInteger(view.baseline)&&Number.isInteger(view.closed);
+ const holder=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
+ const acquired=holder?.lease_id===leaseId;
+ return {mode:active?'gate':'off',acquired,leaseId,until:holder?.lease_until,gen:read&&Number(read.changed)===1&&active?episodeObservedGeneration(Number(read.attempt_gen)):null};
 }
 export async function readEpisodeState(env){
  try{

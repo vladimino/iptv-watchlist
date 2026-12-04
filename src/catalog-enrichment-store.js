@@ -240,12 +240,14 @@ async function memberPredicate(handle){
  return row?" AND emission IS NULL":"";
 }
 async function deliveryAggregate(handle,exclusion=''){
+ const unknownMembers=exclusion===null;
+ if(unknownMembers)exclusion='';
  const base="SELECT COUNT(*) AS n,MIN(finished_at) AS oldest";
  // a `member` tick (ADR 0233) is never a user event, so it is not an undelivered terminal run; this is the single aggregate, the member exclusion is one more predicate in the same pass
  const where=" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL"+exclusion;
  let withMode=false;
  try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
- if(withMode){
+ if(withMode&&!unknownMembers){
   try{
    const row=await one(handle,base+",COUNT(CASE WHEN pub_mode=2 THEN 1 END) AS pub_n,MIN(CASE WHEN pub_mode=2 THEN finished_at END) AS pub_oldest"+where,[]);
    const count=countOf(row?.pub_n);
@@ -264,7 +266,7 @@ export async function readMonitorFacts(env,{now}){
  try{control=await first('SELECT state,generation FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {configured:false,reason:'schema_missing'};throw failed('film_person_unavailable',error);}
  if(!control)return {configured:false,reason:'no_control'};
- let members='';try{members=await memberPredicate(handle);}catch{members='';} // a failed metadata lookup keeps the existing count (conservative: member ticks are then counted) and never fails the domain stream
+ let members=null;try{members=await memberPredicate(handle);}catch{members=null;} // a failed metadata lookup keeps the existing domain count and never fails the stream; the publication subset is then UNKNOWN (omitted), not a count that may include member rows
  const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
   first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),

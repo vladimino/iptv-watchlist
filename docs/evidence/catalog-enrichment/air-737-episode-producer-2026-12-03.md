@@ -41,3 +41,9 @@ Tested tree: the rework commit that follows 53028d4 on this branch (the exact SH
 - A complete schema with the gate OFF and a transient probe error resolves to legacy from the acquire statement's own read (NULL baseline): the tick keeps the NULL identity and its per-tick event is delivered. An ACTIVE gate with a probe error and a failed member insert creates no tick (no NULL fallback) and continues the effects; every read failing is `unresolved`: no tick, no event, effects continue.
 - Interleavings: the stopped seal statement refuses to close across a stored witness; a transition computed before a witness landed is refused for a generation above the cutoff and minted into its own interval; a witness bound to a stale run-record text seals nothing; a note whose transition batch never ran gets its transition in the close batch, before the final.
 - Still not shown: bounded and fair delivery reachability for BOTH modes (the review asks for an indexed pending state on the report carrier, coordinated with AIR-770 before any schema is chosen); the rebase onto the AIR-770 chain; exact-HEAD CI for the final tree.
+
+## Third review rework (4 Dec 2026)
+
+- An unresolved admission (probe, acquire and lease read all failing) on an ACTIVE schema starts no effect: the drain takes the existing error backoff, `attempt_gen` does not move, no tick or event is written; the recovery run is the first counted incarnation and the final counts exactly the tracked effects.
+- A present schema with the baseline OFF takes the same gate-aware acquire (lease taken, no generation, legacy per-tick path); the owner's baseline makes the next acquire a counted one (generation 1).
+- A failed member-metadata lookup keeps the Monitor domain verdict, leaves the publication subset unknown and fails delivery closed.

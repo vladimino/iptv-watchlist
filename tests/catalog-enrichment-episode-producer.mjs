@@ -158,7 +158,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  assert.equal((await Episode.acquireEpisodeLease(w.env,{leaseId:'lease-c',now:clock()})).gen,3);
  // a lost reply: the statement committed, the reply did not arrive. The lease is ours, the generation moved, and no generation is guessed.
  release(w.file);
- dbFaults.lost=/attempt_gen=COALESCE/;
+ dbFaults.lost=/attempt_gen=CASE/;
  const lost=await Episode.acquireEpisodeLease(w.env,{leaseId:'lease-d',now:clock()});
  assert.deepEqual([lost.acquired,lost.gen],[true,null]);assert.equal(lease(w.file).attempt_gen,4,'the generation moved');
  release(w.file);
@@ -582,11 +582,11 @@ const downProbe=(w,{probe=true,acquire=false,leaseRead=false,memberInsert=false}
  return {...w.env,DB:Object.assign(Object.create(base),{
   prepare(sql){
    if(probe&&/schema_contract/.test(sql)&&/AS reserved/.test(sql))throw new Error('probe down');
-   if(leaseRead&&/SELECT lease_id,lease_until,reporting_baseline_gen/.test(sql))throw new Error('lease read down');
+   if(leaseRead&&/lease_id,lease_until,attempt_gen,reporting_baseline_gen/.test(sql))throw new Error('lease read down');
    if(memberInsert&&/INSERT INTO catalog_enrichment_tick/.test(sql)&&/emission/.test(sql))throw new Error('member insert down');
    return base.prepare(sql);
   },
-  async batch(list){if(acquire&&list.some(item=>/attempt_gen=COALESCE/.test(item.text||'')))throw new Error('acquire down');return base.batch(list);},
+  async batch(list){if(acquire&&list.some(item=>/attempt_gen=CASE/.test(item.text||'')))throw new Error('acquire down');return base.batch(list);},
  })};
 };
 for(const [name,from] of [['v56',template56],['v57',template57]]){
@@ -621,11 +621,41 @@ for(const [name,from] of [['v56',template56],['v57',template57]]){
  assert.equal((await S.deliverTicks(w.env,{nowMs:Date.parse(T)+3600000*3})).delivered,0);
 }
 {
- // every read fails (probe, acquire batch, lease read): unresolved. The plain lease keeps the effects running; no identity is frozen and nothing is emitted
+ // every read fails (probe, acquire batch, lease read) on an ACTIVE schema: no effect starts untracked. The drain takes the existing error backoff, the generation does not move, and the next run (recovery) is counted in the final
  const w=world({films:2});
  const out=await D.drain(downProbe(w,{acquire:true,leaseRead:true}),{runId:'run-unresolved',clock,tools:{},fetchImpl:upstream()});
- assert.equal(out.admission,'unresolved');assert.equal(out.counts.units>0,true);
+ assert.equal(out.stop,'error_backoff');assert.equal(out.admission,'unresolved');
+ assert.equal(out.counts.units,0,'no effect started');
+ assert.equal(lease(w.file).attempt_gen,null,'the generation did not move');
  assert.equal(ticks(w.file).length,0);assert.equal(events(w).length,0);
+ const rec=await D.drain(w.env,{runId:'run-recovered',clock,tools:{},fetchImpl:upstream()});
+ assert.equal(rec.counts.units>0,true);assert.equal(lease(w.file).attempt_gen,1,'recovery is the first counted incarnation');
+ release(w.file);
+ await boundary(w,1);
+ assert.equal(JSON.parse(final(w)[0].counts_json).units,rec.counts.units,'the final counts exactly the tracked effects');
+}
+{
+ // a PRESENT schema with the baseline OFF takes the gate-aware acquire: the lease is taken, no generation is allocated, the per-tick path stays; the owner's baseline later makes the very next acquire a counted one
+ const w=world({films:1,gate:false});
+ sqlite(w.file,"INSERT INTO projection_run (projection,reporting_baseline_gen,last_closed_gen) VALUES ('catalog_enrichment',NULL,NULL) ON CONFLICT(projection) DO NOTHING");
+ const off=await Episode.resolveEpisodeAdmission(w.env,{leaseId:'lease-off-1',now:clock()});
+ assert.deepEqual([off.mode,off.acquired,off.gen],['off',true,null]);
+ release(w.file);
+ sqlite(w.file,"UPDATE projection_run SET reporting_baseline_gen=0,last_closed_gen=0 WHERE projection='catalog_enrichment'");
+ const on=await Episode.resolveEpisodeAdmission(w.env,{leaseId:'lease-on-1',now:clock()});
+ assert.deepEqual([on.mode,on.acquired,on.gen],['gate',true,1]);
+}
+{
+ // a failed member-metadata lookup: the Monitor keeps its domain verdict and the publication subset is UNKNOWN (never a known count that includes member rows); delivery fails closed
+ const w=world({films:2});
+ await D.drain(w.env,{runId:'run-meta',clock,tools:{},fetchImpl:upstream()});
+ const base=w.env.DB;
+ const env={...w.env,DB:Object.assign(Object.create(base),{prepare(sql){if(/pragma_table_info\('catalog_enrichment_tick'\) WHERE name='emission'/.test(sql))throw new Error('metadata down');return base.prepare(sql);}})};
+ const facts=await S.readMonitorFacts(env,{now:Date.parse(T)+60000});
+ assert.equal(facts.configured,true,'the domain verdict is preserved');
+ assert.equal(facts.delivery?.publication??null,null,'the publication subset is unknown, not a known count');
+ let threw=false;try{await S.deliverTicks(env,{nowMs:Date.parse(T)+3600000*3});}catch{threw=true;}
+ assert.equal(threw,true,'delivery fails closed');assert.equal(events(w).length,0);
 }
 
 // ======== 17. interleavings: the SQL itself refuses a close or a transition across a witness; the witness is bound to the record text ========
