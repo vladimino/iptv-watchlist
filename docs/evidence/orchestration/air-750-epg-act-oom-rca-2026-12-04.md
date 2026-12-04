@@ -31,8 +31,34 @@ Every killed `act` was retried by the platform and the retry finished within abo
 - The cause of the 1 Dec `seal_queue` kill. The last markers show `seal_queue` finishing, so the work after it (for example the step result or a concurrent Discovery projection read in the same isolate: a `discovery_catalog_read` line appears at 16:09:05); the code was not traced further is the unmeasured gap.
 - Whether the clean 3 Dec run reflects a change or only variance. The 4 Dec window returned no kill, but it was not confirmed that the run had already happened when queried.
 
+## Update: offline profile and a shared-isolate lead
+
+**Production `epg_input_scan` summary lines** (same telemetry): the scan itself completes at the same catalog size on other days, so the catalog size alone does not kill it.
+
+| Day | Step | Scan wall time | films / discovery / catalog | Outcome |
+| --- | --- | --- | --- | --- |
+| 29 Nov | `act-1` | 4.3 s | 305 / 13,714 / 13,092 | completed |
+| 2 Dec | `act-3` (retry path after the `act-1` kill) | 11.6 s | 308 / 13,917 / 13,467 | completed |
+| 3 Dec | `act-1` | 20.3 s | 305 / 13,835 / 13,583 | completed |
+
+**Offline profile** (`scripts/epg-input-scan-profile.mjs`, Node, built bundle, synthetic 13,500-film catalog document of 8.1 MB, 396 watchlist films, chunked XMLTV stream, production feed size not measured): parsing the catalog document adds about 21 MB of heap, the catalog-only list copy about -6 MB net (the parsed object is dropped), `scanEPG` retains about 39 MB at 150,000 programmes and 62 MB at 400,000 programmes after GC (peak heap plus external 214 MB and 342 MB, a Node figure that includes the built bundle and is **not** the workerd limit). Retained memory grows with the number of programmes. This ranks stages; it does not reproduce a kill, and it does not say the scan is what was killed.
+
+**The kills coincide with the hourly cron invocation in the same isolate.** Workers Observability reports one invocation per trigger with its outcome:
+
+| Day (UTC) | `0 * * * *` cron invocation | `epg_*` Workflow invocation |
+| --- | --- | --- |
+| 29 Nov | 16:00:50, 7.9 s CPU, `ok` | 16:02:32, `ok` |
+| 30 Nov | 16:01:22.215, 2.3 s CPU, `exceededMemory` | 16:01:22.913, `exceededMemory` |
+| 2 Dec | 16:01:20.516, 1.8 s CPU, `exceededMemory` | 16:01:20.563, `exceededMemory` |
+| 3 Dec | 16:00:31, 0.4 s CPU, `ok` | 16:02:16, `ok` |
+| 1 Dec | none in 16:08-16:11 (the `1-59/2` fast cron at 16:09:31 was `ok`, 11 ms) | 16:09:37.8, `exceededMemory` |
+
+Per `scheduled()` in `src/worker.js`, the hourly cron runs `reconcileDiscoveryWorkflow`, `EpgOrchestration.ensure` (which creates the daily EPG Workflow), `Monitor.run` and `reconcilePredictionOrdering` in parallel under `waitUntil`, in the same isolate as the Workflow's first `act` steps. The platform limit is per isolate, so a kill takes the cron invocation and the Workflow callback together. On 30 Nov and 2 Dec both died within 50-700 ms of each other; on the days both finished they were `ok`. 1 Dec has no cron overlap in the window (a `discovery_catalog_read` line appears at 16:09:05, so a Discovery step may have been a co-tenant; not traced).
+
+This is a **correlation**: the telemetry does not say which of the co-resident tasks (the XMLTV scan, or the cron's Discovery reconcile, Monitor or prediction-ordering work) allocated the memory that crossed the limit. The cron-side hypothesis is at least as likely as the EPG-side one.
+
 ## Next step (needs no production run)
 
-A bounded offline reproduction of `epg_input_scan` at the production footprint (catalog cache document size, watchlist size and XMLTV body size still to be read from existing telemetry or evidence) under local workerd, measuring the live set before and after the cache parse, to confirm or reject finding 4. A fix, if the mechanism is confirmed, stays within the card (stream or drop the whole-document cache parse); a material architectural change goes to the owner first.
+Measure the cron side offline the same way (`reconcileDiscoveryWorkflow`, `Monitor.run`, `reconcilePredictionOrdering` at production footprint), then the two together in one process, to see which component dominates the combined live set. If the combined set is the mechanism, the fix is a scheduling or footprint change, which may be a material choice (for example not running the hourly work concurrently with the first EPG `act` steps) and goes to the owner before implementation.
 
 Documentation impact: this evidence record and the [evidence index](../README.md); no runtime, API, storage, scheduler or architecture change.
