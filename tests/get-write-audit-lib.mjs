@@ -7,6 +7,7 @@
 //   background `waitUntil` calls; dispatches `DiscoveryContinuation` fetches; workflows `create()` calls on the three Workflow bindings
 // Nothing here calls Cloudflare, TMDB or production. A scenario is a pair (database file, R2 snapshot) built once and copied for every request, so one probe
 // never sees what the previous one wrote and a repeat of the same GET is a separate, equal probe.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -128,13 +129,14 @@ function r2Published(map){
 }
 
 let scenarioCount=0;
-export async function buildScenario(name){
+// AIR-770: `{hold:true}` builds the historical chain with the on-hold Watchlist handoff/ack and repair files (tests of those dormant features only).
+export async function buildScenario(name,{hold=false}={}){
  const spec=SCENARIOS[name];if(!spec)throw new Error('unknown scenario '+name);
  const dir=path.join(root,'s'+(scenarioCount++));fs.mkdirSync(dir);
  const dbFile=path.join(dir,'template.sqlite'),snapshot=new Map();
  const seeded=new Map();spec.seed(seeded);
  const db=d1Standin(dbFile);
- for(const migration of migrations)db.sql(fs.readFileSync('migrations/'+migration,'utf8'));
+ for(const migration of hold?holdNames():migrations)db.sql(hold?holdRead(migration):fs.readFileSync('migrations/'+migration,'utf8'));
  // ADR 0162: a ratings marker that is not d1/open is refused. These scenarios audit the published EPG, Discovery and owner-review reads,
  // so the ratings domain is not installed (its local stand-in: no tables, RATINGS_DB_REQUIRED unset) and keeps the R2 view index.
  db.sql('DROP TABLE ratings_view;DROP TABLE ratings_document;DROP TABLE ratings_domain_cas;DROP TABLE ratings_domain_authority;');
