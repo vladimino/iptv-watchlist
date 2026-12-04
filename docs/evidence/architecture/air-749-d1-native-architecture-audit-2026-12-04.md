@@ -1,6 +1,6 @@
 # AIR-749: end-to-end D1-native architecture audit (actual behavior)
 
-[AIR-749](https://trello.com/c/CUd1OuQ0) · 4 December 2026 · pinned to `main` at `e91c8b8093a9c722b058cf09649a47fbf0ed5da2`. Revision 3, after the re-review of revision 2 (HEAD `35fc8b6`). A dated delta at `main` `e7db7d0` is in section 12; the pinned rows are unchanged.
+[AIR-749](https://trello.com/c/CUd1OuQ0) · 4 December 2026 · pinned to `main` at `e91c8b8093a9c722b058cf09649a47fbf0ed5da2`. Revision 4, after the re-reviews of revision 2 (HEAD `35fc8b6`) and the Events blocker of 10:34 UTC. A dated delta at `main` `e7db7d0` is in section 12; the pinned rows are unchanged.
 
 This report is **historical evidence for the pinned commit**. It is offline code inspection. No production system, database, bucket, flag, Task or Access setting was read or changed. Every statement about *current* production state is copied from repository documents or is marked "live state unobserved"; none is a live readback.
 
@@ -33,6 +33,7 @@ What is traced, where, and at which grade. Unobserved deployed state (markers, f
 | Film/Person read, search, permalink | `/api/programme`, `/api/watchlist`, `/api/catalog/*`, `/film/<id>`, home, Finds, Admin | 4, 5 | traced [V][S] |
 | Person | identity, credits, owner review, static dictionary | 4.2 | traced [S] (leads) |
 | Events, Letterboxd, Ratings, Started | publication, outbox, `ratings_document`, links, diary | 4.2 | traced [S] (leads) |
+| Events | producers, admission, publication index, payload/reference, carriers and outboxes, read, monitoring | 13, 14 | traced [V] by sub-audit; ADR comparison is analysis |
 | Watchlist | authority, publish, pending admission, effects, mirror, readers, operator | 4.5 | traced [V] by one sub-audit, anchors reproduced in part |
 | R2 and control families | all families named in the authority registry | 6, 6.3 | per-family inventory; existing dated proof reused where named |
 | Dead and shared tables | `projection_*`, `projector_window`, prediction queue | 6.1, 6.2 | traced [V][S] |
@@ -116,7 +117,7 @@ Verdict key: **CG** confirmed gap, **PR** probable risk, **IC** intentional cont
 | P3 | Owner review write: delete all rows, insert every entry, full R2 mirror PUT [R] | whole-set replace of a mutable overlay | owner-only | CG | **Migrate**; needs a design decision |
 | P4 | ADR 0236 canonical Person, normalized credits, enrichment | no table or code in `src` or `migrations` [S] | not delivered | IC | not capability |
 | P5 | Credit read without `LIMIT` in Catalog Enrichment [S] | per Film | conditional on control row | PR | bound with the Person stream |
-| E1 | `GET /api/events` order | R2 list in operation-time order; the D1 index (`0057`) is not applied [S] | code-reachable | CG (ordering) | Schema delivery is [AIR-719](https://trello.com/c/ig75hudd) ("В процессе"), chronology activation and acceptance is [AIR-720](https://trello.com/c/yO6f8omz) ("Нужно сделать"). AIR-770 only reorders the migration chain; it does not own the Events business outcome |
+| E1 | Events storage, publication and delivery | not a chronology-only issue: section 13 traces the producers, the cross-store split and the carrier outboxes; the D1 index (`0057`) is not applied | code-reachable (legacy) and delivered-but-inert (new mode) | section 13 | **Open architectural question, not Retain**; AIR-719 is the schema step and AIR-720 the chronology activation, neither of which decides whether R2 payloads are necessary |
 | E2 | non-watchlist event write is a replace, not create-only ([`src/worker.js:1143`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1143)) [S] | | code-reachable | PR | fold into the Events stream |
 | L1–L3 | `ratings_document` whole-document read/CAS; `links.json` decoded for one alias; a link index beside `film_external_id` [S] | up to 60 000-byte parts, full rewrite per mutation | conditional on markers `d1`/`open` | CG vs target | **Material direction**: Concept Review under AIR-771; not an atomic item |
 | L6, L7, L9 | diary history rewrite, `ratings_view` overlay scan (ceiling 20 000), rated-candidates document CAS [S] | | conditional | CG / PR | same Concept Review |
@@ -191,8 +192,8 @@ Rule applied (AGENTS.md): D1 is the authority for current structured domain fact
 | `admin/actions/catalog_policy_exclude/*` | duplicate receipt after the D1 commit | `discovery-recovery.js` ≈`:925` | code-reachable | **Retire** or demote to evidence (D1 holds the authoritative receipt) |
 | `admin/actions/letterboxd_archive_apply/*`, `letterboxd_identity_retry/*` | mutable CAS, no D1 authority | `admin/letterboxd-archive-apply.js:82-88` | owner-triggered | **Migrate to D1** (same shape as the discovery intents) |
 | `epg/discovery-resolution.json` | at `d1` rows in `discovery_decision(_history)`; R2 object frozen | routed at `worker.js:29-43`, `discovery-authority.js:353` | R2 arm local/test only | **Already D1**; retire the object and the recovery arm |
-| `events/items/*` | append-only with a mutable subset (watchlist events rewritten, `worker.js:1155-1169`, `:1076-1090`) | `worker.js:1220`, `enrichment.js:667` | code-reachable | **Retain as immutable payload for history**, indexed by D1 once `0057` lands; owner decision whether legacy watchlist rewrites freeze |
-| `events/pub/<id>.json` | immutable payload with a bounded CAS replace | `event-publication.js:175-189` | conditional on `EVENTS_PUBLICATION`; `0057` not applied | **Retain** (target-consistent shape) |
+| `events/items/*` | append-only archive plus live legacy writers (watchlist events rewritten by CAS) | `worker.js:1220`, `enrichment.js:667` | code-reachable | **Historical data versus live writers is split in section 13.5**: the archive is evidence; new legacy writes are a migration residue with an exit condition, not an invariant |
+| `events/pub/<id>.json` | payload of the new-mode design (ADR 0230); mutable by etag CAS in practice, not immutable | `event-publication.js:175-189` | delivered-but-inert: `EVENTS_PUBLICATION` off by default and `0057` not applied | **Challenged, not retained by default** (section 13.4). ADR 0230 settles order and uniqueness, not a need for R2 payloads; the owner direction to keep R2 is the only recorded reason |
 | `events/bootstrap.json` | mutable one-shot marker | `worker.js:1230-1238` | owner POST | **Migrate to D1** or retire with the endpoint |
 | `ui/filter-presets.json` R2 arm | mutable CAS | `filter-presets.js:81-92` | conditional on marker `legacy`/`r2`; docs claim `d1`/`open`; live state unobserved | **Already D1**; retire the arm after a marker proof |
 | `letterboxd/imports/*` | mutable CAS at `r2`; D1 `ratings_document` at `d1` | `letterboxd-facts.js`, `letterboxd-rated-candidates.js` | conditional on marker; live state unobserved | **Already D1 when `d1`**; retire the R2 arm after a marker proof; `registry.json` is a droppable projection. Note `ratings_document` stores whole JSON documents in D1 (L1–L3) |
@@ -250,7 +251,7 @@ Not covered here: `ratings_view` watchlist-fact writers, the `runtime_coordinati
 
 ## 7. Verdict on global-catalog readiness
 
-**Not demonstrated ready.** Established: the Film identity read and the canonical title overlay are targeted and fenced; no competing live R2 *Film or Person fact* authority was found in the healthy paths; D1 is routed for the migrated domains. Not established, with the gaps stated above: canonical Film as the single input to Predictions (F1); a search over all canonical Films (none exists, section 5); universal lifecycle coverage (each process enumerates a narrower set, section 5); and Person identity (ADR 0236 not delivered). The mutable document authorities in Ratings/Letterboxd (L1–L3) and the whole-document and whole-scan reads (F1, F3, F6) would be inherited by a global catalog unless addressed. Production cardinalities and the live marker, flag and control-row state were not observed. This is an input to the owner's decision, not a gate on other work.
+**Not demonstrated ready.** Established: the Film identity read and the canonical title overlay are targeted and fenced; no competing live R2 *Film or Person fact* authority was found in the healthy paths; D1 is routed for the migrated domains. Not established, with the gaps stated above: canonical Film as the single input to Predictions (F1); a search over all canonical Films (none exists, section 5); universal lifecycle coverage (each process enumerates a narrower set, section 5); Person identity (ADR 0236 not delivered); and Events, whose storage and delivery split (D1 index, R2 payload, six carrier outboxes) is an open architectural question rather than a conforming retain (section 13). The mutable document authorities in Ratings/Letterboxd (L1–L3) and the whole-document and whole-scan reads (F1, F3, F6) would be inherited by a global catalog unless addressed. Production cardinalities and the live marker, flag and control-row state were not observed. This is an input to the owner's decision, not a gate on other work.
 
 ## 8. Remediation, priority and the actual roadmap
 
@@ -264,7 +265,7 @@ No card is registered or changed here. The mapping uses the live Trello state re
 | F6 `/film/tmdb_<n>` status | none found | requires an approved ownership contract first (section 4.4) | **ownership decision**, then code |
 | P1–P3 Person authorities, owner-review whole-set replace | ADR 0236 and the Person stream (AIR-752–767, independent of the Freeze) | owner-review bounded keyed read/write only if the Person stream does not subsume it (check) | design under ADR 0236 |
 | L1–L9 Ratings/Letterboxd documents | AIR-624 is a different scope (ledger veto/revocation, Freeze); AIR-697/711/624 keep their RETAIN dispositions | one Concept Review under AIR-771 | **material direction** |
-| E1 Events order | [AIR-719](https://trello.com/c/ig75hudd) (`0057` schema, "В процессе"), [AIR-720](https://trello.com/c/yO6f8omz) (chronology activation, "Нужно сделать"); AIR-770 reorders the migration chain; Events stays independent | none | already planned |
+| E1 Events storage and delivery | [AIR-719](https://trello.com/c/ig75hudd) (`0057` schema), [AIR-720](https://trello.com/c/yO6f8omz) (chronology activation), AIR-737/738 (episode report and carriers, held with AIR-770), ADR 0230/0233 | the question whether the split is necessary, and the carrier-outbox cost it brings (section 13.4); these cards deliver or hold the current contract and do not answer it | **material architecture decision** (owner), then ADR amendment or supersession; not decided here |
 | Universal lifecycle (Predictions rated-only class; Catalog Enrichment c3b/discovery emitters) | AIR-769 (Universal Catalog Enrichment ADR, Freeze), AIR-768 | none | Owner direction is recorded ([AGENTS.md](../../../AGENTS.md), AIR-771): all applicable lifecycle independent of origin and membership. The open items are the implementation contract and the explicit, legitimate exclusions |
 | Global search | none found | the collection is already decided (every known Film by canonical, original or alternative title and supported ids, one result per Film, a permanent detail page); a card needs the read contract and index design | design and implementation, not an owner choice of collection |
 | R2 families of section 6 | none found as a group | candidate atomic items: `monitor/state.json`, poster weekly/negatives, discovery fault spool, archive pointer, letterboxd admin-action receipts, `uncertain.json` writer; each needs its own design or owner decision | mixed; several are control-state migrations that need AIR-771 first |
@@ -285,6 +286,8 @@ The review also asked to revisit the existing Freeze dispositions (AIR-697, AIR-
 ## 10. Exclusions and unknowns
 
 *Offline paths not traced (a coverage limit, distinct from unobserved deployed state):* the `prediction_complete` handler body, recovery overlay internals, `prediction_batch_start` lease acquisition, the MCP tool-to-`batchSubmitItem` wiring and `prediction-diagnostics` route gating; Producer driver, fence and chain internals; the Catalog Enrichment admin settings route and `catalog-enrichment-bootstrap`; `canonical-producer-workflow.js` beyond the entry gates; `letterboxd-archive-apply.js` outside cited ranges, `LetterboxdFacts.recordOwnerWatchedMark`; the writers of `ratings_view` watchlist facts, the slot-outbox writer, `watchlist-composition.js` and `letterboxd-sync-admission.js` internals; whether `pipeline status` reaches `discovery.js:2496` (inferred); whether a Discovery admission row of a retired TMDB id is excluded by `readFilmAdmission` or only by the canonical fallback; whether any non-test caller builds a UI from `report.catalogFilms` outside `public/app.js`.
+
+*Events paths not traced:* where the schema probe gates `admitJournalEvent`, Catalog Enrichment tick delivery, Letterboxd slot close and delivery, started-mark writers, `enrichment.js:667` in full. Payload sizes and counts are unmeasured.
 
 *Deployed state unobserved (no live read was authorized):* deployed revision; markers (Film/Person, Discovery, published EPG, prediction, ratings, Letterboxd admission, filter preset, started, watchlist); `EVENTS_PUBLICATION`, `MONITOR`; `catalog_enrichment_control.state`, scope rows, cutoff and c3a bootstrap; identity-writer control rows; whether migrations 0048 and 0050 are applied; which Scheduled Tasks call `prediction_batch_start`; whether `projector_window` was ever non-idle; production counts for `discovery_admission`, `owner_review_entry`, `started_mark`, `ratings_view`, `ratings_document`, `published_epg_document`, `metadata_cache`, and the size of the rated-only/not-on-watchlist/not-discovered Film class.
 
@@ -315,3 +318,99 @@ Pinned rows stay as written. Commits since the pin that touch audited code: AIR-
 | `loadEpgSnapshot`, resolver whole path, admin discovery recovery, prediction diagnostics | no: whole | `worker.js:280`, `discovery.js:1495, 576, 2496`, `admin/discovery-recovery.js:69, 492`, `prediction-diagnostics.js:137` |
 
 **Effect on rows F3 and F11.** The unconditional whole-payload decode in F3 is now limited to the unprojected callers above; the Discovery resolver's paged chunk is projected, so the chunk-level cost documented by AIR-746 is a delivered stabilization, not an open gap. F3 remains a candidate gap for the unprojected callers, especially one-film lookups (`watched`). F11's whole-document resolver path (`discovery.js:1495`) is still whole. This delta does not change any disposition and does not claim production acceptance (AIR-746 itself states acceptance is not established).
+
+## 13. Events storage and delivery lifecycle
+
+*Offline trace at the baseline; class (a) code-reachable, (b) delivered-but-inert, (c) proposed and unmerged, (d) historical. Sub-audit reports read the cited lines; the ADR comparison is analysis and is labelled as such. No production payload size or count was read.*
+
+### 13.1 What exists, by class
+
+| Path | Class | Gate | Stores touched | Failure window |
+| --- | --- | --- | --- | --- |
+| watchlist events (EPG run), legacy key | a | none | R2 `events/items/*`, run record | CAS loop of 5 attempts then error ([`src/worker.js:1155-1170`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1155-L1170)); the run continuation retries |
+| epg, ratings (Letterboxd slot), discovery hour report | a | none | R2 `events/items/*`; D1 slot rows for ratings | single create-only put; slot row backoff |
+| canonical_producer, catalog_enrichment, prediction batch, catalog posters | a | none | D1 outbox rows (`canonical_producer_outcome`, `catalog_enrichment_tick`, `prediction_event_outbox`) or the R2 poster checkpoint; R2 payload | committed carrier row not yet delivered; each has its own drainer and cap |
+| Discovery `report_failed` notice | a | none | R2 payload, three R2 fault-ledger objects (`discovery-report-faults{,-v2,-v3}.json`) | notice put then ledger CAS can both fail: outcome `lost` is log-only ([`src/discovery-workflow.js:346-389`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/discovery-workflow.js#L346-L389)) |
+| `POST /api/events/bootstrap` | a | owner POST | R2 | guard `events/bootstrap.json` written last; replay-safe for create-only types |
+| `GET /api/events`, legacy | a | index absent | R2 `list` of `events/items/` at limit 20 ([`src/worker.js:1220`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1220)) | none; order is the R2 key order |
+| New-mode publication (all types) | b | `EVENTS_PUBLICATION` (off by default) and migration `0057` | R2 `events/pub/<id>.json`, then D1 `event_publication` row | payload put then row: an orphan payload with no standalone reconciler; recovery is the same writer repeating ([`src/event-publication.js:164-194`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/event-publication.js#L164-L194)) |
+| Merged feed, `head.seq`, `?after` | b | `0057` | D1 index plus R2 | D1 failure is a 503, never a legacy fallback |
+| Episode events, carriers `0058-0061` | b / c | not applied; AIR-737/738 held | D1 | n/a |
+| AIR-737 / PR #1228 episode producer and outbox | c | unmerged, review HOLD | D1 immutable report row, R2 payload, publication index in new mode | see 13.4 |
+| Frozen `discovery-report-faults` v1/v2 tuples | d | n/a | R2 | kept for rollback compatibility |
+
+Findings from the trace:
+- **No D1 table holds an Event payload.** D1 holds carriers, outboxes and (if applied) the publication index; R2 is the authority for payload, key and references (ADR 0230 decision 1).
+- **Replacement is not uniform.** Watchlist events are merged by etag CAS (`mergeRemovalEvent`, [`src/worker.js:1057`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1057)); Discovery is create-only except the hour report replacing a `report_failed` notice or a `provisional` report ([`src/worker.js:1175-1195`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1175-L1195)); epg and ratings are create-only. ADR 0230 line 74 states payloads are replaced by CAS at the same stable key, so the payload is **not immutable in practice**.
+- **There is no global acknowledgement.** Delivery state is carrier-local (columns on D1 rows, `settleOutbox`, a ledger entry removed after a confirmed put). At least six carriers each have a retry and a drainer with its own cap (8 canonical producer rows per tick, 64 Discovery ledger puts per firing, 20 prediction outbox rows per drain, 8 poster entries).
+- **Bounded or starved paths:** `enrichRecentRemovalRatings` scans up to 100 R2 objects plus 100 index rows per ratings enrichment and swallows errors ([`src/worker.js:1069-1099`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1069-L1099)); canonical producer rows are never pruned and drain at 8 per tick (docs `events.md:240`); the Discovery `lost` outcome leaves no durable trace.
+- **Read:** title at read applies owner override, `reviewedTitle`, the report title map, then the stored title ([`src/worker.js:1024`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1024)); `presentRatingsEvents` fills missing titles from the LID-to-TMDB bridge, capped at 50, and does not use the canonical display-title resolver ([`src/worker.js:1199-1217`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1199-L1217)). This is a lifecycle gap against the canonical title policy (candidate; `enrichment.js:667` was not read).
+- **Lead, not confirmed:** `admitJournalEvent` ([`src/worker.js:1054`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/worker.js#L1054)) stamps `pub:2` when only the flag admits (`publicationAdmits`), whereas `admittedPubMode` also requires an active schema ([`src/event-publication.js:221-225`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/event-publication.js#L221-L225)). With the flag on and `0057` unapplied the two checks disagree; `finishPublication` then refuses with `event_publication_unavailable` when the indexer is absent. Reproduction: trace where the schema probe gates the watchlist freeze path. The flag is off by default, so this is a guard-order question, not a deployed defect.
+- **Monitoring:** Event delivery is only a read-only "visibility fact" ([`src/event-publication.js:520`](https://github.com/vladimino/iptv-watchlist/blob/e91c8b8093a9c722b058cf09649a47fbf0ed5da2/src/event-publication.js#L520)); `monitor.js` states no alert reads it. Monitor alerts themselves are not Events: they live in the mutable `monitor/state.json` outbox (at-least-once, one pending alert per issue key).
+
+### 13.2 Cross-store windows and authorities
+
+At the baseline, existence of an Event is the R2 object (legacy) or the R2 object plus a D1 row (new mode), while ordering is R2 key order (legacy) or `seq` (new mode), and delivery state is carrier-local in D1 or R2. Three stores can disagree: an orphan payload without an index row; an index row whose payload is unreadable (the feed answers `event_payload_unreadable`); a committed carrier row whose R2 put was never made (delivered later by the drainer). Each window is repaired only by repeating the same writer; none has a standalone reconciler.
+
+### 13.3 ADR 0230's recorded rationale (facts)
+
+ADR 0230 solves **order and uniqueness**, not payload size. Its only text on a full D1 design is "Full move of the Events Log to D1. Not pursued: it changes payload and reference authority and is far larger than the problem; the owner's direction keeps R2 for payload and references" (ADR 0230 line 89; the same direction at lines 27 and 29). The alternatives it rejects (lines 86-88) are all R2-keyed variants. The ADR records no measured payload size and no size, streaming, cost or rollback reason for R2; the stable key `events/pub/<id>.json` has a reference-compatibility reason (a reference can name the object before it exists). Its own text says "No fault test has been run for this ADR; the analysis above is logical" (line 107) and lists D1 read consistency and the deep-page cost as unresolved (line 108). The cost of the split, per the ADR: six writers' key builders replaced by a shared function, a dual-key-family validator and reader, a mode carrier per record type (`pub: 2` or `pub_mode` columns), a Discovery hour-interval list, a two-stream merged cursor, a seq watermark, and an unproven residual where an old invocation can write a legacy twin.
+
+### 13.4 Challenge: D1-owned Event versus the split (analysis, not a decision)
+
+- **Work that follows from the split.** Every Event delivery must prove an external fact (an R2 object, or an index row), so "owed" is inferred by probing history rather than selected from an indexed pending state. The AIR-737 review measured both delivery queries as a full scan of the report table, and recorded that bounded selections are heuristics that cannot guarantee a middle or permanently refused row is reached; it calls this a contract gap. The dual publication modes, the `pub_mode` carriers, the receipt-table option and the anti-join over history all follow from proof living outside the row's database. **This counterexample is an unmerged, dormant proposal (PR #1228, HOLD, held with AIR-770 on AIR-738), not a deployed defect and not main.**
+- **Work that is genuine asynchronous delivery regardless of storage.** A retry and backoff state, once-per-episode transitions, a delivery marker, lost-reply recovery and any fan-out to Slack, email or Monitor consumers need an owed or acknowledged state. In a D1-owned Event these are ordinary indexed columns (for example a monotonic acknowledgement, a retry deadline, a partial index on pending rows); that is what option 1 of the AIR-737 review reintroduces in the report row.
+- **What a D1-owned Event could remove (to be proven, not assumed).** Atomic publication in one D1 transaction would remove the R2-then-D1 window and its orphan payloads, the dual-mode carriers, the two-stream cursor and the reference-before-payload requirement (a reference could be the Event `id`), and would make order, identity, occurrence and publication times and references one relational fact. It would not remove carriers whose obligation is to notify an external consumer.
+- **Facts that bear on feasibility.** The repository's D1 precedents chunk large JSON into rows (`published_epg_document` chunks of 1,000,000 bytes with a 90,000-byte statement cap, `prediction_queue` at 900,000 characters, `ratings_document` parts of 60,000 bytes) at the cost of staged protocols and whole-document replace semantics; the largest likely Event payloads (watchlist and ratings `details` arrays, Discovery hour reports) have no documented cap and no measured size. No concrete reason in the code or ADR requires a particular Event payload to be in R2.
+- **What is unknown, and the proof needed.**
+
+| Unknown | Proof needed |
+| --- | --- |
+| payload size distribution per type | measurement of `events/items/` and `events/pub/` object sizes from an authorized export; this is a research item that needs an owner-agreed brief |
+| whether any payload exceeds the statement and batch caps | the distribution against the caps above; if some do, a chunk-row design and its cost |
+| provider limits for bound parameters and row size, not documented in the repo | current provider documentation or a scratch probe |
+| whether payload mutability (etag CAS at a stable key) is real for every type | a writer inventory by type (the ADR's own unresolved item) |
+| whether reference-before-payload is needed in a D1-owned design | trace of `slotEventRef`, `stampWatchlistCompletion` and the `REMOVAL_EVENT_KEY` consumers |
+| archive handling of `events/items/` in a D1-owned design | count, size and per-reader inventory |
+| read cost: one indexed query versus up to 20 R2 gets per page, and the deep-page id filter | scratch benchmark on a database built from the real migrations |
+| how much of the AIR-737 reachability problem disappears without the split | query-plan comparison of a pending-state column with a partial index versus the probe design |
+| D1 read consistency for the toast watermark | the implementation proof the ADR lists |
+| recovery asymmetry: R2 payload loss versus D1 loss, backup and restore of D1-held payloads | documented backup path and an owner statement of the recovery requirement |
+
+Caution recorded: AIR-737's problem concerns the episode report as a carrier. It does not by itself show that the other Event types should move.
+
+### 13.5 `events/items/*` and the product invariants
+
+*Invariants to preserve (not their current implementation):* unique Event identity; occurrence versus publication chronology (an Event that becomes visible late is ordered by first visibility); historical content; stable references that can be issued before the payload exists or an equivalent; replacement rules per type; canonical display title at read; safe recovery after a crash at any point.
+
+| Item | Classification | Rationale and exit condition |
+| --- | --- | --- |
+| existing `events/items/*` archive | **Retain as historical evidence** until a D1-owned or indexed copy is proven | preserves content and references; the exit is a per-reader inventory and an owner decision on migrating or freezing |
+| new writes under the legacy key family | **Migrate / retire** | historical preservation does not justify new legacy writes; exit when the replacing publication path is active and `enrichRecentRemovalRatings`, `linkLegacyRemovalRefs` and the legacy list read no longer need the family for new Events |
+| watchlist-event CAS rewrites | **Simplify** | the only legacy type mutated after creation; exit with the writer inventory above |
+| per-carrier outboxes and the Discovery R2 fault ledgers | **Simplify / migrate** | keep genuine delivery state; the R2 ledger copies and their three formats are a split consequence, retire after the rollback window |
+| Event title at read | **Migrate** | adopt the canonical display-title resolver for Event rendering |
+
+### 13.6 Implications for ADRs and cards (evidence, not amendments)
+
+- **ADR 0230** is the current approved contract; this report does not amend it. It shows that the contract settles order and uniqueness while leaving "R2 payload" justified only by the recorded owner direction; the D1-owned alternative was compared only in one line. A change would need the explicit owner-approved amendment or supersession that AGENTS.md requires.
+- **ADR 0233 and AIR-737/738:** the immutable-row-plus-external-proof contract is the source of the missing indexed pending state; the three options in the AIR-737 review (amend the report row to carry monotonic acknowledgement state, an insert-only receipt table, or mode 2 only) are all consequences of the split and should be decided together with the Events direction, not as a workaround. AIR-738 is held with AIR-770; this report does not lift the hold.
+- **AIR-719/720:** they deliver the current contract; they do not answer whether the split is necessary and should not be read as covering the architecture problem.
+- **AIR-771 (PR #1234, Proposed ADR 0237):** it records ADR 0230 as "Retain" (disposition table line 185), "D1 index, R2 immutable payload" in the authority matrix (line 73), INV-11 "A historical Event payload is immutable ... time, order and uniqueness of an Event are owned by D1" (line 51), and lists the Event fork as already decided (Concept Review row, line 29). INV-11 conflicts with ADR 0230 line 74, where the payload is replaced by compare-and-swap. This report records for AIR-771 that **the Event storage question is not settled by evidence** and the target should not close it prematurely.
+
+## 14. Retained dispositions re-examined against the target
+
+Rule applied to every "Retain" in this report: neither an Accepted ADR, immutability, low volume nor an existing roadmap card is evidence of target conformance. A retain stands only where the family is (a) a justified immutable payload, archive, backup or large object, or (b) D1 holding structured facts or control state. The table lists dispositions that do not meet that test as stated, or that were stronger than the evidence.
+
+| Family or row | Earlier disposition | Revised | Why |
+| --- | --- | --- | --- |
+| `events/pub/<id>.json`, `events/items/*` | Retain | **Open**, section 13 | immutability is not the criterion; payloads are mutable by CAS; no size evidence |
+| `…/manifests/*`, `…/segments/*` (Discovery archive) | Retain | **Retain as archive, retention rule and size evidence unknown** | immutable archive is a valid class, but nothing here measures size or cost; keep, state what evidence would retire it |
+| `enrichment/batch-start/*` receipts | Owner decision | **Owner decision, with the idempotency alternative in D1** | an attempt fence is control state; R2 receipts are justified only if D1 idempotency is shown insufficient |
+| Prediction R2 bodies | Retain | **Retain only after the size/hash justification is stated** | bodies are immutable and hash-verified before the pointer moves, but small structured JSON also fits D1; R2 retention rests on the current ADR 0078/0162 design, not on a measured need |
+| `letterboxd/display-exclusion.json` | Retain (explicit exception) | **Exception, owner decision** | immutable owner artifact; D1 can hold it; keep only if the owner states a reason |
+| `epg/seal/*`, `epg/generations/*` copies | Retain | **Retain as archive; the whole-document D1 chunk store beside it is the larger question** | `published_epg_document` stores whole documents as chunk rows, the F1/F6 cost source |
+| Letterboxd `ratings_document` | Concept Review | **Unchanged: material direction** | whole JSON documents in D1 are a split-free but non-relational authority |
+| Cloudflare Workflows state | not a repo store | unchanged | platform-held, D1 keeps only the instance id |
+
+Where the dispositions above say "retain" without a measured basis, they mean "do not remove before the stated evidence exists", not "conforms to the target".
