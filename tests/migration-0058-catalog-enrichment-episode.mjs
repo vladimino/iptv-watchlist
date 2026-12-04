@@ -1,4 +1,4 @@
-// AIR-735: migration 0061 (inert episode carriers, frozen emission, read-only probe). Offline scratch sqlite only.
+// AIR-735 / AIR-770: migration 0058 (inert episode carriers, frozen emission, read-only probe). Offline scratch sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
@@ -7,7 +7,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {acquireLease,renewLease} from '../src/catalog-enrichment-store.js';
 import * as Episode from '../src/catalog-enrichment-episode.js';
 
-const M61=fs.readFileSync('migrations/0061_catalog_enrichment_episode.sql','utf8');
+const M58=fs.readFileSync('migrations/0058_catalog_enrichment_episode.sql','utf8');
 const run=(file,text)=>sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});
 const exec=(file,text)=>{const result=run(file,text);if(result.status!==0)throw new Error(result.stderr);return String(result.stdout);};
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
@@ -17,22 +17,25 @@ let copies=0;
 const copyOf=file=>{const target=file.replace(/\.sqlite$/,'-c'+(copies++)+'.sqlite');fs.copyFileSync(file,target);return target;};
 const AT='2026-11-30T01:00:00.000Z';
 
-const v60=migrated(60);
-assert.equal(version(v60),60);
-assert.ok(String(sql(v60,"SELECT sql FROM sqlite_master WHERE name='canonical_producer_outcome'")[0].sql).includes('n_recovered_sources'));
+const v60=migrated(57);
+assert.equal(version(v60),57);
+assert.ok(String(sql(v60,"SELECT sql FROM sqlite_master WHERE name='canonical_producer_outcome'")[0].sql).includes('pub_mode'));
+// AIR-770: the active chain has no Watchlist handoff, ack or repair-outcome object, and 0058 does not need one.
+for(const name of ['watchlist_discovery_wake','watchlist_discovery_ack','watchlist_discovery_watermark'])assert.ok(!names(v60).includes(name),name+' is on hold');
+assert.ok(!String(sql(v60,"SELECT sql FROM sqlite_master WHERE name='canonical_producer_outcome'")[0].sql).includes('n_recovered_sources'));
 assert.ok(!names(v60).includes('catalog_enrichment_episode_note'));
 
 const refuse=(file,label)=>{
- const before=dump(file),result=run(file,M61);
+ const before=dump(file),result=run(file,M58);
  assert.notEqual(result.status,0,label+' aborts');
  assert.equal(dump(file),before,label+' leaves the database unchanged');
 };
-refuse(copyOf(migrated(59)),'version 59');
+refuse(copyOf(migrated(56)),'version 56');
 for(const [label,statement] of [
  ['missing contract','DELETE FROM schema_contract;'],
  ['column already present','ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER;'],
  ['name taken',"CREATE TABLE catalog_enrichment_episode_note (x INTEGER);"],
- ['version 61 already','UPDATE schema_contract SET version=61 WHERE id=1;'],
+ ['version 58 already','UPDATE schema_contract SET version=58 WHERE id=1;'],
 ]){const file=copyOf(v60);exec(file,statement);refuse(file,label);}
 
 const seeded=copyOf(v60);
@@ -43,8 +46,8 @@ INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUE
 `);
 const beforeTick=sql(seeded,"SELECT * FROM catalog_enrichment_tick")[0];
 const beforeRun=sql(seeded,"SELECT * FROM projection_run WHERE projection='catalog_enrichment_run'")[0];
-exec(seeded,M61);
-assert.equal(version(seeded),61);
+exec(seeded,M58);
+assert.equal(version(seeded),58);
 const afterTick=sql(seeded,'SELECT * FROM catalog_enrichment_tick')[0];
 assert.equal(afterTick.emission,null);
 delete afterTick.emission;
@@ -52,13 +55,16 @@ assert.deepEqual(afterTick,beforeTick,'tick columns survive');
 const afterRun=sql(seeded,"SELECT projection,lease_id,lease_until,started_at,finished_at,outcome,summary_json FROM projection_run WHERE projection='catalog_enrichment_run'")[0];
 assert.deepEqual(afterRun,beforeRun,'run record survives');
 assert.equal(sql(seeded,"SELECT attempt_gen,reporting_baseline_gen,last_closed_gen,boundary_through FROM projection_run WHERE projection='other'")[0].attempt_gen,null);
-assert.notEqual(run(seeded,"UPDATE schema_contract SET version=60 WHERE id=1;").status,0,'no downgrade');
+assert.notEqual(run(seeded,"UPDATE schema_contract SET version=57 WHERE id=1;").status,0,'no downgrade');
 refuse(copyOf(seeded),'second apply');
 
 const env={DB:d1Standin(seeded)};
 assert.deepEqual(await Episode.readEpisodeSchema(env),{verdict:'ready',gateActive:false});
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v60)}),{verdict:'absent',gateActive:false});
-assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(migrated(59))}),{verdict:'invalid',gateActive:false},'schema 59 has no repair-outcome predecessor');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(migrated(56))}),{verdict:'invalid',gateActive:false},'schema 56 has no event_publication predecessor');
+const higher=copyOf(seeded);
+exec(higher,"UPDATE schema_contract SET version=59 WHERE id=1;");
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(higher)}),{verdict:'ready',gateActive:false},'a higher version without the on-hold objects does not change the episode verdict');
 const partial=copyOf(v60);
 exec(partial,"CREATE TABLE catalog_enrichment_episode_note (x INTEGER);");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(partial)}),{verdict:'invalid',gateActive:false});
@@ -166,4 +172,4 @@ assert.equal(sql(prepared,"SELECT COUNT(*) AS n FROM catalog_enrichment_episode_
 await preparedEnv.DB.batch(Episode.episodeStoppedBatch({previousClosed:0,closedThrough:3,now:AT,pubMode:null,at:AT,countsJson:counts}).map(([text,params])=>preparedEnv.DB.prepare(text).bind(...params)));
 assert.equal(sql(prepared,"SELECT id,closed_through FROM catalog_enrichment_episode_report WHERE kind='final'")[0].closed_through,3,'a fresh stopped seal uses the generation still held');
 
-console.log('AIR-735 migration 0061: inert schema, probe, frozen emission, generation, note, seal');
+console.log('AIR-735 migration 0058: inert schema, probe, frozen emission, generation, note, seal');

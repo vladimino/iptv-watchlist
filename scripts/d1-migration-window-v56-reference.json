@@ -2,7 +2,7 @@
  "format": 1,
  "window": "v56",
  "baseVersion": 56,
- "endVersion": 61,
+ "endVersion": 58,
  "base": {
   "actual_rating": [
    "table",
@@ -2560,18 +2560,15 @@
    "7ae563e59dfbd51f"
   ]
  },
- "transient": [
-  "canonical_producer_outcome_v60",
-  "watchlist_effect_v58"
- ],
+ "transient": [],
  "acceptedAlternates": {
   "canonical_producer_chain": {
    "type": "table",
    "hash": "68a792a519e37cfe",
    "canonicalHash": "068fdcaad8e8bc9d",
    "fromVersion": 56,
-   "toVersion": 61,
-   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-61 by the owner decision of 2 Dec 2026 on AIR-719"
+   "toVersion": 58,
+   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-58 by the owner decision of 2 Dec 2026 on AIR-719"
   }
  },
  "steps": {
@@ -2636,111 +2633,6 @@
    "del": []
   },
   "58": {
-   "set": {
-    "watchlist_discovery_wake": [
-     "table",
-     "watchlist_discovery_wake",
-     "66122810b571c05b"
-    ],
-    "watchlist_discovery_wake_forward": [
-     "trigger",
-     "watchlist_discovery_wake",
-     "f355ef8a39ef9b42"
-    ],
-    "watchlist_discovery_wake_no_delete": [
-     "trigger",
-     "watchlist_discovery_wake",
-     "612800f3e426efce"
-    ],
-    "watchlist_effect": [
-     "table",
-     "watchlist_effect",
-     "2c9d3be7a737136c"
-    ]
-   },
-   "del": []
-  },
-  "59": {
-   "set": {
-    "watchlist_discovery_ack": [
-     "table",
-     "watchlist_discovery_ack",
-     "223b807cb37595cd"
-    ],
-    "watchlist_discovery_ack_due": [
-     "index",
-     "watchlist_discovery_ack",
-     "b5ea715a5076a599"
-    ],
-    "watchlist_discovery_ack_forward": [
-     "trigger",
-     "watchlist_discovery_ack",
-     "9b5d63f3e1686ed8"
-    ],
-    "watchlist_discovery_ack_no_delete": [
-     "trigger",
-     "watchlist_discovery_ack",
-     "e0d909ad68456235"
-    ],
-    "watchlist_discovery_watermark": [
-     "table",
-     "watchlist_discovery_watermark",
-     "fcc40bf1fb717713"
-    ],
-    "watchlist_discovery_watermark_forward": [
-     "trigger",
-     "watchlist_discovery_watermark",
-     "ab3bd5135eda2cd5"
-    ],
-    "watchlist_discovery_watermark_no_delete": [
-     "trigger",
-     "watchlist_discovery_watermark",
-     "be89d30b69bb1b4e"
-    ],
-    "watchlist_effect_handoff": [
-     "index",
-     "watchlist_effect",
-     "3757d4f592d7f89f"
-    ]
-   },
-   "del": []
-  },
-  "60": {
-   "set": {
-    "canonical_producer_outcome": [
-     "table",
-     "canonical_producer_outcome",
-     "a862a47b407ff27b"
-    ],
-    "canonical_producer_outcome_immutable": [
-     "trigger",
-     "canonical_producer_outcome",
-     "33d502cbd2b0d286"
-    ],
-    "canonical_producer_unit_result": [
-     "table",
-     "canonical_producer_unit_result",
-     "52ae3d12cb7325a6"
-    ],
-    "canonical_producer_unit_result_repair_insert": [
-     "trigger",
-     "canonical_producer_unit_result",
-     "579abef51cc140ec"
-    ],
-    "canonical_producer_unit_result_repair_live": [
-     "trigger",
-     "canonical_producer_unit_result",
-     "0e13bf22934bee2f"
-    ],
-    "canonical_producer_unit_result_transition": [
-     "trigger",
-     "canonical_producer_unit_result",
-     "28927040ce9b4154"
-    ]
-   },
-   "del": []
-  },
-  "61": {
    "set": {
     "catalog_enrichment_attempt_gen": [
      "trigger",

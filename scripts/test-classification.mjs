@@ -441,8 +441,15 @@ export const FILES={
  "migration-0060-repair-outcome.mjs": {
   "suite": "core"
  },
- "migration-0061-catalog-enrichment-episode.mjs": {
+ "migration-0058-catalog-enrichment-episode.mjs": {
   "suite": "core"
+ },
+ "on-hold-migration-queue.mjs": {
+  "suite": "core"
+ },
+ "on-hold-chain.mjs": {
+  "suite": "support",
+  "note": "AIR-770 library: the historical chain (active files up to 0057 plus the on-hold files by their original numbers) that the dormant Watchlist handoff, acknowledgement and repair-outcome proofs build. Executing this file runs no check; those tests import it."
  },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"

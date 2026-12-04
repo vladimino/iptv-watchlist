@@ -1,4 +1,5 @@
 // AIR-697 / ADR 0232: the inert capture of the retention-only Discovery handoff. Offline sqlite only.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,11 +9,11 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-handoff-'));
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const M58=fs.readFileSync('migrations/0058_watchlist_discovery_handoff.sql','utf8');
+const names=holdNames();
+const M58=holdRead('0058_watchlist_discovery_handoff.sql');
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
-const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=upTo=>names.filter(name=>name<=upTo).map(name=>holdRead(name)).join('\n');
 const NOW=Date.parse('2026-11-30T00:10:00.000Z');
 const T=new Date(NOW).toISOString();
 const film=(i,extra={})=>({id:'lb'+i,title:'Film '+i,year:2000,url:'https://letterboxd.com/film/film-'+i+'/',...extra});
