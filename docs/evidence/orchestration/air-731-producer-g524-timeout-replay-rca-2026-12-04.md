@@ -21,13 +21,26 @@
 | 11 `_11` | 20:47:14 → 20:56:31 (557 s) | handoff | `50979774` (20:44:42) |
 | 12 `_12` | 20:56:32 → 20:59:16 (164 s) | **`complete`**: 127 no-op units, `openAtCompletion` 0, `appliedGeneration` `551d0b6e-…:524` | `910239b4` (20:51:18) |
 
+**Direct vs inferred.** Everything in the table is read directly from Workflow history (instance and step start/end, `work-1` outputs, attempt errors, pinned version ids) and from version `created_on`. Instance *creation* times (`created`, the reconcile or hand-off moment) differ from observed step starts by 1-3 s: epoch 4 was created 18:00:56.443 and its `claim-1` ran 18:00:59-18:01:00. Not read directly, only inferred from code and those outputs: the epoch 3 lease expiry and renewals, `next_attempt_at`, `recovery_attempts` and every other chain counter after the first claim (the retained claim output is truncated at `rebas…`, so `recovery_attempts` and `streak_started_at` are not visible).
+
+**Decisive fields kept from the claim outputs** (sanitized; no unit or Person identifier):
+
+| Claim of | `owner_epoch` | `owner_state` | `handoff_count` | `takeover_count` | `release_pin` | `input_generation` | `lease_expires_at` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| epoch 3 | 3 | active | 2 | 0 | `empty` | 524 | 17:09:31.733 |
+| epoch 4 | 4 | active | 2 | **1** | `empty` | 524 | 18:05:59.710 |
+| epoch 5 | 5 | active | 2 | 1 | `empty` | 524 | 20:05:55.225 |
+
+Epoch 4's attempts as returned by the platform: attempt 1 `18:01:00.778 -> 18:11:00.778`, error `WorkflowTimeoutError` "Execution timed out after 600000ms"; attempt 2 starts exactly 10.000 s later (18:11:10.778) and ends 18:11:12.233 with `stopped` / `producer_work_replayed`.
+
 Recovery is therefore **proven by Workflow history**: the chain completed at 20:59:16 after the hourly reconcile restarted it at 20:00:50. Applied/no-op counts of the earlier epochs are not in the retained output (truncated), so "0 unit errors" is taken from the card, not re-measured here.
 
-**Idle time inside the incident** (no Producer instance running):
+**Idle time inside the incident** (no Producer instance running), from the end of one `work-1` step to the creation of the next instance:
 
-- 17:06:50 → 18:00:55 = **54 min 05 s** after epoch 3.
-- 18:11:12 → 20:00:51 = **109 min 39 s** after epoch 4.
-- Total 163 min 44 s of 173 min between the end of epoch 3's work and the start of epoch 5. Executed work was about 10 minutes.
+- 17:06:50.292 → 18:00:56.443 = **54 min 06 s** after epoch 3.
+- 18:11:12.233 → 20:00:51.826 = **109 min 40 s** after epoch 4.
+- Sum **163 min 46 s** of the **174 min 01 s** from 17:06:50.292 to 20:00:51.826. The remaining 10 min 16 s is epoch 4 (the timed-out attempt plus the 10 s retry delay); how much of it was useful work is unknown.
+- Instances are created by the hourly reconcile (`reconcileProducerChain`, called from the hourly `EpgOrchestration.ensure` after its EPG mirror step; there is no independent Producer cron), so both creation times fall on the `:00` tick (18:00:56 and 20:00:51).
 
 ## 2. Findings (evidence vs hypothesis)
 
@@ -50,7 +63,7 @@ The same shape is in the [AIR-572 RCA](../d1-migration/air-572-producer-budget-r
 - The instance loops: after a pass, `successorDecision` (`src/canonical-producer-fence.js:167`) decides to continue in the **same step** (`return work()`, `src/canonical-producer-workflow.js:640-646`). Its inputs are D1 calls and statements only. It has no time parameter, so a second pass can start at about 275 s and run its own 270 s.
 - Measured: five budget handoffs last 548, 557, 550, 556 and 557 s, which is about 2 x 270 s plus start/commit. The margin to 600 s is **43-52 s (about 8 %)**. Epochs 8 and 10 end at 280 s (one pass). So the platform timeout sits one slow unit or commit away from the normal operating point.
 - Epoch 4 attempt 1 ran the full 600 s and returned nothing. Because the attempt's output is not retained and no Producer log exists, we cannot say whether it was a slow second pass (fits F3) or a stuck call/isolate (fits H1). **INCONCLUSIVE**; the two are distinguishable by M2 below.
-- Not the cause (disproved by timestamps): a deploy during the step. Epoch 4 ran on `9214f3ea`, created 17:37:46, 23 minutes before it started; epoch 3 on `3f15c8ff`, created 16:51:09. A version change did precede epoch 5 (20:00:18) but epoch 5 itself finished normally.
+- Not the cause (disproved by timestamps): a deploy during the step. Epoch 4 ran on `9214f3ea`, created 17:37:46, 23 minutes before it started; epoch 3 on `3f15c8ff`, created 16:51:09. A version change did precede epoch 5 (20:00:18) but epoch 5 itself finished normally. Version creation times exclude a deploy of **this** Workflow during those steps; they do not exclude other platform effects (isolate recycling, a deploy of another Workflow of the same Worker, platform incidents), which stay unexcluded.
 
 ### F4. After the timeout the replay stop makes the transient backoff 1 h, then waits for the next tick. **Proven.**
 
@@ -74,48 +87,103 @@ An offline reproduction was **not** built here (this card delivers analysis only
 
 ## 4. Proposed fast recovery (design only; the decision belongs to AIR-730)
 
-The Producer already has every safety primitive the fast path needs: owner fence (epoch + nonce + `active` + revision CAS), authority/marker fence in the same batch, a durable cursor, receipts for unknown writes, a deterministic instance id per epoch and an epoch cap. The plan adds **no scheduler, queue, table or Workflow**.
+The Producer already has the primitives a fast path needs: owner fence (epoch + nonce + `active` + revision CAS), the authority/marker fence in the same batch, a durable cursor, receipts for unknown writes, a deterministic instance id per epoch (`producerInstanceId`) and the epoch/attempt/window caps. The plan adds **no scheduler, queue, table or Workflow**. Review of PR #1232 (HOLD, four P1 points) is incorporated; each subsection names the point it answers.
 
-1. **Wall-clock admission (prevention).** The instance records `Date.now()` at `work-1` entry. Before starting another pass, `successorDecision` also requires `elapsed + passBound + handoffReserve <= stepTimeout - safety`, otherwise `handOver(reason:'wall')`. With a 600 s step, a 270 s pass bound and a reserve for the last commit and handoff, the normal 2-pass instance (about 550 s) would become one pass plus a handoff (about 280 s) or a shorter second pass with a smaller deadline. Throughput cost: a hand-off is one fenced batch plus an instance create (not measured separately here); the first slice must measure it and choose the numbers, as a measured parameter rather than a product constraint.
-2. **Replay as a fenced handoff, not a stop (fast path).** A re-entry that proves the exact owner (epoch, nonce, `active`) and finds the revision moved performs `handoffChain` (revision CAS, epoch + 1, epoch cap) plus `createInstance`, with a fresh meter and fresh instance. Duplicate-write safety is the existing one: every unit write is receipt- and fence-protected and the cursor is durable, and a late write of the abandoned attempt carries the old epoch/nonce/revision, so its owner fence fails. The lost in-memory meter is never reused. Latency: the 10 s platform retry delay plus a few seconds, about 12-15 s (vs 1 h to 2 h).
-3. **Lost or failed stop write.** Replace `stopChain(...).catch(()=>{})` for transient codes by a bounded in-instance retry: `step.sleep` with jitter (about 15 s, 45 s, 2 min; same family as AIR-364's 60 s / 5 min ladder and AIR-722's 30 s to 5 min), then re-read the chain and the marker; if the owner proof still holds, retry the stop or resume the pass from the cursor. Only if the proof is gone does it end, leaving the existing takeover. This removes the lease-plus-tick wait for the F1 shape.
-4. **Short transient backoff, hourly as insurance.** `recoveryBackoffMs` for `transient` and `receipt` becomes a short ladder with jitter, capped at 15 min, **but only when progress is shown**: a consecutive-no-progress counter (no moved cursor and no new durable result between epochs, measured from the run row's revision/cursor) escalates to the existing 1 h and then 2-8 h steps and raises the degradation event. The attempt cap, 24 h window and epoch cap stay. The hourly reconcile remains the safety net (`recoverChain` unchanged for stops that the instance could not retry itself).
-5. **Never relaxed:** authority classes (`film_person_held`, `not_open`, `fence`, ...) keep their meaning and are not fast-retried; explicit `PRODUCER_DELIVERY_HOLD`, owner pause and the generation pin; no new writer lease; stale generation still stops (`producer_generation_superseded`); a no-progress loop is rate-limited by the ladder, not by a terminal cap.
-6. **Cause retention (the F2 gap).** The stop keeps `stopped_by` unchanged, but the Worker emits a bounded `producerEventLog` line at the failure site with the error `name`, a D1 error category and the unit kind (no ids, no message text beyond an allowlist), and the `pw_` instance and epoch. Operational telemetry thus keeps the original cause even when the stored code is the default. No schema change.
+### 4.1 Admission at the work step (review P1-4)
 
-**Latency targets (proposed, to be confirmed or changed by the owner under AIR-730).** A step timeout, replay or transient storage stop with a safe successor: **next durable progress within 2 minutes at p50 and 5 minutes at p95**. Basis: the platform retry delay (10 s), the 5 minute lease and claim window the chain already uses (`CHAIN_LEASE_MS`, `CHAIN_CLAIM_WINDOW_MS`), and AIR-722's 30 s to 5 min. Not derived from production percentiles, because only one incident exists. A hard no-progress failure keeps the hourly+ ladder.
+- **Absolute attempt deadline.** At `work-1` entry the instance records `attemptStart = Date.now()` and derives `deadline = attemptStart + stepTimeout - safety`. The platform timer starts at the attempt start, so the two entry reads before the marker are inside the margin. `stepTimeout` is the configured 600 s, read from one constant tied to the Workflow step config.
+- **Checked at every entry and expensive phase, not only in slices:** each `work()` entry, **including the rebase recursion (`workflow.js:579`) and the continue recursion (`:646`) that today bypass `successorDecision`**; before snapshot acquisition, before `buildEpgPlan`, before every receipt page of the drain, before every slice and unit, and before the sweep and the completion claim. A phase starts only if the remaining time is at least its measured upper bound plus the end reserve.
+- **Per-pass deadline derived from the remainder** (`min(sliceDeadlineMs, deadline - end reserve - unit bound)`), not a fixed 270 s. This keeps today's two-pass instances (about 550 s) instead of forcing one pass per instance, which would roughly double hand-offs and consume the 64-epoch cap faster (see 4.4).
+- **What cannot be bounded.** A running unit, a D1 call and the snapshot/plan phases are not cancellable. The bound for them is a pre-admission ceiling, not a guarantee. If one exceeds it, the step may still time out; that residual case is the job of the replay path (4.3). The plan claims **fewer timeouts, not none**, and does not treat 270 s as a hard pass bound.
+- **Numbers come from measurement.** Safety, phase upper bounds and the end reserve are set from measured phase durations (M2/M3), starting from the observed maximum of 557 s for two passes. Nothing here is a permanent arbitrary limit; the values are reviewed when the measurements change. Throughput impact is measured as epochs per generation and units per epoch before and after.
 
-**Is an hour of wait ever needed?** Only for a no-progress streak or an authority/hold state. For the F1/F4 shapes no wait is needed beyond the retry delays above.
+### 4.2 Hand-off with a verified successor (review P1-1; also a defect today)
+
+`handOver` ignores the result of `createInstance` (`workflow.js:551`), which returns `{ok:false, reason:'create_uncertain'|'workflow_unavailable'}` instead of throwing. After the hand-off CAS the predecessor no longer owns the chain (it is `pending`, epoch N + 1, deterministic `owner_instance`, no claim, lease = claim window), so a replayed predecessor fails its first `owner_epoch` check and nothing creates the successor until the lease lapses and the hourly tick takes over.
+
+Specified behaviour:
+
+1. **Success is reported only on a verified create or attach** (`started`, `attached` from the existing `exists` handling) **or an observed claim** (chain `active` at epoch N + 1). An unverified create is `unverified`, not `handoff`.
+2. **Bounded ensure-successor.** On an uncertain create the predecessor re-reads the chain and **retries the same deterministic id** (never a new epoch) after each revalidation: the chain is still `pending` at epoch N + 1 with that `owner_instance` and no claim; the published `(P, g)` is unchanged; the marker is `d1`/`open`; the delivery hold is `false`; no explicit owner pause. Attempts are bounded by the existing `CHAIN_CREATE_ATTEMPTS` plus a short jittered ladder of Workflow sleeps. Any revalidation that fails ends the bounded path.
+3. **Predecessor replay after the CAS.** A new branch before the `not_owner` return: if the chain is `pending` at epoch N + 1 with `owner_instance == producerInstanceId(P, N + 1)`, the replay performs the same ensure-successor (attach only; it never claims and never advances the epoch).
+4. **Concurrent reconcile and stale successor.** A reconcile that takes over an expired `pending` chain makes epoch N + 2 by its own CAS; the ensure-successor of epoch N + 1 then sees a different epoch and stops. A successor instance of epoch N + 1 that starts after that fails `claimChain` (`not_owner`). Both are existing behaviours and become test cases.
+5. **Fallback.** The hourly takeover remains the fallback only when the bounded path cannot proceed safely (D1 unreadable, hold, generation moved, retries exhausted).
+
+### 4.3 Replay and stopped chains (review P1-2)
+
+A stop is **one** atomic transition `active -> stopped` (`stopChain`); afterwards the chain is `stopped` and only `recoverChain` (hourly) can relaunch it. Shortening `next_attempt_at` creates no wakeup. So the fast path needs a wakeup that exists, and a readback that distinguishes four states after any stop attempt:
+
+| Readback of the chain after the stop attempt | Meaning | Action |
+| --- | --- | --- |
+| `stopped`, same epoch, expected `stopped_by` | stop durable (also when its reply was lost) | go to the recover step below |
+| `active`, same epoch and nonce | stop did not commit | retry the stop with the **read** revision (CAS), bounded ladder |
+| another epoch or state | not the owner any more | end quietly; the new owner handles it |
+| unreadable | unknown | read again on the ladder; no write; after the ladder ends fall back to the lease plus hourly takeover |
+
+**Wakeup and recover step.** After a durable stop of an *eligible* transient or receipt class the instance runs a durable `step.sleep` until a short `next_attempt_at`, then a `recover` step. Both are **separate Workflow steps after `work-1`**, so the sleep does not count against the 600 s work step and the work step ends right after the durable stop. The recover step does not reuse the previous meter: it reads the chain, requires `stopped`, same epoch, class `transient`/`receipt`, attempts and window within caps, the marker open, no hold and the same generation, then calls the existing `recoverChain` (restart CAS, `recovery_attempts + 1`) and the verified create of 4.2 with a fresh epoch and its own entry pre-charge (`CHAIN_COST.entry`).
+
+- **Replay of a timed-out step** is the same path: the re-entry that proves the exact owner no longer ends in an hourly stop; it records the stop durably, then takes the sleep and recover steps with the short first rung. It does not write units, so the lost meter is irrelevant, and a late write of the abandoned attempt carries the old epoch, nonce and revision and fails the owner fence.
+- **Retry exhaustion, expiry, concurrent takeover:** the ladder ends, the hourly `recoverChain` remains; a concurrent takeover or reconcile wins the revision CAS and the recover step finds another epoch and ends.
+- **Authority versus storage.** Authority codes (`film_person_held`, `not_open`, `not_projector`, `transition`, `baseline_not_verified`, `fence`) are never fast-retried. A transient storage stop is eligible only while the recover step's own marker readback shows `d1`/`open` and no hold. A storage outage that also blocks the readback is treated as unknown.
+- **Sustained D1 outage.** The plan makes **no** promise that the chain never stays `active` or `stopped` during a long outage: after the ladder the lease plus the hourly takeover are the fallback and the outage itself is reported through the degradation event (4.5).
+
+### 4.4 Recovery bounds and progress (review P1-3)
+
+- **Durable progress** is generation-scoped and is **not** a revision change (entry, lease renewal, strike and state transitions all bump `revision`). It is: the run cursor of `epg:P:g` advancing, a new durable unit outcome, or a reconciled receipt. It is measured by comparing a `{cursor, durable outcome count}` pair at consecutive epoch claims.
+- **Accounting.** A restart after a timeout or replay consumes one `recovery_attempts` of the existing cap (5) and counts toward the existing 24 h window **unless** durable progress occurred in the epoch it replaces; then it is accounted like a budget hand-off (epoch cap only). A takeover keeps its own count. The existing caps are **retained** (attempts 5, window 24 h, epoch cap 64). The earlier wording "not a terminal cap" is withdrawn: at a cap the chain is `held` with a degradation event, as today. Whether a cap should stay terminal is for AIR-730.
+- **Where the progress anchor lives is open.** Comparing consecutive claims needs a durable value. Whether an existing chain column can carry it or whether a schema change is required must be decided in the AIR-730 ADR (an amendment of ADR 0141). Until that is decided **the fast replay hand-off stays inert** (see 7).
+- **Epoch cap pressure.** With a fixed one-pass admission a healthy generation would need about twice as many epochs (12 epochs carried this generation in two-pass instances; units per epoch are not retained). 4.1's remainder-derived pass deadline avoids that; S1 must measure epochs per generation before and after, and the cap is revisited only with that measurement.
+- **ADR 0141 D5 ceiling across attempts.** Every new read and write of the recovery path (readbacks, stop attempts, the hand-off, the recover step, ensure-successor retries) is admitted through `admit` at its own ceiling and fits inside the end reserve. **After an unknown spend (a lost reply) the spend is booked at the ceiling of that operation**, never at zero; an unmeasured spend is not admitted (as `admitOperation` already says).
+
+### 4.5 Cause retention and reporting
+
+The stop keeps `stopped_by` unchanged. At the failure site the Worker emits one bounded `producerEventLog` line with the error `name`, a D1 error category, the unit kind, the instance and epoch and the pass/phase (no ids, no message text beyond an allowlist). No schema change. A degradation event is raised through the existing Events Log/Telegram contract only for a no-progress streak, a cap, or an exhausted ladder, never for a normal fast recovery.
+
+### 4.6 Latency definition and target (review P2)
+
+- **Clock.** Start `t0` = the first observable failure signal: for a stop, the end of the `work-1` step; for a timeout, the platform timeout instant (attempt start + 600 s), because the true hang onset is not observable; for a lost stop, the last durable lease renewal. End = the **first durable useful progress** of the next epoch (cursor advance, new outcome or reconciled receipt), **not** successor creation.
+- **Platform timing is not recovery latency.** The 10.000 s retry delay (measured above) is a platform constant. It is excluded from, and reported next to, the measured recovery percentiles.
+- **Target (proposed, for the owner under AIR-730):** p50 <= 2 min and p95 <= 5 min from `t0` to first durable progress for a timeout, replay or transient storage stop with a safe successor. Basis: the 5 min lease and claim window the chain already uses (`CHAIN_LEASE_MS`, `CHAIN_CLAIM_WINDOW_MS`) and the 30 s to 5 min ladders of AIR-364 and AIR-722. It is a design target, not derived from production percentiles (one incident exists).
+- **How it is tested.** (a) Deterministic: with an injected clock the **scheduled** delay before successor creation is bounded by the ladder for each branch of 4.2-4.3 (maximum, not a percentile). (b) Production percentiles are claimed only from natural events after delivery with a declared minimum sample; with fewer events the acceptance stays "verification" or an explicit owner-accepted residual risk (the AIR-722 precedent). No fault is manufactured in production.
+
+**Never relaxed:** authority classes and the explicit `PRODUCER_DELIVERY_HOLD`; owner pause; the generation pin and stale-generation stop (`producer_generation_superseded`); the owner fence; the caps of 4.4.
 
 ## 5. Safe measurements for the INCONCLUSIVE points (no production change)
 
-- **M1 (F2):** after the cause-retention change, the next `film_person_unavailable` carries the error name and category. Until then, any new occurrence can be classified read-only from Workflow `steps[].attempts[].error` and Worker logs of the same window (already available).
-- **M2 (F3, epoch 4):** log `{entered_at, pass_started_at, pass_ended_at, d1_calls, d1_ms_p95}` per pass with the meter that already exists. A slow second pass and a hung call differ by whether a pass ever ended.
-- **M3:** per-epoch applied/no-op counts into the same bounded line, so the 548-557 s pattern can be attributed to units versus slow D1.
+- **M1 (F2):** the cause-retention line of 4.5 shows the exception name and category for the next `film_person_unavailable`. Until then a new occurrence can be classified read-only from Workflow `attempts[].error` and Worker logs of the same window.
+- **M2 (F3, epoch 4, and the 4.1 phase bounds):** log `{attempt_start, phase, phase_start, phase_end, d1_calls, d1_ms_p95}` per pass and per expensive phase using the existing meter. A slow second pass and a hung call differ by whether the phase ever ended.
+- **M3:** per-epoch applied/no-op counts and epochs per generation, so the 548-557 s pattern is attributed to units or slow D1 and the epoch-cap pressure of 4.4 is measured.
 
-## 6. Acceptance and fault-injection matrix for the implementation slice
+## 6. Acceptance and fault-injection matrix for the implementation slices
 
 | # | Case | Expected |
 | --- | --- | --- |
-| 1 | Second pass would start at 275 s of step wall time | hand-off `reason:'wall'`, no pass, no timeout |
-| 2 | Timeout then re-entry with moved revision | fenced hand-off, epoch + 1, no `producer_work_replayed` stop, fresh meter |
-| 3 | Late write of the abandoned attempt after hand-off | refused by the owner fence, zero changes |
-| 4 | Partial commit: slice committed, reply lost | successor resumes at the durable cursor, no duplicate unit write |
-| 5 | Stop write fails (`commitStop` and `stopChain` throw) | in-instance retry; chain never left `active` past the retry ladder; takeover still works after lease expiry |
-| 6 | Expired lease before the retry | takeover by the existing path, one successor |
-| 7 | Successor already created (`createInstance` exists) | tolerated, no second instance (deterministic id) |
-| 8 | Repeated no-progress (cursor and results unchanged across epochs) | ladder escalates to the hourly+ steps; degradation reported once |
-| 9 | Stale generation / moved published run | stop `producer_generation_superseded`, no fast retry |
-| 10 | `film_person_held` / marker not open / hold | no fast retry; authority class unchanged |
-| 11 | Epoch cap reached on a hand-off | `producer_chain_epoch_cap` stop as today |
-| 12 | Provider cooldown | not applicable (the Producer calls no external provider); recorded so no test is invented |
-| 13 | Original cause retained | the bounded log line carries name and category; stored `stopped_by` unchanged |
+| 1 | Slow snapshot, slow plan, slow receipt page, slow unit or slow commit near the deadline | the phase is not started without its measured ceiling; a call that exceeds its bound is reported and the step ends at a durable boundary or replays safely |
+| 2 | Rebase recursion and continue recursion near the deadline | both go through the same wall admission (today they bypass `successorDecision`) |
+| 3 | Timeout, then re-entry with a moved revision | durable stop, then short sleep and recover step; fresh epoch and meter; no unit write on re-entry |
+| 4 | Late write of the abandoned attempt after the successor exists | refused by the owner fence, zero changes |
+| 5 | Partial commit: slice committed, reply lost | successor resumes at the durable cursor, no duplicate unit write |
+| 6 | Hand-off CAS committed, reply lost | predecessor replay finds `pending` at N + 1 and ensures the successor (attach only) |
+| 7 | Create never accepted / create accepted, reply lost | bounded retry of the **same** id; `attached` counts as success; no new epoch; `unverified` is never reported as hand-off |
+| 8 | Concurrent reconcile takes over the pending successor | epoch N + 2 by CAS; stale ensure-successor and stale successor instance end quietly |
+| 9 | Stop attempted: committed with reply lost / not committed / other epoch / unreadable | the four branches of 4.3, each once |
+| 10 | Sustained D1 outage across the whole ladder | ladder ends, lease plus hourly takeover remain, degradation event once; no promise of "never active" |
+| 11 | Recover step races the hourly `recoverChain` | one wins the revision CAS, exactly one successor |
+| 12 | Repeated replay in the same epoch and across successors; revision-only advance | counted as no progress; attempts and window consumed; escalation to the existing long ladder |
+| 13 | Persistent no-progress; large healthy generation | caps retained, `held` plus one degradation event; healthy generation does not exhaust the epoch cap earlier than today (epochs per generation measured) |
+| 14 | Recovery reads, stop retries, hand-off, readback and an unknown spend | all admitted, booked at the ceiling, inside the end reserve (ADR 0141 D5) |
+| 15 | Stale generation / moved published run; `film_person_held`, marker not open, hold | no fast path; stop or authority class unchanged |
+| 16 | Provider cooldown | not applicable (the Producer calls no external provider); listed so no test is invented |
+| 17 | Original cause retained | the bounded line carries name and category; `stopped_by` unchanged |
 
-Mutation checks: removing the wall term, the owner-fence check on hand-off, or the no-progress counter must each fail a test.
+Mutation checks: removing the wall term in any of the recursion paths, the verified-create result, the owner-fence check on the successor, the progress comparison or the unknown-spend booking must each fail a test.
 
-## 7. Proposed atomic implementation slice (for AIR-730, not delivered here)
+## 7. Proposed atomic implementation slices (for AIR-730, not delivered here)
 
-**Producer fast recovery S1:** items 1, 2, 3 and 6 of section 4 plus tests 1-7, 13, in `canonical-producer-workflow.js` / `canonical-producer-chain.js`, behind no new flag and no schema change; items 4 and 8 (backoff ladder and no-progress counter) as S2 because they change a contract value (`recoveryBackoffMs`) and the Monitor facts. It needs the Accepted ADR of AIR-730 (or an explicit amendment of ADR 0141 D5 for the wall term). Production activation and any live verification need their own GO; a natural recurrence is the acceptance evidence, not a manufactured fault.
+- **S1 (prevention and visibility, no new retry path):** 4.1 wall admission at every entry and phase (including both recursions) with measured numbers; 4.2 verified create and ensure-successor (fixes the ignored `createInstance` result); 4.5 cause retention; M2/M3 telemetry. Tests 1, 2, 5-8, 14, 17. It adds no fast recovery and changes no backoff, so it cannot spend attempts or epochs faster.
+- **S2 (fast recovery, inert until the progress anchor is decided):** 4.3 replay and stopped-chain recovery (durable sleep plus recover step), 4.4 progress accounting and the short ladder. **It is not enabled until the progress anchor of 4.4 is decided in the AIR-730 ADR and S1's measurements exist.** Tests 3, 4, 9-13, 15.
+
+Neither slice needs a new flag; S2's inertness is by the missing anchor, not by a production flag. Production activation and any live verification need their own GO; a natural recurrence is the acceptance evidence, not a manufactured fault.
 
 ## 8. Limits of this record
 
