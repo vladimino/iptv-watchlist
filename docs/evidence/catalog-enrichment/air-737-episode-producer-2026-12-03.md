@@ -34,3 +34,10 @@ Tested tree: the rework commit that follows 53028d4 on this branch (the exact SH
 - A real drain with a failed statement delivers its warning and error transitions in the same step, with the episode still open.
 - New-mode delivery reaches an old owed row behind 30 newer published reports (one failed first attempt, recovered by later bounded passes). A stored `bySource: null` stays null in the payload.
 - Not shown: legacy-mode coverage of an old row outside the per-pass selection (needs the additive carrier proposed on the PR; migration 0061 is untouched); the schema renumbering to 0058 belongs to AIR-770 and is not done here; the two nightly `canonical-producer-driver-mutation(-b)` timeouts are not yet diagnosed.
+
+## Second review rework (4 Dec 2026)
+
+- The real production chain: databases built from migrations through `0056` and `0057` are proven absent without any held capability; the drain, delivery and the Monitor domain stream run the legacy path and never see an `emission` predicate.
+- A complete schema with the gate OFF and a transient probe error resolves to legacy from the acquire statement's own read (NULL baseline): the tick keeps the NULL identity and its per-tick event is delivered. An ACTIVE gate with a probe error and a failed member insert creates no tick (no NULL fallback) and continues the effects; every read failing is `unresolved`: no tick, no event, effects continue.
+- Interleavings: the stopped seal statement refuses to close across a stored witness; a transition computed before a witness landed is refused for a generation above the cutoff and minted into its own interval; a witness bound to a stale run-record text seals nothing; a note whose transition batch never ran gets its transition in the close batch, before the final.
+- Still not shown: bounded and fair delivery reachability for BOTH modes (the review asks for an indexed pending state on the report carrier, coordinated with AIR-770 before any schema is chosen); the rebase onto the AIR-770 chain; exact-HEAD CI for the final tree.

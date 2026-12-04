@@ -94,7 +94,8 @@ export function episodeSchemaVerdict(row){
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
  const version=Number(row.version),reserved=Number(row.reserved);
- const predecessors=typeof row.lease_sql==='string'&&row.lease_sql.includes('CREATE TABLE projection_run')&&typeof row.tick_sql==='string'&&row.tick_sql.includes('catalog_enrichment_tick')&&row.publication_kind==='table'&&row.wake_kind==='table'&&row.ack_kind==='table'&&row.watermark_kind==='table'&&typeof row.outcome_sql==='string'&&row.outcome_sql.includes('n_recovered_sources');
+ // the episode touches only the lease and tick tables: a proven-absent schema needs nothing from the held Watchlist or Producer capabilities (a v56 or v57 database has none of them)
+ const predecessors=typeof row.lease_sql==='string'&&row.lease_sql.includes('CREATE TABLE projection_run')&&typeof row.tick_sql==='string'&&row.tick_sql.includes('catalog_enrichment_tick');
  const leaseBare=LEASE_COLUMNS.every(name=>columnState(row,name)==='missing')&&emissionState(row)==='missing'&&!String(row.lease_sql||'').includes('attempt_gen');
  if(version<EPISODE_SCHEMA_VERSION)return reserved===0&&leaseBare&&predecessors?'absent':'invalid';
  if(reserved!==EPISODE_OBJECTS.length)return 'invalid';
@@ -135,14 +136,14 @@ export function episodeObservedGeneration(returned){
 }
 // Takes a free or expired lease. The following read is what a D1 batch returns: changes() is 1 only when this statement allocated the generation.
 export const EPISODE_ACQUIRE_SQL="UPDATE projection_run SET lease_id=?, lease_until=?, started_at=?, attempt_gen=COALESCE(attempt_gen,0)+1 WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen IS NOT NULL AND (lease_id IS NULL OR lease_until<=?)";
-export const EPISODE_ACQUIRE_READ="SELECT changes() AS changed, attempt_gen FROM projection_run WHERE projection='catalog_enrichment'";
+export const EPISODE_ACQUIRE_READ="SELECT changes() AS changed, attempt_gen, reporting_baseline_gen AS baseline FROM projection_run WHERE projection='catalog_enrichment'";
 export function episodeAcquireBatch(leaseId,until,now){
  return [[EPISODE_ACQUIRE_SQL,[leaseId,until,now,now]],[EPISODE_ACQUIRE_READ,[]]];
 }
 // Quiescence closes only to the stored cutoff of the expected revision, and only through a generation already taken.
 export const EPISODE_SEAL_QUIESCENCE="UPDATE projection_run SET last_closed_gen=(SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run' AND boundary_through=? AND boundary_revision=?) WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=? AND (SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run' AND boundary_through=? AND boundary_revision=?) BETWEEN last_closed_gen+1 AND COALESCE(attempt_gen,0)";
 // A stopped control closes through the generations taken, and only while no lease is live. It does not read the cutoff.
-export const EPISODE_SEAL_STOPPED="UPDATE projection_run SET last_closed_gen=attempt_gen WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=? AND attempt_gen=? AND attempt_gen>=last_closed_gen+1 AND (lease_id IS NULL OR lease_until<=?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state IN ('paused','inactive'))";
+export const EPISODE_SEAL_STOPPED="UPDATE projection_run SET last_closed_gen=attempt_gen WHERE projection='catalog_enrichment' AND reporting_baseline_gen IS NOT NULL AND last_closed_gen=? AND attempt_gen=? AND attempt_gen>=last_closed_gen+1 AND (lease_id IS NULL OR lease_until<=?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state IN ('paused','inactive')) AND COALESCE((SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run'),0)<=last_closed_gen";
 // The final names the interval this batch just sealed. A zero-row update inserts nothing.
 export const EPISODE_SEAL_INSERT="INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json) SELECT 'ceep-'||(?+1)||'-final', ?+1, ?, 'final', NULL, ?, ?, ? WHERE changes()=1 AND (SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment')=?";
 export function episodeQuiescenceBatch({previousClosed,cutoff,revision,pubMode,at,countsJson}){
@@ -193,6 +194,36 @@ export async function acquireEpisodeLease(env,{leaseId,now,ttlMs=300000}){
  const row=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
  return row?.lease_id===leaseId?{acquired:true,leaseId,until:row.lease_until,gen}:{acquired:false,gen:null};
 }
+// The admission of ONE drain, resolved against atomic evidence (ADR 0233). -> {mode:'legacy'} | {mode:'unresolved'} | {mode:'gate', acquired, leaseId?, until?, gen}
+//  - `legacy`: the schema is proven absent (the probe, or a missing column on the lease row) or the baseline is proven NULL (the gate is off). The caller takes the plain lease and the per-tick path.
+//  - `gate`: the baseline is a proven integer, from the acquire statement's own read or from the lease row. This function took (or failed to take) the lease; `gen` is the generation the statement allocated, null for a lost reply.
+//  - `unresolved`: the probe and every read of the lease row failed. Nothing is guessed: the caller still takes the plain lease so canonical effects continue, freezes no tick identity and emits nothing.
+// The acquire statement is itself the evidence: it allocates a generation only when the baseline is non-NULL, so a read-back that shows no change and a NULL baseline proves the gate is off.
+export async function resolveEpisodeAdmission(env,{leaseId,now,ttlMs=300000}){
+ const probe=await episodeAdmission(env);
+ if(probe==='legacy')return {mode:'legacy'};
+ const until=new Date(Date.parse(now)+ttlMs).toISOString();
+ let read=null,batchOk=false;
+ try{
+  const out=await env.DB.batch(episodeAcquireBatch(leaseId,until,now).map(([sql,params])=>env.DB.prepare(sql).bind(...params)));
+  read=out?.[1]?.results?.[0]||null;batchOk=!!read;
+ }catch{batchOk=false;}
+ if(batchOk&&Number(read.changed)===1){
+  const row=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
+  return {mode:'gate',acquired:row?.lease_id===leaseId,leaseId,until:row?.lease_until,gen:episodeObservedGeneration(Number(read.attempt_gen))};
+ }
+ let baseline=batchOk?(Number.isInteger(read.baseline)?read.baseline:null):undefined,lease=null,missingColumn=false;
+ if(baseline===undefined){
+  try{lease=await env.DB.prepare("SELECT lease_id,lease_until,reporting_baseline_gen AS baseline FROM projection_run WHERE projection='catalog_enrichment'").first();baseline=lease&&Number.isInteger(lease.baseline)?lease.baseline:null;}
+  catch(error){missingColumn=/no such column/i.test(String(error?.message||error));baseline=undefined;}
+ }
+ if(missingColumn)return {mode:'legacy'};
+ if(baseline===null)return {mode:'legacy'};
+ if(baseline===undefined)return {mode:'unresolved'};
+ // a proven baseline: the gate is on, the lease is held by us (a lost reply, generation unknown) or by another holder
+ const row=lease||await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();
+ return {mode:'gate',acquired:row?.lease_id===leaseId,leaseId,until:row?.lease_until,gen:null};
+}
 export async function readEpisodeState(env){
  try{
   const row=await env.DB.prepare(EPISODE_STATE_SQL).first();
@@ -213,12 +244,12 @@ export function episodeIntervals(state){
 function episodeTransitionSql(klass){
  const column=klass==='sql_warning'?'failed_statements':'errors';
  const lc="(SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment')";
- return "INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json) SELECT 'ceep-'||?||'-"+klass+"-1', ?, NULL, 'transition', '"+klass+"', ?, ?, json_object('observation',json_object('failedStatements',n.failed_statements,'errors',n.errors,'partial',n.partial)) FROM catalog_enrichment_episode_note n WHERE n.attempt_gen=(SELECT MIN(attempt_gen) FROM catalog_enrichment_episode_note WHERE attempt_gen BETWEEN ? AND ? AND "+column+">0) AND "+lc+"<? AND ("+lc+"+1=? OR (SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run')=?-1) ON CONFLICT(id) DO NOTHING";
+ return "INSERT INTO catalog_enrichment_episode_report (id, lower_gen, closed_through, kind, transition, pub_mode, occurred_at, counts_json) SELECT 'ceep-'||?||'-"+klass+"-1', ?, NULL, 'transition', '"+klass+"', ?, ?, json_object('observation',json_object('failedStatements',n.failed_statements,'errors',n.errors,'partial',n.partial)) FROM catalog_enrichment_episode_note n WHERE n.attempt_gen=(SELECT MIN(attempt_gen) FROM catalog_enrichment_episode_note WHERE attempt_gen BETWEEN ? AND ? AND "+column+">0) AND "+lc+"<? AND ("+lc+"+1=? OR (SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run')=?-1) AND n.attempt_gen<=CASE WHEN ?="+lc+"+1 AND COALESCE((SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run'),0)>"+lc+" THEN (SELECT boundary_through FROM projection_run WHERE projection='catalog_enrichment_run') ELSE "+EP_MAX+" END ON CONFLICT(id) DO NOTHING";
 }
 export const EPISODE_TRANSITION_CLASSES=Object.freeze(['sql_warning','enrichment_error']);
 export function owedTransitionStatements({pubMode,now,intervals}){
  const out=[];
- for(const {lower,upper} of intervals)for(const klass of EPISODE_TRANSITION_CLASSES)out.push([episodeTransitionSql(klass),[lower,lower,pubMode===2?2:null,now,lower,upper,lower,lower,lower]]);
+ for(const {lower,upper} of intervals)for(const klass of EPISODE_TRANSITION_CLASSES)out.push([episodeTransitionSql(klass),[lower,lower,pubMode===2?2:null,now,lower,upper,lower,lower,lower,lower]]);
  return out;
 }
 // The note of the attempt that observed `gen`, then the owed transitions of the interval that contains `gen`, in ONE batch that is never part of an effect batch. A partial note keeps only what it knows for certain (the two
@@ -243,10 +274,11 @@ export async function insertOwedTransitions(env,{pubMode,now}){
 // The confirmed witness. It is stored only (1) after the workflow's recheck found nothing runnable, (2) by the instance that the run record still names in the phase it just settled (a stale instance never seals a newer
 // run), (3) as the generation THIS instance's last drain observed, (4) while no earlier witness is pending: a pending cutoff is sealed first and is never overwritten. -> {through, revision} or null. A witness that cannot be
 // stored leaves the generations in the open interval, where they coalesce into a later one: the only coalescing the ADR allows.
-export async function storeEpisodeBoundary(env,{gen,instance,phase}){
- if(!Number.isInteger(gen)||gen<1||typeof instance!=='string'||!instance||!['retired','parked'].includes(phase))return null;
+export async function storeEpisodeBoundary(env,{gen,instance,phase,recordText}){
+ if(!Number.isInteger(gen)||gen<1||typeof instance!=='string'||!instance||!['retired','parked'].includes(phase)||typeof recordText!=='string'||!recordText)return null;
  try{
-  await env.DB.prepare("UPDATE projection_run SET boundary_revision=COALESCE(boundary_revision,0)+1, boundary_through=? WHERE projection='catalog_enrichment_run' AND json_extract(summary_json,'$.instance')=? AND json_extract(summary_json,'$.phase')=? AND (boundary_through IS NULL OR boundary_through<=COALESCE((SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'),-1)) AND ?>COALESCE((SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'),2147483647) AND ?<=COALESCE((SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'),0)").bind(gen,instance,phase,gen,gen).run();
+  // the witness is bound to the EXACT run-record text the workflow confirmed after its recheck (the record is the compare-and-swap token, so a parked/running/parked cycle is a different text)
+  await env.DB.prepare("UPDATE projection_run SET boundary_revision=COALESCE(boundary_revision,0)+1, boundary_through=? WHERE projection='catalog_enrichment_run' AND summary_json IS ? AND json_extract(summary_json,'$.instance')=? AND json_extract(summary_json,'$.phase')=? AND (boundary_through IS NULL OR boundary_through<=COALESCE((SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'),-1)) AND ?>COALESCE((SELECT last_closed_gen FROM projection_run WHERE projection='catalog_enrichment'),2147483647) AND ?<=COALESCE((SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'),0)").bind(gen,recordText,instance,phase,gen,gen).run();
   const state=await readEpisodeState(env);
   return state&&state.boundaryThrough===gen?{through:state.boundaryThrough,revision:state.boundaryRevision}:null;
  }catch{return null;}
@@ -295,6 +327,8 @@ export async function closeEpisode(env,{kind,now,pubMode}){
   let batch;
   if(kind==='stopped')batch=totals.empty?[[EPISODE_SEAL_STOPPED,[state.lastClosed,through,now]]]:episodeStoppedBatch({previousClosed:state.lastClosed,closedThrough:through,now,pubMode:mode,at:now,countsJson});
   else batch=totals.empty?[[EPISODE_SEAL_QUIESCENCE,[through,state.boundaryRevision,state.lastClosed,through,state.boundaryRevision]]]:episodeQuiescenceBatch({previousClosed:state.lastClosed,cutoff:through,revision:state.boundaryRevision,pubMode:mode,at:now,countsJson});
+  // the owed transitions of this interval are inserted by the same batch, before the seal: a note or transition batch that failed earlier cannot leave a transition behind its final
+  batch=[...owedTransitionStatements({pubMode:mode,now,intervals:[{lower,upper:through}]}),...batch];
   try{await env.DB.batch(batch.map(([sql,params])=>env.DB.prepare(sql).bind(...params)));}catch{/* settled by the read below */}
   const after=await readEpisodeState(env);
   return after&&after.lastClosed>=through?{closed:true,through,empty:totals.empty,complete:totals.complete}:{closed:false,reason:'not_closed'};
@@ -372,7 +406,7 @@ export async function deliverEpisodeReports(env,{limit=EPISODE_DELIVERY_MAX}={})
 }
 // The confirmed boundary of the workflow (after its recheck found nothing runnable): seal a pending cutoff first, then store the new witness as the instance that owns the run record, close, deliver. Best effort, never blocks the
 // instance. `instance` and `phase` are the record the workflow just settled.
-export async function episodeBoundary(env,{gen,now,pubMode,instance,phase}){
+export async function episodeBoundary(env,{gen,now,pubMode,instance,phase,recordText}){
  let state=await readEpisodeState(env);
  let closed={closed:false,reason:'no_witness'},witness=null;
  if(episodePending(state)){
@@ -380,7 +414,7 @@ export async function episodeBoundary(env,{gen,now,pubMode,instance,phase}){
   state=await readEpisodeState(env);
  }
  if(!episodePending(state)){
-  witness=await storeEpisodeBoundary(env,{gen,instance,phase});
+  witness=await storeEpisodeBoundary(env,{gen,instance,phase,recordText});
   if(witness)closed=await closeEpisode(env,{kind:'quiescence',now,pubMode});
  }
  return {witness,closed,delivery:await deliverEpisodeReports(env)};

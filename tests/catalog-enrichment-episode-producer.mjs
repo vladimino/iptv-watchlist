@@ -28,6 +28,9 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 const migrations=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'t61.sqlite'),template60=path.join(root,'t60.sqlite');
 sqlite(template,migrations.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+const template56=path.join(root,'t56.sqlite'),template57=path.join(root,'t57.sqlite');
+sqlite(template56,migrations.filter(name=>name<'0057').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template57,migrations.filter(name=>name<'0058').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(template60,migrations.filter(name=>!name.startsWith('0061_')).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -107,7 +110,8 @@ async function attempt(w,{counts=null,partial=false,pubMode=null,note=true}={}){
  return got.gen;
 }
 const counts=(units,over={})=>({units,films:units,errors:0,failedStatements:0,bySource:{tmdb:{requests:units,transport:0,failed:0,cooldownSkips:0}},...over});
-const boundary=(w,gen,pubMode=null,over={})=>Episode.episodeBoundary(w.env,{gen,now:clock(),pubMode,instance:'wfi-a',phase:'retired',...over});
+const recText=w=>rows(w.file,"SELECT summary_json AS t FROM projection_run WHERE projection='catalog_enrichment_run'")[0].t;
+const boundary=(w,gen,pubMode=null,over={})=>Episode.episodeBoundary(w.env,{gen,now:clock(),pubMode,instance:'wfi-a',phase:'retired',recordText:recText(w),...over});
 const free=w=>sqlite(w.file,"UPDATE projection_run SET summary_json='{\"phase\":\"retired\",\"instance\":null,\"seq\":0,\"wakeAt\":null,\"successor\":null,\"at\":null}' WHERE projection='catalog_enrichment_run'");
 const final=w=>reports(w.file).filter(row=>row.kind==='final');
 
@@ -301,7 +305,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  // the boundary is confirmed at generation 4, generation 5 is acquired before the reconcile: the close still ends at 4
  const v=world();
  for(const units of [1,2,3,4])await attempt(v,{counts:counts(units)});
- const witness=await Episode.storeEpisodeBoundary(v.env,{gen:4,instance:'wfi-a',phase:'retired'});
+ const witness=await Episode.storeEpisodeBoundary(v.env,{gen:4,instance:'wfi-a',phase:'retired',recordText:recText(v)});
  assert.deepEqual([witness.through,witness.revision],[4,1]);
  dbFaults.fail=/UPDATE projection_run SET last_closed_gen/;
  assert.equal((await Episode.closeEpisode(v.env,{kind:'quiescence',now:clock(),pubMode:null})).closed,false,'the close failed');
@@ -317,7 +321,7 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
 {
  // two CONFIRMED witnesses before a reconcile never coalesce: the pending cutoff is sealed first, the second witness is stored only after it, and each interval keeps its own final and its own transition identities
  const w=world();
- const store=gen=>Episode.storeEpisodeBoundary(w.env,{gen,instance:'wfi-a',phase:'retired'});
+ const store=gen=>Episode.storeEpisodeBoundary(w.env,{gen,instance:'wfi-a',phase:'retired',recordText:recText(w)});
  for(const units of [1,2])await attempt(w,{counts:counts(units)});
  assert.deepEqual([(await store(2)).through],[2]);
  await attempt(w,{counts:counts(3,{errors:1})}); // generation 3 belongs to the NEXT episode, with its own error transition
@@ -331,13 +335,13 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  // a stale owner never seals a newer run: the record names another instance
  const z=world();
  await attempt(z,{counts:counts(1)});
- assert.equal(await Episode.storeEpisodeBoundary(z.env,{gen:1,instance:'wfi-other',phase:'retired'}),null,'the record names wfi-a');
- assert.equal(await Episode.storeEpisodeBoundary(z.env,{gen:1,instance:'wfi-a',phase:'parked'}),null,'the record is retired, not parked');
+ assert.equal(await Episode.storeEpisodeBoundary(z.env,{gen:1,instance:'wfi-other',phase:'retired',recordText:recText(z)}),null,'the record names wfi-a');
+ assert.equal(await Episode.storeEpisodeBoundary(z.env,{gen:1,instance:'wfi-a',phase:'parked',recordText:recText(z)}),null,'the record is retired, not parked');
  assert.equal(run0(z.file).through,null);
  // a witness that cannot be stored leaves the generations in the open interval; they coalesce into the next close
  const v=world();
  await attempt(v,{counts:counts(1)});
- assert.equal(await Episode.storeEpisodeBoundary(v.env,{gen:9,instance:'wfi-a',phase:'retired'}),null,'a generation that was not taken is not a witness');
+ assert.equal(await Episode.storeEpisodeBoundary(v.env,{gen:9,instance:'wfi-a',phase:'retired',recordText:recText(v)}),null,'a generation that was not taken is not a witness');
  assert.equal(lease(v.file).closed,0);
  await attempt(v,{counts:counts(2)});
  await boundary(v,2);
@@ -569,6 +573,101 @@ const final=w=>reports(w.file).filter(row=>row.kind==='final');
  assert.equal(events(w).filter(event=>event.report==='transition').length,2,'delivered on the active path');
  assert.equal(final(w).length,0,'the episode is still open: nothing waited for the close');
  assert.equal(lease(w.file).closed,0);
+}
+
+
+// ======== 16. the real production chain (v56, v57), transient probe and insert errors, no guess ========
+const downProbe=(w,{probe=true,acquire=false,leaseRead=false,memberInsert=false}={})=>{
+ const base=w.env.DB;
+ return {...w.env,DB:Object.assign(Object.create(base),{
+  prepare(sql){
+   if(probe&&/schema_contract/.test(sql)&&/AS reserved/.test(sql))throw new Error('probe down');
+   if(leaseRead&&/SELECT lease_id,lease_until,reporting_baseline_gen/.test(sql))throw new Error('lease read down');
+   if(memberInsert&&/INSERT INTO catalog_enrichment_tick/.test(sql)&&/emission/.test(sql))throw new Error('member insert down');
+   return base.prepare(sql);
+  },
+  async batch(list){if(acquire&&list.some(item=>/attempt_gen=COALESCE/.test(item.text||'')))throw new Error('acquire down');return base.batch(list);},
+ })};
+};
+for(const [name,from] of [['v56',template56],['v57',template57]]){
+ // the episode is proven absent without any held capability (no wake, ack, watermark or outcome table): the legacy path, delivery and the Monitor never see an `emission` predicate
+ const w=world({films:2,gate:false,from});
+ assert.equal((await Episode.readEpisodeSchema(w.env)).verdict,'absent',name+' is proven absent');
+ assert.equal(await Episode.episodeAdmission(w.env),'legacy');
+ const out=await D.drain(w.env,{runId:'run-'+name,clock,tools:{},fetchImpl:upstream()});
+ assert.equal(out.counts.units>0,true,name+': effects run');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM pragma_table_info('projection_run') WHERE name='attempt_gen'")[0].n,0,name+': no episode column exists, none is written');
+ const facts=await S.readMonitorFacts(w.env,{now:Date.parse(T)+60000});
+ assert.equal(facts.configured,true,name+': the Monitor domain stream is intact');
+ const stats=await S.deliverTicks(w.env,{nowMs:Date.parse(T)+3600000*3});
+ assert.equal(stats.delivered>=1,true,name+': the terminal tick is delivered per tick');
+}
+{
+ // a complete schema with the gate OFF and a transient probe error: atomic evidence (a NULL baseline) proves it off; the tick keeps the legacy identity and its per-tick event survives
+ const w=world({films:2,gate:false});
+ sqlite(w.file,"INSERT INTO projection_run (projection,reporting_baseline_gen,last_closed_gen) VALUES ('catalog_enrichment',NULL,NULL) ON CONFLICT(projection) DO NOTHING");
+ const out=await D.drain(downProbe(w),{runId:'run-off-down',clock,tools:{},fetchImpl:upstream()});
+ assert.equal(out.counts.units>0,true);
+ assert.equal(ticks(w.file)[0].emission,null,'a proven-off gate keeps the legacy identity');
+ assert.equal((await S.deliverTicks(w.env,{nowMs:Date.parse(T)+3600000*3})).delivered,1,'the per-tick event is not silently lost');
+}
+{
+ // an ACTIVE gate with a probe error AND a member insert error: effects continue, nothing is frozen on a guess, no NULL-emission tick is created
+ const w=world({films:2});
+ const out=await D.drain(downProbe(w,{memberInsert:true}),{runId:'run-active-ins',clock,tools:{},fetchImpl:upstream()});
+ assert.equal(out.counts.units>0,true,'canonical effects continue');
+ assert.equal(ticks(w.file).length,0,'a failed member insert never falls back to a NULL emission');
+ assert.equal(lease(w.file).attempt_gen,1,'the generation was still observed');
+ assert.equal((await S.deliverTicks(w.env,{nowMs:Date.parse(T)+3600000*3})).delivered,0);
+}
+{
+ // every read fails (probe, acquire batch, lease read): unresolved. The plain lease keeps the effects running; no identity is frozen and nothing is emitted
+ const w=world({films:2});
+ const out=await D.drain(downProbe(w,{acquire:true,leaseRead:true}),{runId:'run-unresolved',clock,tools:{},fetchImpl:upstream()});
+ assert.equal(out.admission,'unresolved');assert.equal(out.counts.units>0,true);
+ assert.equal(ticks(w.file).length,0);assert.equal(events(w).length,0);
+}
+
+// ======== 17. interleavings: the SQL itself refuses a close or a transition across a witness; the witness is bound to the record text ========
+{
+ // a witness commits between the read and the stopped seal: the seal statement itself refuses (no JS pre-read)
+ const w=world();
+ for(const units of [1,2,3])await attempt(w,{counts:counts(units)});
+ sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+ const stale=await Episode.readEpisodeState(w.env);
+ assert.equal((await Episode.storeEpisodeBoundary(w.env,{gen:2,instance:'wfi-a',phase:'retired',recordText:recText(w)})).through,2);
+ await w.env.DB.prepare(Episode.EPISODE_SEAL_STOPPED).bind(stale.lastClosed,3,clock()).run();
+ assert.equal(lease(w.file).closed,0,'a stopped seal never closes across a stored witness');
+ // a transition computed for the open interval before the witness landed is refused when the witness cuts it
+ const x=world();
+ for(const units of [1,2])await attempt(x,{counts:counts(units)});
+ const staleView=Episode.owedTransitionStatements({pubMode:null,now:clock(),intervals:[{lower:1,upper:9007199254740991}]}); // computed before the witness landed
+ assert.equal((await Episode.storeEpisodeBoundary(x.env,{gen:2,instance:'wfi-a',phase:'retired',recordText:recText(x)})).through,2);
+ await Episode.acquireEpisodeLease(x.env,{leaseId:'lease-x-3',now:clock()}); // generation 3, after the witness
+ await x.env.DB.prepare(Episode.EPISODE_NOTE_INSERT).bind(3,0,3,3,1,0,null,clock()).run();
+ await x.env.DB.batch(staleView.map(([sql,params])=>x.env.DB.prepare(sql).bind(...params)));
+ assert.equal(reports(x.file).length,0,'a transition of generation 3 is not minted into the interval that ends at 2');
+ await Episode.insertOwedTransitions(x.env,{pubMode:null,now:clock()});
+ assert.deepEqual(reports(x.file).map(r=>r.id),['ceep-3-enrichment_error-1'],'it is minted into its own interval');
+}
+{
+ // ABA: the record moved (parked, running, parked) after the confirmation: the stale text seals nothing
+ const w=world();
+ await attempt(w,{counts:counts(1)});
+ const before=recText(w);
+ sqlite(w.file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"wfi-a","seq":0,"wakeAt":null,"successor":null,"at":"2026-12-04T00:00:00.000Z"}' WHERE projection='catalog_enrichment_run'`);
+ sqlite(w.file,`UPDATE projection_run SET summary_json='{"phase":"retired","instance":"wfi-a","seq":0,"wakeAt":null,"successor":null,"at":"2026-12-04T00:00:01.000Z"}' WHERE projection='catalog_enrichment_run'`);
+ assert.equal(await Episode.storeEpisodeBoundary(w.env,{gen:1,instance:'wfi-a',phase:'retired',recordText:before}),null,'same instance and phase, different record');
+ assert.equal((await Episode.storeEpisodeBoundary(w.env,{gen:1,instance:'wfi-a',phase:'retired',recordText:recText(w)})).through,1);
+}
+{
+ // a note that stored but whose transition batch never ran: the close mints the transition in its own batch, before the final
+ const w=world();
+ await Episode.acquireEpisodeLease(w.env,{leaseId:'lease-n-1',now:clock()});release(w.file); // generation 1 was taken
+ await w.env.DB.prepare(Episode.EPISODE_NOTE_INSERT).bind(1,0,3,3,2,5,JSON.stringify({tmdb:{requests:3,transport:0,failed:0,cooldownSkips:0}}),clock()).run();
+ assert.equal(reports(w.file).length,0);
+ await boundary(w,1);
+ assert.deepEqual(reports(w.file).map(r=>r.id).sort(),['ceep-1-enrichment_error-1','ceep-1-final','ceep-1-sql_warning-1']);
 }
 
 console.log('catalog enrichment episode producer: ok');

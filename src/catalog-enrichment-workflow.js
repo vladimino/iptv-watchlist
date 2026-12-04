@@ -119,7 +119,12 @@ export async function reconcile(env,{clock}={}){
 async function episodePubMode(env){try{return typeof admittedPubMode==='function'?await admittedPubMode(env):null;}catch{return null;}}
 async function episodeWitness(env,gen,clock,instance,phase){
  if(typeof episodeBoundary!=='function'||!Number.isInteger(gen))return;
- try{await episodeBoundary(env,{gen,now:nowIso(clock),pubMode:await episodePubMode(env),instance,phase});}catch{/* the reconcile closes it */}
+ try{
+  // the witness is bound to the run record as it is NOW, after the recheck: the exact stored text is the compare-and-swap token, so a record that moved (a kick, a successor, a parked/running/parked cycle) refuses it
+  const current=await readRunRecord(env);
+  if(!current.exists||current.record.instance!==instance||current.record.phase!==phase||!current.text)return;
+  await episodeBoundary(env,{gen,now:nowIso(clock),pubMode:await episodePubMode(env),instance,phase,recordText:current.text});
+ }catch{/* the reconcile closes it */}
 }
 async function episodeStopOrReconcile(env,clock,controlState){
  if(typeof episodeMaintenance!=='function')return;
