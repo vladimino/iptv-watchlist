@@ -95,6 +95,7 @@ An earlier run of the same comparison (120 s) gave a highest `used` of 97 MB bef
 - Node's heap is not workerd's isolate, and local workerd enforces no memory limit. `used` includes garbage V8 has not collected; `committed` is the reserved heap. Which of the two the platform counts when it kills an attempt is not established, and the production telemetry gives no peak.
 - The smallest `--max-old-space-size` a run completes in is not a result of this change. On the stand-in it is set by the text pipeline that reads the observation pages. An earlier reading of 72 against 80 MB belonged to the heavy replay chunk.
 - Two phases are not changed: the observation and show pages (45 MB in a steady chunk) and the slot replay of the first chunks of a generation (75 MB). They are the next measured contributors.
+- Update of 4 December 2026: the production acceptance of this change failed, and the "observation and show pages" and the 75 MB of the first chunk were one read, the whole ledger that `readLedger` materialized and the chunk dropped. See [the follow-up report](air-746-ledger-descriptor-and-catalog-sql-projection-2026-12-04.md) (it also measures what a forced collection hides).
 - The workerd runs used the production bundle with the TMDB base URL replaced by a local stub; the data is synthetic.
 - Production acceptance is natural, over the window of section 7. One run without a kill proves nothing.
 

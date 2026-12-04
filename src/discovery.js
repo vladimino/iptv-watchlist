@@ -1001,7 +1001,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const maxPage=selected.items.length;
  const walkComplete=selected.complete===true||selected.items.length>0;
  if(!selected.items.length&&selected.remaining>0&&!walkComplete){error='wall_budget';retryAt=new Date(Date.now()+PAGED_BUDGET_BACKOFF_MS).toISOString();}
- const films=(await loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection}))||{};
+ const films=(await loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}))||{};
  const hydrate=keys=>hydrateCatalogFilms(env,films,keys,lease);
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  const nowSelect=Date.now();
@@ -1473,7 +1473,8 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  // AIR-342: the inputs are read one after another. Each R2 JSON is held as its text and its parsed tree while it is
  // parsed, so reading the ledger (tens of MB) beside the catalog and the decisions put all of them in memory at once.
  let streamed=false,source;
- try{source=await loadJSON(pinned,'epg/discovery-latest.json',{item:item=>{streamed=true;return compactLedgerItem(item);}});}
+ // AIR-746: under D1 authority `descriptor` returns the paged descriptor (size and archive) without reading a row; the R2 reader ignores it and streams `item` as before.
+ try{source=await loadJSON(pinned,'epg/discovery-latest.json',{descriptor:true,item:item=>{streamed=true;return compactLedgerItem(item);}});}
  catch(e){
   // The streamed reader refuses a document without an `items` array, which a whole parse returns as is; that ledger
   // keeps its old outcome below (awaiting_epg_discovery). Any other failure is the chunk's error, as before.
@@ -2020,7 +2021,9 @@ async function advanceDiscovery(env,body={}){
   recoveryBudget=verdict.budget;
  }
  if(body.chunks===0){trace.branch='report_only';return {stage:current?.stage||'idle',checked:0,remaining:null,discovery:discoveryContract(current,runningOverride(health)),diagnostic:trace};}
- if(lease?.expiresAt>now){trace.branch='lease_live';return busyOutcome(current,trace,health.leaseExpiresAt);}
+ // AIR-751: the wait is the live lease's own expiry. `health.leaseExpiresAt` is null unless the record is `running`, so a hop killed after it took the lease but before it opened the record
+ // (a platform retry then meets a settled record under a live lease) used to carry no deadline and fell back to the hourly gate. The lease row is the fact that blocks this call.
+ if(lease?.expiresAt>now){trace.branch='lease_live';return busyOutcome(current,trace,health.leaseExpiresAt||(Number.isFinite(Number(lease.expiresAt))?new Date(Number(lease.expiresAt)).toISOString():null));}
  // Generation handoff: a checkpoint that does not belong to the published generation is superseded by a new
  // series for that generation (the checkpoint the commit would have queued), atomically against the record
  // read above. The superseded record's hop is never resumed and its decisions and statuses stay as written.

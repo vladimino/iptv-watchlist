@@ -155,6 +155,8 @@ assert.equal(busy.status,200);
 assert.equal(busy.body.discovery.state,'busy');
 assert.equal(busy.body.discovery.nextAction,'wait');
 assert.equal(busy.body.diagnostic.branch,'lease_live');
+// AIR-751: the wait is the live lease's own expiry even though the stored record is settled (`paused`), not the hourly gate.
+assert.equal(busy.body.discovery.nextCatchUpAt,new Date(now+60000).toISOString(),'a busy under a live lease waits for that lease, not for the hour boundary');
 assert.equal(busy.body.diagnostic.lease,'live');
 assert.equal(busy.body.diagnostic.decision,null);
 assert.equal(busy.body.diagnostic.saved,null);

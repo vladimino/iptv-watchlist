@@ -113,7 +113,8 @@ if (ONDEMAND) {
   await env.DB.prepare('SELECT 1 AS x').first();
   const prepare = env.DB.prepare.bind(env.DB);
   env.DB.prepare = statement => {
-    if (!/FROM discovery_admission WHERE state='current' ORDER BY film_id/.test(statement)) return prepare(statement);
+    // Only the whole-payload read is served from the Buffers; a projected read (`json_extract` columns, AIR-746) is a different statement and goes to the stand-in's SQLite, as it goes to D1.
+    if (!/^SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state='current' ORDER BY film_id/.test(statement)) return prepare(statement);
     const answer = {bind: () => answer, all: async () => ({results: stored.map(row => ({film_id: row.film_id, payload_json: row.buf.toString('utf8'), canonical_identity: row.canonical_identity, tmdb_id: row.tmdb_id, media_kind: row.media_kind}))})};
     return answer;
   };
