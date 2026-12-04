@@ -8,10 +8,10 @@ All times are UTC. Aggregates only: no titles, film ids, payloads or credentials
 - Offline: the Worker's sources in a Node `vm` context on a sqlite D1 stand-in, a sampling allocation profile, and the built bundle in local workerd, on a synthetic generation of the production shape.
 
 **Verdict.**
-- The kills are not at the end of the chunk and not in its TMDB phase: 94% of the killed attempts end within 15 s of their start, and a chunk that completes runs 27 s.
+- The kills are not at the end of the chunk and, judging by elapsed time alone, not in its TMDB phase (an inference, not proof): 94% of the killed attempts end within 15 s of their start, and a chunk that completes runs 27 s.
 - A chunk that is the first of its Workflow instance was killed in 0 of 25 attempts. A chunk that follows another in the instance was killed in 116 of 407 attempts (28%), at every position from the second on.
 - Two reads that the chunk made on every start were removed. Offline, the steady chunk's heap without a forced collection falls from 168 to 67 MB (total) and its allocation volume from 142 to 86 MB, with identical persisted results.
-- The production acceptance is **not** established. The mechanism below fits the production pattern but is not proven on the platform, and one local workerd figure points the other way (section 5).
+- The production acceptance is **not** established. The mechanism below fits the production pattern but is not proven on the platform, and one local workerd figure, the highest `used` heap, points the other way and is not reconciled (section 5).
 
 ## 1. What production showed (read-only)
 
@@ -21,14 +21,16 @@ Workflow history of instances 0 to 24 of one generation, all on one Worker versi
 | --- | --- |
 | Killed attempts (`Worker exceeded memory limit`) | 116 `chunk`, 1 light step (`plan`) |
 | Killed attempt ended after (from its start) | under 2 s: 2; 2 to 6 s: 18; 6 to 15 s: 90; 15 to 30 s: 4; 30 to 60 s: 2 |
-| Completed real chunks (last attempt 20 s or more) | 182; median total 26.8 s, of which TMDB 14.5 s, the ledger walk 1.3 s, the cheap pass 1.6 s |
+| Completed real chunks (last attempt 20 s or more; this report's own definition) | 182; median total 26.8 s, of which TMDB 14.5 s, the ledger walk 1.3 s, the cheap pass 1.6 s |
 | First `chunk` step of an instance | 25 attempts, 0 killed |
 | Second and later `chunk` steps | 407 attempts, 116 killed; by position 2 to 6 and later: 31%, 26%, 31%, 21%, 34%, 28% |
 | A killed attempt that follows a killed attempt | 0 of 117 (every kill follows a successful attempt) |
 
+- The count of 182 is this report's duration rule only. The controller's counts for the same history are 199 duration-qualified chunks and 182 chunks with useful progress; I did not intersect my set with either, so the equal 182 is not shown to be the same set, and no denominator below or in section 7 uses my count. Denominators come from the controller's definitions.
 - The rate does not grow with the number of chunks already run in the instance. The step is between the first chunk and the rest.
-- A kill in the first seconds is before the TMDB phase: it is the start of the chunk (the reads below), not its end.
-- Assumption carried from the first report and not verified by this telemetry: the steps of one Workflow instance run in one isolate.
+- A kill in the first seconds is consistent with the start of the chunk (the reads below) rather than its end; the phase is attributed from elapsed time alone.
+- Not verified by this telemetry: that the steps of one Workflow instance share an isolate. The first-versus-later split is a correlation that fits a shared isolate; it is not proof of one.
+- A kill's elapsed time says when it came, not which phase it was in. "Before the TMDB phase" is an inference from elapsed time alone (in a completed chunk the ledger walk and the cheap pass take about 3 s before the TMDB phase), not proof that TMDB was never reached.
 
 ## 2. Where the chunk allocated
 
@@ -51,7 +53,7 @@ The two reads, both made on every chunk start:
 
 Both inside the existing reads, with no new storage, protocol, authority or flag.
 - **Ledger descriptor.** `readLedger` accepts `options.descriptor`; the chunk passes it. It answers the paged descriptor the reader already gave above the 20,000-row cap (size, archive, ledger mode) without reading a row. The R2 reader ignores the option and streams as before; the status reader and every other caller do not pass it.
-- **SQL projection.** The projecting catalog read (`options.project` with the new `options.fields`) lets D1 return `json_type` and `json_extract` columns for the named fields instead of the payload. Rows 32.7 MB to 1.15 MB, the same statement count and, on the stand-in's SQLite, the same time (0.1 s). The film built from the columns has exactly the own properties and values of the parsed payload for those fields (a field present, absent or an explicit null; numbers, booleans, arrays, objects). A payload SQLite cannot parse fails the projected statement, and the read then runs the whole-payload statement, which gives the same typed `discovery_unavailable` as before. Field names are code constants checked against a pattern and never caller data. The SQL projection is chosen from plain data properties of the options, so an over-cap read still does not look at the options.
+- **SQL projection.** The projecting catalog read (`options.project` with the new `options.fields`) lets D1 return `json_type` and `json_extract` columns for the named fields instead of the payload. Rows 32.7 MB to 1.15 MB, the same statement count and, on the stand-in's SQLite, the same time (0.1 s). The film built from the columns has exactly the own properties and values of the parsed payload for those fields (a field present, absent or an explicit null; numbers, booleans, arrays, objects). The projected statement fails closed (review of 4 December): a failing statement is a typed `discovery_unavailable` with the D1 error as its cause and is not retried as the whole-payload read, which would rebuild the 32 MB allocation during the failure. Every column is guarded by `json_valid` (strict RFC 8259; it rejects the JSON5 that `json_extract` accepts) and a row that is not strict JSON is a typed `discovery_unavailable` of the whole read, not a filtered row. The supported invariant is that stored payloads are `JSON.stringify` output (the only writer); the unprojected whole-payload read stays for callers that do not pass `fields`. Field names are code constants checked against a pattern and never caller data. The SQL projection is chosen from plain data properties of the options, so an over-cap read still does not look at the options.
 
 ## 4. Results (offline)
 
@@ -76,20 +78,27 @@ Both inside the existing reads, with no new storage, protocol, authority or flag
 
 ## 5. Local workerd
 
-The bundle of each version in `wrangler dev --local` (a production Workflow instance on a fixture that already ran one chunk), 90 s, the isolate's heap read through the inspector, the process RSS from `/proc`. Two runs each:
+Reworked after the independent review of 4 December. Four bundles in `wrangler dev --local`, each built from the same tree (`main` at the base of this branch; descriptor only, which is the final code with the `fields` option left out of the catalog call; projection only, with the `descriptor` option left out of the ledger call; and the final code). The same fixture (one chunk already run, a continuation record present), two runs each in alternating order, 90 s, the Worker isolate's heap read through the inspector every 25 ms (`Runtime.getHeapUsage`), the process RSS from `/proc`. Local workerd enforces no memory limit and the inspector cannot force a collection, so `used` counts garbage not yet collected.
 
-| | `main` | Descriptor and SQL projection |
-| --- | --- | --- |
-| Highest `used` | 67.4, 67.4 MB | 101, 106 MB |
-| Highest `committed` | 191, 194 MB | 165, 188 MB |
-| Lowest `committed` after the first 15 s | 145, 147 MB | 120, 118 MB |
-| Process RSS, highest | 889, 871 MB | 760, 791 MB |
-| TMDB calls in 90 s | 243, 245 | 298, 305 |
+**Harness against Worker.** `used` and `committed` are the isolate's own heap: the TMDB stub, wrangler and the sampler are other processes and are not in it; the local D1 (SQLite) runs in the workerd process outside the isolate heap, so it is in the RSS column only. Differences in `used` are therefore the Worker's allocation and V8's collection timing.
 
-The highest `used` is **higher** with the change (in earlier runs of the descriptor-only build: 90 to 97 MB against 67.4, three of three). The other three figures are lower or better. I do not reconcile this:
-- Local workerd enforces no memory limit, so V8 has no pressure to collect, and `used` counts garbage not yet collected. The change runs about 22% more chunks in the same time, which allocates more between collections. That is an explanation I have not tested.
-- A V8 heap flag (`--max-old-space-size`) on the same bundles gave non-monotonic results (a build survived 100 MB and died at 112 MB, the other the reverse) and is not used.
-- The RSS of the workerd process holds the local D1's SQLite and is not the isolate's memory.
+**Equal work.** A chunk makes 16 TMDB calls here, so the first 15 chunks are the first 240 calls; the samples are binned by `calls / 16` (a bin is approximate: a chunk's boundary falls inside a sample interval). The per-chunk peaks, first chunk separated from the later 14 (two runs per build):
+
+| Build | First chunk, peak `used` | Later chunks, median of per-chunk peaks | Highest `used` in 90 s | Highest `committed` | Time to 240 calls | RSS, highest |
+| --- | --- | --- | --- | --- | --- | --- |
+| `main` | 45.2, 45.2 | 66.9, 66.6 | 67.4, 67.6 | 191.5, 190.7 | 87.8, 85.2 s | 871, 858 MB |
+| Descriptor only | 92.4, 99.5 | 67.3, 67.2 | 94.5, 99.5 | 189.0, 188.7 | 81.6, 78.7 s | 775, 743 MB |
+| Projection only | 96.0, 35.8 | 54.0, 56.7 | 97.7, 96.0 | 159.4, 160.8 | 79.8, 82.3 s | 774, 720 MB |
+| Both (final code) | 39.1, 36.0 | 74.6, 67.9 | 109.8, 102.3 | 176.6, 171.0 | 71.4, 73.5 s | 741, 728 MB |
+
+- **Statements.** The 15 chunks of a build make the same TMDB calls (240). The descriptor removes two ledger statements per chunk start (observations, shows); the projection keeps one catalog statement and returns 1.15 MB of rows instead of 32.7 MB. The local D1 here is not instrumented; these counts are from the Node stand-in (section 4).
+- **Throughput.** The final code takes 71 to 73 s for the same 15 chunks, against 85 to 88 s for `main` (about 15% less), with `committed` about 15 to 20 MB lower at its highest and RSS about 130 MB lower.
+- **The `used` peak.** `main` sits at a flat ceiling of 67.4 to 67.6 MB in every later chunk. Every changed build has a **higher** peak, 94 to 110 MB, and these peaks are not tied to one change: the descriptor-only build and the projection-only build each show it, in different chunks (descriptor only mostly in its first two chunks, projection only in sporadic chunks, the final code in the middle chunks), while the per-chunk medians are the same or lower than `main`'s (projection only 54 to 57 against 67). The peak is an uncollected-garbage figure sampled in a runtime with no memory pressure, and `main`'s flat 67 MB looks like a collection threshold that the changed builds, with less garbage and a smaller `committed`, do not hit in the same places. I did not test that explanation.
+- **What this does and does not show.** It does not show that the platform kills fewer attempts, and it does not show that it kills more: the platform's metric (`used`, `committed` or the process total) is unknown. If it were `used`, the 94 to 110 MB peaks against 67 MB would be a regression; if it were `committed` or the process total, the change is lower in all three. That is why the delivery case below is incremental and observable, not a promise.
+
+**Incremental delivery case.** The change removes two reads that every chunk made, with the same persisted results (section 4 and the tests), lower `committed` and RSS and shorter wall time in the closest runtime, and 40% less allocation volume offline. It carries one unresolved signal (the higher local `used` peak). The production observation window of section 7 can falsify it, the delivery changes no state, and a rollback is a plain revert of the commit.
+
+Other runs of the same bundles are in the scratchpad of the session only; V8 heap flags (`--max-old-space-size`) gave non-monotonic results in an earlier attempt (a build survived 100 MB and died at 112 MB, the other the reverse) and are not used.
 
 ## 6. Limits
 
@@ -101,8 +110,8 @@ The highest `used` is **higher** with the change (in earlier runs of the descrip
 
 ## 7. The natural observation window (to be confirmed by the card's coordinator)
 
-The baseline is section 1 (the Workflow history of 3 December after delivery of PR 1223) and the first report's section 7 (2 December). Evidence source: the Workflow history of the instances after delivery of this change, read-only; the operational status for `lastUsefulProgressAt`.
-- **Window.** Six consecutive full hours of Discovery on the delivered version, as in the first report. The slot replay hours and the steady hours are reported separately.
-- **Memory.** Killed `chunk` attempts per full hour in every hour clearly below the baselines (3 December: 21, 26, 24, 23, 21 in the full hours; 2 December: 5 to 9), reported together with the killed light steps. Report the rate of kills among the chunks that follow the first in an instance (baseline 28%) and among the first chunks (baseline 0 of 25).
-- **Useful progress.** Real chunks per full hour not fewer than 18 (the baselines' full hours without an outage), and `lastUsefulProgressAt` advancing in every full hour.
-- **Meaning.** A window without any kill of a `chunk` step and without a killed light step is the acceptance. Fewer kills but not none confirms this change's effect and keeps the card open for the next contributor of the list in section 6. No change in the rate means the mechanism of section 6 is wrong, and the investigation reopens at the platform's metric. One quiet hour proves nothing.
+Reworked after the independent review of 4 December. The baseline is section 1 (the Workflow history of 3 December after delivery of PR 1223) and the first report's section 7 (2 December). Evidence source: the Workflow history of the instances after delivery of this change, read-only; the operational status for `lastUsefulProgressAt`. No manual workload, chunk, retry or Task is run to fill the window.
+- **Cumulative active observation, not six consecutive clock hours.** A generation's queue may drain in about five hours, as already observed, so six consecutive hours cannot be demonstrated and an early legitimate drain is not a failure. The window is at least **six hours of active Discovery time summed over complete natural generations**: a complete generation is one that ran until its queue drained on the delivered version; its active time is the span from its first to its last `chunk` attempt, minus any gap with no attempt longer than 10 minutes. Idle time between generations is excluded. If one generation gives fewer than six hours, the next natural generation continues the count. Generations with a code version other than the delivered one are not counted.
+- **Reported per generation and in total.** For each generation and for the sum: active hours; `chunk` attempts, split into the first `chunk` step of each instance and the later ones (denominators stated, for example "k killed of n attempts"); killed `chunk` attempts and killed light steps (`plan` and the others); the replay and steady phases separately; and real chunks per active hour using the controller's definition (the 182 useful-progress chunks of the baseline, not this report's duration rule).
+- **Acceptance.** In the whole cumulative window: **zero** killed `chunk` attempts and **zero** killed light steps; real chunks per active hour not fewer than 18 (the baselines' rate in active hours); `lastUsefulProgressAt` advancing in every active hour. The kill rates of the baseline for comparison: 21, 26, 24, 23 and 21 killed `chunk` attempts per full hour on 3 December, 5 to 9 on 2 December; 116 of 407 later chunks (28%) and 0 of 25 first chunks.
+- **If some kills remain** (fewer than the baseline but not zero): the card stays open. That is a **correlation** with this change's delivery, not a causal attribution: the platform's memory metric and the isolate sharing are not established, and the workload of a generation differs from the baseline's. The next contributor of section 6 is then the candidate. **No change in the rate** means the mechanism of section 6 does not explain the kills and the investigation reopens at the platform's metric. A window without kills is evidence for this change only together with the workload shown above; one quiet hour proves nothing.

@@ -98,4 +98,25 @@ assert.deepEqual(withDescriptor.outcomes, withWholeRead.outcomes, 'the same chun
 assert.deepEqual(withDescriptor.decisions, withWholeRead.decisions, 'the same decisions');
 assert.deepEqual(withDescriptor.admissions, withWholeRead.admissions, 'the same admissions');
 assert.deepEqual(withDescriptor.shows, withWholeRead.shows, 'the same show assignments');
+// 4. A failing projected catalog statement ends the chunk without a whole-catalog retry and without candidate effects (review of 4 December).
+{
+  const w = await build();
+  const snapshot = () => JSON.stringify({
+    decisions: sql(w.file, 'SELECT * FROM discovery_decision ORDER BY observation_key'),
+    admissions: sql(w.file, 'SELECT film_id, state, payload_json FROM discovery_admission ORDER BY film_id, state'),
+    shows: sql(w.file, 'SELECT film_id, channel_id, start_ms FROM published_epg_show ORDER BY film_id, channel_id, start_ms'),
+  });
+  const before = snapshot(), wholePayload = [];
+  w.hooks.query = statement => {
+    const text = String(statement);
+    if (/SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state='current'/.test(text)) wholePayload.push(text.slice(0, 80));
+    if (/json_extract\(payload_json/.test(text)) throw new Error('D1_ERROR: Network connection lost');
+  };
+  let outcome = null, thrown = null;
+  try {outcome = await w.ctx.advanceDiscovery(w.env, {caller: 'internal', chunkBudgetMs: 300000});} catch (error) {thrown = error;}
+  // The chunk ends as a bounded, retried failure (a pause with a backoff), having checked and touched nothing.
+  assert.ok(thrown || outcome?.error || (outcome?.checked === 0 && outcome?.discovery?.reason === 'backoff' && !outcome?.touched), 'the chunk checked and touched nothing: ' + JSON.stringify(outcome).slice(0, 300));
+  assert.deepEqual(wholePayload, [], 'no whole-payload catalog statement after the projected one failed');
+  assert.equal(snapshot(), before, 'no decision, admission or show assignment was written');
+}
 console.log('discovery-chunk-ledger-descriptor: ok');

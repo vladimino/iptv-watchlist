@@ -2012,8 +2012,11 @@ function catalogFieldsOf(options){
  if(!Array.isArray(fields)||!fields.length||fields.length>16||!fields.every(name=>typeof name==='string'&&CATALOG_FIELD_NAME.test(name)))return null;
  return [...new Set([...fields,'canonicalIdentity','tmdbId'])];
 }
-const catalogFieldColumns=fields=>fields.map((name,index)=>`json_type(payload_json,'$.${name}') AS t${index}, json_extract(payload_json,'$.${name}') AS v${index}`).join(', ');
+// `json_valid` (one argument) accepts RFC 8259 text only, never the JSON5 that json_extract would also read; the CASE keeps json_type/json_extract from raising on a row it rejects, so one bad payload is a typed
+// per-row failure below, never a statement error and never a reason to read the whole catalog. Supported invariant: stored payloads are JSON.stringify output (the only writer).
+const catalogFieldColumns=fields=>'json_valid(payload_json) AS ok, '+fields.map((name,index)=>`CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.${name}') END AS v${index}`).join(', ');
 function filmFromFields(row,fields){
+ if(row.ok!==1)throw new Error('payload is not strict JSON');
  const film={};
  for(const [index,name] of fields.entries()){
   const type=row['t'+index];
@@ -2029,8 +2032,8 @@ async function readCatalog(env,gate,options=null){
  const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
  const fields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields')}):null;
  let rows=null;
- // A payload SQLite cannot parse fails the projected statement; the whole read below then meets the same payload and answers with its typed error, as before.
- if(fields){try{rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogFieldColumns(fields)+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');}catch{rows=null;}}
+ // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
+ if(fields){try{rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogFieldColumns(fields)+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');}catch(error){throw failed('discovery_unavailable',error);}}
  const projected=rows!==null;
  if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}

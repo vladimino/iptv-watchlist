@@ -4,7 +4,8 @@
 //  1. The film the projected read builds has exactly the own properties and values of the parsed payload for those fields: present, absent, explicit null, numbers, booleans, arrays, objects,
 //     unicode, quotes and backslashes, a very long string. `project` therefore answers what it answered before.
 //  2. The statement is one SELECT that does not return the payload; without `fields` the whole-payload statement is unchanged; `fields` without `project` is ignored.
-//  3. A payload SQLite cannot parse, and a payload whose identity does not match its columns, end with the same typed `discovery_unavailable` as before.
+//  3. Fail closed: a payload that is not strict JSON (truncated, or JSON5 that json_extract would accept), an identity that does not match its columns and a failing projected statement all end in a typed
+//     `discovery_unavailable` from the one projected statement, and none of them ever reads the whole catalog. An unprojected caller keeps the whole-payload read.
 //  4. Field names are code constants checked against a pattern: a name that is not one is never put in SQL, and the read falls back to the whole payload.
 import assert from 'node:assert/strict';
 import {flowWorld, sql} from './prediction-d1-flow-lib.mjs';
@@ -89,19 +90,53 @@ for (const bad of [["title') FROM x; --"], ['a b'], ['1abc'], [''], [7], [[]], '
   assert.equal(catalogStatements().every(text => !/json_extract/.test(text)), true, 'no SQL built from ' + JSON.stringify(bad).slice(0, 60));
 }
 
-// 3. Failures are the typed ones, as before.
+// 3. Failures are typed and fail closed: a bad row is a typed failure of the projected read itself, and no failure of it ever reads the whole catalog.
+const noWholeRead = () => assert.equal(statements.some(text => /SELECT film_id, payload_json/.test(text)), false, 'no whole-payload statement after a projected failure: ' + statements.join(' | ').slice(0, 300));
+const rejectsTyped = async (options, why) => {
+  statements.length = 0;
+  await assert.rejects(() => Authority.routeRead(env, KEY, options), error => code(error) === 'discovery_unavailable', why);
+};
 setPayload(ids[7], {title: 'x'}, {identity: false});
-for (const options of [{project: copyFields}, {project: copyFields, fields: FIELDS}]) {
-  await assert.rejects(() => Authority.routeRead(env, KEY, options), error => code(error) === 'discovery_unavailable', 'an identity that does not match its columns: ' + JSON.stringify(Object.keys(options)));
-}
+await rejectsTyped({project: copyFields}, 'an identity that does not match its columns (unprojected)');
+await rejectsTyped({project: copyFields, fields: FIELDS}, 'an identity that does not match its columns (projected)'); noWholeRead();
 setPayload(ids[7], {title: 'x'});
-sql(file, `UPDATE discovery_admission SET payload_json=${quote('{"id": "broken", "title": ')} WHERE film_id=${quote(ids[8])}`);
-for (const options of [{project: copyFields}, {project: copyFields, fields: FIELDS}]) {
-  await assert.rejects(() => Authority.routeRead(env, KEY, options), error => code(error) === 'discovery_unavailable', 'a payload that is not JSON: ' + JSON.stringify(Object.keys(options)));
+const original = sql(file, `SELECT payload_json FROM discovery_admission WHERE film_id=${quote(ids[8])}`)[0].payload_json;
+const badPayloads = {
+  truncated: '{"id": "broken", "title": ',
+  json5Unquoted: '{id: "x", title: "y"}',
+  json5SingleQuotes: "{'id': 'x', 'title': 'y'}",
+  json5TrailingComma: '{"id": "x", "title": "y",}',
+  json5Hex: '{"id": "x", "title": "y", "year": 0x7CF}',
+  json5Comment: '{"id": "x", /* c */ "title": "y"}',
+  json5NaN: '{"id": "x", "title": "y", "year": NaN}',
+  trailingGarbage: '{"id": "x", "title": "y"} tail',
+  empty: '',
+};
+for (const [name, text] of Object.entries(badPayloads)) {
+  sql(file, `UPDATE discovery_admission SET payload_json=${quote(text)} WHERE film_id=${quote(ids[8])}`);
+  await rejectsTyped({project: copyFields}, 'a payload that is not JSON (unprojected): ' + name);
+  await rejectsTyped({project: copyFields, fields: FIELDS}, 'a payload that is not strict JSON (projected): ' + name);
+  assert.equal(statements.filter(text => /FROM discovery_admission WHERE state='current'/.test(text)).length, 1, 'one statement, no retry: ' + name);
+  noWholeRead();
 }
+sql(file, `UPDATE discovery_admission SET payload_json=${quote(original)} WHERE film_id=${quote(ids[8])}`);
 setPayload(ids[8], {title: 'y'});
 sql(file, `UPDATE discovery_admission SET tmdb_id='999999' WHERE film_id=${quote(ids[9])}`);
 for (const options of [{project: copyFields}, {project: copyFields, fields: FIELDS}]) {
-  await assert.rejects(() => Authority.routeRead(env, KEY, options), error => code(error) === 'discovery_unavailable', 'a tmdb id that does not match the payload: ' + JSON.stringify(Object.keys(options)));
+  await rejectsTyped(options, 'a tmdb id that does not match the payload: ' + JSON.stringify(Object.keys(options)));
 }
+sql(file, `UPDATE discovery_admission SET tmdb_id=${quote(identities[ids[9]].tmdb_id)} WHERE film_id=${quote(ids[9])}`);
+// A valid projection never falls back: a failing projected statement (availability, resource or response limit) ends in a typed, temporary-or-not failure and no whole-catalog statement.
+for (const message of ['D1_ERROR: Network connection lost', 'D1 DB storage operation exceeded timeout which caused object to be reset', 'D1_ERROR: Response too large', 'boom']) {
+  statements.length = 0;
+  world.hooks.query = text => {statements.push(String(text)); if (/json_extract/.test(text)) throw new Error(message);};
+  await assert.rejects(() => Authority.routeRead(env, KEY, {project: copyFields, fields: FIELDS}), error => code(error) === 'discovery_unavailable' && error.cause?.message === message, 'a failed projected statement is typed: ' + message);
+  assert.equal(catalogStatements().length, 1, 'the projected statement is not retried: ' + message);
+  noWholeRead();
+}
+world.hooks.query = text => {statements.push(String(text));};
+// An explicitly unprojected caller keeps the whole-payload read.
+statements.length = 0;
+assert.ok(Object.keys(await read({})).length >= 12);
+assert.match(catalogStatements()[0], /SELECT film_id, payload_json/);
 console.log('discovery-catalog-sql-projection: ok');
