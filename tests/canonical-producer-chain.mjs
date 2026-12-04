@@ -1,6 +1,6 @@
 // AIR-497 / ADR 0141: dormant canonical_producer_chain store, GATE, launch/claim/handoff/takeover, RETRY_GATE, marker dormancy.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
-import {migrationHead} from './migration-head.mjs';
 import fs from 'node:fs';
 import os from 'os';
 import path from 'node:path';
@@ -18,10 +18,11 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
-const chainFiles=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+// AIR-770: this proof exercises the historical chain with the on-hold 0058-0060 files, so its head is the last file of that chain, not migrationHead().
+const chainFiles=holdNames();
 const template=path.join(root,'t.sqlite');
-assert.equal(sqlite(template,chainFiles.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
-assert.equal(Number(one(template,'SELECT version FROM schema_contract WHERE id=1')),migrationHead(),'the whole chain up to the head of the migration manifest (0054 retired legacy identity tables, empty; 0053 other-language provenance, dormant; 0050 Discovery enrichment scope, dormant; 0049 provenance, dormant): 0023, 0024 (dormant prediction recovery intent), 0025 (retention scan watermark), 0026 (EPG run certificate), 0027 (identity revoke intent kind) then 0028 (dormant Filter presets authority) then 0029 (dormant Started marks authority) then 0030 (dormant EPG checkpoint authority) then 0031 (dormant Watchlist authority) then 0032 (dormant EPG Channel authority), 0035 (dormant import receipts), 0036 (lookup indexes), 0037 (dormant Watchlist membership projection), 0038 (Producer outcome outbox, ADR 0208), 0039 (dormant receipt operation key, AIR-600), 0040 (retirement ledger movie_id index, AIR-667), 0041 (dormant identity evidence ledger, ADR 0213), 0042 (dormant identity evidence writer control, ADR 0215), 0043 (film_redirect target index, AIR-647)');
+assert.equal(sqlite(template,chainFiles.map(name=>holdRead(name)).join('\n')).status,0);
+assert.equal(Number(one(template,'SELECT version FROM schema_contract WHERE id=1')),Number(chainFiles.at(-1).slice(0,4)),'the whole chain up to the head of the migration manifest (0054 retired legacy identity tables, empty; 0053 other-language provenance, dormant; 0050 Discovery enrichment scope, dormant; 0049 provenance, dormant): 0023, 0024 (dormant prediction recovery intent), 0025 (retention scan watermark), 0026 (EPG run certificate), 0027 (identity revoke intent kind) then 0028 (dormant Filter presets authority) then 0029 (dormant Started marks authority) then 0030 (dormant EPG checkpoint authority) then 0031 (dormant Watchlist authority) then 0032 (dormant EPG Channel authority), 0035 (dormant import receipts), 0036 (lookup indexes), 0037 (dormant Watchlist membership projection), 0038 (Producer outcome outbox, ADR 0208), 0039 (dormant receipt operation key, AIR-600), 0040 (retirement ledger movie_id index, AIR-667), 0041 (dormant identity evidence ledger, ADR 0213), 0042 (dormant identity evidence writer control, ADR 0215), 0043 (film_redirect target index, AIR-647)');
 assert.equal(Number(one(template,'SELECT COUNT(*) FROM canonical_producer_chain')),0);
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 let n=0;
@@ -811,7 +812,7 @@ for(const [label,setup,expected] of [
 {
  const {readProducerMonitorFacts}=await import('../src/canonical-producer-workflow.js');
  const beforeRepair=path.join(root,'before-0059.sqlite');
- sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>holdRead(name)).join('\n'));
  const file=path.join(root,'monitor-floor.sqlite');
  fs.copyFileSync(beforeRepair,file);
  assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-p',generation=10 WHERE id=1").status,0);

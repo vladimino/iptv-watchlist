@@ -1,4 +1,5 @@
 // AIR-697 / ADR 0232: the inert capture of the retention-only Discovery handoff. Offline sqlite only.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,11 +9,11 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-handoff-'));
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const M58=fs.readFileSync('migrations/0058_watchlist_discovery_handoff.sql','utf8');
+const names=holdNames();
+const M58=holdRead('0058_watchlist_discovery_handoff.sql');
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
-const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=upTo=>names.filter(name=>name<=upTo).map(name=>holdRead(name)).join('\n');
 const NOW=Date.parse('2026-11-30T00:10:00.000Z');
 const T=new Date(NOW).toISOString();
 const film=(i,extra={})=>({id:'lb'+i,title:'Film '+i,year:2000,url:'https://letterboxd.com/film/film-'+i+'/',...extra});
@@ -102,14 +103,14 @@ fs.copyFileSync(v57,racedFile);
 sqlite(racedFile,"UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1;");
 let raced=false;
 const racedDb=d1Standin(racedFile,{onBatch(statements){
- if(raced||!statements.some(item=>/schema_contract WHERE id=1\)<58/.test(item.text)))return;
+ if(raced||!statements.some(item=>/COUNT\(\*\) FROM sqlite_master WHERE name IN \('watchlist_discovery_wake'/.test(item.text)))return;
  raced=true;
  sqlite(racedFile,M58);
  capture(racedFile);
 }});
 const racedOut=await publish(racedDb,[film(4)],'race');
 assert.equal(racedOut.ok,false);
-assert.equal(rows(racedFile,'SELECT version FROM watchlist_current')[0].version,0,'a pre-58 read does not commit after capture is installed');
+assert.equal(rows(racedFile,'SELECT version FROM watchlist_current')[0].version,0,'an absent-wake read does not commit after capture is installed');
 
 const kept=copy();
 capture(kept);
