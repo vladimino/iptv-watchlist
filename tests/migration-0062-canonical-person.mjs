@@ -178,6 +178,36 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  assert.match(sql(file,"SELECT provenance_json p FROM person_record_external_id WHERE record_id='person:tmdb_director/190' AND scheme='tmdb_person'")[0].p,/owner review: same human/,'the correction is stored on the row');
  const again=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5+1,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:proof}]}]});
  assert.equal(again.already,true,'the same correction replayed is a no-op');
+ // Lossless provenance: the first observation (with its provenance), a conflict with distinct provenance, an ordinary refresh, an explicit correction and a later second conflict and correction all
+ // stay in the row's history; nothing is overwritten and every replay is idempotent.
+ {
+  const rec='person:tmdb_director/190',events=()=>sql(file,"SELECT json_extract(e.value,'$.type') t,e.value v FROM person_record_external_id r,json_each(r.provenance_json,'$.events') e WHERE r.record_id='"+rec+"' AND r.scheme='wikidata' AND r.value='Q190' ORDER BY e.key");
+  const rv=()=>revision(file,'person:tmdb_actor/190');
+  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',{provenance:{page:'first-seen'}})]}]});
+  const doc=()=>JSON.parse(sql(file,"SELECT provenance_json p FROM person_record_external_id WHERE record_id='"+rec+"' AND scheme='wikidata' AND value='Q190'")[0].p);
+  assert.deepEqual(doc().observation.provenance,{page:'first-seen'},'the first observation keeps its provenance');
+  const conflict={conflicting:true,source:'letterboxd',observedAt:'2026-12-04T10:00:00.000Z',provenance:{disagrees:'letterboxd page names another person'}};
+  const c1=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]});
+  assert.equal(c1.already,false);
+  assert.deepEqual(events().map(row=>row.t),['conflict']);
+  assert.deepEqual(JSON.parse(events()[0].v).provenance,conflict.provenance,'the conflict evidence is stored with its own provenance');
+  assert.deepEqual(doc().observation.provenance,{page:'first-seen'},'the original observation is not overwritten by the conflict');
+  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]})).already,true,'the same conflict observation replays idempotently');
+  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190')]}]})).already,true,'an ordinary refresh leaves the quarantine and the history alone');
+  const fix1={scheme:'wikidata',value:'Q190',trusted:true,provenance:{reason:'owner: same human',source:'owner',ref:'r-1'}};
+  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix1]}]});
+  assert.deepEqual(events().map(row=>row.t),['conflict','correction']);
+  assert.equal(JSON.parse(events()[1].v).reason,'owner: same human');
+  assert.deepEqual(JSON.parse(events()[0].v).provenance,conflict.provenance,'the correction does not replace the conflict evidence');
+  const conflict2={...conflict,source:'tmdb',observedAt:'2026-12-05T10:00:00.000Z',provenance:{disagrees:'second dispute'}};
+  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]});
+  assert.deepEqual(sql(file,"SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='"+rec+"' AND scheme='wikidata' AND value='Q190'"),[{trusted:0,conflicting:1}],'a later conflict quarantines the corrected key again');
+  const fix2={...fix1,provenance:{reason:'owner: second review',source:'owner',ref:'r-2'}};
+  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix2]}]});
+  assert.deepEqual(events().map(row=>row.t),['conflict','correction','conflict','correction'],'every decision stays in the history');
+  assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',corrections:[fix2]}]})).already,true,'the last correction replays idempotently');
+  assert.deepEqual(doc().observation.provenance,{page:'first-seen'},'the original observation survives the whole sequence');
+ }
  // A conflicting row never takes a claim and never blocks the schema: a conflicting evidence row of a second Person is admitted (it is quarantined, not owned).
  const rev6=revision(file,'person:tmdb_actor/191');
  await write(file,{personId:'person:tmdb_actor/191',expectedRevision:rev6,records:[{recordId:'person:tmdb_actor/191',source:'tmdb',externalIds:[ev('tmdb_person','190',{conflicting:true})]}]});
@@ -378,6 +408,10 @@ assert.match(await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),/^pers
 assert.notEqual(await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),await Store.mintPersonId({scheme:'imdb_nm',value:'nm0000190'}));
 assert.notEqual(await Store.mintPersonId({recordId:'person:actor/ann'}),await Store.mintPersonId({recordId:'person:director/ann'}));
 await assert.rejects(()=>Store.mintPersonId({name:'Ann'}),error=>error.code==='film_person_invalid');
+{ // A different object type that reuses the name of a dropped safety trigger is not that trigger.
+ const swapped=world();exec(swapped,'DROP TRIGGER person_key_claim_evidence; CREATE TABLE person_key_claim_evidence (x INTEGER);');
+ assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(swapped)}),{verdict:'invalid'},'a table posing as the claim guard is not ready');
+}
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v61))}),{verdict:'absent'});
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(chain))}),{verdict:'ready',mode:'legacy',claims:'off',generation:0});
 {const partial=copyOf(v61);exec(partial,'CREATE TABLE person_record (x INTEGER);');assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(partial)}),{verdict:'invalid'});}

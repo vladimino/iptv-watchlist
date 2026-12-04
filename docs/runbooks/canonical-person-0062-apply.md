@@ -39,7 +39,7 @@ The dormant repositories are `src/canonical-person-store.js`. The Worker does no
 | No shadow row | the sum of `COUNT(*)` over the eight data tables | `0` |
 | Legacy untouched | the four legacy Person table counts | equal to the before-state capture |
 
-Also read `PRAGMA foreign_key_check` (no row). Nothing in the readback writes. The dormant repositories fail closed: `readPersonSchema` reports `absent` only when none of the named objects exist and `invalid` for any partial or missing-row state. Every evidence write carries its commit-time fence even when the data is already stored, and a stored same-key conflict is cleared only by an explicit `corrections` entry with provenance.
+Also read `PRAGMA foreign_key_check` (no row). Nothing in the readback writes. The dormant repositories fail closed: `readPersonSchema` reports `absent` only when none of the named objects exist and `invalid` for any partial or missing-row state. Every evidence write carries its commit-time fence even when the data is already stored, and a stored same-key conflict is cleared only by an explicit `corrections` entry with provenance. `person_record_external_id.provenance_json` is an append-only document (`observation` as first received plus an `events` history of conflicts, trust changes and corrections), so neither the original source evidence nor a quarantine reason is overwritten. Readiness compares exact (type, name) pairs.
 
 ## If the outcome is unknown
 
