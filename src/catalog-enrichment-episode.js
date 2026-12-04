@@ -1,6 +1,6 @@
 // AIR-735 / ADR 0233. Inert carriers for a Catalog Enrichment episode. The drain does not import this module.
 // The probe reads no Watchlist handoff, ack or repair-outcome object (on hold, AIR-770): a higher schema_contract.version proves none of them.
-// A proven absence (version below 58, event_publication (0057) present, and none of the new objects) is the legacy path. A partial or unreadable schema is a
+// A proven absence (version below 58, a complete v56 shape without event_publication or a complete v57 shape with it, and none of the new objects) is the legacy path. A partial or unreadable schema is a
 // diagnostic and is not an active gate. The gate is active only when the schema is complete and the lease row holds both
 // reporting_baseline_gen and last_closed_gen. This file never sets those columns and never joins an effect batch.
 const episodeNorm=sql=>String(sql??'').replace(/\s+/g,' ').trim();
@@ -90,10 +90,17 @@ export function episodeSchemaVerdict(row){
  if(Number(row.contract_rows)!==1||row.version_type!=='integer'||row.version===null||!Number.isInteger(Number(row.version)))return 'invalid';
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
  const version=Number(row.version),reserved=Number(row.reserved);
- const predecessors=typeof row.lease_sql==='string'&&row.lease_sql.includes('CREATE TABLE projection_run')&&typeof row.tick_sql==='string'&&row.tick_sql.includes('catalog_enrichment_tick')&&row.publication_kind==='table'&&typeof row.outcome_sql==='string'&&row.outcome_sql.includes('pub_mode');
+ const hasText=value=>typeof value==='string';
+ const baseTables=hasText(row.lease_sql)&&row.lease_sql.includes('CREATE TABLE projection_run')&&hasText(row.tick_sql)&&row.tick_sql.includes('catalog_enrichment_tick')&&hasText(row.outcome_sql);
+ const pubOnOutcome=hasText(row.outcome_sql)&&row.outcome_sql.includes('pub_mode'),pubOnTick=hasText(row.tick_sql)&&row.tick_sql.includes('pub_mode');
+ const publicationAbsent=(row.publication_kind==null)&&!pubOnOutcome&&!pubOnTick;
+ const publicationPresent=row.publication_kind==='table'&&pubOnOutcome&&pubOnTick;
+ // AIR-770: the legacy path is proven for two complete shapes. v56: no event_publication and no pub_mode column. v57: event_publication and pub_mode on the carriers.
+ // A mixture of the two is a partial schema. The migration keeps its own exact v57 guard; that apply prerequisite is not a runtime absence predicate.
+ const predecessors=baseTables&&(publicationAbsent||publicationPresent);
  const leaseBare=LEASE_COLUMNS.every(name=>columnState(row,name)==='missing')&&emissionState(row)==='missing'&&!String(row.lease_sql||'').includes('attempt_gen');
  if(version<EPISODE_SCHEMA_VERSION)return reserved===0&&leaseBare&&predecessors?'absent':'invalid';
- if(reserved!==EPISODE_OBJECTS.length)return 'invalid';
+ if(reserved!==EPISODE_OBJECTS.length||!publicationPresent)return 'invalid';
  if(LEASE_COLUMNS.some(name=>columnState(row,name)!=='ok')||emissionState(row)!=='ok')return 'invalid';
  if(!episodeNorm(row.lease_sql).endsWith(episodeNorm(LEASE_TAIL))||!episodeNorm(row.tick_sql).endsWith(episodeNorm(EMISSION_TAIL)))return 'invalid';
  for(const name of EPISODE_OBJECTS){

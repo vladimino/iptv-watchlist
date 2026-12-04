@@ -27,15 +27,28 @@ async function fenced(db,statements){
  }
 }
 
+// AIR-770: the acknowledgement capability is proven by its OBJECTS and their types, never by a schema_contract.version floor. The acknowledgement migration (formerly 0059)
+// is on hold and may return under any later number, so a higher version proves nothing about it. All eight objects absent is the proven inert state at any version. All
+// eight present with their exact kinds and tables, on top of the complete wake singleton, is the capability. Any other combination (some objects, a wrong kind or table,
+// acknowledgement objects without the wake singleton) is malformed and fails closed; an unreadable catalogue is unavailable.
+const ACK_KINDS={
+ watchlist_discovery_ack:['table','watchlist_discovery_ack'],watchlist_discovery_ack_forward:['trigger','watchlist_discovery_ack'],watchlist_discovery_ack_no_delete:['trigger','watchlist_discovery_ack'],
+ watchlist_discovery_ack_due:['index','watchlist_discovery_ack'],watchlist_effect_handoff:['index','watchlist_effect'],
+ watchlist_discovery_watermark:['table','watchlist_discovery_watermark'],watchlist_discovery_watermark_forward:['trigger','watchlist_discovery_watermark'],watchlist_discovery_watermark_no_delete:['trigger','watchlist_discovery_watermark'],
+};
 export async function readAckSchema(source){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
  try{
-  const version=Number((await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version);
-  const names=await many(db,"SELECT name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")",OBJECTS);
-  if(!Number.isInteger(version))return {ok:false,reason:'unavailable'};
-  if(version<59)return names.length?{ok:false,reason:'malformed'}:{ok:true,present:false};
-  if(names.length!==OBJECTS.length)return {ok:false,reason:'malformed'};
+  const found=await many(db,"SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")",OBJECTS);
+  if(found.length===0)return {ok:true,present:false};
+  if(found.length!==OBJECTS.length)return {ok:false,reason:'malformed'};
+  for(const row of found){
+   const expected=ACK_KINDS[row.name];
+   if(!expected||row.type!==expected[0]||row.tbl_name!==expected[1])return {ok:false,reason:'malformed'};
+  }
+  const wakeObjects=await many(db,"SELECT name FROM sqlite_master WHERE name IN ('watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete')");
+  if(wakeObjects.length!==3)return {ok:false,reason:'malformed'};
   const wake=await one(db,"SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1");
   const marks=Number((await one(db,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark'))?.n);
   if(!wake||(wake.mode!=='off'&&wake.mode!=='capture')||!Number.isInteger(Number(wake.generation))||marks>1)return {ok:false,reason:'malformed'};

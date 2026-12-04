@@ -224,7 +224,7 @@ await run(db,params(58,56));
   const publication=await readPublicationSchema({DB:d1Standin(file)});
   assert.equal(publication,version===56?'absent':'active','publication probe at '+version);
   const episode=await readEpisodeSchema({DB:d1Standin(file)});
-  assert.equal(episode.verdict,version===58?'ready':version===57?'absent':'invalid','episode probe at '+version);
+  assert.equal(episode.verdict,version===58?'ready':'absent','episode probe at '+version);
   assert.equal(episode.gateActive,false);
  }
 }

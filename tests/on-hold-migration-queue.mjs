@@ -8,6 +8,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
+import * as Ack from '../src/watchlist-discovery-ack.js';
 
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const blob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+bytes.length+'\0'),bytes])).digest('hex');
@@ -15,8 +16,8 @@ const blob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+b
 // the active chain: unique, contiguous numbers; nothing of the on-hold queue in it
 const active=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 assert.deepEqual(active.map(name=>Number(name.slice(0,4))),active.map((_,i)=>i+1),'the active chain is contiguous from 0001 with one file per number');
-assert.equal(active.at(-1),'0058_catalog_enrichment_episode.sql');
-assert.equal(active.length,58);
+assert.equal(active[57],'0058_catalog_enrichment_episode.sql','the episode schema holds number 0058; a later legitimate migration may extend the chain');
+assert.ok(active.length>=58);
 
 // 0057 is byte-identical to the file applied and pinned by the window manifest
 const pin57=Op.V56_MANIFEST.find(item=>item.version===57);
@@ -84,5 +85,25 @@ for(const statements of [
  const out=await publishOn(file,2);
  assert.deepEqual(out,{ok:false,reason:'unavailable'},'a partial wake install fails closed');
  assert.equal(sql(file,'SELECT version FROM watchlist_current')[0].version,before,'nothing was promoted');
+}
+// The acknowledgement capability is object-based too: a higher version with every object absent is inert (no refusal), the held writers do nothing and add nothing.
+{
+ const file=migrated();
+ sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
+ assert.deepEqual(await Ack.readAckSchema(d1Standin(file)),{ok:true,present:false},'v99 with no acknowledgement object is the proven inert state');
+ const out=await Ack.acknowledgeChange(d1Standin(file),{snapshotId:'s',kind:'added',lid:'l',version:1,state:'pending',dueAt:T,programmeGeneration:'g'},{});
+ assert.deepEqual(out,{ok:false,reason:'absent'});
+ assert.deepEqual(sql(file,"SELECT name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_%'"),[],'no held object is created');
+ // partial or wrong-shape objects fail closed
+ for(const statements of [
+  ['CREATE TABLE watchlist_discovery_ack (id INTEGER PRIMARY KEY)'],
+  ['CREATE TABLE watchlist_discovery_ack (id INTEGER PRIMARY KEY)','CREATE TABLE watchlist_discovery_watermark (id INTEGER PRIMARY KEY)'],
+  ['CREATE VIEW watchlist_discovery_ack AS SELECT 1 AS x'],
+ ]){
+  const partial=migrated();
+  sql(partial,'UPDATE schema_contract SET version=99 WHERE id=1');
+  for(const statement of statements)sql(partial,statement);
+  assert.deepEqual(await Ack.readAckSchema(d1Standin(partial)),{ok:false,reason:'malformed'});
+ }
 }
 console.log('on-hold migration queue: active chain, held bytes, object-based wake probe');

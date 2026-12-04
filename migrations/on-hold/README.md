@@ -16,6 +16,7 @@ The next free number is **0059**. The active 0058 is [`0058_catalog_enrichment_e
 
 ## What stays true while they are on hold
 
+- Every runtime probe of a held capability is object-based: the Watchlist wake (`src/watchlist-d1.js`), the acknowledgement and watermark (`readAckSchema` in `src/watchlist-discovery-ack.js`, which the Discovery chunk calls), and the repair columns (column presence in the stored `CREATE`). All objects absent is the proven inert state at any `schema_contract.version`; a partial install, a wrong object kind or table, or acknowledgement objects without the wake singleton fail closed; an unreadable catalogue is unavailable. The episode probe distinguishes a complete legacy v56 (no `event_publication`, no `pub_mode`), a complete v57 (both present), a complete v58 and any mixture, which is partial.
 - Dormant features stay inert: no capture, no wake, no Stage 1 repair. A schema version higher than 57 proves none of their objects exists. The Watchlist promotion decides by objects: all three wake objects absent is the proven inert state, a partial install fails closed.
 - Their offline proofs (`tests/watchlist-discovery-*.mjs`, `tests/migration-0060-repair-outcome.mjs`, `tests/canonical-producer-chain.mjs`) build the historical chain explicitly through `tests/on-hold-chain.mjs`.
 - The runbooks of these files ([handoff](../../docs/runbooks/watchlist-discovery-handoff-0058-apply.md), [repair outcome](../../docs/runbooks/producer-outcome-repair-0060-apply.md)) are historical and not executable.
