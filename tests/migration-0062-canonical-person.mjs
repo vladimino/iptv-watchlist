@@ -2,6 +2,7 @@
 // Offline scratch sqlite only: nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -160,9 +161,23 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0,'recompute does not re-claim while the conflict stands');
  fails(file,"INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('tmdb_person','190','person:tmdb_actor/190',9);",/person_key_claim_evidence/,'direct re-claim');
  // The key regains trust only when the evidence is corrected.
+ // Ordinary re-observation (a routine re-import of the quarantined record itself) does NOT clear the conflict.
  const rev5=revision(file,'person:tmdb_actor/190');
- await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),1,'corrected evidence claims the key again');
+ const refresh=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
+ assert.equal(refresh.already,true,'the refresh is a replay of the quarantined state');
+ assert.deepEqual(sql(file,"SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='person:tmdb_director/190' AND scheme='tmdb_person'"),[{trusted:0,conflicting:1}],'the quarantine survives ordinary re-observation');
+ assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0);
+ // A correction needs provenance: a reason and a source.
+ for(const bad of [undefined,{},{reason:'owner confirmed'},{source:'owner'},{reason:'',source:'owner'}])await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:bad}]}]}),error=>error.code==='film_person_invalid');
+ // A correction of a row that is not conflicting fails the batch (and nothing is written).
+ await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:{reason:'x',source:'owner'}}]}]}),error=>/film_person_precondition|film_person_unavailable/.test(error.code));
+ const proof={reason:'owner review: same human, duplicate credit page',source:'owner',ref:'review-1'};
+ const corrected=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:proof}]}]});
+ assert.deepEqual(corrected,{id:'person:tmdb_actor/190',revision:rev5+1,already:false});
+ assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),1,'a justified correction claims the key again');
+ assert.match(sql(file,"SELECT provenance_json p FROM person_record_external_id WHERE record_id='person:tmdb_director/190' AND scheme='tmdb_person'")[0].p,/owner review: same human/,'the correction is stored on the row');
+ const again=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5+1,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:[{scheme:'tmdb_person',value:'190',trusted:true,provenance:proof}]}]});
+ assert.equal(again.already,true,'the same correction replayed is a no-op');
  // A conflicting row never takes a claim and never blocks the schema: a conflicting evidence row of a second Person is admitted (it is quarantined, not owned).
  const rev6=revision(file,'person:tmdb_actor/191');
  await write(file,{personId:'person:tmdb_actor/191',expectedRevision:rev6,records:[{recordId:'person:tmdb_actor/191',source:'tmdb',externalIds:[ev('tmdb_person','190',{conflicting:true})]}]});
@@ -264,10 +279,103 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  }
 }
 
+// ---- no-op path carries every commit-time proof (stale revision, false guard, moved fence, receipt) ----
+{
+ const file=world();
+ // The receipt protocol needs its activation baseline: taken over an empty canonical_revision, before the first Person revision exists.
+ const EMPTY=createHash('sha256').update('[]').digest('hex');
+ exec(file,`INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-12-03T09:00:00.000Z'); INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${EMPTY}','${EMPTY}','2026-12-03T09:00:00.000Z');`);
+ const same={personId:'person:tmdb_actor/190',records:[{recordId:'person:tmdb_actor/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]};
+ await write(file,{...same,expectedRevision:0});
+ // identical content, stale expected revision: refused, never a silent success
+ await assert.rejects(()=>write(file,{...same,expectedRevision:0}),error=>error.code==='film_person_revision_conflict');
+ // identical content, a caller guard that is false
+ await assert.rejects(()=>write(file,{...same,expectedRevision:1,guards:[{sql:'1=0',params:[]}]}),error=>error.code==='film_person_precondition');
+ // identical content, the claims switch moved after the read
+ await assert.rejects(()=>write(file,{...same,expectedRevision:1,guards:[{sql:"EXISTS (SELECT 1 FROM canonical_person_authority WHERE claims='enforce')",params:[]}]}),error=>error.code==='film_person_precondition');
+ // identical content, the Film/Person marker moves between the read and the commit
+ await assert.rejects(()=>Store.writeRecordEvidence({DB:d1Standin(file,{onBatch:async()=>{exec(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;");}})},{at:AT,...same,expectedRevision:1}),error=>error.code==='film_person_fence');
+ exec(file,"UPDATE film_person_authority SET cutover='open',generation=4 WHERE id=1;");
+ // identical content, the person authority generation moves between the read and the commit
+ await assert.rejects(()=>Store.writeRecordEvidence({DB:d1Standin(file,{onBatch:async()=>{exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1;");}})},{at:AT,...same,expectedRevision:1}),error=>error.code==='film_person_precondition');
+ exec(file,"UPDATE canonical_person_authority SET mode='legacy',generation=2;");
+ assert.equal(revision(file,'person:tmdb_actor/190'),1,'no rejected call moved the revision');
+ // a genuine replay writes nothing and bumps nothing
+ const before=dump(file);
+ assert.deepEqual(await write(file,{...same,expectedRevision:1}),{id:'person:tmdb_actor/190',revision:1,already:true});
+ assert.equal(dump(file),before,'a genuine replay changes no row at all');
+ assert.equal(revision(file,'person:tmdb_actor/190'),1);
+ // a receipt mark with no pending receipt for this attempt fails the whole batch, even for identical content
+ const mark={requestId:'person-s1-r1',attempt:1,now:'2026-12-03T10:05:00.000Z',target:{kind:'person',id:'person:tmdb_actor/190'}};
+ await assert.rejects(()=>write(file,{...same,expectedRevision:1,receiptMark:mark}),error=>/film_person_(precondition|unavailable|revision_conflict)/.test(error.code));
+ assert.equal(revision(file,'person:tmdb_actor/190'),1);
+ // with the matching pending receipt the receipt settles in the same batch as the write, under its protocol (planned revision + 1 = revision after)
+ exec(file,`INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('person-s1-r1','person_evidence','test','person','person:tmdb_actor/190','${'a'.repeat(64)}',1,4,'pending',1,'2026-12-03T10:06:00.000Z','2026-12-03T10:05:00.000Z','2026-12-03T10:05:00.000Z');`);
+ const receipted=await write(file,{...same,expectedRevision:1,receiptMark:mark});
+ assert.deepEqual(receipted,{id:'person:tmdb_actor/190',revision:2,already:false});
+ assert.deepEqual(sql(file,"SELECT state,applied_revision FROM canonical_write_receipt WHERE request_id='person-s1-r1'"),[{state:'applied',applied_revision:2}]);
+ // the same mark again finds no pending row: refused, no second effect
+ await assert.rejects(()=>write(file,{...same,expectedRevision:2,receiptMark:mark}));
+ assert.equal(revision(file,'person:tmdb_actor/190'),2);
+}
+
+// ---- readiness fails closed on a missing safety object; the validation is by exact name ----
+{
+ const names=sql(chain,"SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND (name LIKE 'canonical_person_%' OR name LIKE 'person_record%' OR name LIKE 'person_key_claim%' OR name LIKE 'person_redirect%' OR name LIKE 'person_merge%' OR name LIKE 'film_person_credit_record%')");
+ const bytype=type=>names.filter(row=>row.type===type).map(row=>row.name).sort();
+ assert.deepEqual(bytype('table'),[...Store.PERSON_OBJECTS.tables].sort(),'the exported table list is the migration');
+ assert.deepEqual(bytype('index'),[...Store.PERSON_OBJECTS.indexes].sort(),'the exported index list is the migration');
+ assert.deepEqual(bytype('trigger'),[...Store.PERSON_OBJECTS.triggers].sort(),'the exported trigger list is the migration');
+ for(const [label,statement] of [
+  ['claim guard trigger','DROP TRIGGER person_key_claim_evidence;'],
+  ['claim enforcement trigger','DROP TRIGGER person_key_claim_enforced;'],
+  ['membership trigger','DROP TRIGGER person_record_external_id_membership_insert;'],
+  ['marker trigger','DROP TRIGGER person_record_marker_insert;'],
+  ['competing owner trigger','DROP TRIGGER person_record_external_id_claimed_insert;'],
+  ['reverse filmography index','DROP INDEX film_person_credit_record_by_person;'],
+  ['evidence key index','DROP INDEX person_record_external_id_by_key;'],
+  ['fence row','DROP TRIGGER canonical_person_cas_no_delete; DELETE FROM canonical_person_cas;'],
+ ]){
+  const file=world();exec(file,statement);
+  assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(file)}),{verdict:'invalid'},label+' missing: not ready');
+  await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:0,records:[{recordId:'person:tmdb_actor/190',source:'tmdb'}]}),error=>error.code==='canonical_person_schema',label+' missing: a writer fails closed');
+  const counts=Object.fromEntries(Object.entries(Store.VALIDATION_QUERIES).map(([key,query])=>[key,sql(file,query)[0]?.value]));
+  assert.notDeepEqual(Object.entries(Store.EXPECTED_VALIDATION).map(([key])=>counts[key]),Object.values(Store.EXPECTED_VALIDATION),label+' missing: the O1 validation differs');
+ }
+}
+
+// ---- malformed identity inputs are refused before any write ----
+{
+ const file=world();
+ const bad=(label,externalIds)=>assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:0,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',externalIds}]}),error=>error.code==='film_person_invalid',label);
+ await bad('null value',[{scheme:'tmdb_person',value:null,trusted:true,source:'tmdb'}]);
+ await bad('undefined value',[{scheme:'tmdb_person',trusted:true,source:'tmdb'}]);
+ await bad('object value',[{scheme:'tmdb_person',value:{id:190},trusted:true,source:'tmdb'}]);
+ await bad('number value',[{scheme:'tmdb_person',value:190,trusted:true,source:'tmdb'}]);
+ await bad('array value',[{scheme:'tmdb_person',value:['190'],trusted:true,source:'tmdb'}]);
+ await bad('the string null',[{scheme:'tmdb_person',value:'null',trusted:true,source:'tmdb'}]);
+ await bad('the string undefined',[{scheme:'imdb_nm',value:'undefined',trusted:true,source:'tmdb'}]);
+ await bad('[object Object]',[{scheme:'wikidata',value:'[object Object]',trusted:true,source:'tmdb'}]);
+ await bad('tmdb zero',[{scheme:'tmdb_person',value:'0',trusted:true,source:'tmdb'}]);
+ await bad('tmdb leading zero',[{scheme:'tmdb_person',value:'0190',trusted:true,source:'tmdb'}]);
+ await bad('imdb without nm',[{scheme:'imdb_nm',value:'0000246',trusted:true,source:'tmdb'}]);
+ await bad('wikidata lowercase',[{scheme:'wikidata',value:'q1',trusted:true,source:'tmdb'}]);
+ await bad('letterboxd with a slash',[{scheme:'letterboxd_person',value:'a/b',trusted:true,source:'letterboxd'}]);
+ await bad('truthy non-boolean trusted',[{scheme:'tmdb_person',value:'190',trusted:1,source:'tmdb'}]);
+ await bad('string trusted',[{scheme:'tmdb_person',value:'190',trusted:'yes',source:'tmdb'}]);
+ await bad('missing trusted',[{scheme:'tmdb_person',value:'190',source:'tmdb'}]);
+ await bad('non-boolean conflicting',[{scheme:'tmdb_person',value:'190',trusted:true,conflicting:'no',source:'tmdb'}]);
+ await bad('unknown scheme',[{scheme:'imdb',value:'nm0000246',trusted:true,source:'tmdb'}]);
+ assert.equal(count(file,'person_record'),0,'nothing was written');
+ for(const [scheme,value] of [['tmdb_person',null],['tmdb_person','x'],['imdb_nm','nm1'],['wikidata','Q0']])await assert.rejects(()=>Store.mintPersonId({scheme,value}),error=>error.code==='film_person_invalid');
+ assert.equal(Store.validKey('letterboxd_person','bruce-willis'),true);
+ assert.equal(Store.validKey('letterboxd_person',undefined),false);
+}
+
 // ---- ids, schema probe, dormancy ----
 assert.equal(await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),'a replay mints the same id');
 assert.match(await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),/^person:h\/[0-9a-f]{24}$/);
-assert.notEqual(await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),await Store.mintPersonId({scheme:'imdb_nm',value:'190'}));
+assert.notEqual(await Store.mintPersonId({scheme:'tmdb_person',value:'190'}),await Store.mintPersonId({scheme:'imdb_nm',value:'nm0000190'}));
 assert.notEqual(await Store.mintPersonId({recordId:'person:actor/ann'}),await Store.mintPersonId({recordId:'person:director/ann'}));
 await assert.rejects(()=>Store.mintPersonId({name:'Ann'}),error=>error.code==='film_person_invalid');
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v61))}),{verdict:'absent'});
