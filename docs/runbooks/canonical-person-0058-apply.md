@@ -4,7 +4,7 @@
 
 ## What the file is
 
-`migrations/0058_canonical_person.sql` follows a complete version 57 and refuses anything else before it creates an object (a refusal inserts `id` 0, which `CHECK (id = 1)` always forbids, so it aborts even when the singleton row is missing). The version becomes 62 and never goes down. If another migration lands on `main` first, the file is renumbered and re-pinned before merge; the GO names the merged number and the predecessor version.
+`migrations/0058_canonical_person.sql` follows a complete version 57 and refuses anything else before it creates an object (a refusal inserts `id` 0, which `CHECK (id = 1)` always forbids, so it aborts even when the singleton row is missing). The version becomes 58 and never goes down. If another migration lands on `main` first, the file is renumbered and re-pinned before merge; the GO names the merged number and the predecessor version.
 
 It is **inert** (ADR 0236 decision 11, step 1):
 
