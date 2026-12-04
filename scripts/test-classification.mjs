@@ -855,6 +855,9 @@ export const FILES={
  "discovery-fast-recovery.mjs": {
   "suite": "core"
  },
+ "discovery-busy-live-lease.mjs": {
+  "suite": "core"
+ },
  "discovery-fence-collision.mjs": {
   "suite": "core"
  },
