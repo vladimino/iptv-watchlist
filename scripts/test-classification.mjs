@@ -1140,6 +1140,9 @@ export const FILES={
  "event-publication-adapters.mjs": {
   "suite": "core"
  },
+ "event-publication-monitor.mjs": {
+  "suite": "core"
+ },
  "event-publication-s1.mjs": {
   "suite": "core"
  },
