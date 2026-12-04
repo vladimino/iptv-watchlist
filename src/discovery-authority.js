@@ -2002,16 +2002,48 @@ export async function upsertAdmissions(env,films,context={}){
 function logCatalogRead(rows,started,projected){
  try{console.log(JSON.stringify({event:'discovery_catalog_read',rows,ms:Math.max(0,Date.now()-started),projected}));}catch{/* a log line is never part of the read */}
 }
+// AIR-746. `options.fields` (with `options.project`) names the top-level fields a projecting reader needs. D1 then extracts only those from each stored payload (`json_type` says whether a field is
+// present, absent or null; `json_extract` its value), so the 32 MB of payload text of the whole catalog (two-byte strings, parsed whole only to keep nine fields) never reaches the Worker: about 1 MB of rows
+// instead, and about 65% of a steady chunk's allocation volume gone. The film built from those columns has exactly the own properties of the parsed payload for those fields, so `project` and the identity
+// check see what they saw before. The names are code constants checked against an allowlist pattern, never caller data.
+const CATALOG_FIELD_NAME=/^[A-Za-z][A-Za-z0-9]{0,31}$/;
+function catalogFieldsOf(options){
+ const fields=options?.fields;
+ if(!Array.isArray(fields)||!fields.length||fields.length>16||!fields.every(name=>typeof name==='string'&&CATALOG_FIELD_NAME.test(name)))return null;
+ return [...new Set([...fields,'canonicalIdentity','tmdbId'])];
+}
+const catalogFieldColumns=fields=>fields.map((name,index)=>`json_type(payload_json,'$.${name}') AS t${index}, json_extract(payload_json,'$.${name}') AS v${index}`).join(', ');
+function filmFromFields(row,fields){
+ const film={};
+ for(const [index,name] of fields.entries()){
+  const type=row['t'+index];
+  if(type===null||type===undefined)continue;
+  const value=row['v'+index];
+  film[name]=type==='null'?null:type==='true'?true:type==='false'?false:type==='array'||type==='object'?JSON.parse(value):value;
+ }
+ return film;
+}
 async function readCatalog(env,gate,options=null){
  const started=Date.now();
- const rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+ // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
+ const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
+ const fields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields')}):null;
+ let rows=null;
+ // A payload SQLite cannot parse fails the projected statement; the whole read below then meets the same payload and answers with its typed error, as before.
+ if(fields){try{rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogFieldColumns(fields)+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');}catch{rows=null;}}
+ const projected=rows!==null;
+ if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}
  const catalog={},project=typeof options?.project==='function'?options.project:null;
  logCatalogRead(rows.length,started,project!==null);
  for(const row of rows){
-  let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
-  // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
-  row.payload_json=null;
+  let film;
+  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}}
+  else{
+   try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
+   row.payload_json=null;
+  }
   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
   // A projection that answers `undefined` leaves the film out (AIR-586: a reader that needs a few films keeps only those).
   if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}

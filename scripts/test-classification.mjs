@@ -750,6 +750,10 @@ export const FILES={
   "suite": "core",
   "note": "The paged chunk asks the ledger reader for its descriptor and reads no observation or show row, and persists the same decisions, admissions and shows as the chunk that read the ledger whole. Behaviour and read shape, not a heap target."
  },
+ "discovery-catalog-sql-projection.mjs": {
+  "suite": "core",
+  "note": "A projecting catalog reader lets D1 extract the fields it needs: the same own properties and values as the parsed payload (absent, null, types, unicode), the same typed failures, names checked against a pattern. Behaviour, not a heap target."
+ },
  "discovery-chunk-catalog-read-census.mjs": {
   "suite": "core"
  },

@@ -151,7 +151,8 @@ async function build(projection) {
   if (!projection) vm.runInContext('catalogIndexProjection=function(film){return film;}', ctx);       // what the chunk did before: every Film in full
   const reads = {catalog: [], records: []};
   ctx.DiscoveryAuthority = {...Authority,
-    routeRead: async (target, key, options) => {const routed = await Authority.routeRead(target, key, options); if (key === 'epg/discovered-films.json' && routed.handled) reads.catalog.push({project: typeof options?.project === 'function', sample: Object.values(routed.value)[0]}); return routed;},
+    routeRead: async (target, key, options) => {const routed = await Authority.routeRead(target, key, projection || !options?.fields ? options : {...options, fields: undefined});   // the comparison run reads every Film in full: no SQL projection either (AIR-746)
+      if (key === 'epg/discovered-films.json' && routed.handled) reads.catalog.push({project: typeof options?.project === 'function', sample: Object.values(routed.value)[0]}); return routed;},
     readAdmissionRecords: async (target, ids, context) => {reads.records.push([...new Set(ids)]); return Authority.readAdmissionRecords(target, ids, context);}};
   sql(file, `INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-15T10:00:00Z','x','2026-11-15T10:00:00Z')`);
   sql(file, 'INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ' + Array.from({length: CATALOG}, (_, i) => `('${RUN}','programme',${i},'tmdb_${i + 1}')`).join(','));

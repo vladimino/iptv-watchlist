@@ -1001,7 +1001,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const maxPage=selected.items.length;
  const walkComplete=selected.complete===true||selected.items.length>0;
  if(!selected.items.length&&selected.remaining>0&&!walkComplete){error='wall_budget';retryAt=new Date(Date.now()+PAGED_BUDGET_BACKOFF_MS).toISOString();}
- const films=(await loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection}))||{};
+ const films=(await loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}))||{};
  const hydrate=keys=>hydrateCatalogFilms(env,films,keys,lease);
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  const nowSelect=Date.now();
