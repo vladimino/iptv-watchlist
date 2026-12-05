@@ -7,17 +7,25 @@
 //
 // Identity: a Person id is permanent; a retired id resolves through `person_redirect` (bounded). A key `(scheme, value)` resolves with the ONE holder function of the writers (`holderSql`, ADR 0242:
 // a native key maps to the Person holding its native records whatever a disputed bridge row says; a bridge-only key maps to the one Person holding its trusted rows). There is no second resolver and no
-// materialized ambiguity: an ambiguous key is computed and reported as `ambiguous`.
+// materialized ambiguity: an ambiguous key is computed and reported as `ambiguous`. The read projection uses the SAME native-key function (`nativeKeyOf`): a native key is computed from the member record ids and
+// needs no explicit evidence row; raw assertions are listed separately and never change the effective native key.
 //
-// Filmography: ONE keyset-paginated, bounded read over `film_person_credit_record_by_person (person_id, role, film_id)`. A page costs at most 2 index seeks of limit + 1 distinct film ids plus one
-// redirect lookup; it never reads the whole filmography, never joins Watchlist, EPG, favourites or the display top ten, and returns every role of each distinct Film.
+// Names are read by PRIORITY, never from a prefix: the owner, external, AI and historical facts of the member records are all read (their number is the Person's own record count) and the hierarchy
+// is applied to all of them. A list projection (records, ids, aliases) is bounded and says when it was cut; it never decides a scalar.
+//
+// Work per call is bounded by the Person's own rows or by the page limit, never by the catalog and never by duplicate credits: a filmography page walks the index `(person_id, role, film_id)` with one seek per
+// distinct Film (a recursive MIN seek, not a DISTINCT scan), so ten thousand duplicate credits of one Film cost the same as one.
+//
+// Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
+// retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-store.js';
-import {decodeCursor,encodeCursor,FILMOGRAPHY_MAX_LIMIT,mergeRoleLists,originalName,pageLimit,preferredName,projectAliases,ROLES} from './domain/canonical-person-read-model.js';
+import {declaredLanguage} from './localization-sources.js';
+import {decodeCursor,encodeCursor,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES} from './domain/canonical-person-read-model.js';
 
 export const PERSON_RECORD_CAP = 200;
 export const PERSON_ALIAS_CAP = 400;
-export const PERSON_KEY_CAP = 200;
+export const PERSON_KEY_CAP = 400;
 export const PERSON_REDIRECT_CAP = 200;
 const PERSON_ID = /^person:.+/;
 
@@ -33,33 +41,88 @@ async function gate(env) {
   return {authority: {mode: schema.mode, generation: schema.generation}};
 }
 
-// Resolves a requested id to the Person that holds it now. {found:false} for an id that is neither a Person with records nor a retired id.
+// Resolves a requested id to the Person that holds it now, with its member record ids (the membership the cursors are bound to). {found:false} when no record belongs to it.
 async function locate(db, env, requested) {
   const resolved = await resolvePersonId(env, requested);
   if (resolved.cycle || resolved.truncated) throw failed('person_redirect_unresolvable');
-  const holds = await one(db, 'SELECT 1 AS present FROM person_record WHERE person_id=? LIMIT 1', [resolved.id]);
-  return {requestedId: requested, id: resolved.id, redirected: resolved.redirected, found: Boolean(holds)};
+  const members = await many(db, 'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [resolved.id]);
+  return {requestedId: requested, id: resolved.id, redirected: resolved.redirected, found: members.length > 0, recordIds: members.map(row => row.record_id)};
 }
 
+const nativeIds = (scheme, value) => scheme === 'tmdb_person' ? ['person:tmdb_actor/' + value, 'person:tmdb_director/' + value] : scheme === 'letterboxd_person' ? ['person:actor/' + value, 'person:director/' + value] : [null, null];
+
 // Maps (scheme, value) to the Person that holds that key now, with the writers' own holder function. Redirects are followed so a retired holder answers with its survivor.
+// `native` is true only when a record that carries the key as its own id exists (an actual native holder), not merely when the scheme is a native scheme.
 export async function resolvePersonByKey(env, {scheme, value}) {
   if (!SCHEMES.includes(scheme) || !validKey(scheme, value)) throw failed('person_read_invalid');
   await gate(env);
   const db = database(env);
+  const [first, second] = nativeIds(scheme, value);
+  const native = first === null ? false : Boolean(await one(db, 'SELECT 1 AS present FROM person_record WHERE record_id IN (?,?) LIMIT 1', [first, second]));
   const row = await one(db, 'SELECT ' + holderSql('k') + ' AS person_id FROM (SELECT ? AS scheme, ? AS value) k', [scheme, value]);
   if (row?.person_id) {
     const located = await locate(db, env, row.person_id);
-    return {state: located.found ? 'resolved' : 'unknown', personId: located.found ? located.id : null, native: nativeHeld(scheme, value), key: {scheme, value}};
+    return {state: located.found ? 'resolved' : 'unknown', personId: located.found ? located.id : null, native, key: {scheme, value}};
   }
-  // No unique holder: either nobody holds the key, or two Persons do (computed ambiguity, never stored). Count the holders to tell them apart.
-  const holders = await many(db, 'SELECT DISTINCT person_id FROM (SELECT r.person_id FROM person_record r WHERE r.record_id IN (?,?) UNION SELECT e.person_id FROM person_record_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0) LIMIT 3', nativeIds(scheme, value).concat([scheme, value]));
-  return {state: holders.length > 1 ? 'ambiguous' : 'unknown', personId: null, native: nativeHeld(scheme, value), key: {scheme, value}};
+  // No unique holder: nobody holds the key, or two Persons do (a computed ambiguity, never stored).
+  const holders = await many(db, 'SELECT person_id FROM (SELECT r.person_id AS person_id FROM person_record r WHERE r.record_id IN (?,?) UNION SELECT e.person_id FROM person_record_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0) LIMIT 3', [first ?? '', second ?? '', scheme, value]);
+  return {state: holders.length > 1 ? 'ambiguous' : 'unknown', personId: null, native, key: {scheme, value}};
 }
-const nativeIds = (scheme, value) => scheme === 'tmdb_person' ? ['person:tmdb_actor/' + value, 'person:tmdb_director/' + value] : scheme === 'letterboxd_person' ? ['person:actor/' + value, 'person:director/' + value] : ['', ''];
-const nativeHeld = scheme => scheme === 'tmdb_person' || scheme === 'letterboxd_person';
 
-// The Canonical Person: preferred name and status, aliases (original and accepted) for search, external ids, roles, redirects and the member records.
-// `portrait` is null until card S6 stores one. Every list is bounded and says when it was cut (`partial`), never silently.
+const provenanceOf = text => { if (text == null) return null; try { const value = JSON.parse(text); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
+// The name facts of the member records, ALL of them (the Person's own record count, reached through the index of its records). `language` is proven with the existing value-bound
+// evidence of src/localization-sources.js, never from the source name or from Cyrillic alone.
+async function nameFacts(db, person) {
+  const [dimension, sources] = await Promise.all([
+    many(db, "SELECT d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.provenance_json,d.updated_at AS observed_at FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id=? ORDER BY r.record_id", [person]),
+    many(db, 'SELECT s.person_id AS record_id,s.source,s.value,s.provenance_json,s.observed_at FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source', [person]),
+  ]);
+  const language = row => declaredLanguage({value: row.value, provenance: provenanceOf(row.provenance_json)});
+  return [
+    ...dimension.map(row => ({origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: language(row), observedAt: row.observed_at})),
+    ...sources.map(row => ({origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: language(row), observedAt: row.observed_at})),
+  ];
+}
+
+// The original-alphabet name, chosen by priority from ALL name aliases of the member records, never from a page of them.
+async function readOriginal(db, person) {
+  const row = await one(db, "SELECT a.value,a.type,a.record_id FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id WHERE r.person_id=? AND a.kind='name' ORDER BY CASE a.type WHEN 'original' THEN 0 WHEN 'credit' THEN 1 WHEN 'legacy' THEN 2 ELSE 3 END,a.record_id,a.value LIMIT 1", [person]);
+  return row ? originalName([{kind: 'name', value: row.value, type: row.type, recordId: row.record_id}]) : null;
+}
+
+const ALIAS_SQL = 'SELECT a.record_id,a.kind,a.value,a.source,a.language,a.type,a.observed_at FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id WHERE r.person_id=?';
+const aliasRow = row => ({recordId: row.record_id, kind: row.kind, value: row.value, source: row.source, language: row.language, type: row.type, observedAt: row.observed_at});
+const aliasAfter = token => { try { const value = JSON.parse(token); return Array.isArray(value) && value.length === 4 && value.every(item => typeof item === 'string') ? value : null; } catch { return null; } };
+// Stored aliases in primary-key order of the member records (record, kind, value, source): an index walk, resumable with a keyset.
+async function aliasPage(db, person, after, limit) {
+  const tuple = after ? ' AND (a.record_id,a.kind,a.value,a.source)>(?,?,?,?)' : '';
+  const rows = await many(db, ALIAS_SQL + tuple + ' ORDER BY a.record_id,a.kind,a.value,a.source LIMIT ?', [person, ...(after || []), limit + 1]);
+  const page = rows.slice(0, limit);
+  return {rows: page.map(aliasRow), more: rows.length > limit, last: page.length ? [page[page.length - 1].record_id, page[page.length - 1].kind, page[page.length - 1].value, page[page.length - 1].source] : null};
+}
+
+// The effective external keys of a Person. NATIVE keys are computed from the member record ids (nativeKeyOf) and need no explicit row: effective trusted, never conflicting, whatever any assertion says.
+// Every other key is the Person's own trusted, non-rejected assertions. Raw assertions (provenance) are listed apart under `assertions` and never change an effective native key.
+function externalIdProjection(recordIds, assertionRows) {
+  const entries = new Map();
+  const entry = (scheme, value) => { const key = scheme + '\u0000' + value; if (!entries.has(key)) entries.set(key, {scheme, value, trusted: false, conflicting: false, native: false, records: [], assertions: []}); return entries.get(key); };
+  for (const recordId of recordIds) {
+    const native = nativeKeyOf(recordId);
+    if (!native) continue;
+    const item = entry(native.scheme, native.value);
+    item.native = true; item.trusted = true; item.conflicting = false; item.records.push(recordId);
+  }
+  for (const row of assertionRows) {
+    const item = entry(row.scheme, row.value);
+    const trusted = Number(row.trusted) === 1 && Number(row.conflicting) === 0, conflicting = Number(row.conflicting) === 1;
+    item.assertions.push({recordId: row.record_id, source: row.source, obtained: row.obtained, trusted, conflicting, observedAt: row.observed_at});
+    if (!item.native) { item.trusted = item.trusted || trusted; item.conflicting = item.conflicting || conflicting; }
+  }
+  return [...entries.values()].sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
+}
+
+// The Canonical Person: preferred name and status, aliases (original, accepted and unverified) for search, external ids, roles, redirects and the member records.
+// `portrait` is null until card S6 stores one. Every list is bounded and `partial` names the lists that were cut; `aliasCursor` continues the stored aliases (readPersonAliases).
 export async function readCanonicalPerson(env, id) {
   const requested = idOf(id);
   const {authority} = await gate(env);
@@ -67,38 +130,19 @@ export async function readCanonicalPerson(env, id) {
   const located = await locate(db, env, requested);
   if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority};
   const person = located.id;
-  const [records, keys, aliases, facts, sources, formerIds, hasDirector, hasActor] = await Promise.all([
-    many(db, 'SELECT record_id,source FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?', [person, PERSON_RECORD_CAP + 1]),
-    many(db, 'SELECT record_id,scheme,value,trusted,conflicting,source,obtained,observed_at FROM person_record_external_id WHERE person_id=? ORDER BY scheme,value,record_id LIMIT ?', [person, PERSON_KEY_CAP + 1]),
-    many(db, 'SELECT record_id,kind,value,source,language,type,observed_at FROM person_record_alias WHERE person_id=? ORDER BY kind,value,record_id,source LIMIT ?', [person, PERSON_ALIAS_CAP + 1]),
-    many(db, "SELECT d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.updated_at AS observed_at FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id=? ORDER BY r.record_id LIMIT ?", [person, PERSON_RECORD_CAP + 1]),
-    many(db, 'SELECT s.person_id AS record_id,s.source,s.value,s.observed_at FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source LIMIT ?', [person, PERSON_RECORD_CAP + 1]),
+  const [facts, original, firstAliases, assertions, formerIds, hasDirector, hasActor] = await Promise.all([
+    nameFacts(db, person),
+    readOriginal(db, person),
+    aliasPage(db, person, null, PERSON_ALIAS_CAP),
+    many(db, 'SELECT e.record_id,e.scheme,e.value,e.trusted,e.conflicting,e.source,e.obtained,e.observed_at FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,e.scheme,e.value LIMIT ?', [person, PERSON_KEY_CAP + 1]),
     many(db, 'SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?', [person, PERSON_REDIRECT_CAP + 1]),
     one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director') AS present", [person]),
     one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor') AS present", [person]),
   ]);
-  const recordPage = bound(records, PERSON_RECORD_CAP), keyPage = bound(keys, PERSON_KEY_CAP), aliasPage = bound(aliases, PERSON_ALIAS_CAP), formerPage = bound(formerIds, PERSON_REDIRECT_CAP);
-  const factPage = bound(facts, PERSON_RECORD_CAP), sourcePage = bound(sources, PERSON_RECORD_CAP);
-  const aliasRows = aliasPage.rows.map(row => ({recordId: row.record_id, kind: row.kind, value: row.value, source: row.source, language: row.language, type: row.type, observedAt: row.observed_at}));
-  const nameFacts = [
-    ...factPage.rows.map(row => ({origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, observedAt: row.observed_at})),
-    ...sourcePage.rows.map(row => ({origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, observedAt: row.observed_at})),
-  ];
-  const original = originalName(aliasRows);
-  const name = preferredName(nameFacts, original);
-  // One entry per (scheme, value): trusted when some record holds it trusted and none rejected it; `native` is the key some member record's own id carries (ADR 0242).
-  const grouped = new Map();
-  for (const row of keyPage.rows) {
-    const key = row.scheme + '\u0000' + row.value;
-    const entry = grouped.get(key) || {scheme: row.scheme, value: row.value, trusted: false, conflicting: false, native: false, records: []};
-    const native = nativeKeyOf(row.record_id);
-    entry.trusted = entry.trusted || (Number(row.trusted) === 1 && Number(row.conflicting) === 0);
-    entry.conflicting = entry.conflicting || Number(row.conflicting) === 1;
-    entry.native = entry.native || (native !== null && native.scheme === row.scheme && native.value === row.value);
-    entry.records.push({recordId: row.record_id, source: row.source, obtained: row.obtained, observedAt: row.observed_at});
-    grouped.set(key, entry);
-  }
+  const recordPage = bound(located.recordIds, PERSON_RECORD_CAP), assertionPage = bound(assertions, PERSON_KEY_CAP), formerPage = bound(formerIds, PERSON_REDIRECT_CAP);
+  const name = preferredName(facts, original);
   const roles = ROLES.filter(role => Number((role === 'director' ? hasDirector : hasActor)?.present) === 1);
+  const member = await membershipDigest(person, located.recordIds);
   return {
     found: true,
     requestedId: requested,
@@ -106,60 +150,84 @@ export async function readCanonicalPerson(env, id) {
     redirected: located.redirected,
     authority,
     name,
-    aliases: projectAliases({aliases: aliasRows, facts: nameFacts, preferred: name}),
-    externalIds: [...grouped.values()],
+    aliases: projectAliases({aliases: firstAliases.rows, facts, preferred: name}),
+    aliasCursor: firstAliases.more ? encodeCursor({kind: 'alias', personId: requested, role: null, after: JSON.stringify(firstAliases.last), member}) : null,
+    externalIds: externalIdProjection(recordPage.rows, assertionPage.rows),
     roles,
-    records: recordPage.rows.map(row => ({recordId: row.record_id, source: row.source, native: nativeKeyOf(row.record_id)})),
+    records: recordPage.rows.map(recordId => ({recordId, native: nativeKeyOf(recordId)})),
     formerIds: formerPage.rows.map(row => row.from_id),
     portrait: null,
-    partial: {records: recordPage.truncated, externalIds: keyPage.truncated, aliases: aliasPage.truncated, formerIds: formerPage.truncated, names: factPage.truncated || sourcePage.truncated},
+    partial: {records: recordPage.truncated, externalIds: assertionPage.truncated || recordPage.truncated, aliases: firstAliases.more, formerIds: formerPage.truncated},
   };
 }
 
-// One page of the complete reverse filmography: distinct Films, each with every role of the Person, in film-id order after the cursor.
-// input: {personId, role?: 'director'|'actor', limit?: 1..FILMOGRAPHY_MAX_LIMIT, cursor?}. `complete: true` only on the last page; `nextCursor` is the token of the next one.
-// The page is exact for the rows it returns and never claims a total: a total would need a scan of the whole filmography, which a GET does not do.
+async function checkCursor(token, {kind, requested, role, located}) {
+  const cursor = decodeCursor(token);
+  if (!cursor || cursor.kind !== kind || cursor.personId !== requested || cursor.role !== role) throw failed('person_cursor_invalid');
+  if (cursor.member !== await membershipDigest(located.id, located.recordIds)) throw failed('person_cursor_stale');
+  return cursor;
+}
+
+// The rest of the stored aliases of one Person (the list `readCanonicalPerson` cut), one keyset page at a time, raw rows in the primary-key order of the member records.
+export async function readPersonAliases(env, input = {}) {
+  const requested = idOf(input.personId);
+  const limit = pageLimit(input.limit);
+  if (limit === null) throw failed('person_read_invalid');
+  const {authority} = await gate(env);
+  const db = database(env);
+  const located = await locate(db, env, requested);
+  if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, aliases: [], complete: true, nextCursor: null};
+  let after = null;
+  if (input.cursor !== undefined && input.cursor !== null) {
+    const cursor = await checkCursor(input.cursor, {kind: 'alias', requested, role: null, located});
+    after = aliasAfter(cursor.after);
+    if (!after) throw failed('person_cursor_invalid');
+  }
+  const page = await aliasPage(db, located.id, after, limit);
+  const member = await membershipDigest(located.id, located.recordIds);
+  return {found: true, requestedId: requested, id: located.id, redirected: located.redirected, authority, aliases: page.rows, complete: !page.more, nextCursor: page.more ? encodeCursor({kind: 'alias', personId: requested, role: null, after: JSON.stringify(page.last), member}) : null};
+}
+
+// The next distinct film ids of a Person and role after a film id, ONE index seek per Film (a recursive MIN), so duplicate credits of one Film never add work. Exported for the work test.
+export const FILM_IDS_SQL = 'WITH RECURSIVE f(id) AS (SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>?) UNION ALL SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>f.id) FROM f WHERE f.id IS NOT NULL LIMIT ?) SELECT id FROM f WHERE id IS NOT NULL';
+// Every role of the Person in each page Film, one existence seek per Film and role.
+const rolesSql = count => "SELECT p.film_id,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director' AND film_id=p.film_id) AS director,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor' AND film_id=p.film_id) AS actor FROM (" + Array(count).fill('SELECT ? AS film_id').join(' UNION ALL ') + ') p';
+
+// One page of the complete reverse filmography: distinct canonical Films, each with EVERY role of the Person, in film-id order after the cursor.
+// input: {personId, role?: 'director'|'actor', limit?: 1..PAGE_MAX_LIMIT, cursor?}. The role filter decides which Films are INCLUDED; every role of an included Film is still returned.
+// `complete: true` only on the last page. A total is never computed (it would scan the filmography on a GET). A retired Film id among the credits fails closed (`person_filmography_noncanonical`).
 export async function readPersonFilmography(env, input = {}) {
   const requested = idOf(input.personId);
   const role = input.role ?? null;
   if (role !== null && !ROLES.includes(role)) throw failed('person_read_invalid');
   const limit = pageLimit(input.limit);
   if (limit === null) throw failed('person_read_invalid');
-  let after = '';
-  if (input.cursor !== undefined && input.cursor !== null) {
-    const cursor = decodeCursor(input.cursor);
-    if (!cursor || cursor.personId !== requested || cursor.role !== role) throw failed('person_cursor_invalid');
-    after = cursor.after;
-  }
   const {authority} = await gate(env);
   const db = database(env);
   const located = await locate(db, env, requested);
-  if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, films: [], complete: true, nextCursor: null};
-  const wanted = role ? [role] : [...ROLES];
-  const lists = {};
-  await Promise.all(wanted.map(async name => {
-    const rows = await many(db, 'SELECT DISTINCT film_id FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>? ORDER BY film_id LIMIT ?', [located.id, name, after, limit + 1]);
-    lists[name] = rows.map(row => row.film_id);
-  }));
-  const {page, hasMore} = mergeRoleLists(lists, limit);
-  let redirects = new Map();
-  if (page.length) {
-    const rows = await many(db, 'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (' + page.map(() => '?').join(',') + ')', page.map(item => item.filmId));
-    redirects = new Map(rows.map(row => [row.from_id, row.to_film_id]));
+  let after = '';
+  if (input.cursor !== undefined && input.cursor !== null) {
+    if (!located.found) throw failed('person_cursor_stale');
+    after = (await checkCursor(input.cursor, {kind: 'film', requested, role, located})).after;
   }
-  const films = page.map(item => redirects.has(item.filmId) ? {...item, redirectedTo: redirects.get(item.filmId)} : item);
+  if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, films: [], complete: true, nextCursor: null};
+  const lists = {};
+  await Promise.all((role ? [role] : [...ROLES]).map(async name => {
+    lists[name] = (await many(db, FILM_IDS_SQL, [located.id, name, after, located.id, name, limit + 1])).map(row => row.id);
+  }));
+  const {page, hasMore} = mergeFilmIds(lists, limit);
+  let films = [];
+  if (page.length) {
+    const [roleRows, redirects] = await Promise.all([
+      many(db, rolesSql(page.length), [located.id, located.id, ...page]),
+      many(db, 'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (' + page.map(() => '?').join(',') + ')', page),
+    ]);
+    if (redirects.length) { const error = failed('person_filmography_noncanonical'); error.filmId = redirects[0].from_id; error.redirectedTo = redirects[0].to_film_id; throw error; }
+    const byFilm = new Map(roleRows.map(row => [row.film_id, ROLES.filter(name => Number(row[name]) === 1)]));
+    films = page.map(filmId => ({filmId, roles: byFilm.get(filmId) || []}));
+  }
   const last = films.length ? films[films.length - 1].filmId : null;
-  return {
-    found: true,
-    requestedId: requested,
-    id: located.id,
-    redirected: located.redirected,
-    authority,
-    role,
-    limit,
-    films,
-    complete: !hasMore,
-    nextCursor: hasMore && last ? encodeCursor({personId: requested, role, after: last}) : null,
-  };
+  const member = await membershipDigest(located.id, located.recordIds);
+  return {found: true, requestedId: requested, id: located.id, redirected: located.redirected, authority, role, limit, films, complete: !hasMore, nextCursor: hasMore && last ? encodeCursor({kind: 'film', personId: requested, role, after: last, member}) : null};
 }
-export {FILMOGRAPHY_MAX_LIMIT};
+export {PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT};

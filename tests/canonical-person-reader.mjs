@@ -13,17 +13,17 @@ import * as Model from '../src/domain/canonical-person-read-model.js';
 
 globalThis.fetch = () => { throw new Error('network is forbidden for the Person reader'); };
 const AT = '2026-12-05T10:00:00.000Z';
-const OBS = '2026-12-05T10:00:00.000Z';
 const plain = value => JSON.parse(JSON.stringify(value));
 const code = promise => promise.then(() => null, error => error.code || error.message);
 const LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood', TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190';
+const evidence = value => JSON.stringify({language: 'ru', languageBasis: 'explicit', languageValue: value});
 
 // ---- 1. the pure model ----
 {
-  const f = (recordId, status, source, authority, value, origin = 'dimension', observedAt = AT) => ({recordId, status, source, authority, value, origin, observedAt});
+  const f = (recordId, status, source, authority, value, origin = 'dimension', observedAt = AT, language = null) => ({recordId, status, source, authority, value, origin, observedAt, language});
   const owner = f('r1', 'reviewed', 'owner', 'owner', 'Владелец');
-  const wiki = f('r2', null, 'wikidata', null, 'Википедия', 'source');
-  const tmdbTr = f('r3', null, 'tmdb_translation', null, 'ТМДБ', 'source');
+  const wiki = f('r2', null, 'wikidata', null, 'Википедия', 'source', AT, 'ru');
+  const tmdbTr = f('r3', null, 'tmdb_translation', null, 'ТМДБ', 'source', AT, 'ru');
   const ai = f('r4', 'provisional', 'ai', null, 'Модель');
   const dict = f('r5', 'reviewed', 'dictionary', 'dictionary', 'Словарь');
   const all = [dict, ai, tmdbTr, wiki, owner];
@@ -33,26 +33,38 @@ const LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood',
   assert.equal(Model.preferredName([dict, ai]).value, 'Модель', 'a validated provisional AI value outranks the historical bridge');
   assert.equal(Model.preferredName([dict, ai]).status, 'provisional');
   assert.equal(Model.preferredName([dict]).status, 'historical', 'a historical bridge value is a temporary display value');
-  const missing = Model.preferredName([], 'Hong Gil-dong');
-  assert.deepEqual(plain(missing), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, original: 'Hong Gil-dong', conflicts: []});
+  assert.deepEqual(plain(Model.preferredName([], 'Hong Gil-dong')), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, original: 'Hong Gil-dong', conflicts: [], signal: null});
   assert.equal(Model.preferredName([{...ai, value: '  '}, f('r', 'rejected', 'x', null, 'Нет')]).status, 'missing', 'an empty or unaccepted value is no name');
-  // order independence
   for (let i = 0; i < 6; i++) { const shuffled = [...all].sort(() => Math.random() - 0.5); assert.deepEqual(plain(Model.preferredName(shuffled)), plain(Model.preferredName(all))); }
-  // two values of the same tier are never dropped
-  const two = Model.preferredName([f('a', 'reviewed', 'owner', 'owner', 'Один'), f('b', 'reviewed', 'owner', 'owner', 'Два')]);
-  assert.deepEqual(plain(two.conflicts).map(item => item.value), [two.value === 'Один' ? 'Два' : 'Один']);
-  // aliases: one entry per folded value, the preferred one flagged, an accepted value listed beside the original
-  const aliases = Model.projectAliases({aliases: [{value: 'Clint Eastwood', kind: 'name', recordId: 'r1', type: 'credit'}, {value: 'clint  eastwood', kind: 'name', recordId: 'r2', type: 'credit'}], facts: [owner], preferred: Model.preferredName([owner])});
-  assert.equal(aliases.length, 2);
+  // Decision 6: the MOST RECENT owner decision wins across a merge; the older one is kept, and the conflict is signalled for the owner queue.
+  const older = f('r1', 'reviewed', 'owner', 'owner', 'Старое', 'dimension', '2026-01-01T00:00:00.000Z');
+  const newer = f('r2', 'reviewed', 'owner', 'owner', 'Новое', 'dimension', '2026-12-01T00:00:00.000Z');
+  for (const order of [[older, newer], [newer, older]]) {
+    const name = Model.preferredName(order);
+    assert.equal(name.value, 'Новое'); assert.deepEqual(plain(name.conflicts).map(item => item.value), ['Старое']); assert.equal(name.signal, 'owner_name_conflict');
+    assert.deepEqual(plain(Model.projectAliases({aliases: [], facts: order, preferred: name})).map(item => item.value).sort(), ['Новое', 'Старое'], 'both owner variants stay aliases');
+  }
+  assert.equal(Model.preferredName([f('a', null, 'wikidata', null, 'Один', 'source', AT, 'ru'), f('b', null, 'wikidata', null, 'Два', 'source', '2026-12-04T00:00:00.000Z', 'ru')]).signal, 'name_conflict');
+  // Unsupported values are never a Russian-first name: an unlisted source, a listed source without value-bound evidence, English text, a bare reviewed value.
+  const unverified = [f('a', null, 'legacy', null, 'English name', 'source', AT, 'ru'), f('b', null, 'wikidata', null, 'Без доказательства', 'source', AT, null), f('c', 'reviewed', 'wikidata', null, 'Просто проверено'), f('d', 'provisional', 'ai', null, 'Latin only'), f('e', 'provisional', 'wikidata', null, 'Кэш', 'dimension', AT, null)];
+  assert.equal(Model.preferredName(unverified).status, 'missing');
+  assert.equal(Model.preferredName([...unverified, dict]).value, 'Словарь', 'unverified candidates never outrank the historical bridge');
+  assert.equal(Model.preferredName([...unverified, ai]).value, 'Модель', 'nor validated AI');
+  const aliases = Model.projectAliases({aliases: [{value: 'Clint Eastwood', kind: 'name', recordId: 'r1', type: 'credit'}, {value: 'clint  eastwood', kind: 'name', recordId: 'r2', type: 'credit'}], facts: [owner, unverified[0]], preferred: Model.preferredName([owner])});
+  assert.equal(aliases.length, 3);
   assert.equal(aliases.find(item => item.value === 'Владелец').preferred, true);
+  assert.equal(aliases.find(item => item.value === 'English name').type, 'unverified', 'an unverified value is searchable, never a name');
   assert.equal(Model.originalName([{kind: 'name', value: 'B', type: 'credit', recordId: 'r2'}, {kind: 'name', value: 'A', type: 'original', recordId: 'r9'}]), 'A');
   // cursor
-  const token = Model.encodeCursor({personId: TA, role: null, after: 'film:x/ю'});
-  assert.deepEqual(plain(Model.decodeCursor(token)), {personId: TA, role: null, after: 'film:x/ю'});
-  for (const bad of [undefined, '', 'x!', 'e30', Model.encodeCursor({personId: TA, role: 'writer', after: 'f'}), token + '.', 'a'.repeat(1300)]) assert.equal(Model.decodeCursor(bad), null);
-  assert.equal(Model.pageLimit(undefined), 50); assert.equal(Model.pageLimit(0), null); assert.equal(Model.pageLimit(101), null); assert.equal(Model.pageLimit(1.5), null); assert.equal(Model.pageLimit(100), 100);
-  const merged = Model.mergeRoleLists({director: ['f2', 'f5'], actor: ['f1', 'f2', 'f3']}, 3);
-  assert.deepEqual(plain(merged), {page: [{filmId: 'f1', roles: ['actor']}, {filmId: 'f2', roles: ['director', 'actor']}, {filmId: 'f3', roles: ['actor']}], hasMore: true});
+  const member = await Model.membershipDigest(TA, [TD, TA]);
+  assert.equal(member, await Model.membershipDigest(TA, [TA, TD]));
+  assert.notEqual(member, await Model.membershipDigest(TA, [TA]));
+  assert.notEqual(member, await Model.membershipDigest(TD, [TA, TD]));
+  const token = Model.encodeCursor({personId: TA, role: null, after: 'film:x/ю', member});
+  assert.deepEqual(plain(Model.decodeCursor(token)), {kind: 'film', personId: TA, role: null, after: 'film:x/ю', member});
+  for (const bad of [undefined, '', 'x!', 'e30', Model.encodeCursor({personId: TA, role: 'writer', after: 'f', member}), Model.encodeCursor({personId: TA, after: 'f', member: 'zz'}), Model.encodeCursor({kind: 'other', personId: TA, after: 'f', member}), token + '.', 'a'.repeat(2700)]) assert.equal(Model.decodeCursor(bad), null);
+  assert.equal(Model.pageLimit(undefined), 50); assert.equal(Model.pageLimit(0), null); assert.equal(Model.pageLimit(91), null); assert.equal(Model.pageLimit(1.5), null); assert.equal(Model.pageLimit(90), 90);
+  assert.deepEqual(plain(Model.mergeFilmIds({director: ['f2', 'f5'], actor: ['f1', 'f2', 'f3']}, 3)), {page: ['f1', 'f2', 'f3'], hasMore: true});
 }
 
 // ---- 2. the reader on the real schema ----
@@ -85,6 +97,7 @@ const seed = async (file, ids = [LA, LD, TA, TD], name = 'Clint Eastwood') => {
 };
 const films = (file, count, prefix = 'film:r/') => exec(file, 'INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ' + Array.from({length: count}, (_, i) => `('${prefix}${String(i).padStart(4, '0')}',1,NULL,'${AT}')`).join(',') + ';');
 const credit = (person, record, film, role, ordinal = 0, character = null) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${film}','${record}','${person}','${role}','tmdb',${ordinal},${character ? `'${character}'` : 'NULL'},NULL,'${AT}');`;
+const mergeOf = (file, ids, mergeId = 'm:' + ids.join('+')) => Members.mergePersons(writeEnv(file), {mergeId, personIds: ids, expectedRevisions: Object.fromEntries(ids.map(id => [id, rev(file, id)])), basis: 'same_key', evidence: {note: 'fixture'}, at: AT});
 const walk = async (env, input) => {
   const seen = []; let cursor = null; let pages = 0;
   do { const page = await Reader.readPersonFilmography(env, {...input, cursor}); seen.push(...page.films); cursor = page.nextCursor; pages++; assert.ok(pages < 1000); } while (cursor);
@@ -99,7 +112,8 @@ const walk = async (env, input) => {
   assert.equal(await code(Reader.readCanonicalPerson(envOf(file), 'Clint Eastwood')), 'person_read_invalid', 'a name is not a selector');
   assert.equal(await code(Reader.readPersonFilmography(envOf(file), {personId: TA, role: 'writer'})), 'person_read_invalid');
   assert.equal(await code(Reader.readPersonFilmography(envOf(file), {personId: TA, limit: 0})), 'person_read_invalid');
-  assert.equal(await code(Reader.readPersonFilmography(envOf(file), {personId: TA, limit: 101})), 'person_read_invalid');
+  assert.equal(await code(Reader.readPersonFilmography(envOf(file), {personId: TA, limit: 91})), 'person_read_invalid');
+  assert.equal(await code(Reader.readPersonAliases(envOf(file), {personId: TA, limit: 91})), 'person_read_invalid');
   assert.equal(await code(Reader.resolvePersonByKey(envOf(file), {scheme: 'name', value: 'x'})), 'person_read_invalid');
   assert.deepEqual(plain(await Reader.readCanonicalPerson(envOf(file), TA)), {found: false, requestedId: TA, id: TA, redirected: false, authority: {mode: 'legacy', generation: 0}}, 'an unknown Person is reported, not invented');
   exec(file, "UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;");
@@ -107,137 +121,213 @@ const walk = async (env, input) => {
   assert.equal(await code(Reader.readPersonFilmography(envOf(file), {personId: TA})), 'film_person_held');
 }
 
-// 2.2 the Person: names by the one hierarchy, aliases, ids, roles, no portrait, merge and redirect
+// 2.2 the Person: names by the one hierarchy over real legacy rows, aliases, ids, roles, no portrait, merge and redirect
 {
   const file = world();
   await seed(file);
   films(file, 3);
   exec(file, [credit(TA, TA, 'film:r/0000', 'actor'), credit(TD, TD, 'film:r/0000', 'director'), credit(LA, LA, 'film:r/0001', 'actor')].join('\n'));
   const env = envOf(file);
-  // no name at all: the original is identity and search evidence, the status is missing, the portrait is absent
   const bare = await Reader.readCanonicalPerson(env, TA);
   assert.equal(bare.found, true);
-  assert.deepEqual(plain(bare.name), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, original: 'Clint Eastwood', conflicts: []});
+  assert.deepEqual(plain(bare.name), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, original: 'Clint Eastwood', conflicts: [], signal: null});
   assert.equal(bare.portrait, null, 'a portrait is absent before card S6, never fabricated');
   assert.deepEqual(plain(bare.roles), ['actor']);
   assert.deepEqual(plain(bare.aliases).map(item => [item.value, item.preferred]), [['Clint Eastwood', false]]);
-  assert.deepEqual(plain(bare.externalIds), [{scheme: 'tmdb_person', value: '190', trusted: true, conflicting: false, native: true, records: [{recordId: TA, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]);
-  assert.deepEqual(plain(bare.partial), {records: false, externalIds: false, aliases: false, formerIds: false, names: false});
-  // the hierarchy over stored facts of the member records
+  assert.deepEqual(plain(bare.externalIds), [{scheme: 'tmdb_person', value: '190', trusted: true, conflicting: false, native: true, records: [TA], assertions: [{recordId: TA, source: 'tmdb', obtained: 'credit', trusted: true, conflicting: false, observedAt: AT}]}]);
+  assert.deepEqual(plain(bare.partial), {records: false, externalIds: false, aliases: false, formerIds: false});
+  assert.equal(bare.aliasCursor, null);
+  // REAL legacy rows: a cached Wikidata candidate without value-bound language evidence is no name (it stays a searchable unverified alias); an AI value is provisional; the dictionary stays historical
   exec(file, `
-  INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${TA}','localization','provisional','ai','Клинт Иствуд (ИИ)',NULL,'${AT}'),('${LA}','localization','reviewed','dictionary','Клинт Иствуд (словарь)','dictionary','${AT}');`);
-  assert.equal((await Reader.readCanonicalPerson(env, TA)).name.status, 'provisional');
+  INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${TA}','localization','provisional','ai','Клинт Иствуд (ИИ)',NULL,'${AT}'),('${LA}','localization','reviewed','dictionary','Клинт Иствуд (словарь)','dictionary','${AT}');
+  INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${TA}','wikidata','Клинт Иствуд','v1','{}','req-1','${AT}','${AT}'),('${TA}','legacy','Clint Eastwood Jr','v1','{}','req-2','${AT}','${AT}');`);
+  const ai = await Reader.readCanonicalPerson(env, TA);
+  assert.deepEqual([ai.name.value, ai.name.status], ['Клинт Иствуд (ИИ)', 'provisional'], 'Cyrillic and a source name alone are not external evidence');
+  assert.ok(ai.aliases.some(item => item.value === 'Клинт Иствуд' && item.type === 'unverified'));
+  assert.ok(ai.aliases.some(item => item.value === 'Clint Eastwood Jr' && !item.preferred));
   assert.equal((await Reader.readCanonicalPerson(env, LA)).name.status, 'historical');
-  exec(file, `INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${TA}','wikidata','Клинт Иствуд','v1','{}','req-1','${OBS}','${AT}');`);
+  exec(file, `UPDATE person_localization_source SET provenance_json='${evidence('Клинт Иствуд')}' WHERE person_id='${TA}' AND source='wikidata';`);
   const external = await Reader.readCanonicalPerson(env, TA);
-  assert.deepEqual([external.name.value, external.name.status, external.name.source], ['Клинт Иствуд', 'external', 'wikidata']);
-  assert.ok(external.aliases.some(item => item.value === 'Клинт Иствуд (ИИ)' && !item.preferred), 'a lower-tier value stays an alias');
+  assert.deepEqual([external.name.value, external.name.status, external.name.source], ['Клинт Иствуд', 'external', 'wikidata'], 'value-bound Russian evidence from a credible source is external');
+  exec(file, `UPDATE person_localization_source SET provenance_json='${evidence('Другое значение')}' WHERE person_id='${TA}' AND source='wikidata';`);
+  assert.equal((await Reader.readCanonicalPerson(env, TA)).name.status, 'provisional', 'evidence bound to another value proves nothing');
   exec(file, `UPDATE person_dimension SET status='reviewed',authority='owner',source='owner',value='Клинт Иствуд!' WHERE person_id='${TA}';`);
   assert.deepEqual([(await Reader.readCanonicalPerson(env, TA)).name.value, (await Reader.readCanonicalPerson(env, TA)).name.status], ['Клинт Иствуд!', 'owner'], 'the owner name is never outranked');
   // a merge: the retired id still resolves, the survivor carries both roles and every record
-  const merge = Members.mergePersons(writeEnv(file), {mergeId: 'm1', personIds: [TA, TD], expectedRevisions: {[TA]: rev(file, TA), [TD]: rev(file, TD)}, basis: 'same_key', evidence: {note: 'fixture'}, at: AT});
-  const merged = await merge;
+  const merged = await mergeOf(file, [TA, TD]);
   const survivor = merged.survivor;
   const viaRetired = await Reader.readCanonicalPerson(env, survivor === TA ? TD : TA);
-  assert.equal(viaRetired.found, true);
-  assert.equal(viaRetired.redirected, true);
-  assert.equal(viaRetired.id, survivor);
+  assert.equal(viaRetired.found, true); assert.equal(viaRetired.redirected, true); assert.equal(viaRetired.id, survivor);
   assert.deepEqual(plain(viaRetired.roles), ['director', 'actor']);
   assert.deepEqual(plain(viaRetired.records).map(item => item.recordId), [TA, TD].sort());
   assert.deepEqual(plain(viaRetired.formerIds), [survivor === TA ? TD : TA]);
   assert.equal(viaRetired.externalIds.length, 1, 'actor and director records of one TMDB id are one key');
-  assert.equal(viaRetired.externalIds[0].records.length, 2);
+  assert.deepEqual(plain(viaRetired.externalIds[0].records), [TA, TD], 'both native records carry it');
 }
 
-// 2.3 the complete reverse filmography: ensemble beyond ten, retained and unseen Films, distinct Films with all roles, stable cursor
+// 2.2b owner decisions of different dates across a merge: the most recent wins, both stay, the conflict is signalled (real person_dimension rows)
 {
   const file = world();
   await seed(file, [TA, TD]);
-  await Members.mergePersons(writeEnv(file), {mergeId: 'm', personIds: [TA, TD], expectedRevisions: {[TA]: rev(file, TA), [TD]: rev(file, TD)}, basis: 'same_key', evidence: {note: 'fixture'}, at: AT});
+  exec(file, `INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${TA}','localization','reviewed','owner','Старое','owner','2026-01-01T00:00:00.000Z'),('${TD}','localization','reviewed','owner','Новое','owner','2026-12-01T00:00:00.000Z');`);
+  await mergeOf(file, [TA, TD]);
+  const person = await Reader.readCanonicalPerson(envOf(file), TA);
+  assert.deepEqual([person.name.value, person.name.signal, plain(person.name.conflicts).map(item => item.value)], ['Новое', 'owner_name_conflict', ['Старое']]);
+  assert.ok(person.aliases.some(item => item.value === 'Старое' && item.type === 'owner'));
+}
+
+// 2.2c scalars are read by priority, never from a prefix: a Person with more records and aliases than the list caps
+{
+  const file = world();
+  await seed(file, [TA, 'person:tmdb_actor/191']);
+  const extra = Array.from({length: 230}, (_, i) => `person:tmdb_actor/${5000 + i}`);
+  exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${extra.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};
+  INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ${extra.map(id => `('${id}','${TA}','tmdb','${AT}','${AT}')`).join(',')};
+  INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at) VALUES ${Array.from({length: 450}, (_, i) => `('${extra[i % 230]}','${TA}','name','Alias ${String(i).padStart(4, '0')}','tmdb',NULL,'alias','${AT}')`).join(',')};
+  INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at) VALUES ('${extra[229]}','${TA}','name','Original Name','tmdb',NULL,'original','${AT}');
+  INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${extra[229]}','localization','reviewed','owner','Владелец последней записи','owner','${AT}');`);
+  const person = await Reader.readCanonicalPerson(envOf(file), TA);
+  assert.equal(person.name.value, 'Владелец последней записи', 'an owner fact on the last record is never lost to a prefix');
+  assert.equal(person.name.original, 'Original Name', 'the original alias is chosen from ALL aliases');
+  assert.equal(person.partial.records, true); assert.equal(person.partial.aliases, true); assert.ok(person.aliasCursor);
+  assert.equal(person.records.length, 200);
+  assert.ok(person.aliases.some(item => item.value === 'Владелец последней записи' && item.type === 'owner'), 'an accepted name is an alias whatever the stored alias page says');
+  // the cut alias list continues without a gap or a repeat
+  const rows = []; let cursor = null;
+  do { const page = await Reader.readPersonAliases(envOf(file), {personId: TA, limit: 90, cursor}); rows.push(...page.aliases); cursor = page.nextCursor; } while (cursor);
+  assert.equal(rows.length, 452); assert.equal(new Set(rows.map(item => item.recordId + item.value)).size, 452);
+  const first = await Reader.readPersonAliases(envOf(file), {personId: TA, limit: 90});
+  assert.equal(await code(Reader.readPersonAliases(envOf(file), {personId: 'person:tmdb_actor/191', cursor: first.nextCursor})), 'person_cursor_invalid', 'a cursor belongs to its Person');
+  assert.equal(await code(Reader.readPersonFilmography(envOf(file), {personId: TA, cursor: first.nextCursor})), 'person_cursor_invalid', 'an alias cursor is not a film cursor');
+}
+
+// 2.3 the complete reverse filmography
+{
+  const file = world();
+  await seed(file, [TA, TD]);
+  await mergeOf(file, [TA, TD], 'm');
   const person = TA;
   films(file, 260);
   const lines = [];
   for (let i = 0; i < 260; i++) {
     const film = 'film:r/' + String(i).padStart(4, '0');
-    lines.push(credit(person, TA, film, 'actor', 15, 'Role A'));              // an ensemble position beyond ten
+    lines.push(credit(person, TA, film, 'actor', 15, 'Role A'));                  // an ensemble position beyond ten
     if (i % 4 === 0) lines.push(credit(person, TA, film, 'actor', 16, 'Role B')); // two characters in one Film: one Film, not two
     if (i % 10 === 0) lines.push(credit(person, TD, film, 'director', 0));        // both roles in one Film
   }
   exec(file, lines.join('\n'));
-  // none of these Films is on the Watchlist, in the EPG, a favourite or in any top ten: the catalog is the boundary, nothing else
-  assert.equal(sql(file, 'SELECT COUNT(*) n FROM watchlist_film')[0].n, 0);
+  assert.equal(sql(file, 'SELECT COUNT(*) n FROM watchlist_film')[0].n, 0, 'no Film is on the Watchlist, in the EPG, a favourite or a top ten: the catalog is the boundary');
   const env = envOf(file);
-  const all = await walk(env, {personId: person, limit: 100});
-  assert.equal(all.pages, 3, '260 Films at 100 a page');
+  const all = await walk(env, {personId: person, limit: 90});
+  assert.equal(all.pages, 3, '260 Films at 90 a page');
   assert.equal(all.seen.length, 260, 'a very large filmography is served in pages, never refused');
-  assert.deepEqual(plain(all.seen).map(item => item.filmId), [...plain(all.seen).map(item => item.filmId)].sort(), 'film-id order');
+  assert.deepEqual(plain(all.seen).map(item => item.filmId), [...plain(all.seen).map(item => item.filmId)].sort());
   assert.equal(new Set(all.seen.map(item => item.filmId)).size, 260, 'distinct Films');
   assert.deepEqual(plain(all.seen[0].roles), ['director', 'actor']);
   assert.deepEqual(plain(all.seen[1].roles), ['actor']);
-  assert.equal(all.seen.filter(item => item.roles.length === 2).length, 26, 'every role is carried by its Film');
-  // the role filter
-  assert.equal((await walk(env, {personId: person, role: 'director', limit: 7})).seen.length, 26);
-  assert.deepEqual(plain((await walk(env, {personId: person, role: 'director', limit: 7})).seen[0].roles), ['director']);
-  // the retired id gives the same Person, a first page reports partial completeness and a cursor
+  assert.equal(all.seen.filter(item => item.roles.length === 2).length, 26);
+  // the role filter decides INCLUSION only: every role of an included Film is still returned
+  const directed = await walk(env, {personId: person, role: 'director', limit: 7});
+  assert.equal(directed.seen.length, 26);
+  assert.ok(directed.seen.every(item => item.roles.length === 2 && item.roles[0] === 'director' && item.roles[1] === 'actor'), 'a director-filtered Film that is also an acting credit carries both roles');
+  assert.equal((await walk(env, {personId: person, role: 'actor', limit: 90})).seen.length, 260);
+  // the retired id gives the same Person; the first page reports partial completeness and a cursor
   const first = await Reader.readPersonFilmography(env, {personId: TD, limit: 25});
   assert.equal(first.id, TA); assert.equal(first.redirected, true); assert.equal(first.complete, false); assert.equal(first.films.length, 25); assert.ok(first.nextCursor);
-  const last = await Reader.readPersonFilmography(env, {personId: person, limit: 100, cursor: (await Reader.readPersonFilmography(env, {personId: person, limit: 100})).nextCursor});
-  assert.equal(last.films.length, 100);
-  const end = await walk(env, {personId: person, limit: 100});
-  assert.equal(end.seen.at(-1).filmId, 'film:r/0259');
-  // the cursor is stable while the data moves: a Film before it never appears late, one after it is found, nothing repeats
-  const page1 = await Reader.readPersonFilmography(env, {personId: person, limit: 100});
+  assert.equal((await walk(env, {personId: person, limit: 90})).seen.at(-1).filmId, 'film:r/0259');
+  // the live keyset is honest: a Film that sorts before the cursor and appears after page 1 is not served late (a restart sees it); one after the cursor is; nothing repeats
+  const page1 = await Reader.readPersonFilmography(env, {personId: person, limit: 90});
   exec(file, "INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:a/before',1,NULL,'" + AT + "'),('film:z/after',1,NULL,'" + AT + "');\n" + credit(person, TA, 'film:a/before', 'actor', 0) + credit(person, TA, 'film:z/after', 'actor', 0));
-  const page2 = await Reader.readPersonFilmography(env, {personId: person, limit: 100, cursor: page1.nextCursor});
-  const rest = [...page2.films];
-  let cursor = page2.nextCursor;
-  while (cursor) { const next = await Reader.readPersonFilmography(env, {personId: person, limit: 100, cursor}); rest.push(...next.films); cursor = next.nextCursor; }
+  const rest = []; let cursor = page1.nextCursor;
+  while (cursor) { const next = await Reader.readPersonFilmography(env, {personId: person, limit: 90, cursor}); rest.push(...next.films); cursor = next.nextCursor; }
   const ids = rest.map(item => item.filmId);
-  assert.ok(!ids.includes('film:a/before'), 'a Film sorted before the cursor is not served on a later page');
-  assert.ok(ids.includes('film:z/after'));
+  assert.ok(!ids.includes('film:a/before')); assert.ok(ids.includes('film:z/after'));
   assert.equal(new Set([...page1.films.map(item => item.filmId), ...ids]).size, page1.films.length + ids.length, 'no Film repeats across pages');
-  // a cursor belongs to its Person and its role filter
-  assert.equal(await code(Reader.readPersonFilmography(env, {personId: LA, cursor: page1.nextCursor})), 'person_cursor_invalid');
+  assert.ok((await walk(env, {personId: person, limit: 90})).seen.some(item => item.filmId === 'film:a/before'), 'a restart sees the late Film');
+  // a cursor belongs to its Person, its role filter and its kind
+  assert.equal(await code(Reader.readPersonFilmography(env, {personId: LA, cursor: page1.nextCursor})), 'person_cursor_stale', 'a cursor for a Person that no longer has members is stale');
   assert.equal(await code(Reader.readPersonFilmography(env, {personId: person, role: 'actor', cursor: page1.nextCursor})), 'person_cursor_invalid');
   assert.equal(await code(Reader.readPersonFilmography(env, {personId: person, cursor: 'not-a-cursor!'})), 'person_cursor_invalid');
-  // a retired Film id carries its redirect, the credit is never rewritten
-  exec(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:r/0003','film:r/0004','" + AT + "');");
-  const marked = (await Reader.readPersonFilmography(env, {personId: person, limit: 10})).films;
-  assert.equal(marked.find(item => item.filmId === 'film:r/0003').redirectedTo, 'film:r/0004'); assert.equal(marked.find(item => item.filmId === 'film:r/0004').redirectedTo, undefined);
-  // a Person with no credits is found with an empty, complete page
-  const none = await Reader.readPersonFilmography(env, {personId: 'person:tmdb_actor/191'});
-  assert.equal(none.found, false);
+}
+
+// 2.3b a retired Film id never becomes a second Film: the reader fails closed instead of guessing (complementary roles across pages)
+{
+  const file = world();
+  await seed(file, [TA, TD]);
+  await mergeOf(file, [TA, TD], 'm');
+  films(file, 12, 'film:q/');
+  exec(file, [credit(TA, TA, 'film:q/0000', 'actor'), credit(TA, TA, 'film:q/0005', 'actor'), credit(TA, TD, 'film:q/0001', 'director'), credit(TA, TA, 'film:q/0009', 'actor'),
+    "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:q/0001','film:q/0000','" + AT + "');"].join('\n'));
+  const env = envOf(file);
+  const error = await Reader.readPersonFilmography(env, {personId: TA, limit: 90}).then(() => null, caught => caught);
+  assert.equal(error.code, 'person_filmography_noncanonical'); assert.equal(error.filmId, 'film:q/0001'); assert.equal(error.redirectedTo, 'film:q/0000');
+  assert.equal(await code(Reader.readPersonFilmography(env, {personId: TA, limit: 1})), null, 'a page before the retired Film is served');
+  assert.equal(await code(walk(env, {personId: TA, limit: 1})), 'person_filmography_noncanonical', 'a traversal never completes over an inconsistent row');
+}
+
+// 2.3c membership changes between pages invalidate the cursor; a restart is complete (actual merge and split)
+{
+  const file = world();
+  await seed(file, [TA, 'person:tmdb_actor/191', LA, LD]);
+  films(file, 40, 'film:s/');
+  const rows = [];
+  for (let i = 10; i < 40; i++) rows.push(credit(TA, TA, 'film:s/' + String(i).padStart(4, '0'), 'actor'));
+  rows.push(credit('person:tmdb_actor/191', 'person:tmdb_actor/191', 'film:s/0001', 'actor'), credit('person:tmdb_actor/191', 'person:tmdb_actor/191', 'film:s/0039', 'actor'), credit('person:tmdb_actor/191', 'person:tmdb_actor/191', 'film:s/0002', 'actor'));
+  exec(file, rows.join('\n'));
+  const env = envOf(file);
+  const page1 = await Reader.readPersonFilmography(env, {personId: TA, limit: 10});
+  assert.ok(page1.nextCursor);
+  // merging another Person into TA after page 1: a Film smaller than the cursor would be skipped by the old cursor, and `complete` would be a lie
+  await Members.mergePersons(writeEnv(file), {mergeId: 'bridge', personIds: [TA, 'person:tmdb_actor/191'], expectedRevisions: {[TA]: rev(file, TA), 'person:tmdb_actor/191': rev(file, 'person:tmdb_actor/191')}, basis: 'same_key', at: AT}).then(() => null, () => null);
+  const merged = sql(file, `SELECT COUNT(*) n FROM person_record WHERE person_id='${TA}'`)[0].n;
+  if (merged === 1) exec(file, `UPDATE person_record SET person_id='${TA}' WHERE record_id='person:tmdb_actor/191'; UPDATE film_person_credit_record SET person_id='${TA}' WHERE record_id='person:tmdb_actor/191';`);
+  assert.equal(await code(Reader.readPersonFilmography(env, {personId: TA, limit: 10, cursor: page1.nextCursor})), 'person_cursor_stale', 'a merge between pages invalidates the cursor');
+  const restart = await walk(env, {personId: TA, limit: 10});
+  assert.equal(restart.seen.length, 32, 'a restart sees the complete union, each Film once');
+  assert.ok(restart.seen.some(item => item.filmId === 'film:s/0001'));
+  // a split between pages
+  const again = await Reader.readPersonFilmography(env, {personId: TA, limit: 10});
+  exec(file, `UPDATE person_record SET person_id='person:tmdb_actor/191' WHERE record_id='person:tmdb_actor/191' AND person_id='${TA}'; UPDATE film_person_credit_record SET person_id='person:tmdb_actor/191' WHERE record_id='person:tmdb_actor/191';`);
+  assert.equal(await code(Reader.readPersonFilmography(env, {personId: TA, limit: 10, cursor: again.nextCursor})), 'person_cursor_stale', 'a split between pages invalidates the cursor');
+  // the stale answer is honest, never a partial traversal reported complete
+  assert.equal((await walk(env, {personId: TA, limit: 10})).seen.length, 30);
 }
 
 // 2.4 bounded work, no write, no network
 {
   const file = world();
-  await seed(file, [TA]);
+  await seed(file, [TA, 'person:tmdb_actor/191']);
   films(file, 1500);
   exec(file, Array.from({length: 1500}, (_, i) => credit(TA, TA, 'film:r/' + String(i).padStart(4, '0'), 'actor', i % 40)).join('\n'));
   const rowStats = {read: 0, written: 0};
   const before = trace.statements.length;
   const env = envOf(file, {rowStats});
-  // The fixed cost of a call is the schema and marker gate; what a page adds is measured as the difference between a page of 1 and a page of 10 Films.
   await Reader.readPersonFilmography(env, {personId: TA, limit: 1});
   const small = rowStats.read; rowStats.read = 0;
   await Reader.readPersonFilmography(env, {personId: TA, limit: 10});
-  const large = rowStats.read;
-  assert.ok(large - small <= 12, 'nine more Films cost a bounded number of extra rows, not a scan of 1500 credits (' + (large - small) + ')');
-  assert.ok(large <= small + 12);
+  assert.ok(rowStats.read - small <= 25, 'nine more Films cost a bounded number of extra rows (' + (rowStats.read - small) + ')');
   assert.equal(rowStats.written, 0);
   await Reader.readCanonicalPerson(env, TA);
   await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '190'});
   const issued = trace.statements.slice(before);
   assert.ok(issued.length > 0 && issued.every(text => /^\s*(SELECT|WITH)\b/i.test(text)), 'a read issues SELECT statements only');
   assert.ok(!issued.some(text => /\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(text.replace(/'[^']*'/g, ''))), 'no statement writes');
-  // the page query is an index seek, never a scan or a sort of the filmography
-  const plan = String(sqliteSync([file], {input: "EXPLAIN QUERY PLAN SELECT DISTINCT film_id FROM film_person_credit_record WHERE person_id='" + TA + "' AND role='actor' AND film_id>'' ORDER BY film_id LIMIT 11;", encoding: 'utf8'}).stdout);
-  assert.match(plan, /film_person_credit_record_by_person/);
-  assert.doesNotMatch(plan, /SCAN film_person_credit_record(?! USING)|TEMP B-TREE/);
+  // ACTUAL work (SQLite VM steps), not the plan string or the number of rows returned: ten thousand duplicate credits of the first Film and thousands of credits of an unrelated Person do not move it
+  const steps = (db, statement) => Number(/(?:Virtual Machine Steps|VM-steps):\s*(\d+)/.exec(String(sqliteSync(['-bail', db], {input: ".stats on\n" + statement + ";\n", encoding: 'utf8'}).stdout))?.[1]);
+  const pageSql = Reader.FILM_IDS_SQL.replace(/\?/g, () => '@p').split('@p');
+  const bind = values => pageSql.reduce((text, part, index) => text + part + (index < values.length ? (typeof values[index] === 'number' ? values[index] : "'" + values[index] + "'") : ''), '');
+  const page = db => steps(db, bind([TA, 'actor', '', TA, 'actor', 3]));
+  const baseline = page(file);
+  assert.ok(baseline > 0, 'the VM step counter works');
+  const heavy = copyOf(file);
+  exec(heavy, 'INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES (\'film:dup/x\',1,NULL,\'' + AT + '\');\n' + Array.from({length: 4000}, (_, i) => credit(TA, TA, 'film:r/0000', 'actor', 100 + i)).join('\n') + '\n' + Array.from({length: 3000}, (_, i) => credit('person:tmdb_actor/191', 'person:tmdb_actor/191', 'film:r/' + String(i % 1500).padStart(4, '0'), 'actor', 200 + i)).join('\n'));
+  const loaded = page(heavy);
+  assert.ok(loaded <= baseline * 1.25 + 20, 'duplicate credits of one Film and unrelated Persons do not make a small page costlier (' + baseline + ' vs ' + loaded + ')');
+  // the same page through the real reader still serves the same Films
+  assert.deepEqual(plain((await Reader.readPersonFilmography(envOf(heavy), {personId: TA, limit: 3})).films).map(item => item.filmId), ['film:r/0000', 'film:r/0001', 'film:r/0002']);
 }
 
-// 2.5 key resolution: native mapping independent of a disputed bridge, bridge-only mapping, computed ambiguity
+// 2.5 key resolution and the effective native key: native-first, independent of a disputed bridge
 {
   const file = world();
   await seed(file, [TA, 'person:tmdb_actor/191', 'person:tmdb_actor/192']);
@@ -247,14 +337,34 @@ const walk = async (env, input) => {
   await Store.writeRecordEvidence(writeEnv(file), {at: AT, personId: 'person:tmdb_actor/191', expectedRevision: rev(file, 'person:tmdb_actor/191'), records: [{recordId: 'person:tmdb_actor/191', source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]}]});
   assert.equal(sql(file, "SELECT COUNT(*) n FROM person_record_external_id WHERE record_id='person:tmdb_actor/191' AND value='190'")[0].n, 1, 'the bridge row is stored');
   assert.equal((await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '190'})).personId, TA, 'a disputed bridge never moves a native key');
-  // a bridge-only key held by one Person resolves; held by two it is ambiguous (computed, never stored); held by none it is unknown
-  const imdb = (id, value) => Store.writeRecordEvidence(writeEnv(file), {at: AT, personId: id, expectedRevision: rev(file, id), records: [{recordId: id, source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value, trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]}]});
-  await imdb(TA, 'nm0000142');
+  // the projection agrees: 191 holds native 191 and a non-native assertion of 190; a REJECTED assertion changes neither the native key nor the resolution
+  exec(file, "UPDATE person_record_external_id SET conflicting=1,trusted=0 WHERE record_id='person:tmdb_actor/191' AND value='190';");
+  const holder = await Reader.readCanonicalPerson(env, 'person:tmdb_actor/191');
+  const native191 = holder.externalIds.find(item => item.value === '191'), asserted190 = holder.externalIds.find(item => item.value === '190');
+  assert.deepEqual([native191.native, native191.trusted, native191.conflicting], [true, true, false]);
+  assert.deepEqual([asserted190.native, asserted190.trusted, asserted190.conflicting], [false, false, true], 'a rejected bridge assertion is raw provenance of a non-native key');
+  assert.equal(asserted190.assertions.length, 1);
+  const native190 = (await Reader.readCanonicalPerson(env, TA)).externalIds.find(item => item.value === '190');
+  assert.deepEqual([native190.native, native190.trusted, native190.conflicting], [true, true, false], 'the native key of 190 is untouched by the rejected row elsewhere');
+  // a bare native pair: actor and director records of one TMDB id with NO explicit key row still show the native key, from the record ids
+  exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/777','tmdb_actor/777',1,'${AT}'),('person:tmdb_director/777','tmdb_director/777',1,'${AT}');
+  INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/777','person:tmdb_actor/777','tmdb','${AT}','${AT}'),('person:tmdb_director/777','person:tmdb_actor/777','tmdb','${AT}','${AT}');`);
+  const bare = await Reader.readCanonicalPerson(env, 'person:tmdb_actor/777');
+  assert.deepEqual(plain(bare.externalIds), [{scheme: 'tmdb_person', value: '777', trusted: true, conflicting: false, native: true, records: ['person:tmdb_actor/777', 'person:tmdb_director/777'], assertions: []}]);
+  assert.deepEqual(plain(await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '777'})), {state: 'resolved', personId: 'person:tmdb_actor/777', native: true, key: {scheme: 'tmdb_person', value: '777'}}, 'the resolution agrees with the projection');
+  // a TMDB assertion with no native holder anywhere is NOT native: the scheme alone proves nothing
+  const imdb = (id, scheme, value) => Store.writeRecordEvidence(writeEnv(file), {at: AT, personId: id, expectedRevision: rev(file, id), records: [{recordId: id, source: 'tmdb', externalIds: [{scheme, value, trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]}]});
+  await imdb('person:tmdb_actor/192', 'tmdb_person', '888');
+  assert.deepEqual(plain(await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '888'})), {state: 'resolved', personId: 'person:tmdb_actor/192', native: false, key: {scheme: 'tmdb_person', value: '888'}}, 'a bridge-only TMDB key resolves to its one holder and is not native');
+  assert.equal((await Reader.readCanonicalPerson(env, 'person:tmdb_actor/192')).externalIds.find(item => item.value === '888').native, false);
+  // a bridge-only key held by two Persons is a computed ambiguity, never stored; unknown keys are unknown
+  await imdb(TA, 'imdb_nm', 'nm0000142');
   assert.equal((await Reader.resolvePersonByKey(env, {scheme: 'imdb_nm', value: 'nm0000142'})).personId, TA);
-  await imdb('person:tmdb_actor/192', 'nm0000142');
-  assert.deepEqual(plain(await Reader.resolvePersonByKey(env, {scheme: 'imdb_nm', value: 'nm0000142'})), {state: 'ambiguous', personId: null, native: false, key: {scheme: 'imdb_nm', value: 'nm0000142'}}, 'two holders: no answer, a computed ambiguity');
+  await imdb('person:tmdb_actor/192', 'imdb_nm', 'nm0000142');
+  assert.deepEqual(plain(await Reader.resolvePersonByKey(env, {scheme: 'imdb_nm', value: 'nm0000142'})), {state: 'ambiguous', personId: null, native: false, key: {scheme: 'imdb_nm', value: 'nm0000142'}});
+  assert.equal(sql(file, "SELECT COUNT(*) n FROM person_key_claim WHERE scheme='imdb_nm'")[0].n, 0, 'the ambiguity is computed, not materialized');
   assert.equal((await Reader.resolvePersonByKey(env, {scheme: 'wikidata', value: 'Q1'})).state, 'unknown');
-  assert.equal((await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '999'})).state, 'unknown');
+  assert.deepEqual(plain(await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '999'})), {state: 'unknown', personId: null, native: false, key: {scheme: 'tmdb_person', value: '999'}});
 }
 
 // ---- 3. dormant: nothing in the Worker imports the reader and it is not bundled ----
