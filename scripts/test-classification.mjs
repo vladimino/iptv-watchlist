@@ -468,6 +468,9 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-record-reader.mjs": {
+  "suite": "core"
+ },
  "on-hold-migration-queue.mjs": {
   "suite": "core"
  },
@@ -1243,6 +1246,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search.mjs": {
+  "suite": "core"
+ },
+ "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {

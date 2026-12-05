@@ -626,6 +626,10 @@ flowchart TD
     class derive,priority future
 ```
 
+## Accepted target: wake and catch-up for universal Film enrichment ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
+
+The post-commit wake classifier would gain a Film-insert token and a Watchlist-membership token; the 15-minute reconcile cron stays a safety net and is not the AIR-697 proof. A one-row catch-up control state (cursor, residual, closed_at) seeds existing Films and is retired at its exit. No new scheduler, inbox or Scheduled Task is introduced.
+
 ## Predictions selection and queue writers (accepted change, not delivered, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), Accepted)
 
 Current: the hourly `reconcilePredictionOrdering` writer, the EPG commit tail, `epg_scan`, profile publication and the resolver checkpoint write the stored prediction queue document. Accepted target (not delivered): none of them writes Predictions state; selection is computed at batch start from indexed facts, so the hourly ordering writer and the queue writes of the EPG commit and the profile publication retire after a fenced cutover. The four standing hourly Tasks, their labels and the runner lease are unchanged. The current schedule contract above remains the runtime contract until the delivery cards change it; acceptance creates or changes no Scheduled Task.
