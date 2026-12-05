@@ -5,7 +5,7 @@
 //
 //   --status   (default) strictly read-only: pinned target identity, the SHA-256 and Git blob of the exact bytes of migrations/0058, schema_contract, the ten Person tables, nine indexes and 43 triggers
 //              by exact name, the Film/Person authority marker, the four legacy Person table counts, the decision and its reason.
-//   --apply    --target iptv --confirm apply --migration-sha256 <full SHA-256 from status>: ONE atomic D1 batch of the 66 statements migrationStatements() (the CASE-aware splitter of
+//   --apply    --target iptv --confirm apply --migration-sha256 <full SHA-256 from status>: ONE atomic D1 batch of the 68 statements migrationStatements() (the CASE-aware splitter of
 //              scripts/published-epg-production.mjs) extracts from the unchanged file, then an independent readback. Never split, never retried: an unclear answer is `write_uncertain` and the operator
 //              stops. The splitter of scripts/metadata-cache-production.mjs cuts a trigger body at its inner `;` and is NOT used.
 //
@@ -23,11 +23,11 @@ import {accountedFetch,exactBinding} from './identity-evidence-writer-production
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const MIGRATION_PATH=path.join(ROOT,'migrations/0058_canonical_person.sql');
-// The migration pinned INDEPENDENTLY of the status/apply pin the caller passes: the exact bytes of migrations/0058 (Git blob 6070502ffbeb57dc1123a835bfbe4b2fa99bb0b5 on main b978e09, AIR-752).
-export const APPROVED_SHA256='aa56aec3924ac019f589f2883582398f431877a85346198f2498e6407cf5b633';
-export const APPROVED_GIT_BLOB='6070502ffbeb57dc1123a835bfbe4b2fa99bb0b5';
-export const EXPECTED_STATEMENTS=66;
-export const OBJECT_COUNTS=Object.freeze({tables:10,indexes:9,triggers:43});
+// The migration pinned INDEPENDENTLY of the status/apply pin the caller passes: the exact bytes of migrations/0058 (Git blob b96e1cbf7b9975fe789f994f148cefe218c7a152 on PR #1254 c664afc, AIR-777 S1b: the revised unapplied 0058 of ADR 0242, 31325 bytes).
+export const APPROVED_SHA256='1dbe29d39641d765b33138f206521cc2df761547eb9a6ddb088807d565a519c2';
+export const APPROVED_GIT_BLOB='b96e1cbf7b9975fe789f994f148cefe218c7a152';
+export const EXPECTED_STATEMENTS=68;
+export const OBJECT_COUNTS=Object.freeze({tables:10,indexes:9,triggers:45});
 export const DATA_TABLES=Object.freeze(PERSON_OBJECTS.tables.filter(name=>name!=='canonical_person_authority'&&name!=='canonical_person_cas'));
 export const LEGACY_TABLES=Object.freeze(['person','person_external_id','person_alias','film_person_credit']);
 const OPTIONS={'--target':'target','--confirm':'confirm','--migration-sha256':'migrationSha256'};
@@ -76,7 +76,7 @@ export async function readState(binding){
    predecessor:tables.has('event_publication'),filmPersonMarker:null,personAuthority:null,fence:null,shadowRows:null,legacy:null,
   };
   if(tables.has('film_person_authority')){const row=await one('SELECT mode, cutover, generation FROM film_person_authority WHERE id=1');state.filmPersonMarker=row?{mode:row.mode,cutover:row.cutover??null,generation:num(row.generation)}:null;}
-  if(tables.has('canonical_person_authority')){const row=await one('SELECT mode, claims, generation FROM canonical_person_authority WHERE id=1');state.personAuthority=row?{mode:row.mode,claims:row.claims,generation:num(row.generation)}:null;}
+  if(tables.has('canonical_person_authority')){const row=await one('SELECT mode, generation FROM canonical_person_authority WHERE id=1');state.personAuthority=row?{mode:row.mode,generation:num(row.generation)}:null;}
   if(tables.has('canonical_person_cas'))state.fence=num((await one('SELECT COUNT(*) AS n FROM canonical_person_cas WHERE id=1'))?.n);
   if(DATA_TABLES.every(name=>tables.has(name)))state.shadowRows=num((await one('SELECT '+DATA_TABLES.map(name=>'(SELECT COUNT(*) FROM '+name+')').join(' + ')+' AS n'))?.n);
   if(LEGACY_TABLES.every(name=>tables.has(name))){
@@ -139,7 +139,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},byte
  const problems=[...shape.problems];
  if(after.schemaVersion!==58)problems.push('schema_version');
  if(after.tables!==OBJECT_COUNTS.tables||after.indexes!==OBJECT_COUNTS.indexes||after.triggers!==OBJECT_COUNTS.triggers)problems.push('objects');
- if(JSON.stringify(after.personAuthority)!==JSON.stringify({mode:'legacy',claims:'off',generation:0}))problems.push('person_authority');
+ if(JSON.stringify(after.personAuthority)!==JSON.stringify({mode:'legacy',generation:0}))problems.push('person_authority');
  if(after.fence!==1)problems.push('fence');
  if(after.shadowRows!==0)problems.push('shadow_rows');
  if(JSON.stringify(after.legacy)!==JSON.stringify(before.legacy))problems.push('legacy_changed');

@@ -26,23 +26,23 @@ The dormant repositories are `src/canonical-person-store.js`. The Worker does no
 
 ## Operator (AIR-760, dormant until the owner's GO)
 
-`scripts/canonical-person-0058-production.mjs` is modeled on the 0036 and 0038 operators and pins the file twice, independently of the caller's pin: SHA-256 `aa56aec3924ac019f589f2883582398f431877a85346198f2498e6407cf5b633` and Git blob `6070502ffbeb57dc1123a835bfbe4b2fa99bb0b5`. A different byte is `migration_not_approved` and nothing is sent. Credentials come from the [credential conventions](../../.claude/skills/iptv-credentials/SKILL.md) (`D1_BACKFILL_*`, behind `NODE_USE_ENV_PROXY=1`).
+`scripts/canonical-person-0058-production.mjs` is modeled on the 0036 and 0038 operators and pins the file twice, independently of the caller's pin: SHA-256 `1dbe29d39641d765b33138f206521cc2df761547eb9a6ddb088807d565a519c2` and Git blob `b96e1cbf7b9975fe789f994f148cefe218c7a152`. A different byte is `migration_not_approved` and nothing is sent. Credentials come from the [credential conventions](../../.claude/skills/iptv-credentials/SKILL.md) (`D1_BACKFILL_*`, behind `NODE_USE_ENV_PROXY=1`).
 
 ```bash
 node scripts/canonical-person-0058-production.mjs --target iptv --status
 ```
 
-`--status` is strictly read-only and prints the pinned digest, the statement count (66), the object counts by exact name, the Film/Person marker, the four legacy Person counts and the decision. After the owner's separate GO and a fresh status that says `apply`:
+`--status` is strictly read-only and prints the pinned digest, the statement count (68), the object counts by exact name, the Film/Person marker, the four legacy Person counts and the decision. After the owner's separate GO and a fresh status that says `apply`:
 
 ```bash
 node scripts/canonical-person-0058-production.mjs --target iptv --apply --confirm apply --migration-sha256 <full SHA-256 from status>
 ```
 
 - **Decision** is `apply` only for a complete version 57 with `event_publication` present, no Person object, no Person authority or fence row, a Film/Person marker whose `cutover` is `open` and readable legacy counts. Version 58 with every object is `already_applied`, any other mix is `partial_schema`; none of them sends a statement.
-- **The splitter** is the CASE-aware one of `scripts/published-epg-production.mjs` (66 statements: guard, ten tables, nine indexes, 43 triggers, marker, fence, version update). The `scripts/metadata-cache-production.mjs` splitter cuts a trigger body at its inner `;` and is not used; the operator refuses a file whose statement kinds and counts differ.
+- **The splitter** is the CASE-aware one of `scripts/published-epg-production.mjs` (68 statements: guard, ten tables, nine indexes, 45 triggers, marker, fence, version update). The `scripts/metadata-cache-production.mjs` splitter cuts a trigger body at its inner `;` and is not used; the operator refuses a file whose statement kinds and counts differ.
 - **Strict transport.** Every read goes through `exactBinding` and `accountedFetch` of `scripts/identity-evidence-writer-production.mjs` (`adapter.allStrict` with `exact: true` on the underlying adapter): the answer must be exactly ONE successful statement result that carries the rows array, a read that states a written row is refused, a singleton read with two rows is an error, and every count, version and generation is validated as a non-negative integer **before** coercion (null is not zero). Before the batch an unreadable state fails closed (`unknown_state`, nothing sent); after the batch an unreadable readback, `PRAGMA foreign_key_check` included, is `write_uncertain` with `retry:false`, never a committed exit 0.
-- **Pre-rendered statements.** The 66 statements go out as the texts of the unchanged file (`{text}` items), not through `bind()`: two `CREATE TABLE` statements hold three GLOB wildcards `?` (`'person:?*'`) that `renderSql` would read as missing parameters. A SQLite stand-in does not exercise this; `tests/canonical-person-0058-production.mjs` runs the real production composition over a mocked D1 REST transport.
-- **Readback** (independent, after the batch): version 58; 10/9/43 objects by exact name; marker `legacy/off/0`; fence row 1; zero rows in the eight data tables; legacy counts and the Film/Person marker equal to the operator's own read immediately before the batch; `PRAGMA foreign_key_check` empty. Any difference is `write_uncertain` with the problem names, never a retry. A proven statement rejection with the state read back as unchanged v57 is `statement_failed`.
+- **Pre-rendered statements.** The 68 statements go out as the texts of the unchanged file (`{text}` items), not through `bind()`: two `CREATE TABLE` statements hold three GLOB wildcards `?` (`'person:?*'`) that `renderSql` would read as missing parameters. A SQLite stand-in does not exercise this; `tests/canonical-person-0058-production.mjs` runs the real production composition over a mocked D1 REST transport.
+- **Readback** (independent, after the batch): version 58; 10/9/45 objects by exact name; marker `legacy/0`; fence row 1; zero rows in the eight data tables; legacy counts and the Film/Person marker equal to the operator's own read immediately before the batch; `PRAGMA foreign_key_check` empty. Any difference is `write_uncertain` with the problem names, never a retry. A proven statement rejection with the state read back as unchanged v57 is `statement_failed`.
 - **Time Travel** bookmarks are read before and best-effort after. Restore is not part of this operator and needs its own owner GO.
 - Offline proof: `tests/canonical-person-0058-production.mjs` (sqlite stand-in over the real chain; no production access).
 

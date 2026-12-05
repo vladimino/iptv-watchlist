@@ -15,7 +15,7 @@ assert.equal(sha,createHash('sha256').update(fs.readFileSync('migrations/0058_ca
 assert.equal(Op.approved(),true,'the file on disk is the approved file (SHA-256 and Git blob)');
 assert.equal(Op.approved(Buffer.concat([Op.migrationBytes(),Buffer.from('\n')])),false,'one extra byte is not the approved file');
 {const marked=Op.migrationSql().filter(text=>text.includes('?'));assert.equal(marked.length,2,'two statements');assert.equal(marked.join('').split('?').length-1,3,'hold three GLOB wildcards ?, so the statements must go out pre-rendered and never through bind()');}
-assert.equal(Op.migrationSql().length,66,'guard, ten tables, nine indexes, 43 triggers, marker, fence, version update');
+assert.equal(Op.migrationSql().length,68,'guard, ten tables, nine indexes, 45 triggers, marker, fence, version update');
 const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason));return error;}assert.fail('expected '+reason);};
 const tracker=()=>{const states=[];return {states,track:state=>states.push(state)};};
 const A=(...args)=>['node','op',...args];
@@ -38,20 +38,20 @@ const marker=file=>sql(file,'SELECT mode,cutover,generation FROM film_person_aut
  const {file,db}=world(57);
  const names=sql(file,'SELECT group_concat(name) n FROM sqlite_master')[0].n;
  const out=await Op.execute('status',{binding:db});
- assert.equal(out.decision,'apply');assert.equal(out.writes,false);assert.equal(out.writeState,'none');assert.equal(out.migrationSha256,sha);assert.equal(out.schemaVersion,57);assert.equal(out.statements,66);
- assert.equal(out.tables,'0/10');assert.equal(out.indexes,'0/9');assert.equal(out.triggers,'0/43');assert.equal(out.predecessor0057,true);assert.equal(out.personAuthority,null);
+ assert.equal(out.decision,'apply');assert.equal(out.writes,false);assert.equal(out.writeState,'none');assert.equal(out.migrationSha256,sha);assert.equal(out.schemaVersion,57);assert.equal(out.statements,68);
+ assert.equal(out.tables,'0/10');assert.equal(out.indexes,'0/9');assert.equal(out.triggers,'0/45');assert.equal(out.predecessor0057,true);assert.equal(out.personAuthority,null);
  assert.equal(sql(file,'SELECT group_concat(name) n FROM sqlite_master')[0].n,names,'status changes nothing');assert.equal(db.calls.batches,0,'status sent no batch');
 }
 
-// ---- apply on v57: ONE batch of 66 statements, readback passes, nothing else moves ----
+// ---- apply on v57: ONE batch of 68 statements, readback passes, nothing else moves ----
 {
  const {file,db}=world(57);
  const legacyBefore=legacy(file),markerBefore=marker(file);
  const ctx=tracker();
  const out=await Op.execute('apply',{binding:db,ctx,params:{migrationSha256:sha}});
- assert.equal(out.writeState,'committed');assert.equal(out.statements,66);assert.deepEqual(ctx.states,['unknown','committed']);assert.equal(db.calls.batches,1,'exactly one batch');
+ assert.equal(out.writeState,'committed');assert.equal(out.statements,68);assert.deepEqual(ctx.states,['unknown','committed']);assert.equal(db.calls.batches,1,'exactly one batch');
  assert.equal(version(file),58);assert.equal(personObjects(file),10);
- assert.deepEqual(out.after.personAuthority,{mode:'legacy',claims:'off',generation:0});assert.equal(out.after.fence,1);assert.equal(out.after.shadowRows,0);
+ assert.deepEqual(out.after.personAuthority,{mode:'legacy',generation:0});assert.equal(out.after.fence,1);assert.equal(out.after.shadowRows,0);
  assert.deepEqual(legacy(file),legacyBefore,'legacy rows untouched');assert.deepEqual(marker(file),markerBefore,'Film/Person marker unchanged');
  const again=await Op.execute('status',{binding:db});
  assert.equal(again.decision,'already_applied');
@@ -63,7 +63,7 @@ const marker=file=>sql(file,'SELECT mode,cutover,generation FROM film_person_aut
 for(const [label,prepare,reason] of [
  ['version 56',()=>world(56),'schema_unexpected'],
  ['partial schema',()=>{const w=world(57);sql(w.file,'CREATE TABLE person_record (x INTEGER)');return w;},'partial_schema'],
- ['person authority row without the schema',()=>{const w=world(57);sql(w.file,"CREATE TABLE canonical_person_authority (id INTEGER, mode TEXT, claims TEXT, generation INTEGER); INSERT INTO canonical_person_authority VALUES (1,'legacy','off',0)");return w;},'partial_schema'],
+ ['person authority row without the schema',()=>{const w=world(57);sql(w.file,"CREATE TABLE canonical_person_authority (id INTEGER, mode TEXT, generation INTEGER); INSERT INTO canonical_person_authority VALUES (1,'legacy',0)");return w;},'partial_schema'],
  ['predecessor 0057 missing',()=>{const w=world(57);sql(w.file,'DROP TABLE event_publication');return w;},'predecessor_incomplete'],
  ['Film/Person marker held',()=>{const w=world(57);sql(w.file,"DROP TRIGGER film_person_authority_transition; DROP TRIGGER film_person_authority_needs_baseline; UPDATE film_person_authority SET mode='d1', cutover='held' WHERE id=1");return w;},'film_person_marker_unexpected'],
  ['Film/Person marker missing',()=>{const w=world(57);sql(w.file,'DROP TRIGGER film_person_authority_no_delete; DELETE FROM film_person_authority');return w;},'film_person_marker_unexpected'],
