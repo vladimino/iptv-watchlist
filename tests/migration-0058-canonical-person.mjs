@@ -417,7 +417,9 @@ assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v57))}),{verd
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(chain))}),{verdict:'ready',mode:'legacy',claims:'off',generation:0});
 {const partial=copyOf(v57);exec(partial,'CREATE TABLE person_record (x INTEGER);');assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(partial)}),{verdict:'invalid'});}
 assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('down');}}}),{verdict:'unreadable'});
-const bundle=fs.readFileSync('build.mjs','utf8'),worker=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js').map(name=>fs.readFileSync('src/'+name,'utf8')).join('\n');
+const bundle=fs.readFileSync('build.mjs','utf8'),worker=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js').map(name=>fs.readFileSync('src/'+name,'utf8')).join('\n');
 assert.equal(bundle.includes('canonical-person-store'),false,'not bundled into the Worker');
-assert.equal(worker.includes('canonical-person-store'),false,'no module imports the dormant store');
+assert.equal(worker.includes('canonical-person-store'),false,'no Worker module imports the dormant store');
+assert.equal(bundle.includes('canonical-person-membership'),false,'the dormant membership writers (AIR-753) are not bundled either');
+assert.equal(worker.includes('canonical-person-membership'),false,'no Worker module imports the dormant membership writers');
 console.log('migration 0058 canonical person: ok');
