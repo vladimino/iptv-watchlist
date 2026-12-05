@@ -4,7 +4,9 @@ ADRs document durable accepted choices, not live feature flags, operational perm
 
 ## Proposed records
 
-No ADR is currently Proposed.
+| ADR | Status | Decision and evidence |
+| --- | --- | --- |
+| [0246 — Personal facts (rating, watched, Diary viewings) are D1-native relational facts keyed by `film.id`, with append-only provenance history, evidence-accounted historical reconciliation, a three-valued read contract, and retirement of the whole-document Personal store](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) | **Proposed** (design only; AIR-829; no ADR-specific Product Owner decision yet, so not mergeable until the Controller records `Accepted` or `Rejected`; concept direction D1 = B, D2, D3 = A is recorded on the card and is not acceptance). Retain/amend/supersede map: ADR 0023, 0024, 0067, 0084, 0162, 0186, 0207, 0216, 0221, 0222, 0227. Evidence: [AIR-829 inventory and offline feasibility](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md) |
 
 ## Accepted records
 

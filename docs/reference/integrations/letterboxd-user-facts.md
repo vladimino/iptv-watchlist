@@ -160,3 +160,7 @@ The D1 home must keep the same states and order, including `rating: null` and `w
 | `watchlist_film` | a projection: rows only for `watchlist` facts with `true` |
 
 The backfill and every delta merge by the same order; a row is never replaced by an observation that is not greater. The migration and the backfill of these tables need their own approvals (ADR-0019).
+
+## Target relational contract (Proposed, not current behavior)
+
+[ADR 0246](../../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (Proposed) would supersede in part the document-per-film storage above and the "D1 mapping (future migration)" table: current facts keyed by `(film_id, kind)` with kind `rating` or `watched` only (Watchlist membership stays with the Watchlist authority), append-only fact history written in the same batch as the effective change, viewings keyed by `(film_id, viewing_key)`, and legacy keys kept as lineage. The semantics of this page (comparator, source ranks, diary tie-break, `effectiveOn`, explicit `null`, no write of `watched: false` except the owner mark) are retained. The read contract is three-valued: `watched` true, false or unknown, and `rating` known, none or unknown; "consumed" (watched true or a known rating) is presentation only and never infers `watched: true`. Until the ADR is Accepted and delivered, the behavior documented above is the only current behavior.
