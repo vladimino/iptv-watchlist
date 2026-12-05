@@ -3,7 +3,7 @@
 // are untouched. An absent schema (version below 59) and a partial one are both refused: the writer is FAIL-CLOSED, it verifies the schema
 // in the same read batch as the row it plans from and writes nothing otherwise.
 //
-// AUTHORITY (AIR-796, migration 0061): publishEvent() and planEventInsert() are the ONE D1 write entry of every Event type (admission, lifecycle mutation and the owner-only direct
+// AUTHORITY (AIR-796, migration 0062): publishEvent() and planEventInsert() are the ONE D1 write entry of every Event type (admission, lifecycle mutation and the owner-only direct
 // paths alike). Each refuses before any write unless the Events authority marker proves `d1` (`event_authority_legacy` while it is `r2` or absent, `event_authority_unavailable` when it
 // cannot be proven), and every batch starts with the commit-time fence `d1` at the generation read (`event_authority_stale`). See src/event-authority.js.
 //

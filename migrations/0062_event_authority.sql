@@ -1,9 +1,9 @@
--- Schema v61: the one Events authority marker `event_authority` and its batch fence `event_authority_assert` (ADR 0240 decision 8, H2 steps 6 and 10; AIR-796).
+-- Schema v62: the one Events authority marker `event_authority` and its batch fence `event_authority_assert` (ADR 0240 decision 8, H2 steps 6 and 10; AIR-796).
 -- INERT. A deploy does not apply this file. Applying it is a separate owner GO (L3). It copies nothing and switches nothing: the only rows it writes are the marker
 -- (mode `r2`, generation 0), the fence row and the schema_contract version. At `r2`, and while this file is absent, every Event writer and reader behaves exactly as before
 -- (R2 `events/items/`, the 0057 publication index, the merged reader of ADR 0230); the D1 Event publisher and reader of 0059 refuse until the marker says `d1`.
--- It follows a complete version 60 and refuses anything else before it creates an object. The version becomes 61 and never goes down.
--- If another change takes 61 first, this file is renumbered at merge.
+-- It follows a complete version 61 and refuses anything else before it creates an object. The version becomes 62 and never goes down.
+-- If another change takes 62 first, this file is renumbered at merge.
 --
 -- ONE marker for the whole Events domain: no per-type mode, no universal hold, no `closed` state. The quiescence window of decision 8 uses the existing writer, drain and
 -- admission controls; the marker is only the single switch that follows the final fenced parity pass.
@@ -25,7 +25,7 @@ INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 60)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 61)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('event_record', 'event_ref', 'event_source', 'event_legacy_key', 'event_assert', 'event_publication', 'film_search_term', 'film_search_sort')) = 8
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'event_authority%')
@@ -93,6 +93,6 @@ END;
 INSERT INTO event_authority (id, mode, generation, switched_at) VALUES (1, 'r2', 0, NULL);
 
 UPDATE schema_contract
-SET version = 61,
-    note = 'Schema v61: the Events authority marker event_authority (inserted as r2, generation 0; the only transition is r2 -> d1, terminal, never replaced) and its write-only batch fence event_authority_assert (ADR 0240). Follows a complete version 60.'
-WHERE id = 1 AND version = 60;
+SET version = 62,
+    note = 'Schema v62: the Events authority marker event_authority (inserted as r2, generation 0; the only transition is r2 -> d1, terminal, never replaced) and its write-only batch fence event_authority_assert (ADR 0240). Follows a complete version 61.'
+WHERE id = 1 AND version = 61;

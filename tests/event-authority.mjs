@@ -26,7 +26,7 @@ const hour = phase => ({id: 'discovery-2026120510', type: 'discovery', occurredA
 const env = file => ({DB: d1Standin(file)});
 
 // ---- Pure routing ------------------------------------------------------------------------------------------------------------
-assert.equal(Authority.EVENT_AUTHORITY_SCHEMA, 61);
+assert.equal(Authority.EVENT_AUTHORITY_SCHEMA, 62);
 assert.deepEqual([...Authority.EVENT_AUTHORITY_MODES], ['r2', 'd1'], 'two modes: no closed state and no universal hold');
 assert.equal(Authority.eventRoute({mode: 'r2', proof: 'not_installed', generation: 0}), 'legacy');
 assert.equal(Authority.eventRoute({mode: 'r2', proof: 'explicit_r2', generation: 0}), 'legacy');
@@ -37,8 +37,8 @@ for (const bad of [null, undefined, {}, {mode: 'r2'}, {mode: 'd1', proof: 'expli
 assert.equal(Authority.archiveVisible('legacy'), false, 'archive rows are hidden before the switch');
 assert.equal(Authority.archiveVisible('d1'), true);
 
-// ---- Legacy parity: the marker absent (below 0061) and explicit r2 -------------------------------------------------------------
-for (const [label, file, proof] of [['absent (schema 60)', migrated(60), 'not_installed'], ['explicit r2 (schema 61)', migrated(), 'explicit_r2']]) {
+// ---- Legacy parity: the marker absent (below 0062) and explicit r2 -------------------------------------------------------------
+for (const [label, file, proof] of [['absent (schema 61)', migrated(61), 'not_installed'], ['explicit r2 (schema 62)', migrated(), 'explicit_r2']]) {
   const e = env(file);
   const authority = await Authority.readEventAuthority(e);
   assert.equal(authority.mode, 'r2', label); assert.equal(authority.proof, proof, label); assert.equal(authority.generation, 0, label);
@@ -89,11 +89,11 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   const noReplace = migrated(); exec(noReplace, 'DROP TRIGGER event_authority_no_replace; CREATE TRIGGER event_authority_no_replace BEFORE INSERT ON event_authority FOR EACH ROW BEGIN SELECT 1; END;');
   await unavailable('a replacement guard stripped of its contract', env(noReplace));
   // Trigger-only (or index-only) residue below the version is a damaged install, never legitimate absence.
-  const residue = migrated(60); exec(residue, 'CREATE TRIGGER event_authority_keep BEFORE DELETE ON film BEGIN SELECT 1; END;');
+  const residue = migrated(61); exec(residue, 'CREATE TRIGGER event_authority_keep BEFORE DELETE ON film BEGIN SELECT 1; END;');
   await unavailable('trigger-only residue below the version', env(residue));
-  const tableResidue = migrated(60); exec(tableResidue, 'CREATE TABLE event_authority_assert (ok INTEGER);');
+  const tableResidue = migrated(61); exec(tableResidue, 'CREATE TABLE event_authority_assert (ok INTEGER);');
   await unavailable('a fence table below the version', env(tableResidue));
-  const versionMismatch = migrated(); exec(versionMismatch, 'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version=60;');
+  const versionMismatch = migrated(); exec(versionMismatch, 'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version=61;');
   await unavailable('the marker tables below their schema version', env(versionMismatch));
   const noRow = migrated(); exec(noRow, 'DROP TRIGGER event_authority_keep; DELETE FROM event_authority;');
   await unavailable('a missing marker row', env(noRow));
@@ -175,14 +175,14 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   assert.equal((await Store.publishEvent(e, slot())).outcome, 'published', 'the D1 publisher writes after the switch');
   assert.equal(count(file, 'event_record'), 1);
   // A legacy batch read as "migration absent" is refused after the marker migration is applied too.
-  const absent = migrated(60);
+  const absent = migrated(61);
   const eAbsent = env(absent);
   const absentStart = await Authority.readEventAuthority(eAbsent);
   assert.equal(absentStart.proof, 'not_installed');
   const condition = Authority.legacyBatchCondition(absentStart);
   assert.match(condition.sql, /NOT EXISTS/);
   assert.equal(Number(sql(absent, `SELECT (${condition.sql}) AS ok`)[0].ok), 1, 'the absence condition holds while the migration is absent');
-  exec(absent, '.read migrations/0061_event_authority.sql');
+  exec(absent, '.read migrations/0062_event_authority.sql');
   assert.equal(Number(sql(absent, `SELECT (${condition.sql}) AS ok`)[0].ok), 0, 'and is false once the migration is applied: a batch prepared before it cannot commit after it');
 }
 

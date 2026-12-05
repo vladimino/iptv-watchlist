@@ -18,7 +18,7 @@ const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM
 
 function world({upTo=Infinity,key=KEY}={}){
  const file=migrated(upTo);
- if(upTo>=61)switchEventsToD1(file);
+ if(upTo>=62)switchEventsToD1(file);
  sql(file,"INSERT INTO letterboxd_sync_mode (id,mode,epoch,changed_at,revision,write_id) VALUES (1,'cloudflare',1,'2026-12-05T00:00:00.000Z',1,'m0')");
  sql(file,`INSERT INTO letterboxd_slot (slot_key,due_at,series,epoch,status,phase,budget_consecutive,budget_total,updated_at,revision,write_id,started_at) VALUES ('${key}','2026-12-05T18:00:00.000Z',0,1,'running','closing',0,0,'2026-12-05T17:00:00.000Z',1,'w0','2026-12-05T17:00:00.000Z')`);
  return {file,env:{DB:d1Standin(file)}};

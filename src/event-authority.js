@@ -1,13 +1,13 @@
-// AIR-796 / ADR 0240 decision 8 (H2 steps 6 and 10, Accepted). The ONE Events authority marker `event_authority` (migration 0061, schema 61) and the routing contract every Event
+// AIR-796 / ADR 0240 decision 8 (H2 steps 6 and 10, Accepted). The ONE Events authority marker `event_authority` (migration 0062, schema 62) and the routing contract every Event
 // writer and reader shares. INERT: the marker is inserted as `r2`, no runtime path is switched by this module, and the legacy R2 / event_publication / merged-reader paths are
 // unchanged. Its only runtime effect is that the shared D1 publisher (src/event-record-store.js) and the D1 reader (src/event-record-reader.js) of 0059 refuse until the marker is `d1`.
 //
 // Two modes, one transition: `r2` (the legacy journal serves and takes every write; D1 Event rows, archive rows included, are hidden) and `d1` (the D1 tables serve and take every
-// write; the legacy journal is never read or written again). `d1` is terminal (the triggers of 0061 enforce it). There is no `closed` state, no per-type mode and no universal hold:
+// write; the legacy journal is never read or written again). `d1` is terminal (the triggers of 0062 enforce it). There is no `closed` state, no per-type mode and no universal hold:
 // the quiescence of decision 8 uses the existing writer, drain and admission controls, and this marker is only the single switch that follows the final fenced parity pass.
 //
 // Safety invariants (the pattern of src/letterboxd-admission-authority.js, ADR 0207 decision 1):
-// - LEGACY ROUTING NEEDS POSITIVE PROOF. A path may take the legacy route only when (a) a FRESH read proves the marker migration is not installed (schema version below 61 AND no object of
+// - LEGACY ROUTING NEEDS POSITIVE PROOF. A path may take the legacy route only when (a) a FRESH read proves the marker migration is not installed (schema version below 62 AND no object of
 //   it at all) or (b) the installed marker row proves `r2`, with every table, trigger and guard of the integrity contract present. An unreadable database, a partial or stripped install, a
 //   missing row at or above the migration's version, an invalid row or a version mismatch is `event_authority_unavailable`: it never defaults to legacy. A request with NO D1 binding is a
 //   compatibility context only (the legacy-only fixture environment, as the other markers of this Worker treat it): it is not positive proof for a misconfigured production binding, which
@@ -22,7 +22,7 @@
 //   the owner-only direct paths use the same entry points, and nothing here orders the adapters relative to each other.
 import {database,failed,one} from './film-person-authority.js';
 
-export const EVENT_AUTHORITY_SCHEMA=61;
+export const EVENT_AUTHORITY_SCHEMA=62;
 export const EVENT_AUTHORITY_MODES=Object.freeze(['r2','d1']);
 export const EVENT_AUTHORITY_TABLES=Object.freeze(['event_authority','event_authority_assert']);
 export const EVENT_AUTHORITY_TRIGGERS=Object.freeze(['event_authority_assert_insert','event_authority_one_way','event_authority_chain','event_authority_no_replace','event_authority_keep']);
@@ -48,7 +48,7 @@ const HEAD_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS versi
 const ROW_SQL='SELECT a.mode AS mode,a.generation AS generation,a.switched_at AS switched_at FROM '+TABLE+' a WHERE a.id=1';
 
 // A FRESH read. -> {mode, proof, generation, installed, version}
-//   proof 'not_installed' (no binding, or schema below 61 and no table): legacy.   proof 'explicit_r2' (the row says r2): legacy.   proof 'd1' (the row says d1).
+//   proof 'not_installed' (no binding, or schema below 62 and no table): legacy.   proof 'explicit_r2' (the row says r2): legacy.   proof 'd1' (the row says d1).
 // Anything that is not one of these three answers throws `event_authority_unavailable`.
 export async function readEventAuthority(env){
  const db=database(env);
@@ -58,7 +58,7 @@ export async function readEventAuthority(env){
  if(!head||Number(head.contract_rows)!==1||head.version_type!=='integer'||!Number.isInteger(Number(head.version)))throw unavailable(new Error('event_authority_contract_invalid'),'contract_invalid');
  const version=Number(head.version),reserved=Number(head.reserved);
  if(reserved===0){
-  // The only legitimate absence is a schema BELOW the migration AND no object of it at all (trigger-only or index-only residue is a damaged install, never absence). At 61 or later
+  // The only legitimate absence is a schema BELOW the migration AND no object of it at all (trigger-only or index-only residue is a damaged install, never absence). At 62 or later
   // a missing marker is a damaged schema.
   if(version<EVENT_AUTHORITY_SCHEMA)return {mode:'r2',proof:'not_installed',generation:0,installed:false,version};
   throw unavailable(new Error('event_authority_missing_at_schema_'+version),'table_missing');

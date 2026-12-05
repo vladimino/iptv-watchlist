@@ -17,7 +17,7 @@
 //    asked only for references that carry a verified `film_id`. No match, an unavailable Film or a failing resolver keeps the historical text
 //    as written (`title`); a differing resolved title is shown as `title` and the stored one stays in `snapshotTitle`. This module owns no
 //    resolver and no title authority, and an Event never depends on a Film being resolvable.
-//  - AUTHORITY (AIR-796, migration 0061): every read first proves the ONE Events authority marker is `d1` (src/event-authority.js). While it is `r2` (or the marker migration is
+//  - AUTHORITY (AIR-796, migration 0062): every read first proves the ONE Events authority marker is `d1` (src/event-authority.js). While it is `r2` (or the marker migration is
 //    absent) every exported reader refuses with `event_authority_legacy` and an unreadable or inconsistent marker is `event_authority_unavailable`, so archive rows are hidden
 //    from every reader until the switch and a D1 failure never becomes a legacy answer. `d1` is terminal, so one proof per request is permanent.
 //  - FAIL-CLOSED: an absent, partial or unreadable schema, a failing query or an inconsistent generation is `event_record_unavailable`
