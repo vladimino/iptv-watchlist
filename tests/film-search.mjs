@@ -95,11 +95,11 @@ for (const dir of ['src', 'public']) {
   const walk = path => fs.readdirSync(path, {withFileTypes: true}).forEach(entry => {
     const full = path + '/' + entry.name;
     if (entry.isDirectory()) return walk(full);
-    if (/\.(m?js|html)$/.test(entry.name) && full !== 'src/domain/film-search.js' && /film-search\.js/.test(fs.readFileSync(new URL('../' + full, import.meta.url), 'utf8'))) importers.push(full);
+    if (/\.(m?js|html)$/.test(entry.name) && full !== 'src/domain/film-search.js' && full !== 'src/domain/film-search-index.js' && /film-search\.js/.test(fs.readFileSync(new URL('../' + full, import.meta.url), 'utf8'))) importers.push(full);
   });
   walk(dir);
 }
-assert.deepEqual(importers, [], 'S1 does not switch any consumer');
+assert.deepEqual(importers, [], 'S1 does not switch any consumer; the only importer is the inert S2 builder (src/domain/film-search-index.js, itself imported by nothing: tests/migration-0060-film-search-index.mjs)');
 assert.equal(/film-search\.js/.test(read('build.mjs')), false, 'S1 adds no served asset and no Worker bundle entry');
 assert.equal(/^\s*import\s/m.test(read('src/domain/film-search.js')), false, 'the module stays import-free so it can be scoped');
 
