@@ -132,6 +132,33 @@ for (const name of ['tv-zero-empty-body-id', 'tv-empty-body-id']) assert.match(f
   assert.deepEqual(pick(rels(canonical(''))).slice(2), [null, 'invalid'], 'an empty canonical must not resolve to the landing URL and agree');
   assert.deepEqual(pick(rels('<link rel="canonical alternate" href="https://letterboxd.com/film/toy-soldiers/"><link rel="alternate" href="https://example.com/x">')).slice(2), ['/film/toy-soldiers/', 'ok'], 'extra rel tokens agree; unrelated links are ignored');
   assert.deepEqual(pick(rels('<link rel="canonical" rel="alternate" href="https://letterboxd.com/film/toy-soldiers/">')).slice(2), [null, 'invalid'], 'duplicate rel attribute');
+  // review re-review P1: a relevant link the strict scan cannot read as a tag is a present, unreadable observation, never absence
+  assert.deepEqual(pick(rels('<link rel="shortlink"href="https://boxd.it/Wrong">')).slice(0, 2), [null, 'invalid'], 'shortlink with no space before href, beside the valid markup');
+  assert.deepEqual(pick(rels('<link rel="canonical"href="https://letterboxd.com/film/wrong/">')).slice(2), [null, 'invalid'], 'canonical with no space before href');
+  assert.deepEqual(pick(rels('<link href="https://boxd.it/1Vuo" rel="shortlink"')).slice(0, 2), [null, 'invalid'], 'unterminated shortlink tag');
+  assert.deepEqual(pick(rels('<link rel="icon"href="/favicon.ico">')), ['1Vuo', 'ok', '/film/toy-soldiers/', 'ok'], 'an unreadable link that names neither kind and holds no reference is not relevant');
+  // character references in the relevant attributes are decoded; an undecodable one is ambiguity, which fails closed
+  assert.deepEqual(pick(rels('<link rel="short&#108;ink" href="https://boxd.it/Wrong">')).slice(0, 2), [null, 'conflict'], 'numeric reference in rel names a shortlink');
+  assert.deepEqual(pick(rels('<link rel="short&#x6C;ink" href="https://boxd.it/1Vuo">')).slice(0, 2), ['1Vuo', 'ok'], 'hex reference, same code');
+  assert.deepEqual(pick(rels('<link rel="canon&#105;cal" href="https://letterboxd.com/film/other/">')).slice(2), [null, 'conflict'], 'numeric reference in a canonical rel');
+  assert.deepEqual(pick(rels('<link rel="short&bogus;link" href="https://boxd.it/1Vuo">')), [null, 'invalid', null, 'invalid'], 'an unknown reference in rel could be either kind: both unreadable');
+  assert.deepEqual(pick(rels('<link rel="shortlink&amp" href="https://boxd.it/1Vuo">')), [null, 'invalid', null, 'invalid'], 'a reference without its semicolon is ambiguous');
+  assert.deepEqual(pick(rels('<link rel="short&#0;link" href="https://boxd.it/1Vuo">')), [null, 'invalid', null, 'invalid'], 'an invalid code point is ambiguous');
+  assert.deepEqual(pick(rels('<link rel="icon" href="/a?x=1&amp;y=2">')), ['1Vuo', 'ok', '/film/toy-soldiers/', 'ok'], 'a well-formed unrelated link with a reference in its href is not relevant');
+  assert.deepEqual(pick(rels('<input id="url-field&#45;film-1" value="https://boxd.it/Wrong">')).slice(0, 2), [null, 'conflict'], 'numeric reference in the input id');
+  assert.deepEqual(pick(rels('<meta property="og&#58;url" content="https://letterboxd.com/film/other/">')).slice(2), [null, 'conflict'], 'numeric reference in the og:url property');
+  assert.deepEqual(pick(rels('<input id="url-field-film-1" value="https&#58;//boxd.it/1Vuo">')).slice(0, 2), ['1Vuo', 'ok'], 'a reference inside a value decodes to the same code');
+  assert.deepEqual(pick(rels('<input id="url-field-film-1" value="https://boxd.it/1Vuo&nbsp;">')).slice(0, 2), [null, 'invalid'], 'an unknown reference in a value is unreadable');
+  assert.deepEqual(pick(rels('<meta property="og:url" content="https://letterboxd.com/film/toy-soldiers/&amp;x=1">')).slice(2), [null, 'invalid'], 'a decoded query makes the path invalid');
+  assert.deepEqual(pick(rels('<input id="a&weird;b" value="x">')).slice(0, 2), [null, 'invalid'], 'an ambiguous input id could be the identity element');
+  // <template> content is inert: not page evidence, nesting counted, an unclosed template swallows the rest as HTML does
+  const tplIn = '<template>' + input.replace('1Vuo', 'Wrong') + og.replace('toy-soldiers', 'wrong') + shortlink('https://boxd.it/Wrong') + '</template>';
+  assert.deepEqual(pick(rels(tplIn)), ['1Vuo', 'ok', '/film/toy-soldiers/', 'ok'], 'template content beside the real elements changes nothing');
+  assert.deepEqual(pick(ev(code(ogOf(html, tplIn.replace(/<\/?template>/g, '').includes('Wrong') ? '<template>' + og + '</template>' : ''), '<template>' + input + '</template>'))), [null, 'absent', null, 'absent'], 'real-looking elements only inside a template are not page elements');
+  assert.deepEqual(pick(rels('<template><template></template>' + input.replace('1Vuo', 'Wrong') + '</template>')).slice(0, 2), ['1Vuo', 'ok'], 'nested template: the inner close does not end the outer one');
+  assert.deepEqual(pick(rels('</template></template>' + input.replace('1Vuo', 'Wrong'))).slice(0, 2), [null, 'conflict'], 'stray template closers do not underflow: a later element is a page element again');
+  assert.deepEqual(pick(rels('<template>' + input.replace('1Vuo', 'Wrong'))).slice(0, 2), [null, 'absent'], 'an unclosed template swallows the rest of the page, the real elements included, as HTML does');
+  assert.deepEqual(pick(ev(html.replace('<body', '<template><body').replace('</body>', ''))).slice(0, 2), [null, 'absent'], 'an unclosed template before the real elements: nothing is established');
   // legacy outputs stay exactly the first-tag projection while the new states look at all of them
   const dup = rels(shortlink('https://boxd.it/1Vuo') + shortlink('https://boxd.it/Zzzz') + canonical('https://letterboxd.com/film/toy-soldiers/') + canonical('https://letterboxd.com/film/other/'));
   assert.deepEqual([dup.shortCode, dup.shortlinkPresent, dup.canonicalPath], ['1Vuo', true, '/film/toy-soldiers/'], 'legacy fields: first tag only, unchanged');

@@ -119,25 +119,42 @@ export function pageEvidence(html,landing,{parseFilm,attr,extractYear}){
 // path is a separate observation left to the consumer (S4).
 // The scan is bounded to what a tag is: comments, script/style/textarea/title contents and quoted attribute values are never read as markup, element and
 // attribute names must match exactly (no data-* lookalike, no word-boundary hit), and a repeated relevant attribute is unreadable, not "the first one".
-const MARKUP_TOKEN=/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/\1\s*>|$)|<([a-zA-Z][^\s\/>"'=<]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/gi;
+const MARKUP_TOKEN=/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/\1\s*>|$)|<([a-zA-Z][^\s\/>"'=<]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>|<\/([a-zA-Z][^\s>\/]*)[^>]*>/gi;
 const MARKUP_ATTR=/\s+([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+// Elements inside a <template> are inert content, not page elements: skipped, nesting counted, an unclosed template swallows the rest as in HTML.
 function markupElements(html){
- const elements=[];let residual='',last=0;
+ const elements=[];let residual='',last=0,templateDepth=0;
  for(const match of html.matchAll(MARKUP_TOKEN)){
   residual+=html.slice(last,match.index)+' ';last=match.index+match[0].length;
+  if(match[4]){if(match[4].toLowerCase()==='template')templateDepth=Math.max(0,templateDepth-1);continue;}
   if(!match[2])continue;
+  const name=match[2].toLowerCase();
+  if(name==='template'){templateDepth++;continue;}
+  if(templateDepth)continue;
   const attrs=new Map();
-  for(const a of (match[3]||'').matchAll(MARKUP_ATTR)){const name=a[1].toLowerCase();(attrs.get(name)||attrs.set(name,[]).get(name)).push(a[2]??a[3]??a[4]??'');}
-  elements.push({name:match[2].toLowerCase(),attrs});
+  for(const a of (match[3]||'').matchAll(MARKUP_ATTR)){const key=a[1].toLowerCase();(attrs.get(key)||attrs.set(key,[]).get(key)).push(a[2]??a[3]??a[4]??'');}
+  elements.push({name,attrs});
  }
  return {elements,residual:residual+html.slice(last)};
 }
+// Attribute values carry HTML character references (`rel="short&#108;ink"` is a shortlink). Numeric references and the five basic named ones are decoded in one pass;
+// anything else that looks like a reference is ambiguous, and ambiguity is never read as "not relevant".
+const NAMED_REFERENCES={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
+function decodeReferences(raw){
+ let ambiguous=false;
+ const text=raw.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{0,31}));?/g,(whole,dec,hex,named)=>{
+  if(dec!==undefined||hex!==undefined){const point=dec!==undefined?Number(dec):parseInt(hex,16);if(!point||point>0x10FFFF||(point>=0xD800&&point<=0xDFFF)){ambiguous=true;return whole;}return String.fromCodePoint(point);}
+  if(whole.endsWith(';')&&Object.hasOwn(NAMED_REFERENCES,named))return NAMED_REFERENCES[named];
+  ambiguous=true;return whole;
+ });
+ return {text,ambiguous};
+}
 // One page value. v: the normalized value or null; bad: why it could not be read.
 const bad=kind=>({v:null,bad:kind});
-const readCode=(values,landing)=>{if(values.length!==1)return bad('invalid');const code=parseBoxdCode(values[0],landing);return code?{v:code}:bad('invalid');};
+const readCode=(values,landing)=>{if(values.length!==1||values[0].ambiguous)return bad('invalid');const code=parseBoxdCode(values[0].text,landing);return code?{v:code}:bad('invalid');};
 function readPath(values,landing){
- if(values.length!==1||!values[0].trim())return bad('invalid');
- let url;try{url=new URL(values[0],landing);}catch{return bad('invalid');}
+ if(values.length!==1||values[0].ambiguous||!values[0].text.trim())return bad('invalid');
+ let url;try{url=new URL(values[0].text,landing);}catch{return bad('invalid');}
  if(url.protocol!=='https:'||url.hostname!=='letterboxd.com'||url.username||url.password||url.port)return bad('foreign');
  return FILM_PATH.test(url.pathname)&&!url.search&&!url.hash?{v:url.pathname}:bad('invalid');
 }
@@ -152,18 +169,26 @@ function settleObservations(observations){
 function realMarkupIdentity(html,landing){
  const {elements,residual}=markupElements(html),codes=[],paths=[];
  for(const {name,attrs} of elements){
-  const get=key=>attrs.get(key)||[];
-  if(name==='input'&&get('id').some(id=>/^url-field-film-\d+$/.test(id))){codes.push({real:true,...(get('id').length===1?readCode(get('value'),landing):bad('invalid'))});}
-  if(name==='meta'&&get('property').includes('og:url')){paths.push({real:true,...(get('property').length===1?readPath(get('content'),undefined):bad('invalid'))});}
+  const get=key=>(attrs.get(key)||[]).map(decodeReferences);
+  const names=(list,test)=>list.some(v=>v.ambiguous||test(v.text));
+  if(name==='input'){const ids=get('id');if(names(ids,text=>/^url-field-film-\d+$/.test(text)))codes.push({real:true,...(ids.length===1&&!ids[0].ambiguous?readCode(get('value'),landing):bad('invalid'))});}
+  if(name==='meta'){const props=get('property');if(names(props,text=>text==='og:url'))paths.push({real:true,...(props.length===1&&!props[0].ambiguous?readPath(get('content'),undefined):bad('invalid'))});}
   if(name==='link'){
-   const rels=get('rel').flatMap(relTokens);
-   if(rels.includes('shortlink'))codes.push({real:false,...(get('rel').length===1?readCode(get('href'),landing):bad('invalid'))});
-   if(rels.includes('canonical'))paths.push({real:false,...(get('rel').length===1?readPath(get('href'),landing):bad('invalid'))});
+   const rels=get('rel'),unsure=rels.some(v=>v.ambiguous),tokens=rels.flatMap(v=>relTokens(v.text)),single=rels.length===1&&!unsure;
+   // An ambiguous rel could be either kind: both observations become unreadable rather than dropping out.
+   if(unsure||tokens.includes('shortlink'))codes.push({real:false,...(single?readCode(get('href'),landing):bad('invalid'))});
+   if(unsure||tokens.includes('canonical'))paths.push({real:false,...(single?readPath(get('href'),landing):bad('invalid'))});
   }
  }
- // A relevant element the scan could not read as a tag (no space between attributes, a stray quote) is a present, unreadable observation.
- if(/<input\b[^>]*url-field-film/i.test(residual))codes.push({real:true,...bad('invalid')});
- if(/<meta\b[^>]*og:url/i.test(residual))paths.push({real:true,...bad('invalid')});
+ // A relevant element the scan could not read as a tag (no space between attributes, a stray quote) is a present, unreadable observation, never absence.
+ for(const tag of residual.match(/<(?:input|meta|link)\b[^>]*>?/gi)||[]){
+  const kind=tag.slice(1,5).toLowerCase(),reference=/&/.test(tag);
+  if(kind==='inpu'&&(/url-field/i.test(tag)||reference))codes.push({real:true,...bad('invalid')});
+  if(kind==='meta'&&(/og:url/i.test(tag)||reference))paths.push({real:true,...bad('invalid')});
+  if(kind==='link'){const shortlink=/shortlink/i.test(tag),canonical=/canonical/i.test(tag);
+   if(shortlink||reference)codes.push({real:false,...bad('invalid')});
+   if(canonical||reference)paths.push({real:false,...bad('invalid')});}
+ }
  const code=settleObservations(codes),path=settleObservations(paths);
  return {boxdCode:code.value,boxdCodeState:code.state,ogPath:path.value,ogPathState:path.state};
 }
