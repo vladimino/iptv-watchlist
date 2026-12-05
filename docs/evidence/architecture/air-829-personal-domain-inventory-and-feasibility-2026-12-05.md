@@ -15,7 +15,7 @@ References: [AIR-749 audit](air-749-d1-native-architecture-audit-2026-12-04.md) 
 3. Facts are keyed by `tmdb-<n>` or `lb-<lid>` (`factKeyFor`, `src/letterboxd-facts.js:17`) and reached through the `links.json` alias map. The canonical `film.id` appears nowhere in the Personal store (INV-4 not met).
 4. The one real atomic unit is a fact record plus its `ratings_view` alias rows (`casOwned`, `viewWrites`). Everything else is a sequence of separate commits that relies on replay.
 5. The production Film Page emits `watched:false` for a missing, NULL or unknown value (`src/worker.js:545`, `:566`); `tests/catalog-film.mjs:166` pins `[5,false]`. Three-valued handling exists only in the inert aggregate seam.
-6. The relational model of ADR 0246 is feasible offline: the twenty-two scenarios of section 8 pass (floor-only and older-than-floor inputs, guards across a mixed state, reversible merge and split included) and every per-Film read is an indexed search (section 8.2). This proves the relational mechanics around the retained comparator on a synthetic schema. It does not prove production sizes, D1 batch limits, concurrent connections or consumer behavior.
+6. The relational model of ADR 0246 is feasible offline: the twenty-five scenarios of section 8 pass (floor materialization, retention-based ever-listed evidence, rule-based conflict classification, guards across a mixed state, reversible merge and split included) and every per-Film read is an indexed search (section 8.2). This proves the relational mechanics around the retained comparator on a synthetic schema. It does not prove production sizes, D1 batch limits, concurrent connections or consumer behavior.
 
 ## 2. Storage units: actual owner, writer, readers, authority, target and exit
 
@@ -75,7 +75,7 @@ The generation is read or asserted by `src/canonical-letterboxd-claim.js:38`, `:
 
 ## 4. Watchlist sync to Personal causal chain
 
-Atomic with the publish: pointer CAS, snapshot header and members, change rows, effect rows and ledger rows, in one fenced batch (`src/watchlist-d1.js:354-451`). Drained afterwards in strict version-then-effect order: `scan_facts` (receipt `facts:<scanId>`), `retention` (`retention:<scanId>:<n>`, cursor in the effect row), `removal_enqueue` (`removal:<scanId>:<n>`, held until the slot Event reference exists), optional `membership`. `completeEffect` advances `effects_drained_version` in the same batch. The base three effects have no attempt cap, so a stuck effect blocks later scans by design (`src/letterboxd-sync-watchlist.js:107`). A retention step skipped as `writer_closed` still completes and no backfill was found (UNVERIFIED).
+Atomic with the publish: pointer CAS, snapshot header and members, change rows, effect rows and ledger rows, in one fenced batch (`src/watchlist-d1.js:354-451`). Drained afterwards in strict version-then-effect order: `scan_facts` (receipt `facts:<scanId>`), `retention` (`retention:<scanId>:<n>`, cursor in the effect row), `removal_enqueue` (`removal:<scanId>:<n>`, held until the slot Event reference exists), optional `membership`. `completeEffect` advances `effects_drained_version` in the same batch. The base three effects have no attempt cap, so a stuck effect blocks later scans by design (`src/letterboxd-sync-watchlist.js:107`). `scan_facts` writes Personal watchlist facts and links (`facts.applyWatchlistScan`) and is drained **before** admission (`src/letterboxd-sync-watchlist.js:120`) because the Diary identity check needs `own.factKey` (`src/letterboxd-diary-identity.js:463`); its retirement therefore depends on the ADR 0241 S5a handoff, not on Stage A. `retention` is **not** a Personal effect: it writes the Film-domain `film_retention` through the rated-admission producer (ADR 0086, 0173: state-start `observed_at`, scan watermark, durable cursor), and a step skipped as `writer_closed` still completes with no backfill found (UNVERIFIED). `pruneSnapshots` deletes old snapshot change, member and effect rows (`src/watchlist-d1.js`), so the change journal is not durable ever-listed evidence; `film_retention` rows of either value are. Harness S23 to S25 exercise that predicate, including pruning, a returning member, a stale transition and the gap set.
 
 ## 5. Control state: persisted or derivable
 
@@ -113,7 +113,7 @@ Three different "consumed" definitions coexist in the client alone: rating-only 
 
 ### 8.1 Method and limits
 
-A single Node 22 script (`node:sqlite`, in-memory, no repository import, no network) builds a synthetic version of the ADR 0246 model, runs twenty-two scenarios and prints `EXPLAIN QUERY PLAN` for the read paths over 50 000 synthetic Films (100 000 fact rows, 50 000 floors, 50 000 viewings, 5 000 open source observations). The table names are illustrative and reserve nothing. The comparator (`compareObservations`, `diaryReadOrder`, `greater`, `applyObservation`) is a **port of `src/letterboxd-facts.js` semantics**, and the writer decides in JS against the effective state `greater(stored, floor)`, then commits **one batch** guarded by the row `rev`, the floor observation id, the stage marker generation, the sync epoch and the legacy generation. "Batch" is emulated with `BEGIN`/`COMMIT`/`ROLLBACK`: a statement that trips a `CHECK` guard rolls the whole batch back, the same pattern as `ratings_domain_cas`. **Limits:** SQLite is not D1 (no batch size, row, latency or billing limit is measured; the in-repo precedent for one batch is at most 950 statements in `src/owner-review-d1.js:230`); the data are synthetic; the plans prove index use, not a row bound or a latency; the comparator is a port, not the repository module, so parity with the real function is established by reading, not by an import; concurrency is emulated by a hook that commits another writer between a writer's read and its guarded batch on the same connection, not by separate connections; consumer behavior (outage isolation, UI predicates), the Diary same-day multi-row rules beyond key distinctness, the attempt budgets and any production cardinality are **not** exercised here and are listed as planned in ADR 0246. An earlier revision of this harness (13 scenarios) compared only against the stored row and had no floor; it is superseded by this one and its result is not used.
+A single Node 22 script (`node:sqlite`, in-memory, no repository import, no network) builds a synthetic version of the ADR 0246 model, runs twenty-five scenarios and prints `EXPLAIN QUERY PLAN` for the read paths over 50 000 synthetic Films (100 000 fact rows, 50 000 floors, 50 000 viewings, 5 000 open source observations). The table names are illustrative and reserve nothing. The comparator (`compareObservations`, `diaryReadOrder`, `greater`, `applyObservation`) is a **port of `src/letterboxd-facts.js` semantics**, and the writer decides in JS against the effective state `greater(stored, floor)`, then commits **one batch** guarded by the row `rev`, the floor observation id, the stage marker generation, the sync epoch and the legacy generation. "Batch" is emulated with `BEGIN`/`COMMIT`/`ROLLBACK`: a statement that trips a `CHECK` guard rolls the whole batch back, the same pattern as `ratings_domain_cas`. **Limits:** SQLite is not D1 (no batch size, row, latency or billing limit is measured; the in-repo precedent for one batch is at most 950 statements in `src/owner-review-d1.js:230`); the data are synthetic; the plans prove index use, not a row bound or a latency; the comparator is a port, not the repository module, so parity with the real function is established by reading, not by an import; concurrency is emulated by a hook that commits another writer between a writer's read and its guarded batch on the same connection, not by separate connections; consumer behavior (outage isolation, UI predicates), the Diary same-day multi-row rules beyond key distinctness, the attempt budgets and any production cardinality are **not** exercised here and are listed as planned in ADR 0246. An earlier revision of this harness (13 scenarios) compared only against the stored row and had no floor; it is superseded by this one and its result is not used.
 
 Command and result:
 
@@ -132,9 +132,9 @@ PASS S04 exact replay (same observation id) is a no-op: no history, rev unchange
 PASS S05 precedence at write: older loses; rank wins at equal time; a newer time beats rank
 PASS S06 history carries previous value/observation and sourceRef; A->B->A appends a new changed entry; same-value newer reread appends none
 PASS S07 diary order: later ingestedAt wins; one with ingestedAt beats one without; both missing fall to observation id; same observation id with a changed ingestedAt is a no-op
-PASS S08 floor-only effective state: older than the floor loses; newer wins and the history entry names the floor as previous; equal value older than floor is unchanged
-PASS S09 an older archive observation never overwrites a newer complete scan; at equal time the scan source rank wins
-PASS S10 absent from the next complete scan: the old floor is carried through the one writer (history kept), never lost
+PASS S08 legacy floor-only evidence: before baseline the read would miss it (the invariant checker reports it); baseline publication materializes it through the one writer and the read is then known, none or watched-true, never a first-watch candidate for known evidence
+PASS S09 after materialization an older archive observation loses, equal time resolves by rank, a newer observation replaces with the floor-origin observation as previous; a floor newer than the current fact replaces it with history
+PASS S10 publication and carry decide against the stored fact only (the exact exception to the equal-id no-op): a floor already materialized carries as unchanged, absence from the next scan loses nothing, baseline parity holds
 PASS S11 legacy rolled_back entries and repeated occurrences keep identity; re-import of the same history is idempotent
 PASS S12 stale stage marker, stale sync epoch and stale legacy generation each refuse the whole batch (no fact, no history, no legacy bump)
 PASS S13 concurrent writers: a writer that read before another commit is refused by the row guard and, on retry, decides on the new effective state
@@ -144,9 +144,12 @@ PASS S16 chunk settlement is assertion-based over idempotent per-film batches: f
 PASS S17 history content is immutable and its holder changes only through a ledger row (UPDATE of content, DELETE and an unledgered holder move all abort)
 PASS S18 merge then immediate split restores every moved row exactly (facts, floors, history holders, viewings, lineage, source observations, displaced rows)
 PASS S19 split after a post-merge write: a write of the surviving Film is kept, the other Film is restored; a write whose source identity belongs to the moved Film fails closed (needs_owner)
-PASS S20 same-source duplicate vs conflict: the same observation id collapses (duplicate); the same source key and instant with different values is a conflict; neither is read
+PASS S20 reconciliation classification: a Diary reread is a duplicate; a later-read correction on the same watched date is an ordered valid observation (fact and history follow the comparator, coverage stays complete); an actual contradictory duplicate of one source record is held as conflict with no guessed winner
 PASS S21 coverage per Film: an open source observation for one of its external ids makes the read partial (not a first-watch candidate); a held stage is unavailable
 PASS S22 incomplete or inconsistent baseline manifest fails closed; accounting identity input = attributed + duplicate + pending/conflict + excluded
+PASS S23 past pruning: a Film added and removed before the retention window stays excluded from Finds through its film_retention row after the change journal is pruned (a change-journal predicate would silently re-admit it); a never-listed Film is not excluded
+PASS S24 removal, returning member and transition ordering: false after true stays excluded; a returning member is excluded as a member; a late older false is stale and does not reopen
+PASS S25 skipped retention (writer closed): the dry run finds legacy watchlist facts with no retention row and no current membership, the predicate would miss them, and an import through the retention ordering closes the gap without a Personal copy
 === query plans (50k Films, 100k facts, 50k floors, 50k viewings, 5k open source observations, synthetic) ===
 indexed   point read, both fact kinds, one Film
     SEARCH personal_fact USING PRIMARY KEY (film_id=?)
@@ -165,6 +168,12 @@ indexed   coverage: open source observations by the Film external ids
     LIST SUBQUERY 1
     SEARCH film_external_id USING PRIMARY KEY (film_id=?)
     USE TEMP B-TREE FOR GROUP BY
+indexed   ever-listed predicate for one Film (current member or retention row)
+    SCAN CONSTANT ROW
+    SCALAR SUBQUERY 1
+    SEARCH watchlist_member_current USING PRIMARY KEY (film_id=?)
+    SCALAR SUBQUERY 2
+    SEARCH film_retention USING PRIMARY KEY (film_id=?)
 indexed   consumed anti-join for a 200-Film candidate set (footer / Finds)
     CO-ROUTINE c
     SEARCH film USING PRIMARY KEY (id>?)
@@ -178,9 +187,9 @@ indexed   consumed anti-join for a 200-Film candidate set (footer / Finds)
 RESULT: all scenarios passed; no unbounded scan on per-Film reads
 ```
 
-How to read it. S01 to S03 show the coverage-aware three-valued read: no row is `unknown`, an explicit NULL rating is `none`, an explicit `false` with a rating keeps both, a complete empty read is a first-watch candidate and never `watched=false`. S04 to S07 show the retained ordering (replay, rank and time, A→B→A with previous value and `sourceRef`, the diary `ingestedAt` rules including a missing value and an equal observation id with a later read). S08 to S10 are the floor cases: a floor-only effective state, an older-than-floor archive observation losing, equal-time rank, and the carry of an absent film's floor through the one writer. S11 shows legacy `rolled_back` entries and repeated occurrences with an idempotent re-import. S12 to S14 show the guards: stale marker, sync epoch and legacy generation each refuse the whole batch; a competing writer is refused by the row guard and its retry decides again; a legacy-store writer carrying a slice fence passes while the slice is not open and is refused after its flip, per slice. S15 and S16 show the two retained atomic units (candidate disposition with its operation-history assertion; chunk settlement assertion over idempotent per-film batches, with lost response and replay). S17 to S21 show immutable history with ledgered holder changes, a lossless merge and split, a split after a post-merge write (kept, restored, or `needs_owner`), same-source duplicate versus conflict, and per-Film coverage. S22 shows the accounting identity and the fail-closed manifest. The `SCAN c` in the last plan is the 200-row candidate sub-select, each candidate is a primary-key search; it is bounded by the candidate set, not by the table.
+How to read it. S01 to S03 show the coverage-aware three-valued read: no row is `unknown`, an explicit NULL rating is `none`, an explicit `false` with a rating keeps both, a complete empty read is a first-watch candidate and never `watched=false`. S04 to S07 show the retained ordering (replay, rank and time, A→B→A with previous value and `sourceRef`, the diary `ingestedAt` rules including a missing value and an equal observation id with a later read). S08 to S10 are the floor cases and the materialization invariant: floor-only evidence is reported by the parity checker and materialized through the one writer (decided against the stored fact only), an older archive observation loses, equal-time rank, a newer floor replaces the fact with history, and the carry of an absent film's floor is `unchanged` with nothing lost. S11 shows legacy `rolled_back` entries and repeated occurrences with an idempotent re-import. S12 to S14 show the guards: stale marker, sync epoch and legacy generation each refuse the whole batch; a competing writer is refused by the row guard and its retry decides again; a legacy-store writer carrying a slice fence passes while the slice is not open and is refused after its flip, per slice. S15 and S16 show the two retained atomic units (candidate disposition with its operation-history assertion; chunk settlement assertion over idempotent per-film batches, with lost response and replay). S17 to S21 show immutable history with ledgered holder changes, a lossless merge and split, a split after a post-merge write (kept, restored, or `needs_owner`), a rule-based reconciliation classifier (a Diary reread is a duplicate, a later-read correction on the same date is an ordered valid observation, one immutable source record with two values is a held conflict), and per-Film coverage. S22 shows the accounting identity and the fail-closed manifest. S23 to S25 show the ever-listed predicate from the Film-domain retention row and current membership: a film added and removed before pruning stays excluded after the change journal is deleted, removal and a returning member, a late older transition is stale, and skipped retention yields a measurable gap set closed through the retention ordering without any Personal copy. The `SCAN c` in the last plan is the 200-row candidate sub-select, each candidate is a primary-key search; it is bounded by the candidate set, not by the table.
 
-Not demonstrated: the source-specific proof rules (they stay in the producers), conflict rows for equal-order different values beyond the same-source case, the scan-replacement writer itself (S10 models its carry step), real D1 limits, concurrent writers on separate connections, and every consumer-side behavior.
+Not demonstrated: the source-specific proof rules (they stay in the producers), conflict rows for equal-order different values beyond the classifier cases of S20, the scan-replacement writer itself (S10 models its carry step), real D1 limits, concurrent writers on separate connections, and every consumer-side behavior.
 
 <details>
 <summary>The harness (copy to a file and run with Node 22)</summary>
@@ -235,9 +244,17 @@ CREATE INDEX personal_viewing_by_date ON personal_viewing(film_id, watched_date 
 -- Source observations not (yet) attributed to a verified Film. ext_key is the external id they claim (indexed). Never read by film.id readers.
 CREATE TABLE personal_source_observation(
   source_key TEXT NOT NULL, ext_key TEXT NOT NULL, kind TEXT NOT NULL, observation_id TEXT NOT NULL, value INTEGER, observed_at INTEGER NOT NULL,
-  source TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','conflict','attributed','duplicate','excluded')), film_id TEXT,
+  source TEXT NOT NULL, source_ref TEXT, ingested_at INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','conflict','attributed','duplicate','excluded')), film_id TEXT,
   PRIMARY KEY(source_key, kind, observation_id)) WITHOUT ROWID;
 CREATE INDEX personal_source_observation_open ON personal_source_observation(ext_key) WHERE status IN ('pending','conflict');
+
+-- Stand-ins for tables owned by OTHER domains (consumed, never written by Personal): Film retention (ADR 0086/0173) and the Watchlist journal (ADR 0186).
+CREATE TABLE film_retention(film_id TEXT PRIMARY KEY, watchlist INTEGER NOT NULL CHECK(watchlist IN (0,1)), observed_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE film_retention_scan(id INTEGER PRIMARY KEY CHECK(id=1), observed_at INTEGER NOT NULL);
+INSERT INTO film_retention_scan VALUES(1,0);
+CREATE TABLE watchlist_member_current(film_id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE watchlist_change(snapshot_id TEXT NOT NULL, film_id TEXT NOT NULL, change TEXT NOT NULL, PRIMARY KEY(snapshot_id, film_id, change)) WITHOUT ROWID;
+CREATE TABLE legacy_watchlist_fact(film_id TEXT PRIMARY KEY, value INTEGER NOT NULL, observed_at INTEGER NOT NULL) WITHOUT ROWID; -- the legacy watchlist fact (input of the dry run only)
 
 CREATE TABLE personal_lineage(legacy_key TEXT PRIMARY KEY, film_id TEXT NOT NULL, manifest_id TEXT NOT NULL) WITHOUT ROWID;
 
@@ -424,44 +441,58 @@ check('S07 diary order: later ingestedAt wins; one with ingestedAt beats one wit
   write({ film: 'film:6c', kind: 'rating', value: 2, observedAt: T, source: 'diary', observationId: 'm-b' });                       // both without: observation id decides
   assert.equal(fact('film:6c', 'rating').value, 2);
 });
-check('S08 floor-only effective state: older than the floor loses; newer wins and the history entry names the floor as previous; equal value older than floor is unchanged', () => {
-  addFilm('film:f1'); floor('film:f1', 'rating', 8, T + 100, 'floor-f1');
-  assert.equal(fact('film:f1', 'rating'), undefined);
-  assert.equal(write({ film: 'film:f1', kind: 'rating', value: 4, observedAt: T + 50, source: 'export', observationId: 'arch-old' }).outcome, 'older');
-  assert.equal(fact('film:f1', 'rating'), undefined);
-  assert.equal(write({ film: 'film:f1', kind: 'rating', value: 8, observedAt: T + 60, source: 'owner', observationId: 'own-same-older' }).outcome, 'older');
-  const r = write({ film: 'film:f1', kind: 'rating', value: 6, observedAt: T + 200, source: 'export', observationId: 'arch-new' });
-  assert.equal(r.outcome, 'new'); assert.deepEqual(hist('film:f1').map((x) => [x.entry_kind, x.value, x.previous_value, x.previous_observation_id]), [['changed', 6, 8, 'floor-f1']]);
+// Floor publication (baseline, and the contract of any scan writer): the floor observation is applied through the one writer against the STORED fact only
+// (the floor being published is the incoming observation; compared with an effective state that already contains it, the retained equal-id rule would make it a no-op),
+// and the floor row is upserted in the same guarded batch. Invariant afterwards: every floor row has a fact row that is not older than it.
+function publishFloor(film, kind, f) {
+  const st = readState(film, kind);
+  const inc = { value: f.value, observedAt: f.observedAt, source: 'films_list', ingestedAt: null, observationId: f.observationId };
+  const d = decide(st.stored, null, inc, kind);
+  const o = { film, kind, value: f.value, observedAt: f.observedAt, source: 'films_list', sourceRef: f.scanId, observationId: f.observationId };
+  const batchResult = batch(() => {
+    stageGuards({ legacyGen: db.prepare('SELECT generation g FROM legacy_authority').get().g });
+    guard(`COALESCE((SELECT rev FROM personal_fact WHERE film_id=:f AND kind=:k),0)=:rev`, { f: film, k: kind, rev: st.rev });
+    guard(`COALESCE((SELECT observation_id FROM personal_scan_floor WHERE film_id=:f AND kind=:k),'')=:fl`, { f: film, k: kind, fl: st.floorId });
+    if (d.write) writeStatements(o, d, st);
+    if (!st.floor || compare(inc, st.floor) >= 0) floor(film, kind, f.value, f.observedAt, f.observationId, f.scanId);
+  });
+  return { outcome: d.outcome, batch: batchResult };
+}
+const floorViolations = () => db.prepare('SELECT * FROM personal_scan_floor').all().filter((fl) => {
+  const f = db.prepare('SELECT * FROM personal_fact WHERE film_id=? AND kind=?').get(fl.film_id, fl.kind);
+  return !f || compare(rowObs(f), { value: fl.value, observedAt: fl.observed_at, source: fl.source, ingestedAt: null, observationId: fl.observation_id }) < 0;
+}).length;
+const materializeFloors = () => { for (const fl of db.prepare('SELECT * FROM personal_scan_floor').all()) publishFloor(fl.film_id, fl.kind, { value: fl.value, observedAt: fl.observed_at, observationId: fl.observation_id, scanId: fl.scan_id }); };
+check('S08 legacy floor-only evidence: before baseline the read would miss it (the invariant checker reports it); baseline publication materializes it through the one writer and the read is then known, none or watched-true, never a first-watch candidate for known evidence', () => {
+  for (const f of ['film:f1', 'film:f1b', 'film:f1c']) addFilm(f);
+  floor('film:f1', 'rating', 8, T + 100, 'floor-f1'); floor('film:f1b', 'rating', null, T + 100, 'floor-f1b'); floor('film:f1c', 'watched', 1, T + 100, 'floor-f1c');
+  assert.equal(floorViolations(), 3); assert.equal(readPersonal('film:f1').firstWatchCandidate, true); // the legacy record-only read: this is the gap the invariant closes
+  materializeFloors(); assert.equal(floorViolations(), 0);
+  assert.deepEqual(readPersonal('film:f1').rating, { state: 'known', halfStars: 8 }); assert.equal(readPersonal('film:f1').firstWatchCandidate, false);
+  assert.deepEqual(readPersonal('film:f1b').rating, { state: 'none' }); assert.equal(readPersonal('film:f1b').consumed, false);
+  assert.equal(readPersonal('film:f1c').watched, true); assert.equal(readPersonal('film:f1c').consumed, true);
+  assert.deepEqual(hist('film:f1').map((x) => [x.entry_kind, x.value, x.source_ref]), [['first_observed', 8, 'scan1']]); // provenance of the scan is kept
 });
-check('S09 an older archive observation never overwrites a newer complete scan; at equal time the scan source rank wins', () => {
+check('S09 after materialization an older archive observation loses, equal time resolves by rank, a newer observation replaces with the floor-origin observation as previous; a floor newer than the current fact replaces it with history', () => {
+  assert.equal(write({ film: 'film:f1', kind: 'rating', value: 4, observedAt: T + 50, source: 'export', observationId: 'arch-old' }).outcome, 'older');
+  assert.equal(write({ film: 'film:f1', kind: 'rating', value: 8, observedAt: T + 60, source: 'owner', observationId: 'own-same-older' }).outcome, 'older');
+  assert.equal(write({ film: 'film:f1', kind: 'rating', value: 6, observedAt: T + 200, source: 'export', observationId: 'arch-new' }).outcome, 'replaces');
+  assert.deepEqual({ ...hist('film:f1').at(-1) }, { entry_kind: 'changed', value: 6, previous_value: 8, previous_observation_id: 'floor-f1', source_ref: null, observation_id: 'arch-new', occurrence: 0 });
   addFilm('film:f2'); write({ film: 'film:f2', kind: 'rating', value: 4, observedAt: T + 10, source: 'export', observationId: 'x1' });
-  floor('film:f2', 'rating', 9, T + 500, 'floor-f2');
+  floor('film:f2', 'rating', 9, T + 500, 'floor-f2'); assert.equal(floorViolations() >= 1, true); materializeFloors(); assert.equal(floorViolations(), 0);
+  assert.equal(fact('film:f2', 'rating').value, 9); assert.deepEqual(hist('film:f2').map((x) => [x.entry_kind, x.value, x.previous_value]), [['first_observed', 4, null], ['changed', 9, 4]]);
   assert.equal(write({ film: 'film:f2', kind: 'rating', value: 2, observedAt: T + 400, source: 'export', observationId: 'x2' }).outcome, 'older');
-  assert.equal(fact('film:f2', 'rating').value, 4);
   assert.equal(write({ film: 'film:f2', kind: 'rating', value: 3, observedAt: T + 500, source: 'export', observationId: 'x3' }).outcome, 'older'); // rank export 1 < films_list 3
   assert.equal(write({ film: 'film:f2', kind: 'rating', value: 7, observedAt: T + 500, source: 'owner', observationId: 'x4' }).outcome, 'replaces');
 });
-check('S10 absent from the next complete scan: the old floor is carried through the one writer (history kept), never lost', () => {
-  addFilm('film:f3'); addFilm('film:f4');
-  floor('film:f3', 'rating', 7, T + 10, 'oldscan-f3', 'scan1'); floor('film:f4', 'rating', 5, T + 10, 'oldscan-f4', 'scan1');
-  write({ film: 'film:f4', kind: 'rating', value: 9, observedAt: T + 20, source: 'film_page', observationId: 'fp-f4' }); // stored already beats its floor
-  // scan2 lists neither film: ADR 0024 decision 4 carries each old floor into the record when greater, then the old floor row is replaced.
-  // One batch per film: the carry is decided against the stored fact alone (the floor being replaced is the observation carried), and the floor row is deleted in the same batch.
-  const carry = (f) => {
-    const fl = db.prepare("SELECT * FROM personal_scan_floor WHERE film_id=? AND kind='rating'").get(f), st = readState(f, 'rating');
-    const o = { film: f, kind: 'rating', value: fl.value, observedAt: fl.observed_at, source: fl.source, sourceRef: fl.scan_id, observationId: fl.observation_id };
-    const d = decide(st.stored, null, { value: fl.value, observedAt: fl.observed_at, source: fl.source, ingestedAt: null, observationId: fl.observation_id }, 'rating');
-    return batch(() => {
-      stageGuards({ legacyGen: db.prepare('SELECT generation g FROM legacy_authority').get().g });
-      guard(`COALESCE((SELECT rev FROM personal_fact WHERE film_id=:f AND kind='rating'),0)=:rev`, { f, rev: st.rev });
-      guard(`(SELECT observation_id FROM personal_scan_floor WHERE film_id=:f AND kind='rating')=:fl`, { f, fl: st.floorId });
-      if (d.write) writeStatements(o, d, st);
-      db.prepare("DELETE FROM personal_scan_floor WHERE film_id=? AND kind='rating'").run(f);
-    });
-  };
-  assert.equal(carry('film:f3'), 'committed'); assert.equal(carry('film:f4'), 'committed');
-  assert.equal(fact('film:f3', 'rating').value, 7); assert.deepEqual(hist('film:f3').map((x) => x.entry_kind), ['first_observed']);
-  assert.equal(fact('film:f4', 'rating').value, 9); assert.equal(hist('film:f4').length, 1); // the carried floor was older: nothing changed
+check('S10 publication and carry decide against the stored fact only (the exact exception to the equal-id no-op): a floor already materialized carries as unchanged, absence from the next scan loses nothing, baseline parity holds', () => {
+  addFilm('film:f3'); floor('film:f3', 'rating', 7, T + 10, 'oldscan-f3', 'scan1'); materializeFloors();
+  const n = hist('film:f3').length, rev = fact('film:f3', 'rating').rev;
+  const again = publishFloor('film:f3', 'rating', { value: 7, observedAt: T + 10, observationId: 'oldscan-f3', scanId: 'scan1' }); // the carry step on a later scan that lacks the film
+  assert.equal(again.outcome, 'unchanged'); assert.equal(hist('film:f3').length, n); assert.equal(fact('film:f3', 'rating').rev, rev);
+  // decided against the effective state instead, the carry of a NOT yet materialized floor would be a silent no-op: this is why publication excludes the floor being published
+  const st = readState('film:f3', 'rating'); assert.equal(decide(st.stored, st.floor, { value: 7, observedAt: T + 10, source: 'films_list', ingestedAt: null, observationId: 'oldscan-f3' }, 'rating').outcome, 'unchanged');
+  db.prepare("DELETE FROM personal_scan_floor WHERE film_id='film:f3'").run(); assert.equal(fact('film:f3', 'rating').value, 7);
 });
 check('S11 legacy rolled_back entries and repeated occurrences keep identity; re-import of the same history is idempotent', () => {
   addFilm('film:h1');
@@ -591,7 +622,7 @@ const seedMerge = (a, b) => {
   floor(a, 'rating', 5, T + 3, a + '-fl'); floor(b, 'rating', 7, T + 4, b + '-fl');
   db.prepare("INSERT INTO personal_viewing VALUES(?,?,?,?,?,?)").run(a, 'viewing:1', '2026-01-01', 6, 0, 1);
   db.prepare("INSERT INTO personal_lineage VALUES(?,?,?)").run('lb-' + a, a, 'm9'); db.prepare("INSERT INTO personal_lineage VALUES(?,?,?)").run('lb-' + b, b, 'm9');
-  db.prepare("INSERT INTO personal_source_observation VALUES(?,?,?,?,?,?,?,?,?)").run('letterboxd:' + a, 'letterboxd:' + a, 'rating', 'so-' + a, 6, T, 'diary', 'attributed', a);
+  db.prepare("INSERT INTO personal_source_observation VALUES(?,?,?,?,?,?,?,NULL,NULL,?,?)").run('letterboxd:' + a, 'letterboxd:' + a, 'rating', 'so-' + a, 6, T, 'diary', 'attributed', a);
 };
 check('S17 history content is immutable and its holder changes only through a ledger row (UPDATE of content, DELETE and an unledgered holder move all abort)', () => {
   addFilm('film:i1'); write({ film: 'film:i1', kind: 'rating', value: 6, observedAt: T, source: 'film_page', observationId: 'i1' });
@@ -614,16 +645,40 @@ check('S19 split after a post-merge write: a write of the surviving Film is kept
   write({ film: 'film:p2', kind: 'rating', value: 3, observedAt: T + 99, source: 'owner', sourceKey: 'letterboxd:film:p1', observationId: 'p1-post' });
   assert.deepEqual(split(rid2), { refused: 'needs_owner', kind: 'rating' });
 });
-check('S20 same-source duplicate vs conflict: the same observation id collapses (duplicate); the same source key and instant with different values is a conflict; neither is read', () => {
+// Source classification at ingestion: the same observation id is a duplicate; two observations of ONE immutable source record (same source, source ref, fact and observed time)
+// with different values are ordered corrections when the source supplies a distinguishing read time (diary ingestedAt, ADR 0067) and CONTRADICTORY evidence otherwise (both held as conflict, no guessed winner).
+function ingest(o) {
+  const exists = db.prepare('SELECT 1 FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?').get(o.sourceKey, o.kind, o.observationId);
+  if (exists) return 'duplicate';
+  const group = db.prepare('SELECT * FROM personal_source_observation WHERE source_key=? AND kind=? AND source=? AND source_ref IS ? AND observed_at=?').all(o.sourceKey, o.kind, o.source, o.sourceRef ?? null, o.observedAt);
+  const ordered = (r) => o.source === 'diary' && r.ingested_at != null && o.ingestedAt != null && r.ingested_at !== o.ingestedAt;
+  const ins = (status) => db.prepare('INSERT INTO personal_source_observation VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(o.sourceKey, o.extKey, o.kind, o.observationId, o.value ?? null, o.observedAt, o.source, o.sourceRef ?? null, o.ingestedAt ?? null, status, o.film);
+  const contradicts = group.filter((r) => r.value !== (o.value ?? null) && !ordered(r));
+  if (contradicts.length) { for (const r of contradicts) db.prepare("UPDATE personal_source_observation SET status='conflict' WHERE source_key=? AND kind=? AND observation_id=?").run(r.source_key, r.kind, r.observation_id); ins('conflict'); return 'conflict'; }
+  ins('attributed');
+  write({ film: o.film, kind: o.kind, value: o.value, observedAt: o.observedAt, source: o.source, sourceRef: o.sourceRef, sourceKey: o.sourceKey, ingestedAt: o.ingestedAt, observationId: o.observationId });
+  return 'applied';
+}
+check('S20 reconciliation classification: a Diary reread is a duplicate; a later-read correction on the same watched date is an ordered valid observation (fact and history follow the comparator, coverage stays complete); an actual contradictory duplicate of one source record is held as conflict with no guessed winner', () => {
   addFilm('film:d1', 'letterboxd:ddd');
-  const ins = db.prepare("INSERT OR IGNORE INTO personal_source_observation VALUES('letterboxd:ddd','letterboxd:ddd','rating',?,?,?,?,?,NULL)");
-  ins.run('so1', 6, T, 'export', 'pending'); ins.run('so1', 6, T, 'export', 'duplicate');
-  const same = db.prepare("SELECT count(*) c FROM personal_source_observation WHERE source_key='letterboxd:ddd' AND observation_id='so1'").get().c; assert.equal(same, 1);
-  ins.run('so2', 8, T, 'export', 'conflict');
-  const r = readPersonal('film:d1'); assert.equal(r.coverage.state, 'conflict'); assert.equal(r.firstWatchCandidate, false); assert.equal(r.watched, 'unknown');
+  const diary = (id, v, ing) => ({ film: 'film:d1', sourceKey: 'letterboxd:ddd', extKey: 'letterboxd:ddd', kind: 'rating', value: v, observedAt: T, source: 'diary', sourceRef: 'entry-1', ingestedAt: ing, observationId: id });
+  assert.equal(ingest(diary('d-a', 6, 100)), 'applied');
+  assert.equal(ingest(diary('d-a', 6, 300)), 'duplicate');                                  // the same observation reread later: nothing changes
+  assert.equal(ingest(diary('d-b', 8, 200)), 'applied');                                    // same date, later read, changed rating: an ordered correction
+  assert.equal(fact('film:d1', 'rating').value, 8); assert.deepEqual(hist('film:d1').map((x) => [x.entry_kind, x.value]), [['first_observed', 6], ['changed', 8]]);
+  assert.equal(readPersonal('film:d1').coverage.state, 'complete');
+  addFilm('film:d2', 'letterboxd:ddd2');
+  const arch = (id, v) => ({ film: 'film:d2', sourceKey: 'letterboxd:ddd2', extKey: 'letterboxd:ddd2', kind: 'rating', value: v, observedAt: T, source: 'export', sourceRef: 'row-17', observationId: id });
+  assert.equal(ingest(arch('e-a', 6)), 'applied'); assert.equal(ingest(arch('e-b', 8)), 'conflict');   // one archive row cannot hold two values: both held
+  const states = db.prepare("SELECT status FROM personal_source_observation WHERE source_key='letterboxd:ddd2' ORDER BY observation_id").all().map((r) => r.status);
+  assert.deepEqual(states, ['conflict', 'conflict']); assert.equal(fact('film:d2', 'rating').value, 6); // the conflicting second value never reached the writer
+  const r = readPersonal('film:d2'); assert.equal(r.coverage.state, 'conflict'); assert.equal(r.firstWatchCandidate, false);
+  addFilm('film:d3', 'letterboxd:ddd3');
+  const noIng = (id, v) => ({ film: 'film:d3', sourceKey: 'letterboxd:ddd3', extKey: 'letterboxd:ddd3', kind: 'rating', value: v, observedAt: T, source: 'diary', sourceRef: 'entry-9', observationId: id });
+  assert.equal(ingest(noIng('n-a', 4)), 'applied'); assert.equal(ingest(noIng('n-b', 2)), 'conflict');     // diary rows without a distinguishing read time are not ordered by guess
 });
 check('S21 coverage per Film: an open source observation for one of its external ids makes the read partial (not a first-watch candidate); a held stage is unavailable', () => {
-  addFilm('film:v1', 'letterboxd:vvv'); db.prepare("INSERT INTO personal_source_observation VALUES('letterboxd:vvv','letterboxd:vvv','rating','sv1',6,?,'diary','pending',NULL)").run(T);
+  addFilm('film:v1', 'letterboxd:vvv'); db.prepare("INSERT INTO personal_source_observation VALUES('letterboxd:vvv','letterboxd:vvv','rating','sv1',6,?,'diary',NULL,NULL,'pending',NULL)").run(T);
   const r = readPersonal('film:v1'); assert.equal(r.coverage.state, 'partial'); assert.equal(r.firstWatchCandidate, false);
   db.prepare("UPDATE personal_authority SET mode='held' WHERE slice='facts'").run(); assert.deepEqual(readPersonal('film:2'), { coverage: { state: 'unavailable', reason: 'stage_not_open' } });
   db.prepare("UPDATE personal_authority SET mode='open' WHERE slice='facts'").run();
@@ -635,12 +690,53 @@ check('S22 incomplete or inconsistent baseline manifest fails closed; accounting
   assert.throws(() => plan({ input: 10, attributed: 10, duplicate: 0, pending: 0, conflict: 0, excluded: 0, complete: false }), /manifest_incomplete/);
 });
 
+// ---- Ever-listed evidence for Finds comes from Film retention (ADR 0086/0173), never from Personal and never from the prunable Watchlist change journal.
+const everListed = (film) => !!db.prepare('SELECT 1 FROM watchlist_member_current WHERE film_id=?').get(film) || !!db.prepare('SELECT 1 FROM film_retention WHERE film_id=?').get(film);
+const changeBased = (film) => !!db.prepare('SELECT 1 FROM watchlist_change WHERE film_id=?').get(film);
+// The retained ADR 0173 ordering in miniature: a transition older than the scan watermark is stale; an unchanged boolean is a no-op; a new state starts a new observed_at.
+function retain(film, watchlist, observedAt) {
+  const wm = db.prepare('SELECT observed_at o FROM film_retention_scan WHERE id=1').get().o;
+  if (observedAt < wm) return 'stale';
+  const cur = db.prepare('SELECT * FROM film_retention WHERE film_id=?').get(film);
+  if (cur && cur.watchlist === watchlist) return 'noop';
+  if (cur && observedAt <= cur.observed_at) return 'stale';
+  db.prepare('INSERT OR REPLACE INTO film_retention VALUES(?,?,?)').run(film, watchlist, observedAt); return 'written';
+}
+check('S23 past pruning: a Film added and removed before the retention window stays excluded from Finds through its film_retention row after the change journal is pruned (a change-journal predicate would silently re-admit it); a never-listed Film is not excluded', () => {
+  addFilm('film:w1'); addFilm('film:w2');
+  db.prepare("INSERT INTO watchlist_change VALUES('snap1','film:w1','added')").run(); assert.equal(retain('film:w1', 1, T), 'written');
+  db.prepare("INSERT INTO watchlist_change VALUES('snap2','film:w1','removed')").run(); assert.equal(retain('film:w1', 0, T + 10), 'written');
+  assert.equal(everListed('film:w1'), true);
+  db.prepare("DELETE FROM watchlist_change").run();                                         // pruneSnapshots deletes change and member rows
+  assert.equal(changeBased('film:w1'), false); assert.equal(everListed('film:w1'), true); assert.equal(everListed('film:w2'), false);
+});
+check('S24 removal, returning member and transition ordering: false after true stays excluded; a returning member is excluded as a member; a late older false is stale and does not reopen', () => {
+  addFilm('film:w3'); assert.equal(retain('film:w3', 1, T), 'written'); assert.equal(retain('film:w3', 1, T + 5), 'noop');
+  assert.equal(retain('film:w3', 0, T + 10), 'written'); assert.equal(everListed('film:w3'), true);
+  db.prepare("INSERT INTO watchlist_member_current VALUES('film:w3')").run(); assert.equal(retain('film:w3', 1, T + 20), 'written'); assert.equal(everListed('film:w3'), true);
+  db.prepare("DELETE FROM watchlist_member_current WHERE film_id='film:w3'").run();
+  db.prepare("UPDATE film_retention_scan SET observed_at=? WHERE id=1").run(T + 30);
+  assert.equal(retain('film:w3', 0, T + 15), 'stale'); assert.equal(db.prepare("SELECT watchlist w FROM film_retention WHERE film_id='film:w3'").get().w, 1);
+  db.prepare("UPDATE film_retention_scan SET observed_at=0 WHERE id=1").run();
+});
+check('S25 skipped retention (writer closed): the dry run finds legacy watchlist facts with no retention row and no current membership, the predicate would miss them, and an import through the retention ordering closes the gap without a Personal copy', () => {
+  addFilm('film:w4'); addFilm('film:w5'); addFilm('film:w6');
+  db.prepare("INSERT INTO legacy_watchlist_fact VALUES('film:w4',0,?),('film:w5',1,?),('film:w6',1,?)").run(T - 100, T - 90, T - 80);
+  assert.equal(retain('film:w5', 1, T - 90), 'written');                                    // retention did run for w5
+  db.prepare("INSERT INTO watchlist_member_current VALUES('film:w6')").run();               // w6 is a current member
+  const gap = () => db.prepare('SELECT film_id FROM legacy_watchlist_fact l WHERE NOT EXISTS(SELECT 1 FROM film_retention r WHERE r.film_id=l.film_id) AND NOT EXISTS(SELECT 1 FROM watchlist_member_current m WHERE m.film_id=l.film_id) ORDER BY film_id').all().map((r) => r.film_id);
+  assert.deepEqual(gap(), ['film:w4']); assert.equal(everListed('film:w4'), false);          // measured set: would re-enter Finds
+  for (const f of gap()) { const l = db.prepare('SELECT * FROM legacy_watchlist_fact WHERE film_id=?').get(f); assert.equal(retain(f, l.value, l.observed_at), 'written'); }
+  assert.deepEqual(gap(), []); assert.equal(everListed('film:w4'), true);
+  assert.equal(db.prepare("SELECT count(*) c FROM personal_fact WHERE film_id IN ('film:w4','film:w5','film:w6') AND kind='watchlist'").get().c, 0);
+});
+
 // Query plans over a synthetic population: 50k Films x 2 kinds, 50k viewings, 5k open source observations, 50k floors.
 db.exec('BEGIN');
 const insF = db.prepare('INSERT OR IGNORE INTO film VALUES(?)'), insE = db.prepare('INSERT OR IGNORE INTO film_external_id VALUES(?,?)');
 const insP = db.prepare('INSERT OR IGNORE INTO personal_fact(film_id,kind,value,observed_at,source,observation_id) VALUES(?,?,?,?,?,?)');
 const insV = db.prepare('INSERT OR IGNORE INTO personal_viewing VALUES(?,?,?,?,?,?)'), insFl = db.prepare('INSERT OR IGNORE INTO personal_scan_floor VALUES(?,?,?,?,?,?,?,?)');
-const insS = db.prepare("INSERT OR IGNORE INTO personal_source_observation VALUES(?,?,'rating',?,?,?,'diary','pending',NULL)");
+const insS = db.prepare("INSERT OR IGNORE INTO personal_source_observation VALUES(?,?,'rating',?,?,?,'diary',NULL,NULL,'pending',NULL)");
 for (let i = 0; i < 50_000; i++) {
   const id = 'film:s' + String(i).padStart(6, '0'); insF.run(id); insE.run(id, 'letterboxd:s' + i);
   insP.run(id, 'watched', 1, T, 'diary', 'w' + i); insP.run(id, 'rating', i % 7 === 0 ? null : 1 + (i % 10), T, 'diary', 'r' + i);
@@ -648,7 +744,7 @@ for (let i = 0; i < 50_000; i++) {
   if (i % 10 === 0) insS.run('letterboxd:p' + i, 'letterboxd:p' + i, 'so' + i, 5, T);
 }
 db.exec('COMMIT');
-const plan = (label, sql, ...args) => { const rows = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map((r) => r.detail); return { label, rows, fullScan: rows.some((d) => /^SCAN (personal_|film_external_id)/.test(d)) }; };
+const plan = (label, sql, ...args) => { const rows = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map((r) => r.detail); return { label, rows, fullScan: rows.some((d) => /^SCAN (personal_|film_external_id|film_retention|watchlist_member_current)/.test(d)) }; };
 const ids = Array.from({ length: 50 }, (_, i) => `'film:s${String(i).padStart(6, '0')}'`).join(',');
 const plans = [
   plan('point read, both fact kinds, one Film', "SELECT kind,value,observed_at FROM personal_fact WHERE film_id='film:s000100'"),
@@ -658,6 +754,7 @@ const plans = [
   plan('viewings of one Film, newest first', "SELECT viewing_key,watched_date FROM personal_viewing WHERE film_id='film:s000100' ORDER BY watched_date DESC"),
   plan('history of one Film', "SELECT entry_kind,value FROM personal_fact_history WHERE film_id='film:s000100' ORDER BY event_id"),
   plan('coverage: open source observations by the Film external ids', "SELECT status,count(*) FROM personal_source_observation WHERE status IN ('pending','conflict') AND ext_key IN (SELECT ext_key FROM film_external_id WHERE film_id='film:s000100') GROUP BY status"),
+  plan('ever-listed predicate for one Film (current member or retention row)', "SELECT (EXISTS(SELECT 1 FROM watchlist_member_current WHERE film_id='film:s000100') OR EXISTS(SELECT 1 FROM film_retention WHERE film_id='film:s000100'))"),
   plan('consumed anti-join for a 200-Film candidate set (footer / Finds)', `SELECT c.id FROM (SELECT id FROM film WHERE id > 'film:s020000' ORDER BY id LIMIT 200) c WHERE NOT EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=c.id AND ((p.kind='watched' AND p.value=1) OR (p.kind='rating' AND p.value IS NOT NULL)))`),
 ];
 console.log('=== scenarios ===');

@@ -55,6 +55,8 @@ One writer per fact kind reads the stored fact and the floor of that `(film_id, 
 - source-specific proof rules stay with the writers that produce each observation (owner rating and watched mark; Diary: `watched:true` and a numeric rating only, never null or false; film page; export; scan), unchanged; absence from a scan is not an observation;
 - historical `rolled_back` entries (read-only legacy) and repeated occurrences of one observation are imported with their `occurrence` index so identity `(origin, kind, observation_id, occurrence)` makes re-import idempotent.
 
+**Effective state is materialized, not only computed.** Invariant: every floor row has a fact row for the same `(film_id, kind)` that is **not older** than it (`compare(fact, floor) ≥ 0`); a floor is ordering and provenance evidence, never the only place a value lives, so the read of decision 5 needs the fact row alone. Floor publication (the baseline conversion of existing floors and the contract of any future scan writer) therefore goes through this same writer with one exact exception to the equal-id no-op: the floor being published is the **incoming** observation and is decided against the **stored fact only**, because compared with an effective state that already contains it the retained equal-id rule would silently skip it. In one batch guarded by the fact `rev` and the floor observation id it (a) applies the observation to the fact (replace with history if greater, otherwise `unchanged` or `older`), and (b) upserts the floor row, keeping the scan id as provenance. A carry of an absent film's floor is the same call and is `unchanged` when already materialized, so absence from a scan loses nothing. A floor that names no attributable Film stays a `pending` source observation and its Film partial. The baseline manifest ships a **parity checker** (count of floor rows whose fact is missing or older; it must be zero before the Stage A flip). Floor-only, newer-than-fact, explicit-null, carry no-op and baseline-parity cases are harness S08 to S10.
+
 A concurrent writer or a moved floor refuses the batch by the guard, and the retry decides again on the new effective state (bounded, as today's five CAS attempts). The comparator is therefore the code that is proven today; the harness proves the storage and guard mechanics around it, including the floor-only and older-than-floor cases ([evidence §8](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md)).
 
 ### 4. Identity: `film.id` at write via ADR 0241, no second resolver
@@ -78,7 +80,7 @@ The cut points follow where today's code ends a batch **and** which guards ride 
 
 | Stage | Contents | Why a unit |
 | --- | --- | --- |
-| **A. Facts core** | links → lineage, fact records, floors, rating history, `ratings_view`, conflicts, the owner rating and watched writers, the Diary and baseline fact steps, the `scan_facts` and `retention` Watchlist effects (become no-ops, see 6.2), and the consumer predicates of decision 7 | the fact batch is the one proven atomic unit (record + view rows); readers must move with writers (no dual-read) |
+| **A. Facts core** | links → lineage, fact records, floors, rating history, `ratings_view`, conflicts, the owner rating and watched writers, the Diary and baseline fact steps, the `scan_facts` Watchlist effect (retires only after the S5a handoff, see 6.2; the Film-domain `retention` effect is untouched), and the consumer predicates of decision 7 | the fact batch is the one proven atomic unit (record + view rows); readers must move with writers (no dual-read) |
 | **B. Diary history, cursor and removal queue** | `diary/history.json`, `diary/state.json`, `removal-rating-lookups.json` | separate commits today, ordered history → facts → cursor, cursor last |
 | **C. Control and import documents** | diary-identity (reservation), rated candidates, chunk intent/receipt/candidates, manifest, run, executor, orchestration | the reservation guard reads these rows inside fact batches; terminal dispositions carry guards |
 
@@ -88,7 +90,8 @@ The cut points follow where today's code ends a batch **and** which guards ride 
 | --- | --- | --- | --- | --- | --- |
 | Owner rating and watched mark | stage marker; compat generation bump (6.3) | doc | rows | rows | rows |
 | Diary page: history merge → plan (`run.json`) → facts → identity and bridge → removal resolve → checkpoint → cursor | `fencedEnv` sync-epoch guard on every step; `effectGuard` reservation on the identity effect and the fact steps it owns; stage marker | all doc | facts rows; history, cursor, queue, identity, run doc | facts, history, cursor, queue rows; identity, run doc | all rows |
-| Watchlist `scan_facts`, `retention` | Watchlist ledger statements (unchanged) | doc facts | completes with its receipt and writes nothing (membership belongs to the Watchlist authority); the effect type retires with its Watchlist journal consumer | same | same |
+| Watchlist `scan_facts` | Watchlist ledger statements (unchanged); Personal fact batch guards | doc facts | unchanged until the S5a handoff: its fact writes keep their Personal authority (rows after A flips) because the Diary identity check needs `own.factKey` and the effect is drained before admission (`src/letterboxd-sync-watchlist.js:120`, `src/letterboxd-diary-identity.js:463`) | same | retires only when S5a (AIR-826) delivers LID-first Watchlist adoption that removes that prerequisite and the pre-admission `drainEffects(only: ['scan_facts'])`; proof is a drained, empty effect queue plus the absence of any reader of its writes |
+| Watchlist `retention` (rated-admission producer, ADR 0086 and 0173) | Film-domain `film_retention`, scan watermark and durable cursor (unchanged) | Film domain | Film domain, **not touched by any Personal stage** | same | same |
 | Watchlist `removal_enqueue` | membership and ledger statements; supersede commit | doc queue | doc queue | rows | rows |
 | Archive baseline per-item facts and links | `admissionGuards` (Film-domain operation history and owned-attempt deadline, relational already), stage marker | doc | rows (guards ported unchanged) | rows | rows |
 | Archive terminal disposition (receipt, candidate state, manifest, history guard) | marker, manifest assertion, operation-history guard (ADR 0222) | doc | doc (still its own batch) | doc | rows |
@@ -118,7 +121,7 @@ Personal contributes only the terms `consumed` and `coverage` below. **Every oth
 | Diagnostics freeze, `FilmAggregate`, Events removal rating | collapse unknown to unrated; aggregate three-valued but inert; removal rating confirmed half-star only | three-valued everywhere; removal rating unchanged | Events contract |
 | Taste profile, Admin, rewatch | no Worker taste-profile code reads Personal facts (grep of `src` at the pinned commit); Admin reads the archive evidence, not live facts; rewatch is Main «Пересмотр» and Similar | unchanged apart from the shared `consumed` definition | |
 
-**7.1 The Watchlist exclusion of Finds without a Personal watchlist fact.** `ratings_view.watchlist` and the legacy `watchlist` fact values are not an authority. Finds excludes a film that is **currently a member** (Watchlist authority) or that **has Watchlist history** (an add or remove row in the Watchlist change journal, an indexed read by film). A current `false` membership is never treated as historical evidence by itself. The legacy `watchlist: true | false` observations that predate the Watchlist D1 authority are **lineage**; the stage A baseline manifest counts the set that has no Watchlist journal row (`legacy_watchlist_only`). If that set is non-empty it is carried as lineage evidence **through the Watchlist domain's own writer under its own fence**, never into Personal, and Finds parity over the baseline fixture is a precondition of the Stage A flip. The count is measured by a read-only dry run; it is not known today.
+**7.1 The Watchlist exclusion of Finds without a Personal watchlist fact.** `ratings_view.watchlist` and the legacy `watchlist` fact values are not an authority, and the Watchlist change journal is **not** durable evidence: `pruneSnapshots` deletes old snapshot change, member and effect rows (`src/watchlist-d1.js`). Finds excludes a film that is **currently a member** (Watchlist authority) or that has a **`film_retention` row, of either value** (Film domain, ADR 0086 and 0173: an observed `watchlist` boolean with its state-start `observed_at`, ordered by the scan watermark; a `false` row means it was listed and removed). A film with neither is not excluded. Personal keeps no copy and no journal is scanned. The legacy `watchlist: true | false` observations are lineage. The Stage A baseline dry run (I3) measures the **gap set**: legacy watchlist facts with no `film_retention` row and no current membership (retention can be skipped, for instance while its writer is closed, ADR 0173). A non-empty gap set is carried **through the `film_retention` writer under its own ordering and watermark**, never into Personal, and Finds parity over the baseline fixture is a precondition of the Stage A flip. The size of the set is not known today. Fixtures: a film added and removed before the pruning window stays excluded after pruning; removal; a returning member; a late older `false` is stale; skipped retention (harness S23 to S25).
 
 ### 8. Rewatch and Diary viewings
 
@@ -126,7 +129,7 @@ Viewings are keyed rows. A Diary page upserts the viewings it read; **facts are 
 
 ### 9. R2 and retirement
 
-R2 holds only immutable raw evidence and justified idempotency artifacts. Decisions: **keep** the raw archive evidence and the frozen `verified-films.json`; **keep with a stated retention rule** (a delivery obligation, none exists today) the owner-action receipts under `admin/actions/letterboxd_*`; **retire** the import registry, the slot Event patches that duplicate a rating, `enrichment/films/*/actual.json` reads and the remaining R2 fallbacks once Stage C proves no reader. No new scheduler, queue, mirror or compatibility reader. Retired at the exit of the stage that replaces them: the `ratings_document` Personal keys, `ratings_view`, migration 0055's index, `links.json` as an index, `conflicts.json` (write-only), `ratings/migration.json` (dead), the `applyFilmsListScan` writer (no production caller; existing floors migrate as data and the scan-replacement carry of decision 2 is the contract of any future scan writer), `listDocuments` (test-only), schema v1 `actual_rating`, `ratings-seed.js`, the `scan_facts` and `retention` effect types, and the compat generation bump (6.3).
+R2 holds only immutable raw evidence and justified idempotency artifacts. Decisions: **keep** the raw archive evidence and the frozen `verified-films.json`; **keep with a stated retention rule** (a delivery obligation, none exists today) the owner-action receipts under `admin/actions/letterboxd_*`; **retire** the import registry, the slot Event patches that duplicate a rating, `enrichment/films/*/actual.json` reads and the remaining R2 fallbacks once Stage C proves no reader. No new scheduler, queue, mirror or compatibility reader. Retired at the exit of the stage that replaces them: the `ratings_document` Personal keys, `ratings_view`, migration 0055's index, `links.json` as an index, `conflicts.json` (write-only), `ratings/migration.json` (dead), the `applyFilmsListScan` writer (no production caller; existing floors migrate as data and the scan-replacement carry of decision 2 is the contract of any future scan writer), `listDocuments` (test-only), schema v1 `actual_rating`, `ratings-seed.js`, the `scan_facts` effect type (only after the S5a handoff and drain of 6.2; the Film-domain `retention` effect and `film_retention` are not retired by this ADR), and the compat generation bump (6.3).
 
 ### 10. Terminal disposition, replay and attempt accounting
 
@@ -141,7 +144,7 @@ Attempt budgets are **unchanged** and are not re-derived from upstream answers: 
 
 Baseline conversion walks stable source identities (fact keys, links aliases, import observation ids), collapses aliases of one Film **without losing** a source, invents no identity, and consumes ADR 0241 S9/S10 outcomes for identity. The manifest accounts for every input: **input = attributed + duplicate + pending/conflict + excluded (with reason)**; an incomplete or inconsistent manifest fails closed.
 
-- **Duplicate versus conflicting same-source history.** The same `(source_key, kind, observation_id)` is a **duplicate** and collapses (counted, never lost). The same source key and instant with a different value is a **conflict** (never read; the Film's coverage becomes `conflict`). History entries keep the repeated-occurrence identity of decision 3.
+- **Duplicate versus conflicting same-source history.** The same `(source_key, kind, observation_id)` is a **duplicate** and collapses (counted, never lost). Distinct observation ids are **not** a conflict merely because the source key and instant match: the comparator orders them, so a Diary correction read later (greater `ingestedAt`, same watched date), a changed rating, or a same-date re-entry are valid observations that follow decision 3 (fact and history change, coverage stays `complete`). A **conflict** is contradictory values for **one immutable source record** (the same source, source reference, fact kind and observed time) with no distinguishing read time to order them (for example one archive row carrying two values, or Diary rows without `ingestedAt`): both are held as `conflict`, the conflicting value never reaches the writer, no winner is guessed, and the Film's coverage becomes `conflict`. The classification is by rule, not by hand label (harness S20). History entries keep the repeated-occurrence identity of decision 3.
 - **Immutable provenance versus ownership.** History content, `event_id` and `origin_film_id` never change; only the holder `film_id` changes, and only together with a `personal_reassignment_item` ledger row naming the event, the from and to Films (enforced in the schema, harness S17). A reassignment moves facts, floors, history holders, viewings, lineage, source observations and corrections, and records every displaced row and the moved fact's `rev`.
 - **Split** restores exactly the ledger's items and **respects post-merge writes**: a later write of the surviving Film is kept, the other Film's displaced rows return, and a post-merge write whose source identity belongs to the moved Film **fails closed** (`needs_owner`) rather than being guessed (harness S18, S19).
 - Unattributed rows stay `pending`; a Film with a pending observation is `partial`, not new. S9/S10 reduce that population; they are **not** a hard prerequisite of a flip (a pending row is a legal accounted state), but the owner chooses whether to wait for them when the measured pending set is material.
@@ -157,7 +160,8 @@ AIR-826/827/828 are S5a, S5b and S5c of ADR 0241 (LID-first adoption of Watchlis
 | [0023](0023-letterboxd-user-facts.md) | **Retain** decisions 1 to 7 (semantics, comparator, history, `effectiveOn`, three states); **amend** the storage clauses | the document-per-film record and alias-key storage are superseded by the relational model |
 | [0024](0024-letterboxd-scan-summary.md), [0067](0067-diary-recent-window.md) | **Retain** | 0024: a complete scan is one summary and the effective state is the greater of the record and the summary (the floor), absent films are carried; 0067: tie-break, recent window, same-day rules; only history storage moves (Stage B) |
 | [0084](0084-d1-authoritative-ratings.md), [0162](0162-d1-only-authority-retire-rollback-toolchain.md) | **Retain** the marker and fence principle and the no-R2-rollback rule; **supersede in part** the whole-document store | the old generation is kept for its consumers until their exits (6.3) |
-| [0186](0186-letterboxd-sync-and-independent-watchlist-authority.md) | **Retain** | membership stays outside Personal; the `scan_facts` and `retention` effects stop writing Personal facts |
+| [0186](0186-letterboxd-sync-and-independent-watchlist-authority.md) | **Retain** | membership stays outside Personal; `scan_facts` keeps writing Personal facts until the S5a handoff of 6.2, then retires |
+| [0086](0086-durable-watchlist-film-retention.md), [0173](0173-watchlist-retention-observed-at-is-state-start.md) | **Retain** unchanged | `film_retention` is the Film-domain evidence of ever-listed (7.1); no Personal stage writes or retires it |
 | [0207](0207-letterboxd-admissions-coordinated-in-d1-only.md), [0222](0222-letterboxd-import-coordination-documents-in-d1.md), [0227](0227-commit-time-compatibility-fence-for-identity-evidence-writers.md) | **Retain** atomic terminal disposition, history assertion, guards and the cutover template; **amend** the documents-in-D1 storage | candidates and chunk state become rows (Stage C) |
 | [0216](0216-canonical-film-lifecycle-and-unified-read-contract.md) | **Retain** decision 5; its Personal section becomes the production read | the inert seam is activated by Stage A |
 | [0221](0221-shared-letterboxd-check-state-in-one-document.md) | **Retain** reservation ownership; **amend** the single-document storage | rows with a direct reservation predicate |
@@ -171,10 +175,12 @@ Independently deliverable **inert** work (no activation, no data write, no schem
 
 - **I1** schema, retained comparator module, fact writer and typed reader, dormant, with the fixtures of the scenario matrix;
 - **I2** consumer predicate changes and the typed three-valued API, dormant behind the stage marker routing (no dual-read: a consumer reads the one authority the marker names);
-- **I3** baseline dry run: a read-only, manifest-bound tool over stored documents and Film-domain claims, producing the accounting of decision 11 and the `legacy_watchlist_only` count; it needs no admission stage and no S9/S10;
+- **I3** baseline dry run: a read-only, manifest-bound tool over stored documents and Film-domain claims, producing the accounting of decision 11, the floor parity count of decision 3 and the retention gap set of 7.1; it needs no admission stage and no S9/S10;
 - **I4** Diary viewings and history writer (Stage B), dormant;
-- **I5** control-state tables, the ported guard shapes and the slice fence on the legacy writers (Stage C);
-- **I6** per-consumer exits of the legacy generation (6.3).
+- **I5a** the shared guard prerequisite: the ported guard shapes (reservation, `admissionGuards`, sync-epoch, executor fence) in the new batch builder, the slice fence on the legacy writers, and the schema readiness of Stage B and C rows that the guards read. It is a **prerequisite of Stage A activation**, because a Stage A fact batch must carry every guard today's batch carries;
+- **I5b** control-state tables of Stage C (diary-identity reservation, candidates, chunk state);
+- **I6a** the consumer exits needed **before Stage A**: the claim planner predicate (reads lineage and Film claims, not the `ratings_view` `fact_key` index) and the aggregate read from Personal rows;
+- **I6b** the exits needed **before the compat bump retires**: status and combined-fence expressions, the ZIP preview fence, and operator tools (6.3).
 
 **Owner-gated operations** (each its own approval; none is authorized by this ADR): **G1** schema apply; **G2** create-only baseline import from a frozen inventory; **G3** delta catch-up, old-writer drain, exact parity and the atomic flip, per stage; **G4** natural acceptance of each writer on the new authority; **G5** retirement of the stage's old readers, adapters and documents.
 
@@ -183,27 +189,32 @@ flowchart TD
   I1[I1 schema, comparator, fact writer, reader: inert] --> I2[I2 consumers and API behind marker routing: inert]
   I1 --> I3[I3 baseline dry run, read-only]
   I1 --> I4[I4 Diary viewings and history writer: inert]
-  I1 --> I5[I5 control tables, ported guards, slice fence: inert]
-  I1 --> I6[I6 consumer exits of the legacy generation: inert]
+  I1 --> I5a[I5a shared guards, slice fence, B and C schema readiness: inert]
+  I1 --> I5b[I5b Stage C control tables: inert]
+  I1 --> I6a[I6a claim planner and aggregate exits: inert]
+  I1 --> I6b[I6b status, ZIP fence, operator exits: inert]
   I2 --> GA
   I3 --> GA
-  I6 --> GA
+  I6a --> GA
+  I5a --> GA
   S5[ADR 0241 S5a/S5b/S5c: film.id at write per source] --> GA
   GA[Stage A activation: G1 apply, G2 import, G3 catch-up and flip] --> NA[G4 natural acceptance]
-  NA --> RA[G5 retire A: view, links index, conflicts, scan effects]
+  NA --> RA[G5 retire A: view, links index, conflicts, scan_facts after S5a]
   GA --> GB[Stage B activation: G2, G3]
   I4 --> GB
   GB --> NB[G4] --> RB[G5 retire B: history and queue documents]
   GA --> GC[Stage C activation: G2, G3]
-  I5 --> GC
+  I5b --> GC
+  I5a --> GC
   S6[ADR 0241 S6: inferred candidates] --> GC
   GC --> NC[G4] --> RC[G5 retire C: documents, R2 readers, receipt rule]
   RA --> Z[Retire ratings_document Personal keys and the compat bump]
   RB --> Z
   RC --> Z
+  I6b --> Z
 ```
 
-Real prerequisites: Stage A activation needs the S5 adoption of each source it serves (a writer without `film.id` at write is not activated) and the consumer exits I6; Stage B and C need Stage A's marker but not each other; S9 and S10 improve the pending population and are not gates. Every stage ends in natural acceptance and then retirement with an explicit exit for each bounded adapter, old reader and the compat bump; Search, Predictions and Enrichment gain no new prerequisite.
+Real prerequisites: Stage A activation needs the S5 adoption of each source it serves (a writer without `film.id` at write is not activated), the guard prerequisite I5a and the consumer exits I6a; the compat bump retires only after I6b and the three retirements; Stage B and C need Stage A's marker but not each other; S9 and S10 improve the pending population and are not gates. Every stage ends in natural acceptance and then retirement with an explicit exit for each bounded adapter, old reader and the compat bump; Search, Predictions and Enrichment gain no new prerequisite.
 
 ## Alternatives considered
 
@@ -220,7 +231,7 @@ Real prerequisites: Stage A activation needs the S5 adoption of each source it s
 
 - Per-Film reads and writes become indexed and independent; the overlay ceiling and the unrelated-outage coupling (Finds, queue rebuild) disappear; the shared-row serialization disappears **once the compat generation bump retires**, not before.
 - New complexity: staged cutovers with their own parity, fence and retirement; a baseline accounting identity; a slice fence on legacy writers; consumer changes visible to the owner (decision 7).
-- Risks: unmeasured production cardinalities and D1 batch limits; the `legacy_watchlist_only` set; D1 batch statement bounds for a chunked disposition.
+- Risks: unmeasured production cardinalities and D1 batch limits; the retention gap set of 7.1; D1 batch statement bounds for a chunked disposition.
 - Compatibility: ADR 0245 U1 and X4 unchanged; the Film Page API gains explicit three-valued fields and coverage.
 
 ## Recovery and migration boundary
@@ -231,8 +242,8 @@ Before a stage's marker flips it is reversible (create-only import, rollback flo
 
 - **Original decision:** not decided; concept direction [Trello 6b14800c33574ec027bab5d2](https://trello.com/c/cBHFpMrP#comment-6b14800c33574ec027bab5d2).
 - **Implementation:** none.
-- **Dated verification:** [AIR-829 inventory and offline feasibility, 2026-12-05](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md). **Run for this change:** the synthetic harness (22 scenarios PASS, per-Film reads indexed; Node 22); the repository documentation checks (documentation governance, timeless documentation, migration index docs); the pre-push full suite (39 self-contained files, docs-only change, no code edited); GitHub-rendered Mermaid QA on the exact HEAD (recorded in the PR). **Not run, planned:** consumer fixtures of decision 7, stage parity and drain tests, concurrent-writer tests on separate connections, D1 batch-limit measurement, read-only production cardinality counts. The harness proves the relational mechanics around the retained comparator; it does not prove production sizes, D1 limits or consumer behavior.
-- **Uncertainty:** live marker values, sizes and counts; the `legacy_watchlist_only` set; AIR-749 rows L4, L5, L8 undefined in the audit; files not read (`upstream-cooldown.js`, `watchlist-membership.js`, `watchlist-cutover.js`, `identity-work.js` beyond routing, the rated-admission domain module); whether any producer of the films-list scan exists outside the repository.
+- **Dated verification:** [AIR-829 inventory and offline feasibility, 2026-12-05](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md). **Run for this change:** the synthetic harness (25 scenarios PASS, per-Film reads indexed; Node 22); the repository documentation checks (documentation governance, timeless documentation, migration index docs); the pre-push full suite (39 self-contained files, docs-only change, no code edited); GitHub-rendered Mermaid QA on the exact HEAD (recorded in the PR). **Not run, planned:** consumer fixtures of decision 7, stage parity and drain tests, concurrent-writer tests on separate connections, D1 batch-limit measurement, read-only production cardinality counts. The harness proves the relational mechanics around the retained comparator; it does not prove production sizes, D1 limits or consumer behavior.
+- **Uncertainty:** live marker values, sizes and counts; the retention gap set of 7.1; AIR-749 rows L4, L5, L8 undefined in the audit; files not read (`upstream-cooldown.js`, `watchlist-membership.js`, `watchlist-cutover.js`, `identity-work.js` beyond routing, the rated-admission domain module); whether any producer of the films-list scan exists outside the repository.
 
 ## Follow-ups
 
