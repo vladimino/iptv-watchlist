@@ -145,7 +145,7 @@ async function racedStop(setSql){
 }
 // authority held after the claim: the route refuses the write; it is not retried, not read back and never reported as a stop
 {
- const out=await stopRun({stopBatch:()=>'ok',limitCalls:1300,onInvocation:(world,log)=>{log.armEnd=true;const r=sqlite(world.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");assert.equal(r.status,0,String(r.stderr));}});
+ const out=await stopRun({stopBatch:()=>'ok',limitCalls:1400,onInvocation:(world,log)=>{log.armEnd=true;const r=sqlite(world.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");assert.equal(r.status,0,String(r.stderr));}});
  assert.ok(['dormant'].includes(out.result.state),JSON.stringify(out.result));
  assert.equal(out.log.stopWrites,0,'no stop write reaches the database through a closed route');
  assert.equal(out.log.reads,1,'only the finalizer\'s verifying read: the refused write is neither read back nor retried (either would add a second read)');
@@ -215,22 +215,22 @@ const abortedStep=(world,{heal=false}={})=>({log:[],do:async function(name,fn){
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const step=abortedStep(world);
- const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},step,{hold:false,limitCalls:1300}));
+ const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},step,{hold:false,limitCalls:1400}));
  assert.equal(step.log[0].state,'stopped');
  assert.equal(result.state,'dormant',JSON.stringify(result));
  assert.deepEqual(result.observed,{stoppedBy:'producer_budget_infeasible'});
  assert.equal(chainRow(world).stopped_by,'producer_budget_infeasible');
 }
 {
- // (d) the callback handed the chain over (a successor epoch exists) and the acknowledgement was lost: the body is not the owner any more and writes nothing
+ // (d) the callback handed the chain over (a successor epoch exists) and the acknowledgement was lost: the body is not the owner any more and writes nothing; since ADR 0238 2.5 it ensures the SAME successor id (attach only)
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  world.env.PRODUCER_WORKFLOW={create:async({id,params})=>{world.created.push({id,params});}};
  const step=abortedStep(world);
  const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},step,{hold:false}));
  assert.equal(step.log[0].state,'handoff');
- assert.deepEqual(result,{state:'not_owner'},JSON.stringify(result));
- assert.equal(chainRow(world).owner_epoch,2);assert.equal(world.created.length,1,'no duplicate hand-off or create');
+ assert.deepEqual(result,{state:'handoff',epoch:2},JSON.stringify(result));
+ assert.equal(chainRow(world).owner_epoch,2);assert.equal(Number(rows(world.file,'SELECT handoff_count FROM canonical_producer_chain')[0].handoff_count),1,'no second hand-off');assert.equal(new Set(world.created.map(item=>item.id)).size,1,'only the one deterministic successor id');
 }
 
 // Bounded spend of the whole terminal path (explicit readbacks versus the internal reads of the stop itself), measured on the stop paths of an entered epoch.

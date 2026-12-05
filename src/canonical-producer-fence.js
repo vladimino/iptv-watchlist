@@ -125,6 +125,8 @@ export const CHAIN_COST={
  replay:50,
  stop:30,
  read:10,
+ // ADR 0238 2.5: one revalidation of the successor before a retried create (chain read, published read, marker read); measured 7 calls / 7 statements.
+ revalidate:10,
  createPlatformCalls:3,
 };
 // ADR 0238 2.3 counts. `PRODUCER_STEP_RETRY_LIMIT` is the platform step retry limit of the `work` step and is configured explicitly in the generated entrypoint (build.mjs; a test
@@ -142,10 +144,10 @@ export const REPLAY_READS=1;
 export const FINALIZER_READS=2;
 export const FINALIZERS=1;
 export const CREATE_TRIES=CHAIN_CREATE_ATTEMPTS;
-// R_end = entry + (REPLAY_MAX + FINALIZERS) x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
+// R_end = entry + (REPLAY_MAX + FINALIZERS) x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_revalidate + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
 export function endReserve(){
  const c=CHAIN_COST;
- const d1=c.entry+(REPLAY_MAX+FINALIZERS)*c.replay+STOP_TRIES*c.stop+READBACK_MAX*c.read;
+ const d1=c.entry+(REPLAY_MAX+FINALIZERS)*c.replay+STOP_TRIES*c.stop+READBACK_MAX*c.read+CREATE_TRIES*c.revalidate;
  return Object.freeze({calls:d1+CREATE_TRIES*c.createPlatformCalls,statements:d1});
 }
 export const CHAIN_END_RESERVE=endReserve();
