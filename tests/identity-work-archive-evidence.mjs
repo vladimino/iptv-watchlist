@@ -7,6 +7,7 @@ import {archiveEvidenceDisposition, evidenceBeforeFilter} from '../src/domain/id
 import {admissionProof, candidateRows, filterRows, pageCandidateRows} from '../src/domain/identity-work-inventory.js';
 import {CODE_MAX_CHARS, GROUP_CODES, LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, evidenceCandidatePage, groupQueryEstimate, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
 import {d1Standin} from './d1-standin.mjs';
+import {d1Shape} from './get-write-audit-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 const SHA = 'a'.repeat(64);
@@ -510,6 +511,23 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  const stored = verdictFromRead(escapedRead, {code: CODE, admission: {filmId: escaped, tmdb: '42'}});
  assert.equal(stored.film.filmId, escaped);
  assert.equal(stored.film.proof, 'film_rated_admission');
+}
+// GET side-effect audit of the reader: every statement it sends is a read by the audit's own classifier, and it only touches the four tables of the evidence ledger and the Film identity.
+{
+ const sent = [];
+ const audited = {DB: d1Standin(small.target, {maxBinds: 100, onQuery: async text => {sent.push(text);}})};
+ const auditedCodes = small.codes.slice(0, 120);
+ const auditedRows = candidateRows(verifiedDoc(auditedCodes), SHA, {nowMs: Date.parse(AT), admissions: admissionsOf(small.codes, small.adm), isRetryable: () => false});
+ assert.equal((await readArchiveEvidence(audited, SHA, {codes: auditedCodes, filmIds: small.adm.slice(0, 120)})).status, 'read');
+ assert.equal((await evidenceCandidatePage(audited, SHA, {rows: auditedRows, admissions: admissionsOf(small.codes, small.adm), query: {disposition: null, includeResolved: true, q: null}, room: 100})).status, 'ok');
+ assert.equal(sent.length > 10, true);
+ const tables = new Set();
+ for (const text of sent) {
+  assert.equal(d1Shape(text), null, 'not a read: ' + text.slice(0, 80));
+  assert.doesNotMatch(text, /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|VACUUM|ATTACH)\b/i);
+  for (const match of text.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/gi)) tables.add(match[1]);
+ }
+ for (const table of tables) assert.equal(['film_identity_evidence', 'film_redirect', 'film', 'film_external_id', 'json_each', 'seed', 'chain'].includes(table), true, 'unexpected table ' + table);
 }
 assert.equal(GROUP_CODES, LIST_CHUNK);
 assert.equal(LIST_CHUNK, 50);
