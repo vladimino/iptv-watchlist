@@ -2,7 +2,7 @@
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
-import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError} from './canonical-producer-driver.js';
+import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure} from './canonical-producer-driver.js';
 import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
@@ -569,7 +569,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const full=entered&&!finalizer;
   const tries=full?STOP_TRIES:REPLAY_TRIES,maxReads=full?READBACK_MAX:finalizer?FINALIZER_READS:REPLAY_READS;
   let reads=0;
-  const read=async()=>{if(reads>=maxReads)return undefined;reads++;try{return await readChain(scoped,P);}catch{return undefined;}};
+  const read=async()=>{if(reads>=maxReads)return undefined;reads++;try{return await readChain(scoped,P);}catch(error){diagnoseFailure(error,{phase:'stop',recorder:cause});return undefined;}};
   const observeRow=async known=>{let row=known;if(row===undefined)row=await read();while(row===undefined&&reads<maxReads)row=await read();return row;};
   const unverified={state:'dormant',code:'producer_stop_unverified'};
   const refresh=row=>{fence.revision=Number(row.revision);fence.inputGeneration=Number(row.input_generation);};
@@ -586,7 +586,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}
    // A definite pre-write refusal (the route or the authority refused before any batch, or a batch rolled back as classified by `commit`) proves nothing was written and retrying cannot help: no retry, no readback.
    // An uncertain answer (a transport error, which may follow a committed batch) and a lost revision CAS are always read back.
-   catch(error){if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
+   catch(error){diagnoseFailure(error,{phase:'stop',recorder:cause});if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
    if(wrote?.state==='skipped')return unverified;
    // A write that answered `stopped` already returns the chain read after its commit: that IS the readback. Any other answer (a thrown error with a possibly lost reply) is read back here.
    const row=await observeRow(wrote?.state==='stopped'?(wrote.chain??null):undefined);
@@ -735,6 +735,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // reserve. A scope that never ran has `n: 0` and `maxMs: null`, so "not observed" is never read as "fast". The gap is the longest time between acknowledged renewing writes INCLUDING the tail from the last one to
  // the end of this execution (a late epoch without a second acknowledged renewal is therefore seen). Unscoped: the rebase read and write and the end paths (stop, hand-off), which are reserved separately.
  const lease={boundaryRenewals:0,renewFailed:0,renewLatencyMaxMs:0};
+ // ADR 0238 2.7: ONE first-cause recorder per work execution, shared with the driver (`params.cause`). The first failure of the execution is the first cause; a later failure (stop, readback, completion) is a bounded follow-up that names the original.
+ const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
  const scopes=Object.fromEntries(Object.keys(LEASE_SCOPES).map(kind=>[kind,{n:0,failed:0,maxMs:0,over:0}]));
  const noteScope=(kind,ms,ok)=>{
   const entry=scopes[kind];
@@ -834,7 +836,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const passParams={
    runId:snap.label,sourceGeneration:snap.label,at,films:snap.films,departed:snap.departed,
    persons:snap.persons,credits:snap.credits,personRows:snap.personRows,
-   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,phaseDeadlineAt:attemptDeadline-PRODUCER_ATTEMPT_PHASE_FLOOR_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
+   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,cause,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,phaseDeadlineAt:attemptDeadline-PRODUCER_ATTEMPT_PHASE_FLOOR_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
    prerequisites:async()=>({}),generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
   };
   {const gate=await boundary(scoped,'plan_params');if(gate)return gate;}
@@ -844,6 +846,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const reconciled=()=>{totals.progressed=true;};
   try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped),scope);}
   catch(error){
+   diagnoseFailure(error,{phase:'receipt',recorder:cause});
    const code=error?.code||'receipt_state_conflict';
    return stopWithReadback(scoped,code);
   }
@@ -868,6 +871,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    {const gate=await boundary(scoped,'complete_read');if(gate)return gate;}
    try{await scope('complete_chain',()=>completeChain(scoped,{fence,revision:fence.revision,at:nowIso()}));}
    catch(error){
+    diagnoseFailure(error,{phase:'complete',recorder:cause});
     const code=error?.code||'producer_not_owner';
     return {...(await stopWithReadback(scoped,code)),pass};
    }
@@ -901,8 +905,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
  let outcome;
  try{
-  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
- }catch(error){outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+ }catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
  const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
  leaseSummary(result);
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});

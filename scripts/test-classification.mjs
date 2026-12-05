@@ -386,6 +386,9 @@ export const FILES={
  "canonical-producer-lease-boundary.mjs": {
   "suite": "core"
  },
+ "canonical-producer-first-cause.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },

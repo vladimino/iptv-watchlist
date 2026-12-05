@@ -72,12 +72,35 @@ const applyOptionsOf=params=>({...(plain(params.applyOptions)?params.applyOption
 const DIAG_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','AbortError','TimeoutError']);
 const DIAG_D1=['D1_ERROR','D1_RESET_DO','D1_DUMP_ERROR','D1_TYPE_ERROR','D1_COLUMN_NOTFOUND'];
 const DIAG_KINDS=new Set(['film_facts',PERSON_MUTATION_OPERATION]);
-export function diagnoseFailure(error,{phase,kind,passNo}={}){
+// ADR 0238 2.7 (slice 7): the per-execution FIRST-CAUSE recorder. The Workflow creates one per work execution (`epoch`, the deterministic `instance` id of the accepted instance form) and hands it down as
+// `params.cause`. The first failure of the execution is emitted with `first: true`; later failures (a stop, readback or replay that fails after it) are emitted with `first: false` and the ORIGINAL `firstMapped`
+// and `firstPhase`, never replacing it, at most MAX_CAUSE_LINES lines in all. A unit failure is only ever a first cause (`followup: false`). Without a recorder the line is exactly the one of slice 1.
+const DIAG_PHASES=new Set(['plan','slice','receipt','pass','unit','step','stop','complete']);
+const INSTANCE_FORM=/^pw_[0-9a-f]{8}_[0-9]{1,9}$/;
+export const MAX_CAUSE_LINES=4;
+export function createCauseRecorder({epoch,instance}={}){
+ return {epoch:Number.isInteger(epoch)&&epoch>=0&&epoch<=1e9?epoch:null,instance:typeof instance==='string'&&INSTANCE_FORM.test(instance)?instance:null,first:null,lines:0};
+}
+export function diagnoseFailure(error,{phase,kind,passNo,recorder,followup=true}={}){
  try{
-  const name=DIAG_NAMES.has(error?.name)?error.name:'other';
-  const text=typeof error?.message==='string'?error.message:'';
+  const rec=recorder!==null&&typeof recorder==='object'&&'lines' in recorder&&'first' in recorder?recorder:null;
+  let first=true;
+  if(rec&&rec.first!==null){
+   if(followup===false||rec.lines>=MAX_CAUSE_LINES)return;
+   first=false;
+  }
+  // The store wraps a raw failure in a classified error and keeps the raw one as `cause` (`failed(code, cause)`): the name and the D1 category come from the innermost raw error (at most three links), the
+  // mapped code from the error the caller classifies. Only allowlisted values are ever copied.
+  let raw=error;
+  for(let depth=0;depth<3&&raw!==null&&typeof raw==='object'&&raw.cause!==null&&typeof raw.cause==='object';depth++)raw=raw.cause;
+  const name=DIAG_NAMES.has(raw?.name)?raw.name:DIAG_NAMES.has(error?.name)?error.name:'other';
+  const text=[raw,error].map(item=>typeof item?.message==='string'?item.message:'').join(' ');
   const d1=DIAG_D1.find(token=>text.includes(token));
-  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:['plan','slice','receipt','pass'].includes(phase)?phase:'pass',name,...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped:codeOf(error)}));
+  const at=DIAG_PHASES.has(phase)?phase:'pass';
+  const mapped=codeOf(error);
+  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:at,name,...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped,
+   ...(rec?{...(rec.epoch!==null?{epoch:rec.epoch}:{}),...(rec.instance!==null?{instance:rec.instance}:{}),first,...(first?{}:{firstMapped:rec.first.mapped,firstPhase:rec.first.phase})}:{})}));
+  if(rec){rec.lines++;if(first)rec.first={mapped,phase:at};}
  }catch{/* a diagnostic is never part of the pass */}
 }
 const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra});
@@ -383,6 +406,8 @@ async function runSlices(env,ctx){
      pending.last=unit;index++;inSlice++;continue;
     }
     const step=strikeStep(folded,{type:'unit_failed',unit:{...unit,digest:entry.unitDigest},error:verdict.error});
+    // ADR 0238 2.7: the unit failure that ends the pass (a stop) or the step (a strike) is the first cause where it is still known: the raw error of a throw, or the classified code. Never for a unit that is only recorded.
+    if(step.action==='stop'||step.action==='strike')diagnoseFailure(verdict.error,{phase:'unit',kind:entry.kind,passNo:run?.pass_no,recorder:params.cause,followup:false});
     if(step.action==='stop'){await flush();return await stop(step.run.stopped_by);}
     if(step.action==='unit_done'){folded={...folded,...step.run};const settle=await obsolete(unit,entry,'kept');if(settle)await attach(settle);pending.counts.kept++;pending.last=unit;index++;inSlice++;continue;}
     if(step.action==='strike'){
@@ -425,7 +450,7 @@ async function runSlices(env,ctx){
    if(typeof params.beforePassComplete==='function'){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
-    catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no});return await stop(codeOf(error)||'receipt_state_conflict');}
+    catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no,recorder:params.cause});return await stop(codeOf(error)||'receipt_state_conflict');}
     if(gate&&gate.stop===true)return await stop(gate.code||'receipt_state_conflict');
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
     if(gate&&gate.yield===true)return {...base(),state:'partial',reason:gate.deadline===true?'deadline':'budget',supersededEarlier:sweep.superseded};
@@ -442,7 +467,7 @@ async function runSlices(env,ctx){
   return {...base(),state:'complete'};
  }catch(error){
   // A failure of a unit step (a prerequisite read, a malformed answer) keeps the durable prefix of the slice; a failed slice commit is never retried here (nothing from it was acknowledged).
-  diagnoseFailure(error,{phase:commitFailed?'slice':'pass',kind:failureKind,passNo:run?.pass_no});
+  diagnoseFailure(error,{phase:commitFailed?'slice':'pass',kind:failureKind,passNo:run?.pass_no,recorder:params.cause});
   if(!commitFailed)await flush().catch(()=>{});
   return await stop(codeOf(error));
  }
@@ -474,7 +499,7 @@ export async function runEpgProducerPass(env,params={}){
   if(late())return {state:'partial',reason:'deadline'};
   return await runSlices(env,{params,origin:'epg',sourceGeneration:params.sourceGeneration,event,at:params.at,entries:plan.entries,byKey:plan.byKey,run:opened.run,startIndex:opened.startIndex,absent:plan.absent,
    prerequisites:params.prerequisites,appliers:applierOf(params),applyOptions:applyOptionsOf(params)});
- }catch(error){diagnoseFailure(error,{phase:'plan'});return errorResult(error);}
+ }catch(error){diagnoseFailure(error,{phase:'plan',recorder:params.cause});return errorResult(error);}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
