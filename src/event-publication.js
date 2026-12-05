@@ -237,8 +237,12 @@ export function eventObjectKey(event){
  return legacyEventKey(event);
 }
 export function discoveryHourKey(event){
- const match=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(String(event?.id||''));
- return match?match[1]:null;
+ const id=String(event?.id||'');
+ const hour=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(id);
+ if(hour)return hour[1];
+ // A work-episode start (`discovery-work-<generation>-<UTC second>`) follows the same hour-interval admission as the reports of its hour.
+ const work=/^discovery-work-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})\d{4}Z$/.exec(id);
+ return work?work[1]:null;
 }
 export function discoveryNewMode(env,event){
  const hour=discoveryHourKey(event);
