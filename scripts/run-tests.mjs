@@ -255,6 +255,7 @@ export const CORE_WEIGHTS={
  'cron-schedule-simulation.mjs':2,
  'discovery-bounded-fence.mjs':2,
  'discovery-events.mjs':2,
+ 'discovery-events-d1.mjs':1,
  'discovery-fast-recovery.mjs':2,
  'discovery-busy-live-lease.mjs':2,
  'discovery-fence-collision.mjs':2,
