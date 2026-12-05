@@ -1248,6 +1248,9 @@ export const FILES={
  "film-admission-unified.mjs": {
   "suite": "core"
  },
+ "identity-evidence-typed.mjs": {
+  "suite": "core"
+ },
  "film-availability.mjs": {
   "suite": "core"
  },

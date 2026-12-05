@@ -22,11 +22,13 @@ const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND su
 // is not used: the CLOSURE walk answers instead. It grows the in-force keys one settled row at a time, scans the proposition at each
 // step and is superlinear (cubic on a chain), but it is correct for any order, and a row that never settles (a cycle) makes the
 // reduction `identity_evidence_unresolved`. Costs, measured: docs/evidence/film-person/air-624-claim-ledger-veto-cost-2026-12-02.md.
-const REDUCTION=`WITH RECURSIVE
+// AIR-823 (S3): the SAME reduction, parameterized by the proposition it reduces (a SQL condition with its own binds), so the typed evidence reader judges withdrawals, supersession and cycles with this code and not a second evaluator. The text for
+// the same_work proposition is byte-identical to before.
+export function ledgerReduction(proposition){return `WITH RECURSIVE
 base AS (
  SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
  FROM film_identity_evidence
- WHERE ${PROPOSITION}
+ WHERE ${proposition}
  AND NOT EXISTS (SELECT 1 FROM film_identity_evidence sup WHERE sup.supersedes_key=film_identity_evidence.evidence_key)
 ),
 ord AS (SELECT evidence_key,row_number() OVER (ORDER BY seq DESC) AS rn FROM base),
@@ -99,7 +101,8 @@ live AS (
  WHERE base.scope_evidence_key IS NULL
  AND instr(settled.keys,'/'||base.evidence_key||'/')>0
 )
-`;
+`;}
+const REDUCTION=ledgerReduction(PROPOSITION);
 
 export function claimLedgerReasonSql(){
  return REDUCTION+`SELECT CASE
