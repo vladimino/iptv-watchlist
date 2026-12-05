@@ -20,6 +20,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [MCP connection and read-only smoke](mcp-connectivity.md)
 - [Prediction Scheduled Tasks and safe diagnostics](prediction-operations.md)
 - [Prediction incident response: RCA, controlled diagnostic experiments and staged recovery](prediction-incident-response.md)
+- [Predictions cutover closure and catch-up (ADR 0245 P18 mechanism; **not executable until P11**, no production step authorized)](prediction-cutover-closure.md)
 - [Prediction auxiliary state in D1: checkpoint and outbox recovery and the AIR-554 handoff (D1 authority since 24 Nov 2026; the cutover procedure is **historical and non-executable** since the AIR-591 retirement)](prediction-aux-state-cutover.md)
 - [Ratings projection fact-key index, migration 0055: prerequisites, window, readback and forward-only rollback (applied 28 Nov 2026)](ratings-view-fact-key-index-0055-apply.md)
 - [Canonical Person inert schema, migration 0058: prerequisites, operator, readback, validation and forward-only rollback (applied to production on 5 Dec 2026, see the dated evidence; its operator is dormant and refuses a second apply)](canonical-person-0058-apply.md)
