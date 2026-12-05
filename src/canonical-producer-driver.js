@@ -64,6 +64,21 @@ const applierOf=params=>({film:applyEpgUnits,person:applyEpgPersonUnits,dictiona
 const applyOptionsOf=params=>({...(plain(params.applyOptions)?params.applyOptions:{})});
 
 // The result of an isolated call that failed outside any unit: a code, never a message.
+// ADR 0238 2.7 (AIR-772): ONE bounded first-cause line at the classification boundary, where the cause is still known. Every field is an allowlisted value, never a copied string:
+// the error name from a fixed set, the code only if it is a short lower-case token, the D1 category from a fixed set found by `includes`, the unit kind from the planner's own kinds.
+// No unit id, SQL, binding or message text. The mapping to `stopped_by` is unchanged.
+const DIAG_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','AbortError','TimeoutError']);
+const DIAG_D1=['D1_ERROR','D1_RESET_DO','D1_DUMP_ERROR','D1_TYPE_ERROR','D1_COLUMN_NOTFOUND'];
+const DIAG_KINDS=new Set(['film_facts',PERSON_MUTATION_OPERATION]);
+export function diagnoseFailure(error,{phase,kind,passNo}={}){
+ try{
+  const name=DIAG_NAMES.has(error?.name)?error.name:'other';
+  const code=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,59}$/.test(error.code)?error.code:undefined;
+  const text=typeof error?.message==='string'?error.message:'';
+  const d1=DIAG_D1.find(token=>text.includes(token));
+  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:['plan','slice','receipt','pass'].includes(phase)?phase:'pass',name,...(code?{code}:{}),...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped:codeOf(error)}));
+ }catch{/* a diagnostic is never part of the pass */}
+}
 const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra});
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -295,6 +310,7 @@ async function runSlices(env,ctx){
   reset();
   durable();
  };
+ let failureKind=null;
  const stop=async code=>{
   let recorded=false;
   // A stop never retries a slice commit that just failed: nothing from that slice was acknowledged, the cursor stays and the units are revisited. (The callers that stop on a unit commit its durable prefix first.)
@@ -327,6 +343,7 @@ async function runSlices(env,ctx){
    let inSlice=0;
    while(index<entries.length&&inSlice<params.sliceSize){
     const entry=entries[index];
+    failureKind=entry.kind;
     if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
     if(expired()){deadlineHit=true;break;}
     const unit={kind:entry.kind,id:entry.id};
@@ -380,7 +397,7 @@ async function runSlices(env,ctx){
    if(typeof params.beforePassComplete==='function'){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
-    catch(error){return await stop(codeOf(error)||'receipt_state_conflict');}
+    catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no});return await stop(codeOf(error)||'receipt_state_conflict');}
     if(gate&&gate.stop===true)return await stop(gate.code||'receipt_state_conflict');
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
     if(gate&&gate.yield===true)return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
@@ -395,6 +412,7 @@ async function runSlices(env,ctx){
   return {...base(),state:'complete'};
  }catch(error){
   // A failure of a unit step (a prerequisite read, a malformed answer) keeps the durable prefix of the slice; a failed slice commit is never retried here (nothing from it was acknowledged).
+  diagnoseFailure(error,{phase:commitFailed?'slice':'pass',kind:failureKind,passNo:run?.pass_no});
   if(!commitFailed)await flush().catch(()=>{});
   return await stop(codeOf(error));
  }
@@ -419,7 +437,7 @@ export async function runEpgProducerPass(env,params={}){
   if(opened.run.pass_state==='passed'&&opened.run.applied_generation!==null)return {state:'already_complete',passNo:opened.run.pass_no,appliedGeneration:opened.run.applied_generation};
   return await runSlices(env,{params,origin:'epg',sourceGeneration:params.sourceGeneration,event,at:params.at,entries:plan.entries,byKey:plan.byKey,run:opened.run,startIndex:opened.startIndex,absent:plan.absent,
    prerequisites:params.prerequisites,appliers:applierOf(params),applyOptions:applyOptionsOf(params)});
- }catch(error){return errorResult(error);}
+ }catch(error){diagnoseFailure(error,{phase:'plan'});return errorResult(error);}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
