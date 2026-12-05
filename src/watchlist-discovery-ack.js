@@ -192,6 +192,36 @@ export async function readHandoffSummary(source){
  }catch{return {ok:false,reason:'unavailable',idle:false};}
 }
 
+// AIR-811 (ADR 0244 decisions 5 and 6, owner choice O-2a): the Films of KNOWN unsettled occurrences, read through the SAME schema probe and summary as the Discovery re-arm. Three outcomes, never conflated:
+//   {ok:true, present:false}        proven complete absence of the acknowledgement objects: inert, no occurrence exists;
+//   {ok:false, reason}              a partial (malformed) schema, an unreadable catalogue or a failed read: UNKNOWN, never absence and never success;
+//   {ok:true, present:true, films}  the pending acknowledgements (index `watchlist_discovery_ack_due`, oldest due first, at most `limit`) resolved to their Films through the trusted Letterboxd claim and the redirect
+//                                   survivor. `complete` is false when the limit truncated the list (a Film beyond it is unknown, not absent); `unresolved` counts occurrences whose identity is not yet resolved.
+// Capture `off` does not hide a recorded pending acknowledgement: it only stops new occurrences, so it is never an absence signal.
+export async function readUnsettledOccurrences(source,{limit=50}={}){
+ const summary=await readHandoffSummary(source);
+ if(!summary.ok)return {ok:false,reason:summary.reason};
+ if(!summary.present)return {ok:true,present:false,films:[],complete:true,unresolved:0};
+ const db=database(source),cap=Math.max(1,Math.min(100,Number(limit)||50));
+ try{
+  const pending=await many(db,"SELECT a.lid AS lid, a.due_at AS due FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due WHERE a.state='pending' ORDER BY a.due_at LIMIT ?",[cap+1]);
+  const rows=pending.slice(0,cap);
+  const lids=[...new Set(rows.map(row=>row.lid))];
+  const films=new Map();
+  if(lids.length){
+   for(const row of await many(db,"SELECT e.value AS lid, COALESCE((SELECT r.to_film_id FROM film_redirect r WHERE r.from_id=e.film_id),e.film_id) AS film_id FROM film_external_id e WHERE e.scheme='letterboxd' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?))",[JSON.stringify(lids)]))films.set(row.lid,row.film_id);
+  }
+  const out=[],seen=new Set();let unresolved=0;
+  for(const row of rows){
+   const filmId=films.get(row.lid);
+   if(!filmId){unresolved++;continue;}
+   if(seen.has(filmId))continue;
+   seen.add(filmId);out.push({filmId,dueAt:row.due});
+  }
+  return {ok:true,present:true,films:out,complete:pending.length<=cap,unresolved,capture:summary.capture};
+ }catch{return {ok:false,reason:'unavailable'};}
+}
+
 // A receipt is recorded due now: the same chunk settles it without a deliberate wait. Settlement reschedules an unresolved one with its own due time.
 const PENDING_RECEIPT_DUE_MS=0;
 const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id WHERE s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version) ORDER BY s.version, c.kind, c.lid LIMIT ?";

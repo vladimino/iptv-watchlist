@@ -96,3 +96,13 @@ Use it for a Film in `identity_disagreement` after the claim is corrected or the
 ## Rollback
 
 Written values are valid canonical data under fill-only and add-only and are corrected by the owner and review routes. A code rollback does not revert D1 data, the control row or the scope rows. The stop control is a pause; disabling a scope stops its work and holds its signals while its emitter keeps recording.
+
+## Universal lifecycle (D5a, inert delivery)
+
+AIR-811 delivered the universal consumer, priority and catch-up control **inert**. Required order, each step a separate owner-gated operation that this change does not perform:
+
+1. Apply the staged migration `migrations/staged/catalog-enrichment-universal.sql` (unnumbered; it takes the next free number only when the owner schedules it). It rebuilds `enrichment_signal` in place with the `present` kind, adds `universal_enabled` (default off), creates the empty catch-up table and installs the Film-insert trigger. It must be applied **before** the flag is set so a Film created in between keeps its pending `present` signal.
+2. Open the catch-up pass (`openCatchup`, owner operation) and set `universal_enabled`, in that order of the ADR 0244 decision 9.
+3. Read the Monitor (`universal`, `catchup`) and close the pass only through the exit proof.
+
+Rollback: clear `universal_enabled`. The scoped behaviour returns at once, pending `present` signals wait, and nothing legacy is damaged. Setting the flag again picks up exactly what waited. A closed catch-up reopens with `openCatchup`. Code rollback does not revert D1 data.

@@ -362,6 +362,8 @@ flowchart LR
   owner["owner_route"] --> oc[("film_metadata_owner_command")]
 ```
 
+> **AIR-811 update (D5a, inert).** The universal consumer, the three-valued priority, addressed selection by `film_id` and the catch-up control are in the code but dormant until the staged migration is applied and `universal_enabled` is set. The diagram above is unchanged; see [catalog enrichment](../reference/domain/catalog-enrichment.md#delivered-inert-universal-consumer-priority-and-catch-up-control-air-811-adr-0244-node-d5a).
+
 ## Accepted target (not implemented): one Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
 
 This section describes an **Accepted target**, not current behaviour, not delivered runtime and not a live schema. Today the Producer `film_facts` unit can create a `film:tmdb:<n>` Film without `requireExisting`, Discovery creates it from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. Acceptance authorizes implementation of the approved design only; no runtime contract changes until its delivery slices are delivered and activated through their own gates.

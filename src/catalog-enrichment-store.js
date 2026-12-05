@@ -17,6 +17,23 @@ export const SOURCE_SCOPES=Object.freeze({rated:['rated'],watchlist:['c3b'],disc
 // membership, so the two scopes keep distinct authorized memberships and each deduplicates only its own overlap. The cutoff of the rated scope can never be bypassed by the c3a signal, and vice versa.
 export const PART_SCOPES=Object.freeze(['c3a']);
 export const signalScopes=signal=>PART_SCOPES.includes(signal?.part)?[signal.part]:(SOURCE_SCOPES[signal?.source]||[]);
+// ---- the universal lifecycle (AIR-811, ADR 0244 decisions 4 and 9; node D5a, INERT) ----
+// One flag, `catalog_enrichment_control.universal_enabled`, makes the consumer read the scope-independent `present` signal and replace "some enabled membership of the Film exists" with the control predicate. The column
+// is created by the staged migration (migrations/staged/catalog-enrichment-universal.sql, applied only by D5c); a schema without it is the PROVEN inert state: every function below then behaves exactly as before. The
+// flag is read per pick and repeated INSIDE every effect and acknowledgement of a consumed signal, so clearing it (the rollback order of decision 9) stops consumption at the next statement.
+export const UNIVERSAL_SQL="EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND universal_enabled=1)";
+const MEMBER_SQL='EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=?)';
+// -> {schema:'absent'|'present'|'unavailable', enabled:boolean, state?}. `absent` (no column or no table) and `unavailable` (any other failure) both read as NOT enabled: unknown is never turned into "universal on".
+export async function readUniversal(env){
+ try{
+  const row=await one(db(env),'SELECT state,universal_enabled FROM catalog_enrichment_control WHERE id=1');
+  if(!row)return {schema:'present',enabled:false,state:'inactive'};
+  return {schema:'present',enabled:row.state==='active'&&Number(row.universal_enabled)===1,state:row.state};
+ }catch(error){
+  if(/no such (column|table)/i.test(String(error?.cause?.message||error?.message||error)))return {schema:'absent',enabled:false};
+  return {schema:'unavailable',enabled:false};
+ }
+}
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const instant=value=>{if(typeof value!=='string'||!ISO.test(value))throw failed('film_person_invalid');return value;};
 const marks=list=>list.map(()=>'?').join(',');
@@ -120,9 +137,11 @@ export function emitUpgradeStatement({subject,digest,at,guard,mode,revision}){
 // ---- runnable signals ----
 // A signal is runnable when it is pending, its scope is enabled (an `admitted` signal) or some enabled membership of its Film exists (the others), it is RESOLVED (its Film exists) and its retry is due. Held (disabled
 // scope), unresolved and backed-off signals are not runnable, so they cannot keep a run spinning or cancel a park. -> [{kind, subject, source, part, version, filmId}]
-export async function runnableSignals(env,{now,limit=50}){
+export async function runnableSignals(env,{now,limit=50,universal=null}){
  instant(now);
  const handle=db(env);
+ // AIR-811: `universal` is resolved here when the caller did not; an old schema or an unreadable control reads as off.
+ const on=universal===null?(await readUniversal(env)).enabled:universal===true;
  // ADR 0224 (AIR-633): a `language_upgrade` signal stays pending, and held, until the provenance mode is `enforce` (schema absent reads as not enforcing)
  const enforcing=await provenanceEnforcing(handle);
  // Eligibility is decided in SQL BEFORE the window: a signal whose source has no enabled scope is not a candidate, so held heads can never fill the LIMIT and hide runnable signals behind them.
@@ -130,9 +149,13 @@ export async function runnableSignals(env,{now,limit=50}){
  const eligible=[...sources.map(source=>`(s.source=? AND s.part='' AND EXISTS (SELECT 1 FROM catalog_enrichment_scope c WHERE c.enabled=1 AND c.scope IN (${marks(SOURCE_SCOPES[source])})))`),...PART_SCOPES.map(()=>"(s.part=? AND EXISTS (SELECT 1 FROM catalog_enrichment_scope c WHERE c.enabled=1 AND c.scope=?))")].join(' OR ')||'0';
  const eligibleParams=[...sources.flatMap(source=>[source,...SOURCE_SCOPES[source]]),...PART_SCOPES.flatMap(scope=>[scope,scope])];
  const admitted=await many(handle,`SELECT s.kind,s.subject,s.source,s.part,s.version,s.cause_digest AS digest,s.cause_ref AS cause_ref,e.film_id AS film_id FROM enrichment_signal s JOIN film_external_id e ON e.scheme='tmdb' AND e.value=substr(s.subject,6) AND e.trusted=1 AND e.conflicting=0 WHERE s.kind='admitted' AND s.state='pending' AND s.acked_version<s.version AND s.subject LIKE 'tmdb:%' AND (s.retry_at IS NULL OR s.retry_at<=?) AND (${eligible}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=e.film_id) ORDER BY s.armed_at LIMIT ?`,[now,...eligibleParams,limit]);
- const others=await many(handle,`SELECT s.kind,s.subject,s.source,s.part,s.version,s.cause_digest AS digest,s.cause_ref AS cause_ref,s.subject AS film_id FROM enrichment_signal s WHERE s.kind<>'admitted' AND s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<=?) AND (s.cause_ref IS NOT 'language_upgrade' OR ?=1) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.subject) AND EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=s.subject) ORDER BY s.armed_at LIMIT ?`,[now,enforcing?1:0,limit]);
+ // AIR-811 (decision 4): `present` is selected with NO scope join and no `tmdb` claim, only while the universal flag is on: the Film exists and is not redirected, the retry is due. With the flag off it stays pending (an older
+ // Worker never selects it without an enabled membership either, so nothing is acknowledged without effect). The other kinds then need the control predicate instead of a membership (a LID-only Film must reopen on its anchor change).
+ const present=on?await many(handle,"SELECT s.kind,s.subject,s.source,s.part,s.version,s.cause_digest AS digest,s.cause_ref AS cause_ref,s.subject AS film_id FROM enrichment_signal s WHERE s.kind='present' AND s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<=?) AND EXISTS (SELECT 1 FROM film f WHERE f.id=s.subject) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.subject) ORDER BY s.armed_at LIMIT ?",[now,limit]):[];
+ const justified=on?'1':'EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=s.subject)';
+ const others=await many(handle,`SELECT s.kind,s.subject,s.source,s.part,s.version,s.cause_digest AS digest,s.cause_ref AS cause_ref,s.subject AS film_id FROM enrichment_signal s WHERE s.kind NOT IN ('admitted','present') AND s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<=?) AND (s.cause_ref IS NOT 'language_upgrade' OR ?=1) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.subject) AND ${justified} ORDER BY s.armed_at LIMIT ?`,[now,enforcing?1:0,limit]);
 
- return [...admitted,...others].map(row=>({kind:row.kind,subject:row.subject,source:row.source,part:row.part,version:Number(row.version),digest:row.digest??null,cause:row.cause_ref??null,filmId:row.film_id}));
+ return [...admitted,...present,...others].map(row=>({kind:row.kind,subject:row.subject,source:row.source,part:row.part,version:Number(row.version),digest:row.digest??null,cause:row.cause_ref??null,filmId:row.film_id}));
 }
 
 // ---- guarded consumption ----
@@ -148,9 +171,15 @@ function identityGuard(signal){
  }
  return {sql:'EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)',params:[filmId,filmId]};
 }
-export function consumeGuard({signal,generation,leaseId,now,scopes=null}){
+export function consumeGuard({signal,generation,leaseId,now,scopes=null,universal=false}){
  const lease=leaseGuard(leaseId,now),control=controlGuard(generation),identity=identityGuard(signal);
- const justification=scopes?{sql:`EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE enabled=1 AND scope IN (${marks(scopes)}))`,params:[...scopes]}:{sql:'EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=?)',params:[signal.filmId||signal.subject]};
+ // AIR-811 (decision 4): the universal justification is the ACTIVE control with the flag on, evaluated at commit in every effect and in the acknowledgement. `present` has no other justification; the other kinds accept it
+ // in place of a membership. The scoped `admitted` kind is unchanged.
+ const filmOf=signal.filmId||signal.subject;
+ const justification=scopes?{sql:`EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE enabled=1 AND scope IN (${marks(scopes)}))`,params:[...scopes]}
+  :signal.kind==='present'?{sql:UNIVERSAL_SQL,params:[]}
+  :universal?{sql:`(${MEMBER_SQL} OR ${UNIVERSAL_SQL})`,params:[filmOf]}
+  :{sql:MEMBER_SQL,params:[filmOf]};
  // ADR 0224 (AIR-633): a deferred `language_upgrade` signal is applied, and acknowledged, ONLY while the provenance mode is `enforce` AT COMMIT (the same guard is repeated in every effect and in the ack): a signal selected under
  // enforce and consumed after a switch to hold therefore does nothing and stays pending. A schema without the control table cannot satisfy it (fail closed); ordinary signals are unchanged.
  const upgrade=signal.cause===UPGRADE_CAUSE?{sql:" AND EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id=1 AND mode='enforce')",params:[]}:{sql:'',params:[]};
@@ -163,6 +192,8 @@ export function consumeGuard({signal,generation,leaseId,now,scopes=null}){
 export function effectStatements({signal,guard,at}){
  const G=guard.sql,params=()=>[...guard.params];
  const filmId=signal.filmId||signal.subject;
+ // AIR-811 (decision 4): `present` writes ONLY the Film's anchor-check state row (the existing guarded INSERT OR IGNORE); no member row is written. A Film that already has the row keeps it untouched.
+ if(signal.kind==='present')return [[`INSERT OR IGNORE INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch) SELECT ?,'film','*',0,'active','check_anchors',?,?,0 WHERE ${G}`,[filmId,at,at,...params()]]];
  if(signal.kind==='admitted'){
   const scopes=signalScopes(signal);
   return [
@@ -196,9 +227,12 @@ export async function consumeSignal(env,{signal,generation,leaseId,now}){
  instant(now);
  const scopes=signal.kind==='admitted'?signalScopes(signal):null;
  if(signal.kind==='admitted'&&!scopes.length)return {consumed:false,reason:'no_scope'};
+ // AIR-811: the universal flag is read once here for the guard; `present` is consumed only while it is on (the guard repeats it at commit)
+ const universal=(await readUniversal(env)).enabled;
+ if(signal.kind==='present'&&!universal)return {consumed:false,reason:'universal_off'};
  const seen=await one(db(env),'SELECT acked_version FROM enrichment_signal WHERE kind=? AND subject=? AND source=? AND part=?',[signal.kind,signal.subject,signal.source??'',signal.part??'']);
  if(seen&&Number(seen.acked_version)>=signal.version)return {consumed:false,reason:'already_consumed'};
- const guard=consumeGuard({signal,generation,leaseId,now,scopes});
+ const guard=consumeGuard({signal,generation,leaseId,now,scopes,universal});
  const statements=[...effectStatements({signal,guard,at:now}),ackStatement({signal,guard})];
  try{await batch(env,statements);}
  catch(error){
@@ -219,6 +253,134 @@ export async function recordFailure(env,{signal,now,error}){
  const retryAt=new Date(Date.parse(now)+RETRY_MIN[Math.min(attempts-1,RETRY_MIN.length-1)]*60000).toISOString();
  const code=String(error?.code||error?.cause?.code||'consume_failed').replace(/[^a-z0-9_]/gi,'_').slice(0,80);
  await handle.prepare('UPDATE enrichment_signal SET attempts=?,last_error=?,retry_at=? WHERE kind=? AND subject=? AND source=? AND part=? AND version=? AND state=\'pending\'').bind(attempts,code,retryAt,signal.kind,signal.subject,signal.source??'',signal.part??'',signal.version).run();
+}
+
+// ---- the moot rule (AIR-811, ADR 0244 decision 9, "redirects and merges") ----
+// A `present` signal whose Film was merged away is NOT runnable (the identity guard refuses a redirected subject and the pick never selects it). Left alone it would stay pending for ever and be read as outstanding work, so a
+// guarded statement closes it: the acknowledgement of exactly the observed version, only while the Film is still redirected, the control is active at the plan's generation, the lease is live and the flag is on. The survivor's
+// own `check_anchors` row is created by the merge writer, so no effect is needed. -> {closed, remaining}
+export async function mootPresent(env,{generation,leaseId,now,limit=50}){
+ instant(now);
+ if(!(await readUniversal(env)).enabled)return {closed:0,remaining:0,off:true};
+ const rows=await many(db(env),"SELECT s.subject AS subject,s.version AS version FROM enrichment_signal s WHERE s.kind='present' AND s.state='pending' AND s.acked_version<s.version AND EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.subject) LIMIT ?",[limit]);
+ if(!rows.length)return {closed:0,remaining:0};
+ const lease=leaseGuard(leaseId,now),control=controlGuard(generation);
+ const statements=rows.map(row=>[`UPDATE enrichment_signal SET acked_version=?,state='consumed',attempts=0,last_error=NULL,retry_at=NULL WHERE kind='present' AND subject=? AND source='' AND part='' AND version=? AND acked_version<? AND state='pending' AND EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=?) AND ${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL}`,[row.version,row.subject,row.version,row.version,row.subject,...control.params,...lease.params]]);
+ try{await batch(env,statements);}catch{return {closed:0,remaining:rows.length,failed:true};}
+ const left=await one(db(env),"SELECT COUNT(*) AS n FROM enrichment_signal s WHERE s.kind='present' AND s.state='pending' AND s.acked_version<s.version AND EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.subject)");
+ const remaining=Number(left?.n??0);
+ return {closed:Math.max(0,rows.length-remaining),remaining};
+}
+
+// ---- the bounded catch-up (AIR-811, ADR 0244 decision 8; node D5a, INERT) ----
+// ONE control row (`catalog_enrichment_catchup`, created by the staged migration, EMPTY) drives a keyset pass over `film` in pages of the existing window. For each page, in ONE batch whose every statement carries the same guard
+// (control active at the plan's generation, live lease, flag on, the catch-up row open at exactly the revision and cursor the page was read at), it
+//   (1) seeds the Film's `film` state row (`active`, `check_anchors`) where absent;
+//   (2) reopens a SETTLED Film row whose planner-recorded applicable source lacks its first part row (the existing planner then creates the missing rows: a reopen is the same `plan_epoch + 1` / `check_anchors` marker the
+//       anchor signal uses, so no new planner behaviour is added; the planner does not re-plan on its own when only the rows are missing, which is why the catch-up reopens it);
+//   (3) un-holds `held = 1` rows of the page;
+//   and advances the cursor LAST. A pass ends when the keyset is exhausted; the pass CLOSES only with residual zero (no Film without its `film` row, no missing applicable part, no `held = 1`) and a trigger witness taken
+//   no later than the pass start (so a Film created while the pass ran was signalled by the `present` trigger). An unresolved pass restarts as a new pass after a pause; reopening a closed row is the reactivation path.
+// While the row is open the indexed anti-join `seedAhead` covers an un-enriched Watchlist Film and the Films of unsettled ADR 0232 occurrences AHEAD of the pass.
+export const CATCHUP_WINDOW=50;
+export const CATCHUP_PAUSE_MS=15*60000;
+const CATCHUP_TRIGGER="EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='catalog_enrichment_film_present' AND tbl_name='film')";
+const NO_FILM_ROW="SELECT 1 FROM film f WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=f.id AND s.part='film' AND s.source='*' AND s.slot=0)";
+const HELD_ROW="SELECT 1 FROM catalog_enrichment_state s WHERE s.held=1 AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)";
+// A settled Film row (`active`, no marker) whose recorded applicable source has no first part row: core for letterboxd and tmdb, localization for wikidata. `identity_disagreement` and a row already marked are not residual.
+const missingExpr=alias=>`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${alias}.film_json) THEN COALESCE(json_extract(${alias}.film_json,'$.applicable'),'[]') ELSE '[]' END) a WHERE a.value IN ('letterboxd','tmdb','wikidata') AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state p WHERE p.film_id=${alias}.film_id AND p.part=CASE a.value WHEN 'wikidata' THEN 'localization' ELSE 'core' END AND p.source=a.value AND p.slot=0))`;
+const SETTLED_FILM_ROW="part='film' AND source='*' AND slot=0 AND status='active' AND reason IS NULL";
+const MISSING_PART=`SELECT 1 FROM catalog_enrichment_state s WHERE s.part='film' AND s.source='*' AND s.slot=0 AND s.status='active' AND s.reason IS NULL AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id) AND ${missingExpr('s')}`;
+const catchupView=row=>({state:row.closed_at?'closed':'open',cursor:row.cursor,pass:Number(row.pass),passStartedAt:row.pass_started_at,triggerWitnessAt:row.trigger_witness_at??null,lastResidual:row.last_residual===null||row.last_residual===undefined?null:Number(row.last_residual),nextAt:row.next_at??null,closedAt:row.closed_at??null,revision:Number(row.revision)});
+// -> {state:'absent'|'open'|'closed'|'unavailable', ...}. An absent row or table is "no catch-up started", never an error.
+export async function readCatchup(env){
+ try{
+  const row=await one(db(env),'SELECT cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision FROM catalog_enrichment_catchup WHERE id=1');
+  return row?catchupView(row):{state:'absent'};
+ }catch(error){
+  if(/no such (column|table)/i.test(String(error?.cause?.message||error?.message||error)))return {state:'absent',tables:false};
+  return {state:'unavailable'};
+ }
+}
+// The residual of the exit proof, three counts read from the same fragments the closing statement asserts. -> {noFilmRow, missingPart, held, total} or {unavailable:true}
+export async function catchupResidual(env){
+ try{
+  const handle=db(env);
+  const count=async sql=>Number((await one(handle,`SELECT COUNT(*) AS n FROM (${sql})`))?.n??0);
+  const [noFilmRow,missingPart,held]=await Promise.all([count(NO_FILM_ROW),count(MISSING_PART),count(HELD_ROW)]);
+  return {noFilmRow,missingPart,held,total:noFilmRow+missingPart+held};
+ }catch{return {unavailable:true};}
+}
+// Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness. An owner operation (D6): nothing in
+// the runtime calls it. -> {outcome:'opened'|'reopened'|'already_open'|'trigger_absent'|'schema_missing'|'rejected', catchup}
+export async function openCatchup(env,{now}){
+ instant(now);
+ const before=await readCatchup(env);
+ if(before.tables===false)return {outcome:'schema_missing',catchup:before};
+ if(before.state==='unavailable')throw failed('film_person_unavailable');
+ if(before.state==='open')return {outcome:'already_open',catchup:before};
+ const statement=before.state==='absent'
+  ?[`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) SELECT 1,'',1,?,?,NULL,NULL,NULL,1,? WHERE ${CATCHUP_TRIGGER} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1)`,[now,now,now]]
+  :[`UPDATE catalog_enrichment_catchup SET cursor='',pass=pass+1,pass_started_at=?,trigger_witness_at=?,last_residual=NULL,next_at=NULL,closed_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND closed_at IS NOT NULL AND ${CATCHUP_TRIGGER}`,[now,now,now,before.revision]];
+ await batch(env,[statement]);
+ const after=await readCatchup(env);
+ if(after.state==='open'&&(before.state==='absent'||after.pass>before.pass))return {outcome:before.state==='absent'?'opened':'reopened',catchup:after};
+ return {outcome:before.state==='absent'?'trigger_absent':'rejected',catchup:after};
+}
+// The shared guard of every catch-up statement. `row` is the catch-up row the page was read at.
+function catchupGuard({generation,leaseId,now,row}){
+ const lease=leaseGuard(leaseId,now),control=controlGuard(generation);
+ return {sql:`${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL} AND EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL)`,params:[...control.params,...lease.params,row.revision,row.cursor]};
+}
+const SEED_COLUMNS="(film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch)";
+// -> {progress, state, ...}. One page, or the end of the pass. Idempotent: a repeated or raced step finds the cursor moved and writes nothing.
+export async function catchupStep(env,{generation,leaseId,now,window=CATCHUP_WINDOW}){
+ instant(now);
+ const row=await readCatchup(env);
+ if(row.state!=='open')return {progress:false,state:row.state};
+ if(row.nextAt&&row.nextAt>now)return {progress:false,state:'waiting',wakeAt:row.nextAt};
+ const handle=db(env);
+ const films=(await many(handle,"SELECT f.id AS id FROM film f WHERE f.id>? AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) ORDER BY f.id LIMIT ?",[row.cursor,window])).map(item=>item.id);
+ const guard=catchupGuard({generation,leaseId,now,row});
+ const lease=leaseGuard(leaseId,now),control=controlGuard(generation);
+ if(!films.length){
+  // the keyset is exhausted: try to CLOSE (every residual absent and the witness no later than the pass start, asserted in the statement); otherwise the pass restarts after a pause with the residual recorded
+  const close=[`UPDATE catalog_enrichment_catchup SET closed_at=?,last_residual=0,next_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL AND trigger_witness_at IS NOT NULL AND trigger_witness_at<=pass_started_at AND NOT EXISTS (${NO_FILM_ROW}) AND NOT EXISTS (${MISSING_PART}) AND NOT EXISTS (${HELD_ROW}) AND ${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL}`,[now,now,row.revision,row.cursor,...control.params,...lease.params]];
+  try{await batch(env,[close]);}catch{return {progress:false,state:'open',reason:'batch_failed'};}
+  const closed=await readCatchup(env);
+  if(closed.state==='closed')return {progress:true,state:'closed',catchup:closed};
+  if(closed.revision!==row.revision)return {progress:false,state:closed.state,reason:'raced'};
+  const residual=await catchupResidual(env);
+  if(residual.unavailable)return {progress:false,state:'open',reason:'residual_unavailable'};
+  const next=new Date(Date.parse(now)+CATCHUP_PAUSE_MS).toISOString();
+  const restart=[`UPDATE catalog_enrichment_catchup SET cursor='',pass=pass+1,pass_started_at=?,last_residual=?,next_at=?,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL AND ${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL}`,[now,residual.total,next,now,row.revision,row.cursor,...control.params,...lease.params]];
+  try{await batch(env,[restart]);}catch{return {progress:false,state:'open',reason:'batch_failed'};}
+  return {progress:true,state:'open',restarted:true,residual,wakeAt:next};
+ }
+ const json=JSON.stringify(films),G=guard.sql,last=films[films.length-1];
+ const statements=[
+  [`INSERT OR IGNORE INTO catalog_enrichment_state ${SEED_COLUMNS} SELECT f.id,'film','*',0,'active','check_anchors',?,?,0 FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND ${G}`,[now,now,json,...guard.params]],
+  [`UPDATE catalog_enrichment_state SET reason='check_anchors',retry_at=NULL,plan_epoch=plan_epoch+1,updated_at=? WHERE ${SETTLED_FILM_ROW} AND film_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=catalog_enrichment_state.film_id) AND ${missingExpr('catalog_enrichment_state')} AND ${G}`,[now,json,...guard.params]],
+  [`UPDATE catalog_enrichment_state SET held=0 WHERE held=1 AND film_id IN (SELECT value FROM json_each(?)) AND ${G}`,[json,...guard.params]],
+  [`UPDATE catalog_enrichment_catchup SET cursor=?,next_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL AND ${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL}`,[last,now,row.revision,row.cursor,...control.params,...lease.params]],
+ ];
+ try{await batch(env,statements);}catch{return {progress:false,state:'open',reason:'batch_failed'};}
+ const after=await readCatchup(env);
+ return after.state==='open'&&after.cursor===last?{progress:true,state:'open',films:films.length,cursor:last}:{progress:false,state:after.state,reason:'guarded_out'};
+}
+// The live tail while the catch-up is open: an existing Watchlist Film, and every Film of an unsettled ADR 0232 occurrence, that has NO `film` state row is seeded NOW, ahead of the pass (decision 8). Indexed anti-join, bounded by
+// `limit`; the same guard as a page, so a closed row, a paused control or the flag off writes nothing. -> {seeded:number|null} (null when the binding reports no change count)
+export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CATCHUP_WINDOW}){
+ instant(now);
+ const row=await readCatchup(env);
+ if(row.state!=='open')return {seeded:0,state:row.state};
+ const guard=catchupGuard({generation,leaseId,now,row});
+ const none="NOT EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=f.id AND s.part='film' AND s.source='*' AND s.slot=0) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)";
+ const statements=[[`INSERT OR IGNORE INTO catalog_enrichment_state ${SEED_COLUMNS} SELECT f.id,'film','*',0,'active','check_anchors',?,?,0 FROM film f WHERE f.id IN (SELECT w.film_id FROM watchlist_film w) AND ${none} AND ${guard.sql} LIMIT ?`,[now,now,...guard.params,limit]]];
+ const ids=[...new Set(filmIds)].slice(0,limit);
+ if(ids.length)statements.push([`INSERT OR IGNORE INTO catalog_enrichment_state ${SEED_COLUMNS} SELECT f.id,'film','*',0,'active','check_anchors',?,?,0 FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND ${none} AND ${guard.sql}`,[now,now,JSON.stringify(ids),...guard.params]]);
+ try{const out=await batch(env,statements);return {seeded:out.every(item=>Number.isInteger(item?.meta?.changes))?out.reduce((sum,item)=>sum+item.meta.changes,0):null};}
+ catch{return {seeded:0,failed:true};}
 }
 
 // ---- the Monitor fact reader (ADR 0211 decision 5 as amended by ADR 0219) ----
@@ -258,23 +420,29 @@ export async function readMonitorFacts(env,{now}){
  try{control=await first('SELECT state,generation FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {configured:false,reason:'schema_missing'};throw failed('film_person_unavailable',error);}
  if(!control)return {configured:false,reason:'no_control'};
- const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery]=await Promise.all([
+ // AIR-811: the due and runnable counts use the SAME predicate as the pick (membership while the flag is off, the control predicate while it is on), so the Monitor never reports work the drainer will not take.
+ const universal=await readUniversal(env);
+ const memberClause=universal.enabled?'':' AND s.film_id IN (SELECT m.film_id FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1)';
+ const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
   first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
   first("SELECT MAX(started_at) AS at FROM catalog_enrichment_tick WHERE COALESCE(json_extract(counts_json,'$.units'),0)>0"),
   first("SELECT summary_json FROM projection_run WHERE projection='catalog_enrichment_run'"),
   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
-  first("SELECT COUNT(DISTINCT s.film_id) AS films,MIN(s.due_since) AS oldest FROM catalog_enrichment_state s WHERE s.part<>'film' AND s.status IN ('due','deferred_repair') AND (s.retry_at IS NULL OR s.retry_at<=?) AND s.film_id IN (SELECT m.film_id FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state f WHERE f.film_id=s.film_id AND f.part='film' AND f.status='identity_disagreement')",[iso]),
+  first("SELECT COUNT(DISTINCT s.film_id) AS films,MIN(s.due_since) AS oldest FROM catalog_enrichment_state s WHERE s.part<>'film' AND s.status IN ('due','deferred_repair') AND (s.retry_at IS NULL OR s.retry_at<=?)"+memberClause+" AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state f WHERE f.film_id=s.film_id AND f.part='film' AND f.status='identity_disagreement')",[iso]),
   many(handle,"SELECT source,MIN(pending_since) AS since,COUNT(DISTINCT film_id) AS films FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair') AND pending_since IS NOT NULL GROUP BY source"),
   many(handle,"SELECT status,source,COUNT(*) AS n FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention') GROUP BY status,source"),
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
   deliveryAggregate(handle),
+  readCatchup(env),
  ]);
  let run=null;
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
   lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
+  // AIR-811: shown, never judged here: the universal flag state and the catch-up row (state, pass, last residual), read from the same tables the pick uses
+  universal:{schema:universal.schema,enabled:universal.enabled},catchup:{state:catchup.state,pass:catchup.pass??null,lastResidual:catchup.lastResidual??null,closedAt:catchup.closedAt??null},
   transport:Object.fromEntries(transport.map(row=>[row.source,{since:row.since,films:Number(row.films)}])),
   attention:attention.map(row=>({status:row.status,source:row.source,count:Number(row.n)})),
   repair:repair.map(row=>({source:row.source,count:Number(row.n),oldestAt:row.oldest})),

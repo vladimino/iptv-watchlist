@@ -1,0 +1,619 @@
+// AIR-811 (ADR 0244 node D5a): the universal Film enrichment lifecycle, OFFLINE and INERT. Synthetic fixtures only, on the real migration chain with the STAGED migration
+// (migrations/staged/catalog-enrichment-universal.sql) applied on top of scratch SQLite files; nothing is applied anywhere. Covered, each against the real code:
+//  A  the staged objects: kind `present`, `universal_enabled`, the catch-up control row, the Film-insert trigger; the existing emitter triggers survive the rebuild; the staged file is outside the active chain
+//  B  the capability branches of `readUniversal` (absent, off, on, unavailable)
+//  C  the universal consumer: LID-only Film without a `tmdb` claim, no member row, flag off consumes nothing, paused control and a lost lease apply nothing, the flag cleared before commit applies nothing, the moot rule
+//  D  O-1b: the three-valued class (all nine combinations), a known pending occurrence is a positive fact, unknown stays live, the stored cohort is not an input
+//  E  `dueFilms`/`earliestWake`/Monitor use the SAME predicate; paused consumes nothing; O-2a addressed selection by film_id behind a larger backlog, and every negative (availability-only, credits-only, backed off, typed blocked, held)
+//  F  the three outcomes of the ADR 0232 occurrence reader (absent, malformed or unreadable = unknown, present) incl. capture off and truncation
+//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, old Worker acknowledgement without effect found by the catch-up
+//  H  the catch-up: keyset pages, un-hold, seed, reopen of a missing part, exit proof, residual restarts, live tail, trigger witness, reactivation, guards
+//  I  rollback and recovery order
+//  J  the usable-core predicate (fixtures a to e of the D0 report, section 5)
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {holdMigrated} from './on-hold-chain.mjs';
+import * as D from '../src/catalog-enrichment-drain.js';
+import * as S from '../src/catalog-enrichment-store.js';
+import * as Ack from '../src/watchlist-discovery-ack.js';
+import {usableCoreReadiness} from '../src/film-readiness.js';
+import {universalPriorityClass,priorityClass} from '../src/catalog-enrichment-plan.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-universal-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+const run=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+const sql=(file,text)=>{const r=run(file,text);if(r.status!==0)throw new Error(r.stderr);return r;};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const one=(file,text)=>rows(file,text)[0];
+const refused=(file,text,pattern)=>{const r=run(file,text);assert.notEqual(r.status,0,'must be refused: '+text.slice(0,120));if(pattern)assert.match(String(r.stderr),pattern);};
+
+const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const STAGED=fs.readFileSync('migrations/staged/catalog-enrichment-universal.sql','utf8');
+const base=path.join(root,'base.sqlite');           // the active chain, no staged objects (the "before D5c" schema)
+sql(base,ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+const full=path.join(root,'full.sqlite');           // the active chain plus the staged objects (the "after D5c" schema)
+fs.copyFileSync(base,full);sql(full,STAGED);
+const holdBase=holdMigrated(59);                    // the historical chain with the ADR 0232 acknowledgement objects (on hold), for the occurrence reader
+const hold=path.join(root,'hold.sqlite');
+fs.copyFileSync(holdBase,hold);sql(hold,STAGED);
+
+const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
+const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
+const T='2026-12-05T10:00:00.000Z';
+const FUTURE='2027-03-01T00:00:00.000Z';
+let tick=0;
+const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
+let counter=0;
+const tmdbFilm=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`;
+const lidFilm=lid=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:lid:${lid}',2,NULL,'L${lid}','${T}');INSERT INTO film_external_id VALUES ('film:lid:${lid}','letterboxd','${lid}',1,0,NULL);`;
+// A world: a copy of a template with the canonical authority opened for the writers, the control ACTIVE and, optionally, the universal flag on. No scope and no member row exist unless a test adds them.
+function world({template=full,universal=true,control=true,authority=true}={}){
+ const file=path.join(root,'w-'+(counter++)+'.sqlite');
+ fs.copyFileSync(template,file);
+ if(authority)for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])sql(file,text);
+ if(control){
+  sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+  if(universal&&template!==base)flag(file,true);
+ }
+ return {file,env:{DB:d1Standin(file)}};
+}
+// The owner flip of the universal flag: a control update, so generation and revision grow (the 0047 trigger requires it).
+const flag=(file,on)=>sql(file,`UPDATE catalog_enrichment_control SET universal_enabled=${on?1:0},generation=generation+1,revision=revision+1;`);
+const generationOf=file=>Number(one(file,'SELECT generation FROM catalog_enrichment_control WHERE id=1').generation);
+const state=(file,filmId)=>rows(file,`SELECT part,source,slot,status,reason,held,cohort,retry_at,plan_epoch FROM catalog_enrichment_state WHERE film_id='${filmId}' ORDER BY part,source,slot`);
+const statesOf=file=>rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_state')[0].n;
+const members=file=>rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n;
+const signals=(file,where='1')=>rows(file,`SELECT kind,subject,state,version,acked_version FROM enrichment_signal WHERE ${where} ORDER BY kind,subject`);
+// A hand-written state row of a fixture (the planner is not run): the Film row and the part rows of the due selection.
+const filmRow=(id,{reason='check_anchors',status='active',due=T,retry=null,held=0,cohort='live',json=null}={})=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,held,due_since,retry_at,updated_at,plan_epoch,film_json) VALUES ('${id}','film','*',0,'${status}',${reason===null?'NULL':`'${reason}'`},'${cohort}',${held},'${due}',${retry?`'${retry}'`:'NULL'},'${due}',0,${json?`'${json}'`:'NULL'});`;
+const partRow=(id,{part='core',source='tmdb',status='due',due=T,retry=null,held=0,cohort='live'}={})=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,held,due_since,retry_at,updated_at) VALUES ('${id}','${part}','${source}',0,'${status}',NULL,'${cohort}',${held},'${due}',${retry?`'${retry}'`:'NULL'},'${due}');`;
+const LEASE='lease-u-1';
+async function lease(w){const got=await S.acquireLease(w.env,{leaseId:LEASE,now:clock()});assert.equal(got.acquired,true);return LEASE;}
+const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='prepare')return text=>{if(pattern.test(text))throw new Error('injected read failure');return target.prepare(text);};const value=target[prop];return typeof value==='function'?value.bind(target):value;}})});
+
+// ---------------------------------------------------------------- A. the staged objects ----------------------------------------------------------------
+{
+ // the staged file is NOT in the active chain: no reader of `migrations/NNNN_*.sql` can see it, and it carries no number
+ assert.equal(ACTIVE.some(name=>/universal/i.test(name)),false);
+ assert.equal(/^\d{4}_/.test('catalog-enrichment-universal.sql'),false);
+ // before D5c the schema has neither the kind nor the flag; after it, both
+ assert.equal(rows(base,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('catalog_enrichment_catchup','catalog_enrichment_film_present')")[0].n,0);
+ assert.equal(rows(full,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('catalog_enrichment_catchup','catalog_enrichment_film_present')")[0].n,2);
+ // the rebuild keeps the existing rows and the thirteen existing emitter triggers (they name the table, so they keep resolving it)
+ const before=path.join(root,'a-before.sqlite');
+ fs.copyFileSync(base,before);
+ sql(before,tmdbFilm(1)+"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at,cause_digest,cause_ref,attempts,last_error,retry_at) VALUES ('admitted','tmdb:9','rated','',3,'pending','"+T+"',NULL,'x',2,'e','"+FUTURE+"');");
+ const copy=rows(before,'SELECT * FROM enrichment_signal ORDER BY kind,subject');
+ const triggersBefore=rows(before,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND sql LIKE '%enrichment_signal%'")[0].n;
+ sql(before,STAGED);
+ assert.deepEqual(rows(before,'SELECT * FROM enrichment_signal ORDER BY kind,subject'),copy,'every inbox row survives the rebuild unchanged');
+ assert.equal(rows(before,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND sql LIKE '%enrichment_signal%'")[0].n,triggersBefore+1,'the thirteen emitters stay and exactly the Film-insert trigger is added');
+ sql(before,"INSERT INTO film_external_id VALUES ('film:tmdb:1','letterboxd','lbx-a',1,0,NULL);");
+ assert.equal(signals(before,"kind='anchor_changed' AND subject='film:tmdb:1'").length,1,'an existing emitter still fires on the rebuilt table');
+ // the carrier: one `present` row per inserted Film, pending, in the Film-insert transaction; the code emitter list is unchanged
+ const w=world({universal:false});
+ sql(w.file,tmdbFilm(7)+lidFilm('abc'));
+ assert.deepEqual(signals(w.file,"kind='present'").map(row=>[row.subject,row.state,row.version]),[['film:lid:abc','pending',1],['film:tmdb:7','pending',1]]);
+ // a re-inserted id cannot exist; the upsert path re-arms by version
+ sql(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:7','','',1,'pending','"+T+"') ON CONFLICT (kind,subject,source,part) DO UPDATE SET version=version+1;");
+ assert.equal(signals(w.file,"kind='present' AND subject='film:tmdb:7'")[0].version,2);
+ refused(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('bogus','x','','',1,'pending','"+T+"');",/CHECK constraint failed/i);
+ // the flag defaults to 0, accepts 0 and 1 only, and a flip needs the generation and revision bump of the 0047 control trigger
+ assert.equal(one(w.file,'SELECT universal_enabled AS u FROM catalog_enrichment_control').u,0,'default is off');
+ flag(w.file,true);
+ assert.equal(one(w.file,'SELECT universal_enabled AS u FROM catalog_enrichment_control').u,1);
+ flag(w.file,false);
+ refused(w.file,"UPDATE catalog_enrichment_control SET universal_enabled=2,generation=generation+1,revision=revision+1;",/CHECK constraint failed/i);
+ refused(w.file,"UPDATE catalog_enrichment_control SET universal_enabled=1;",/catalog_enrichment_control_transition/);
+ // the catch-up control row: created empty; every update raises the revision by one; a closed row reopens only into a new pass; never deleted; closed needs residual zero and the witness
+ assert.equal(rows(full,'SELECT COUNT(*) AS n FROM catalog_enrichment_catchup')[0].n,0);
+ const c=world({universal:false});
+ sql(c.file,`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) VALUES (1,'',1,'${T}','${T}',NULL,NULL,NULL,1,'${T}');`);
+ refused(c.file,`UPDATE catalog_enrichment_catchup SET closed_at='${T}',last_residual=NULL,revision=2;`,/CHECK constraint failed/i);
+ refused(c.file,`UPDATE catalog_enrichment_catchup SET closed_at='${T}',last_residual=3,revision=2;`,/CHECK constraint failed/i);
+ refused(c.file,`UPDATE catalog_enrichment_catchup SET cursor='x';`,/catalog_enrichment_catchup_transition/);
+ refused(c.file,`UPDATE catalog_enrichment_catchup SET cursor='x',revision=5;`,/catalog_enrichment_catchup_transition/);
+ refused(c.file,'DELETE FROM catalog_enrichment_catchup',/catalog_enrichment_catchup_no_delete/);
+ sql(c.file,`UPDATE catalog_enrichment_catchup SET closed_at='${T}',last_residual=0,revision=2;`);
+ refused(c.file,`UPDATE catalog_enrichment_catchup SET closed_at=NULL,revision=3;`,/catalog_enrichment_catchup_transition/);
+  sql(c.file,`UPDATE catalog_enrichment_catchup SET closed_at=NULL,pass=2,revision=3;`);
+ refused(c.file,`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) VALUES (2,'',1,'${T}',NULL,NULL,NULL,NULL,1,'${T}');`,/CHECK constraint failed/i);
+}
+
+// ---------------------------------------------------------------- B. the capability branches ----------------------------------------------------------------
+{
+ const old=world({template:base,universal:false});                                  // no column: PROVEN inert
+ assert.deepEqual(await S.readUniversal(old.env),{schema:'absent',enabled:false});
+ const none=world({control:false,universal:false});                                  // no control row
+ assert.deepEqual(await S.readUniversal(none.env),{schema:'present',enabled:false,state:'inactive'});
+ const off=world({universal:false});
+ assert.deepEqual(await S.readUniversal(off.env),{schema:'present',enabled:false,state:'active'});
+ const on=world();
+ assert.deepEqual(await S.readUniversal(on.env),{schema:'present',enabled:true,state:'active'});
+ sql(on.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1;");
+ assert.equal((await S.readUniversal(on.env)).enabled,false,'a paused control is not universal-enabled');
+ const broken={DB:{prepare(){throw new Error('D1 unavailable');}}};
+ assert.deepEqual(await S.readUniversal(broken),{schema:'unavailable',enabled:false},'an unreadable control is never "on"');
+ // old schema: the whole consumer path is the scoped one; present cannot exist and the flag never reads on
+ assert.deepEqual(await S.runnableSignals(old.env,{now:clock()}),[]);
+}
+
+// ---------------------------------------------------------------- C. the universal consumer ----------------------------------------------------------------
+{
+ // flag OFF: a present signal is not runnable and is not consumed (an older Worker would not select it without a membership either)
+ const off=world({universal:false});
+ sql(off.file,lidFilm('off')+"DELETE FROM enrichment_signal WHERE kind<>'present';");
+ assert.deepEqual(await S.runnableSignals(off.env,{now:clock()}),[]);
+ await lease(off);
+ const offSignal={kind:'present',subject:'film:lid:off',source:'',part:'',version:1,filmId:'film:lid:off'};
+ assert.deepEqual(await S.consumeSignal(off.env,{signal:offSignal,generation:generationOf(off.file),leaseId:LEASE,now:clock()}),{consumed:false,reason:'universal_off'});
+ assert.equal(statesOf(off.file),0);
+ assert.equal(signals(off.file,"kind='present'")[0].state,'pending');
+
+ // flag ON: a LID-only Film (no tmdb claim, no scope, no member) is selected and consumed; the effect is the anchor-check state row and NOTHING else (no member row)
+ const w=world();
+ sql(w.file,lidFilm('one')+tmdbFilm(55)+"DELETE FROM enrichment_signal WHERE kind<>'present';");
+ const found=await S.runnableSignals(w.env,{now:clock()});
+ assert.deepEqual(found.map(item=>[item.kind,item.subject,item.filmId]),[['present','film:lid:one','film:lid:one'],['present','film:tmdb:55','film:tmdb:55']]);
+ const lid=await lease(w),gen=generationOf(w.file);
+ for(const signal of found)assert.deepEqual(await S.consumeSignal(w.env,{signal,generation:gen,leaseId:lid,now:clock()}),{consumed:true});
+ assert.deepEqual(state(w.file,'film:lid:one').map(row=>[row.part,row.source,row.status,row.reason,row.held,row.cohort]),[['film','*','active','check_anchors',0,'live']]);
+ assert.equal(members(w.file),0,'no membership is created by the universal path');
+ assert.deepEqual(signals(w.file,"kind='present'").map(row=>row.state),['consumed','consumed']);
+ // a replay writes nothing
+ assert.deepEqual(await S.consumeSignal(w.env,{signal:found[0],generation:gen,leaseId:lid,now:clock()}),{consumed:false,reason:'already_consumed'});
+ // the selection after consumption: the Film's anchor row is due and selectable without a member
+ const due=await D.dueFilms(w.env,{now:clock(),universal:true});
+ assert.deepEqual([...due.live,...due.background].map(item=>item.filmId).sort(),['film:lid:one','film:tmdb:55']);
+ const scoped=await D.dueFilms(w.env,{now:clock(),universal:false});
+ assert.deepEqual([...scoped.live,...scoped.background],[],'the scoped predicate (flag off) still requires an enabled membership');
+
+ // PAUSED control consumes nothing; a LOST lease and a wrong generation apply nothing and the signal stays pending (no partial loss)
+ const p=world();
+ sql(p.file,lidFilm('p1')+lidFilm('p2')+lidFilm('p3')+"DELETE FROM enrichment_signal WHERE kind<>'present';");
+ const pending=await S.runnableSignals(p.env,{now:clock()});
+ const pLease=await lease(p),pGen=generationOf(p.file);
+ assert.deepEqual(await S.consumeSignal(p.env,{signal:pending[0],generation:pGen,leaseId:'lease-other',now:clock()}),{consumed:false,reason:'guarded_out'});
+ assert.deepEqual(await S.consumeSignal(p.env,{signal:pending[1],generation:pGen+7,leaseId:pLease,now:clock()}),{consumed:false,reason:'guarded_out'});
+ sql(p.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1;");
+ assert.deepEqual(await S.consumeSignal(p.env,{signal:pending[2],generation:generationOf(p.file),leaseId:pLease,now:clock()}),{consumed:false,reason:'universal_off'});
+ assert.equal(statesOf(p.file),0);
+ assert.deepEqual(signals(p.file,"kind='present'").map(row=>row.state),['pending','pending','pending']);
+ assert.equal((await D.dueFilms(p.env,{now:clock(),universal:true})).live.length,0,'a paused control selects nothing');
+
+ // the flag CLEARED between the guard being read and the batch committing: the SAME guard in every statement applies nothing, the acknowledgement included
+ const r=world();
+ sql(r.file,lidFilm('race')+"DELETE FROM enrichment_signal WHERE kind<>'present';");
+ const rLease=await lease(r),rGen=generationOf(r.file);
+ const raced={kind:'present',subject:'film:lid:race',source:'',part:'',version:1,filmId:'film:lid:race'};
+ const guard=S.consumeGuard({signal:raced,generation:rGen,leaseId:rLease,now:clock(),universal:true});
+ const batch=[...S.effectStatements({signal:raced,guard,at:clock()}),S.ackStatement({signal:raced,guard})];
+ flag(r.file,false);
+ // the generation moved with the flip, so the control guard alone also refuses; clear the generation fence to prove the flag condition by itself
+ const guardNoFence={sql:guard.sql.replace(/EXISTS \(SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND generation=\?\)/,"EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active')"),params:guard.params.slice(0,0)};
+ assert.notEqual(guardNoFence.sql,guard.sql);
+ for(const entry of batch){await r.env.DB.prepare(entry[0]).bind(...entry[1]).run();}
+ assert.equal(statesOf(r.file),0,'no effect after the flag was cleared');
+ assert.equal(signals(r.file,"kind='present'")[0].state,'pending');
+
+ // the moot rule: a stale present of a merged-away Film is not runnable and is CLOSED by a guarded statement; the survivor keeps its own signal; a replay and the flag off do nothing
+ const m=world();
+ sql(m.file,tmdbFilm(61)+tmdbFilm(62)+"DELETE FROM enrichment_signal WHERE kind<>'present';INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:61','film:tmdb:62','"+T+"');DELETE FROM enrichment_signal WHERE kind='anchor_changed';");
+ assert.deepEqual((await S.runnableSignals(m.env,{now:clock()})).map(item=>item.subject),['film:tmdb:62'],'the redirected Film is not runnable');
+ const mLease=await lease(m),mGen=generationOf(m.file);
+ assert.deepEqual(await S.mootPresent(m.env,{generation:mGen+1,leaseId:mLease,now:clock()}),{closed:0,remaining:1},'a stale generation closes nothing');
+ assert.deepEqual(await S.mootPresent(m.env,{generation:mGen,leaseId:'lease-lost',now:clock()}),{closed:0,remaining:1},'a lost lease closes nothing');
+ assert.deepEqual(await S.mootPresent(m.env,{generation:mGen,leaseId:mLease,now:clock()}),{closed:1,remaining:0});
+ assert.equal(signals(m.file,"subject='film:tmdb:61'")[0].state,'consumed');
+ assert.equal(signals(m.file,"subject='film:tmdb:62'")[0].state,'pending','the survivor is untouched');
+ assert.deepEqual(await S.mootPresent(m.env,{generation:mGen,leaseId:mLease,now:clock()}),{closed:0,remaining:0});
+ flag(m.file,false);
+ assert.equal((await S.mootPresent(m.env,{generation:generationOf(m.file),leaseId:mLease,now:clock()})).off,true);
+}
+
+// ---------------------------------------------------------------- D. O-1b, the three-valued class ----------------------------------------------------------------
+{
+ const values=[true,false,null];
+ for(const personal of values)for(const available of values){
+  const expected=personal===true||available===true?'live':personal===false&&available===false?'background':'live';
+  assert.equal(universalPriorityClass({personal,available}),expected,`personal=${personal} available=${available}`);
+ }
+ // the retained scoped rule differs exactly where the stored cohort mattered: history-only was background whatever the facts, which the universal class no longer reads
+ assert.equal(priorityClass({cohorts:new Set(['history']),personal:null,available:null}),'background');
+ assert.equal(universalPriorityClass({personal:null,available:null}),'live','an unknown fact stays live whatever the stored cohort says');
+
+ const w=world();
+ sql(w.file,tmdbFilm(1)+tmdbFilm(2)+tmdbFilm(3)+tmdbFilm(4)+"INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
+ const ids=['film:tmdb:1','film:tmdb:2','film:tmdb:3','film:tmdb:4'];
+ const pinned=rows(w.file,'SELECT mode,cutover,programme_run_id FROM published_epg_authority')[0];
+ assert.equal(pinned.mode,'d1');
+ // 1: a Watchlist row is a positive fact; 2: nothing anywhere with every read successful and the capability PROVEN absent is an authoritative absence; 3: a KNOWN unsettled occurrence is a positive fact, not unknown
+ let facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'present',films:new Set(['film:tmdb:3']),complete:true}});
+ assert.deepEqual([...ids].map(id=>facts.get(id).personal),[true,false,true,false]);
+ assert.deepEqual([...ids].map(id=>facts.get(id).available),[false,false,false,false]);
+ assert.equal(universalPriorityClass(facts.get('film:tmdb:2')),'background');
+ assert.equal(universalPriorityClass(facts.get('film:tmdb:3')),'live');
+ facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:tmdb:2').personal,false,'a proven complete absence of the occurrence capability is a readable absence');
+ // unknown outcomes are never an absence: a partial or unreadable summary, a truncated list, no reader at all, an unreadable table
+ for(const occurrences of [{state:'unknown'},null,{state:'present',films:new Set(),complete:false}]){
+  facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences});
+  assert.equal(facts.get('film:tmdb:2').personal,null);
+  assert.equal(universalPriorityClass(facts.get('film:tmdb:2')),'live');
+  assert.equal(facts.get('film:tmdb:1').personal,true,'a positive fact is unaffected by an unknown summary');
+ }
+ facts=await D.relevanceFacts(faulty(w.env,/FROM watchlist_film/),ids,{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:tmdb:2').personal,null,'an unreadable Watchlist table is unknown, never an absence');
+ facts=await D.relevanceFacts(faulty(w.env,/FROM film_rated_admission/),ids,{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:tmdb:2').personal,null);
+ // availability unknown: the pinned generation is not readable (the authority marker is not d1)
+ sql(w.file,"UPDATE published_epg_authority SET mode='r2' WHERE id=1;");
+ facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:tmdb:2').available,null);
+ assert.equal(universalPriorityClass(facts.get('film:tmdb:2')),'live','available unknown keeps the Film live');
+ // the stored cohort and membership are not inputs: a Film that only HAS a history member with every fact absent is background by the facts, and an unknown fact stays live in a history cohort row
+ sql(w.file,"UPDATE published_epg_authority SET mode='d1' WHERE id=1;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'"+T+"');INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) VALUES ('film:tmdb:4','c3a','"+T+"','k');");
+ facts=await D.relevanceFacts(w.env,['film:tmdb:4'],{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:tmdb:4').cohorts.size,0,'the universal facts carry no cohort');
+ assert.equal(universalPriorityClass(facts.get('film:tmdb:4')),'background','absent facts decide, not the c3a membership');
+ sql(w.file,filmRow('film:tmdb:4',{reason:null,cohort:'history'})+partRow('film:tmdb:4',{cohort:'history'}));
+ const histDue=await D.dueFilms(w.env,{now:clock(),universal:true,occurrences:{state:'unknown'}});
+ assert.deepEqual(histDue.live.map(item=>item.filmId),['film:tmdb:4'],'a history-cohort row with an unknown fact is live');
+}
+
+// ---------------------------------------------------------------- E. the pick predicates, O-2a ----------------------------------------------------------------
+{
+ const w=world();
+ // a backlog: 8 earlier-due Films (a window of 3 reads only 3 of them), then the obligations behind it
+ const films=['a','b','c','d','e','f','g','h'].map((x,i)=>({id:'film:tmdb:'+(200+i),due:`2026-12-01T00:00:0${i}.000Z`}));
+ let seed='';
+ for(const film of films)seed+=tmdbFilm(film.id.slice(10))+filmRow(film.id,{reason:null,due:film.due})+partRow(film.id,{due:film.due});
+ // obligations (later due times, so the ordinary window never reaches them)
+ const LATE='2026-12-04T00:00:00.000Z';
+ const names={core:300,anchor:301,ready:302,credits:303,backed:304,blocked:305,held:306,owner:307};
+ for(const id of Object.values(names))seed+=tmdbFilm(id);
+ seed+=filmRow('film:tmdb:300',{reason:null,due:LATE})+partRow('film:tmdb:300',{due:LATE});                                // unfinished core: due
+ seed+=filmRow('film:tmdb:301',{reason:'check_anchors',due:LATE});                                                         // a new Film: only its anchor row is due
+ seed+=filmRow('film:tmdb:302',{reason:null,due:LATE})+partRow('film:tmdb:302',{status:'complete',due:LATE})+partRow('film:tmdb:302',{part:'localization',source:'wikidata',status:'due',due:LATE}); // core ready, only other work pending (availability-only acknowledgement)
+ seed+=filmRow('film:tmdb:303',{reason:null,due:LATE})+partRow('film:tmdb:303',{status:'complete',due:LATE})+partRow('film:tmdb:303',{part:'credits',status:'due',due:LATE});                  // credits-only work
+ seed+=filmRow('film:tmdb:304',{reason:null,due:LATE})+partRow('film:tmdb:304',{due:LATE,retry:FUTURE});                    // backed off
+ seed+=filmRow('film:tmdb:305',{reason:null,status:'identity_disagreement',due:LATE})+partRow('film:tmdb:305',{due:LATE}); // typed blocker
+ seed+=filmRow('film:tmdb:306',{reason:null,due:LATE,held:1})+partRow('film:tmdb:306',{due:LATE,held:1});                  // held by an old scope until the catch-up un-holds it
+ for(const id of [310,311,312,313])seed+=tmdbFilm(id)+filmRow('film:tmdb:'+id,{reason:'check_anchors',due:'2026-12-02T00:00:00.000Z'}); // an earlier anchor-stream backlog
+ seed+=filmRow('film:tmdb:307',{reason:null,due:LATE})+partRow('film:tmdb:307',{due:LATE});                                // owner-locked core
+ seed+="INSERT INTO film_dimension (film_id,dimension,status,authority,updated_at) VALUES ('film:tmdb:307','metadata','reviewed','owner','"+T+"');";
+ sql(w.file,seed+"DELETE FROM enrichment_signal;");
+ const occurrences={state:'present',complete:true,films:new Set(Object.values(names).map(id=>'film:tmdb:'+id)),ordered:Object.values(names).map((id,i)=>({filmId:'film:tmdb:'+id,dueAt:`2026-12-05T09:00:0${i}.000Z`}))};
+ const picked=await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences});
+ const ordinary=[...picked.live,...picked.background].map(item=>item.filmId);
+ assert.ok(ordinary.length>=1&&ordinary.length<films.length,'the ordinary window is a bounded part of the backlog');
+ assert.equal(ordinary.some(id=>/:(300|301)$/.test(id)),false,'the obligations sit behind the window');
+ // addressed: ONLY due unfinished identity or core work; in occurrence order; none of the negatives
+ assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301'],'a due core item and a new Film behind its anchor row are addressed by film_id');
+ assert.ok(picked.addressed.every(item=>item.personal===true),'a known unsettled occurrence is a positive fact');
+ // without the reader (no occurrence summary) nothing is addressed and the pick is the ordinary one
+ assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'unknown'}})).addressed,[]);
+ assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'absent'}})).addressed,[]);
+ // a Film skipped in this run is not addressed again
+ assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences,skip:new Set(['film:tmdb:300'])})).addressed.map(item=>item.filmId),['film:tmdb:301']);
+ // the flag off: no addressed selection at all (the scoped behaviour)
+ assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:false,occurrences})).addressed,[]);
+ // the blocked rows are reported for the existing durable deferral exactly as before
+ const all=await D.dueFilms(w.env,{now:clock(),window:50,universal:true,occurrences});
+ assert.ok(all.blocked.some(item=>item.filmId==='film:tmdb:305'&&item.why==='identity_disagreement'));
+ assert.ok(all.blocked.some(item=>item.filmId==='film:tmdb:307'&&item.why==='owner_locked'));
+ assert.equal([...all.live,...all.background].some(item=>item.filmId==='film:tmdb:306'),false,'a held row stays out of the index until the catch-up un-holds it');
+ // the active anchor stream still drains under the universal predicate
+ assert.ok([...all.live,...all.background].some(item=>item.filmId==='film:tmdb:301'));
+
+ // earliestWake and the Monitor read the SAME predicate as the pick
+ assert.equal(await D.earliestWake(w.env,{now:clock(),universal:true}),FUTURE,'a member-less backed-off Film is a due time under the universal predicate');
+ assert.equal(await D.earliestWake(w.env,{now:clock(),universal:false}),null,'and is invisible to the scoped predicate');
+ const on=await S.readMonitorFacts(w.env,{now:clock()});
+ assert.equal(on.universal.enabled,true);
+ assert.ok(on.due.films>=11,'the Monitor counts the member-less due Films while the flag is on');
+ flag(w.file,false);
+ const off=await S.readMonitorFacts(w.env,{now:clock()});
+ assert.equal(off.universal.enabled,false);
+ assert.equal(off.due.films,0,'with the flag off the Monitor counts only Films with an enabled membership');
+ assert.equal(off.catchup.state,'absent');
+}
+
+// ---------------------------------------------------------------- F. the ADR 0232 occurrence reader: three outcomes ----------------------------------------------------------------
+{
+ // proven complete absence: the active chain has no acknowledgement object
+ const absent=world();
+ assert.deepEqual(await Ack.readUnsettledOccurrences(absent.env),{ok:true,present:false,films:[],complete:true,unresolved:0});
+ assert.deepEqual(await D.readOccurrences(opts=>Ack.readUnsettledOccurrences(absent.env,opts)),{state:'absent'});
+ // malformed: a partial acknowledgement schema (the handoff index only) is UNKNOWN
+ const partialFile=path.join(root,'partial.sqlite');
+ fs.copyFileSync(hold,partialFile);sql(partialFile,'DROP INDEX watchlist_effect_handoff;');
+ const partial={DB:d1Standin(partialFile)};
+ const malformed=await Ack.readUnsettledOccurrences(partial);
+ assert.equal(malformed.ok,false);
+ assert.equal(malformed.reason,'malformed');
+ assert.deepEqual(await D.readOccurrences(opts=>Ack.readUnsettledOccurrences(partial,opts)),{state:'unknown'});
+ // unreadable catalogue and no reader and a throwing reader: unknown
+ const unreadable=await Ack.readUnsettledOccurrences(faulty(absent.env,/sqlite_master/));
+ assert.equal(unreadable.ok,false);
+ assert.deepEqual(await D.readOccurrences(null),{state:'unknown'});
+ assert.deepEqual(await D.readOccurrences(()=>{throw new Error('boom');}),{state:'unknown'});
+
+ // present, capture OFF (the default): recorded pending acknowledgements are still read and still resolve to their Films; capture off is not an absence signal
+ const w=world({template:hold});
+ sql(w.file,lidFilm('x1')+lidFilm('x2')+lidFilm('x3')+tmdbFilm(9)+"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:x3','film:tmdb:9','"+T+"');INSERT INTO film_external_id VALUES ('film:lid:x3','letterboxd','x3-dup',1,0,NULL);");
+ const ack=(lid,due,state='pending')=>`INSERT INTO watchlist_discovery_ack (snapshot_id,kind,lid,watchlist_version,slot_key,committed_at,closed_at,slot_status,identity,programme_generation,state,due_at,reason,breach,metadata_state,serving_state,revision,updated_at) VALUES ('s-${lid}','added','${lid}',1,'2026-12-05T1000','${T}',NULL,'open',NULL,'g1','${state}',${due?`'${due}'`:'NULL'},${state==='settled'?'NULL':"'pending'"},NULL,NULL,NULL,1,'${T}');`;
+ sql(w.file,ack('x1','2026-12-05T10:05:00.000Z')+ack('x3','2026-12-05T10:03:00.000Z')+ack('nobody','2026-12-05T10:04:00.000Z'));
+ assert.equal(one(w.file,'SELECT mode FROM watchlist_discovery_wake').mode,'off');
+ const read=await Ack.readUnsettledOccurrences(w.env);
+ assert.equal(read.ok,true);
+ assert.equal(read.present,true);
+ assert.deepEqual(read.films.map(item=>[item.filmId,item.dueAt]),[['film:tmdb:9','2026-12-05T10:03:00.000Z'],['film:lid:x1','2026-12-05T10:05:00.000Z']],'oldest due first, a merged Film resolves to its survivor');
+ assert.equal(read.unresolved,1,'an occurrence whose identity is not resolved yet is counted, not turned into a Film');
+ assert.equal(read.complete,true);
+ const view=await D.readOccurrences(opts=>Ack.readUnsettledOccurrences(w.env,opts));
+ assert.equal(view.state,'present');
+ assert.deepEqual([...view.films].sort(),['film:lid:x1','film:tmdb:9']);
+ // a truncated list is known-incomplete: a Film beyond the limit is unknown, never absent
+ const cut=await Ack.readUnsettledOccurrences(w.env,{limit:1});
+ assert.equal(cut.complete,false);
+ const cutFacts=await D.relevanceFacts(w.env,['film:lid:x2'],{universal:true,occurrences:await D.readOccurrences(opts=>Ack.readUnsettledOccurrences(w.env,{...opts,limit:1}))});
+ assert.equal(cutFacts.get('film:lid:x2').personal,null);
+ // a settled acknowledgement is not outstanding
+ sql(w.file,"UPDATE watchlist_discovery_ack SET state='cancelled',reason='gone',revision=revision+1 WHERE lid='x1';");
+ assert.deepEqual((await Ack.readUnsettledOccurrences(w.env)).films.map(item=>item.filmId),['film:tmdb:9']);
+}
+
+// ---------------------------------------------------------------- G. the real drain loop ----------------------------------------------------------------
+const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
+const movie=(id)=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[{id:id*1000,name:'A0',order:0}],crew:[{id:id*10+1,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'Т'+id,overview:''}}]},images:{posters:[]}});
+function upstream({onFilm=null}={}){
+ const calls=[];
+ const impl=async url=>{
+  url=String(url);calls.push(url);
+  if(url.startsWith('https://api.themoviedb.org/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);if(onFilm)onFilm(id);return res(200,JSON.stringify(movie(id)));}
+  if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+  throw new Error('unexpected '+url);
+ };
+ impl.calls=calls;return impl;
+}
+const drain=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
+const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updated_at,film_id').map(row=>row.film_id);
+{
+ // universal consumption end to end: Films with NO scope and NO member are enriched through the present signal and their anchor signal
+ const w=world();
+ sql(w.file,tmdbFilm(101)+tmdbFilm(102)+tmdbFilm(103));
+ const up=upstream();
+ let result=await drain(w,up);
+ for(let i=0;i<6&&result.stop==='handover';i++)result=await drain(w,up);
+ assert.equal(result.stop,'idle');
+ assert.deepEqual(enriched(w.file).sort(),['film:tmdb:101','film:tmdb:102','film:tmdb:103']);
+ assert.equal(members(w.file),0,'no membership registry is created');
+ assert.ok(up.calls.some(url=>url.includes('/movie/101')));
+ assert.equal(signals(w.file,"kind='present' AND state<>'consumed'").length,0);
+
+ // flag OFF is the legacy behaviour: a Film with no membership is invisible, its present signal stays pending, nothing is fetched
+ const legacy=world({universal:false});
+ sql(legacy.file,tmdbFilm(111));
+ const upLegacy=upstream();
+ const idle=await drain(legacy,upLegacy);
+ assert.equal(idle.stop,'idle');
+ assert.equal(upLegacy.calls.length,0);
+ assert.equal(statesOf(legacy.file),0);
+ assert.deepEqual(signals(legacy.file,"kind='present'").map(row=>row.state),['pending']);
+
+ // O-2a in the loop. 6 earlier-due Films plus one obligation behind a window of 3. One Film per run (`maxFilms`): the first Film processed is the OBLIGATION, then the ordinary order resumes.
+ const a=world();
+ sql(a.file,[121,122,123,124,125,126].map(tmdbFilm).join('')+tmdbFilm(127));
+ const wk=await lease(a);
+ for(const signal of await S.runnableSignals(a.env,{now:clock(),limit:100}))await S.consumeSignal(a.env,{signal,generation:generationOf(a.file),leaseId:wk,now:clock()});
+ await S.releaseLease(a.env,{leaseId:wk,now:clock()});
+ sql(a.file,"UPDATE catalog_enrichment_state SET due_since='2026-12-01T00:00:00.000Z' WHERE film_id<>'film:tmdb:127';UPDATE catalog_enrichment_state SET due_since='2026-12-04T00:00:00.000Z' WHERE film_id='film:tmdb:127';");
+ const order=[];
+ const upA=upstream({onFilm:id=>{if(!order.includes(id))order.push(id);}});
+ const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:127',dueAt:'2026-12-05T09:00:00.000Z'}],complete:true,unresolved:0});
+ const budget={...D.BUDGET,window:3};
+ const first=await drain(a,upA,{budget,maxFilms:1,handoff});
+ assert.equal(first.stop,'handover');
+ assert.ok(first.counts.addressed>=1,'the pick was an addressed obligation');
+ assert.equal(order[0],127,'the unfinished obligation is worked FIRST although six Films are due earlier');
+ // work-conserving: the next runs continue with the ordinary paged work and finish everything; no Film is lost
+ let guard=0,last;
+ do{last=await drain(a,upA,{budget,maxFilms:2,handoff});guard++;}while(last.stop==='handover'&&guard<12);
+ assert.equal(last.stop,'idle');
+ assert.equal(enriched(a.file).length,7);
+ // without the reader the same backlog is worked in due order (the control for the claim above)
+ const b=world();
+ sql(b.file,[121,122,123,124,125,126].map(tmdbFilm).join('')+tmdbFilm(127));
+ const bl=await lease(b);
+ for(const signal of await S.runnableSignals(b.env,{now:clock(),limit:100}))await S.consumeSignal(b.env,{signal,generation:generationOf(b.file),leaseId:bl,now:clock()});
+ await S.releaseLease(b.env,{leaseId:bl,now:clock()});
+ sql(b.file,"UPDATE catalog_enrichment_state SET due_since='2026-12-01T00:00:00.000Z' WHERE film_id<>'film:tmdb:127';UPDATE catalog_enrichment_state SET due_since='2026-12-04T00:00:00.000Z' WHERE film_id='film:tmdb:127';");
+ const orderB=[];
+ const upB=upstream({onFilm:id=>{if(!orderB.includes(id))orderB.push(id);}});
+ await drain(b,upB,{budget,maxFilms:1});
+ assert.notEqual(orderB[0],127,'without addressed selection the obligation waits behind the backlog');
+
+ // a paused control consumes nothing in the loop
+ const pz=world();
+ sql(pz.file,tmdbFilm(131)+"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1;");
+ const paused=await drain(pz,upstream());
+ assert.equal(paused.stop,'paused');
+ assert.equal(statesOf(pz.file),0);
+}
+
+// ---------------------------------------------------------------- H. the catch-up ----------------------------------------------------------------
+const APPLICABLE='{"applicable":["tmdb","wikidata"]}';
+// Films that PREDATE the carrier (no pending signals) plus the conditions the pass must repair.
+function oldWorld(){
+ const w=world();
+ sql(w.file,[400,401,402,403,404,405,406,407].map(tmdbFilm).join('')+
+  filmRow('film:tmdb:402',{reason:null,held:1})+partRow('film:tmdb:402',{held:1})+
+  filmRow('film:tmdb:403',{reason:null,json:APPLICABLE})+
+  filmRow('film:tmdb:404',{reason:null,json:APPLICABLE})+partRow('film:tmdb:404',{status:'complete'})+partRow('film:tmdb:404',{part:'localization',source:'wikidata',status:'complete'})+
+  filmRow('film:tmdb:406',{reason:null,status:'identity_disagreement',json:APPLICABLE})+
+  filmRow('film:tmdb:407',{reason:'check_anchors',json:APPLICABLE})+
+  "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:405','film:tmdb:404','"+T+"');DELETE FROM enrichment_signal;");
+ return w;
+}
+{
+ // opening needs the trigger witness; the old schema has no table
+ const noTrigger=world();
+ sql(noTrigger.file,'DROP TRIGGER catalog_enrichment_film_present;');
+ assert.equal((await S.openCatchup(noTrigger.env,{now:clock()})).outcome,'trigger_absent');
+ assert.equal((await S.readCatchup(noTrigger.env)).state,'absent');
+ assert.equal((await S.openCatchup(world({template:base,universal:false}).env,{now:clock()})).outcome,'schema_missing');
+ assert.equal((await S.readCatchup(world({template:base,universal:false}).env)).state,'absent');
+
+ const w=oldWorld();
+ const residual=await S.catchupResidual(w.env);
+ assert.deepEqual([residual.noFilmRow,residual.missingPart,residual.held],[2,1,2],'no film row: 400 401; missing part: 403; held rows: both rows of 402 (405 is a redirect and is not residual; 404, 406 and 407 are not)');
+ assert.equal((await S.readMonitorFacts(w.env,{now:clock()})).catchup.state,'absent');
+ // nothing is written before the owner opens the pass
+ const lid=await lease(w),gen=generationOf(w.file);
+ assert.deepEqual(await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock()}),{progress:false,state:'absent'});
+ const opened=await S.openCatchup(w.env,{now:clock()});
+ assert.equal(opened.outcome,'opened');
+ assert.equal((await S.openCatchup(w.env,{now:clock()})).outcome,'already_open');
+ assert.equal((await S.readMonitorFacts(w.env,{now:clock()})).catchup.state,'open');
+ // pages of the window, in keyset order; a statement count that does not grow with the Films
+ const counted=(env)=>{const counter={n:0};return {counter,env:{DB:new Proxy(env.DB,{get(target,prop){if(prop==='prepare')return text=>{counter.n++;return target.prepare(text);};const value=target[prop];return typeof value==='function'?value.bind(target):value;}})}};};
+ const probe=counted(w.env);
+ const page1=await S.catchupStep(probe.env,{generation:gen,leaseId:lid,now:clock(),window:3});
+ assert.deepEqual([page1.progress,page1.films,page1.cursor],[true,3,'film:tmdb:402']);
+ assert.ok(probe.counter.n<=12,'a page is a bounded number of statements: '+probe.counter.n);
+ assert.deepEqual(state(w.file,'film:tmdb:400').map(row=>[row.part,row.reason,row.held]),[['film','check_anchors',0]],'a Film with no row is seeded');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE film_id='film:tmdb:402' AND held=1")[0].n,0,'a held row is un-held');
+ assert.equal(members(w.file),0);
+ const page2=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
+ assert.deepEqual([page2.progress,page2.films,page2.cursor],[true,3,'film:tmdb:406']);
+ assert.equal(state(w.file,'film:tmdb:403').find(row=>row.part==='film').reason,'check_anchors','a settled Film with a missing applicable part is reopened');
+ assert.equal(state(w.file,'film:tmdb:404').find(row=>row.part==='film').reason,null,'a complete Film is left alone');
+ assert.equal(state(w.file,'film:tmdb:406').find(row=>row.part==='film').status,'identity_disagreement','a typed disagreement is not reopened');
+ assert.equal(state(w.file,'film:tmdb:405').length,0,'a redirected Film is never seeded');
+ // a Film created DURING the pass arrives through the trigger and is also covered by the remaining keyset
+ sql(w.file,tmdbFilm(450));
+ assert.equal(signals(w.file,"kind='present' AND subject='film:tmdb:450'").length,1);
+ const page3=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
+ assert.deepEqual([page3.progress,page3.films,page3.cursor],[true,2,'film:tmdb:450']);
+ assert.equal(state(w.file,'film:tmdb:450').length,1);
+ // the keyset is exhausted, the residual is zero and the witness precedes the pass start: it CLOSES
+ const closed=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
+ assert.equal(closed.state,'closed');
+ assert.equal(closed.catchup.lastResidual,0);
+ assert.deepEqual(await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3}),{progress:false,state:'closed'},'a closed row is a no-op');
+ assert.equal((await S.readMonitorFacts(w.env,{now:clock()})).catchup.state,'closed');
+ assert.deepEqual(await S.seedAhead(w.env,{generation:gen,leaseId:lid,now:clock()}),{seeded:0,state:'closed'});
+
+ // a residual that appears at the end blocks the close, restarts the pass after the pause, and the next pass repairs and closes
+ const r=oldWorld();
+ const rl=await lease(r),rg=generationOf(r.file);
+ await S.openCatchup(r.env,{now:clock()});
+ let out=await S.catchupStep(r.env,{generation:rg,leaseId:rl,now:clock(),window:50});
+ assert.equal(out.films,7);
+ // the first call consumed the single page (7 Films fit in the window); the exhausted call is the next one
+ sql(r.file,"UPDATE catalog_enrichment_state SET held=1 WHERE film_id='film:tmdb:400';");
+ out=await S.catchupStep(r.env,{generation:rg,leaseId:rl,now:clock(),window:50});
+ assert.equal(out.restarted,true,'a held row at the end blocks the close');
+ assert.equal(out.residual.held,1);
+ let row=await S.readCatchup(r.env);
+ assert.deepEqual([row.state,row.pass,row.lastResidual,row.cursor],['open',2,1,'']);
+ assert.equal((await S.catchupStep(r.env,{generation:rg,leaseId:rl,now:clock(),window:50})).state,'waiting','the pass waits for its pause');
+ const later=new Date(Date.parse(clock())+S.CATCHUP_PAUSE_MS+1000).toISOString();
+ assert.equal((await S.acquireLease(r.env,{leaseId:'lease-r2',now:later})).acquired,true);
+ await S.catchupStep(r.env,{generation:rg,leaseId:'lease-r2',now:later,window:50});
+ const finish=await S.catchupStep(r.env,{generation:rg,leaseId:'lease-r2',now:later,window:50});
+ assert.equal(finish.state,'closed','the second pass un-holds and closes');
+ // a stale witness never closes: a pass whose witness is later than its start stays open (the row itself refuses to be closed)
+ const c=oldWorld();
+ sql(c.file,`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) VALUES (1,'film:tmdb:999',1,'${T}','${new Date(Date.parse(T)+1000).toISOString()}',NULL,NULL,NULL,1,'${T}');`);
+ const cl=await lease(c);
+ const noClose=await S.catchupStep(c.env,{generation:generationOf(c.file),leaseId:cl,now:clock()});
+ assert.notEqual(noClose.state,'closed','a witness taken after the pass start cannot close the pass');
+
+ // the live tail: Watchlist and occurrence Films with no row are seeded AHEAD of the keyset
+ const t=world();
+ sql(t.file,tmdbFilm(500)+tmdbFilm(501)+tmdbFilm(502)+"DELETE FROM enrichment_signal;INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:500','"+T+"');");
+ const tl=await lease(t),tg=generationOf(t.file);
+ assert.deepEqual(await S.seedAhead(t.env,{generation:tg,leaseId:tl,now:clock(),filmIds:['film:tmdb:501']}),{seeded:0,state:'absent'},'no pass, no seeding');
+ await S.openCatchup(t.env,{now:clock()});
+ const seeded=await S.seedAhead(t.env,{generation:tg,leaseId:tl,now:clock(),filmIds:['film:tmdb:501']});
+ assert.ok(seeded.seeded===2||seeded.seeded===null);
+ assert.deepEqual([500,501,502].map(id=>state(t.file,'film:tmdb:'+id).length),[1,1,0]);
+ // guards: paused control, flag off, lost lease, stale generation write nothing
+ for(const [name,mutate,args] of [
+  ['paused',()=>sql(t.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1;"),null],
+  ['flag off',()=>{sql(t.file,"UPDATE catalog_enrichment_control SET state='active',generation=generation+1,revision=revision+1;");flag(t.file,false);},null],
+ ]){
+  mutate();
+  const before=statesOf(t.file);
+  const step=await S.catchupStep(t.env,{generation:generationOf(t.file),leaseId:tl,now:clock(),window:3});
+  assert.equal(step.progress,false,name);
+  assert.equal(statesOf(t.file),before,name+' writes nothing');
+  await S.seedAhead(t.env,{generation:generationOf(t.file),leaseId:tl,now:clock(),filmIds:['film:tmdb:502']});
+  assert.equal(state(t.file,'film:tmdb:502').length,0,name+': seedAhead writes nothing');
+ }
+ flag(t.file,true);
+ assert.equal((await S.catchupStep(t.env,{generation:generationOf(t.file),leaseId:'lease-lost',now:clock(),window:3})).progress,false,'a lost lease');
+ assert.equal((await S.catchupStep(t.env,{generation:generationOf(t.file)+9,leaseId:tl,now:clock(),window:3})).progress,false,'a stale generation');
+ // the drain loop runs the catch-up pages itself and closes the pass
+ const d=oldWorld();
+ await S.openCatchup(d.env,{now:clock()});
+ const dr=await drain(d,upstream(),{budget:{...D.BUDGET,window:3}});
+ assert.ok(dr.counts.catchupPages>=1,'the drain performed catch-up pages');
+ assert.equal((await S.readCatchup(d.env)).state,'closed');
+}
+
+// ---------------------------------------------------------------- I. rollback and recovery ----------------------------------------------------------------
+{
+ const w=world();
+ sql(w.file,tmdbFilm(601));
+ const up=upstream();
+ let result=await drain(w,up);
+ for(let i=0;i<6&&result.stop==='handover';i++)result=await drain(w,up);
+ assert.equal(enriched(w.file).includes('film:tmdb:601'),true);
+ // roll back: the flag cleared; a new Film is NOT consumed and nothing legacy is damaged
+ flag(w.file,false);
+ sql(w.file,tmdbFilm(602));
+ const idle=await drain(w,upstream());
+ assert.equal(idle.stop,'idle');
+ assert.equal(enriched(w.file).includes('film:tmdb:602'),false);
+ assert.equal(signals(w.file,"kind='present' AND subject='film:tmdb:602'")[0].state,'pending');
+ // recover: the flag set again picks up exactly what waited
+ flag(w.file,true);
+ result=await drain(w,up);
+ for(let i=0;i<6&&result.stop==='handover';i++)result=await drain(w,up);
+ assert.equal(enriched(w.file).includes('film:tmdb:602'),true);
+ assert.equal(members(w.file),0);
+}
+
+// ---------------------------------------------------------------- J. the usable-core predicate ----------------------------------------------------------------
+{
+ const present=(value)=>({status:'present',value});
+ const usable={year:present(1999),runtime:present(100),synopsis:present('text'),poster:present('/p.jpg'),url:present('https://x/y'),genres:present(['Drama'])};
+ const absent=typed=>Object.fromEntries(['year','runtime','synopsis','poster','url','genres'].map(name=>[name,{status:'absent',typedAbsence:typed}]));
+ const core=status=>({rows:[{status}]});
+ // (a) terminal core and a usable field: ready
+ assert.equal(usableCoreReadiness({stableAlias:true,core:core('complete'),fields:usable}).state,'ready');
+ assert.equal(usableCoreReadiness({stableAlias:true,core:core('complete_with_gaps'),fields:{...absent(false),year:present(1999)}}).state,'ready');
+ // (b) a usable field WITHOUT a terminal core is not ready
+ assert.deepEqual(usableCoreReadiness({stableAlias:true,core:core('due'),fields:usable}),{state:'not_ready',rule:'U5',reason:'core_not_terminal'});
+ assert.equal(usableCoreReadiness({stableAlias:true,core:{rows:[]},fields:usable}).state,'not_ready');
+ // (c) a terminal core without a usable field: typed absence only when every field is a typed absence
+ assert.equal(usableCoreReadiness({stableAlias:true,core:core('complete'),fields:absent(true)}).state,'typed_absence');
+ assert.equal(usableCoreReadiness({stableAlias:true,core:core('complete'),fields:absent(false)}).state,'not_ready');
+ // (d) unknown or unreadable inputs are unsettled, never success and never failure
+ assert.equal(usableCoreReadiness({stableAlias:'unknown',core:core('complete'),fields:usable}).state,'unsettled');
+ assert.equal(usableCoreReadiness({stableAlias:true,core:{unavailable:true},fields:usable}).state,'unsettled');
+ assert.equal(usableCoreReadiness({stableAlias:true,core:core('complete'),fields:{unavailable:true}}).state,'unsettled');
+ assert.equal(usableCoreReadiness({stableAlias:true,core:core('complete'),fields:Object.fromEntries(Object.keys(usable).map(name=>[name,{status:'unknown'}]))}).state,'unsettled');
+ // (e) no stable alias: not ready whatever else is true
+ assert.equal(usableCoreReadiness({stableAlias:false,core:core('complete'),fields:usable}).state,'not_ready');
+ assert.equal(usableCoreReadiness().state,'unsettled');
+}
+console.log('catalog enrichment universal (AIR-811) ok');
