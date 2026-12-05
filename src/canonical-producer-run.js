@@ -66,6 +66,8 @@ export const ERROR_CLASSES=Object.freeze(Object.fromEntries([
  ...rows(CLASS.RECOVERABLE,['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent']),
  // NAMED KEPT OUTCOMES of the dictionary and credit layers: counted by reason, no result row, no retry (a retry cannot change them).
  ...rows(CLASS.KEPT,['owner_kept','reviewed_kept','unranked_kept','identity_mismatch','snapshot_already_applied','absent','credits_absent_from_source']),
+ // AIR-755 (ADR 0236 S4): the Person shadow's refusals. A second owner of a claimed key depends on shadow state a membership writer may change (strike-eligible).
+ ...rows(CLASS.UNIT,['person_key_claim_conflict']),
  ...rows(CLASS.UNCLASSIFIED,['unclassified']),
 ]));
 // A unit-specific code that is re-planned once, at once, before it counts as a strike.

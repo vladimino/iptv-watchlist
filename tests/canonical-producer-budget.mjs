@@ -30,7 +30,8 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
 }
 // A real receipt backlog: three receipt batches commit and lose their response, so units fail on transport, receipts stay open, and the reconcile of the next invocations
 // (the drain at the start and before the completion, both admitted per page) settles them. Default and narrow limits; the bound and the ceilings hold, the chain completes, no open receipt.
-for(const limitCalls of [undefined,2400]){
+// AIR-755: with the Person schema applied each Person and credit unit also writes its shadow (measured: the unit operation 67 -> 82 calls, the backlog scenario 9 -> 12 instances), so the narrow limit moves from 2400 to 3200 to keep the same headroom under CHAIN_EPOCH_CAP.
+for(const limitCalls of [undefined,3200]){
  const world=producerWorld({loseReceiptResponses:3});
  const out=await driveChain(world,{generation:10,limitCalls,recover:true});
  assert.ok(out.recovered>=1,'the transport stops were recovered by the reconcile path');
