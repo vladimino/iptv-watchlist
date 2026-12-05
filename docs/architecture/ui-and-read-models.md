@@ -169,27 +169,40 @@ flowchart TD
     class search,title future
 ```
 
-**Proposed refinement ([ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md), Proposed, not current behavior and not decided).** The search above would be realized as indexed reads over every non-redirect `film` row: a typed id is translated by a pure function and resolved through the typed identity read; a title query is a resumable traversal of a derived normalized term index in index order (exact name, name prefix, token prefixes), one result per `film.id`, with a per-request work bound, an opaque cursor that is absent only at exhaustion, and live keyset semantics (no snapshot). Display titles reuse the canonical `resolved()` responsibility and keep `title_conflict` distinct from `title_missing`. Facets stay optional and `unavailable` until their domains are keyed by `film.id`. `/film/<id>` would take its status from the canonical identity verdict; the canonical link is the permanent `film.id`, with `tmdb_<n>` and Letterboxd routes kept as backward-compatible routes. The open owner choices are C1 (matching, ordering, browse scope) and C2 (canonical link).
+**Proposed refinement ([ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md), Proposed, not current behavior and not decided).** The search above would be realized as indexed reads over every non-redirect `film` row: a typed id is translated by a pure function and resolved through the typed identity read; a title query is a resumable traversal of a derived normalized term index in index order (exact name, name prefix, token prefixes), one result per `film.id`, with a per-request work bound, an opaque cursor that is absent only at exhaustion, and live keyset semantics (no snapshot). Display titles reuse the canonical `resolved()` responsibility and keep `title_conflict` distinct from `title_missing`. Facets stay optional and `unavailable` until their domains are keyed by `film.id`. Owner-only title changes rewrite the Film's terms in the owner write itself, and an index-only mismatch is a valid reconcile outcome of the existing reconciler (backfill and repair). `/film/<id>` would take its status from the canonical identity verdict; the canonical link is the permanent `film.id`, with `tmdb_<n>` and Letterboxd routes kept as backward-compatible routes. The open owner choices are C1 (matching, ordering, browse scope) and C2 (canonical link).
 
 ```mermaid
 flowchart TD
-    q["Query: supported id or title"]
-    idr["Typed identity read: found, redirected, absent, retired, conflict"]
+    q["Query after pure input translation"]
+    cls{"query class"}
+    idr["Typed identity read: found, redirected, absent, retired, conflict, unverified"]
+    slug["Untrusted letterboxd_slug claim lookup: typed unverified"]
     terms[("Derived term index: name and token rows per Film")]
+    browse["Filter-only browse: keyset over film.id, filters as probes"]
     film[("Canonical Film: titles, aliases, claims, redirects")]
-    hyd["Hydrate page: display title, metadata, optional membership"]
-    out["Result page: one item per film.id, keyset cursor, typed coverage"]
+    hyd["Hydrate page: authoritative display title, metadata, optional membership, stale term flagged"]
+    out["Result page: 200 envelope, one item per film.id, keyset cursor, indexLag counter"]
     perm["Permalink and HTTP status from the identity verdict"]
-    writers["Canonical writers: terms written in the same batch"]
-    q --> idr
-    q --> terms
+    owner["Owner apply, revoke, conflict write: replaces the Film terms in its own batch"]
+    writers["Other canonical writers and both merge writers: terms in the same batch"]
+    rec["Existing reconciler: backfill and index-only repair, bounded, authorized"]
+    q --> cls
+    cls -->|"typed id"| idr
+    cls -->|"letterboxd slug"| slug
+    cls -->|"free text"| terms
+    cls -->|"empty q with filter"| browse
     idr --> film
+    slug --> film
     terms --> hyd
+    browse --> hyd
     film --> hyd
     hyd --> out
     idr --> perm
-    writers -.->|"derive terms"| terms
+    owner -->|"owner-only changes: no pass needed"| terms
+    writers -->|"derive terms"| terms
+    owner --> film
     writers --> film
+    rec -.->|"repair missing or stale terms"| terms
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
-    class terms,writers,out,perm future
+    class terms,writers,owner,rec,out,perm,browse,slug future
 ```

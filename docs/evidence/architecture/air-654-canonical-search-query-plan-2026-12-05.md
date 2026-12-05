@@ -41,17 +41,9 @@ Fixture: 20,000 Films, two to four names each (Cyrillic syllable words), `film_e
 
 The only sort step is over the capped candidate set, not the collection. Local wall times were 0.1 to 1.2 ms per statement.
 
-## 4. Read-count estimate for one result page of 25 (estimate only; superseded by sections 6 to 8)
+## 4. Read-count estimate (historical, withdrawn)
 
-| Step | Statements |
-| --- | --- |
-| id-shaped query: typed identity read (reuse `resolveFilmIdentity`) | 4 to 6 for a one-hop case, only when the query is id-shaped |
-| exact name, prefix, token tiers (each stops at `LIMIT`) | at most 3 |
-| hydrate the page: title projection, metadata and redirect check for at most 26 ids in one chunk | 3 |
-| optional facts for the same 26 ids (membership by primary key; other domains only through their own seams) | at most 1 per requested domain |
-| marker or fence check | 1 to 3 |
-
-Total on the order of 8 to 15 statements per page, independent of the collection size, against whole-document reads today (F8, F9, F6 of the AIR-749 audit). The cap on candidate rows scanned per tier and the minimum token rule are provisional engineering defaults to be set from a D1 measurement in slice S5, not product constraints.
+The first revision estimated 8 to 15 statements per page from the plans above. That estimate counted one capped read per tier and is withdrawn: it is not a bound on rows read and does not cover per-Film probes, up to eight query tokens, alias fan-out or hydration. Sections 6 to 9 are the evidence; the proportional bound for the real query classes is proved in implementation (S5).
 
 ## 5. Limits
 

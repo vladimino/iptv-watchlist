@@ -2,7 +2,7 @@
 
 **Status:** Proposed  
 **Original decision date:** not decided  
-**Recorded at:** 2026-12-05, from `main` `2c5a063`; revised 2026-12-05 after the owner's design review of PR 1250 (HEAD `c81656a`)  
+**Recorded at:** 2026-12-05, from `main` `2c5a063`; revised 2026-12-05 after the design review of PR 1250 (HEAD `c81656a`) and narrowed again after the re-review (HEAD `0efcdbf`)  
 **Approval source:** not documented  
 **Related work:** [AIR-654](https://trello.com/c/ikRazN31); realizes decision 7 and INV-1, INV-3, INV-4, INV-5, INV-10, INV-12, INV-14 of [ADR 0237](0237-d1-native-target-architecture.md) (Accepted); inputs: the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (sections 4.4, 5, F3 to F9) and the [traversal and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md); parallel design, interface only and not an activation condition: [AIR-775](https://trello.com/c/JrqUlFXd) (Proposed ADR 0241, one Film admission); held consumer migrations that this record neither revives nor waits for: [AIR-649](https://trello.com/c/AmxRHJOS), [AIR-651](https://trello.com/c/qOmC8529); independent: [AIR-623](https://trello.com/c/ogwMreGD), AIR-774 and AIR-721 (Event consumers)  
 **Supersedes:** None. It amends no Accepted record (decision 11).  
@@ -30,6 +30,8 @@ Most admitted Films cannot be found. The cause is not a missing UI: each collect
 ### Revision after the owner's design review
 
 The review held the first version on five contract defects. They are corrected here and the fixture was extended to prove the central one: (1) a capped term-range read could omit eligible results and starve later ones; the traversal is now **resumable in index order** with an honest work bound and is proved against a brute-force oracle on a skewed fixture; (2) the pagination guarantee is stated honestly as live keyset semantics; (3) the title contract reuses the canonical title responsibility and separates authority, projection and freshness; (4) merge preserves source names as alias facts in **both** merge writers; (5) activation is gated on writer coverage and route readiness, not on AIR-775. Owner choice C3 was withdrawn (canonical identity authority is already decided by ADR 0237) and C2 was reframed.
+
+The re-review accepted those designs and left one residual defect, closed in this revision: **the title and index lifecycle**. The first revision relied on the existing localization reconciler to bring owner-only title changes into the index, but that reconciler is a bounded, explicitly authorized operation, not a recurring pass, and its planner returns `noop` when the localization projection already matches, so it can neither guarantee a pass after a new owner change nor repair a missing term of an otherwise healthy Film. Decision 3 now puts the term maintenance in the actual owner and title mutation paths and makes an index-only mismatch a valid, fenced reconcile outcome. The re-review's contract cleanups (raw budget versus probes, browse driver, verified substring, slug lookup, per-item status versus envelope, wording) are applied in decisions 2 to 5, 9 and the owner choices.
 
 ### Concept Review outcome
 
@@ -68,8 +70,8 @@ The collection is **every canonical `film` row that is not a redirect source**, 
 | Layer | What it is | Who writes it |
 | --- | --- | --- |
 | Title authority | owner decisions (`owner_review_entry`, with its generation proof), reviewed dictionary rows, automatic localization sources (`film_localization_source`), `film.original_title`, `film_alias` facts | their existing writers |
-| Title projection | the effective `film_dimension` `localization` row (ADR 0218 decision 3), the output of `resolveLocalization` at the time it was last written | the projection-aware writer in the same batch as source writes; the existing bounded reconciler (ADR 0218 stage 4) for owner-only and historical staleness |
-| Search index | derived terms (decision 3), computed from authority and projection | the same writers (decision 3) |
+| Title projection | the effective `film_dimension` `localization` row (ADR 0218 decision 3), the output of `resolveLocalization` at the time it was last written | the projection-aware writer in the same batch as source writes; the existing bounded reconciler (ADR 0218 stage 4) for historical staleness only |
+| Search index | derived terms (decision 3), computed from authority (the authoritative title resolution, not only the stored projection) | the writer of each authority input, in the same fenced batch (decision 3) |
 
 - **`displayTitles(filmIds[])` reuses the canonical title responsibility** (`resolved()`): it reads the owner evidence with its authority proof and calls `resolveLocalization`, for at most 200 ids per call with the chunking of `readFilms`. It therefore returns the **current** title for every displayed Film even when the projection or the index is stale. Its typed result is: `{value, tier, source}` for a resolved title; **`title_conflict`** (owner values disagree, `ownerConflict` candidates kept, no value, **no fallback to a lower tier**); and **`title_missing`** (tier `none`) only when no tier has a value. A `title_conflict` item is still searchable by its other names and carries the typed conflict so the consumer shows it as a conflict. Only `title_missing` may display `film.original_title` as an explicitly labelled fallback; a `film:` id is a last visible label and is never searched as a title.
 - **The Russian-first outcome and its policy seam.** The accepted product outcome is a canonical Russian-first display title with fallback (AGENTS.md, ADR 0237 INV-10). The single seam that decides it is the **automatic tier of `resolveLocalization`**: its fixed `AUTOMATIC_SOURCE_ORDER` (`letterboxd`, `tmdb`, `wikidata`, `epg`, `discovery`) and its candidate inputs carry no language, and ADR 0224 left title localization unchanged. Whether a recorded Russian-language source value exists today is not established by this record. The contract here is that every consumer, the index and Admin read the output of that one function; the Russian-first selection is a requirement on that function and its source provenance, delivered by one atomic localization card (no unrelated localization redesign). **That card is a prerequisite of the product acceptance of the Main search UI (S7), not of S1 to S6**: the search is correct for whatever the canonical title is, and the Russian-first outcome improves it without a contract change.
@@ -83,21 +85,25 @@ The collection is **every canonical `film` row that is not a redirect source**, 
 - a `name` row per distinct normalized full name of the Film (effective title, `original_title`, every alias);
 - a `token` row per distinct normalized token of those names.
 
-`src_mask` is how **match provenance** is recovered: the row that positions a result tells which of title, original or alias produced it. The index decides no identity and holds no id: supported ids resolve through `film_external_id` and `film_redirect` (decision 4).
+`src_mask` is how **match provenance** is recovered: the row that positions a result tells which of title, original or alias produced it. The index decides no identity and holds no external identity claim (it holds `film_id` only as a pointer to the canonical Film): supported ids resolve through `film_external_id` and `film_redirect` (decision 4).
 
-**What the index contains and who keeps it current.** The index is derived from authority and projection, so its freshness is the freshness of the slowest input. The boundary is stated per input and the display title is never subject to it (decision 2):
+**One title and index consistency contract.** The index is derived from title authority. The term rows of a Film are a pure function of its authoritative name set: the **authoritative display title** (the output of the canonical title resolution over owner evidence and sources, never read back from the projection alone), `film.original_title` and every `film_alias` fact. The contract is that **every path that changes any input of that function rewrites the Film's terms in the same fenced batch**, and that nothing in ordinary runtime depends on a reconciliation pass for freshness:
 
-| Input change | How the terms follow | Freshness |
+| Input change | Who rewrites the terms | Freshness |
 | --- | --- | --- |
-| New Film, `original_title`, alias write | The term statements are built by one exported builder and issued **in the same fenced batch** as the write | Searchable when the batch commits |
-| Automatic or reviewed title source written through the projection-aware writer | Same batch as the projection row | Searchable when the batch commits |
-| **Owner-only title change or revoke** (`owner-review-d1.js` replaces the whole owner set; the projection is not rewritten in that batch, ADR 0218) | Not in the owner write. **The existing localization reconciler is extended to rewrite the Film's terms when it repairs a stale projection** | **Transitional boundary: searchable by the new owner title after the existing reconciler pass.** Displayed titles are current at once (decision 2). Retired when the owner write becomes projection-aware under the Person/owner-review stream |
-| Owner conflict | The conflicting owner values are not indexed as a title; the Film stays findable by its other names | Immediate |
+| New Film, `original_title`, alias write | The admission and canonical writers, through the one exported term builder, in the write batch | Searchable when the batch commits |
+| Automatic or reviewed title source written through the projection-aware writer | The same batch as the projection row | Searchable when the batch commits |
+| **Owner title apply, revoke or conflict** (`owner-review-d1.js`, which replaces the whole owner set and, per ADR 0218, does not rewrite the projection) | **The owner write path itself.** Before the batch, the authoritative title of each affected Film is resolved with the new owner evidence (the same `resolved()` responsibility, owner evidence read with its authority proof); the batch carries the Film's replacement term statements under the existing generation and expected-state fences, so a concurrent change rolls the whole batch back. The exact interface (the owner write gains a term step and may also refresh the projection row) is agreed with the owner-review and localization-projection owners; this record fixes only the contract | Searchable when the owner write commits. No pass, no queue, no Scheduled Task |
+| Owner conflict | The conflicting owner values are **not** indexed as a title; the owner-sourced title terms of the Film are removed in the same batch; the Film stays findable by its other names and its stored conflict is shown as `title_conflict` | Same batch |
 | Film merge | See below | Searchable when the merge batch commits |
 
-**One reconciler, not two.** No second permanent reconciler is added. The existing bounded localization reconciler (dry-run, per-run cap, own receipt kind, fenced pre-image restore) gains the term rewrite for the Films it already examines, and a **dry-run parity report** (expected terms from authority versus stored terms) that serves the historical backfill and the pre-activation coverage proof (decision 8). It is a production write and needs its own L2 contract or L3 owner GO, which this record does not grant.
+**The owner write path is an activation gate, not a transitional exception.** No transitional "after the reconciler pass" boundary is accepted for owner changes. If the owner write cannot be made term-aware before activation, activation of the read route waits (decision 8); it is not covered by a manual reconciliation per owner edit, which is never a permanent product behavior.
 
-**Merge is lossless in both merge writers.** `mergeFilms` and `retireFilm` (the `applyLink` path) each gain, before the source rows are deleted, statements that preserve the source's `original_title` and its effective title (as last projected) as **authoritative `film_alias` facts of the survivor** with provenance (source film id, merge time, which name), kind `merged_title`. The terms are then derived from alias facts like any other name; **a rebuild from authority reproduces the same results** and an old title, an old alias and an old id (through `film_redirect`) find the survivor. If the owner prefers not to keep merged titles searchable, the product contract is narrowed with owner approval instead; absent that, this is the contract.
+**The reconciler serves backfill and repair, as one fenced outcome, and adds no queue.** The existing bounded localization reconciler (dry-run, per-run cap, own receipt kind, fenced pre-image restore) is extended so that **an index-only mismatch is a valid reconcile outcome in its own right**: the planner compares the expected terms of each examined Film (computed from authority) with the stored terms **independently of whether the localization projection changes**, so a Film whose projection matches but whose terms are missing or stale is planned and applied, with the same intent, receipt, readback and recovery as a projection change (a term-only repair has its own pre-image of the Film's term rows). A `noop` means both the projection and the terms match. It also produces a **parity report** over all admitted Films. This is the historical backfill and the repair tool; it is a production write that needs its own L2 contract or L3 owner GO, which this record does not grant. It is bounded and checkpointed and is **not** a recurring pass this record relies on.
+
+**Stale-hit handling is explicit.** A result carries the matched kind from `src_mask` and the matched term. At hydration the page is rendered from the authoritative title and names. If the matched term is not among the Film's current normalized names (a stale term row), the item is returned as `matchedStale: true` with the matched text shown as a matched former name, counted in an `indexLag` envelope counter, and never dropped silently or shown as a normal match. A **missing** term (a Film that should match but has no row) cannot be seen by a read; it is found only by the parity report, which is why activation requires a complete parity report (decision 8) and why every writer of the inventory must maintain terms.
+
+**Merge is lossless in both merge writers and keeps the authoritative source title.** `mergeFilms` and `retireFilm` (the `applyLink` path) each gain, before the source rows are deleted, statements that preserve as **authoritative `film_alias` facts of the survivor** (kind `merged_title`, with provenance: source film id, merge time, which name): the source's `original_title`, and the source's **authoritative display title resolved at merge time** from owner evidence and sources, not the possibly stale projection row, so a merge during projection lag loses nothing. If the source has an unresolved owner conflict, the conflicting owner candidates are preserved as aliases of kind `merged_owner_candidate`; none is elected as a display title and the conflict semantics are preserved. The terms are then derived from alias facts like any other name; **a rebuild from authority reproduces the same results**, and an old title, an old alias and an old id (through `film_redirect`) find the survivor. If the owner prefers not to keep merged titles searchable, the product contract is narrowed with owner approval instead; absent that, this is the contract.
 
 **Retirement of the index.** It is derived, droppable and rebuildable from `film`, `film_alias` and the title resolution; no second authority and no R2 copy. Cost: order of 10 rows per Film in the fixture, about 150 000 rows at the historical 13 600 to 14 000 Films; index writes count in `rows_written`, a recorded measurement and not a GO/NO-GO threshold under the Workers Paid baseline (AGENTS.md); re-measure with real titles in S2.
 
@@ -110,10 +116,10 @@ The collection is **every canonical `film` row that is not a redirect source**, 
 | Typed input | Becomes |
 | --- | --- |
 | `tmdb_<n>`, `tmdb:<n>` (`n` a positive integer of at most 12 digits) | a TMDB movie id candidate |
-| a bare positive integer | a TMDB movie id candidate **and** a title query for the same text |
+| a bare positive integer | a TMDB movie id candidate **and** a title query for the same text; the identity hit is returned first (tier 0) and the same Film is **excluded from the title pages** by comparing `film_id` with the hit carried in the cursor, so no Film appears twice across pages; an identity verdict that is `conflict`, `unverified`, `retired` or `unavailable` is returned as a typed item in the envelope and **never silently fails** the title results |
 | `film:<id>` (the `FILM` grammar of `parseTypedFilmId`) | a canonical id candidate |
 | `lid:<code>` or `boxd.it/<code>` (`code` matching the existing Letterboxd id grammar) | a Letterboxd id candidate |
-| `letterboxd.com/film/<slug>/` | the slug is **not** a Letterboxd id and is never treated as verified: it is looked up only as an untrusted `letterboxd_slug` alias (ADR 0052) and returned as a typed `unverified` match |
+| `letterboxd.com/film/<slug>/` | the slug is **not** a Letterboxd id and is **not** an input the existing resolver accepts. It is an **untrusted external-id claim**: the search performs one indexed exact lookup of `film_external_id` by scheme `letterboxd_slug` and value (the existing primary access path of that table) and returns a typed `unverified` item per owning Film, never forwarding the slug to `resolveFilmIdentity` and never presenting it as a verified id |
 | any other text, including a bare word that happens to fit the Letterboxd id grammar | a title query only. A bare Letterboxd id is accepted in the **route** (as today), never guessed in free text |
 
 Id candidates go through the existing typed identity read (`resolveFilmIdentity`): no new alias resolution and no anti-join over legacy keys. A verified hit has tier 0.
@@ -124,10 +130,11 @@ Id candidates go through the existing typed identity read (`resolveFilmIdentity`
 
 **Continuation and exhaustion contract.**
 
-- A request visits candidate index rows in index order until it has `limit` results or a **per-request work bound** `W` of raw rows is spent (a provisional engineering default, set from a D1 measurement in S5; at most about four times `W` rows per request).
+- A request visits candidate index rows in index order until it has `limit` results or a **raw candidate budget** `W` of index rows is spent (a provisional engineering default, set from a D1 measurement in S5). `W` bounds only the candidate rows read from the driving index. The **per-candidate probes** (a constant number per query token on the by-film index) and the **hydration reads** (chunked by id, as `readFilms`) are counted separately and are not folded into `W`: the synthetic fixture showed about three to four times `W` raw rows including probes, which is an observation for that fixture and **not a general bound** for up to eight query tokens, alias fan-out or hydration. S5 proves a proportional bound for the real selected query classes instead.
 - The response carries `next`, the position of the **last row visited**, not the last row emitted. **`next` is absent if and only if the traversal is exhausted.** A request that hit the bound returns `workBound: true` with whatever it found, possibly **no items**, and a `next`; a client continues. A filtered empty intermediate page is therefore an honest, resumable page, never an undiscoverable tail and never an empty result.
 - The bound limits cost per request and never completeness: concatenating all pages returns exactly the Films the oracle returns, in the same order (fixture section 3).
 - No total count is returned (`total: unknown`), and a title query never claims "no such Film"; only an exact-id verdict can say `absent`.
+- **Per-item status is separate from the HTTP envelope.** A search that ran returns HTTP 200 with typed items (an id verdict item may be `absent`, `retired`, `conflict`, `unverified` or `unavailable`); the envelope itself is `400` for an invalid request, `409 stale_cursor`, or `503` only when the search as a whole cannot run (authority held or closed, budget). A mixed result is never turned into an envelope error by one item. The status table in decision 5 applies to the single-Film detail routes and to the per-item verdict, not to the search envelope.
 
 **Filters, sorts, empty query.**
 
@@ -136,8 +143,8 @@ Id candidates go through the existing typed identity read (`resolveFilmIdentity`
 | Watchlist membership | `watchlist_film` by `film_id` (primary key) as a per-row probe |
 | Availability, rated or watched, has prediction | Typed capability `unavailable` until the domain relates its facts to `film.id` at write (ADR 0237 decisions 2 and 4); never approximated through a title match or an alias bridge |
 | Year, runtime, genre | Per-row probe of `film_metadata` by id; reported with the same continuation contract |
-| Sort | One sort: the match order above. No alphabetical-by-effective-title sort over the whole catalog is offered (it would need the title in the index key and is not in this contract) |
-| Empty `q` | Rejected (400) unless at least one filter is given; a filter-only browse is ordered by `film_id` over the filter owner's primary key |
+| Sort | A title query has one order: the match order above. No alphabetical-by-effective-title sort over the whole catalog is offered (it would need the title in the index key and is not in this contract). Optional domain sorts are not part of this contract |
+| Empty `q` (filter-only browse) | Rejected (400) unless at least one filter is given. The **driver is the canonical `film` primary key**: a keyset over `film.id` (excluding redirect sources), with each filter, including several and negative ones, as a per-row probe by `film_id` in its owning table, under the same raw candidate budget, `next` and exhaustion contract. No title index is needed and none is added for browse |
 
 **Pagination semantics (live keyset, no snapshot).**
 
@@ -153,10 +160,12 @@ flowchart TD
     ident["typed identity read: found, redirected, absent, retired, conflict, unverified, unavailable"]
     tq["title query: tier 1 exact name, tier 2 name prefix, tier 3 token prefixes"]
     scan["index-order scan of at most W rows, best-row probes on the by-film index"]
-    hyd["hydrate page: displayTitles via resolved(), metadata, membership"]
-    out["page: items, next cursor, workBound, typed capability"]
+    hyd["hydrate page: displayTitles via resolved(), metadata, membership; stale matched term becomes matchedStale"]
+    out["page: 200 envelope, typed items, next cursor, workBound, indexLag counter"]
+    brw["filter-only browse: keyset over film.id, filters as probes"]
     q --> cls
     cls -->|"typed id"| idq --> ident
+    cls -->|"empty q with filter"| brw --> hyd
     cls -->|"free text"| tq --> scan
     cls -->|"bare integer: both"| idq
     cls -->|"bare integer: both"| tq
@@ -210,12 +219,12 @@ The earlier statement that the API twin returns 200 for a fault was wrong: the A
 | Film creation, `original_title`, `film_alias` | `src/film-admission.js` (three insert sites), `src/canonical-film-writers.js`, `src/canonical-mutations.js` (`mutateFilm`), `src/canonical-repository.js` |
 | Effective title projection | `src/film-localization-projection.js`, `src/film-localization-reconciler.js`, and the writers that call the projection-aware write (`canonical-film-writers.js`, `canonical-metadata-sync-producer.js`) |
 | Merge | `mergeFilms` (`canonical-mutations.js`), `retireFilm` (`canonical-repository.js`) |
-| Owner title authority | `src/owner-review-d1.js` (whole-set replace), covered through the extended reconciler (decision 3) |
+| Owner title authority | `src/owner-review-d1.js` (whole-set replace): **gains the term step in its own batch** (decision 3); it is an inventory writer like any other |
 
 **Activation gate for the read route (S5 on) and for any consumer.** All of the following, each provable:
 
-1. the schema is applied and every writer in the inventory issues the term statements through the one builder, enforced by a **writer-inventory test**: any statement that writes `film`, `film_alias`, the localization projection or a merge outside the builder fails CI unless it is on an explicit exemption list with a reason;
-2. the historical backfill ran through the extended reconciler and its **dry-run parity report shows zero differences**;
+1. the schema is applied and every writer in the inventory, **including the owner apply, revoke and conflict path and both merge writers**, issues the term statements through the one builder, enforced by a **writer-inventory test** that is permanent: any statement that writes `film`, `film_alias`, the localization projection, the owner review set or a merge outside the builder fails CI unless it is on an explicit exemption list with a reason. When [AIR-775](https://trello.com/c/JrqUlFXd) replaces the current admission writers, its commit must call the builder or the test fails, so coverage persists across that replacement;
+2. the historical backfill and repair ran through the extended reconciler and its **parity report covers all admitted Films with no unresolved or unavailable range and shows zero differences**; a report with a skipped range does not count. A zero report at one moment does not prove later freshness: freshness after activation is carried by item 1, not by repeating the report;
 3. legacy writers are either on the builder or retired; a legacy writer that remains and is not on the builder blocks activation;
 4. for any consumer that will emit `/film/<film.id>`: the compatible route (S6) is deployed first.
 
@@ -227,8 +236,8 @@ Schema apply, backfill apply, route activation and each cutover are separate own
 flowchart TD
     s1["S1 shared normalization module and conformance fixture"]
     s2["S2 inert term schema, own migration, offline proof"]
-    s3["S3 builder in every inventory writer, merge keeps source names, writer-inventory test"]
-    s3b["S3b extend the existing localization reconciler: term rewrite and dry-run parity report"]
+    s3["S3 builder in every inventory writer incl. owner-write path, merge keeps authoritative source names, writer-inventory test"]
+    s3b["S3b extend the existing reconciler: index-only repair outcome and full parity report"]
     s4["S4 backfill apply (L2 or L3 gated) until parity report is zero"]
     s5["S5 search route and displayTitles, dark, D1 measurement of W"]
     gate{"activation gate: inventory test green, parity zero, legacy writers covered"}
@@ -263,7 +272,7 @@ The graph is proportional: S3 and S3b are separate because the first changes man
 
 | Replaced or changed path | Disposition | Exit condition and proof |
 | --- | --- | --- |
-| Four private normalizers | Retire into one module | One module; the product fold fixture passes in Worker, browser and Admin; no other fold found by code search |
+| Three private search normalizers (`normalizeSearch`, `normalizeTitle`, Admin `fold`) | Retire into one module. `findsTitleKey` is a distinct suppression key and is **retained** | One module; the product fold fixture passes in Worker, browser and Admin; no other search fold found by code search |
 | Main grid as the only catalog search | Add the all-Films search through the contract; the programme browsing grid and its filters stay | A non-member, no-show, no-rating Film is found from Main (S7); Finds and Watchlist semantics unchanged |
 | Admin in-memory `AdminQuery.searchFilms` for free-text and id search | Migrate; queues keep the snapshot | Admin and Main find the same Films for one fixture (S8) |
 | Private title computations (programme presentation reading provisional rows only, `PAGE_FILM_SQL`, `adminFilmRecord`, `ratingsFilmLabels`, `catalogStartedFilm`, Finds display value) | Migrate to `displayTitles` | Per consumer card: one fixture, every consumer shows the same title and the same `title_conflict` state. The Events consumer is AIR-774 and AIR-721 |
@@ -282,11 +291,19 @@ Each row is proved by tests on the real schema in the slice named; production cl
 | One Film with a Letterboxd id, a TMDB id, aliases and an original title is found by each; one result; match kind correct | Fixture (S5) |
 | **Skewed traversal:** matches far above `W`, duplicate aliases of one Film, cross-tier matches, a 1 % filter, many pages; concatenated pages equal the brute-force oracle in order; intermediate empty pages carry `next`; `next` is absent only at exhaustion | The fixture of the evidence note, reproduced as a test (S5) |
 | Plan: every probe uses the by-film covering index; the candidate read is a keyset range of the term index | `EXPLAIN QUERY PLAN` assertion (S5) |
-| Raw rows visited per request do not exceed the stated multiple of `W`, independent of the collection size | Counter assertion at 1 000 and 20 000 Films (S5) |
+| Raw candidate rows per request do not exceed `W`, independent of the collection size; probes and hydration reads are counted separately and are proportional to the page and the query class | Counter assertion per selected query class, not a mandatory multiple of `W` (S5) |
 | Live pagination: unchanged data gives exactly-once complete order; concurrent mutation deviates only for mutated Films | Both tests (S5) |
 | AND across names: a query whose tokens fall in a title and an alias matches; a query whose tokens fall in different Films does not | Semantic test (S5) |
-| Title: owner apply, revoke and conflict; reviewed and automatic; `title_conflict` is not `title_missing` and never falls back; displayed title is current while the projection is stale; `index_lag` counted at hydration | Resolver fixture (S5, S3b) |
-| Merge: different source and survivor titles; both merge writers keep source names as alias facts; old title, old alias and old id find the survivor; a full rebuild from authority reproduces the same results | Merge and rebuild test for `mergeFilms` and `retireFilm` (S3, S3b) |
+| Title: owner apply, revoke and conflict **with no later source observation and no reconciler pass**; the terms follow in the owner write batch; reviewed and automatic; `title_conflict` is not `title_missing` and never falls back; displayed title is current while the projection is stale | Resolver and owner-write fixture (S3, S5) |
+| **Index-only repair:** a Film with a healthy localization projection and missing or stale terms is planned and repaired as its own fenced outcome with intent, receipt, readback and recovery; `noop` only when projection and terms both match | Reconciler fixture (S3b) |
+| **Stale hit:** a stale term row returns `matchedStale: true` with a counted `indexLag`, never dropped, never a normal match | Hydration fixture (S5) |
+| Parity report covers all admitted Films with no unresolved or unavailable range; a report with a skipped range fails the gate | Report test (S3b, S4) |
+| Writer coverage persists when AIR-775 replaces the admission writers | Writer-inventory test (S3) |
+| Filter-only browse: a keyset over `film.id` with multiple and negative filters, same budget and exhaustion contract, no title index | Fixture (S5) |
+| Bare integer: identity hit first, same Film excluded from title pages, a `conflict` or `unavailable` verdict does not fail the title results | Dedup and mixed-verdict test (S5) |
+| Letterboxd slug: indexed exact lookup of the untrusted `letterboxd_slug` claim, typed `unverified`, never forwarded to `resolveFilmIdentity` | Lookup and plan test (S5) |
+| Search envelope: a mixed result stays HTTP 200 with per-item verdicts; envelope errors only for invalid request, stale cursor, authority unavailable | Envelope test (S5) |
+| Merge: different source and survivor titles; **merge during projection lag keeps the authoritative source title, not the stale projection**; an owner conflict on the source is preserved as candidates, not elected; both merge writers keep source names as alias facts; old title, old alias and old id find the survivor; a full rebuild from authority reproduces the same results | Merge and rebuild test for `mergeFilms` and `retireFilm` (S3, S3b) |
 | Writer coverage: no writer of `film`, `film_alias`, the projection or a merge bypasses the builder | Writer-inventory test (S3) |
 | Backfill proof: the extended reconciler's dry-run parity report is zero before activation | Report (S4) |
 | Typed input translation: each accepted spelling, a slug never treated as a Letterboxd id, a bare word never guessed as an id | Pure translation test (S5) |
@@ -327,14 +344,16 @@ No Accepted ADR is amended or superseded. The changes to `mergeFilms` and `retir
 
 ## Owner choices (one at a time)
 
-**C1. Matching, ordering and browse scope (product-visible limits).**
+**C1. Matching, ordering, browse and token semantics (product-visible limits, asked one at a time; engineering follows the scope).**
 
 | Sub-choice | Recommended | Alternatives and consequence |
 | --- | --- | --- |
-| **C1.1 Matching** | **A: token prefix.** Exact name, name prefix, every token a prefix of a token of that Film. `кар` finds `Каратэ-пацан`; `рат` does not find `Каратэ` | **B: normalized substring** via trigram term rows over the same normalized names: about `(length - 2)` rows per name, an estimated 35 to 50 rows per Film (four to five times A, **not measured**), queries shorter than three characters not served by it, and the same pre-normalization that FTS5 or a trigram tokenizer would also need (D1 FTS5 support is not verified). It stays fully indexed and uses the same traversal, cursor and tiers. **C: A plus B** only if the owner wants both. B is a legitimate, costlier choice if mid-word matching matters; measuring production is not needed to decide |
-| **C1.2 Ordering and browse** | **A: (tier, matched name or first token alphabetically, `film_id`); one sort; no whole-catalog alphabetical-by-title sort; empty `q` only with a filter** | **B:** add a title sort key to the index key (rewrites every term row when a title changes and loses prefix-range order for mixed matches) |
-| **C1.3 Token semantics** | **A: AND across the names of one Film** (as the grid does today) | **B:** all tokens within one name (stricter; needs a name id on token rows) |
-| **C1.4 Work bound** | **`W` is a per-request cost bound only; it never limits depth or completeness**; no minimum token length; no total count | Any minimum token length or hard result cap would be a product compromise and is not assumed |
+| **C1.1 Matching** | **A: token prefix.** Exact name, name prefix, every token a prefix of a token of that Film. `кар` finds `Каратэ-пацан`; `рат` does not find `Каратэ` | **B: true normalized substring.** Needs candidate rows from a trigram term index **and a verification step against the full normalized name** (a trigram intersection alone can return false positives, so the verified name is read and checked), explicit semantics for queries shorter than three characters (they fall back to token prefix), and the same completeness contract, cursor and exhaustion rule. It costs more index rows (an estimate of four to five times A, **not measured**; the owner does not need it measured to choose). **C: A plus B.** The alternative is not implemented or measured before the choice |
+| **C1.2 Filter-only browse** | **A: allowed**, ordered by canonical `film.id`, with filters (including several and negative ones) as probes; empty `q` without a filter is rejected | **B: not offered.** Browse needs no title index in either case |
+| **C1.3 Alphabetical order** | **A: not offered**; a title query has the single match order | **B:** an alphabetical-by-title order over all Films, which needs the title in the index key (rewriting every term row on a title change) |
+| **C1.4 Optional domain sorts** | **A: none in this contract**; they follow their domain ADRs | **B:** a named sort per domain, each needing its own keyed driver |
+| **C1.5 Token semantics** | **A: AND across the names of one Film** (as the grid does today) | **B:** all tokens within one name (stricter; needs a name id on token rows) |
+| **C1.6 Cost bound** | **`W` is a raw candidate budget per request only; it never limits depth or completeness**; no minimum token length; no total count | A minimum token length or a hard result cap would be a product compromise and is not assumed |
 
 **C2. Which link is canonical.** **C2-A (recommended):** the canonical link of every Film is its permanent `film.id`; `tmdb_<n>` and Letterboxd ids remain backward-compatible routes, all existing bookmarks and `return` links keep working, and consumers switch to the canonical link after the route exists. **C2-B:** keep emitting `tmdb_<n>` where a trusted TMDB claim exists and use `film.id` only otherwise; no emitted-link change, but the preferred link then depends on an external claim that can be revoked or newly acquired, while the invariant is the permanent `film.id`.
 
@@ -350,7 +369,7 @@ No Accepted ADR is amended or superseded. The changes to `mergeFilms` and `retir
 
 ## Consequences
 
-One contract makes Main and Admin agree by construction, makes every Film reachable, and retires four normalizers, six private title computations and the document-based status. Cost: a derived table of about 10 rows per Film; a builder in every inventory writer with a writer-inventory test; two merge writers that now preserve source names; one existing reconciler extended with a term rewrite and a parity report; a deliberate loss of mid-word matching and of an alphabetical whole-catalog sort in the first version (C1); a transitional freshness boundary for owner-only title changes; a status behavior change for a document-era `409`; and a new canonical link (C2). Risks: titles are skewed, so the work bound `W` and the per-request statement counts must be measured on D1; facets stay `unavailable` until their domains are keyed by `film.id`, so the first Main experience is title and id search plus membership; the Russian-first outcome depends on the localization card; the index must never become a second identity authority, which is why it holds no id and decides nothing.
+One contract makes Main and Admin agree by construction, makes every Film reachable, and retires three search normalizers, six private title computations and the document-based status. Cost: a derived table of about 10 rows per Film; a builder in every inventory writer with a writer-inventory test; two merge writers that now preserve source names; the owner write path gaining a term step; one existing reconciler extended with an index-only repair outcome and a parity report; a deliberate loss of mid-word matching and of an alphabetical whole-catalog sort in the first version (C1); a status behavior change for a document-era `409`; and a new canonical link (C2). Risks: titles are skewed, so the work bound `W` and the per-request statement counts must be measured on D1; facets stay `unavailable` until their domains are keyed by `film.id`, so the first Main experience is title and id search plus membership; the Russian-first outcome depends on the localization card; the index must never become a second identity authority, which is why it holds no external identity claim and decides nothing.
 
 ## Recovery and migration boundary
 
@@ -360,8 +379,8 @@ This record is documentation only; reverting it changes no data. The derived tab
 
 - **Original decision:** [AIR-654](https://trello.com/c/ikRazN31) owner disposition of 5 December 2026 (restart, Freeze lifted, new scope); owner design review of PR 1250 (HOLD at `c81656a`).
 - **Implementation:** none.
-- **Dated verification:** [traversal, oracle and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md) (offline, synthetic, 5 December 2026, 20 000 Films), and the accepted audit (code inspection at `e91c8b8`; consumers and writers re-read at `2c5a063`).
-- **Uncertainty:** no D1 measurement; the SQLite `lower()` and FTS5 facts and the plans are from a local SQLite build and are to be re-proved on the D1 runtime in S1 and S5; real title skew and Film count are not read; the trigram row estimate is an estimate; availability, personal and prediction facets depend on undelivered domain contracts; whether a Russian automatic title source exists today is not established; the owner's C1 and C2 answers are open.
+- **Dated verification:** [traversal, oracle and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md) (offline, synthetic, 5 December 2026, 20 000 Films; sections 6 to 8 are the evidence for the traversal, sections 3 and 4 are historical and not a bound), and the accepted audit (code inspection at `e91c8b8`; consumers and writers re-read at `2c5a063`).
+- **Uncertainty:** no D1 measurement; the SQLite `lower()` and FTS5 facts and the plans are from a local SQLite build and are to be re-proved on the D1 runtime in S1 and S5; real title skew and Film count are not read; the trigram row estimate is an estimate; availability, personal and prediction facets depend on undelivered domain contracts; whether a Russian automatic title source exists today is not established; the exact interface between the owner write and the projection is to be agreed with their owners; the owner's C1 and C2 answers are open.
 
 ## Follow-ups
 
