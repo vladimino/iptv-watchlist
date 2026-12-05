@@ -1236,6 +1236,9 @@ export const FILES={
  "film-availability.mjs": {
   "suite": "core"
  },
+ "film-search.mjs": {
+  "suite": "core"
+ },
  "film-card-actions.mjs": {
   "suite": "core"
  },
