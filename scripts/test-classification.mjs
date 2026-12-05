@@ -377,6 +377,9 @@ export const FILES={
  "canonical-producer-epoch-budget.mjs": {
   "suite": "core"
  },
+ "canonical-producer-stop-readback.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
