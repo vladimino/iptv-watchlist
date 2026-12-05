@@ -130,6 +130,8 @@ function inputOf(state,patches=[]){
   sources:sources.map(source=>({kind:source.kind,ord:Number(source.ord),ref:source.ref})),
  };
 }
+// The established explanation shape (letterboxd-sync): a non-empty list of `watched` / `rated`, stored as a JSON array; anything else is absent.
+const explanationOf=value=>{const list=Array.isArray(value)?[...new Set(value.filter(item=>item==='watched'||item==='rated'))]:[];return list.length?list:null;};
 const stampOf=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
 const REFUSAL={event_identity_conflict:'event_identity',event_inline_bound_exceeded:'refused',event_record_contended:'contended'};
 const revOf=state=>state?`${state.row.rev}:${state.row.rev_digest}`:null;
@@ -193,7 +195,7 @@ export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=
  const state=await readEvent(env,ref.id);
  if(!state)return {issue:'event_missing',outcome:null,id:ref.id};
  if(!state.refs.some(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id))return {issue:'film_not_in_event',outcome:null,id:ref.id};
- const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explainedBy||null);
+ const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explanationOf(explainedBy));
  if(result.issue)return {issue:result.issue,outcome:null,id:ref.id};
  const copies=result.state.refs.filter(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id);
  if(!copies.length)return {issue:'film_not_in_event',outcome:null,id:ref.id};
@@ -264,6 +266,12 @@ export async function publishDiscoveryEventD1(env,event){
  let input;
  try{input=discoveryEventOfD1(event);}catch(error){return {result:'failed',outcome:null,code:error.code||'event_invalid_discovery'};}
  try{
+  // ADR 0239 decision 6: normal live Discovery admits no new provisional report and never progresses a notice (or nothing) to `provisional`. A
+  // provisional input is only compatible with a STORED historical `provisional` (replay) or a later `final` (settled); the shared graph itself is unchanged.
+  if(input.phase==='provisional'){
+   const stored=await readEvent(env,input.id);
+   if(!stored||!['provisional','final'].includes(stored.row.phase))return {result:'failed',outcome:null,code:'discovery_provisional_not_admitted'};
+  }
   const published=await publishEvent(env,input);
   return {result:LEGACY_WORD[published.outcome],outcome:published.outcome,code:null};
  }catch(error){return {result:'failed',outcome:null,code:error?.code||'event_record_unavailable'};}

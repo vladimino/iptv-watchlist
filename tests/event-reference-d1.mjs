@@ -22,7 +22,7 @@ const watchlist=(over={})=>({id:'wl-1',type:'watchlist',occurredAt:AT,details:{t
 const archive=async (file,input,{alias=true}={})=>{
  const gen=await Store.admissionDigest(input),ms=Date.parse(input.occurredAt),key=reverse13(ms)+'1'+input.id,refs=input.refs||[];
  exec(file,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count)
-  VALUES ((SELECT coalesce(max(seq),0)+1 FROM event_record),${q(input.id)},${q(input.type)},'archive',0,${q(input.occurredAt)},${q(input.occurredAt)},${q(key)},${q(gen)},0,${q(gen)},NULL,${q(JSON.stringify(input.details))},${refs.length},0);`
+  VALUES ((SELECT coalesce(max(seq),0)+1 FROM event_record),${q(input.id)},${q(input.type)},'archive',0,${q(input.occurredAt)},${q(input.occurredAt)},${q(key)},${q(gen)},0,${q(gen)},${q(input.phase??null)},${q(JSON.stringify(input.details))},${refs.length},0);`
   +refs.map(ref=>`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by) VALUES (${q(input.id)},${q(gen)},${q(ref.role)},${ref.ord},${q(ref.sourceKind)},${q(ref.sourceRef)},${q(ref.title)},${ref.year??'NULL'},${q(ref.tmdb)},${ref.rating??'NULL'},NULL,${q(ref.ratingObservedAt)},NULL);`).join('\n')
   +(alias?`\nINSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (${q(itemsKey(input.occurredAt,input.id))},${q(input.id)},'etag-1','${input.occurredAt}');`:''));
  return gen;
@@ -213,6 +213,31 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  }
 }
 
+// ---- explainedBy: supplied once, frozen afterwards, never invented ---------------------------------------------------------------
+{
+ const {env,file}=world();
+ const STAMP='2026-12-06T00:00:00.000Z';
+ const explained=async id=>(await Store.readEvent(env,id)).refs.map(item=>[item.rating,item.rating_observed_at,item.explained_by]);
+ await archive(file,{id:'e-1',type:'watchlist',occurredAt:'2025-09-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'m1')],sources:[]});
+ const key='events/pub/e-1.json';
+ // Absent explanation: nothing is invented (the recent-window adapter never receives one).
+ await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'m1',rating:4,observedAt:STAMP});
+ assert.deepEqual(await explained('e-1'),[[4,STAMP,null]]);
+ // A supplied explanation in the established shape (a list of watched/rated) is filled once, normalised (unknown words and duplicates dropped).
+ const done=await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'m1',rating:4,observedAt:STAMP,explainedBy:['rated','bogus','rated']});
+ assert.deepEqual([done.issue,done.outcome],[null,'mutated']);
+ assert.deepEqual(await explained('e-1'),[[4,STAMP,'["rated"]']]);
+ // Frozen on replay and against a competing explanation or value: nothing changes, no second revision.
+ for(const other of [['rated'],['watched'],['watched','rated'],'rated',[]])
+  assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'m1',rating:2,observedAt:'2026-12-09T00:00:00.000Z',explainedBy:other})).outcome,'kept');
+ assert.deepEqual(await explained('e-1'),[[4,STAMP,'["rated"]']]);
+ assert.equal(Number((await Store.readEvent(env,'e-1')).row.rev),2,'one revision for the stamped value, one for the explanation');
+ // An explanation that is not the established shape is not stored.
+ await archive(file,{id:'e-2',type:'watchlist',occurredAt:'2025-10-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'m2')],sources:[]});
+ await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/e-2.json',filmId:'m2',rating:3,observedAt:STAMP,explainedBy:'free text'});
+ assert.deepEqual(await explained('e-2'),[[3,STAMP,null]]);
+}
+
 // ---- duplicates across archive and live, disjoint fills, a lost ack, and a competing writer ---------------------------------------
 {
  const {env,file}=world();
@@ -333,23 +358,40 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  assert.deepEqual(await word(notice),{result:'written',outcome:'published',code:null});
  const seq=Number(sql(file,`SELECT seq FROM event_record WHERE id='${id}'`)[0].seq);
  assert.deepEqual([(await word(notice)).result,(await word(notice)).outcome],['exists','replayed'],'a lost reply replays the notice');
- assert.deepEqual(await word(provisional),{result:'written',outcome:'mutated',code:null});
- assert.deepEqual(phase(),{phase:'provisional',rev:1});
+ assert.equal((await word(provisional)).code,'discovery_provisional_not_admitted','the live path does not progress a notice to provisional');
+ assert.deepEqual(phase(),{phase:'report_failed',rev:0});
  assert.deepEqual(await word(final),{result:'written',outcome:'mutated',code:null});
- assert.deepEqual(phase(),{phase:'final',rev:2});
+ assert.deepEqual(phase(),{phase:'final',rev:1});
  assert.equal(Number(sql(file,`SELECT seq FROM event_record WHERE id='${id}'`)[0].seq),seq);
  assert.equal(JSON.parse(sql(file,`SELECT details FROM event_record WHERE id='${id}'`)[0].details).chunks,2,'the replaced body is the final one');
  // Stale outcomes are settled no-ops: a notice or a provisional over a final, a second final, the ORIGINAL notice after later revisions.
- for(const stale of [notice,provisional,{...final,checked:99}])assert.equal((await word(stale)).result,'exists');
- assert.deepEqual(phase(),{phase:'final',rev:2},'nothing moved');
+ for(const stale of [notice,provisional,{...final,checked:99}])assert.equal((await word(stale)).result,stale===provisional?'exists':'exists');
+ assert.deepEqual(phase(),{phase:'final',rev:1},'nothing moved');
  assert.equal(JSON.parse(sql(file,`SELECT details FROM event_record WHERE id='${id}'`)[0].details).checked,10);
  // Direct report_failed -> final, and provisional over a notice that was never replaced, on other hours.
  const hour2={...final,id:'discovery-hour-abcdefabcdef-20261205T10',at:'2026-12-05T10:00:00.000Z'};
  await word({...notice,id:hour2.id,at:hour2.at});assert.equal((await word(hour2)).outcome,'mutated');
- // A notice never replaces anything; a provisional over a provisional is settled.
+ // ADR 0239 decision 6: the live adapter admits NO new provisional report and does not progress a notice to provisional (no row, no revision).
  const hour3={...provisional,id:'discovery-hour-abcdefabcdef-20261205T11',at:'2026-12-05T11:00:00.000Z'};
- await word(hour3);assert.equal((await word({...hour3,checked:3})).outcome,'settled');
- assert.equal((await word({...notice,id:hour3.id,at:hour3.at})).outcome,'settled');
+ const fresh=await word(hour3);
+ assert.deepEqual([fresh.result,fresh.code],['failed','discovery_provisional_not_admitted']);
+ assert.equal(count(file,'event_record',`id='${hour3.id}'`),0,'no fresh provisional row');
+ await word({...notice,id:hour3.id,at:hour3.at});
+ const progressed=await word(hour3);
+ assert.equal(progressed.code,'discovery_provisional_not_admitted');
+ assert.deepEqual(sql(file,`SELECT phase,rev FROM event_record WHERE id='${hour3.id}'`)[0],{phase:'report_failed',rev:0},'the notice did not move');
+ assert.equal((await word({...hour3,provisional:undefined,status:'running',checked:2})).outcome,'mutated','the normal notice to final path stays');
+ // A notice never replaces anything.
+ assert.equal((await word({...notice,id:hour3.id,at:hour3.at})).outcome,'replayed','the original notice body replays');
+ // HISTORICAL provisional (an imported archive row): replay and settled stay compatible, and provisional -> final is legal.
+ const histAt='2025-03-01T09:00:00.000Z',histId='discovery-hour-abcdefabcdef-20250301T09';
+ const hist={...provisional,id:histId,at:histAt};
+ await archive(file,Ref.discoveryEventOfD1(hist));
+ assert.deepEqual([(await word(hist)).outcome,(await word({...hist,checked:4})).outcome],['replayed','settled']);
+ const histFinal=await word({...final,id:histId,at:histAt});
+ assert.deepEqual([histFinal.result,histFinal.outcome],['written','mutated']);
+ assert.equal(sql(file,`SELECT phase FROM event_record WHERE id='${histId}'`)[0].phase,'final');
+ assert.equal((await word(hist)).outcome,'replayed','the original historical body replays after the final');
  // Another occurrence under the same id is a conflict (reported, never thrown, nothing committed).
  const moved=await word({...final,at:'2026-12-05T09:30:00.000Z'});
  assert.deepEqual([moved.result,moved.code],['failed','event_identity_conflict']);
@@ -362,6 +404,6 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
   assert.equal((await Ref.publishDiscoveryEventD1(env,bad)).result,'failed');
  assert.equal((await Ref.publishDiscoveryEventD1({},final)).code,'event_record_unavailable','no database is a reported failure, as the legacy writer returns `failed`');
  assert.equal((await Ref.publishDiscoveryEventD1({DB:d1Standin(migrated(58))},final)).result,'failed','an absent schema never writes');
- assert.equal(count(file,'event_record',"type='discovery'"),4,'three hours and one start, nothing else');
+ assert.equal(count(file,'event_record',"type='discovery'"),5,'four hours (one historical) and one start, nothing else');
 }
 console.log('event-reference-d1: ok');
