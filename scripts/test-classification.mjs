@@ -1893,6 +1893,14 @@ export const FILES={
   "suite": "core",
   "note": "Read counts inside the stage_drain window (stored queue, programme). No heap or wall-clock bound."
  },
+ "prediction-p0-harness.mjs": {
+  "suite": "core",
+  "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
+ },
+ "prediction-p0-existing-facts.mjs": {
+  "suite": "core",
+  "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
+ },
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
