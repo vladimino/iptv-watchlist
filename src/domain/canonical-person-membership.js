@@ -4,9 +4,15 @@
 import {canonicalPersons} from './canonical-person.js';
 
 export const MEMBERSHIP_VERSION = 1;
-export const MERGE_RECORD_CAP = 24;
-export const MERGE_PERSON_CAP = 12;
+// The caps are the arithmetic of one D1 batch, not product limits (decision of AIR-753): a batch carries at most MUTATION_STATEMENT_CAP (60) statements and a statement at most 100 bound
+// parameters. A merge batch is about 20 fixed statements plus one revision assertion and one bump per Person (8 Persons: 16), so 8 Persons; a ledger member row binds 4 values, so 24 rows
+// per insert and at most 4 inserts (96 records); the exact-evidence assertion binds one composite string per key row plus the Person ids (88 + 8 = 96). A decision beyond a cap is never truncated:
+// planMergeChain splits it into chained merges, each its own ledger row with the previous one as parent, each proven by the resolver on its own.
+export const MERGE_PERSON_CAP = 8;
+export const MERGE_RECORD_CAP = 96;
 export const SPLIT_GROUP_CAP = 6;
+export const KEY_ROWS_CAP = 88;
+export const MEMBER_ROWS_PER_STATEMENT = 24;
 export const SCOPED_FACT_KINDS = ['owner_name', 'owner_preferred', 'ai_localization', 'person_decision'];
 const SCHEME_RANK = ['tmdb_person', 'letterboxd_person'];
 
@@ -137,4 +143,36 @@ export function planMerge({persons = []} = {}) {
   if (moving.length > MERGE_RECORD_CAP) return {ok: false, reason: 'bounded', moving: moving.length};
   moving.sort((a, b) => text(a.recordId, b.recordId));
   return {ok: true, survivor, retired: ids.filter(id => id !== survivor), moving};
+}
+
+// The chain of merges for a decision over more Persons or records than one batch carries. persons: [{id, recordIds, keys}], links: [[personIdA, personIdB]] the evidence adjacency between Persons
+// (from the resolver). The survivor is the deterministic one of the WHOLE set; losers are taken breadth first from the survivor along the links, so every step joins Persons that are already
+// connected to what the survivor holds and is provable by the resolver on its own. Fails closed on a loser whose own records exceed one batch or that no link reaches.
+export function planMergeChain({persons = [], links = []} = {}) {
+  const list = Array.isArray(persons) ? persons : [];
+  if (list.length < 2) return {ok: false, reason: 'invalid', steps: []};
+  const survivor = chooseSurvivor(list);
+  const byId = new Map(list.map(person => [person.id, person]));
+  const adjacent = new Map(list.map(person => [person.id, new Set()]));
+  for (const [a, b] of links) if (adjacent.has(a) && adjacent.has(b) && a !== b) { adjacent.get(a).add(b); adjacent.get(b).add(a); }
+  const reached = new Set([survivor]);
+  const order = [];
+  const queue = [survivor];
+  while (queue.length) {
+    const head = queue.shift();
+    for (const next of [...adjacent.get(head)].sort(text)) if (!reached.has(next)) { reached.add(next); order.push(next); queue.push(next); }
+  }
+  if (order.length !== list.length - 1) return {ok: false, reason: 'unconnected', steps: []};
+  const steps = [];
+  let current = [];
+  let records = 0;
+  for (const id of order) {
+    const size = (byId.get(id).recordIds || []).length;
+    if (size > MERGE_RECORD_CAP) return {ok: false, reason: 'record_cap', personId: id, steps: []};
+    if (current.length >= MERGE_PERSON_CAP - 1 || records + size > MERGE_RECORD_CAP) { steps.push(current); current = []; records = 0; }
+    current.push(id);
+    records += size;
+  }
+  if (current.length) steps.push(current);
+  return {ok: true, survivor, steps: steps.map(chunk => [survivor, ...chunk])};
 }

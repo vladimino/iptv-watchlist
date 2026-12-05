@@ -11,6 +11,7 @@
 // planned_revision + 1 = the revision after the bump. A batch that proves false rolls back whole; there is no partial write.
 import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {stableJson} from './domain/canonical-person-membership.js';
 
 export const PERSON_SCHEMA_VERSION=58;
 export const PERSON_STATEMENT_CAP=60;
@@ -96,7 +97,12 @@ function evidenceOf(item,recordId,at){
  // provenance_json of an evidence row is one append-only document in the existing column: the first observation as received and every later change of the row (a conflict or a trust change) as an
  // event. Nothing in it is overwritten, so the reason a key was quarantined survives. A conflict's `observedAt` is the SOURCE's observation time and is required (an invocation time would make a retry a new event).
  const observation={source,obtained,observedAt,trusted:trust,provenance};
- return {recordId,scheme:item.scheme,value:item.value,trusted:trust,conflicting:conflicting?1:0,source,obtained,observedAt,...(()=>{const event={type:conflicting?'conflict':'observation',...observation};return {provenance:JSON.stringify({observation,events:conflicting?[event]:[]}),event:JSON.stringify(event)};})()};
+ return {recordId,scheme:item.scheme,value:item.value,trusted:trust,conflicting:conflicting?1:0,source,obtained,observedAt,...(()=>{
+  // AIR-753: an event is stored in its CANONICAL text (keys sorted at every depth), so two descriptions of one source observation are one byte-identical event. The stored-event proofs, the conflict generation
+  // of the correction command and the replay checks all compare that text, in SQL and in JavaScript alike.
+  const event=stableJson({type:conflicting?'conflict':'observation',...observation});
+  return {provenance:'{"observation":'+JSON.stringify(observation)+',"events":['+(conflicting?event:'')+']}',event};
+ })()};
 }
 function aliasOf(item,recordId,at){
  if(!item||typeof item!=='object')throw failed('film_person_invalid');

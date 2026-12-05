@@ -104,7 +104,7 @@ const world = ({enforce = false} = {}) => {
   exec(file, `
   UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
   UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
-  INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:1',1,'${AT}'),('film:tmdb:2',1,'${AT}');
+  INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}'),('film:tmdb:2',1,NULL,'${AT}');
   INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${IDS.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};
   ${enforce ? "UPDATE canonical_person_authority SET mode='canonical',generation=1; UPDATE canonical_person_authority SET claims='enforce',generation=2;" : ''}
   `);
@@ -126,6 +126,7 @@ const revisions = (file, ids) => Object.fromEntries(ids.map(id => [id, rev(file,
 const evidenceDump = file => JSON.stringify(sql(file, 'SELECT record_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json FROM person_record_external_id ORDER BY record_id,scheme,value'));
 const aliasDump = file => JSON.stringify(sql(file, 'SELECT record_id,kind,value,source FROM person_record_alias ORDER BY record_id,kind,value,source'));
 const creditDump = file => JSON.stringify(sql(file, 'SELECT film_id,record_id,role,source,source_ordinal FROM film_person_credit_record ORDER BY film_id,record_id,role,source,source_ordinal'));
+const ownerSame = (a, b) => ({decisions: [{personIds: [a, b], verdict: 'same', at: AT, basis: 'owner_review'}], guards: [{sql: '1=1', params: []}]});
 const code = promise => promise.then(() => null, error => error.code || error.message);
 const members = (file, person) => sql(file, `SELECT record_id FROM person_record WHERE person_id='${person}' ORDER BY record_id`).map(row => row.record_id);
 const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {mergeId: 'm:' + ids.join('+'), personIds: ids, expectedRevisions: revisions(file, ids), basis: 'same_key', evidence: {note: 'fixture'}, at: AT, ...extra});
@@ -190,22 +191,22 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   // Two different trusted values of one scheme are two humans: the merge is refused in the batch.
   await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'wikidata', value: 'Q1', trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]}]});
   await write(file, {personId: TD, expectedRevision: rev(file, TD), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'wikidata', value: 'Q2', trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]}]});
-  assert.equal(await code(merge(file, [TA, TD])), 'film_person_precondition', 'competing trusted keys of one scheme');
+  assert.equal(await code(merge(file, [TA, TD])), 'person_merge_unproven', 'competing trusted keys of one scheme: the resolver quarantines the clash and does not join');
   assert.equal(count(file, 'person_merge'), snapshot[1]);
   assert.equal(count(file, 'person_redirect'), 0);
   assert.equal(members(file, TD).join(), TD);
   // Another merge between the caller's read and its commit moves the set: the history fence refuses the stale plan.
   const file2 = world();
-  await seed(file2, [TA, TD, 'person:tmdb_actor/191']);
+  await seed(file2, [TA, TD, LA, 'person:tmdb_actor/191']);
   const stale = Members.mergePersons(envOf(file2), {mergeId: 'late', personIds: [TA, TD], expectedRevisions: revisions(file2, [TA, TD]), basis: 'same_key', evidence: {}, at: AT});
   await stale;
-  assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late2', personIds: [TA, 'person:tmdb_actor/191'], expectedRevisions: {[TA]: 1, 'person:tmdb_actor/191': 1}, basis: 'owner', evidence: {}, at: AT})), 'film_person_revision_conflict', 'the Person moved since the caller read it');
-  assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late3', personIds: [TA, TD], expectedRevisions: {[TA]: 2, [TD]: 2}, basis: 'owner', evidence: {}, at: AT})), 'film_person_precondition', 'a retired Person cannot be merged again');
+  assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late2', personIds: [TA, LA], expectedRevisions: {[TA]: 1, [LA]: 1}, basis: 'co_credit', at: AT})), 'film_person_revision_conflict', 'the Person moved since the caller read it');
+  assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late3', personIds: [TA, TD], expectedRevisions: {[TA]: 2, [TD]: 2}, basis: 'owner', ...ownerSame(TA, TD), at: AT})), 'film_person_precondition', 'a retired Person cannot be merged again');
   // A quarantined key cannot be the basis of a merge.
   const file3 = world();
   await seed(file3, [TA, TD]);
   await Members.quarantineKey(envOf(file3), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: AT, expectedRevisions: {[TD]: 1}, at: AT});
-  assert.equal(await code(merge(file3, [TA, TD], {keys: ['tmdb_person:190'], expectedRevisions: revisions(file3, [TA, TD])})), 'film_person_precondition');
+  assert.equal(await code(merge(file3, [TA, TD], {expectedRevisions: revisions(file3, [TA, TD])})), 'person_merge_unproven', 'a quarantined key links nothing, whatever basis the caller claims');
 }
 
 // 3.3 late imports land on the right side of a later split, and a split restores every record with all of its rows
@@ -408,12 +409,69 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.notEqual(evidenceDump(file), before, 'only the concurrent writer changed the row');
   // A record leaves its Person between the plan and the commit of a merge: the membership proof fails and nothing moves.
   const file2 = world();
-  await seed(file2, [TA, TD, 'person:tmdb_actor/191']);
+  await seed(file2, [TA, TD, LA, 'person:tmdb_actor/191']);
   exec(file2, `UPDATE person SET role_id=role_id WHERE id='${TA}';`);
   const moved = {DB: d1Standin(file2, {onBatch: async () => { if (!moved.done) { moved.done = true; exec(file2, `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/191','${TD}','tmdb','${AT}','${AT}') ON CONFLICT(record_id) DO UPDATE SET person_id='${TD}';`); } }})};
   assert.equal(await code(Members.mergePersons(moved, {mergeId: 'raced', personIds: [TA, TD], expectedRevisions: revisions(file2, [TA, TD]), basis: 'same_key', evidence: {}, at: AT})), 'film_person_precondition');
   assert.equal(count(file2, 'person_merge'), 0);
   assert.equal(count(file2, 'person_redirect'), 0);
+}
+
+// 3.10 review counterexamples (PR #1242): the writers decide identity from STORED evidence, never from the caller's basis or evidence
+{
+  const mark = id => ({requestId: 'req-1', attempt: 1, now: AT, target: {kind: 'person', id}});
+  // (a) a forged basis between unrelated humans, an empty proof and a name-only link are refused and write nothing
+  const file = world();
+  await seed(file, [TA, TD, LA, LD, 'person:tmdb_actor/191']);
+  const snapshot = () => [evidenceDump(file), count(file, 'person_merge'), count(file, 'person_redirect'), rev(file, TA)].join('|');
+  const before = snapshot();
+  assert.equal(await code(merge(file, [TA, 'person:tmdb_actor/191'], {basis: 'same_key'})), 'person_merge_unproven', 'different trusted keys are not one human, whatever the caller claims');
+  assert.equal(await code(merge(file, [TA, LA], {basis: 'same_key'})), 'person_merge_unproven', 'a co-credit link is not a same_key link');
+  assert.equal(await code(merge(file, [TA, LA], {basis: 'owner'})), 'film_person_invalid', 'an owner basis needs decisions and a guard that proves them');
+  assert.equal(await code(merge(file, [TA, LA], {basis: 'owner', ...ownerSame(TA, LA), decisions: []})), 'film_person_invalid');
+  assert.equal(snapshot(), before);
+  // (b) a co-credit through a Film whose identity is NOT verified is no proof (its Film has no TMDB identity)
+  const file2 = world();
+  await seed(file2, [TA, LA]);
+  exec(file2, "UPDATE film SET canonical_identity=NULL WHERE id='film:tmdb:1';");
+  assert.equal(await code(merge(file2, [TA, LA], {basis: 'co_credit'})), 'person_merge_unproven', 'an unverified Film is not co-credit evidence');
+  assert.equal(count(file2, 'person_merge'), 0);
+  // (c) evidence that changes between the read and the commit fails the batch instead of merging on a stale proof
+  const file3 = world();
+  await seed(file3, [TA, TD]);
+  const racing = {DB: d1Standin(file3, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file3, `UPDATE person_record_external_id SET trusted=0 WHERE record_id='${TD}';`); } }})};
+  assert.equal(await code(Members.mergePersons(racing, {mergeId: 'race-evidence', personIds: [TA, TD], expectedRevisions: revisions(file3, [TA, TD]), basis: 'same_key', at: AT})), 'film_person_precondition', 'a key distrusted after the read');
+  assert.equal(count(file3, 'person_merge'), 0);
+  assert.equal(members(file3, TD).join(), TD);
+  // a Film verified at the read and not verified at the commit
+  const file4 = world();
+  await seed(file4, [TA, LA]);
+  const unverify = {DB: d1Standin(file4, {onBatch: async () => { if (!unverify.done) { unverify.done = true; exec(file4, "UPDATE film SET canonical_identity=NULL WHERE id='film:tmdb:1';"); } }})};
+  assert.equal(await code(Members.mergePersons(unverify, {mergeId: 'race-film', personIds: [TA, LA], expectedRevisions: revisions(file4, [TA, LA]), basis: 'co_credit', at: AT})), 'film_person_precondition', 'a Film unverified after the read');
+  assert.equal(count(file4, 'person_merge'), 0);
+  // (d) a replay is proven under the same guards and authority, and never carries a receipt
+  const done = world();
+  await seed(done, [TA, TD]);
+  await merge(done, [TA, TD], {mergeId: 'consumed'});
+  const same = {mergeId: 'consumed', personIds: [TA, TD], expectedRevisions: {}, basis: 'same_key', at: AT};
+  assert.equal((await Members.mergePersons(envOf(done), same)).already, true);
+  assert.equal(await code(Members.mergePersons(envOf(done), {...same, guards: [{sql: '1=0', params: []}]})), 'film_person_precondition', 'a replay still carries the caller guards');
+  assert.equal(await code(Members.mergePersons(envOf(done), {...same, receiptMark: mark(TA)})), 'person_decision_consumed', 'a replay cannot settle a receipt, so it refuses one');
+  const drift = {DB: d1Standin(done, {onBatch: async statements => { if (!drift.done && statements.some(item => /person_merge_member/.test(item.text))) { drift.done = true; exec(done, "UPDATE canonical_person_authority SET mode='canonical',generation=generation+1;"); } }})};
+  assert.ok(await code(Members.mergePersons(drift, same)), 'a replay is refused when the person authority moved after it was read');
+  // a decision id is not reusable for different content
+  const reuse = world();
+  await seed(reuse, [TA, TD]);
+  await merge(reuse, [TA, TD], {mergeId: 'consumed'});
+  assert.equal(await code(Members.mergePersons(envOf(reuse), {...same, personIds: [TA, 'person:tmdb_actor/191']})), 'person_merge_id_reused');
+  // the same for a split replay carrying a receipt
+  const sp = world();
+  await seed(sp, [TA, LA]);
+  await merge(sp, [TA, LA], {basis: 'co_credit', mergeId: 'm1'});
+  const first = await Members.splitPerson(envOf(sp), {splitId: 's1', personId: TA, expectedRevision: rev(sp, TA), separate: [LA], reverts: 'm1', at: AT});
+  assert.equal(first.already, false);
+  assert.equal(await code(Members.splitPerson(envOf(sp), {splitId: 's1', personId: TA, expectedRevision: 0, separate: [LA], reverts: 'm1', at: AT, receiptMark: mark(TA)})), 'person_decision_consumed');
+  assert.equal(await code(Members.splitPerson(envOf(sp), {splitId: 's1', personId: TA, expectedRevision: 0, separate: [LA], reverts: 'm1', at: AT, guards: [{sql: '1=0', params: []}]})), 'film_person_precondition');
 }
 
 console.log('Canonical Person S2: extended resolver, reversible merge and split, quarantine and causal correction passed');

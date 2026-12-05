@@ -9,12 +9,16 @@
 
 export const CANONICAL_PERSON_VERSION = 1;
 export const PERSON_SOURCES = ['letterboxd', 'tmdb'];
-export const PERSON_LINK_BASES = ['same_key', 'external_bridge', 'owner', 'co_credit'];
+export const PERSON_LINK_BASES = ['same_key', 'owner', 'co_credit'];
+// The bases of the stored-evidence mode (a verified bridge is only decided there).
+export const PERSON_EVIDENCE_LINK_BASES = ['same_key', 'external_bridge', 'owner', 'co_credit'];
 // The typed identity schemes of ADR 0236 decision 2, in the fixed order in which key evidence is applied (so the result never depends on input order).
 export const PERSON_KEY_SCHEMES = ['tmdb_person', 'letterboxd_person', 'imdb_nm', 'wikidata'];
 const BRIDGE_OBTAINED = ['bridge', 'external_ids'];
 export const PERSON_CANDIDATE_REASONS = ['ambiguous_co_credit', 'conflicting_keys', 'owner_different', 'name_only', 'same_name'];
-export const PERSON_ISSUES = ['invalid_person', 'duplicate_person', 'unknown_person', 'invalid_credit', 'invalid_decision', 'owner_split_same_key', 'owner_key_conflict', 'invalid_external_id'];
+export const PERSON_ISSUES = ['invalid_person', 'duplicate_person', 'unknown_person', 'invalid_credit', 'invalid_decision', 'owner_split_same_key'];
+// The extra issues of the stored-evidence mode.
+export const PERSON_EVIDENCE_ISSUES = [...PERSON_ISSUES, 'owner_key_conflict', 'invalid_external_id'];
 
 const PERSON_ID = /^person:(actor|director|tmdb_actor|tmdb_director|role)\/(.+)$/;
 const PERSON_ROLES = ['actor', 'director'];
@@ -311,25 +315,40 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       const trusted = entry.rows.filter(row => row.trusted).sort((a, b) => personText(a.recordId, b.recordId));
       const recordIds = [...new Set(trusted.map(row => row.recordId))];
       if (recordIds.length < 2) continue;
-      const linked = new Set([recordIds[0]]);
-      for (const recordId of recordIds.slice(1)) {
-        const a = groups.find(nodeOf(recordIds[0])), b = groups.find(nodeOf(recordId));
-        if (a === b) { linked.add(recordId); continue; }
-        if (refusedBetween(a, b)) {
-          issues.push({code: 'owner_key_conflict', personIds: [recordIds[0], recordId].sort(personText), key: entry.scheme + ':' + entry.value});
-          continue;
-        }
-        if (keyClash(a, b)) {
-          quarantined.set(entry.scheme + ':' + entry.value + '\nclash', {scheme: entry.scheme, value: entry.value, personIds: [recordIds[0], recordId].sort(personText), conflictingIds: []});
-          continue;
-        }
-        joinGroups(a, b);
-        linked.add(recordId);
+      const keyId = entry.scheme + ':' + entry.value;
+      const roots = [...new Set(recordIds.map(recordId => groups.find(nodeOf(recordId))))].sort(personText);
+      if (roots.length === 1) {
+        keyLinks.push({basis: trusted.some(row => BRIDGE_OBTAINED.includes(row.obtained)) ? 'external_bridge' : 'same_key', key: keyId, personIds: recordIds, obtained: [...new Set(trusted.map(row => row.obtained))].sort(personText)});
+        continue;
       }
-      if (linked.size > 1) {
-        const bridged = trusted.some(row => linked.has(row.recordId) && BRIDGE_OBTAINED.includes(row.obtained));
-        keyLinks.push({basis: bridged ? 'external_bridge' : 'same_key', key: entry.scheme + ':' + entry.value, personIds: [...linked].sort(personText), obtained: [...new Set(trusted.filter(row => linked.has(row.recordId)).map(row => row.obtained))].sort(personText)});
+      // Whole-key preflight, BEFORE any union: the key links all of its groups or none. An owner `different` between two of the groups quarantines the key; the
+      // competing rows are those of the two refused groups (an unrelated corroborating group is not demoted), and the issue names the actual refused pair.
+      const refusedPairs = refused.filter(item => {
+        const a = groups.find(nodeOf(item.personIds[0])), b = groups.find(nodeOf(item.personIds[1]));
+        return a !== b && roots.includes(a) && roots.includes(b);
+      });
+      if (refusedPairs.length) {
+        const competing = new Set();
+        for (const item of refusedPairs) {
+          issues.push({code: 'owner_key_conflict', personIds: [...item.personIds].sort(personText), key: keyId});
+          const sides = item.personIds.map(id => groups.find(nodeOf(id)));
+          for (const recordId of recordIds) if (sides.includes(groups.find(nodeOf(recordId)))) competing.add(recordId);
+        }
+        quarantined.set(keyId + '\nowner', {scheme: entry.scheme, value: entry.value, personIds: [...recordIds], conflictingIds: [...competing].sort(personText)});
+        continue;
       }
+      // Two different trusted values of one scheme across the groups the key would join: the join is not made at all (no partial union).
+      const seen = new Map();
+      for (const root of roots) for (const [scheme, values] of rootKeys.get(root) || []) {
+        if (!seen.has(scheme)) seen.set(scheme, new Set());
+        for (const value of values) seen.get(scheme).add(value);
+      }
+      if ([...seen.values()].some(values => values.size > 1)) {
+        quarantined.set(keyId + '\nclash', {scheme: entry.scheme, value: entry.value, personIds: [...recordIds], conflictingIds: []});
+        continue;
+      }
+      for (const root of roots.slice(1)) joinGroups(groups.find(roots[0]), groups.find(root));
+      keyLinks.push({basis: trusted.some(row => BRIDGE_OBTAINED.includes(row.obtained)) ? 'external_bridge' : 'same_key', key: keyId, personIds: [...recordIds], obtained: [...new Set(trusted.map(row => row.obtained))].sort(personText)});
     }
   }
   const ownerLinks = [];
@@ -339,6 +358,10 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     const a = groups.find(nodeOf(left)), b = groups.find(nodeOf(right));
     if (a !== b && refusedBetween(a, b)) {
       issues.push({code: 'invalid_decision', personIds: verdict.personIds, reason: 'contradicts_owner_different'});
+      continue;
+    }
+    if (evidenceMode && a !== b && keyClash(a, b)) {
+      issues.push({code: 'invalid_decision', personIds: verdict.personIds, reason: 'conflicting_keys'});
       continue;
     }
     joinGroups(a, b);
@@ -457,6 +480,16 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     for (const id of memberIds) humanOf.set(id, human.id);
     humans.push(human);
   }
+  if (evidenceMode) {
+    // The id of a human is unique and each former id names at most one human: a collision (it should not arise) falls back to the smallest member's own record id.
+    const taken = new Map();
+    for (const human of humans) taken.set(human.id, (taken.get(human.id) || 0) + 1);
+    for (const human of humans) if (taken.get(human.id) > 1) human.id = 'human:record:' + human.memberIds[0].slice('person:'.length);
+    const owners = new Map();
+    for (const human of humans) for (const id of [human.id, ...human.formerIds]) owners.set(id, (owners.get(id) || 0) + 1);
+    for (const human of humans) human.formerIds = human.formerIds.filter(id => id !== human.id && owners.get(id) === 1);
+    for (const human of humans) for (const id of human.memberIds) humanOf.set(id, human.id);
+  }
   humans.sort((a, b) => personText(a.id, b.id));
 
   // Names shared by humans that no evidence joined: across sources (name_only) and within one source (same_name).
@@ -486,7 +519,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   candidates.sort((a, b) => PERSON_CANDIDATE_REASONS.indexOf(a.reason) - PERSON_CANDIDATE_REASONS.indexOf(b.reason) || personText((a.personIds || a.humanIds).join(' '), (b.personIds || b.humanIds).join(' ')) || personText(a.names.join(' '), b.names.join(' ')) || personText((a.films || []).join(' '), (b.films || []).join(' ')));
 
   issues.sort((a, b) => personText(personStable(a), personStable(b)));
-  const totals = {persons: ids.length, humans: humans.length, joined: humans.filter(human => human.memberIds.length > 1).length, links: {same_key: 0, external_bridge: 0, owner: 0, co_credit: 0}, candidates: {}, issues: issues.length};
+  const totals = {persons: ids.length, humans: humans.length, joined: humans.filter(human => human.memberIds.length > 1).length, links: evidenceMode ? {same_key: 0, external_bridge: 0, owner: 0, co_credit: 0} : {same_key: 0, owner: 0, co_credit: 0}, candidates: {}, issues: issues.length};
   for (const human of humans) for (const link of human.links) totals.links[link.basis] += 1;
   for (const reason of PERSON_CANDIDATE_REASONS) totals.candidates[reason] = candidates.filter(item => item.reason === reason).length;
   return {version: CANONICAL_PERSON_VERSION, totals, humans, humanOf: Object.fromEntries([...humanOf.entries()].sort((a, b) => personText(a[0], b[0]))), candidates, issues};
@@ -499,9 +532,15 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
 function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, evidence = null) {
   const keys = {letterboxd: new Set(), tmdb: new Set()};
   const keyless = [];
+  // Stored-evidence mode: a key that is disputed (quarantined) or that a record's own evidence does not trust names no human, so two groups that a dispute keeps apart can never
+  // share the id its key would give them. Such a record names its group by its own record id instead.
+  const disputed = evidence ? new Set(evidence.quarantined.map(item => item.scheme + ':' + item.value)) : null;
+  const untrusted = evidence ? new Set(evidence.keyRows.filter(row => !row.trusted).map(row => row.recordId + '\n' + row.scheme + ':' + row.value)) : null;
   for (const id of memberIds) {
     const key = personKey(id);
-    if (key.source) keys[key.source].add(key.key); else keyless.push(id);
+    const scheme = key.source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person';
+    const named = key.source && !(disputed && (disputed.has(scheme + ':' + key.key) || untrusted.has(id + '\n' + scheme + ':' + key.key)));
+    if (named) keys[key.source].add(key.key); else keyless.push(id);
   }
   const keyIds = [...[...keys.letterboxd].sort(personText).map(key => 'human:letterboxd:' + key), ...[...keys.tmdb].sort(personText).map(key => 'human:tmdb:' + key), ...keyless.map(id => 'human:record:' + id.slice('person:'.length))];
   const id = keyIds[0];
