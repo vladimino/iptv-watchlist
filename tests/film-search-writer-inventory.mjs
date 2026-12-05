@@ -48,6 +48,9 @@ const INVENTORY = [
   // src/film-admission.js: three Film inserts and the Letterboxd short-code alias.
   ['src/film-admission.js', 'film', 'INSERT INTO', 3, pending(P.S35)],
   ['src/film-admission.js', 'film_alias', 'INSERT INTO', 2, pending(P.S35)],
+  // src/film-admission-unified.js (AIR-807, ADR 0241 S2, dormant): the one admission commit that mints or reuses a Film and adds the short-code alias; the parallel interface AIR-775 names.
+  ['src/film-admission-unified.js', 'film', 'INSERT INTO', 1, pending(P.S35 + '; unified admission commit')],
+  ['src/film-admission-unified.js', 'film_alias', 'INSERT INTO', 1, pending(P.S35 + '; unified admission commit')],
   // Owner title authority: whole-set replace of owner_review_entry.
   ['src/owner-review-d1.js', 'owner_review_entry', 'DELETE FROM', 1, pending(P.S36)],
   ['src/owner-review-d1.js', 'owner_review_entry', 'INSERT INTO', 1, pending(P.S36)],
