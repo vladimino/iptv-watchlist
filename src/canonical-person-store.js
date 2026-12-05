@@ -21,7 +21,7 @@ export const OBTAINED=Object.freeze(['credit','external_ids','bridge','owner','l
 export const PERSON_OBJECTS=Object.freeze({
  tables:Object.freeze(['canonical_person_authority','canonical_person_cas','person_record','person_record_external_id','person_record_alias','film_person_credit_record','person_key_claim','person_redirect','person_merge','person_merge_member']),
  indexes:Object.freeze(['person_record_by_person','person_record_external_id_by_key','person_record_alias_by_person','film_person_credit_record_by_person','film_person_credit_record_by_film','film_person_credit_record_by_record','person_redirect_by_target','person_merge_by_survivor','person_merge_member_by_record']),
- triggers:Object.freeze(['canonical_person_authority_transition','canonical_person_authority_no_delete','canonical_person_cas_no_delete','person_record_marker_insert','person_record_marker_update','person_record_immutable','person_record_no_delete','person_record_external_id_marker_insert','person_record_external_id_marker_update','person_record_external_id_marker_delete','person_record_external_id_membership_insert','person_record_external_id_membership_update','person_record_external_id_immutable','person_record_external_id_native_fixed_insert','person_record_external_id_native_fixed_update','person_record_external_id_claimed_insert','person_record_external_id_claimed_update','person_record_alias_marker_insert','person_record_alias_marker_update','person_record_alias_marker_delete','person_record_alias_membership_insert','person_record_alias_membership_update','person_record_alias_immutable','film_person_credit_record_marker_insert','film_person_credit_record_marker_update','film_person_credit_record_marker_delete','film_person_credit_record_membership_insert','film_person_credit_record_membership_update','film_person_credit_record_immutable','person_key_claim_marker_insert','person_key_claim_marker_update','person_key_claim_marker_delete','person_key_claim_evidence','person_key_claim_immutable','person_redirect_marker_insert','person_redirect_marker_update','person_redirect_immutable','person_merge_marker_insert','person_merge_marker_update','person_merge_append_only','person_merge_no_delete','person_merge_member_marker_insert','person_merge_member_no_update','person_merge_member_no_delete']),
+ triggers:Object.freeze(['canonical_person_authority_transition','canonical_person_authority_no_delete','canonical_person_cas_no_delete','person_record_marker_insert','person_record_marker_update','person_record_immutable','person_record_no_delete','person_record_external_id_marker_insert','person_record_external_id_marker_update','person_record_external_id_marker_delete','person_record_external_id_membership_insert','person_record_external_id_membership_update','person_record_external_id_immutable','person_record_external_id_native_fixed_insert','person_record_external_id_native_fixed_update','person_record_external_id_claimed_insert','person_record_external_id_claimed_update','person_record_native_claimed_insert','person_record_alias_marker_insert','person_record_alias_marker_update','person_record_alias_marker_delete','person_record_alias_membership_insert','person_record_alias_membership_update','person_record_alias_immutable','film_person_credit_record_marker_insert','film_person_credit_record_marker_update','film_person_credit_record_marker_delete','film_person_credit_record_membership_insert','film_person_credit_record_membership_update','film_person_credit_record_immutable','person_key_claim_marker_insert','person_key_claim_marker_update','person_key_claim_marker_delete','person_key_claim_evidence','person_key_claim_immutable','person_redirect_marker_insert','person_redirect_marker_update','person_redirect_immutable','person_merge_marker_insert','person_merge_marker_update','person_merge_append_only','person_merge_no_delete','person_merge_member_marker_insert','person_merge_member_no_update','person_merge_member_no_delete']),
 });
 const ALL_OBJECTS=Object.freeze([...PERSON_OBJECTS.tables,...PERSON_OBJECTS.indexes,...PERSON_OBJECTS.triggers]);
 const ALL_PAIRS=Object.freeze([...PERSON_OBJECTS.tables.map(name=>['table',name]),...PERSON_OBJECTS.indexes.map(name=>['index',name]),...PERSON_OBJECTS.triggers.map(name=>['trigger',name])]);
@@ -90,16 +90,30 @@ async function readyAuthority(env){
  return schema;
 }
 
-// The claim of a key as a pure function of the evidence, in the same batch as the evidence write (delete and re-insert), NATIVE FIRST (ADR 0242): a native key maps to the ONE Person that holds a native
-// record of it, whatever any other row of that key says (a bridge naming it takes no part, trusted or not, rejected or not); a bridge-only key maps to the ONE Person that holds its trusted, non-conflicting
-// rows. Two Persons holding the native records of one key, or two holding a bridge-only key, have no claim until a merge makes them one. A rejected (conflicting) row never takes part and never removes another row's claim.
-export const CLAIM_ROWS_SQL="FROM person_record_external_id e WHERE e.trusted=1 AND e.conflicting=0 AND ("+nativeSql('e')+" OR NOT EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme=e.scheme AND n.value=e.value AND "+nativeSql('n')+"))";
-export function claimStatements(scheme,value,revision){
- if(!validKey(scheme,value)||!Number.isInteger(revision)||revision<1)throw failed('film_person_invalid');
+// The claim of a key, NATIVE FIRST (ADR 0242), derived from the RECORDS and the evidence in the same batch as the write:
+//  - a key some record's own id carries (person:tmdb_actor/<id> and person:tmdb_director/<id> for tmdb_person, person:actor/<slug> and person:director/<slug> for letterboxd_person) maps to the ONE Person that
+//    holds those records (person_record, a primary-key lookup), whether or not an explicit evidence row of the record exists, whatever any other row of that key says (a bridge naming it takes no part, trusted or
+//    not, rejected or not). Two Persons holding native records of one key have no claim until a merge makes them one;
+//  - a bridge-only key (no record carries it) maps to the ONE Person that holds its trusted, non-conflicting rows; a rejected row takes no part.
+// A claim whose holder is unchanged is left alone (its revision stays that of its holder); only a changed or ambiguous mapping is deleted and re-derived.
+export const nativeIdsSql=k=>"(CASE "+k+".scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/'||"+k+".value WHEN 'letterboxd_person' THEN 'person:actor/'||"+k+".value END,CASE "+k+".scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/'||"+k+".value WHEN 'letterboxd_person' THEN 'person:director/'||"+k+".value END)";
+// The holder of the key whose columns scheme and value are those of alias `k`; NULL when there is none or it is ambiguous.
+export const holderSql=k=>"(CASE WHEN EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN "+nativeIdsSql(k)+") THEN (SELECT CASE WHEN COUNT(DISTINCT r.person_id)=1 THEN MIN(r.person_id) END FROM person_record r WHERE r.record_id IN "+nativeIdsSql(k)+") ELSE (SELECT CASE WHEN COUNT(DISTINCT e.person_id)=1 THEN MIN(e.person_id) END FROM person_record_external_id e WHERE e.scheme="+k+".scheme AND e.value="+k+".value AND e.trusted=1 AND e.conflicting=0) END)";
+// The revision a claim stores is the revision its HOLDER has after this batch: the current one, plus one when this batch bumps that Person. Never another Person's revision.
+export const claimRevisionSql=(pid,bumped)=>"MAX(1,COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id="+pid+"),0)+CASE WHEN "+pid+" IN ("+(bumped.length?bumped.map(()=>'?').join(','):"''")+") THEN 1 ELSE 0 END)";
+// The keys a set of Persons touches: their evidence keys and the native keys of their records. `ids` is a list of bound Person ids.
+export const keysOfPersonsSql=n=>{const m=Array(n).fill('?').join(',');return "SELECT scheme,value FROM person_record_external_id WHERE person_id IN ("+m+") UNION SELECT 'tmdb_person',substr(record_id,19) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:director/*'";};
+export const keyParamsOf=ids=>[...ids,...ids,...ids,...ids,...ids]; // keysOfPersonsSql binds the id list five times
+// Re-derive the claims of a set of keys given as a SQL relation `keysSql` (columns scheme, value) with its bound parameters.
+export function claimsOfKeys(keysSql,keyParams,bumped){
  return [
-  ['DELETE FROM person_key_claim WHERE scheme=? AND value=?',[scheme,value]],
-  ["INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT e.scheme,e.value,MIN(e.person_id),? "+CLAIM_ROWS_SQL+" AND e.scheme=? AND e.value=? GROUP BY e.scheme,e.value HAVING COUNT(DISTINCT e.person_id)=1",[revision,scheme,value]],
+  ["DELETE FROM person_key_claim WHERE EXISTS (SELECT 1 FROM ("+keysSql+") k WHERE k.scheme=person_key_claim.scheme AND k.value=person_key_claim.value) AND person_id IS NOT "+holderSql('person_key_claim'),[...keyParams]],
+  ["INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT h.scheme,h.value,h.pid,"+claimRevisionSql('h.pid',bumped)+" FROM (SELECT k.scheme AS scheme,k.value AS value,"+holderSql('k')+" AS pid FROM ("+keysSql+") k) h WHERE h.pid IS NOT NULL ON CONFLICT(scheme,value) DO NOTHING",[...bumped,...keyParams]],
  ];
+}
+export function claimStatements(scheme,value,bumped=[]){
+ if(!validKey(scheme,value)||!Array.isArray(bumped)||bumped.some(id=>typeof id!=='string'))throw failed('film_person_invalid');
+ return claimsOfKeys('SELECT ? AS scheme,? AS value',[scheme,value],bumped);
 }
 
 function evidenceOf(item,recordId,at){
@@ -199,6 +213,7 @@ export async function writeRecordEvidence(env,input){
  }else{
   statements=prefix();
   const keys=new Map();
+  const bumped=[person];
   for(const record of records){
    statements.push(['INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(record_id) DO NOTHING',[record.recordId,person,record.source,at,at]]);
    // The record must belong to this Person now: a merge or split that moved it fails the whole batch.
@@ -211,7 +226,9 @@ export async function writeRecordEvidence(env,input){
    for(const item of record.aliases)statements.push(['INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,kind,value,source) DO NOTHING',[item.recordId,person,item.kind,item.value,item.source,item.language,item.type,item.observedAt,item.provenance]]);
    for(const item of record.credits)statements.push(['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,record_id,role,source,source_ordinal) DO UPDATE SET character=COALESCE(film_person_credit_record.character,excluded.character),source_value=COALESCE(film_person_credit_record.source_value,excluded.source_value) WHERE (film_person_credit_record.character IS NULL AND excluded.character IS NOT NULL) OR (film_person_credit_record.source_value IS NULL AND excluded.source_value IS NOT NULL)',[item.filmId,item.recordId,person,item.role,item.source,item.sourceOrdinal,item.character,item.sourceValue,item.observedAt]]);
   }
-  for(const [scheme,value] of keys.values())statements.push(...claimStatements(scheme,value,expected+1));
+  // Native keys of the admitted records are re-derived too, with or without an explicit evidence row of the record (ADR 0242: native identity is a function of the record id).
+  for(const record of records){const native=nativeKeyOf(record.recordId);if(native&&validKey(native.scheme,native.value))keys.set(native.scheme+'\u0000'+native.value,[native.scheme,native.value]);}
+  for(const [scheme,value] of keys.values())statements.push(...claimStatements(scheme,value,bumped));
   statements.push([fenced.BUMP,['person',person,at]]);
  }
  if(statements.length>PERSON_STATEMENT_CAP)throw failed('film_person_bounded');

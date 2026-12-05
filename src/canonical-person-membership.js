@@ -30,7 +30,7 @@
 // Person id a quarantine or a correction touches).
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {CLAIM_ROWS_SQL, PERSON_STATEMENT_CAP, isNativeRow, readPersonSchema} from './canonical-person-store.js';
+import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
@@ -99,8 +99,7 @@ const latestMerge = async (db, ids) => {
 const parentGuard = (ids, parent) => assertion('(SELECT merge_id FROM person_merge WHERE survivor_person_id IN (' + marks(ids) + ') ORDER BY seq DESC LIMIT 1) IS ?', [...ids, parent]);
 
 // The claims of every key a Person evidences, recomputed from the evidence (a pure function of it, decision 2). `revision` is the revision the Person has after this batch.
-const CLAIMS_OF = 'INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT e.scheme,e.value,MIN(e.person_id),? ' + CLAIM_ROWS_SQL
-  + ' AND EXISTS (SELECT 1 FROM person_record_external_id x WHERE x.scheme=e.scheme AND x.value=e.value AND x.person_id=?) GROUP BY e.scheme,e.value HAVING COUNT(DISTINCT e.person_id)=1 ON CONFLICT(scheme,value) DO NOTHING';
+// The claims of every key a set of Persons touches (their evidence keys and the native keys of their records) are re-derived by claimsOfKeys of the store: native first, the holder's own revision, unchanged claims left alone.
 const CHILD_TABLES = Object.freeze(['person_record_external_id', 'person_record_alias', 'film_person_credit_record']);
 
 async function personFacts(db, ids) {
@@ -322,7 +321,7 @@ export async function mergePersons(env, input) {
   // A redirect that already points at a retired Person is repointed, so a chain of merges stays one hop.
   statements.push(['UPDATE person_redirect SET to_person_id=? WHERE to_person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
   statements.push(['INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ' + losers.map(() => '(?,?,?)').join(','), losers.flatMap(id => [id, survivor, at])]);
-  statements.push([CLAIMS_OF, [expected.get(survivor) + 1, survivor]]);
+  statements.push(...claimsOfKeys(keysOfPersonsSql(1), keyParamsOf([survivor]), ids));
   for (const id of ids) statements.push([fenced.BUMP, ['person', id, at]]);
   await commit(env, gate, statements, entities, tail);
   return {mergeId, survivor, retired: losers, moved: moving.map(item => item.recordId), links: human.links, revisions: Object.fromEntries(ids.map(id => [id, expected.get(id) + 1])), already: false};
@@ -401,7 +400,7 @@ export async function splitPerson(env, input) {
     for (const table of CHILD_TABLES) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (' + marks(group.recordIds) + ')', [group.personId, ...group.recordIds]]);
   }
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record_external_id a JOIN person_record_external_id b ON a.scheme=b.scheme AND a.value=b.value AND a.person_id<>b.person_id WHERE a.person_id IN (' + marks(all) + ') AND b.person_id IN (' + marks(all) + ') AND a.trusted=1 AND a.conflicting=0 AND b.trusted=1 AND b.conflicting=0 AND NOT EXISTS (SELECT 1 FROM person_record_external_id c WHERE c.scheme=a.scheme AND c.value=a.value AND c.conflicting=1))', [...all, ...all]));
-  for (const id of all) statements.push([CLAIMS_OF, [id === person ? expectedRevision + 1 : 1, id]]);
+  statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
   for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);
   await commit(env, gate, statements, entities, tail);
   const after = [{personId: person, recordIds: plan.staying}, ...groups];
@@ -485,7 +484,8 @@ export async function quarantineKey(env, input) {
   statements.push(...guards, ...keyFence(scheme, value, state.rows));
   statements.push(assertion(HISTORY_OK, [scheme, value]));
   for (const id of recordIds) statements.push(['UPDATE person_record_external_id SET conflicting=1,trusted=0,provenance_json=json_insert(provenance_json,\'$.events[#]\',json(?)) WHERE record_id=? AND scheme=? AND value=? AND NOT ' + EVENT_STORED, [event, id, scheme, value, event]]);
-  statements.push(['DELETE FROM person_key_claim WHERE scheme=? AND value=?', [scheme, value]]);
+  // The claim is re-derived from the records and the remaining evidence (ADR 0242): rejecting a wrong bridge row never removes the claim the other rows or a native holder back.
+  statements.push(...claimStatements(scheme, value, entities.map(entity => entity.id)));
   for (const entity of entities) statements.push([fenced.BUMP, ['person', entity.id, at]]);
   await commit(env, gate, statements, entities, tail);
   return {scheme, value, already: false, revisions: Object.fromEntries(entities.map(entity => [entity.id, entity.expected + 1]))};
@@ -546,9 +546,8 @@ export async function correctKeyConflict(env, input) {
   statements.push(assertion(HISTORY_OK, [scheme, value]));
   for (const row of resolution) statements.push(['UPDATE person_record_external_id SET conflicting=0,trusted=?,provenance_json=json_insert(provenance_json,\'$.events[#]\',json(?)) WHERE record_id=? AND scheme=? AND value=? AND conflicting=1', [row.trusted ? 1 : 0, event, row.recordId, scheme, value]]);
   statements.push(assertion('(SELECT COUNT(DISTINCT person_id) FROM person_record_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0)<=1', [scheme, value]));
-  statements.push(['DELETE FROM person_key_claim WHERE scheme=? AND value=?', [scheme, value]]);
-  // The claim is DERIVED from the committed evidence (no plan-time holder is assumed); the key evidence was fenced, so its holder is one of the Persons bumped below.
-  statements.push(['INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT h.scheme,h.value,h.pid,COALESCE(r.revision,0)+1 FROM (SELECT e.scheme,e.value,MIN(e.person_id) AS pid ' + CLAIM_ROWS_SQL + ' AND e.scheme=? AND e.value=? GROUP BY e.scheme,e.value HAVING COUNT(DISTINCT e.person_id)=1) h LEFT JOIN canonical_revision r ON r.kind=\'person\' AND r.id=h.pid', [scheme, value]]);
+  // The claim is DERIVED from the committed evidence and the records (no plan-time holder is assumed); the key evidence was fenced, so its holder is one of the Persons bumped below.
+  statements.push(...claimStatements(scheme, value, entities.map(entity => entity.id)));
   for (const entity of entities) statements.push([fenced.BUMP, ['person', entity.id, at]]);
   await commit(env, gate, statements, entities, tail);
   return {correctionId, scheme, value, already: false, generation: input.conflictGeneration, revisions: Object.fromEntries(entities.map(entity => [entity.id, entity.expected + 1]))};

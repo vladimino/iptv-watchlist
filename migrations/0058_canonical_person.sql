@@ -142,7 +142,7 @@ CREATE INDEX film_person_credit_record_by_film ON film_person_credit_record (fil
 CREATE INDEX film_person_credit_record_by_record ON film_person_credit_record (record_id, film_id);
 
 -- The one unique authoritative mapping (scheme, value) -> Person (ADR 0242). A pure function of the evidence, NATIVE FIRST: a native key maps to the
--- Person that holds the records carrying it, whatever any other row of that key says; a bridge-only key (no native record carries it) maps to the
+-- Person that holds the native RECORDS (derived from the record ids in person_record, never from an optional evidence row), whatever any other row of that key says; a bridge-only key (no native record carries it) maps to the
 -- one Person that holds its trusted, non-conflicting rows. A rejected row never takes part. Written as a derived shadow from the first writer batch;
 -- EMPTY at apply. Atomic recomputation is delete and re-insert in the same batch.
 CREATE TABLE person_key_claim (
@@ -230,18 +230,32 @@ WHEN (NEW.trusted = 0 OR NEW.conflicting = 1)
  AND ((NEW.scheme = 'tmdb_person' AND ((NEW.record_id GLOB 'person:tmdb_actor/*' AND NEW.value = substr(NEW.record_id, 19)) OR (NEW.record_id GLOB 'person:tmdb_director/*' AND NEW.value = substr(NEW.record_id, 22))))
   OR (NEW.scheme = 'letterboxd_person' AND ((NEW.record_id GLOB 'person:actor/*' AND NEW.value = substr(NEW.record_id, 14)) OR (NEW.record_id GLOB 'person:director/*' AND NEW.value = substr(NEW.record_id, 17)))))
 BEGIN SELECT RAISE(ABORT, 'person_native_key_fixed'); END;
--- Once the authority is `canonical`, a trusted non-conflicting key already claimed by another Person cannot be admitted to a second Person:
--- competing canonical owners never coexist. The writer re-plans (a same_key merge, or a per-row rejection of a bridge assertion).
--- Before O3 (mode legacy) nothing is refused here, but the claim is still derived from the first writer batch.
+-- Once the authority is `canonical` (ADR 0242, native first): a trusted row of a key that another Person already claims is refused only when it is a
+-- genuine second OWNER. A native row of a second Person for a key whose claim holder holds a native record of it is a duplicate native owner (refused; a
+-- same_key merge comes first). A bridge row naming a key a native holder claims is evidence, not ownership, and is admitted. A native row arriving after a
+-- bridge-only claim is admitted (native first): the writer re-derives the mapping in the same batch. A bridge row naming a bridge-only key claimed by
+-- another Person is the second-owner case and is refused. Before O3 (mode legacy) nothing is refused here, but the claim is still derived.
 CREATE TRIGGER person_record_external_id_claimed_insert BEFORE INSERT ON person_record_external_id FOR EACH ROW
 WHEN NEW.trusted = 1 AND NEW.conflicting = 0
  AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND mode = 'canonical')
- AND EXISTS (SELECT 1 FROM person_key_claim WHERE scheme = NEW.scheme AND value = NEW.value AND person_id <> NEW.person_id)
+ AND EXISTS (SELECT 1 FROM person_key_claim c WHERE c.scheme = NEW.scheme AND c.value = NEW.value AND c.person_id <> NEW.person_id
+  AND CASE WHEN ((NEW.scheme = 'tmdb_person' AND ((NEW.record_id GLOB 'person:tmdb_actor/*' AND NEW.value = substr(NEW.record_id, 19)) OR (NEW.record_id GLOB 'person:tmdb_director/*' AND NEW.value = substr(NEW.record_id, 22))))
+    OR (NEW.scheme = 'letterboxd_person' AND ((NEW.record_id GLOB 'person:actor/*' AND NEW.value = substr(NEW.record_id, 14)) OR (NEW.record_id GLOB 'person:director/*' AND NEW.value = substr(NEW.record_id, 17))))) THEN EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id AND r.record_id IN (CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || c.value WHEN 'letterboxd_person' THEN 'person:actor/' || c.value END, CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || c.value WHEN 'letterboxd_person' THEN 'person:director/' || c.value END)) ELSE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id AND r.record_id IN (CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || c.value WHEN 'letterboxd_person' THEN 'person:actor/' || c.value END, CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || c.value WHEN 'letterboxd_person' THEN 'person:director/' || c.value END)) END)
 BEGIN SELECT RAISE(ABORT, 'person_key_claim_conflict'); END;
 CREATE TRIGGER person_record_external_id_claimed_update BEFORE UPDATE ON person_record_external_id FOR EACH ROW
 WHEN NEW.trusted = 1 AND NEW.conflicting = 0
  AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND mode = 'canonical')
- AND EXISTS (SELECT 1 FROM person_key_claim WHERE scheme = NEW.scheme AND value = NEW.value AND person_id <> NEW.person_id)
+ AND EXISTS (SELECT 1 FROM person_key_claim c WHERE c.scheme = NEW.scheme AND c.value = NEW.value AND c.person_id <> NEW.person_id
+  AND CASE WHEN ((NEW.scheme = 'tmdb_person' AND ((NEW.record_id GLOB 'person:tmdb_actor/*' AND NEW.value = substr(NEW.record_id, 19)) OR (NEW.record_id GLOB 'person:tmdb_director/*' AND NEW.value = substr(NEW.record_id, 22))))
+    OR (NEW.scheme = 'letterboxd_person' AND ((NEW.record_id GLOB 'person:actor/*' AND NEW.value = substr(NEW.record_id, 14)) OR (NEW.record_id GLOB 'person:director/*' AND NEW.value = substr(NEW.record_id, 17))))) THEN EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id AND r.record_id IN (CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || c.value WHEN 'letterboxd_person' THEN 'person:actor/' || c.value END, CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || c.value WHEN 'letterboxd_person' THEN 'person:director/' || c.value END)) ELSE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id AND r.record_id IN (CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || c.value WHEN 'letterboxd_person' THEN 'person:actor/' || c.value END, CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || c.value WHEN 'letterboxd_person' THEN 'person:director/' || c.value END)) END)
+BEGIN SELECT RAISE(ABORT, 'person_key_claim_conflict'); END;
+-- A second native record of a claimed native key may not be admitted as another Person once the authority is `canonical` (the Person that holds the key keeps it).
+CREATE TRIGGER person_record_native_claimed_insert BEFORE INSERT ON person_record FOR EACH ROW
+WHEN EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND mode = 'canonical')
+ AND EXISTS (SELECT 1 FROM person_key_claim c WHERE c.person_id <> NEW.person_id
+  AND ((c.scheme = 'tmdb_person' AND ((NEW.record_id GLOB 'person:tmdb_actor/*' AND c.value = substr(NEW.record_id, 19)) OR (NEW.record_id GLOB 'person:tmdb_director/*' AND c.value = substr(NEW.record_id, 22))))
+   OR (c.scheme = 'letterboxd_person' AND ((NEW.record_id GLOB 'person:actor/*' AND c.value = substr(NEW.record_id, 14)) OR (NEW.record_id GLOB 'person:director/*' AND c.value = substr(NEW.record_id, 17)))))
+  AND EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id AND r.record_id IN (CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || c.value WHEN 'letterboxd_person' THEN 'person:actor/' || c.value END, CASE c.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || c.value WHEN 'letterboxd_person' THEN 'person:director/' || c.value END)))
 BEGIN SELECT RAISE(ABORT, 'person_key_claim_conflict'); END;
 
 CREATE TRIGGER person_record_alias_marker_insert BEFORE INSERT ON person_record_alias FOR EACH ROW
@@ -294,13 +308,10 @@ WHEN NOT EXISTS (SELECT 1 FROM film_person_authority WHERE id = 1 AND mode = 'd1
 BEGIN SELECT RAISE(ABORT, 'canonical_person_marker'); END;
 CREATE TRIGGER person_key_claim_evidence BEFORE INSERT ON person_key_claim FOR EACH ROW
 WHEN
- -- a native key: the Person must hold a native record of it, and no other Person may hold one
- CASE WHEN EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme = NEW.scheme AND n.value = NEW.value AND ((n.scheme = 'tmdb_person' AND ((n.record_id GLOB 'person:tmdb_actor/*' AND n.value = substr(n.record_id, 19)) OR (n.record_id GLOB 'person:tmdb_director/*' AND n.value = substr(n.record_id, 22))))
-   OR (n.scheme = 'letterboxd_person' AND ((n.record_id GLOB 'person:actor/*' AND n.value = substr(n.record_id, 14)) OR (n.record_id GLOB 'person:director/*' AND n.value = substr(n.record_id, 17))))))
-  THEN NOT EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme = NEW.scheme AND n.value = NEW.value AND n.person_id = NEW.person_id AND ((n.scheme = 'tmdb_person' AND ((n.record_id GLOB 'person:tmdb_actor/*' AND n.value = substr(n.record_id, 19)) OR (n.record_id GLOB 'person:tmdb_director/*' AND n.value = substr(n.record_id, 22))))
-   OR (n.scheme = 'letterboxd_person' AND ((n.record_id GLOB 'person:actor/*' AND n.value = substr(n.record_id, 14)) OR (n.record_id GLOB 'person:director/*' AND n.value = substr(n.record_id, 17))))))
-   OR EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme = NEW.scheme AND n.value = NEW.value AND n.person_id <> NEW.person_id AND ((n.scheme = 'tmdb_person' AND ((n.record_id GLOB 'person:tmdb_actor/*' AND n.value = substr(n.record_id, 19)) OR (n.record_id GLOB 'person:tmdb_director/*' AND n.value = substr(n.record_id, 22))))
-   OR (n.scheme = 'letterboxd_person' AND ((n.record_id GLOB 'person:actor/*' AND n.value = substr(n.record_id, 14)) OR (n.record_id GLOB 'person:director/*' AND n.value = substr(n.record_id, 17))))))
+ -- a native key (a record whose own id carries it exists): the Person must be the one holder of those records
+ CASE WHEN EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN (CASE NEW.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || NEW.value WHEN 'letterboxd_person' THEN 'person:actor/' || NEW.value END, CASE NEW.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || NEW.value WHEN 'letterboxd_person' THEN 'person:director/' || NEW.value END))
+  THEN (SELECT COUNT(DISTINCT r.person_id) FROM person_record r WHERE r.record_id IN (CASE NEW.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || NEW.value WHEN 'letterboxd_person' THEN 'person:actor/' || NEW.value END, CASE NEW.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || NEW.value WHEN 'letterboxd_person' THEN 'person:director/' || NEW.value END)) <> 1
+   OR NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = NEW.person_id AND r.record_id IN (CASE NEW.scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/' || NEW.value WHEN 'letterboxd_person' THEN 'person:actor/' || NEW.value END, CASE NEW.scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/' || NEW.value WHEN 'letterboxd_person' THEN 'person:director/' || NEW.value END))
  -- a bridge-only key: the Person holds a trusted non-conflicting row and no other Person does
   ELSE NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND person_id = NEW.person_id AND trusted = 1 AND conflicting = 0)
    OR EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND trusted = 1 AND conflicting = 0 AND person_id <> NEW.person_id)

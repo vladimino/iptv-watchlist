@@ -343,12 +343,12 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   // C1: the quarantine removes the claim; the corroborating row of the other record cannot re-claim it.
   const c1 = await quarantine('2026-12-06T10:00:00.000Z');
   assert.equal(c1.already, false);
-  assert.deepEqual([row(TD), claim()], [{trusted: 0, conflicting: 1}, 0]);
+  assert.deepEqual([row(TD), claim()], [{trusted: 0, conflicting: 1}, 1]);
   assert.deepEqual(row(TA), {trusted: 1, conflicting: 0}, 'the corroborating row of the other record is untouched');
   assert.deepEqual(await state().then(item => [item.generation, item.open]), [1, true]);
   // Ordinary re-observation and S1 corrections never clear it.
   await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value: IMDB, trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
-  assert.equal(claim(), 0, 'the remaining corroboration does not re-claim an unresolved conflict');
+  assert.equal(claim(), 1, 'a rejected row never removes the claim the other rows back (ADR 0242)');
   assert.equal(await code(write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', corrections: []}]})), 'film_person_invalid', 'S1 still fails closed');
   assert.equal(await code(write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: false, source: 'x', observedAt: AT}]}]})), 'person_native_key_fixed', 'a writer refuses to distrust a native row');
   assert.equal(await code(write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, conflicting: true, source: 'x', observedAt: AT}]}]})), 'person_native_key_fixed', 'nor to reject one');
@@ -372,13 +372,13 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   // C2 opens a NEW generation.
   assert.equal((await quarantine('2026-12-08T10:00:00.000Z')).already, false);
   assert.deepEqual(await state().then(item => [item.generation, item.open]), [2, true]);
-  assert.equal(claim(), 0);
+  assert.equal(claim(), 1);
   // Replay of R1 with a new revision and a new execution time: a proven no-op that does NOT clear C2, restores no claim and bumps nothing.
   const before = snapshot();
   const again = await correct('r:1', 1, {at: '2027-03-03T00:00:00.000Z', expectedRevisions: {[TA]: 123}});
   assert.equal(again.already, true);
   assert.equal(snapshot(), before);
-  assert.deepEqual([row(TD), claim()], [{trusted: 0, conflicting: 1}, 0], 'C2 stands');
+  assert.deepEqual([row(TD), claim()], [{trusted: 0, conflicting: 1}, 1], 'C2 stands, the claim of the other row too');
   // A correction for C1 first delivered now (a different decision id, generation 1) is stale: no effect, no claim from a stale proof.
   assert.equal(await code(correct('r:late-for-c1', 1)), 'person_correction_stale');
   assert.equal(snapshot(), before);
@@ -714,6 +714,80 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     const plan = sqliteSync([base], {input: 'EXPLAIN QUERY PLAN SELECT 1 FROM ' + join + ';', encoding: 'utf8'}).stdout.replace(/\n/g, ' | ');
     assert.ok(!new RegExp('SCAN ' + table + '(?! USING)').test(plan) && /USING (COVERING )?INDEX/.test(plan), table + ' is read by index: ' + plan);
   }
+}
+
+// 3.13 review of PR #1254 (ADR 0242, S1b): native identity is a function of the RECORD, in both arrival orders and both modes; a rejection or merge never loses a native claim or stores another Person's revision
+{
+  const B = 'person:tmdb_actor/191';
+  const claims = file => sql(file, 'SELECT scheme,value,person_id,revision FROM person_key_claim ORDER BY scheme,value');
+  const bridge190 = (extra = {}) => ({scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'bridge', observedAt: AT, ...extra});
+  const alias = {value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT};
+  const admitA = (file, extra = {}) => write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', aliases: [alias], credits: [{filmId: 'film:tmdb:1', role: 'actor', source: 'tmdb', sourceOrdinal: 0, observedAt: AT}], ...extra}]});
+  const bridgeB = (file, extra = {}) => write(file, {personId: B, expectedRevision: rev(file, B), records: [{recordId: B, source: 'tmdb', externalIds: [bridge190(extra)]}]});
+  for (const enforce of [false, true]) {
+    const mode = enforce ? 'canonical' : 'legacy';
+    // (a) a native record admitted with NO explicit evidence row (alias and credit only) is still the holder of its native key; a later trusted bridge to it never takes the claim
+    const file = world({enforce});
+    await admitA(file);
+    assert.equal(count(file, 'person_record_external_id'), 0, 'no explicit evidence row exists');
+    assert.deepEqual(claims(file), [{scheme: 'tmdb_person', value: '190', person_id: TA, revision: 1}], mode + ': the native holder is derived from the record id');
+    await bridgeB(file);
+    assert.deepEqual(claims(file).map(row => [row.scheme, row.value, row.person_id]), [['tmdb_person', '190', TA], ['tmdb_person', '191', B]], mode + ': a trusted bridge on B does not take 190; B holds its own native key without a row');
+    assert.equal(count(file, 'person_record_external_id', "record_id='" + B + "' AND value='190'"), 1, 'raw bridge evidence is kept');
+    // (b) bridge-first arrival: B asserts 190 before A exists, then A (native, no row) arrives: native first, the mapping moves to A and B keeps its evidence
+    const first = world({enforce});
+    await bridgeB(first);
+    assert.deepEqual(claims(first).map(row => [row.value, row.person_id]), [['190', B], ['191', B]], mode + ': before A exists a bridge-only key maps to its one holder');
+    await admitA(first);
+    assert.deepEqual(claims(first).map(row => [row.value, row.person_id]), [['190', TA], ['191', B]], mode + ': A arrives later and the native key is A\'s at once');
+    assert.equal(count(first, 'person_record_external_id', "record_id='" + B + "' AND value='190'"), 1, 'B keeps its raw bridge row');
+    assert.equal(await code(merge(first, [TA, B])), 'person_merge_unproven', 'two distinct native TMDB ids are never unioned');
+  }
+  // (c) the genuine duplicate native owner is refused in canonical mode only: a second record of the claimed native key cannot become another Person
+  const dup = world({enforce: true});
+  await admitA(dup);
+  const rows = count(dup, 'person_record');
+  assert.equal(await code(write(dup, {personId: TD, expectedRevision: 0, records: [{recordId: TD, source: 'tmdb', aliases: [alias]}]})), 'person_key_claim_conflict');
+  assert.equal(count(dup, 'person_record'), rows, 'nothing of the refused batch is written');
+  const legacy = world();
+  await admitA(legacy);
+  await write(legacy, {personId: TD, expectedRevision: 0, records: [{recordId: TD, source: 'tmdb', aliases: [alias]}]});
+  assert.deepEqual(claims(legacy), [], 'legacy admits the duplicate (inert); two native holders of one key have no claim (the S2b resolver decides them)');
+  // (d) rejecting B\'s wrong bridge row through the PUBLIC membership command leaves A's native claim (and its revision) alone, on the first call and on a replay
+  const rej = world({enforce: true});
+  await admitA(rej);
+  await admitA(rej);
+  await bridgeB(rej);
+  const before = claims(rej).find(row => row.value === '190');
+  assert.deepEqual([before.person_id, before.revision], [TA, 1]);
+  const reject = () => Members.quarantineKey(envOf(rej), {scheme: 'tmdb_person', value: '190', recordIds: [B], source: 'owner', observedAt: AT, expectedRevisions: {[B]: rev(rej, B)}, at: AT});
+  assert.equal((await reject()).already, false);
+  assert.deepEqual(claims(rej).find(row => row.value === '190'), before, 'A\'s claim is untouched by the rejection of B\'s row');
+  assert.deepEqual(sql(rej, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${B}' AND value='190'`), [{trusted: 0, conflicting: 1}]);
+  assert.equal((await reject()).already, true);
+  assert.deepEqual(claims(rej).find(row => row.value === '190'), before, 'and a replay leaves the mapping present');
+  // (e) revisions: a new claim stores its HOLDER's revision after the batch, and a merge that involves a bridge holder re-derives an outside native holder's claim with that holder's own revision
+  const rv = world();
+  await admitA(rv);
+  await admitA(rv);
+  await admitA(rv, {aliases: [{...alias, value: 'Clint E.'}]});
+  assert.equal(rev(rv, TA), 2, 'the identical second write was a replay');
+  assert.equal(claims(rv).find(row => row.value === '190').revision, 1, 'the claim keeps the revision its holder had when it was claimed');
+  await seed(rv, [LA, B]);
+  await addBridge(rv, B);
+  await addBridge(rv, LA);
+  const outside = claims(rv).find(row => row.value === '190');
+  assert.deepEqual([outside.person_id, outside.revision], [TA, 1]);
+  await merge(rv, [B, LA], {basis: 'external_bridge'});
+  const survivor = members(rv, B).length ? B : LA;
+  const merged = claims(rv).find(row => row.scheme === 'imdb_nm');
+  assert.equal(merged.person_id, survivor);
+  assert.equal(merged.revision, rev(rv, survivor), 'a new claim stores its holder\'s revision after the batch');
+  await write(rv, {personId: survivor, expectedRevision: rev(rv, survivor), records: [{recordId: B, source: 'tmdb', externalIds: [bridge190()]}]});
+  const after = claims(rv).find(row => row.value === '190');
+  assert.deepEqual([after.person_id, after.revision], [TA, 1], 'the outside native holder keeps its claim and its own revision, not the survivor\'s');
+  assert.equal(rev(rv, TA), 2, 'the outside holder was not bumped');
+  assert.notEqual(rev(rv, survivor), rev(rv, TA), 'unequal revisions');
 }
 
 console.log('Canonical Person S2: extended resolver, reversible merge and split, quarantine and causal correction passed');

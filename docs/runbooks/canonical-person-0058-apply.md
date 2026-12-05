@@ -8,7 +8,7 @@
 
 It is **inert** (ADR 0236 decision 11, step 1):
 
-- It creates ten STRICT tables: `canonical_person_authority` (marker `legacy`, generation 0; one switch, `mode`, no claims column), `canonical_person_cas` (batch fence), `person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record`, `person_key_claim`, `person_redirect`, `person_merge` and `person_merge_member`, their indexes and 44 triggers.
+- It creates ten STRICT tables: `canonical_person_authority` (marker `legacy`, generation 0; one switch, `mode`, no claims column), `canonical_person_cas` (batch fence), `person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record`, `person_key_claim`, `person_redirect`, `person_merge` and `person_merge_member`, their indexes and 45 triggers.
 - It writes exactly three things: the marker row, its fence row and the `schema_contract` version. No Person, record, evidence, credit, claim, redirect or merge row is written, and no legacy row is copied.
 - It changes **no** existing table, column, index, trigger or row. The legacy `person`, `person_external_id`, `person_alias` and `film_person_credit` stay the authority and keep their shape. Legacy duplicates (two Person rows holding the same trusted TMDB id, a human under two roles and sources) cannot make it inapplicable: it adds no unique index over a legacy table. `tests/migration-0058-canonical-person.mjs` applies it over exactly such a database.
 - Shadow tables accept a write only while the Film/Person marker is `d1`/`open`. `person_key_claim` is empty at apply and takes only the claim that is the pure native-first function of the evidence; a native row (the key its own record id carries) is fixed, never untrusted and never rejected; competing owners of a claimed key are refused only once `canonical_person_authority.mode` is `canonical` (O3 flips that one mode and creates no claim).
@@ -33,7 +33,7 @@ The dormant repositories are `src/canonical-person-store.js`. The Worker does no
 | Schema version | `SELECT version FROM schema_contract WHERE id=1` | `58` |
 | Tables | exact-name count of the ten tables in `sqlite_master` (`VALIDATION_QUERIES.tables`) | `10` |
 | Indexes | exact-name count of the nine named indexes (`VALIDATION_QUERIES.indexes`) | `9` |
-| Triggers | exact-name count of the 44 named triggers (`VALIDATION_QUERIES.triggers`; names come from `PERSON_OBJECTS`, no LIKE patterns) | `44` |
+| Triggers | exact-name count of the 45 named triggers (`VALIDATION_QUERIES.triggers`; names come from `PERSON_OBJECTS`, no LIKE patterns) | `45` |
 | Marker | `SELECT mode\|\|'/'\|\|generation FROM canonical_person_authority WHERE id=1` | `legacy/0` |
 | Fence row | `SELECT COUNT(*) FROM canonical_person_cas WHERE id=1` | `1` |
 | No shadow row | the sum of `COUNT(*)` over the eight data tables | `0` |
