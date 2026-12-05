@@ -1912,6 +1912,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
  },
+ "prediction-model-input.mjs": {
+  "suite": "core",
+  "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
+ },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
   "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
