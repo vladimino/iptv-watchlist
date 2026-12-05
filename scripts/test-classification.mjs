@@ -471,6 +471,9 @@ export const FILES={
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
+ "migration-0061-refusal-ledger.mjs": {
+  "suite": "core"
+ },
  "event-record-publisher.mjs": {
   "suite": "core"
  },
