@@ -3128,6 +3128,11 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
    +(incomplete?'<p class="event-note">Данные за этот период не удалось прочитать. Найденное войдёт в следующий отчёт.</p>'
     :`<p class="event-note">Повторно использовано: ${num(event.reused)} · отсеяно: ${num(event.screenedOut)} · запросов к TMDB: ${num(event.tmdbCalls)}.</p>${from?`<p class="event-note">Период: с ${from}.</p>`:''}${event.queueUnreadable===true&&!empty?'<p class="event-note">Остаток очереди сейчас прочитать не удалось; найденное за период посчитано.</p>':''}`);
  }
+ else if(event.type==='discovery'&&event.kind==='resumed'){
+  // ADR 0239: the start of a work episode (the first chunk with real queue movement after an idle period). Fixed text only; the remaining count is shown only as a strict integer.
+  const left=Number.isInteger(event.remaining)&&event.remaining>=0?String(event.remaining):'неизвестно';
+  body=`<p>Discovery начал работу</p><dl><div><dt>Осталось в очереди</dt><dd>${left}</dd></div></dl><p class="event-note">Дальше отчёты приходят раз в час, пока есть работа.</p>`;
+ }
  else if(event.type==='discovery'&&event.kind==='report_failed'){
   // ADR 0118: the REPORT of an hour could not be completed. No counters and no queue facts are drawn (none were read), and Discovery is named only when the
   // reconcile of that firing confirmed a state that needs attention; every sentence is fixed text chosen by `status`.
