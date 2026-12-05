@@ -178,3 +178,24 @@ The backfill hands over **no page-check root**, so a claim it writes never has a
 ## Rollback and recovery
 
 Code rollback does not remove written claims. A claim written by mistake is corrected case by case after a separate owner decision (the baseline `unlink` route is retired, [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md)); the receipt and the fixed provenance are the audit trail. Do not delete rows by hand.
+
+## Ledger veto activation plan (AIR-624, not executed)
+
+[ADR 0184](../adr/0184-ratings-confirmed-letterboxd-claim-on-existing-film.md) amendment, option B: the identity evidence ledger may only **refuse** a new `pass` for `same_work(letterboxd_lid, tmdb_movie)`; Ratings marks stay the positive proof, `already` and every stored claim are unchanged, and a missing ledger row refuses nothing. The reduction (`src/claim-ledger-veto.js`) is delivered and inert: the planner does not call it and the Worker bundle does not include it. Its measured cost and the behaviour of its guard in the real fenced batch are in the [dated evidence](../evidence/film-person/air-624-claim-ledger-veto-cost-2026-12-02.md). This section is a plan, not a permission: activation needs the owner's activation GO and grants no production write, flag, Task, import or migration.
+
+**Preconditions before the GO is requested (read-only):**
+
+1. The A2 interval, the drain state and the family (a) import state read back from a named read-only source. At the time of writing no read-only MCP tool exposes them (see the evidence, "Not done and why"), so this is an open blocker, not an assumption that they hold.
+2. The rows per `same_work(letterboxd_lid, tmdb_movie)` proposition and per TMDB movie in production, from the same source, to confirm the measured linear cost applies at real size.
+3. A green exact-head CI of the activation PR.
+
+**Minimal activation diff (one reviewed PR):**
+
+- `src/canonical-letterboxd-claim.js`: in `planLetterboxdClaim`, after the `already` return and before the guards are built, `const veto=await readClaimLedgerVeto(db,{lid:l,tmdb:t}); if(veto)return await done(out(veto.verdict,veto.reason,{filmId:owner}));`. The planner **must** read the veto here: the fenced guard alone makes a vetoed pair a failed receipt and a typed `film_person_precondition` (one burnt event id per pair, evidenced offline), whereas this read makes it a verdict with no receipt.
+- The same file: fold `claimLedgerGuard(l,t).sql` into the last existing guard (`AND`), with its parameters appended, so the planner keeps nine guards and the 12-guard limit of `canonical-film-writers.js` is not eaten into; the guard then only covers a ledger row that lands between the read and the batch.
+- `build.mjs`: bundle `src/claim-ledger-veto.js`. The three tests that assert it is not bundled or imported (`tests/claim-ledger-veto.mjs`, `tests/identity-evidence.mjs`, `tests/identity-evidence-claim-bridge.mjs`) change to assert the planner and the batch use exactly this module.
+- Documentation: the `film-person.md` and `d1-schema.md` paragraphs, this section (status) and `film-person-lifecycle.md` if its diagram names the claim planner's reads.
+
+**Rollback:** revert that PR. The veto stops refusing; claims already written stay and the ledger is untouched. Code rollback does not undo any data; no claim is ever deleted by the ledger or by this rollback.
+
+**Natural readback after the GO:** a bounded read-only `letterboxd_claim_backfill` dry run (the real planner) over the frozen cohort reports `identity_evidence_*` reasons only for pairs that have a restricting, refuting or unresolved row, and the same counts of `would_write` / `already` as before for the rest; then the next natural Diary or Watchlist link step is observed: a pair with no ledger row still ends `written`, and a pair with a `restricts` row ends `not_proved` with no receipt. A natural run is observed, not triggered, and no producer run is started to clear this check.

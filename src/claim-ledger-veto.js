@@ -10,18 +10,35 @@ import {failed,one} from './film-person-authority.js';
 
 const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value=? AND object_kind='tmdb_movie' AND object_value=?";
 
-// One indexed reduction of this proposition. A scoped refutes withdraws its target only while that row is itself in force.
-// SQLite cannot aggregate or scan a recursive table twice, so in-force keys grow one restored key at a time: a row is
-// appended only when every withdrawal that names it is already known to be out of force. An even chain restores the
-// target; an odd chain withdraws it; one live withdrawal among several is enough. A row that never settles is unresolved.
-// The walk is one subject index plus one step per in-force row of this proposition, not an all-pairs closure.
+// One indexed reduction of this proposition. A scoped refutes withdraws its target only while that row is itself in force, whatever
+// the causal order of the two rows (ADR 0184: a forward reference withdraws the named key whenever it is present).
+// Two walks give the same in-force keys. The FAST walk is for the ledger as the writers produce it: `seq` is AUTOINCREMENT and every
+// writer omits it, and a Film-bound scoped refutes must name an existing row (0042 `film_identity_evidence_scope_target`), so a
+// withdrawal has a higher `seq` than its target. It visits the rows newest to oldest, ONE step per row: a row is in force when no row
+// naming it as its scope is already in force (a seek on `film_identity_evidence_scope_ref` and a substring test), so an even chain
+// restores the target, an odd chain withdraws it, one live withdrawal among several is enough and a superseded row (never in `base`)
+// withdraws nothing. The schema does not forbid an explicit `seq` (0041 only refuses a duplicate), so a withdrawal CAN have a lower
+// `seq` than its target. When ANY edge of the proposition does, the rows are not topologically ordered by `seq` and the fast walk
+// is not used: the CLOSURE walk answers instead. It grows the in-force keys one settled row at a time, scans the proposition at each
+// step and is superlinear (cubic on a chain), but it is correct for any order, and a row that never settles (a cycle) makes the
+// reduction `identity_evidence_unresolved`. Costs, measured: docs/evidence/film-person/air-624-claim-ledger-veto-cost-2026-12-02.md.
 export function claimLedgerReasonSql(){
  return `WITH RECURSIVE
 base AS (
- SELECT evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
+ SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
  FROM film_identity_evidence
  WHERE ${PROPOSITION}
  AND NOT EXISTS (SELECT 1 FROM film_identity_evidence sup WHERE sup.supersedes_key=film_identity_evidence.evidence_key)
+),
+ord AS (SELECT evidence_key,row_number() OVER (ORDER BY seq DESC) AS rn FROM base),
+walk(rn,keys) AS (
+ SELECT 0,'/'
+ UNION ALL
+ SELECT ord.rn,walk.keys || CASE WHEN EXISTS (
+   SELECT 1 FROM film_identity_evidence w
+   WHERE w.scope_evidence_key=ord.evidence_key AND instr(walk.keys,'/'||w.evidence_key||'/')>0
+  ) THEN '' ELSE ord.evidence_key||'/' END
+ FROM walk JOIN ord ON ord.rn=walk.rn+1
 ),
 edge AS (
  SELECT evidence_key AS src, scope_evidence_key AS dst FROM base
@@ -67,21 +84,31 @@ grow(keys) AS (
   ORDER BY base.evidence_key LIMIT 1
  ) IS NOT NULL
 ),
-settled AS (SELECT keys FROM grow ORDER BY length(keys) DESC LIMIT 1),
+settled AS (
+ SELECT CASE
+  WHEN EXISTS (
+   SELECT 1 FROM ord d
+   JOIN film_identity_evidence w ON w.scope_evidence_key=d.evidence_key
+   JOIN ord s ON s.evidence_key=w.evidence_key
+   WHERE s.rn>d.rn
+  ) THEN (SELECT keys FROM grow ORDER BY length(keys) DESC LIMIT 1)
+  ELSE (SELECT keys FROM walk ORDER BY rn DESC LIMIT 1)
+ END AS keys
+),
 live AS (
- SELECT base.* FROM base, settled
+ SELECT base.* FROM base,settled
  WHERE base.scope_evidence_key IS NULL
- AND instr(settled.keys, '/' || base.evidence_key || '/') > 0
+ AND instr(settled.keys,'/'||base.evidence_key||'/')>0
 )
 SELECT CASE
  WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
- WHEN NOT EXISTS (SELECT 1 FROM settled) THEN 'identity_evidence_unresolved'
+ WHEN (SELECT keys FROM settled) IS NULL THEN 'identity_evidence_unresolved'
  WHEN EXISTS (
   SELECT 1 FROM base, settled
-  WHERE instr(settled.keys, '/' || base.evidence_key || '/') = 0
+  WHERE instr(settled.keys,'/'||base.evidence_key||'/')=0
   AND NOT EXISTS (
-   SELECT 1 FROM edge, settled
-   WHERE edge.dst = base.evidence_key AND instr(settled.keys, '/' || edge.src || '/') > 0
+   SELECT 1 FROM film_identity_evidence w
+   WHERE w.scope_evidence_key=base.evidence_key AND instr(settled.keys,'/'||w.evidence_key||'/')>0
   )
  ) THEN 'identity_evidence_unresolved'
  WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts')
