@@ -834,6 +834,9 @@ export const FILES={
  "discovery-decisions-read.mjs": {
   "suite": "core"
  },
+ "discovery-events-d1.mjs": {
+  "suite": "core"
+ },
  "discovery-events.mjs": {
   "suite": "core"
  },

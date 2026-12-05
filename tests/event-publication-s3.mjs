@@ -373,20 +373,30 @@ const settle=(lastClosed)=>{
 const heldOutcome={started:false,reason:'stopped',programmeRunId:GEN};
 const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{scheduled:true,now:Date.parse(hourIso(n))+5*60000,wait:async()=>{}});
 {
- // The window outlasts every try: the normal empty report is published provisional at the stable key with its row.
+ // ADR 0239: the window outlasts every try. There is no provisional report: the reportable hour is the truthful notice at the stable key with its row, and nothing else is claimed.
  reset(OPEN);settle(hourKey(2));armWindowStub(true);
  const result=await closeHeld(env,3);
- assert.equal(result.provisional,true);assert.equal(result.closed,false);
- assert.equal(objects.get(pubKey(3)).body.provisional,true);assert.equal(objects.get(pubKey(3)).body.pub,2);
- const first=rowOf(3);assert.ok(first,'the provisional report is indexed');
+ assert.equal(result.provisional,undefined);assert.equal(result.closed,false);assert.equal(result.notice,'delivered');
+ assert.equal(objects.get(pubKey(3)).body.kind,'report_failed');assert.equal(objects.get(pubKey(3)).body.reason,'projector_window');assert.equal(objects.get(pubKey(3)).body.pub,2);
+ const first=rowOf(3);assert.ok(first,'the notice is indexed');
  // The interval is closed (rollback); a repeated firing of the same hour finds the same event.
- assert.equal((await closeHeld(withConfig(CLOSED),3)).provisional,true);
+ await closeHeld(withConfig(CLOSED),3);
  assert.deepEqual(rowOf(3),first);assert.equal(rowCount(),1);assert.equal(has(legacyKey(3)),false);
- // The window passes: the report of the same hour replaces the provisional payload and keeps the row.
+ // The window passes: the report of the same hour replaces the notice payload and keeps the row.
  armWindowStub(false);delete ctx.DiscoveryAuthority;
  assert.equal((await close(withConfig(CLOSED),3)).closed,true);
- assert.equal(objects.get(pubKey(3)).body.provisional,undefined,'the report replaced the provisional payload after the interval closed');
+ assert.equal(objects.get(pubKey(3)).body.kind,'hour','the report replaced the notice payload after the interval closed');assert.equal(objects.get(pubKey(3)).body.provisional,undefined);
  assert.deepEqual(rowOf(3),first);assert.equal(rowCount(),1);
+}
+{
+ // A quiet proven-empty hour (the empty state already published) refused by the held window says nothing in either mode.
+ reset(OPEN);settle(hourKey(2));
+ assert.equal((await close(env,3)).closed,true);
+ const rowsAfterFirst=rowCount();
+ armWindowStub(true);
+ const quiet=await closeHeld(env,4);
+ assert.equal(quiet.reason,'idle_unhandled');assert.equal(has(pubKey(4)),false);assert.equal(has(legacyKey(4)),false);assert.equal(rowCount(),rowsAfterFirst,'no notice, no row for a quiet hour');
+ delete ctx.DiscoveryAuthority;
 }
 {
  // The journal refuses the provisional report: it falls to the notice path, nothing is claimed; the recovery delivers under the same stable key, then the report replaces it.
@@ -405,7 +415,7 @@ const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{s
  assert.equal(objects.get(pubKey(3)).body.kind,'hour');assert.deepEqual(rowOf(3),notice);assert.equal(rowCount(),1);
 }
 delete ctx.DiscoveryAuthority;
-console.log('provisional ok');
+console.log('window refusal ok');
 
 // ---- 5. batch_v2 prediction: the D1 auxiliary outbox row freezes the mode and the journal key at admission; the delivery is owed until the index row is read back ----
 const resetFaults=()=>{failEventPuts=0;lostEventReplies=0;failInserts=0;lostInserts=0;failReadbacks=0;armReadback=false;};
