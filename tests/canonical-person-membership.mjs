@@ -99,6 +99,7 @@ let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-m' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
 const IDS = [LA, LD, TA, TD, 'person:tmdb_actor/191', 'person:tmdb_actor/192'];
+// `enforce`: the O3-like flip of the one authority mode (ADR 0242). Claims are a derived shadow either way; only the second-owner refusal needs `canonical`.
 const world = ({enforce = false} = {}) => {
   const file = copyOf(chain);
   exec(file, `
@@ -106,7 +107,7 @@ const world = ({enforce = false} = {}) => {
   UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
   INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}'),('film:tmdb:2',1,NULL,'${AT}');
   INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${IDS.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};
-  ${enforce ? "UPDATE canonical_person_authority SET mode='canonical',generation=1; UPDATE canonical_person_authority SET claims='enforce',generation=2;" : ''}
+  ${enforce ? "UPDATE canonical_person_authority SET mode='canonical',generation=1;" : ''}
   `);
   return file;
 };
@@ -122,6 +123,10 @@ const seed = async (file, ids = [LA, LD, TA, TD]) => {
     await write(file, {personId: id, expectedRevision: 0, records: [{recordId: id, source: source(id), externalIds: [{scheme: key.scheme, value: key.value, trusted: true, source: source(id), obtained: 'credit', observedAt: AT}], aliases: [{value: 'Clint Eastwood', source: source(id), type: 'credit', observedAt: AT}], credits: [{filmId: 'film:tmdb:1', role: id.includes('director') ? 'director' : 'actor', source: source(id), sourceOrdinal: 0, observedAt: AT}]}]});
   }
 };
+// ADR 0242: a BRIDGE row is a per-record assertion (here a shared IMDb id), the only kind of row that can be rejected. A native row (the key its own record id carries) is fixed.
+const IMDB = 'nm0000142';
+const bridgeRow = (recordId, extra = {}) => ({scheme: 'imdb_nm', value: IMDB, trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT, ...extra});
+const addBridge = (file, personId, recordId = personId, extra = {}) => write(file, {personId, expectedRevision: rev(file, personId), records: [{recordId, source: source(recordId), externalIds: [bridgeRow(recordId, extra)]}]});
 const revisions = (file, ids) => Object.fromEntries(ids.map(id => [id, rev(file, id)]));
 const evidenceDump = file => JSON.stringify(sql(file, 'SELECT record_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json FROM person_record_external_id ORDER BY record_id,scheme,value'));
 const aliasDump = file => JSON.stringify(sql(file, 'SELECT record_id,kind,value,source FROM person_record_alias ORDER BY record_id,kind,value,source'));
@@ -204,9 +209,14 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late3', personIds: [TA, TD], expectedRevisions: {[TA]: 2, [TD]: 2}, basis: 'same_key', at: AT})), 'film_person_precondition', 'a retired Person cannot be merged again');
   // A quarantined key cannot be the basis of a merge.
   const file3 = world();
-  await seed(file3, [TA, TD]);
-  await Members.quarantineKey(envOf(file3), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: AT, expectedRevisions: {[TD]: 1}, at: AT});
-  assert.equal(await code(merge(file3, [TA, TD], {expectedRevisions: revisions(file3, [TA, TD])})), 'person_merge_unproven', 'a quarantined key links nothing, whatever basis the caller claims');
+  await seed(file3, [TA, LA]);
+  await addBridge(file3, TA);
+  await addBridge(file3, LA);
+  await Members.quarantineKey(envOf(file3), {scheme: 'imdb_nm', value: IMDB, recordIds: [LA], source: 'owner', observedAt: AT, expectedRevisions: {[LA]: 2}, at: AT});
+  assert.equal(await code(merge(file3, [TA, LA], {expectedRevisions: revisions(file3, [TA, LA])})), 'person_merge_unproven', 'a rejected bridge row links nothing, whatever basis the caller claims');
+  // ADR 0242: a native row cannot be rejected, by the writer and by the schema alike.
+  assert.equal(await code(Members.quarantineKey(envOf(file3), {scheme: 'tmdb_person', value: '190', recordIds: [TA], source: 'owner', observedAt: AT, expectedRevisions: {[TA]: rev(file3, TA)}, at: AT})), 'person_native_key_fixed');
+  assert.throws(() => exec(file3, `UPDATE person_record_external_id SET conflicting=1,trusted=0 WHERE record_id='${TA}' AND scheme='tmdb_person';`), /person_native_key_fixed/);
 }
 
 // 3.3 late imports land on the right side of a later split, and a split restores every record with all of its rows
@@ -272,26 +282,29 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.deepEqual(members(file, LA), []);
 }
 
-// 3.5 a split refuses to separate records that still share a trusted key; quarantine first
+// 3.5 a split refuses to separate records that still share a trusted key; reject the wrong bridge row first (ADR 0242: a native key is never rejected)
 {
   const file = world();
   await seed(file);
   await merge(file, [TA, TD]);
+  // The native pair is never torn apart (the closure rule is S2b; S1b keeps the existing refusal under its existing code).
   assert.equal(await code(Members.splitPerson(envOf(file), {splitId: 's:shared', personId: TA, expectedRevision: rev(file, TA), separate: [TD], at: AT})), 'person_split_shared_key');
   assert.deepEqual(members(file, TA), [TA, TD].sort(), 'nothing moved');
-  // Quarantine the key on the competing record, then the split is lawful.
-  await Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: AT, provenance: {review: 'different'}, expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
-  // TD's only partner on its (Film, role) slot is the outside record LD: the evidence says TD and LD are one human, so separating TD alone is not proven (the partners rule runs over ALL slots).
-  assert.equal(await code(Members.splitPerson(envOf(file), {splitId: 's:after-quarantine', personId: TA, expectedRevision: rev(file, TA), separate: [TD], at: AT})), 'person_split_unproven');
-  assert.equal(count(file, 'person_merge', "merge_id='s:after-quarantine'"), 0);
-  // A second director credit on the same slot makes the partner ambiguous, and the split is lawful.
-  await write(file, {personId: 'person:tmdb_actor/191', expectedRevision: 0, records: [{recordId: 'person:tmdb_actor/191', source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '191', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}], aliases: [{value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT}], credits: [{filmId: 'film:tmdb:1', role: 'director', source: 'tmdb', sourceOrdinal: 1, observedAt: AT}]}]});
-  const done = await Members.splitPerson(envOf(file), {splitId: 's:after-quarantine', personId: TA, expectedRevision: rev(file, TA), separate: [TD], at: AT});
-  assert.deepEqual(members(file, done.created[0].personId), [TD]);
+  // A wrong cross-source link: the Letterboxd record joined the TMDB Person through a bridge key, and its bridge row is rejected before the detach.
+  const file2 = world();
+  await seed(file2, [TA, LA]);
+  await addBridge(file2, TA);
+  await addBridge(file2, LA);
+  await merge(file2, [TA, LA], {basis: 'external_bridge'});
+  assert.equal(await code(Members.splitPerson(envOf(file2), {splitId: 's:bridge', personId: TA, expectedRevision: rev(file2, TA), separate: [LA], at: AT})), 'person_split_shared_key');
+  await Members.quarantineKey(envOf(file2), {scheme: 'imdb_nm', value: IMDB, recordIds: [LA], source: 'owner', observedAt: AT, provenance: {review: 'wrong'}, expectedRevisions: {[TA]: rev(file2, TA)}, at: AT});
+  const done = await Members.splitPerson(envOf(file2), {splitId: 's:bridge', personId: TA, expectedRevision: rev(file2, TA), separate: [LA], at: AT});
+  assert.deepEqual(members(file2, done.created[0].personId), [LA]);
+  assert.deepEqual(members(file2, TA), [TA]);
 }
 
 
-// 3.6 claims enforcement: merge and split recompute the claims in the same fenced batch
+// 3.6 derived claims (and the canonical-mode owner refusal): merge and split recompute the claims in the same fenced batch
 {
   const file = world({enforce: true});
   await seed(file, [LA, TA]);
@@ -313,17 +326,17 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.deepEqual(members(file, TA), [TA, TD].sort());
 }
 
-// 3.7 the quarantine and the causal correction command, with claims enforced
+// 3.7 the quarantine and the causal correction command, on a BRIDGE key (a native key is fixed, ADR 0242)
 {
   const file = world({enforce: true});
   await seed(file, [TA]);
-  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
-  const key = ['tmdb_person', '190'];
-  const claim = () => count(file, 'person_key_claim', "scheme='tmdb_person' AND value='190'");
-  const row = id => sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${id}' AND scheme='tmdb_person'`)[0];
+  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [bridgeRow(TA)]}, {recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD)]}]});
+  const key = ['imdb_nm', IMDB];
+  const claim = () => count(file, 'person_key_claim', "scheme='imdb_nm' AND value='nm0000142'");
+  const row = id => sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${id}' AND scheme='imdb_nm'`)[0];
   const state = () => Members.readKeyConflict(envOf(file), ...key);
-  const quarantine = (observedAt, extra = {}) => Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt, provenance: {review: observedAt}, expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
-  const correct = (correctionId, generation, extra = {}) => Members.correctKeyConflict(envOf(file), {correctionId, scheme: 'tmdb_person', value: '190', conflictGeneration: generation, basis: 'owner', observedAt: '2026-12-07T10:00:00.000Z', rows: [{recordId: TD, trusted: true}], expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
+  const quarantine = (observedAt, extra = {}) => Members.quarantineKey(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordIds: [TD], source: 'owner', observedAt, provenance: {review: observedAt}, expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
+  const correct = (correctionId, generation, extra = {}) => Members.correctKeyConflict(envOf(file), {correctionId, scheme: 'imdb_nm', value: IMDB, conflictGeneration: generation, basis: 'owner', observedAt: '2026-12-07T10:00:00.000Z', rows: [{recordId: TD, trusted: true}], expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
   const snapshot = () => JSON.stringify([evidenceDump(file), count(file, 'person_key_claim'), rev(file, TA)]);
 
   assert.deepEqual(await state().then(item => [item.generation, item.open, claim()]), [0, false, 1]);
@@ -334,9 +347,11 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.deepEqual(row(TA), {trusted: 1, conflicting: 0}, 'the corroborating row of the other record is untouched');
   assert.deepEqual(await state().then(item => [item.generation, item.open]), [1, true]);
   // Ordinary re-observation and S1 corrections never clear it.
-  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
+  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value: IMDB, trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
   assert.equal(claim(), 0, 'the remaining corroboration does not re-claim an unresolved conflict');
   assert.equal(await code(write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', corrections: []}]})), 'film_person_invalid', 'S1 still fails closed');
+  assert.equal(await code(write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: false, source: 'x', observedAt: AT}]}]})), 'person_native_key_fixed', 'a writer refuses to distrust a native row');
+  assert.equal(await code(write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, conflicting: true, source: 'x', observedAt: AT}]}]})), 'person_native_key_fixed', 'nor to reject one');
   // A stale generation, an id of another shape and an incomplete resolution write nothing.
   const frozen = snapshot();
   assert.equal(await code(correct('r:early', 2)), 'person_correction_stale');
@@ -349,7 +364,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(r1.already, false);
   assert.deepEqual([row(TD), claim()], [{trusted: 1, conflicting: 0}, 1]);
   assert.deepEqual(await state().then(item => [item.generation, item.open, item.corrections]), [1, false, ['r:1']]);
-  const history = id => sql(file, `SELECT json_extract(e.value,'$.type') t,json_extract(e.value,'$.correctionId') c FROM person_record_external_id r,json_each(r.provenance_json,'$.events') e WHERE r.record_id='${id}' AND r.scheme='tmdb_person' ORDER BY e.key`);
+  const history = id => sql(file, `SELECT json_extract(e.value,'$.type') t,json_extract(e.value,'$.correctionId') c FROM person_record_external_id r,json_each(r.provenance_json,'$.events') e WHERE r.record_id='${id}' AND r.scheme='imdb_nm' ORDER BY e.key`);
   assert.deepEqual(history(TD), [{t: 'conflict', c: null}, {t: 'correction', c: 'r:1'}], 'the conflict event stays; nothing is overwritten');
   // Replay of C1 after R1: the consumed conflict is never reopened.
   assert.equal((await quarantine('2026-12-06T10:00:00.000Z')).already, true);
@@ -376,41 +391,43 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.deepEqual(history(TD).map(item => item.t), ['conflict', 'correction', 'conflict', 'correction']);
 }
 
-// 3.8 quarantine and correction across two Persons, before claims are enforced
+// 3.8 quarantine and correction across two Persons, on a bridge key
 {
   const file = world();
   await seed(file, [TA, TD]);
+  await addBridge(file, TA);
+  await addBridge(file, TD);
   const ids = [TA, TD];
-  assert.equal(await code(Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TD, TA], source: 'owner', observedAt: AT, expectedRevisions: {[TA]: 1}, at: AT})), 'film_person_precondition', 'every Person holding a named row is fenced');
-  const q = await Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TA, TD], source: 'owner', observedAt: AT, expectedRevisions: revisions(file, ids), at: AT});
-  assert.deepEqual(plain(q.revisions), {[TA]: 2, [TD]: 2});
-  const state = await Members.readKeyConflict(envOf(file), 'tmdb_person', '190');
+  assert.equal(await code(Members.quarantineKey(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordIds: [TD, TA], source: 'owner', observedAt: AT, expectedRevisions: {[TA]: 2}, at: AT})), 'film_person_precondition', 'every Person holding a named row is fenced');
+  const q = await Members.quarantineKey(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordIds: [TA, TD], source: 'owner', observedAt: AT, expectedRevisions: revisions(file, ids), at: AT});
+  assert.deepEqual(plain(q.revisions), {[TA]: 3, [TD]: 3});
+  const state = await Members.readKeyConflict(envOf(file), 'imdb_nm', IMDB);
   assert.equal(state.generation, 2, 'one conflict event on each of two records is two (record, event) pairs');
   assert.deepEqual(state.rows.map(item => item.conflicting), [true, true]);
   // Trusting both rows would leave two Persons claiming one key: they are the same human and must be merged first.
-  const attempt = trusted => Members.correctKeyConflict(envOf(file), {correctionId: 'r:x', scheme: 'tmdb_person', value: '190', conflictGeneration: 2, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted}], expectedRevisions: revisions(file, ids), at: AT});
+  const attempt = trusted => Members.correctKeyConflict(envOf(file), {correctionId: 'r:x', scheme: 'imdb_nm', value: IMDB, conflictGeneration: 2, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted}], expectedRevisions: revisions(file, ids), at: AT});
   assert.equal(await code(attempt(true)), 'person_correction_spans_persons');
-  assert.equal((await Members.readKeyConflict(envOf(file), 'tmdb_person', '190')).open, true);
+  assert.equal((await Members.readKeyConflict(envOf(file), 'imdb_nm', IMDB)).open, true);
   const done = await attempt(false);
   assert.equal(done.already, false);
-  assert.deepEqual(sql(file, 'SELECT record_id,trusted,conflicting FROM person_record_external_id ORDER BY record_id'), [LA, LD, TA, TD].filter(id => ids.includes(id)).sort().map(id => ({record_id: id, trusted: id === TA ? 1 : 0, conflicting: 0})));
-  assert.deepEqual(plain(done.revisions), {[TA]: 3, [TD]: 3});
+  assert.deepEqual(sql(file, 'SELECT record_id,trusted,conflicting FROM person_record_external_id WHERE scheme=\'imdb_nm\' ORDER BY record_id'), [LA, LD, TA, TD].filter(id => ids.includes(id)).sort().map(id => ({record_id: id, trusted: id === TA ? 1 : 0, conflicting: 0})));
+  assert.deepEqual(plain(done.revisions), {[TA]: 4, [TD]: 4});
 }
 
 // 3.9 the proofs travel INSIDE the batch: a concurrent writer that slips in between the plan and the commit (without a revision bump) is still refused
 {
   const file = world({enforce: true});
   await seed(file, [TA]);
-  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
-  await Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
+  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value: IMDB, trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
+  await Members.quarantineKey(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
   const racing = (inject) => ({DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file, inject); } }})});
   // A second conflict event lands (no revision bump) after the correction planned against generation 1: the generation proof in the batch fails.
   const event = JSON.stringify({type: 'conflict', source: 'owner', obtained: 'owner', observedAt: '2026-12-08T10:00:00.000Z', trusted: 0, provenance: null});
   const before = evidenceDump(file);
-  const raced = racing(`UPDATE person_record_external_id SET provenance_json=json_insert(provenance_json,'$.events[#]',json('${event}')) WHERE record_id='${TD}' AND scheme='tmdb_person';`);
-  assert.equal(await code(Members.correctKeyConflict(raced, {correctionId: 'r:race', scheme: 'tmdb_person', value: '190', conflictGeneration: 1, basis: 'owner', observedAt: AT, rows: [{recordId: TD, trusted: true}], expectedRevisions: {[TA]: rev(file, TA)}, at: AT})), 'film_person_precondition');
-  assert.equal(count(file, 'person_key_claim'), 0, 'no claim was restored from the stale proof');
-  assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='tmdb_person'`)[0].conflicting, 1);
+  const raced = racing(`UPDATE person_record_external_id SET provenance_json=json_insert(provenance_json,'$.events[#]',json('${event}')) WHERE record_id='${TD}' AND scheme='imdb_nm';`);
+  assert.equal(await code(Members.correctKeyConflict(raced, {correctionId: 'r:race', scheme: 'imdb_nm', value: IMDB, conflictGeneration: 1, basis: 'owner', observedAt: AT, rows: [{recordId: TD, trusted: true}], expectedRevisions: {[TA]: rev(file, TA)}, at: AT})), 'film_person_precondition');
+  assert.equal(count(file, 'person_key_claim', "scheme='imdb_nm'"), 0, 'no claim was restored from the stale proof');
+  assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 1);
   assert.notEqual(evidenceDump(file), before, 'only the concurrent writer changed the row');
   // A record leaves its Person between the plan and the commit of a merge: the membership proof fails and nothing moves.
   const file2 = world();
@@ -443,11 +460,15 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(count(file2, 'person_merge'), 0);
   // (c) evidence that changes between the read and the commit fails the batch instead of merging on a stale proof
   const file3 = world();
-  await seed(file3, [TA, TD]);
-  const racing = {DB: d1Standin(file3, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file3, `UPDATE person_record_external_id SET trusted=0 WHERE record_id='${TD}';`); } }})};
-  assert.equal(await code(Members.mergePersons(racing, {mergeId: 'race-evidence', personIds: [TA, TD], expectedRevisions: revisions(file3, [TA, TD]), basis: 'same_key', at: AT})), 'film_person_precondition', 'a key distrusted after the read');
+  await seed(file3, [TA, LA]);
+  await addBridge(file3, TA);
+  await addBridge(file3, LA);
+  // A native row is fixed: the schema refuses to distrust it, so only a bridge row can be distrusted after the read.
+  assert.throws(() => exec(file3, `UPDATE person_record_external_id SET trusted=0 WHERE record_id='${TA}' AND scheme='tmdb_person';`), /person_native_key_fixed/);
+  const racing = {DB: d1Standin(file3, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file3, `UPDATE person_record_external_id SET trusted=0 WHERE record_id='${LA}' AND scheme='imdb_nm';`); } }})};
+  assert.equal(await code(Members.mergePersons(racing, {mergeId: 'race-evidence', personIds: [TA, LA], expectedRevisions: revisions(file3, [TA, LA]), basis: 'external_bridge', at: AT})), 'film_person_precondition', 'a bridge row distrusted after the read');
   assert.equal(count(file3, 'person_merge'), 0);
-  assert.equal(members(file3, TD).join(), TD);
+  assert.equal(members(file3, LA).join(), LA);
   // a Film verified at the read and not verified at the commit
   const file4 = world();
   await seed(file4, [TA, LA]);
@@ -543,33 +564,39 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   // (g) per-record conflict tokens: the same observation first delivered to another record is a NEW conflict
   const gen = world();
   await seed(gen, [TA, TD]);
-  const q = (record, observedAt, extra = {}) => Members.quarantineKey(envOf(gen), {scheme: 'tmdb_person', value: '190', recordIds: [record], source: 'owner', observedAt, expectedRevisions: {[record === TD ? TD : TA]: rev(gen, record === TD ? TD : TA)}, at: AT, ...extra});
+  await addBridge(gen, TA);
+  await addBridge(gen, TD);
+  const q = (record, observedAt, extra = {}) => Members.quarantineKey(envOf(gen), {scheme: 'imdb_nm', value: IMDB, recordIds: [record], source: 'owner', observedAt, expectedRevisions: {[record === TD ? TD : TA]: rev(gen, record === TD ? TD : TA)}, at: AT, ...extra});
   await q(TD, '2026-12-06T10:00:00.000Z');
   await q(TA, '2026-12-07T10:00:00.000Z');
-  assert.equal((await Members.readKeyConflict(envOf(gen), 'tmdb_person', '190')).generation, 2);
+  assert.equal((await Members.readKeyConflict(envOf(gen), 'imdb_nm', IMDB)).generation, 2);
   await q(TD, '2026-12-07T10:00:00.000Z');
-  assert.equal((await Members.readKeyConflict(envOf(gen), 'tmdb_person', '190')).generation, 3, 'C1 delivered to the second record is a new (record, event) pair');
-  const stale = Members.correctKeyConflict(envOf(gen), {correctionId: 'c:old', scheme: 'tmdb_person', value: '190', conflictGeneration: 2, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted: false}], expectedRevisions: revisions(gen, [TA, TD]), at: AT});
+  assert.equal((await Members.readKeyConflict(envOf(gen), 'imdb_nm', IMDB)).generation, 3, 'C1 delivered to the second record is a new (record, event) pair');
+  const stale = Members.correctKeyConflict(envOf(gen), {correctionId: 'c:old', scheme: 'imdb_nm', value: IMDB, conflictGeneration: 2, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted: false}], expectedRevisions: revisions(gen, [TA, TD]), at: AT});
   assert.equal(await code(stale), 'person_correction_stale', 'a correction planned before that delivery must not clear it');
   // (h) old source evidence does not undo an explicit correction through the S1 upsert
   const post = world();
   await seed(post, [TA, TD]);
-  await Members.quarantineKey(envOf(post), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TD]: rev(post, TD)}, at: AT});
-  await Members.correctKeyConflict(envOf(post), {correctionId: 'c:distrust', scheme: 'tmdb_person', value: '190', conflictGeneration: 1, basis: 'owner', observedAt: '2026-12-07T10:00:00.000Z', rows: [{recordId: TD, trusted: false}], expectedRevisions: revisions(post, [TA, TD]), at: AT});
-  const row = () => sql(post, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='tmdb_person'`)[0];
+  await addBridge(post, TA);
+  await addBridge(post, TD);
+  await Members.quarantineKey(envOf(post), {scheme: 'imdb_nm', value: IMDB, recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TD]: rev(post, TD)}, at: AT});
+  await Members.correctKeyConflict(envOf(post), {correctionId: 'c:distrust', scheme: 'imdb_nm', value: IMDB, conflictGeneration: 1, basis: 'owner', observedAt: '2026-12-07T10:00:00.000Z', rows: [{recordId: TD, trusted: false}], expectedRevisions: revisions(post, [TA, TD]), at: AT});
+  const row = () => sql(post, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0];
   assert.deepEqual(row(), {trusted: 0, conflicting: 0});
-  await write(post, {personId: TD, expectedRevision: rev(post, TD), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: '2026-12-01T10:00:00.000Z'}]}]});
+  await write(post, {personId: TD, expectedRevision: rev(post, TD), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value: IMDB, trusted: true, source: 'tmdb', obtained: 'credit', observedAt: '2026-12-01T10:00:00.000Z'}]}]});
   assert.deepEqual(row(), {trusted: 0, conflicting: 0}, 'the old trusted observation does not restore trust');
   // (i) the caller guards apply to quarantine and correction, on first application and on replay
   const guarded = world();
   await seed(guarded, [TA, TD]);
+  await addBridge(guarded, TA);
+  await addBridge(guarded, TD);
   const bad = [{sql: '1=0', params: []}];
-  const qin = {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TD]: 1}, at: AT};
+  const qin = {scheme: 'imdb_nm', value: IMDB, recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TD]: 2}, at: AT};
   assert.equal(await code(Members.quarantineKey(envOf(guarded), {...qin, guards: bad})), 'film_person_precondition');
   assert.equal(count(guarded, 'person_record_external_id', 'conflicting=1'), 0);
   await Members.quarantineKey(envOf(guarded), qin);
   assert.equal(await code(Members.quarantineKey(envOf(guarded), {...qin, guards: bad})), 'film_person_precondition', 'a stale guard on a quarantine replay');
-  const cin = {correctionId: 'c:g', scheme: 'tmdb_person', value: '190', conflictGeneration: 1, basis: 'owner', observedAt: AT, rows: [{recordId: TD, trusted: false}], expectedRevisions: revisions(guarded, [TA, TD]), at: AT};
+  const cin = {correctionId: 'c:g', scheme: 'imdb_nm', value: IMDB, conflictGeneration: 1, basis: 'owner', observedAt: AT, rows: [{recordId: TD, trusted: false}], expectedRevisions: revisions(guarded, [TA, TD]), at: AT};
   assert.equal(await code(Members.correctKeyConflict(envOf(guarded), {...cin, guards: bad})), 'film_person_precondition');
   assert.equal(count(guarded, 'person_record_external_id', 'conflicting=1'), 1);
   await Members.correctKeyConflict(envOf(guarded), cin);
@@ -679,7 +706,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   await merge(split, [TA, TD]);
   await write(split, {personId: LD, expectedRevision: rev(split, LD), records: [{recordId: LD, source: 'letterboxd', credits: [{filmId: 'film:tmdb:2', role: 'director', source: 'letterboxd', sourceOrdinal: 1, observedAt: AT}]}]});
   await write(split, {personId: TA, expectedRevision: rev(split, TA), records: [{recordId: TD, source: 'tmdb', credits: [{filmId: 'film:tmdb:2', role: 'director', source: 'tmdb', sourceOrdinal: 1, observedAt: AT}]}]});
-  exec(split, "UPDATE person_record_external_id SET trusted=0 WHERE record_id='" + TD + "';");
+  exec(split, "DELETE FROM person_record_external_id WHERE record_id='" + TD + "';"); // a record with no stored key evidence: only the co-credit rule can relate it
   assert.equal(await code(Members.splitPerson(envOf(split), {splitId: 's:13', personId: TA, expectedRevision: rev(split, TA), separate: [TD], at: AT})), 'person_split_unproven');
   assert.equal(count(split, 'person_merge', "merge_id='s:13'"), 0);
   // (e) the holder lookups are index-driven: no scan of the credit or key tables.

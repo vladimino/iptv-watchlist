@@ -154,7 +154,7 @@ The proof is not local: a key is quarantined as a whole, a trusted key held by a
 | `quarantineKey` | One batch across all Persons holding the named rows: the key is marked `conflicting` and untrusted on **those rows only**, the claim is removed, a conflict event (the S1 event shape, so a redelivery of the same source observation counts once) is appended to each row's history. Corroborating rows elsewhere are untouched and can never re-claim the key. | A row whose history already holds the event: no-op. |
 | `correctKeyConflict` | The single causal correction command, below. | Keyed by `correctionId`. |
 
-Claims are written only while `canonical_person_authority.claims` is `enforce`, and every batch asserts that value. No command writes the legacy `person_external_id`, `person_alias` or `film_person_credit`, changes an authority marker, calls a model, TMDB or an external service, or runs from a route, job or Task.
+Claims are a derived shadow, native first ([ADR 0242](../../adr/0242-native-person-key-is-role-neutral-identity.md), card S1b): every claim-writing batch recomputes them from the evidence with the one SQL of `CLAIM_ROWS_SQL` in `src/canonical-person-store.js`, and asserts the person authority generation and `mode` it read. No command writes the legacy `person_external_id`, `person_alias` or `film_person_credit`, changes an authority marker, calls a model, TMDB or an external service, or runs from a route, job or Task.
 
 ### The causal correction command
 
@@ -166,6 +166,19 @@ S1 stores a conflict and its evidence and never clears it: `writeRecordEvidence`
 - **Lossless.** The decision is appended to each row's `provenance_json` events; the conflict event stays. The claim is recomputed in the same batch as a pure function of the evidence. An explicit correction is not undone by old source evidence: the S1 writer (`writeRecordEvidence`) no longer flips the trust of a row that carries a correction event, and a replay of such a re-observation is accepted as a no-op; a genuinely new **conflict** is still stored and opens a new generation.
 
 Acceptance sequence covered by `tests/canonical-person-membership.mjs`: C1, R1, C2, repeat R1 with a new revision and time (no-op, C2 stands, no claim); a late first-delivered correction for C1 while C2 is open (stale); repeat C1 after R1 (never reopened); a new R2 for C2 (applies); a concurrent conflict that lands between plan and commit (the in-batch generation proof fails).
+
+### ADR 0242 revision: S1b delivered, S2b pending (AIR-777)
+
+[ADR 0242](../../adr/0242-native-person-key-is-role-neutral-identity.md) (Accepted 2026-12-05) amends the contract above. **S1b** ([AIR-777](https://trello.com/c/Cq77w5Bf)) changes the schema and what the dormant S1/S2 code needs to stay compatible with it; **S2b** ([card](https://trello.com/c/BnDtKCq3)) changes the resolver and the command semantics. Still dormant and unapplied; no production operation.
+
+| Area | S1b (delivered with the revised unapplied `0058`) | S2b (not yet) |
+| --- | --- | --- |
+| Authority | The independent `claims` column and its CHECK are gone; the one switch is `mode`; every guard and assertion uses generation plus `mode` | none |
+| Native identity | `nativeKeyOf`, `isNativeRow`, `nativeSql` (one function in JavaScript and SQL, proven equal); a native row is always trusted and never conflicting (`person_native_key_fixed`) in the writer, in `quarantineKey` and as a schema trigger | the resolver derives native groups first; native-closed `splitPerson` (`person_split_native_key`); `owner_different_native_key` |
+| Claims | One native-first function (`CLAIM_ROWS_SQL`): a native key maps to the Person holding its native records, a bridge-only key to its one compatible holder, a rejected row takes no part; written as a shadow from the first batch (no claims-off refusal, no whole-key clause in `person_key_claim_evidence`); second-owner refusal only at `mode = canonical` | bridge-only mapping from the resolved **union** of native groups, instead of the single-Person holder test |
+| Bridge evidence and rejection | Raw assertions are kept; the `conflicting` column means one rejected assertion; a native row cannot be rejected | the resolver accepts a compatible union, a contradictory one stays a computed candidate; `quarantineKey` becomes the one-row rejection; `readKeyConflict`, `keyFence`, `correctKeyConflict`, `owner_key_conflict` and the whole-key quarantine are removed |
+
+Until S2b lands, the pure resolver above still quarantines a key as a whole and `quarantineKey` and `correctKeyConflict` still carry the generation machinery for a **bridge** key; those are the code S2b removes. They cannot touch a native row. The O1 operator ([PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247)) pins the earlier file and is re-pinned to the revised one when it is delivered.
 
 ### Limits and what is not here
 

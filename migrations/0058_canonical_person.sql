@@ -1,10 +1,13 @@
--- Schema v58: the inert Canonical Person schema (ADR 0236, Accepted; decisions 1 to 4 and 11.1; AIR-752, card S1).
+-- Schema v58: the inert Canonical Person schema (ADR 0236, Accepted; decisions 1 to 4 and 11.1; AIR-752, card S1), revised before it was ever
+-- applied by ADR 0242 (Accepted 2026-12-05; AIR-777, card S1b): a native Person key is the identity of its source record, a bridge row only proposes a
+-- link, claims are a derived shadow from the first writer batch, and the only enforcement switch is `canonical_person_authority.mode`.
 -- INERT. A deploy does not apply this file. Applying it is card O1 (AIR-760), a separate owner GO. It writes no Person, no record, no
--- evidence, no credit, no claim, no redirect and no merge. The only rows it writes are the authority marker (legacy, claims off,
--- generation 0), its fence row and the schema_contract version. It changes no existing table, column, index, trigger or row: the legacy
+-- evidence, no credit, no claim, no redirect and no merge. The only rows it writes are the authority marker (legacy, generation 0), its fence
+-- row and the schema_contract version. It changes no existing table, column, index, trigger or row: the legacy
 -- `person`, `person_external_id`, `person_alias` and `film_person_credit` stay the authority and keep their exact shape.
 -- Legacy duplicates cannot make it inapplicable: it creates no unique index over a legacy table and copies no legacy row. The only
--- unique claim table, `person_key_claim`, is empty and refuses every write while the marker says claims are `off`.
+-- unique claim table, `person_key_claim`, is empty; it takes a claim only from the evidence (native first), and the one refusal that depends on the
+-- authority is a second owner of a claimed key, enforced only while the marker says `canonical` (ADR 0242).
 -- Shadow tables are writable only while the Film/Person marker is `d1`/`open` (as 0019 and 0020), so at `r2`, `prepared` and `held`
 -- nothing reaches them. The Person revision fence is the existing `canonical_revision` (kind `person`); the receipts are the existing
 -- `canonical_write_receipt` (target kind `person`).
@@ -33,15 +36,13 @@ WHERE NOT (
 );
 
 -- The authority of the new representation. `legacy`: the legacy role/source rows are authoritative and the new tables are a derived
--- shadow (decision 11). `canonical`: set only by the atomic transition O3. `claims` is the claim enforcement switch, `enforce` only
--- with `canonical`. Every change of mode or claims raises the generation by exactly one; the row is never deleted.
+-- shadow (decision 11). `canonical`: set only by the atomic transition O3, which flips this one mode and creates no claim (ADR 0242). Every
+-- change of mode raises the generation by exactly one; the row is never deleted.
 CREATE TABLE canonical_person_authority (
  id INTEGER PRIMARY KEY CHECK (id = 1),
  mode TEXT NOT NULL CHECK (mode IN ('legacy', 'canonical')),
- claims TEXT NOT NULL CHECK (claims IN ('off', 'enforce')),
  generation INTEGER NOT NULL CHECK (generation >= 0),
- updated_at TEXT CHECK (updated_at IS NULL OR length(updated_at) BETWEEN 20 AND 32),
- CHECK (mode = 'canonical' OR claims = 'off')
+ updated_at TEXT CHECK (updated_at IS NULL OR length(updated_at) BETWEEN 20 AND 32)
 ) STRICT;
 
 -- The batch fence of the Person writers, as film_person_cas: an assertion is an upsert of ok = 1 or 0 and a 0 fails the CHECK.
@@ -54,8 +55,8 @@ CREATE TRIGGER canonical_person_authority_transition
 BEFORE UPDATE ON canonical_person_authority
 FOR EACH ROW
 WHEN NEW.id IS NOT OLD.id
- OR ((NEW.mode IS NOT OLD.mode OR NEW.claims IS NOT OLD.claims) AND NEW.generation IS NOT OLD.generation + 1)
- OR (NEW.mode IS OLD.mode AND NEW.claims IS OLD.claims AND NEW.generation IS NOT OLD.generation)
+ OR (NEW.mode IS NOT OLD.mode AND NEW.generation IS NOT OLD.generation + 1)
+ OR (NEW.mode IS OLD.mode AND NEW.generation IS NOT OLD.generation)
 BEGIN
  SELECT RAISE(ABORT, 'canonical_person_authority_transition');
 END;
@@ -87,6 +88,10 @@ CREATE INDEX person_record_by_person ON person_record (person_id, record_id);
 
 -- Typed external identity evidence, one row per contributing record. Evidence is not ownership: there is no uniqueness over
 -- (scheme, value) here, so the TMDB actor record and the TMDB director record of one human both keep tmdb_person = 190.
+-- A row is NATIVE exactly when (scheme, value) is the key its own record_id carries (person:tmdb_actor/<id> and person:tmdb_director/<id> give
+-- tmdb_person = <id>; person:actor/<slug> and person:director/<slug> give letterboxd_person = <slug>; person:role/<text> gives none). Native
+-- status is derived from record_id alone, never from `obtained` or a caller flag. A native row is always trusted and never conflicting
+-- (person_record_external_id_native_fixed_*). `conflicting = 1` on any other row means: this ONE assertion was rejected (ADR 0242 decision 2).
 CREATE TABLE person_record_external_id (
  record_id TEXT NOT NULL REFERENCES person_record(record_id),
  person_id TEXT NOT NULL REFERENCES person(id),
@@ -136,9 +141,10 @@ CREATE INDEX film_person_credit_record_by_person ON film_person_credit_record (p
 CREATE INDEX film_person_credit_record_by_film ON film_person_credit_record (film_id, role, source_ordinal, record_id);
 CREATE INDEX film_person_credit_record_by_record ON film_person_credit_record (record_id, film_id);
 
--- The single ownership claim of a trusted key. It is a pure function of the evidence: it may exist only when every trusted,
--- non-conflicting evidence row of (scheme, value) belongs to records of one Person and no evidence row of that key is conflicting.
--- EMPTY and refused while claims are off (an inert schema enforces nothing). Atomic recomputation is delete and re-insert in the same batch.
+-- The one unique authoritative mapping (scheme, value) -> Person (ADR 0242). A pure function of the evidence, NATIVE FIRST: a native key maps to the
+-- Person that holds the records carrying it, whatever any other row of that key says; a bridge-only key (no native record carries it) maps to the
+-- one Person that holds its trusted, non-conflicting rows. A rejected row never takes part. Written as a derived shadow from the first writer batch;
+-- EMPTY at apply. Atomic recomputation is delete and re-insert in the same batch.
 CREATE TABLE person_key_claim (
  scheme TEXT NOT NULL CHECK (scheme IN ('tmdb_person', 'imdb_nm', 'wikidata', 'letterboxd_person')),
  value TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 200),
@@ -213,16 +219,28 @@ BEGIN SELECT RAISE(ABORT, 'person_record_membership'); END;
 CREATE TRIGGER person_record_external_id_immutable BEFORE UPDATE ON person_record_external_id FOR EACH ROW
 WHEN NEW.record_id IS NOT OLD.record_id OR NEW.scheme IS NOT OLD.scheme OR NEW.value IS NOT OLD.value
 BEGIN SELECT RAISE(ABORT, 'person_record_external_id_immutable'); END;
--- With claims enforced, a trusted non-conflicting key already claimed by another Person cannot be admitted to a second Person:
--- competing canonical owners never coexist. The writer re-plans (a same_key merge, or a conflicting quarantine).
+-- A native row is fixed (ADR 0242 decision 1): it is never untrusted and never rejected, so a bridge can never unseat a source's own person id.
+CREATE TRIGGER person_record_external_id_native_fixed_insert BEFORE INSERT ON person_record_external_id FOR EACH ROW
+WHEN (NEW.trusted = 0 OR NEW.conflicting = 1)
+ AND ((NEW.scheme = 'tmdb_person' AND ((NEW.record_id GLOB 'person:tmdb_actor/*' AND NEW.value = substr(NEW.record_id, 19)) OR (NEW.record_id GLOB 'person:tmdb_director/*' AND NEW.value = substr(NEW.record_id, 22))))
+  OR (NEW.scheme = 'letterboxd_person' AND ((NEW.record_id GLOB 'person:actor/*' AND NEW.value = substr(NEW.record_id, 14)) OR (NEW.record_id GLOB 'person:director/*' AND NEW.value = substr(NEW.record_id, 17)))))
+BEGIN SELECT RAISE(ABORT, 'person_native_key_fixed'); END;
+CREATE TRIGGER person_record_external_id_native_fixed_update BEFORE UPDATE ON person_record_external_id FOR EACH ROW
+WHEN (NEW.trusted = 0 OR NEW.conflicting = 1)
+ AND ((NEW.scheme = 'tmdb_person' AND ((NEW.record_id GLOB 'person:tmdb_actor/*' AND NEW.value = substr(NEW.record_id, 19)) OR (NEW.record_id GLOB 'person:tmdb_director/*' AND NEW.value = substr(NEW.record_id, 22))))
+  OR (NEW.scheme = 'letterboxd_person' AND ((NEW.record_id GLOB 'person:actor/*' AND NEW.value = substr(NEW.record_id, 14)) OR (NEW.record_id GLOB 'person:director/*' AND NEW.value = substr(NEW.record_id, 17)))))
+BEGIN SELECT RAISE(ABORT, 'person_native_key_fixed'); END;
+-- Once the authority is `canonical`, a trusted non-conflicting key already claimed by another Person cannot be admitted to a second Person:
+-- competing canonical owners never coexist. The writer re-plans (a same_key merge, or a per-row rejection of a bridge assertion).
+-- Before O3 (mode legacy) nothing is refused here, but the claim is still derived from the first writer batch.
 CREATE TRIGGER person_record_external_id_claimed_insert BEFORE INSERT ON person_record_external_id FOR EACH ROW
 WHEN NEW.trusted = 1 AND NEW.conflicting = 0
- AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND claims = 'enforce')
+ AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND mode = 'canonical')
  AND EXISTS (SELECT 1 FROM person_key_claim WHERE scheme = NEW.scheme AND value = NEW.value AND person_id <> NEW.person_id)
 BEGIN SELECT RAISE(ABORT, 'person_key_claim_conflict'); END;
 CREATE TRIGGER person_record_external_id_claimed_update BEFORE UPDATE ON person_record_external_id FOR EACH ROW
 WHEN NEW.trusted = 1 AND NEW.conflicting = 0
- AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND claims = 'enforce')
+ AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND mode = 'canonical')
  AND EXISTS (SELECT 1 FROM person_key_claim WHERE scheme = NEW.scheme AND value = NEW.value AND person_id <> NEW.person_id)
 BEGIN SELECT RAISE(ABORT, 'person_key_claim_conflict'); END;
 
@@ -264,10 +282,7 @@ CREATE TRIGGER film_person_credit_record_immutable BEFORE UPDATE ON film_person_
 WHEN NEW.film_id IS NOT OLD.film_id OR NEW.record_id IS NOT OLD.record_id OR NEW.role IS NOT OLD.role OR NEW.source IS NOT OLD.source OR NEW.source_ordinal IS NOT OLD.source_ordinal
 BEGIN SELECT RAISE(ABORT, 'film_person_credit_record_immutable'); END;
 
--- The claim: refused while claims are off, written only when it is the pure function of the evidence.
-CREATE TRIGGER person_key_claim_enforced BEFORE INSERT ON person_key_claim FOR EACH ROW
-WHEN NOT EXISTS (SELECT 1 FROM canonical_person_authority WHERE id = 1 AND claims = 'enforce')
-BEGIN SELECT RAISE(ABORT, 'person_key_claim_off'); END;
+-- The claim is written only when it is the pure function of the evidence (native first). There is no claims switch: it is a derived shadow.
 CREATE TRIGGER person_key_claim_marker_insert BEFORE INSERT ON person_key_claim FOR EACH ROW
 WHEN NOT EXISTS (SELECT 1 FROM film_person_authority WHERE id = 1 AND mode = 'd1' AND cutover = 'open')
 BEGIN SELECT RAISE(ABORT, 'canonical_person_marker'); END;
@@ -278,9 +293,18 @@ CREATE TRIGGER person_key_claim_marker_delete BEFORE DELETE ON person_key_claim 
 WHEN NOT EXISTS (SELECT 1 FROM film_person_authority WHERE id = 1 AND mode = 'd1' AND cutover = 'open')
 BEGIN SELECT RAISE(ABORT, 'canonical_person_marker'); END;
 CREATE TRIGGER person_key_claim_evidence BEFORE INSERT ON person_key_claim FOR EACH ROW
-WHEN NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND person_id = NEW.person_id AND trusted = 1 AND conflicting = 0)
- OR EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND conflicting = 1)
- OR EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND trusted = 1 AND conflicting = 0 AND person_id <> NEW.person_id)
+WHEN
+ -- a native key: the Person must hold a native record of it, and no other Person may hold one
+ CASE WHEN EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme = NEW.scheme AND n.value = NEW.value AND ((n.scheme = 'tmdb_person' AND ((n.record_id GLOB 'person:tmdb_actor/*' AND n.value = substr(n.record_id, 19)) OR (n.record_id GLOB 'person:tmdb_director/*' AND n.value = substr(n.record_id, 22))))
+   OR (n.scheme = 'letterboxd_person' AND ((n.record_id GLOB 'person:actor/*' AND n.value = substr(n.record_id, 14)) OR (n.record_id GLOB 'person:director/*' AND n.value = substr(n.record_id, 17))))))
+  THEN NOT EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme = NEW.scheme AND n.value = NEW.value AND n.person_id = NEW.person_id AND ((n.scheme = 'tmdb_person' AND ((n.record_id GLOB 'person:tmdb_actor/*' AND n.value = substr(n.record_id, 19)) OR (n.record_id GLOB 'person:tmdb_director/*' AND n.value = substr(n.record_id, 22))))
+   OR (n.scheme = 'letterboxd_person' AND ((n.record_id GLOB 'person:actor/*' AND n.value = substr(n.record_id, 14)) OR (n.record_id GLOB 'person:director/*' AND n.value = substr(n.record_id, 17))))))
+   OR EXISTS (SELECT 1 FROM person_record_external_id n WHERE n.scheme = NEW.scheme AND n.value = NEW.value AND n.person_id <> NEW.person_id AND ((n.scheme = 'tmdb_person' AND ((n.record_id GLOB 'person:tmdb_actor/*' AND n.value = substr(n.record_id, 19)) OR (n.record_id GLOB 'person:tmdb_director/*' AND n.value = substr(n.record_id, 22))))
+   OR (n.scheme = 'letterboxd_person' AND ((n.record_id GLOB 'person:actor/*' AND n.value = substr(n.record_id, 14)) OR (n.record_id GLOB 'person:director/*' AND n.value = substr(n.record_id, 17))))))
+ -- a bridge-only key: the Person holds a trusted non-conflicting row and no other Person does
+  ELSE NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND person_id = NEW.person_id AND trusted = 1 AND conflicting = 0)
+   OR EXISTS (SELECT 1 FROM person_record_external_id WHERE scheme = NEW.scheme AND value = NEW.value AND trusted = 1 AND conflicting = 0 AND person_id <> NEW.person_id)
+ END
 BEGIN SELECT RAISE(ABORT, 'person_key_claim_evidence'); END;
 CREATE TRIGGER person_key_claim_immutable BEFORE UPDATE ON person_key_claim FOR EACH ROW
 WHEN NEW.scheme IS NOT OLD.scheme OR NEW.value IS NOT OLD.value OR NEW.person_id IS NOT OLD.person_id
@@ -319,10 +343,10 @@ BEGIN SELECT RAISE(ABORT, 'person_merge_member_immutable'); END;
 CREATE TRIGGER person_merge_member_no_delete BEFORE DELETE ON person_merge_member FOR EACH ROW
 BEGIN SELECT RAISE(ABORT, 'person_merge_member_no_delete'); END;
 
-INSERT INTO canonical_person_authority (id, mode, claims, generation, updated_at) VALUES (1, 'legacy', 'off', 0, NULL);
+INSERT INTO canonical_person_authority (id, mode, generation, updated_at) VALUES (1, 'legacy', 0, NULL);
 INSERT INTO canonical_person_cas (id, ok) VALUES (1, 1);
 
 UPDATE schema_contract
 SET version = 58,
-    note = 'Schema v58: inert Canonical Person schema (person_record, record evidence, lossless credits, claims, redirect, merge ledger, authority marker legacy/claims off). No Person row, no backfill. Follows a complete version 57.'
+    note = 'Schema v58: inert Canonical Person schema (person_record, record evidence, lossless credits, claims, redirect, merge ledger, authority marker legacy). No Person row, no backfill. Follows a complete version 57.'
 WHERE id = 1 AND version = 57;

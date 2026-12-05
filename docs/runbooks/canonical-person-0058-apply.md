@@ -1,6 +1,6 @@
 # Canonical Person inert schema, migration 0058: prerequisites, readback, validation and forward-only rollback (not applied)
 
-**Status:** delivered by [AIR-752](https://trello.com/c/zYq1m9RY) (card S1 of [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md), Accepted). The file is in the repository and **not applied**; a deploy applies nothing. Applying it is card O1 ([AIR-760](https://trello.com/c/LI1BhvsG)), a separate owner-gated operation. Whether it has been applied is read live (`schema_contract`, the `canonical_person_authority` row) and from a dated evidence page, never from this paragraph. **This runbook authorizes no operation.**
+**Status:** delivered by [AIR-752](https://trello.com/c/zYq1m9RY) (card S1 of [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md), Accepted) and **revised before any apply** by [AIR-777](https://trello.com/c/Cq77w5Bf) (card S1b of [ADR 0242](../adr/0242-native-person-key-is-role-neutral-identity.md), Accepted 5 Dec 2026): the file was edited in place, with no teardown migration, because nothing had applied it. Every earlier pin of the file (SHA-256, Git blob, object and statement counts, the pinned operator of [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247)) is **stale** and must not be used; O1 ([AIR-760](https://trello.com/c/LI1BhvsG)) needs a separate L3 GO on the revised file. The file is in the repository and **not applied**; a deploy applies nothing. Applying it is card O1 ([AIR-760](https://trello.com/c/LI1BhvsG)), a separate owner-gated operation. Whether it has been applied is read live (`schema_contract`, the `canonical_person_authority` row) and from a dated evidence page, never from this paragraph. **This runbook authorizes no operation.**
 
 ## What the file is
 
@@ -8,10 +8,10 @@
 
 It is **inert** (ADR 0236 decision 11, step 1):
 
-- It creates ten STRICT tables: `canonical_person_authority` (marker `legacy`, claims `off`, generation 0), `canonical_person_cas` (batch fence), `person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record`, `person_key_claim`, `person_redirect`, `person_merge` and `person_merge_member`, their indexes and 43 triggers.
+- It creates ten STRICT tables: `canonical_person_authority` (marker `legacy`, generation 0; one switch, `mode`, no claims column), `canonical_person_cas` (batch fence), `person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record`, `person_key_claim`, `person_redirect`, `person_merge` and `person_merge_member`, their indexes and 44 triggers.
 - It writes exactly three things: the marker row, its fence row and the `schema_contract` version. No Person, record, evidence, credit, claim, redirect or merge row is written, and no legacy row is copied.
 - It changes **no** existing table, column, index, trigger or row. The legacy `person`, `person_external_id`, `person_alias` and `film_person_credit` stay the authority and keep their shape. Legacy duplicates (two Person rows holding the same trusted TMDB id, a human under two roles and sources) cannot make it inapplicable: it adds no unique index over a legacy table. `tests/migration-0058-canonical-person.mjs` applies it over exactly such a database.
-- Shadow tables accept a write only while the Film/Person marker is `d1`/`open`. `person_key_claim` additionally refuses every insert while `canonical_person_authority.claims` is `off`, so no claim is enforced by this migration.
+- Shadow tables accept a write only while the Film/Person marker is `d1`/`open`. `person_key_claim` is empty at apply and takes only the claim that is the pure native-first function of the evidence; a native row (the key its own record id carries) is fixed, never untrusted and never rejected; competing owners of a claimed key are refused only once `canonical_person_authority.mode` is `canonical` (O3 flips that one mode and creates no claim).
 - A canonical Person row minted later stores its own id in the legacy `person.role_id` column (which stays `UNIQUE NOT NULL`); the column stops being authority (decision 1). No rebuild of `person` is needed.
 - The Person revision fence is the existing `canonical_revision` (kind `person`) and the receipts are the existing `canonical_write_receipt` (target kind `person`).
 
@@ -33,13 +33,13 @@ The dormant repositories are `src/canonical-person-store.js`. The Worker does no
 | Schema version | `SELECT version FROM schema_contract WHERE id=1` | `58` |
 | Tables | exact-name count of the ten tables in `sqlite_master` (`VALIDATION_QUERIES.tables`) | `10` |
 | Indexes | exact-name count of the nine named indexes (`VALIDATION_QUERIES.indexes`) | `9` |
-| Triggers | exact-name count of the 43 named triggers (`VALIDATION_QUERIES.triggers`; names come from `PERSON_OBJECTS`, no LIKE patterns) | `43` |
-| Marker | `SELECT mode\|\|'/'\|\|claims\|\|'/'\|\|generation FROM canonical_person_authority WHERE id=1` | `legacy/off/0` |
+| Triggers | exact-name count of the 44 named triggers (`VALIDATION_QUERIES.triggers`; names come from `PERSON_OBJECTS`, no LIKE patterns) | `44` |
+| Marker | `SELECT mode\|\|'/'\|\|generation FROM canonical_person_authority WHERE id=1` | `legacy/0` |
 | Fence row | `SELECT COUNT(*) FROM canonical_person_cas WHERE id=1` | `1` |
 | No shadow row | the sum of `COUNT(*)` over the eight data tables | `0` |
 | Legacy untouched | the four legacy Person table counts | equal to the before-state capture |
 
-Also read `PRAGMA foreign_key_check` (no row). Nothing in the readback writes. The dormant repositories fail closed: `readPersonSchema` reports `absent` only when none of the named objects exist and `invalid` for any partial or missing-row state. Every evidence write carries its commit-time fence even when the data is already stored. A same-key conflict is stored with its source evidence in the append-only `provenance_json` document (`observation` plus an `events` history; a conflict's `observedAt` is the source's observation time, so a retry is the same event) and S1 **never clears** it: resolving a quarantined key is a causal, generation-bound command owned by S2's resolver, and a `corrections` input is refused. Readiness compares exact (type, name) pairs.
+Also read `PRAGMA foreign_key_check` (no row). Nothing in the readback writes. The dormant repositories fail closed: `readPersonSchema` reports `absent` only when none of the named objects exist and `invalid` for any partial or missing-row state. Every evidence write carries its commit-time fence even when the data is already stored. A rejected bridge assertion (`conflicting = 1`, never a native row) is stored with its source evidence in the append-only `provenance_json` document (`observation` plus an `events` history; a conflict's `observedAt` is the source's observation time, so a retry is the same event) and S1 **never clears** it: resolving a quarantined key is a causal, generation-bound command owned by S2's resolver, and a `corrections` input is refused. Readiness compares exact (type, name) pairs.
 
 ## If the outcome is unknown
 
@@ -51,4 +51,4 @@ The version never goes down (`schema_contract_no_downgrade`). Before any use the
 
 ## What this does not do
 
-No production D1 or R2 write, flag, Scheduled Task, model or TMDB call, producer run, authority change, claim enforcement or backfill happens because of this file or this runbook. O2 (baseline reconciliation), O3 (the atomic authority transition and claim enforcement) and every later operation are separate owner-approved outcomes with their own plans.
+No production D1 or R2 write, flag, Scheduled Task, model or TMDB call, producer run, authority change, claim derivation beyond the dormant writers' own shadow, or backfill happens because of this file or this runbook. O2 (baseline reconciliation), O3 (the atomic authority transition, one mode flip) and every later operation are separate owner-approved outcomes with their own plans.
