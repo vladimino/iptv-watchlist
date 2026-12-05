@@ -201,6 +201,9 @@ const classes={
  'putKnownLength@src/worker.js':'under the publication lease',
  'writeEvent@src/worker.js':'EPG event log (not a projector input)',
  'commitPublishedPayload@src/event-publication.js':'events/pub payload create or authorized replacement (not a projector input)',
+ // ADR 0239: the start of a work episode is delivered right after the Workflow's admission or checkpoint write (and, as before, by the hourly close): an immutable `discovery` Events Log entry
+ // under events/items/ or events/pub/ by a create-only put (not a projector input), after the guarded Workflow record write that carried it.
+ 'writeDiscoveryEvent@src/worker.js':'immutable discovery Events Log entries (events/items/ or events/pub/) by a create-only put, never a projector input; the outbox delivery that follows a guarded Workflow record write',
  'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused inside a held window by windowHeldGuard',
  // ADR 0179 (AIR-543). The daily poster cron is reached by name from the Worker's scheduled entry; none of these is a projector input.
  'catalogPosterApply@src/discovery.js':'poster-only copy write of the owner route and of the weekly sweep (the shared core); takes the resolver lease and re-checks the generation before every write (ADR 0048, ADR 0179)',
