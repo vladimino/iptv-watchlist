@@ -371,6 +371,9 @@ export const FILES={
   "suite": "support",
   "note": "AIR-572 library: the Producer budget fixture and the chain driver. Executing this file runs no check; canonical-producer-budget.mjs and canonical-producer-budget-boundaries.mjs import it."
  },
+ "canonical-producer-attempt-prevention.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-budget.mjs": {
   "suite": "core"
  },
