@@ -1,6 +1,7 @@
 # ADR 0104: A personal Letterboxd export may link a film to TMDB by one unique original title and year, recorded as inferred
 
 **Status:** Accepted  
+**Partially superseded by ADR 0241:** [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) (Accepted 2026-12-05, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981)): only the trusted-claim and pre-canonical link effects; inferred pairs remain candidates and existing marks and evidence are preserved. The original decision and its unaffected scope remain historical and binding; the accepted target takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-11-08 (owner decision on the AIR-388 card, Madrid)  
 **Recorded at:** 2026-11-08  
 **Approval source:** the owner's decision comment on the [AIR-388 card](https://trello.com/c/fFvwYLjM#comment-6af092e25b9e2259c53d3e52) (2026-11-08 15:18 UTC): pragmatic identity matching is accepted, the chance of a collision is negligible and can be fixed per film, and defensive mechanisms that only get in the way are not wanted. This is a decision about code and contracts. It is **not** authorization for any production read or write, snapshot, network request, import, flag, Task or cutover.  

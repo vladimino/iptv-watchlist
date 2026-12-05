@@ -371,6 +371,12 @@ export const FILES={
   "suite": "support",
   "note": "AIR-572 library: the Producer budget fixture and the chain driver. Executing this file runs no check; canonical-producer-budget.mjs and canonical-producer-budget-boundaries.mjs import it."
  },
+ "canonical-producer-attempt-deadline.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-epoch-budget.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -451,6 +457,15 @@ export const FILES={
   "suite": "core"
  },
  "migration-0058-canonical-person.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-0058-production.mjs": {
+  "suite": "core"
+ },
+ "migration-0059-event-record.mjs": {
+  "suite": "core"
+ },
+ "event-record-publisher.mjs": {
   "suite": "core"
  },
  "on-hold-migration-queue.mjs": {
@@ -1225,6 +1240,9 @@ export const FILES={
   "suite": "core"
  },
  "film-availability.mjs": {
+  "suite": "core"
+ },
+ "film-search.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {

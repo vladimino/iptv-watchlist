@@ -57,15 +57,15 @@ assert.equal(version(seeded),58,'three legacy persons sharing one trusted key do
 assert.deepEqual(sql(seeded,"SELECT (SELECT COUNT(*) FROM person) p,(SELECT COUNT(*) FROM person_external_id) e,(SELECT COUNT(*) FROM person_alias) a,(SELECT COUNT(*) FROM film_person_credit) c")[0],legacyBefore,'legacy rows are untouched');
 assert.deepEqual(sql(seeded,'SELECT * FROM person_external_id ORDER BY person_id,scheme,value'),legacyDump);
 for(const table of ['person_record','person_record_external_id','person_record_alias','film_person_credit_record','person_key_claim','person_redirect','person_merge','person_merge_member'])assert.equal(sql(seeded,'SELECT COUNT(*) n FROM '+table)[0].n,0,table+' is created empty');
-assert.deepEqual(sql(seeded,'SELECT mode,claims,generation FROM canonical_person_authority'),[{mode:'legacy',claims:'off',generation:0}]);
+assert.deepEqual(sql(seeded,'SELECT mode,generation FROM canonical_person_authority'),[{mode:'legacy',generation:0}]);
 assert.equal(sql(seeded,'SELECT ok FROM canonical_person_cas')[0].ok,1);
 assert.notEqual(run(seeded,'UPDATE schema_contract SET version=57 WHERE id=1;').status,0,'no downgrade');
 refuse(copyOf(seeded),'second apply');
 // The existing schema still has no unique owner of a trusted Person key: nothing new constrains the legacy table.
 assert.equal(sql(seeded,"SELECT COUNT(*) n FROM sqlite_master WHERE tbl_name='person_external_id' AND type='index' AND sql LIKE '%UNIQUE%'")[0].n,0);
 
-// ---- the whole chain ----
-const chain=migrated();
+// ---- the chain up to 0058 (the validation queries pin schema 58; a later migration moves the version, not the Person schema) ----
+const chain=migrated(58);
 assert.ok(Number(sql(chain,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=58);
 const validation=file=>Object.fromEntries(Object.entries(Store.VALIDATION_QUERIES).map(([key,query])=>[key,sql(file,query)[0].value]));
 const clean=validation(copyOf(chain));
@@ -89,7 +89,7 @@ const write=(file,input)=>Store.writeRecordEvidence(envOf(file),{at:AT,...input}
 const revision=(file,id)=>Number(sql(file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${id}'),0) r`)[0].r);
 const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} WHERE ${where}`)[0].n;
 
-// the inert schema is not writable at the other markers, and claims are refused while off
+// the inert schema is not writable at the other markers, and the authority has one switch, the mode (ADR 0242)
 {
  const file=copyOf(chain);
  exec(file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/190','tmdb_actor/190',1,'${AT}');`);
@@ -101,9 +101,12 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
 {
  const file=world();
  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:0,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- fails(file,"INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('tmdb_person','190','person:tmdb_actor/190',1);",/person_key_claim_off/,'claim while claims are off, even with valid evidence');
- fails(file,"UPDATE canonical_person_authority SET claims='enforce',generation=1;",/CHECK|canonical_person_authority/,'enforce needs the canonical mode');
- fails(file,"UPDATE canonical_person_authority SET mode='canonical',claims='enforce',generation=5;",/canonical_person_authority_transition/,'generation moves by one');
+ // ADR 0242: there is no claims switch. The claim is a derived shadow, written from the first writer batch while the mode is still `legacy`.
+ assert.deepEqual(sql(file,'SELECT scheme,value,person_id FROM person_key_claim'),[{scheme:'tmdb_person',value:'190',person_id:'person:tmdb_actor/190'}],'the shadow claim exists before O3');
+ assert.equal(sql(file,"SELECT COUNT(*) n FROM pragma_table_info('canonical_person_authority') WHERE name='claims'")[0].n,0,'no independent claims column');
+ fails(file,"UPDATE canonical_person_authority SET claims='enforce',generation=1;",/no such column/,'the claims switch is gone');
+ fails(file,"UPDATE canonical_person_authority SET mode='canonical',generation=5;",/canonical_person_authority_transition/,'generation moves by one');
+ fails(file,"UPDATE canonical_person_authority SET generation=1;",/canonical_person_authority_transition/,'a generation moves only with a mode change');
  fails(file,'DELETE FROM canonical_person_authority;',/canonical_person_authority_delete/,'marker is never deleted');
 }
 
@@ -122,65 +125,69 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  const replay=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:2,records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
  assert.deepEqual(replay,{id:'person:tmdb_actor/190',revision:2,already:true});
  assert.equal(revision(file,'person:tmdb_actor/190'),2);
- assert.equal(count(file,'person_key_claim'),0,'claims are off: nothing is claimed');
+ assert.deepEqual(sql(file,'SELECT scheme,value,person_id FROM person_key_claim'),[{scheme:'tmdb_person',value:'190',person_id:'person:tmdb_actor/190'}],'the shadow claim of the native key belongs to the Person holding its records, whatever the mode');
 }
 
-// ---- 2/3. claim enforcement: one owner, quarantine on a conflict, no silent re-claim ----
+// ---- 2/3. native first (ADR 0242): a native key is the identity of its source record, a bridge row only proposes, a rejection is per row ----
 {
+ const A='person:tmdb_actor/190',B='person:tmdb_actor/191';
+ const file=world();
+ const claims=()=>sql(file,'SELECT scheme,value,person_id FROM person_key_claim ORDER BY scheme,value');
+ await write(file,{personId:A,expectedRevision:0,records:[{recordId:A,source:'tmdb',externalIds:[ev('tmdb_person','190'),ev('imdb_nm','nm0000246')]}]});
+ // The failure class of ADR 0242: a bridge on record B (native 191) wrongly asserts tmdb_person 190, trusted and not yet rejected. Legacy mode admits it (inert: nothing is refused yet).
+ await write(file,{personId:B,expectedRevision:0,records:[{recordId:B,source:'tmdb',externalIds:[ev('tmdb_person','191'),ev('tmdb_person','190',{obtained:'bridge'})]}]});
+ assert.equal(count(file,'person_record_external_id',"scheme='tmdb_person' AND value='190'"),2,'raw assertions are kept');
+ assert.deepEqual(claims(),[{scheme:'imdb_nm',value:'nm0000246',person_id:A},{scheme:'tmdb_person',value:'190',person_id:A},{scheme:'tmdb_person',value:'191',person_id:B}],'native first: direct tmdb_person 190 resolves to A at all times, the bridge on B takes no part');
+ // The schema agrees with the writer: B can never take the claim of 190, and A's claim is the only native holder.
+ fails(file,"DELETE FROM person_key_claim WHERE value='190'; INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('tmdb_person','190','"+B+"',9);",/person_key_claim_evidence/,'a bridge holder cannot take a native key');
+ // A bridge-only key held trusted by two Persons has competing plausible targets: no claim until a merge makes them one, and the schema refuses a direct claim.
+ await write(file,{personId:B,expectedRevision:revision(file,B),records:[{recordId:B,source:'tmdb',externalIds:[ev('imdb_nm','nm0000246',{obtained:'bridge'})]}]});
+ assert.equal(count(file,'person_key_claim',"scheme='imdb_nm'"),0,'two Persons hold the bridge-only key: no claim');
+ fails(file,"INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('imdb_nm','nm0000246','"+A+"',9);",/person_key_claim_evidence/,'two holders of a bridge-only key');
+ // The wrong bridge rows are rejected PER ROW: the claim of the other rows and the native claim are untouched, and nothing else about the key changes.
+ await write(file,{personId:B,expectedRevision:revision(file,B),records:[{recordId:B,source:'tmdb',externalIds:[ev('tmdb_person','190',{obtained:'bridge',conflicting:true,observedAt:AT}),ev('imdb_nm','nm0000246',{obtained:'bridge',conflicting:true,observedAt:AT})]}]});
+ assert.deepEqual(sql(file,"SELECT record_id,trusted,conflicting FROM person_record_external_id WHERE (scheme='tmdb_person' AND value='190') OR scheme='imdb_nm' ORDER BY record_id,scheme"),[{record_id:A,trusted:1,conflicting:0},{record_id:A,trusted:1,conflicting:0},{record_id:B,trusted:0,conflicting:1},{record_id:B,trusted:0,conflicting:1}],'only the two named rows are rejected');
+ assert.deepEqual(claims(),[{scheme:'imdb_nm',value:'nm0000246',person_id:A},{scheme:'tmdb_person',value:'190',person_id:A},{scheme:'tmdb_person',value:'191',person_id:B}],'a rejected row removes nothing and the bridge-only key now maps to the one remaining holder');
+ // A native row is fixed: the writer refuses to store it untrusted or rejected, and the schema refuses the same for any statement.
+ for(const flags of [{trusted:false},{conflicting:true,observedAt:AT}])await assert.rejects(()=>write(file,{personId:A,expectedRevision:revision(file,A),records:[{recordId:A,source:'tmdb',externalIds:[ev('tmdb_person','190',flags)]}]}),error=>error.code==='person_native_key_fixed','a writer cannot distrust or reject a native row');
+ fails(file,"UPDATE person_record_external_id SET trusted=0 WHERE record_id='"+A+"' AND scheme='tmdb_person';",/person_native_key_fixed/,'schema: distrust of a native row');
+ fails(file,"UPDATE person_record_external_id SET conflicting=1 WHERE record_id='"+A+"' AND scheme='tmdb_person';",/person_native_key_fixed/,'schema: rejection of a native row');
+ fails(file,"INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) VALUES ('"+B+"','"+B+"','tmdb_person','191',0,0,'x','credit','"+AT+"');",/person_native_key_fixed|UNIQUE/,'schema: an untrusted native row');
+ // Native status comes from the record id alone: the JavaScript function, the claim SQL and the trigger SQL agree on a table of ids.
+ for(const [id,key] of [['person:tmdb_actor/190',['tmdb_person','190']],['person:tmdb_director/190',['tmdb_person','190']],['person:actor/ann',['letterboxd_person','ann']],['person:director/ann',['letterboxd_person','ann']],['person:role/ann',null],['person:h/0123456789abcdef01234567',null],['person:tmdb_actor/',null],['person:actors/ann',null]]){
+  const derived=Store.nativeKeyOf(id);assert.deepEqual(derived?[derived.scheme,derived.value]:null,key,id);
+  for(const [scheme,value] of [['tmdb_person','190'],['letterboxd_person','ann'],['imdb_nm','nm0000246'],['tmdb_person','191']]){
+   const viaSql=sql(file,"SELECT CASE WHEN "+Store.nativeSql('x')+" THEN 1 ELSE 0 END n FROM (SELECT '"+id+"' AS record_id,'"+scheme+"' AS scheme,'"+value+"' AS value) x")[0].n===1;
+   assert.equal(viaSql,Store.isNativeRow(id,scheme,value),'SQL and JavaScript agree: '+id+' '+scheme+':'+value);
+  }
+ }
+ // The O3-like flip (a test fixture, not a writer): ONE mode change, no claim is created or changed by it.
+ const claimsBefore=JSON.stringify(sql(file,'SELECT * FROM person_key_claim ORDER BY scheme,value'));
+ exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1;");
+ assert.equal(JSON.stringify(sql(file,'SELECT * FROM person_key_claim ORDER BY scheme,value')),claimsBefore,'the flip creates no claim');
+ // Only now are competing owners refused: a trusted row of a claimed key cannot be admitted to a second Person and nothing of its batch is written.
+ const before=revision(file,B),rows=count(file,'person_record_external_id');
+ await assert.rejects(()=>write(file,{personId:B,expectedRevision:before,records:[{recordId:B,source:'tmdb',externalIds:[ev('wikidata','Q1'),ev('imdb_nm','nm0000246',{obtained:'bridge'})]}]}),error=>error.code==='person_key_claim_conflict');
+ assert.equal(count(file,'person_record_external_id'),rows,'the whole batch rolled back, the Wikidata row of the same call included');
+ assert.equal(revision(file,B),before,'no revision bump');
+ fails(file,"UPDATE person_key_claim SET person_id='"+B+"' WHERE scheme='tmdb_person' AND value='190';",/person_key_claim_immutable/,'a claim is not re-owned in place');
+ // A rejected row of the claimed key stays admissible (it is evidence kept, not ownership).
+ await write(file,{personId:B,expectedRevision:before,records:[{recordId:B,source:'tmdb',externalIds:[ev('imdb_nm','nm0000246',{obtained:'bridge',conflicting:true,observedAt:AT})]}]});
+ exec(file,"UPDATE canonical_person_authority SET mode='legacy',generation=2;");
+}
+{
+ // Lossless provenance and the per-row rejection of one assertion on a record that belongs to a merged Person.
  const file=world();
  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:0,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- await write(file,{personId:'person:tmdb_actor/191',expectedRevision:0,records:[{recordId:'person:tmdb_actor/191',source:'tmdb',externalIds:[ev('tmdb_person','191')]}]});
- // Before enforcement two different Persons MAY carry the same trusted key as evidence (inert: nothing is enforced yet).
- await write(file,{personId:'person:tmdb_actor/191',expectedRevision:1,records:[{recordId:'person:tmdb_actor/191',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- assert.equal(count(file,'person_record_external_id',"scheme='tmdb_person' AND value='190'"),2,'the pre-enforcement duplicate is representable, so a legacy duplicate never blocks the schema');
- // O3-like flip (a test fixture, not a writer): canonical mode with enforced claims.
- exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1; UPDATE canonical_person_authority SET claims='enforce',generation=2;");
- // The claim cannot be inserted while two Persons hold trusted evidence of the key.
- fails(file,"INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('tmdb_person','190','person:tmdb_actor/190',1);",/person_key_claim_evidence/,'two owners of the evidence');
- // Drop the duplicate (the writer resolved it by a same_key merge in the real flow); then the claim is the pure function of the evidence.
- exec(file,"DELETE FROM person_record_external_id WHERE record_id='person:tmdb_actor/191' AND value='190';");
- const rev=revision(file,'person:tmdb_actor/190');
- const claimed=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',externalIds:[ev('tmdb_person','190'),ev('imdb_nm','nm0000246')]}]});
- assert.equal(claimed.revision,rev+1);
- assert.deepEqual(sql(file,'SELECT scheme,value,person_id,revision FROM person_key_claim ORDER BY scheme'),[{scheme:'imdb_nm',value:'nm0000246',person_id:'person:tmdb_actor/190',revision:rev+1},{scheme:'tmdb_person',value:'190',person_id:'person:tmdb_actor/190',revision:rev+1}]);
- // Different owners cannot compete after enforcement: a second Person is refused, and nothing of its batch is written.
- const before=revision(file,'person:tmdb_actor/191'),rows=count(file,'person_record_external_id');
- await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/191',expectedRevision:before,records:[{recordId:'person:tmdb_actor/191',source:'tmdb',externalIds:[ev('tmdb_person','190'),ev('wikidata','Q1')]}]}),error=>error.code==='person_key_claim_conflict');
- assert.equal(count(file,'person_record_external_id'),rows,'the whole batch rolled back, the Wikidata row of the same call included');
- assert.equal(revision(file,'person:tmdb_actor/191'),before,'no revision bump');
- assert.equal(count(file,'person_key_claim'),2);
- fails(file,"UPDATE person_key_claim SET person_id='person:tmdb_actor/191' WHERE scheme='tmdb_person';",/person_key_claim_immutable/,'a claim is not re-owned in place');
-
- // Same-key conflict: the owner says `different` between two records that share the key. The key is marked conflicting on the competing records ONLY, the claim goes away
- // and the corroboration that remains cannot re-claim it.
  exec(file,`UPDATE person_record SET person_id='person:tmdb_actor/190' WHERE record_id='person:tmdb_actor/190';
   INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_director/190','person:tmdb_actor/190','tmdb','${AT}','${AT}');`);
- const rev2=revision(file,'person:tmdb_actor/190');
- await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev2,records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person'"),1,'corroboration by a second record keeps one claim');
- const rev3=revision(file,'person:tmdb_actor/190');
- await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev3,records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190',{conflicting:true})]}]});
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0,'the claim is removed on an unresolved conflict');
- assert.deepEqual(sql(file,"SELECT record_id,trusted,conflicting FROM person_record_external_id WHERE scheme='tmdb_person' AND value='190' ORDER BY record_id"),[{record_id:'person:tmdb_actor/190',trusted:1,conflicting:0},{record_id:'person:tmdb_director/190',trusted:0,conflicting:1}],'the conflict is on the competing record only; the other row stays corroborating evidence');
- // The remaining corroborating row cannot silently re-claim the key: not by the recompute, and not by a direct insert.
- const rev4=revision(file,'person:tmdb_actor/190');
- await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev4,records:[{recordId:'person:tmdb_actor/190',source:'tmdb',externalIds:[ev('tmdb_person','190'),ev('wikidata','Q2')]}]});
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0,'recompute does not re-claim while the conflict stands');
- fails(file,"INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('tmdb_person','190','person:tmdb_actor/190',9);",/person_key_claim_evidence/,'direct re-claim');
- // The key regains trust only when the evidence is corrected.
- // Ordinary re-observation (a routine re-import of the quarantined record itself) does NOT clear the conflict.
- const rev5=revision(file,'person:tmdb_actor/190');
- const refresh=await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rev5,records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- assert.equal(refresh.already,true,'the refresh is a replay of the quarantined state');
- assert.deepEqual(sql(file,"SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='person:tmdb_director/190' AND scheme='tmdb_person'"),[{trusted:0,conflicting:1}],'the quarantine survives ordinary re-observation');
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0);
- // S1 never clears a quarantined key: an explicit correction needs a causal, generation-bound command that belongs to S2's resolver. The repository fails closed, with nothing written.
+ await write(file,{personId:'person:tmdb_actor/190',expectedRevision:revision(file,'person:tmdb_actor/190'),records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
+ // S1 never clears a rejected row: an explicit correction belongs to the S2 command. The repository fails closed, with nothing written.
  {
   const stateOf=()=>JSON.stringify(sql(file,"SELECT record_id,scheme,value,trusted,conflicting,provenance_json FROM person_record_external_id ORDER BY record_id,scheme,value"));
   const snapshot=stateOf(),revNow=revision(file,'person:tmdb_actor/190');
   for(const shape of [[],[{scheme:'tmdb_person',value:'190',trusted:true,provenance:{reason:'owner review',source:'owner'}}]])await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:revNow,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:shape}]}),error=>error.code==='film_person_invalid','corrections are not part of the S1 contract');
   assert.equal(stateOf(),snapshot,'a refused correction wrote nothing');assert.equal(revision(file,'person:tmdb_actor/190'),revNow);
-  assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0,'the claim quarantine stands');
  }
  // Lossless provenance and retry-stable conflict identity: the first observation (with its provenance), a conflict with distinct provenance, an ordinary refresh and a retry with a NEW execution time
  // all leave the evidence in the row's history, nothing is overwritten and a redelivery is idempotent.
@@ -209,10 +216,6 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
   assert.equal((await write(file,{at:'2026-12-10T09:00:00.000Z',personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]})).already,true,'the second conflict replays idempotently');
   assert.equal(events().length,2);
  }
- // A conflicting row never takes a claim and never blocks the schema: a conflicting evidence row of a second Person is admitted (it is quarantined, not owned).
- const rev6=revision(file,'person:tmdb_actor/191');
- await write(file,{personId:'person:tmdb_actor/191',expectedRevision:rev6,records:[{recordId:'person:tmdb_actor/191',source:'tmdb',externalIds:[ev('tmdb_person','190',{conflicting:true})]}]});
- assert.equal(count(file,'person_key_claim',"scheme='tmdb_person' AND value='190'"),0,'a quarantined competing row removes the claim, none is silently held');
 }
 
 // ---- 4. lossless credits, foreign keys, indexes and plans ----
@@ -322,8 +325,8 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  await assert.rejects(()=>write(file,{...same,expectedRevision:0}),error=>error.code==='film_person_revision_conflict');
  // identical content, a caller guard that is false
  await assert.rejects(()=>write(file,{...same,expectedRevision:1,guards:[{sql:'1=0',params:[]}]}),error=>error.code==='film_person_precondition');
- // identical content, the claims switch moved after the read
- await assert.rejects(()=>write(file,{...same,expectedRevision:1,guards:[{sql:"EXISTS (SELECT 1 FROM canonical_person_authority WHERE claims='enforce')",params:[]}]}),error=>error.code==='film_person_precondition');
+ // identical content, the authority mode is not the one the caller read (the one switch of ADR 0242)
+ await assert.rejects(()=>write(file,{...same,expectedRevision:1,guards:[{sql:"EXISTS (SELECT 1 FROM canonical_person_authority WHERE mode='canonical')",params:[]}]}),error=>error.code==='film_person_precondition');
  // identical content, the Film/Person marker moves between the read and the commit
  await assert.rejects(()=>Store.writeRecordEvidence({DB:d1Standin(file,{onBatch:async()=>{exec(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;");}})},{at:AT,...same,expectedRevision:1}),error=>error.code==='film_person_fence');
  exec(file,"UPDATE film_person_authority SET cutover='open',generation=4 WHERE id=1;");
@@ -359,7 +362,7 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  assert.deepEqual(bytype('trigger'),[...Store.PERSON_OBJECTS.triggers].sort(),'the exported trigger list is the migration');
  for(const [label,statement] of [
   ['claim guard trigger','DROP TRIGGER person_key_claim_evidence;'],
-  ['claim enforcement trigger','DROP TRIGGER person_key_claim_enforced;'],
+  ['native-fixed trigger','DROP TRIGGER person_record_external_id_native_fixed_update;'],
   ['membership trigger','DROP TRIGGER person_record_external_id_membership_insert;'],
   ['marker trigger','DROP TRIGGER person_record_marker_insert;'],
   ['competing owner trigger','DROP TRIGGER person_record_external_id_claimed_insert;'],
@@ -414,7 +417,7 @@ await assert.rejects(()=>Store.mintPersonId({name:'Ann'}),error=>error.code==='f
  assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(swapped)}),{verdict:'invalid'},'a table posing as the claim guard is not ready');
 }
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v57))}),{verdict:'absent'});
-assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(chain))}),{verdict:'ready',mode:'legacy',claims:'off',generation:0});
+assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(chain))}),{verdict:'ready',mode:'legacy',generation:0});
 {const partial=copyOf(v57);exec(partial,'CREATE TABLE person_record (x INTEGER);');assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(partial)}),{verdict:'invalid'});}
 assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('down');}}}),{verdict:'unreadable'});
 const bundle=fs.readFileSync('build.mjs','utf8'),worker=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js').map(name=>fs.readFileSync('src/'+name,'utf8')).join('\n');

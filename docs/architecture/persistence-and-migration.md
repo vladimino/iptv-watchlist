@@ -220,6 +220,8 @@ flowchart TD
 
 [ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) is **Accepted** (Product Owner, 5 December 2026) as the target contract. Nothing below is delivered runtime, and no migration, import, flag, schedule or operational window follows from it: those keep their own gates. The **actual** split is the Accepted contract of [ADR 0230](../adr/0230-events-publication-index-in-d1.md): legacy Events are R2 objects under `events/items/`, and the new-mode path (inert, `EVENTS_PUBLICATION` off, index empty) writes an R2 payload and then a D1 index row. Read the present state live, not from this page.
 
+**Delivered inert (AIR-776, 5 December 2026).** Migration `0059_event_record.sql` (not applied) and the shared publisher `src/event-record-store.js` deliver the target's schema and its guarded writer **inert**: `event_record`, `event_ref` and `event_legacy_key` are new tables beside the untouched `event_publication`, and no producer, reader or route calls the publisher. The actual flow below does not change; contract, inline bound and the deferred staging gate are in the [Events reference](../reference/domain/events.md#delivered-inert-d1-event-contract-air-776-adr-0240).
+
 The diagram shows the **accepted target** (dashed, shaded) beside the actual path (solid). In the target, a domain keeps its own durable witness, one D1 batch inserts the Event and flips the witness marker where the witness is a D1 row in the same database, and history is imported to D1 before the new contract goes live. Where the witness is in another store, the arrow to the Event is an idempotent publication with an external acknowledgement, not an atomic commit.
 
 ```mermaid
@@ -244,3 +246,7 @@ flowchart LR
     classDef target fill:#fff3de,stroke:#a56c2b,color:#42300e
     class ev,imp,feedNext target
 ```
+
+## Accepted target (not implemented): one Film admission commit ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
+
+The Film/Person authority and fences above are unchanged. ADR 0241 specifies that Film creation and verified claims be written by one fenced admission batch (marker generation, per-Film revision, owner-set and single-valued-scheme assertions, receipts of every owned attempt), that typed absence evidence use the existing evidence ledger, and that no new table or scheduler be added. No negative-proof rule is enabled; the retained ADR 0232 handoff schema is not active and is delivered by a separate slice. It is a target: no schema, marker or cutover changes until a slice is delivered and activated through its own gate.

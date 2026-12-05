@@ -1,0 +1,419 @@
+// AIR-776 / ADR 0240. The shared D1 Event publisher over migration 0059 (event_record, event_ref, event_source, event_legacy_key,
+// event_assert). INERT: no producer, reader or route calls it yet, and the legacy R2 / event_publication paths (src/event-publication.js)
+// are untouched. An absent schema (version below 59) and a partial one are both refused: the writer is FAIL-CLOSED, it verifies the schema
+// in the same read batch as the row it plans from and writes nothing otherwise.
+//
+// Contract (ADR 0240 decisions 1 to 4 and 7):
+//  - publishEvent() returns `published` (this call inserted the parent: new seq, published_at, announcement), `replayed` (the row already
+//    held the same admission body `gen`, or the current revision `rev_digest`, at commit: nothing written, no new seq), `mutated` (a
+//    legitimate lifecycle mutation of the closed per-type table: `rev` + 1, no new seq / published_at / announcement) or `settled` (a
+//    stale outcome the row already passed). Anything else on an existing id throws `event_identity_conflict` and commits nothing.
+//  - CLASSIFICATION AND ACKNOWLEDGEMENT HAPPEN INSIDE THE BATCH. The pre-batch read only plans. Every batch begins with transaction-time
+//    assertions (`event_assert`: a false condition aborts the whole batch with a fixed code) on exactly what the plan assumed (the stored
+//    generation, revision and digest, the stale-outcome postcondition), then the writes, then an assertion that the generation is complete
+//    (its child and source sets equal the parent's counts), then the witness statements, each with its postcondition. A lost compare-and-swap
+//    therefore rolls the witness back with everything else and the publisher re-reads and re-plans from a coherent state (a few attempts).
+//    Whether this call inserted the parent is the `changes()` of the parent insert read in the same batch, not the pre-read.
+//  - Inline path only: parent, child rows, source rows and the alias key are ONE db.batch. An Event above the transport bound is REFUSED
+//    before any write (`event_inline_bound_exceeded`): nothing is truncated, staged or lost. The sealed generation staging protocol of
+//    decision 7 is deferred (docs/reference/domain/events.md, "Inline bound and the deferred exceptional path").
+//  - Witness: `witness` is a list of prepared statements or `{statement, changes?, settled?}`: the statement must change exactly `changes`
+//    rows (default 1); a statement that may change none (already delivered) names the domain's `settled` {sql, binds} postcondition,
+//    proved at commit, else the whole publication aborts with `event_witness_unmatched`. There is no unchecked escape hatch. A
+//    same-D1 witness joins the batch, so visibility and the marker cannot disagree. An external witness uses the returned `visible`
+//    result and its own idempotent acknowledgement; no cross-store atomicity is claimed.
+//  - No GET path calls this module. It writes only through publishEvent().
+export const EVENT_RECORD_SCHEMA_VERSION=59;
+export const EVENT_RECORD_TABLES=Object.freeze(['event_record','event_ref','event_source','event_legacy_key','event_assert']);
+export const EVENT_RECORD_INDEXES=Object.freeze(['event_record_type_feed','event_record_live_seq','event_ref_by_film','event_source_by_ref']);
+export const EVENT_RECORD_TRIGGERS=Object.freeze([
+ 'event_record_insert_guard','event_record_update_guard','event_record_no_delete','event_ref_insert_guard','event_ref_update_guard',
+ 'event_ref_no_delete','event_source_insert_guard','event_source_no_update','event_source_no_delete','event_legacy_key_insert_guard',
+ 'event_legacy_key_no_update','event_legacy_key_no_delete','event_assert_insert',
+]);
+// Transport bounds, NOT product caps (ADR 0240 decision 7). An Event above them is refused whole, never shortened. A statement carries at
+// most 7 child rows (13 parameters each, 91 of the 100 D1 allows) and at most STATEMENT_BYTES of bound text (a statement is limited to
+// 100,000 bytes; whether bound text counts toward it is unproven, so the budget stays below it). One text value is at most FIELD_BYTES, so
+// any single row fits a statement. INLINE_MAX_REFS rows (one batch is one query for the 1,000-per-invocation limit) and DETAILS_BYTES
+// stay conservative until a D1 proof of a larger bound exists.
+export const INLINE_MAX_REFS=1000;
+export const INLINE_MAX_SOURCES=100;
+export const INLINE_MAX_DETAILS_BYTES=90000;
+export const FIELD_BYTES=80000;
+export const STATEMENT_BYTES=90000;
+export const REFS_PER_STATEMENT=7;
+export const REF_COLUMNS=14;
+export const PHASE_RANK=Object.freeze({report_failed:0,provisional:1,final:2});
+const MAX_ATTEMPTS=4;
+const SOURCE_KINDS=new Set(['letterboxd','tmdb','film_id','other']);
+const REF_KEYS=new Set(['role','ord','sourceKind','sourceRef','title','year','tmdb','rating','previousRating','ratingObservedAt','explainedBy','filmId']);
+const TOKEN=/^[a-z][a-z0-9_]{0,39}$/;
+
+function fault(code){const error=new Error(code);error.code=code;return error;}
+const bytesOf=value=>new TextEncoder().encode(String(value)).length;
+
+// ---- Schema probe (part of every publication) ----------------------------------------------------------------------------
+const RESERVED=[...EVENT_RECORD_TABLES,...EVENT_RECORD_INDEXES,...EVENT_RECORD_TRIGGERS];
+const names=list=>list.map(name=>"'"+name+"'").join(',');
+const TRIGGER_TABLE="CASE WHEN name LIKE 'event_ref%' THEN 'event_ref' WHEN name LIKE 'event_source%' THEN 'event_source' WHEN name LIKE 'event_legacy_key%' THEN 'event_legacy_key' WHEN name LIKE 'event_assert%' THEN 'event_assert' ELSE 'event_record' END";
+export const PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,"
+ +"(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,"
+ +"(SELECT COUNT(*) FROM schema_contract) AS contract_rows,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+names(RESERVED)+")) AS reserved,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ("+names(EVENT_RECORD_TABLES)+")) AS tables,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ("+names(EVENT_RECORD_INDEXES)+")) AS indexes,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ("+names(EVENT_RECORD_TRIGGERS)+")) AS triggers,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ("+names(EVENT_RECORD_TRIGGERS)+") AND tbl_name="+TRIGGER_TABLE+") AS triggers_on_table,"
+ +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='event_record') AS record_sql";
+export function eventRecordSchemaVerdict(row){
+ if(!row||typeof row!=='object')return 'invalid';
+ if(Number(row.contract_rows)!==1||row.version_type!=='integer'||!Number.isInteger(Number(row.version)))return 'invalid';
+ const version=Number(row.version),reserved=Number(row.reserved);
+ if(version<EVENT_RECORD_SCHEMA_VERSION)return reserved===0?'absent':'invalid';
+ if(reserved!==RESERVED.length||Number(row.tables)!==EVENT_RECORD_TABLES.length||Number(row.indexes)!==EVENT_RECORD_INDEXES.length)return 'invalid';
+ if(Number(row.triggers)!==EVENT_RECORD_TRIGGERS.length||Number(row.triggers_on_table)!==EVENT_RECORD_TRIGGERS.length)return 'invalid';
+ const sql=String(row.record_sql??'').replace(/\s+/g,' ');
+ if(!sql.includes('seq INTEGER PRIMARY KEY AUTOINCREMENT')||!sql.includes('sort_key TEXT NOT NULL UNIQUE')||!sql.includes("origin IN ('live', 'archive')")||!sql.includes('source_count'))return 'invalid';
+ return 'active';
+}
+export async function readEventRecordSchema(env){
+ let row;
+ try{row=await env.DB.prepare(PROBE_SQL).first();}catch{throw fault('event_record_schema_unreadable');}
+ const verdict=eventRecordSchemaVerdict(row);
+ if(verdict==='invalid')throw fault('event_record_schema_invalid');
+ return verdict;
+}
+
+// ---- Normalisation and digests --------------------------------------------------------------------------------------------
+// occurred_at is the 24-character millisecond UTC form; seconds-only UTC is padded with .000; anything else is refused.
+export function eventOccurredAt(value){
+ const text=String(value??'');
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text)&&Number.isFinite(Date.parse(text)))return text;
+ if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text)&&Number.isFinite(Date.parse(text)))return text.slice(0,19)+'.000Z';
+ return null;
+}
+// The legacy key of an Event, derived from `at` and `id` (ADR 0240 decision 8: the first D1 publication registers it as an alias).
+export function legacyKeyOf(id,occurredAt){
+ const at=Date.parse(eventOccurredAt(occurredAt));
+ if(!Number.isFinite(at))return null;
+ return 'events/items/'+String(9999999999999-at).padStart(13,'0')+'-'+id+'.json';
+}
+const sortedJSON=value=>{
+ if(Array.isArray(value))return '['+value.map(sortedJSON).join(',')+']';
+ if(value&&typeof value==='object')return '{'+Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>JSON.stringify(key)+':'+sortedJSON(value[key])).join(',')+'}';
+ return JSON.stringify(value??null);
+};
+export async function digestOf(value){
+ const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(sortedJSON(value)));
+ return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+// A reference as written (admission evidence). The resolved film_id is NOT part of the body: a later verification never changes the digest.
+const refOf=ref=>({
+ role:String(ref.role),ord:Number(ref.ord),sourceKind:String(ref.sourceKind),sourceRef:String(ref.sourceRef),
+ title:ref.title==null?null:String(ref.title),year:ref.year==null?null:ref.year,tmdb:ref.tmdb==null?null:String(ref.tmdb),
+ rating:ref.rating==null?null:Number(ref.rating),previousRating:ref.previousRating==null?null:Number(ref.previousRating),
+ ratingObservedAt:ref.ratingObservedAt==null?null:String(ref.ratingObservedAt),
+ explainedBy:ref.explainedBy==null?null:(Array.isArray(ref.explainedBy)?JSON.stringify(ref.explainedBy):String(ref.explainedBy)),
+});
+const sourceOf=source=>({kind:String(source.kind),ord:Number(source.ord??0),ref:String(source.ref)});
+const refOrder=(a,b)=>a.role<b.role?-1:a.role>b.role?1:a.ord-b.ord;
+const sourceOrder=(a,b)=>a.kind<b.kind?-1:a.kind>b.kind?1:a.ord-b.ord;
+export function eventBody({id,type,occurredAt,phase=null,details,refs=[],sources=[]}){
+ return {id:String(id),type:String(type),occurredAt:eventOccurredAt(occurredAt),phase:phase??null,details:details??{},refs:refs.map(refOf).sort(refOrder),sources:sources.map(sourceOf).sort(sourceOrder)};
+}
+export const admissionDigest=input=>digestOf(eventBody(input));
+
+function validate(event){
+ const id=String(event?.id??''),type=String(event?.type??'');
+ if(!/^[A-Za-z0-9_.:-]{1,120}$/.test(id))throw fault('event_invalid_id');
+ if(!TOKEN.test(type))throw fault('event_invalid_type');
+ const occurred=eventOccurredAt(event.occurredAt);
+ if(!occurred)throw fault('event_invalid_occurred_at');
+ const phase=event.phase??null;
+ if(phase!==null&&(type!=='discovery'||!(phase in PHASE_RANK)))throw fault('event_invalid_phase');
+ const refs=Array.isArray(event.refs)?event.refs:[],sources=Array.isArray(event.sources)?event.sources:[];
+ const details=event.details===undefined?{}:event.details;
+ const detailsText=JSON.stringify(details);
+ if(typeof detailsText!=='string')throw fault('event_invalid_details');
+ if(refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES||bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
+ const seen=new Set();
+ for(const ref of refs){
+  if(!ref||typeof ref!=='object'||Object.keys(ref).some(key=>!REF_KEYS.has(key)))throw fault('event_invalid_ref');
+  if(!TOKEN.test(String(ref.role))||!Number.isInteger(ref.ord)||ref.ord<0||!SOURCE_KINDS.has(ref.sourceKind))throw fault('event_invalid_ref');
+  if(typeof ref.sourceRef!=='string'||!ref.sourceRef.length)throw fault('event_invalid_ref');
+  if(ref.year!=null&&typeof ref.year!=='number'&&typeof ref.year!=='string')throw fault('event_invalid_ref');
+  for(const key of ['rating','previousRating'])if(ref[key]!=null&&!Number.isFinite(ref[key]))throw fault('event_invalid_ref');
+  if(ref.filmId!=null&&!/^film:.+/.test(String(ref.filmId)))throw fault('event_invalid_ref');
+  const body=refOf(ref);
+  for(const value of [body.sourceRef,body.title,body.tmdb,body.ratingObservedAt,body.explainedBy])if(value!=null&&bytesOf(value)>FIELD_BYTES)throw fault('event_inline_bound_exceeded');
+  const key=ref.role+':'+ref.ord;
+  if(seen.has(key))throw fault('event_invalid_ref');
+  seen.add(key);
+ }
+ const seenSource=new Set();
+ for(const source of sources){
+  if(!source||typeof source!=='object'||Object.keys(source).some(key=>!['kind','ord','ref'].includes(key)))throw fault('event_invalid_source');
+  const body=sourceOf(source);
+  if(!TOKEN.test(body.kind)||!Number.isInteger(body.ord)||body.ord<0||!body.ref.length||bytesOf(body.ref)>FIELD_BYTES)throw fault('event_invalid_source');
+  const key=body.kind+':'+body.ord;
+  if(seenSource.has(key))throw fault('event_invalid_source');
+  seenSource.add(key);
+ }
+ return {id,type,occurred,phase,refs,sources,details,detailsText};
+}
+
+// ---- SQL ------------------------------------------------------------------------------------------------------------------
+const NOW="strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+// seq is computed inside the statement (explicit, above every stored value and the AUTOINCREMENT counter), so a replay inserts nothing and
+// consumes no number, and the immutable sort_key can be computed with it. published_at is the database clock raised to the highest live
+// row's published_at, so it never sorts behind an earlier seq. There is no caller clock.
+export const RECORD_INSERT="INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count) "
+ +"WITH n AS (SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))+1 AS seq,"
+ +" max("+NOW+",coalesce((SELECT published_at FROM event_record WHERE origin='live' ORDER BY seq DESC LIMIT 1),'')) AS pub) "
+ +"SELECT n.seq,?,?,'live',1,?,n.pub,"
+ +"printf('%013d',9999999999999-(CAST(strftime('%s',substr(n.pub,1,19)) AS INTEGER)*1000+CAST(substr(n.pub,21,3) AS INTEGER)))||'0'||printf('%016d',9999999999999999-n.seq),"
+ +"?,0,?,?,?,?,? FROM n";
+const REF_ROW='('+Array(REF_COLUMNS).fill('?').join(',')+')';
+const refStatement=count=>"INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by,film_id) VALUES "+Array(count).fill(REF_ROW).join(',');
+const SOURCE_STATEMENT="INSERT INTO event_source (event_id,gen,kind,ord,ref) VALUES (?,?,?,?,?)";
+const READ_RECORD="SELECT seq,id,type,origin,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count FROM event_record WHERE id=?";
+const READ_REFS="SELECT role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by,film_id FROM event_ref WHERE event_id=? AND gen=(SELECT gen FROM event_record WHERE id=?) ORDER BY role,ord";
+const READ_SOURCES="SELECT kind,ord,ref FROM event_source WHERE event_id=? AND gen=(SELECT gen FROM event_record WHERE id=?) ORDER BY kind,ord";
+
+// A transaction-time assertion: `ok` is the condition (a missing row counts as false); a false one aborts the whole batch.
+const assertStatement=(env,condition,binds,code)=>env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT coalesce(("+condition+"),0), '"+code+"'").bind(...binds);
+const COMPLETE="EXISTS (SELECT 1 FROM event_record e WHERE e.id=? AND (SELECT count(*) FROM event_ref r WHERE r.event_id=e.id AND r.gen=e.gen)=e.child_count AND (SELECT count(*) FROM event_source s WHERE s.event_id=e.id AND s.gen=e.gen)=e.source_count)";
+
+// One coherent snapshot: the probe, the parent and its current-generation children and sources are read in ONE batch (one transaction).
+async function snapshot(env,id){
+ let results;
+ try{results=await env.DB.batch([env.DB.prepare(PROBE_SQL).bind(),env.DB.prepare(READ_RECORD).bind(id),env.DB.prepare(READ_REFS).bind(id,id),env.DB.prepare(READ_SOURCES).bind(id,id)]);}
+ catch{
+  // The batch reads the Event tables, so it fails where they are missing: say which kind of absence it is (fail-closed either way).
+  let verdict;
+  try{verdict=eventRecordSchemaVerdict(await env.DB.prepare(PROBE_SQL).first());}catch{throw fault('event_record_unavailable');}
+  throw fault(verdict==='absent'?'event_record_schema_absent':verdict==='invalid'?'event_record_schema_invalid':'event_record_unavailable');
+ }
+ const rows=index=>results?.[index]?.results??[];
+ const verdict=eventRecordSchemaVerdict(rows(0)[0]);
+ if(verdict==='invalid')throw fault('event_record_schema_invalid');
+ if(verdict==='absent')throw fault('event_record_schema_absent');
+ const row=rows(1)[0]??null;
+ return row?{row,refs:rows(2),sources:rows(3)}:null;
+}
+const storedRef=row=>({
+ role:row.role,ord:Number(row.ord),sourceKind:row.source_kind,sourceRef:row.source_ref,title:row.title??null,year:row.year==null?null:row.year,tmdb:row.tmdb??null,
+ rating:row.rating==null?null:Number(row.rating),previousRating:row.previous_rating==null?null:Number(row.previous_rating),
+ ratingObservedAt:row.rating_observed_at??null,explainedBy:row.explained_by??null,
+});
+const storedSource=row=>({kind:row.kind,ord:Number(row.ord),ref:row.ref});
+const currentBody=({row,refs,sources})=>eventBody({id:row.id,type:row.type,occurredAt:row.occurred_at,phase:row.phase,details:JSON.parse(row.details),refs:refs.map(storedRef),sources:sources.map(storedSource)});
+// A stored row is acknowledged only as a complete, self-consistent generation: its sets match the parent's counts and its current body
+// reproduces its revision digest. Anything else is a fault and nothing is acknowledged.
+async function verified(state){
+ if(state.refs.length!==Number(state.row.child_count)||state.sources.length!==Number(state.row.source_count))throw fault('event_record_inconsistent');
+ let body;
+ try{body=await digestOf(currentBody(state));}catch{throw fault('event_record_inconsistent');}
+ if(body!==state.row.rev_digest)throw fault('event_record_inconsistent');
+ return state;
+}
+export async function readEvent(env,id){
+ const state=await snapshot(env,String(id));
+ return state?await verified(state):null;
+}
+
+function insertStatements(env,event,gen,legacyKey){
+ const refs=[...event.refs].sort(refOrder),sources=[...event.sources].sort(sourceOrder);
+ const statements=[env.DB.prepare(RECORD_INSERT).bind(event.id,event.type,event.occurred,gen,gen,event.phase,event.detailsText,refs.length,sources.length)];
+ for(const source of sources){const body=sourceOf(source);statements.push(env.DB.prepare(SOURCE_STATEMENT).bind(event.id,gen,body.kind,body.ord,body.ref));}
+ // Rows are grouped by the parameter count and by the bytes of bound text, so a statement stays inside the transport budget.
+ let part=[],bytes=0;
+ const flush=()=>{
+  if(!part.length)return;
+  const binds=[];
+  for(const ref of part){const body=refOf(ref);binds.push(event.id,gen,body.role,body.ord,body.sourceKind,body.sourceRef,body.title,body.year,body.tmdb,body.rating,body.previousRating,body.ratingObservedAt,body.explainedBy,ref.filmId??null);}
+  statements.push(env.DB.prepare(refStatement(part.length)).bind(...binds));
+  part=[];bytes=0;
+ };
+ for(const ref of refs){
+  const body=refOf(ref);
+  const size=[body.sourceRef,body.title,body.tmdb,body.ratingObservedAt,body.explainedBy,ref.filmId].reduce((sum,value)=>sum+(value==null?0:bytesOf(value)),0)+200;
+  if(part.length>=REFS_PER_STATEMENT||(part.length&&bytes+size>STATEMENT_BYTES))flush();
+  part.push(ref);bytes+=size;
+ }
+ flush();
+ if(legacyKey)statements.push(env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,NULL,NULL)").bind(legacyKey,event.id));
+ return statements;
+}
+
+const RETRYABLE=/event_revision_moved|event_ref_orphan|event_source_orphan/;
+function errorOf(error){
+ const message=String(error?.message??error);
+ if(RETRYABLE.test(message))return {retry:true,error:fault('event_record_contended')};
+ if(/event_identity_conflict|event_ref_conflict|event_source_conflict|event_legacy_key_conflict|event_ref_sealed|event_source_sealed|event_record_immutable|event_ref_immutable|event_ref_rating|event_ref_film_id|event_record_phase|event_record_details|event_record_rev/.test(message))return {error:fault('event_identity_conflict')};
+ if(/event_witness_unmatched/.test(message))return {error:fault('event_witness_unmatched')};
+ if(/event_incomplete/.test(message))return {error:fault('event_record_incomplete')};
+ return {error:fault('event_record_unavailable')};
+}
+// Witness statements join the batch after the event. There is no unchecked escape hatch: every statement carries a transaction-time
+// postcondition. `changes` is the exact number of rows the statement must change (default 1). A statement that may legitimately change
+// no row (an already delivered acknowledgement) must name the owning domain's `settled` condition {sql, binds}: it is evaluated at commit
+// and must prove the intended durable state (the same witness already delivered), else the whole publication aborts with
+// `event_witness_unmatched`. A zero-change success without such a proof is impossible.
+function witnessStatements(env,witness){
+ const out=[];
+ for(const item of witness){
+  const wrapped=item&&typeof item==='object'&&'statement' in item;
+  const statement=wrapped?item.statement:item;
+  const changes=wrapped&&item.changes!==undefined?item.changes:1;
+  const settled=wrapped?item.settled:undefined;
+  if(!statement||typeof statement!=='object'||!Number.isInteger(changes)||changes<1)throw fault('event_invalid_witness');
+  if(wrapped&&Object.keys(item).some(key=>!['statement','changes','settled'].includes(key)))throw fault('event_invalid_witness');
+  if(settled!==undefined&&(!settled||typeof settled.sql!=='string'||!settled.sql.trim()||(settled.binds!==undefined&&!Array.isArray(settled.binds))))throw fault('event_invalid_witness');
+  out.push(statement);
+  const condition=settled?'changes()=? OR (changes()=0 AND coalesce(('+settled.sql+'),0))':'changes()=?';
+  out.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT "+condition+", 'witness'").bind(changes,...(settled?.binds??[])));
+ }
+ return out;
+}
+
+// ---- Classification (a plan: the batch re-asserts every premise at commit) ------------------------------------------------
+function rankOf(phase){return phase==null?null:PHASE_RANK[phase];}
+const sameJSON=(a,b)=>sortedJSON(a)===sortedJSON(b);
+const sameSources=(a,b)=>sameJSON(a.map(sourceOf).sort(sourceOrder),b.map(sourceOf).sort(sourceOrder));
+// The hourly report graph only (ADR 0240 decision 4): both phases known, the same frozen occurrence, no references and no sources. A row
+// with no phase (a non-hour Discovery event: start, resumed, any other body) has no mutation, and a different body is a conflict.
+function discoveryPlan(state,input){
+ const {row}=state,current=rankOf(row.phase),next=rankOf(input.phase);
+ // The typed source relationships are frozen identities: unchanged ones are allowed in every phase, a changed set is a conflict.
+ if(current===null||next===null||input.occurred!==row.occurred_at||Number(row.child_count)!==0||input.refs.length||!sameSources(state.sources.map(storedSource),input.sources))throw fault('event_identity_conflict');
+ return next>current?{kind:'mutation'}:{kind:'settled',atLeast:Object.keys(PHASE_RANK).filter(phase=>PHASE_RANK[phase]>=next)};
+}
+function watchlistPlan(state,input){
+ const {row,refs,sources}=state;
+ const stored=refs.map(storedRef),incoming=[...input.refs].map(refOf).sort(refOrder);
+ if(row.occurred_at!==input.occurred||row.phase!==null||!sameJSON(JSON.parse(row.details),input.details)||stored.length!==incoming.length||!sameSources(sources.map(storedSource),input.sources))throw fault('event_identity_conflict');
+ const fills=[],checks=[];
+ for(let i=0;i<stored.length;i++){
+  const a=stored[i],b=incoming[i];
+  for(const key of ['role','ord','sourceKind','sourceRef','title','year','tmdb','previousRating'])if(!sameJSON(a[key],b[key]))throw fault('event_identity_conflict');
+  const patch={};
+  for(const key of ['rating','ratingObservedAt','explainedBy']){
+   if(b[key]==null)continue;
+   if(a[key]===b[key]){checks.push({ref:a,key,value:b[key]});continue;}
+   // Filled once, never changed or cleared; only a removed film carries a rating tuple.
+   if(a[key]!=null||a.role!=='removed')throw fault('event_identity_conflict');
+   patch[key]=b[key];
+  }
+  if(Object.keys(patch).length)fills.push({ref:a,patch});
+ }
+ return fills.length?{kind:'mutation',fills}:{kind:'settled',checks};
+}
+const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:'explained_by'};
+
+// ---- publishEvent ---------------------------------------------------------------------------------------------------------
+// event: {id, type, occurredAt, phase?, details, refs:[{role, ord, sourceKind, sourceRef, title?, year?, tmdb?, rating?, previousRating?,
+// ratingObservedAt?, explainedBy?, filmId?}], sources:[{kind, ord?, ref}]}. `filmId` is a canonical film.id VERIFIED by the owning domain at
+// write (a foreign key refuses an unknown one); it is stored apart from the reference as written and never enters the digest. A source
+// reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
+// gate, never a silent loss.
+export async function publishEvent(env,event,{witness=[],registerLegacyKey=true}={}){
+ const input=validate(event);
+ const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
+ for(let attempt=1;;attempt++){
+  try{return await attemptOnce(env,input,gen,witness,registerLegacyKey);}
+  catch(error){
+   if(error?.code==='event_record_contended'&&attempt<MAX_ATTEMPTS)continue;
+   throw error;
+  }
+ }
+}
+
+async function runBatch(env,statements){
+ let results;
+ try{results=await env.DB.batch(statements);}
+ catch(error){throw errorOf(error).error;}
+ return results;
+}
+async function attemptOnce(env,input,gen,witness,registerLegacyKey){
+ const state=await snapshot(env,input.id);
+ const acknowledge=witnessStatements(env,witness);
+ if(!state){
+  const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
+  const inserts=insertStatements(env,input,gen,legacyKey);
+  // Index 1 reads the parent insert's own change count: this call inserted the parent (first visibility) or found it already visible.
+  const statements=[inserts[0],env.DB.prepare('SELECT changes() AS inserted').bind(),...inserts.slice(1),
+   assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete'),...acknowledge];
+  let results;
+  try{results=await env.DB.batch(statements);}
+  catch(error){
+   const {error:failure}=errorOf(error);
+   // The absence premise was read before the batch. A conflict here may only mean another admissible body became visible first: whether
+   // that is a legal mutation, a settled outcome or a real conflict is decided by classifying against the visible row, so re-plan. The
+   // whole batch (witness included) rolled back, so nothing was announced twice.
+   if(failure.code==='event_identity_conflict'){
+    let visible=null;
+    try{visible=await snapshot(env,input.id);}catch{}
+    if(visible)throw fault('event_record_contended');
+   }
+   throw failure;
+  }
+  const inserted=Number(results?.[1]?.results?.[0]?.inserted)===1;
+  return finish(env,input.id,inserted?'published':'replayed');
+ }
+ const {row}=await verified(state);
+ if(row.type!==input.type)throw fault('event_identity_conflict');
+ const complete=assertStatement(env,COMPLETE,[input.id],'incomplete');
+ // A replay of the ORIGINAL (the generation never changes, also after later revisions) or of the CURRENT revision (asserted at commit).
+ if(gen===row.gen||gen===row.rev_digest){
+  const premise=gen===row.gen
+   ?assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?)",[input.id,gen],'moved')
+   :assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev_digest=?)",[input.id,gen],'moved');
+  await runBatch(env,[premise,complete,...acknowledge]);
+  return finish(env,input.id,'replayed');
+ }
+ // Not a replay: a permitted next transition, a stale outcome, or a conflict. The closed per-type table:
+ let plan;
+ if(input.type==='discovery')plan=discoveryPlan(state,input);
+ else if(input.type==='watchlist')plan=watchlistPlan(state,input);
+ else throw fault('event_identity_conflict');
+ const guard=assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?)",[input.id,row.rev,row.rev_digest],'moved');
+ if(plan.kind==='settled'){
+  // A stale outcome is settled only if the row has really passed it, asserted at commit (Discovery: its phase is at or above the incoming
+  // one; watchlist: every value the incoming body carries is already stored).
+  const statements=[guard];
+  if(input.type==='discovery')statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND occurred_at=? AND phase IN ("+plan.atLeast.map(()=>'?').join(',')+"))",[input.id,input.occurred,...plan.atLeast],'moved'));
+  for(const check of plan.checks??[])statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_ref WHERE event_id=? AND gen=? AND role=? AND ord=? AND "+COLUMN[check.key]+"=?)",[input.id,row.gen,check.ref.role,check.ref.ord,check.value],'moved'));
+  await runBatch(env,[...statements,complete,...acknowledge]);
+  return finish(env,input.id,'settled');
+ }
+ let next,statements=[guard];
+ if(input.type==='discovery'){
+  next=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:[],sources:input.sources}));
+  statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=?, phase=?, details=? WHERE id=? AND rev=? AND phase=?").bind(next,input.phase,input.detailsText,row.id,row.rev,row.phase));
+ }else{
+  const body=currentBody(state);
+  const merged=body.refs.map(ref=>{const fill=plan.fills.find(item=>item.ref.role===ref.role&&item.ref.ord===ref.ord);return fill?{...ref,...fill.patch}:ref;});
+  next=await digestOf({...body,refs:merged});
+  for(const {ref,patch} of plan.fills){
+   statements.push(env.DB.prepare("UPDATE event_ref SET rating=coalesce(rating,?), rating_observed_at=coalesce(rating_observed_at,?), explained_by=coalesce(explained_by,?) WHERE event_id=? AND gen=? AND role=? AND ord=?")
+    .bind(patch.rating??null,patch.ratingObservedAt??null,patch.explainedBy??null,row.id,row.gen,ref.role,ref.ord),
+    env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+  }
+  statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=? WHERE id=? AND rev=?").bind(next,row.id,row.rev));
+ }
+ statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind(),assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?)",[input.id,Number(row.rev)+1,next],'moved'),complete,...acknowledge);
+ await runBatch(env,statements);
+ return finish(env,input.id,'mutated');
+}
+
+function resultOf(row,outcome){
+ return {outcome,visible:true,id:row.id,seq:Number(row.seq),publishedAt:row.published_at,sortKey:row.sort_key,rev:Number(row.rev),gen:row.gen,revDigest:row.rev_digest};
+}
+// The result is read after the commit only to report it: the identity and times of a row never change, and the acknowledgement was
+// already fenced inside the batch.
+async function finish(env,id,outcome){
+ const state=await snapshot(env,id);
+ if(!state)throw fault('event_record_not_read_back');
+ return resultOf((await verified(state)).row,outcome);
+}

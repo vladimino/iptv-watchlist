@@ -30,7 +30,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
 }
 // A real receipt backlog: three receipt batches commit and lose their response, so units fail on transport, receipts stay open, and the reconcile of the next invocations
 // (the drain at the start and before the completion, both admitted per page) settles them. Default and narrow limits; the bound and the ceilings hold, the chain completes, no open receipt.
-for(const limitCalls of [undefined,1700]){
+for(const limitCalls of [undefined,2400]){
  const world=producerWorld({loseReceiptResponses:3});
  const out=await driveChain(world,{generation:10,limitCalls,recover:true});
  assert.ok(out.recovered>=1,'the transport stops were recovered by the reconcile path');
@@ -87,7 +87,7 @@ for(const memory of ['fresh','same']){
   const spentBefore=meter.calls;
   const again=await runProducerWorkflow(env,{programmeRunId:P,epoch:1},steps,{hold:false});
   assert.deepEqual(again,{state:'stopped',code:'producer_work_replayed'},'no stale CAS: the fence was refreshed under the owner proof');
-  assert.ok(meter.calls-spentBefore<=Fence.CHAIN_COST.end,'the re-entry spends at most the end reserve ('+(meter.calls-spentBefore)+')');
+  assert.ok(meter.calls-spentBefore<=Fence.CHAIN_COST.replay,'the re-entry spends at most its replay ceiling ('+(meter.calls-spentBefore)+')');
  }
  assert.deepEqual(runState(file),before,'the re-entry wrote no unit outcome, cursor or counter');
  const stopped=rows(file,"SELECT owner_state,stopped_by,recovery_class,owner_epoch FROM canonical_producer_chain")[0];

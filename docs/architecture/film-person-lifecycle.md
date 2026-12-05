@@ -360,6 +360,27 @@ flowchart LR
   owner["owner_route"] --> oc[("film_metadata_owner_command")]
 ```
 
+## Accepted target (not implemented): one Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
+
+This section describes an **Accepted target**, not current behaviour, not delivered runtime and not a live schema. Today the Producer `film_facts` unit can create a `film:tmdb:<n>` Film without `requireExisting`, Discovery creates it from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. Acceptance authorizes implementation of the approved design only; no runtime contract changes until its delivery slices are delivered and activated through their own gates.
+
+```mermaid
+flowchart TD
+    lid["LID-first sources"] --> adm["Admission coordinator, ordered keys"]
+    tmdb["TMDB-first: Discovery"] --> adm
+    inf["Inferred pair: candidate only"] -->|"original code verified"| adm
+    unk["Producer unit, unknown Film"] -->|"refused per unit, owed"| sel["Selection from eligible verified source facts"]
+    sel --> adm
+    adm --> own{"owner sets of all verified claims"}
+    own -->|"one owner"| film[("same film.id: add verified claims")]
+    own -->|"no owner, valid proof"| mint["mint film tmdb n"] --> film
+    own -->|"two owners, retired or vetoed holder, second trusted value"| conf["conflict, nothing written"]
+    own -->|"lid not verified, refusal evidence"| pend["pending, no Film"]
+    film --> prod["Producers: requireExisting, resume owed units"]
+```
+
+The target keeps the Producer's actual targets (listed Watchlist ids); unresolved raw Watchlist keys stay Watchlist admission work. It also adds owner resolution across schemes (an existing owner is reused irrespective of its id spelling) and a durable handoff for producer units of an unknown Film; neither is current behaviour.
+
 ## Search and read contract over canonical Films (Accepted target, AIR-654)
 
 [ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md) (Accepted 2026-12-05; a target, not delivered runtime behavior) specifies how every admitted Film, and only a committed Film, becomes searchable and addressable: a pending admission, a Discovery observation or a rated candidate is never a result (ADR 0237 decision 3). Terms are derived from the committed `film`, `film_alias` and effective title rows in the same fenced batch as the writer that changes them by one builder called from every writer of the writer inventory (the existing admission writers, `mergeFilms` and `retireFilm`, the localization projection; the owner apply, revoke and conflict write rewrites the Film's terms in its own batch, and the existing reconciler only backfills and repairs, including an index-only mismatch). Merge preserves the source names as alias facts so a rebuild reproduces the results, and a redirect source is never its own result. Production activation is gated on writer coverage and parity, not on Proposed ADR 0241 (AIR-775), which becomes one more builder caller when delivered. See [UI and read models](ui-and-read-models.md#target-title-and-search-contract-accepted-target-adr-0237-not-current-behavior) for the diagram.

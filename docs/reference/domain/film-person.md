@@ -414,3 +414,7 @@ Current limits that stay true meanwhile:
 ## Accepted target contract (not current behavior)
 
 [ADR 0237](../../adr/0237-d1-native-target-architecture.md) is **Accepted** as the target and changes nothing on this page until delivered. It sets one system-level contract for Film identity (a typed external-id state per scheme, one `film.id` for every confirmed identifier, no external call on an ordinary read), for relating every domain fact to `film.id` when written, for deriving eligibility and priority from authoritative facts, and for retiring replaced legacy paths with an exit condition. The behavior described above is the current contract.
+
+## Accepted target (not implemented): one Film admission
+
+[ADR 0241](../../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) is **Accepted** (2026-12-05) and changes nothing on this page until delivered. It specifies that one admission commit (the Film or the one existing owner irrespective of id spelling, every verified claim, typed absence evidence and receipts, in one fenced batch) be the only way a Film row is created, that every other producer require an existing Film, and that the inferred import yield candidates only. The behavior described above remains the current contract until its slices are delivered and activated through their own gates.

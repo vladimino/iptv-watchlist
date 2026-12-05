@@ -1,6 +1,7 @@
 # ADR 0166: A rated-only Diary Letterboxd id gets its Film bridge from a bounded same-run source check, written by the existing admission writer
 
 **Status:** Accepted
+**Amended by ADR 0241:** [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) (Accepted 2026-12-05, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981)): the alias-only decision: the verified claim is written at admission rather than deferred. The original decision and its unaffected scope remain historical and binding; the accepted target takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-11-17
 **Recorded at:** 2026-11-17
 **Approval source:** Owner chose option A in the AIR-489 working session on 17 Nov 2026 (Europe/Madrid), after the [options handoff comment](https://trello.com/c/yZigGAVc) and this record in Proposed form. Architecture only: no production run, flag, Task, migration or data write is authorized.
