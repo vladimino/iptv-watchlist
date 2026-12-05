@@ -111,8 +111,8 @@ const discoveryEvents=()=>eventKeys().map(key=>records.get(key)).filter(event=>e
 const workflowRecord=()=>records.get('epg/discovery-workflow.json');
 const realPut=bucket.put;
 let failEventPuts=false,failFaultPuts=false;
-let beforeWorkflowPut=null,throwAfterWorkflowPut=false;
-bucket.put=async(key,...rest)=>{if(beforeWorkflowPut&&key==='epg/discovery-workflow.json'){const hook=beforeWorkflowPut;beforeWorkflowPut=null;await hook();}if(throwAfterWorkflowPut&&key==='epg/discovery-workflow.json'){throwAfterWorkflowPut=false;await realPut(key,...rest);throw new Error('write landed but the answer was lost');}if(failEventPuts&&key.startsWith('events/items/'))throw new Error('event put failed');if(failFaultPuts&&key===FAULT_KEY)throw new Error('ledger put failed');return realPut(key,...rest);};
+let beforeWorkflowPut=null,throwAfterWorkflowPut=false,refuseWorkflowPut=false;
+bucket.put=async(key,...rest)=>{if(refuseWorkflowPut&&key==='epg/discovery-workflow.json')return null;if(beforeWorkflowPut&&key==='epg/discovery-workflow.json'){const hook=beforeWorkflowPut;beforeWorkflowPut=null;await hook();}if(throwAfterWorkflowPut&&key==='epg/discovery-workflow.json'){throwAfterWorkflowPut=false;await realPut(key,...rest);throw new Error('write landed but the answer was lost');}if(failEventPuts&&key.startsWith('events/items/'))throw new Error('event put failed');if(failFaultPuts&&key===FAULT_KEY)throw new Error('ledger put failed');return realPut(key,...rest);};
 const resetAll=()=>{warnings.length=0;records.clear();etags.clear();puts.length=0;creates.length=0;failEventPuts=false;failFaultPuts=false;};
 binding.create=async request=>{creates.push(request);return {id:request.id};};
 Object.assign(env,{DISCOVERY_EXECUTOR:'workflow'});
@@ -1202,7 +1202,7 @@ resetAll();
   set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:generation,hopId:'hop-c',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,checked:0,error:null,at:iso});
   set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:generation});
  };
- const fresh=()=>{resetAll();beforeWorkflowPut=null;throwAfterWorkflowPut=false;seed({stage:'complete',remaining:0,reason:null,count:3});settleEmpty();};
+ const fresh=()=>{resetAll();refuseWorkflowPut=false;beforeWorkflowPut=null;throwAfterWorkflowPut=false;seed({stage:'complete',remaining:0,reason:null,count:3});settleEmpty();};
  const stoppedOf=generation=>({started:false,reason:'stopped',programmeRunId:generation});
  const running=generation=>({started:false,reason:'in_progress',programmeRunId:generation});
  // A saved chunk exactly as the Workflow saves it: the real progress patch and the real episode patch inside one swap.
@@ -1414,6 +1414,56 @@ resetAll();
   const {lastStatus,episodeOpen,...stripped}=workflowRecord().report;void lastStatus;void episodeOpen;
   set('epg/discovery-workflow.json',{...workflowRecord(),report:stripped});
   await closed(stoppedOf(GENERATION),5);assert.equal(reports().length,4);assert.equal(workflowRecord().report.lastStatus,'empty');
+ }
+
+ // (l) Review of ADR 0239: a lost compare-and-swap that never landed (three in a row) is the typed unhandled quiet hour, not a state_unreadable notice, and it is visible in the logs;
+ // an uncertain throw is logged too; the hour is handled by the next firing.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  const handledBefore=workflowRecord().report.lastClosedHour;
+  refuseWorkflowPut=true;
+  const lost=await closed(stoppedOf(GENERATION),1);
+  refuseWorkflowPut=false;
+  assert.equal(lost.reason,'idle_unhandled','three lost swaps on a quiet hour');assert.equal(notices().length,0,'no notice for a quiet hour');assert.equal(workflowRecord().report.lastClosedHour,handledBefore,'nothing handled');
+  assert.equal(warnings.some(entry=>entry.event==='discovery_quiet_hour_unhandled'&&entry.reason==='write_conflict'),true,'the unhandled hour is visible in the logs');
+  throwAfterWorkflowPut=true;await closed(stoppedOf(GENERATION),2);
+  assert.equal(warnings.some(entry=>entry.event==='discovery_quiet_hour_unhandled'&&entry.reason==='uncertain'),true);
+  assert.equal((await closed(stoppedOf(GENERATION),3)).reason,'idle_unchanged','the next firing handles it');
+ }
+
+ // (m) A full outbox never loses the start of work. The checkpoint swap persists the start in the reserved slot; a single useful terminal chunk still leaves the episode fact
+ // intact through the hourly close that cannot publish (outbox full); once delivery works the start is delivered and the final empty carries the deltas.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  const filler=Array.from({length:64},(_,index)=>({id:'discovery-hour-filler'+index+'-20261111T00',type:'discovery',kind:'hour',at:hourIso(0),status:'running'}));
+  set('epg/discovery-workflow.json',{...workflowRecord(),outbox:filler});
+  assert.equal(await checkpoint('only',{checked:5,added:2,remaining:0}),true,'the only useful chunk opens the episode even at a full outbox');
+  assert.equal(outbox().length,65,'the start is in the reserved slot');assert.equal(workflowRecord().report.episodeOpen,true);
+  settleEmpty();
+  failEventPuts=true;
+  assert.equal((await closed(stoppedOf(GENERATION),1)).reason,'outbox_full');
+  assert.equal(workflowRecord().report.episodeOpen,true,'the hourly close could not erase the episode fact');assert.equal(workflowRecord().report.added,2,'no delta dropped');
+  failEventPuts=false;
+  assert.equal((await closed(stoppedOf(GENERATION),2)).reason,'outbox_full','this firing delivers the backlog (the existing bounded delivery path)');
+  assert.equal(starts().length,1,'the start was delivered');assert.equal(workflowRecord().report.episodeOpen,true);
+  assert.equal((await closed(stoppedOf(GENERATION),3)).closed,true,'delivery recovered: the final empty is published with the deltas');assert.equal(reports().find(event=>event.at===hourIso(3)).added,2);
+  assert.deepEqual([workflowRecord().report.episodeOpen,workflowRecord().report.lastStatus],[false,'empty']);
+  await checkpoint('again',{checked:1,added:0,remaining:0});assert.equal(outbox().filter(event=>event.kind==='resumed').length,1);
+ }
+
+ // (n) Known work that has not produced a useful chunk (a started chain that stalls, fails or waits) is never quiet: the queue is not proven empty, so the hourly close publishes its
+ // non-empty status. The start event itself waits for the first chunk with real queue movement (the only point inside the exactly-once attribution swap).
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  set('epg/discovery-status.json',{schemaVersion:2,stage:'partial',programmeRunId:GENERATION,hopId:'hop-x',remaining:9,cheapRemaining:0,deferred:0,waitingRetry:0,checked:0,error:null,at:iso});
+  set('epg/resolver-continuation.json',{stage:'paused',reason:'epg_committed',at:iso,hopId:null,remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+  for(const [n,outcome] of [[1,{started:false,reason:'recovery_waiting',programmeRunId:GENERATION}],[2,{started:false,reason:'recovery_exhausted',programmeRunId:GENERATION}]]){
+   const result=await closed(outcome,n);assert.equal(result.closed,true,'owed backlog with no chunk is published');
+  }
+  assert.deepEqual(reports().slice(1).map(event=>event.status),['waiting','failed']);assert.equal(starts().length,0);
  }
 
  // (j) The real Workflow: the first chunk of a chain after an idle period opens the episode and its event is visible BEFORE any hourly close; later chunks and rollovers open no second one.

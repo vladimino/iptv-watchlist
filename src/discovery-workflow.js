@@ -36,6 +36,9 @@ function discoveryWorkflowChunkLimit(){return DISCOVERY_WORKFLOW_CHUNK_LIMIT;}
 const DISCOVERY_REPORT_COUNTERS=['checked','added','reused','screenedOut','touched','tmdbCalls'];
 const DISCOVERY_REPORT_SEEN_LIMIT=16;
 const DISCOVERY_REPORT_OUTBOX_LIMIT=64;
+// One slot above the limit is reserved for the start event of a work episode: it is persisted in the checkpoint swap even when the hourly reports already fill the outbox, so
+// no episode (a single useful terminal chunk included) can lose its start for lack of room. `episodeOpen` allows one open episode, so the bound is the limit plus this slot.
+const DISCOVERY_REPORT_START_RESERVE=1;
 const DISCOVERY_REPORT_CLOSE_ATTEMPTS=3;
 // ADR 0239 (AIR-773): two durable facts of the accumulator, written inside the compare-and-swap that already owns the deltas. `lastStatus` is the status of the last hourly
 // report that was PUBLISHED (it says whether a proven-empty hour would repeat it). `episodeOpen` is the work fact, independent of any report: `true` from the chunk with real
@@ -192,18 +195,21 @@ async function deliverDiscoveryOutbox(env){
  }catch{return {delivered:0,reason:'error'};}
 }
 // A silent hour still delivers what was pending: the outbox of the record and a legacy per-chain tick that was settled and not yet delivered (an open legacy tick is dropped, as before).
+function logDiscoveryQuietHour(hourKey,reason){
+ try{console.warn(JSON.stringify({event:'discovery_quiet_hour_unhandled',hourKey:String(hourKey||'').slice(0,12),reason}));}catch{}
+}
 async function deliverPendingDiscoveryReports(env,record){
  if((Array.isArray(record?.outbox)&&record.outbox.length)||(record?.tick&&typeof record.tick==='object'))await deliverDiscoveryOutbox(env);
 }
 // ADR 0239: the start of a work episode. Pure. Called inside the checkpoint compare-and-swap of a saved chunk, with the accumulator that chunk just produced. A chunk with real queue
 // movement (`usefulProgress`, the same fact the Monitor's progress clock uses) that is newly counted (a replay is not) and finds no open episode opens one: `episodeOpen` becomes
 // `true` and ONE `kind:'resumed'` event joins the durable outbox in that same swap, so the start is attributed exactly once and survives a crash. Neither a started chain, a new
-// generation nor a chunk without movement opens an episode. At a full outbox nothing is opened (the next chunk tries again): no event is dropped to make room. The deltas stay in
+// generation nor a chunk without movement opens an episode. The start uses a reserved slot above the outbox limit, so a full outbox never loses it; nothing is dropped to make room. The deltas stay in
 // the hourly accumulator; this event carries none.
 function discoveryEpisodePatch(record,patch,outcome,pinned,now=Date.now()){
  const before=normalizeDiscoveryReport(record?.report),after=patch.report;
  const outbox=Array.isArray(record?.outbox)?record.outbox:[];
- if(!(after.chunks>before.chunks)||outcome?.summary?.usefulProgress!==true||before.episodeOpen===true||outbox.length>=DISCOVERY_REPORT_OUTBOX_LIMIT)return {patch,started:false};
+ if(!(after.chunks>before.chunks)||outcome?.summary?.usefulProgress!==true||before.episodeOpen===true||outbox.length>=DISCOVERY_REPORT_OUTBOX_LIMIT+DISCOVERY_REPORT_START_RESERVE)return {patch,started:false};
  const at=new Date(now).toISOString(),compact=String(pinned||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||'none';
  const event={id:'discovery-work-'+compact+'-'+at.replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z'),type:'discovery',kind:'resumed',at,generation:compact.slice(0,8),status:'running',remaining:discoveryCount(outcome.summary?.remaining)};
  return {patch:{...patch,report:{...after,episodeOpen:true},outbox:[...outbox,event]},started:true};
@@ -243,10 +249,11 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
     // read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so the next published report reaches back to the last published one. A
     // refusal of this write (a held window, the EPG pause, lost swaps) says nothing: the hour is simply not handled and the next firing decides again, never a notice for a quiet hour.
     if(status==='empty'&&queue.empty===true&&queue.incomplete!==true&&report.episodeOpen!==true&&report.lastStatus==='empty'&&discoveryReportIsZero(report)){
-     // A write that throws may or may not have landed: either way nothing is claimed and nothing is said (a landed one is found closed by the next firing, a lost one is handled again).
+     // A write that throws may or may not have landed: nothing is claimed and no notice is written for a quiet hour, but the outcome is never silent in the logs
+     // (`discovery_quiet_hour_unhandled`, typed). A landed one is found closed by the next firing, a lost one is handled again.
      let handled;try{handled=await writeWorkflowStateSoft(env,{...record,report:{...report,lastClosedHour:hourKey}},state.etag);}catch{handled={saved:false,uncertain:true};}
      if(handled.saved){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unchanged',hourKey,status};}
-     if(handled.windowBusy||handled.priorityBusy||handled.uncertain){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unhandled',hourKey,status};}
+     if(handled.windowBusy||handled.priorityBusy||handled.uncertain){logDiscoveryQuietHour(hourKey,handled.windowBusy?'projector_window':handled.priorityBusy?'epg_priority':'uncertain');await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unhandled',hourKey,status};}
      quietLost=true;continue;
     }
     quietLost=false;
@@ -262,7 +269,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
     if(written.priorityBusy){incompleteReason='epg_priority';break;}
     incompleteReason='write_conflict';
    }
-   if(quietLost&&incompleteReason==='write_conflict'){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unhandled',hourKey,status:'empty'};}
+   if(quietLost){logDiscoveryQuietHour(hourKey,'write_conflict');await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unhandled',hourKey,status:'empty'};}
   }catch{incompleteReason='state_unreadable';}
   if(incompleteReason!=='projector_window'||windowTry>=DISCOVERY_REPORT_WINDOW_TRIES-1)break;
   try{await waitReconcileWindow({window:held?.window},options,Date.now());}catch{}
