@@ -238,14 +238,14 @@ async function retryChanges(ledger,stored,meter){
  const records=Object.entries(stored||{}).map(([filmId,record])=>[filmId,digestOf(record)]).sort(([x],[y])=>x<y?-1:x>y?1:0);
  const known=await ledgerWindow(ledger,'retry','',null,500,meter);
  const byKey=new Map(known.map(item=>[item.key,item.digest]));
- const out=[];
+ const out=[],seen=new Set();
  for(const [filmId,digest] of records){
   const before=byKey.get(filmId)??null;
   if(before===null)out.push({family:'retry_or_hold',key:filmId,filmId,kind:'added',before:null,after:digest});
   else if(before!==digest)out.push({family:'retry_or_hold',key:filmId,filmId,kind:'changed',before,after:digest});
-  byKey.delete(filmId);
+  seen.add(filmId);
  }
- for(const [filmId,digest] of byKey)out.push({family:'retry_or_hold',key:filmId,filmId,kind:'removed',before:digest,after:null});
+ for(const [filmId,digest] of byKey)if(!seen.has(filmId))out.push({family:'retry_or_hold',key:filmId,filmId,kind:'removed',before:digest,after:null});
  return out.sort((x,y)=>x.key<y.key?-1:x.key>y.key?1:0);
 }
 
