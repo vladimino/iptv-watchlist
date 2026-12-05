@@ -258,7 +258,7 @@ function casLostAlways(world){
   const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
 }
 for(const shape of ['transport','cas']){
- // 3f. Near-cap original attempt whose hand-off and stop fail (the full table is spent), then REPLAY_MAX unacknowledged re-invocations of the callback IN THE SAME MEMORY, each of whose single
+ // 3f. Near-cap original attempt whose hand-off fails (the callback returns a TYPED FAILURE: no table is spent inside it), then REPLAY_MAX unacknowledged re-invocations of the callback IN THE SAME MEMORY, each of whose single
  // stop fails with the chain readable, then the rejection of the step reaches the body finalizer. Each re-invocation stays under its booked ceiling, the finalizer under its own, and the whole
  // epoch inside the cap, for calls and statements; the full table is not reopened by the re-invocations or by the finalizer.
  const world=producerWorld();const launched=await launch(world);
@@ -273,6 +273,7 @@ for(const shape of ['transport','cas']){
  assert.equal(steps.marks.length,Fence.REPLAY_MAX+1,'the callback ran once and was re-invoked REPLAY_MAX times');
  const originalSpent=steps.marks[0].spent;
  assert.ok(originalSpent.calls<=cap-(R.calls-(Fence.STOP_TRIES*C.stop+Fence.READBACK_MAX*C.read))&&originalSpent.statements<=cap-(R.statements-(Fence.STOP_TRIES*C.stop+Fence.READBACK_MAX*C.read)),shape+' original '+JSON.stringify(originalSpent));
+ assert.ok(originalSpent.calls>=cap-R.calls-200,shape+' the original callback ran close to its admission edge: '+JSON.stringify(originalSpent));
  for(const mark of steps.marks.slice(1))assert.ok(mark.spent.calls<=C.replay&&mark.spent.statements<=C.replay,shape+' re-invocation '+mark.attempt+' '+JSON.stringify(mark.spent)+' under '+C.replay);
  const finalizer=diff(spendOf(world),steps.marks.endedAt);
  assert.ok(finalizer.calls<=C.replay&&finalizer.statements<=C.replay,shape+' finalizer '+JSON.stringify(finalizer)+' under '+C.replay);
@@ -284,7 +285,7 @@ for(const shape of ['transport','cas']){
 // The original attempt that EXHAUSTS the full table inside its callback (a budget stop at the admission edge whose stop writes fail, the chain readable) and whose acknowledgement is lost, then
 // REPLAY_MAX unacknowledged retries in the same memory and the finalizer; and the same epoch in FRESH memory (each execution replays the cached steps, its callback is unacknowledged too).
 for(const shape of ['transport','cas']){
- const edge=1300;
+ const edge=1300,edgeCap=edge*Fence.CHAIN_HEADROOM;
  const world=producerWorld();const launched=await launch(world);
  if(shape==='transport')failAlways(world,text=>STOPPED.test(text));else casLostAlways(world);
  const steps=abortedSameMemory(world);
@@ -299,7 +300,8 @@ for(const shape of ['transport','cas']){
  const finalizer=diff(spendOf(world),steps.marks.endedAt);
  assert.ok(finalizer.calls<=C.replay&&finalizer.statements<=C.replay,shape+' finalizer after an exhausted table '+JSON.stringify(finalizer)+' under '+C.replay);
  const total=diff(spendOf(world),start);
- assert.ok(total.calls<=edge&&total.statements<=edge,shape+' same memory: the epoch '+JSON.stringify(total)+' within '+edge);
+ assert.ok(total.calls<=edgeCap&&total.statements<=edgeCap,shape+' same memory: the epoch '+JSON.stringify(total)+' within the real cap '+edgeCap);
+ assert.equal(world.created.length,0,'no create: the epoch never handed over');
  // fresh memory
  const fresh=producerWorld();const freshLaunch=await launch(fresh);
  if(shape==='transport')failAlways(fresh,text=>STOPPED.test(text));else casLostAlways(fresh);
@@ -320,7 +322,8 @@ for(const shape of ['transport','cas']){
  }
  for(const spent of per.slice(1))assert.ok(spent.calls<=C.replay&&spent.statements<=C.replay,shape+' fresh execution (callback and finalizer) '+JSON.stringify(spent)+' under '+C.replay);
  const freshTotal=diff(spendOf(fresh),begin);
- assert.ok(freshTotal.calls<=edge&&freshTotal.statements<=edge,shape+' fresh memory: the epoch '+JSON.stringify(freshTotal)+' within '+edge);
+ assert.ok(freshTotal.calls<=edgeCap&&freshTotal.statements<=edgeCap,shape+' fresh memory: the epoch '+JSON.stringify(freshTotal)+' within the real cap '+edgeCap);
+ assert.equal(fresh.created.length,0,'no create');
 }
 {
  // 3g. the ORIGINAL attempt runs to the admission edge; its hand-off fails, the failure path verifies the chain and the full table runs with both stop writes failing. The whole terminal path

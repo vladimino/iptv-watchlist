@@ -11,7 +11,7 @@ const STOPPED=/SET owner_state='stopped'/;
 const chainRow=world=>rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,recovery_class,revision FROM canonical_producer_chain')[0];
 
 // A world whose run stops at its first budget check (no durable progress): the ordinary stop path of the table. `hooks` observe every statement that reaches the database.
-async function stopRun({limitCalls=1300,stopBatch=()=>{},readFail=()=>false,onInvocation=()=>{}}={}){
+async function stopRun({limitCalls=1300,stopBatch=()=>{},readFail=()=>false,readError='read unavailable',onInvocation=()=>{}}={}){
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const log={stopWrites:0,reads:0};
@@ -22,7 +22,7 @@ async function stopRun({limitCalls=1300,stopBatch=()=>{},readFail=()=>false,onIn
    const wrap=stmt=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);
     if(typeof v!=='function')return v;
     if(prop==='bind')return(...args)=>wrap(v.apply(t,args));
-    if(['first','all','raw'].includes(prop)&&isRead(text))return async(...args)=>{if(log.afterStop){log.reads++;if(readFail(log))throw new Error('read unavailable');}return v.apply(t,args);};
+    if(['first','all','raw'].includes(prop)&&isRead(text))return async(...args)=>{if(log.afterStop){log.reads++;if(readFail(log))throw new Error(readError);}return v.apply(t,args);};
     return v.bind(t);}});
    return wrap(d.prepare(text));
   };
@@ -128,6 +128,20 @@ async function racedStop(setSql){
  const out=await racedStop("UPDATE canonical_producer_chain SET owner_state='pending',claim_nonce=NULL,revision=revision+1");
  assert.deepEqual(out.result,{state:'not_owner'},JSON.stringify(out.result));
  assert.equal(out.log.stopWrites,1);
+}
+// Provenance of "no write": `producer_store_missing` is thrown by readChain also AFTER a committed stop, so it is no proof of a refused write. The stop batch commits, its own post-commit
+// read throws `no such table`, the next bounded read succeeds: exactly one stop batch and a certified stop. A persistently unreadable chain stays dormant without a second write.
+{
+ const noTable='no such table: canonical_producer_chain';
+ const out=await stopRun({readFail:log=>log.reads===1,readError:noTable});
+ assert.deepEqual(out.result,{state:'stopped',code:'producer_budget_infeasible'},JSON.stringify(out.result));
+ assert.equal(out.log.stopWrites,1,'exactly one stop batch');
+ assert.ok(out.log.reads>=2,'the bounded readback ran after the failed post-commit read: '+out.log.reads);
+ assert.equal(chainRow(out.world).stopped_by,'producer_budget_infeasible');
+ const persistent=await stopRun({readFail:()=>true,readError:noTable});
+ assert.deepEqual(persistent.result,{state:'dormant',code:'producer_stop_unverified'},JSON.stringify(persistent.result));
+ assert.equal(persistent.log.stopWrites,1,'no second write on persistent unreadability');
+ assert.equal(persistent.log.reads,Fence.READBACK_MAX+1,'the explicit readbacks stay bounded by READBACK_MAX (plus the one post-commit read inside stopChain itself)');
 }
 // authority held after the claim: the route refuses the write; it is not retried, not read back and never reported as a stop
 {

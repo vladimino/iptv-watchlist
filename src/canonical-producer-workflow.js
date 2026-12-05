@@ -17,8 +17,8 @@ import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-st
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
-// Failures of a stop write that prove nothing was written and that a retry cannot cure (see PROVEN_NO_WRITE in canonical-producer-chain.js; a lost CAS is NOT here: it is read back and retried).
-const DEFINITE_REFUSAL=new Set(['film_person_held','film_person_not_open','film_person_unavailable','film_person_fence','producer_store_missing','producer_marker_unreadable']);
+// Failures of a stop write that prove nothing was written and that a retry cannot cure (the route refusals of `writerRoute`, thrown before any batch, and the batch rollbacks that `refuse` maps in `commit`). `producer_store_missing` is deliberately NOT here: `readChain` also throws it AFTER a committed stop, so by code alone it is not proof of no write. A lost CAS is not here either: it is read back and retried.
+const DEFINITE_REFUSAL=new Set(['film_person_held','film_person_not_open','film_person_unavailable','film_person_fence','producer_marker_unreadable']);
 // AIR-572 delivery hold: a static guard in code. While true, neither Producer entrypoint performs any I/O: the hourly
 // `reconcileProducerChain` reads nothing, writes nothing and creates no Workflow instance, and an already existing instance entering
 // `runProducerWorkflow` returns before its nonce, claim or any D1 access. It depends on no secret, env, D1 state or Cloudflare setting.
