@@ -274,9 +274,9 @@ flowchart TD
     class holders future
 ```
 
-## Proposed D1-native target (ADR 0245, Proposed, not delivered)
+## Accepted D1-native target (ADR 0245, Accepted, not delivered)
 
-[ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) is **Proposed** and binds nothing until it is Accepted. Everything above this section is the current contract. The two diagrams below separate **current** (traced at `main` `2c5a063`, [trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)) from **target** (proposed). Neither is a production-state claim.
+[ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) is **Accepted** (2026-12-05) as design only: the runtime is unchanged until its cards deliver it. Everything above this section is the current contract. The two diagrams below separate **current** (traced at `main` `2c5a063`, [trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)) from **target** (proposed). Neither is a production-state claim.
 
 **Current.** The queue is one JSON document rebuilt from the whole catalog, programme and view index and rewritten whole; selection reads it whole; model input comes from the EPG programme copy or the admission payload; predictions are owned by a legacy storage key and their bodies are verified in R2 on every save.
 

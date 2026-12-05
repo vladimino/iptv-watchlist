@@ -1,11 +1,11 @@
 # ADR 0245: D1-native Predictions: one current prediction per `film.id`, evidence-based reconciliation of historical holders, computed bounded selection, canonical model input, and retirement of the queue document and R2 operational dependency
 
-**Status:** Proposed  
-**Original decision date:** not decided. The Product Owner approved the concept direction (C3 + C3a, P2, Q1, F1, R2, M2) on 2026-12-05; that is direction approval, not acceptance of this record.  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `dd6148e`, including the choices C3/C3a, P2 with U1, Q1, F1, R2, M2 and B1)  
 **Recorded at:** 2026-12-05, from `main` `f8ae1ad` (the actual-state trace was taken at `2c5a063`; no Predictions path changed between them)  
-**Approval source:** not documented for this record (Proposed). Remaining product choices (U1, B1, not an ADR disposition): [consolidated Product Owner decision on D-U and D-B, PR #1265, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1265#issuecomment-7443407979). Direction approval: [final owner concept direction and consolidated handoff, AIR-768, 5 December 2026](https://trello.com/c/rYrPyzwa#comment-6b144da55362a6ca89c343f5); [partial direction](https://trello.com/c/rYrPyzwa#comment-6b144b7648f1e4640320cfd3); [coordinator re-review v2](https://trello.com/c/rYrPyzwa#comment-6b140362ab87999ea41ebb8c)  
+**Approval source:** [final Product Owner decision, ADR 0245, A: Accepted, 2026-12-05](https://github.com/vladimino/iptv-watchlist/pull/1265#issuecomment-7443458660), on the [final design verification PASS at `dd6148e`](https://github.com/vladimino/iptv-watchlist/pull/1265#pullrequestreview-6205282362). Earlier direction: [final owner concept direction and consolidated handoff, AIR-768](https://trello.com/c/rYrPyzwa#comment-6b144da55362a6ca89c343f5); [partial direction](https://trello.com/c/rYrPyzwa#comment-6b144b7648f1e4640320cfd3); [coordinator re-review v2](https://trello.com/c/rYrPyzwa#comment-6b140362ab87999ea41ebb8c); [remaining choices U1 and B1](https://github.com/vladimino/iptv-watchlist/pull/1265#issuecomment-7443407979)  
 **Related work:** [AIR-768](https://trello.com/c/rYrPyzwa) (this record), [AIR-748](https://trello.com/c/awpxoPlJ) (held; OOM fix and implementation of selection, refresh, submit, recovery and diagnostics against this contract), [AIR-712](https://trello.com/c/pL31RhTn) (superseded architecture part; its evidence is kept), [AIR-775](https://trello.com/c/JrqUlFXd) (identity), [AIR-769](https://trello.com/c/z96Skw6c) (enrichment), [AIR-654](https://trello.com/c/ikRazN31) (rollback context [AIR-649](https://trello.com/c/AmxRHJOS)); input: [ADR 0237](0237-d1-native-target-architecture.md) (Accepted) and the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md); trace: [AIR-768 actual-state trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)  
-**Supersedes:** None as a whole. It proposes explicit amendments and supersessions in part (decision 13). None takes effect until this record is Accepted and the registry is updated.  
+**Supersedes:** None as a whole. It amends, clarifies and supersedes in part the clauses listed in decision 13; each affected record carries an `Amended by ADR 0245` cross-reference. Effective on Acceptance; the runtime described is unchanged until its cards deliver it.  
 **Superseded by:** None
 
 ## Context
@@ -24,7 +24,7 @@
 
 ## Decision
 
-This record proposes one Predictions domain contract. The current and target diagrams are in the [prediction pipeline page](../architecture/prediction-pipeline.md#proposed-d1-native-target-adr-0245-proposed-not-delivered). It is a design. Nothing here is delivered, deployed, applied or activated, and it grants no production operation (see Recovery and migration boundary).
+This record fixes one Predictions domain contract (accepted design; the runtime is unchanged until its cards deliver it). The current and target diagrams are in the [prediction pipeline page](../architecture/prediction-pipeline.md#proposed-d1-native-target-adr-0245-proposed-not-delivered). It is a design. Nothing here is delivered, deployed, applied or activated, and it grants no production operation (see Recovery and migration boundary).
 
 ### 1. Ownership and typed states
 
@@ -230,7 +230,7 @@ A deferred-start receipt (`enrichment/batch-start/` attempt and outcome) is cont
 | Deferred-start receipts and the ADR 0193 start | After the registry check described in decision 10 |
 | Historical holder keys as an ordinary key | Reconciliation complete and parity proven; keys remain only as lineage |
 
-### 13. Clause dispositions (proposed; effective only on Acceptance)
+### 13. Clause dispositions (effective on Acceptance; the runtime changes only as its cards deliver)
 
 | Record and clause | Disposition |
 | --- | --- |
@@ -356,7 +356,7 @@ Each node is its own card with real prerequisites; none is registered or started
 - One mechanism replaces the queue document, its seven writers and its readers; selection is computed from indexed facts and bounded by memory and indexed access, with no artificial scan or statement ceiling, which removes the decode cost behind the AIR-748 incident class rather than tuning it.
 - Cost: a new relational model, a reconciliation with a comparator, a cutover and a long retirement list. Risk: the comparator quality on legacy versions without evidence (many will be `incomparable`, so C3a will regenerate those Films one by one); the owner-approved U1 ranking of an `unknown` watched state (never an inferred false); the legacy interval between a generation and the baseline that no authoritative evidence records (B1); the unmeasured profile body size. Each is stated, tested or gated above.
 - The composition rules change visible behavior: Cold work is no longer starved by backed-off Hot work, recovery and migration can use otherwise empty slots, and the priority order changes from ADR 0035 section 6 to P2.
-- Clauses of ADR 0015, 0035, 0078, 0132, 0154, 0197, 0201, 0216, 0229 and the 0193 start are amended or superseded in part only on Acceptance.
+- Clauses of ADR 0015, 0035, 0078, 0132, 0154, 0197, 0201, 0216, 0229 and the 0193 start are amended or superseded in part by this Accepted record; the runtime changes only as its cards deliver it.
 
 ## Recovery and migration boundary
 

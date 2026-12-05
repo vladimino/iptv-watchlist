@@ -7,6 +7,7 @@
 **Related work:** [AIR-771](https://trello.com/c/JfHNRgxJ); approved audit input: [AIR-749 revision 5](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (accepted by the Product Owner, option A, 5 December 2026, [decision](https://github.com/vladimino/iptv-watchlist/pull/1235#issuecomment-7434088654), merged at `02515ef`); informationally related, not prerequisites: [AIR-749](https://trello.com/c/CUd1OuQ0) (actual-state audit), [AIR-768](https://trello.com/c/rYrPyzwa) and [AIR-769](https://trello.com/c/z96Skw6c) (frozen domain successors), [AIR-770](https://trello.com/c/Ev1PUval) (held migration chain), [AIR-748](https://trello.com/c/awpxoPlJ), [AIR-747](https://trello.com/c/KJoj97xA)  
 **Supersedes:** None. It amends no Accepted record; clause dispositions below are proposals that take effect only through the explicit amendments of decision 9.  
 **Superseded by:** None
+**Clarified by ADR 0245:** Clarified in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): decision 6 clarified: retry exhaustion is lifted by the existing owner recovery, never reset automatically on a rebuild, an EPG generation or a refresh.  
 
 ## Context
 

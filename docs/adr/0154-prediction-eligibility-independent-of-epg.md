@@ -6,6 +6,7 @@
 **Related work:** [AIR-511](https://trello.com/c/dPPtSZdp), [ADR 0113](0113-prediction-runner-advances-persisted-queue.md), [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md)  
 **Supersedes:** The clause of [ADR 0113](0113-prediction-runner-advances-persisted-queue.md) decision 1 that treats a different programme run as an advance-gate failure (`programme_changed`)  
 **Superseded by:** None
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): decisions 1 and 5 (membership is priority only, from the indexed Watchlist projection); decisions 3 and 4 retained in meaning.  
 
 ## Context
 
