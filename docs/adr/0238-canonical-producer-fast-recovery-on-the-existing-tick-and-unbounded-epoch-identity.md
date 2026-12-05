@@ -1,9 +1,9 @@
 # ADR 0238: The Canonical Producer recovers on the existing two-minute tick with a progress-accounted backoff, and `owner_epoch` is a fencing identity, not a lifetime admission budget
 
-**Status:** Proposed  
-**Original decision date:** concept direction C of 2026-12-04 (Concept Review, not this ADR); final decision pending  
-**Recorded at:** 2026-12-05 (revised after the independent design review of PR 1240, HOLD on `11778e0`)  
-**Approval source:** not documented (the final ADR-specific Product Owner decision is still required by the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate)). Concept direction only: [owner direction C, relayed on the card](https://trello.com/c/zUDQ3UiI#comment-6b12aaa4047bccb9f58eff45), which is not ADR acceptance and not a production authorization.  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (option A, Accepted; concept direction C of 2026-12-04 preceded it)  
+**Recorded at:** 2026-12-05 (accepted after the independent design review of PR 1240)  
+**Approval source:** [ADR owner decision A (Accepted), 2026-12-05, recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1240#issuecomment-7434959247) for reviewed HEAD `0e7c737` after the [independent design PASS](https://github.com/vladimino/iptv-watchlist/pull/1240#pullrequestreview-6201688979). Acceptance authorizes implementation, tests, documentation and routine delivery of this scope; it does not authorize applying the migration or any production operation.  
 **Related work:** [AIR-772](https://trello.com/c/zUDQ3UiI) (stage 1); [AIR-731](https://trello.com/c/ALaWY1di) (Done; evidence scope); [RCA of the g524 timeout/replay](../evidence/orchestration/air-731-producer-g524-timeout-replay-rca-2026-12-04.md) (cited as RCA §n); [Concept Brief v2](https://trello.com/c/zUDQ3UiI#comment-6b129e159d8a199f15cc8bff) and the [independent challenge](https://trello.com/c/zUDQ3UiI#comment-6b12a9badbccff11625747d1) on the card; [PR 1240](https://github.com/vladimino/iptv-watchlist/pull/1240)  
 **Supersedes:** None (amends the recovery clauses of [ADR 0141](0141-producer-workflow-chain-protocol.md) T-2/T-3, D3R.3/D3R.5 and D5, the Discovery-only scope of [ADR 0174](0174-discovery-only-fast-recovery-cron.md), the eligibility rule of [ADR 0208](0208-producer-outcome-events-delivery-store.md) decision 3, and the shared-counter wording of [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md); see Decision 10)  
 **Superseded by:** None
@@ -262,7 +262,7 @@ flowchart TD
 
 ## Evidence
 
-- **Original decision:** concept direction only (linked above); the final ADR decision is pending.
+- **Original decision:** option A, Accepted, 2026-12-05 ([owner decision](https://github.com/vladimino/iptv-watchlist/pull/1240#issuecomment-7434959247)); concept direction C preceded it.
 - **Implementation:** none; stage 1 is design only.
 - **Dated verification:** offline code read of `main` `02515ef` on 2026-12-05 (no production read, run, schedule or flag change). Cost figures are derived ceilings from `CHAIN_COST`, `CHAIN_SUBREQUEST_LIMIT`, `CHAIN_HEADROOM`, the lease constants and 720 ticks a day; none is a measured service level.
 - **Uncertainty:** the cause of the g524 `film_person_unavailable` and of the 600 s overrun (INCONCLUSIVE); the real renewal gap and phase durations (RCA §5); cron jitter; the physical statement cost of the run-row sub-select inside the CAS; the Retry-After sources of the typed errors; the physical statement count of the published reader; the shared-invocation margin.
