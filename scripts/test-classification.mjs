@@ -477,6 +477,9 @@ export const FILES={
  "event-record-reader.mjs": {
   "suite": "core"
  },
+ "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
  "on-hold-migration-queue.mjs": {
   "suite": "core"
  },
@@ -626,6 +629,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-work.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d0-boundary.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {
@@ -1461,6 +1467,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-state.mjs": {
   "suite": "core"
  },
  "identity-evidence-fence-paths.mjs": {
