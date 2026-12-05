@@ -548,7 +548,11 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const handOver=async(scoped,reason)=>{
   const hand=await handoffChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),nowMs:Date.now()});
   if(hand.state==='handed_off'){
-   await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
+   // ADR 0238 2.5 (slice 1, result reporting only): the create result is no longer ignored. `handoff` means a verified create or attach; otherwise the honest result is
+   // `handoff_unverified` and the chain stays `pending` at the successor epoch for the lease and the hourly takeover. No new read and no retry series is added here (the bounded
+   // same-id ensure path is delivered with the reserved end path in a later slice).
+   const created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
+   if(!created.ok){producerEventLog({event:'canonical_producer_handoff_unverified',epoch:hand.epoch,reason:created.reason==='workflow_unavailable'?'workflow_unavailable':'create_uncertain'});return {state:'handoff_unverified',epoch:hand.epoch,...(reason?{reason}:{})};}
    return {state:'handoff',epoch:hand.epoch,...(reason?{reason}:{})};
   }
   if(hand.state==='stopped'){
