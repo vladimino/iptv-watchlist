@@ -1,10 +1,10 @@
 # AIR-725: inert receipt measurement schema and offline proof (ADR 0244 node D1), 5 Dec 2026
 
-Offline evidence for [AIR-725](https://trello.com/c/0ifXMIaN), node D1 of [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) (Accepted). **No production read and no production write.** Nothing here is a GO, an apply or an activation: apply is node D2 ([AIR-726](https://trello.com/c/vohj09bc)), the writer is node D3 and the gate stays `off` until node D4. Contract: [D1 schema contract](../../reference/data/d1-schema.md#receipt-effect-measurement-schema-v61-adr-0244-part-t-accepted-not-applied); exact apply plan: [runbook](../../runbooks/receipt-effect-measurement-apply.md).
+Offline evidence for [AIR-725](https://trello.com/c/0ifXMIaN), node D1 of [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) (Accepted). **No production read and no production write.** Nothing here is a GO, an apply or an activation: apply is node D2 ([AIR-726](https://trello.com/c/vohj09bc)), the writer is node D3 and the gate stays `off` until node D4. Contract: [D1 schema contract](../../reference/data/d1-schema.md#receipt-effect-measurement-schema-v62-adr-0244-part-t-accepted-not-applied); exact apply plan: [runbook](../../runbooks/receipt-effect-measurement-apply.md).
 
 ## Delivered
 
-- `migrations/0061_receipt_effect_measurement.sql`: SHA-256 `5b27845f65fb9640c00340d0d575385bd35c7bea1fea2841a81599977a0cd6a5`, Git blob `dab63ae639a9c43892456d935d606f559e09ca1a`, 36 statements. 23 nullable `measure_*` columns, the request-id witness on `canonical_revision`, the reversible `measure_gate` and its revision on the control row, two partial attribution indexes, four new triggers; no new table, no row written, no backfill.
+- `migrations/0062_receipt_effect_measurement.sql`: SHA-256 `b72a779a36343d77dc8651e705dfc66c90e281524566d1ba51250ed37227bf0a`, Git blob `9868d2901d6178ee40578c7290ed2be6c3772cd8`, 36 statements. 23 nullable `measure_*` columns, the request-id witness on `canonical_revision`, the reversible `measure_gate` and its revision on the control row, two partial attribution indexes, four new triggers; no new table, no row written, no backfill.
 - `src/canonical-mutations.js`: `witnessBump` and an optional measurement in `appliedTail`; the plain `BUMP` and the default applied statement are byte-identical.
 - `src/canonical-receipts.js`: an opt-in `settle` that writes the `settled` columns, and the `pending -> unknown -> applied` separator for scoped receipts; behaviour for unscoped receipts and for callers that do not pass `settle` is unchanged.
 - `src/canonical-receipt-measure.js`: the dormant vocabulary (scope, columns, counter vector, capability probe). The Worker does not call it before D3, though `build.mjs` registers it so a later import cannot silently miss the bundle.
@@ -33,7 +33,7 @@ Offline evidence for [AIR-725](https://trello.com/c/0ifXMIaN), node D1 of [ADR 0
 
 ## Limits
 
-- Wiring the witness BUMP and the measured tail into the real writers is node D3 and needs migration 0061 applied; D1 proves the statements, the database rules and that unscoped writers are untouched.
+- Wiring the witness BUMP and the measured tail into the real writers is node D3 and needs migration 0062 applied; D1 proves the statements, the database rules and that unscoped writers are untouched.
 - Writing `settled` from reconcile is available behind the `settle` option; D3 turns it on. No evidence producer was added (D0 F1).
 - The migration number is the next free one at implementation. Another migration (for example the Person enrichment schema of an open PR, or the D5a migration) may land first; the file is then renumbered and re-pinned before merge and the pins above are recomputed.
 - No D1 or R2 production state was read, so no claim is made about the present schema version or flag state.

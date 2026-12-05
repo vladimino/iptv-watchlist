@@ -1,4 +1,4 @@
-// AIR-725 (ADR 0244 node D1): the OFFLINE proof of migration 0061 (receipt effect measurement, request-id witness, reversible gate) on the REAL migration chain, on the sqlite3-CLI D1 stand-in.
+// AIR-725 (ADR 0244 node D1): the OFFLINE proof of migration 0062 (receipt effect measurement, request-id witness, reversible gate) on the REAL migration chain, on the sqlite3-CLI D1 stand-in.
 // No Worker, R2, D1 or Cloudflare access, no number reserved, nothing applied. It carries the eleven mandatory tests of docs/evidence/catalog-enrichment/film-enrichment-d0-inventory-2026-12-05.md section 4.3
 // (numbers in the comments below), plus: historical rows are preserved, a wrong or repeated predecessor is refused, unknown (NULL) is never zero, scoped exclusions, immutability, and the cost evidence (statements, rows written,
 // index use). The tests assert SEMANTICS (the database refuses or accepts the exact statement); they pin neither the migration number nor the count of unrelated objects.
@@ -19,7 +19,7 @@ const M=await load('canonical-receipt-measure.js');
 const {emptyCounts}=await load('film-metadata-provenance.js');
 const {receiptedWrite,reconcileReceipts,defineOperation,digestOf}=R;
 
-const FILE='0061_receipt_effect_measurement.sql';
+const FILE='0062_receipt_effect_measurement.sql';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-d1-measure-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
@@ -143,7 +143,7 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  assert.deepEqual(rows(file,'SELECT last_request_id,last_request_revision FROM canonical_revision')[0],{last_request_id:null,last_request_revision:null});
  assert.deepEqual(rows(file,'SELECT id,mode,revision,updated_at,updated_by FROM film_metadata_provenance_control'),oldControl);
  assert.deepEqual(control(file),{mode:'off',revision:1,gate:'off',gateRevision:1});
- assert.equal(Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),61);
+ assert.equal(Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),62);
  // an old-code writer (no measurement, plain BUMP, the unchanged applied tail) works on the migrated schema with the gate off (test 10, compatibility)
  pendingRow(file,'old-code',{id:'film:tmdb:3'});
  const done=await commit(file,{id:'film:tmdb:3',requestId:'old-code',bump:'plain',tail:'old'});
@@ -621,7 +621,7 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  }
  // a held filename or a schema version does not select the branch: the capability reads columns only
  const source=fs.readFileSync('src/canonical-receipt-measure.js','utf8');
- assert.doesNotMatch(source.split('\n').filter(line=>!/^\s*\/\//.test(line)).join('\n'),/schema_contract|on-hold|0061_/,'no version or filename check selects the attributed branch');
+ assert.doesNotMatch(source.split('\n').filter(line=>!/^\s*\/\//.test(line)).join('\n'),/schema_contract|on-hold|006[0-9]_/,'no version or filename check selects the attributed branch');
 }
 
 // ---------------------------------------------------------------------------------------------------------------- Cost, statement and index evidence (recorded in docs/evidence/catalog-enrichment/film-enrichment-d1-measurement-2026-12-05.md; estimates, not thresholds)
