@@ -1257,6 +1257,9 @@ export const FILES={
  "film-search.mjs": {
   "suite": "core"
  },
+ "film-search-reader.mjs": {
+  "suite": "core"
+ },
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
