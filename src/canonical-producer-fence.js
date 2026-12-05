@@ -130,11 +130,12 @@ export const CHAIN_COST={
 };
 // ADR 0238 2.3 counts. `PRODUCER_STEP_RETRY_LIMIT` is the platform step retry limit of the `work` step and is configured explicitly in the generated entrypoint (build.mjs; a test
 // pins the two together): each re-entry is booked at its own ceiling although its meter is lost. `STOP_TRIES` and `READBACK_MAX` are the bounded counts of the stop-with-readback
-// table (2.4, a later slice): today a stop is one fenced attempt and its result row is the only readback, so READBACK_MAX is 0 until 2.4 raises it; the formula already carries it.
+// table (2.4): a stop is at most STOP_TRIES fenced writes (the first and one retry at the read revision) and the whole stop path performs at most READBACK_MAX chain reads (one after
+// each write and the bounded re-reads of an unreadable answer, which never write).
 export const PRODUCER_STEP_RETRY_LIMIT=5;
 export const REPLAY_MAX=PRODUCER_STEP_RETRY_LIMIT;
-export const STOP_TRIES=1;
-export const READBACK_MAX=0;
+export const STOP_TRIES=2;
+export const READBACK_MAX=4;
 export const CREATE_TRIES=CHAIN_CREATE_ATTEMPTS;
 // R_end = entry + REPLAY_MAX x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
 export function endReserve(){

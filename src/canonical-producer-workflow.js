@@ -2,12 +2,12 @@
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
-import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness} from './canonical-producer-driver.js';
+import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError} from './canonical-producer-driver.js';
 import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,
- snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,
+ snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,recoveryClassOf,STOP_TRIES,READBACK_MAX,
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,
@@ -507,8 +507,30 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // the fenced write, its classification) can be measured on ONE meter with a consistent baseline. `observe` is absent in production.
  let endMarked=false;
  const markEnd=()=>{if(endMarked)return;endMarked=true;if(typeof observe==='function')observe('end_path',null,{calls:instance.calls,statements:instance.statements});};
- const endStop=(...args)=>{markEnd();return stopChain(...args);};
  const endHand=(...args)=>{markEnd();return handoffChain(...args);};
+ // ADR 0238 2.4: a stop is followed by a readback of the chain and takes ONE table. `stopped` for this epoch (also when the reply of the write was lost) is durable; `active` with this
+ // epoch and nonce means the stop did not commit and is retried ONCE at the read revision (at most STOP_TRIES writes); another epoch or state is not our chain any more and the
+ // instance ends quietly; an unreadable answer is re-read (the whole path performs at most READBACK_MAX reads) and NEVER written, then the instance ends quietly and the lease
+ // falls to the takeover. The result is the honest one: `stopped` only for a durable stop, `not_owner` for another epoch or state, `dormant` / `producer_stop_unverified` otherwise.
+ const stopWithReadback=async(scoped,stoppedBy)=>{
+  markEnd();
+  let reads=0;
+  const read=async()=>{if(reads>=READBACK_MAX)return undefined;reads++;try{return await readChain(scoped,P);}catch{return undefined;}};
+  for(let attempt=0;attempt<STOP_TRIES;attempt++){
+   let wrote=null;
+   try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}catch{}
+   // A write that answered `stopped` already returns the chain read after its commit: that IS the readback (inside the stop ceiling). Any other answer (a skipped write, a thrown
+   // error with a possibly lost reply) is read back here, and an unreadable answer is re-read within the bound.
+   let row=wrote?.state==='stopped'?(wrote.chain??null):await read();
+   while(row===undefined&&reads<READBACK_MAX)row=await read();
+   if(row===undefined)return {state:'dormant',code:'producer_stop_unverified'};
+   if(!row||row.owner_epoch!==epoch)return {state:'not_owner'};
+   if(row.owner_state==='stopped')return {state:'stopped',code:typeof row.stopped_by==='string'&&row.stopped_by?row.stopped_by:stoppedBy};
+   if(row.owner_state==='active'&&row.claim_nonce===nonce){fence.revision=Number(row.revision);fence.inputGeneration=Number(row.input_generation);continue;}
+   return {state:'not_owner'};
+  }
+  return {state:'dormant',code:'producer_stop_unverified'};
+ };
  const totals={calls:0,statements:0,invocations:0,maxCalls:0,maxStatements:0,admitted:0,progressed:false};
  const admit=(op,detail)=>{
   const cost=op==='receipt'?operationCost('receipt')*Math.max(1,Number(detail?.count)||1):operationCost(op,detail);
@@ -535,8 +557,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active'};
  if(outcomes==='producer_outcome_schema_unreadable')return {state:'error',code:outcomes};
  if(outcomes!=='active'&&outcomes!=='absent'){
-  await endStop({...ienv,producerFence:fence},{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_outcome_schema_invalid'}).catch(()=>{});
-  return {state:'stopped',code:'producer_outcome_schema_invalid'};
+  return stopWithReadback({...ienv,producerFence:fence},'producer_outcome_schema_invalid');
  }
  let rebases=0;
  let attemptDeadline=Infinity;
@@ -551,8 +572,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const row=await readChain(scoped,P);
   if(!row||row.owner_epoch!==epoch||row.claim_nonce!==nonce||row.owner_state!=='active')return {state:'not_owner',replayed:true};
   fence.revision=Number(row.revision);fence.inputGeneration=Number(row.input_generation);
-  await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_work_replayed'});
-  return {state:'stopped',code:'producer_work_replayed'};
+  return stopWithReadback(scoped,'producer_work_replayed');
  };
  const enter=async()=>{
   const scoped={...ienv,producerFence:fence};
@@ -579,8 +599,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    return {state:'handoff',epoch:hand.epoch,...(reason?{reason}:{})};
   }
   if(hand.state==='stopped'){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:hand.code});
-   return {state:'stopped',code:hand.code};
+   return stopWithReadback(scoped,hand.code);
   }
   return {state:'dormant'};
  };
@@ -591,10 +610,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const timeOk=()=>timeLeft()>=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
  const yieldTime=async scoped=>{
   if(!totals.progressed){
-   const stopped=await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'}).catch(()=>null);
-   const row=stopped?.chain;
-   if(stopped?.state!=='stopped'||!row||row.owner_state!=='stopped'||row.owner_epoch!==epoch||row.stopped_by!=='producer_timeout')return {state:'dormant',code:'producer_stop_unverified'};
-   return {state:'stopped',code:'producer_timeout'};
+   return stopWithReadback(scoped,'producer_timeout');
   }
   return handOver(scoped,'deadline');
  };
@@ -602,8 +618,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   // A budget answer given after the time boundary is a time stop, never a false `producer_budget_infeasible`.
   if(!timeOk())return yieldTime(scoped);
   if(!totals.progressed){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_budget_infeasible'});
-   return {state:'stopped',code:'producer_budget_infeasible'};
+   return stopWithReadback(scoped,'producer_budget_infeasible');
   }
   return handOver(scoped,'budget');
  };
@@ -618,7 +633,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const snap=await acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{});
   if(!snap.ok){
    if(snap.code==='producer_input_superseded'||snap.code==='producer_generation_superseded'){
-    if(rebases>=CHAIN_REBASE_CAP){await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_input_unstable'});return {state:'stopped',code:'producer_input_unstable'};}
+    if(rebases>=CHAIN_REBASE_CAP)return stopWithReadback(scoped,'producer_input_unstable');
     published=await readPublished(ienv);
     if(!timeOk())return yieldTime(scoped);
     const rebased=await rebaseChain(ienv,{fence,revision:fence.revision,generation:Number(published.generation),at:new Date().toISOString()});
@@ -626,8 +641,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
     return {state:'stopped',code:'producer_input_superseded'};
    }
    // A named identity refusal stops the chain on the record (visible to the monitor) instead of leaving a lease to expire.
-   if(typeof snap.code==='string'&&snap.code.startsWith('producer_identity_'))await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:snap.code}).catch(()=>{});
-   return {state:'stopped',code:snap.code,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})};
+   const stopped=typeof snap.code==='string'&&snap.code.startsWith('producer_identity_')?await stopWithReadback(scoped,snap.code):{state:'stopped',code:snap.code};
+   return stopped.state==='stopped'?{...stopped,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})}:stopped;
   }
   fence.inputGeneration=snap.generation;
   if(!timeOk())return yieldTime(scoped);
@@ -653,8 +668,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,timeOk);}
   catch(error){
    const code=error?.code||'receipt_state_conflict';
-   await endStop(scoped,{fence,revision:fence.revision,at,stoppedBy:code}).catch(()=>{});
-   return {state:'stopped',code};
+   return stopWithReadback(scoped,code);
   }
   if(drained?.yield===true){totals.invocations++;return drained.deadline===true?yieldTime(scoped):yieldBudget(scoped);}
   if(!timeOk())return yieldTime(scoped);
@@ -678,30 +692,34 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    try{await completeChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString()});}
    catch(error){
     const code=error?.code||'producer_not_owner';
-    await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:code}).catch(()=>{});
-    return {state:'stopped',code,pass};
+    return {...(await stopWithReadback(scoped,code)),pass};
    }
    return {state:'complete',pass};
   }
   if(pass.state==='complete')return {state:'complete',pass};
   if(pass.state==='skipped')return {state:'dormant',pass};
   if(pass.state==='stopped'||pass.state==='error'){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:pass.code||'unclassified'}).catch(()=>{});
-   return {state:'stopped',code:pass.code,pass};
+   return {...(await stopWithReadback(scoped,pass.code||'unclassified')),pass};
   }
   // Any resumable partial answer given after the time boundary (a deadline, a sweep that timed out, a budget refusal that raced it) is a time stop, checked BEFORE the budget fallback.
   if(pass.state==='partial'&&!timeOk())return yieldTime(scoped);
   if(pass.state==='partial'&&(pass.reason==='budget'||pass.detail==='budget'))return yieldBudget(scoped);
   const decision=successorDecision({spentCalls:instance.calls,spentStatements:instance.statements,estimateCalls:totals.maxCalls||CHAIN_FLOOR_D1_CALLS,estimateStatements:totals.maxStatements||CHAIN_FLOOR_D1_STATEMENTS,...(Number.isFinite(limitCalls)?{limitCalls}:{})});
   if(decision.reason==='producer_budget_infeasible'){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_budget_infeasible'});
-   return {state:'stopped',code:'producer_budget_infeasible'};
+   return stopWithReadback(scoped,'producer_budget_infeasible');
   }
   if(!decision.continue)return handOver(scoped);
   return work();
  };
  // The attempt clock starts at the entry of the platform callback, before the entry read, not after it.
- const result=await doStep('work',async()=>{attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;return (await enter())||work();});
+ // ADR 0238 2.4: the work step is wrapped so that a thrown error reaches the instance body and takes the stop-with-readback table instead of failing the step into a platform replay.
+ // The recorded cause is the classified code of the error when it is a known, recoverable-class code; anything else keeps today's effective outcome (a transient stop).
+ const failedWork=async error=>{
+  const code=classifyProducerError(error).code;
+  const stoppedBy=code!=='unclassified'&&recoveryClassOf(code)!=='fail_closed'?code:'film_person_unavailable';
+  return stopWithReadback({...ienv,producerFence:fence},stoppedBy);
+ };
+ const result=await doStep('work',async()=>{attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return failedWork(error);}});
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
  return result;
 }
