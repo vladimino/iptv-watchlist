@@ -513,8 +513,10 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
  // explicit result takes this path: every other non-applied atomic result is still `atomic_mark_missing`, and a release that cannot be confirmed by the readback is `release_unconfirmed` (unknown, needs review), never a clean abandon.
  if(atomic&&result&&result.released===true&&typeof result.errorClass==='string'){
   let back=null;
-  try{await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'abandoned',errorClass:result.errorClass},clock());back=await readReceipt(env,row.requestId);}catch{/* confirmed below by readback only */}
-  if(back?.state==='abandoned'&&back.errorClass===result.errorClass)return {ran:true,state:'abandoned',released:true,errorClass:result.errorClass,result,receipt:back};
+  // The transition and its readback are SEPARATE attempts: a committed transition whose reply is lost still reads back as released, and only an unavailable readback is unknown.
+  try{await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'abandoned',errorClass:result.errorClass},clock());}catch{/* the reply may be lost after a commit: the readback decides */}
+  try{back=await readReceipt(env,row.requestId);}catch{/* unconfirmed below */}
+  if(back?.state==='abandoned'&&back.errorClass===result.errorClass&&back.attempts===attempt)return {ran:true,state:'abandoned',released:true,errorClass:result.errorClass,result,receipt:back};
   return {ran:true,state:'unknown',result,needsReview:true,errorClass:'release_unconfirmed'};
  }
  if(atomic){

@@ -34,8 +34,8 @@ import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
 import {hasLidAdmissionTable} from './film-admission.js';
-import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape,pairHasEligibleProof} from './identity-evidence.js';
-import {claimLedgerGuard,readClaimLedgerVeto} from './claim-ledger-veto.js';
+import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
+import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerEligibleProof,readClaimLedgerVeto} from './claim-ledger-veto.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
 export const UNIFIED_ADMISSION_SOURCE='unified_admission';
@@ -202,8 +202,10 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null,evidence=null}={})
  const heldLid=owner?(heldRows.find(row=>row.scheme==='letterboxd'&&own(row))?.value??null):null;
  // COMPLETE is claims, admission row AND the evidence of the relation: an eligible in-force proof stands for the pair and, when a fresh check is being admitted, that check's exact proposition is recorded. An owned Film with the
  // claims but without that evidence is an evidence-only attach, never present (the ledger veto returning null is the absence of a refusal, not proof).
- const proved=l?await pairHasEligibleProof(env,{lid:l,tmdb:t}):true;
+ const proved=l?await readClaimLedgerEligibleProof(db,{lid:l,tmdb:t}):true;
  const recorded=l&&evidence?await evidencePropositionRecorded(env,evidence):true;
+ // A fresh check whose exact proposition is already stored but whose proof is NOT in force (a scoped withdrawal of the only proof, not itself withdrawn) cannot be re-established by replaying the same key: typed refusal, no write, no receipt burned.
+ if(l&&evidence&&recorded&&!proved)return outcomeOf('refused',base,{reason:'evidence_not_in_force',id});
  const complete=!add.length&&!!owner&&(!l||(!!admission&&proved&&recorded));
  return outcomeOf(complete?'present':owner?'attach':'mint',base,{id,exists,revision,holders,chains,add,heldLid,ledger,lidTable,admission:!!admission,proved,evidenceRecorded:recorded});
 }
@@ -293,6 +295,9 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
  statements.push(evidenceInsertStatement(evidence,{filmId:id,requestId,at}));
  const proposition=evidencePropositionCondition(evidence);
  statements.push([A(proposition.sql),proposition.params]);
+ // and the relation must stand AFTER the effect: an eligible in-force proof of the pair under the AIR-624 reduction (a withdrawal between plan and commit, or a replay that restores nothing, rolls the whole batch back)
+ const standing=claimLedgerEligibleProofGuard(l,t);
+ statements.push([A(standing.sql),standing.params]);
  statements.push([fenced.BUMP,['film',id,at]]);
  // the two-receipt applied tail (decision 7): AFTER the bump, each mark updates ITS stored pending row of the Film this batch bumps, matched on request id, attempt, target, planned revision and marker generation
  for(const mark of marks)statements.push(...fenced.appliedTail({requestId:mark.requestId,attempt:mark.attempt,target,now:mark.now}));

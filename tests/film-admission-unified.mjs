@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {planIdentityEvidence} from '../src/identity-evidence.js';
+import {evidencePropositionCondition,evidencePropositionRecorded,planIdentityEvidence} from '../src/identity-evidence.js';
+import {readClaimLedgerEligibleProof,readClaimLedgerVeto} from '../src/claim-ledger-veto.js';
 import {RATED_ADMISSION_ORIGIN} from '../src/canonical-rated-admission-producer.js';
 import {SYSTEMIC,UNIFIED_ADMISSION_ORIGIN,admissionKeysOf,admitUnified,admitUnifiedEach,commitUnifiedAdmission,planUnifiedAdmission,resolveOwners,unifiedDigest,unifiedStatements,verifiedPair} from '../src/film-admission-unified.js';
 
@@ -613,6 +614,67 @@ for(const mode of ['r2','closed']){
   const g=fresh();
   await go(g.env,{tmdb:'603',now,acquire:async()=>({ok:false,reason:'timeout'})});
   assert.deepEqual(receipts(g.file).map(row=>[row.state,row.error_class]),[['abandoned','admission_released']],'an explicit release is abandoned and confirmed, not an atomic_mark_missing');
+ }
+ // (review 3, P1-C) a release whose transition COMMITTED but whose reply was lost is confirmed by its own readback: the hold is released, the pair is kept, and acquire ran once
+ {
+  const f=fresh();let lose=true;
+  const real=f.db.batch.bind(f.db);
+  f.db.batch=async statements=>{
+   const isRelease=statements.some(item=>/state='abandoned'/.test(item.text||item.sql||String(item)))&&statements.some(item=>JSON.stringify(item.params||item.args||item).includes('admission_released'));
+   const answer=await real(statements);
+   if(lose&&isRelease){lose=false;throw new Error('release reply lost after commit');}
+   return answer;
+  };
+  let asked=0;
+  const out=await go(f.env,{lid:'Ab1',now,acquire:async()=>{asked++;return {ok:true,pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'The Matrix',year:1999}};}});
+  assert.deepEqual([out.outcome,asked,lose],['admitted',1,false],'a committed release with a lost reply is confirmed by readback and the admission proceeds: '+JSON.stringify(out));
+  assert.ok(receipts(f.file).some(row=>row.state==='abandoned'&&row.error_class==='admission_released'),'the release is on record');
+ }
+ // (review 3, P1-A) REVOCATION, not absence: a scoped withdrawal appended to the only proof
+ {
+  const key=file=>rows(file,"SELECT evidence_key FROM film_identity_evidence WHERE polarity='asserts' ORDER BY recorded_at,evidence_key")[0].evidence_key;
+  const withdraw=(file,own,target,filmId='film:tmdb:603')=>sqlite(file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,scope_evidence_key,observed_at,origin,request_id,recorded_at) VALUES ('"+own+"','"+filmId+"','letterboxd_lid','Ab1','same_work','tmdb_movie','603','refutes','owner_action','owner_statement','"+sha('9')+"','owner','"+target+"','"+STAMP+"','live','reqW"+own.slice(0,4)+"','"+STAMP+"')");
+  const f=fresh();
+  assert.equal((await go(f.env,{pair:pairOf(),now})).outcome,'admitted');
+  const proof=key(f.file);
+  withdraw(f.file,sha('7'),proof);
+  // the veto alone is null here (a scoped withdrawal is not a refutation), yet the proof is no longer in force
+  assert.equal((await readClaimLedgerVeto(f.db,{lid:'Ab1',tmdb:'603'})),null,'a scoped withdrawal leaves the proposition veto null');
+  assert.equal(await readClaimLedgerEligibleProof(f.db,{lid:'Ab1',tmdb:'603'}),false,'the only proof is withdrawn');
+  const before=snapshot(f.file);
+  const plan=await planUnifiedAdmission(f.env,{tmdb:'603',lid:'Ab1',evidence:(await withEvidence({pair:pairOf(),now})).evidence});
+  assert.deepEqual([plan.outcome,plan.reason],['refused','evidence_not_in_force'],JSON.stringify(plan));
+  const replay=await go(f.env,{pair:pairOf(),now});
+  assert.deepEqual([replay.outcome,replay.reason],['refused','evidence_not_in_force'],'a replay of the same key cannot establish the relation: '+JSON.stringify(replay));
+  unchanged(f,before,'the refusal writes nothing and burns no receipt');
+  // the withdrawal of that withdrawal restores eligibility (the AIR-624 chain), and the replay is present
+  withdraw(f.file,sha('8'),sha('7'));
+  assert.equal(await readClaimLedgerEligibleProof(f.db,{lid:'Ab1',tmdb:'603'}),true,'a withdrawn withdrawal restores the proof');
+  assert.equal((await go(f.env,{pair:pairOf(),now})).outcome,'present');
+  // a withdrawal appended BETWEEN the plan and the commit rolls the batch back; the replan answers the typed refusal
+  const g=fresh();
+  assert.equal((await go(g.env,{pair:pairOf(),now})).outcome,'admitted');
+  sqlite(g.file,'DELETE FROM film_rated_admission');
+  const realBatch=g.db.batch.bind(g.db);let injected=false;
+  g.db.batch=async statements=>{
+   if(!injected&&statements.some(item=>/INSERT INTO film_rated_admission/.test(item.text||item.sql||String(item)))){injected=true;withdraw(g.file,sha('7'),key(g.file));}
+   return realBatch(statements);
+  };
+  const raced=await go(g.env,{pair:pairOf(),now});
+  assert.equal(injected,true,'the withdrawal landed between plan and commit');
+  assert.deepEqual([raced.outcome,raced.reason],['refused','evidence_not_in_force'],JSON.stringify(raced));
+  assert.deepEqual(rows(g.file,'SELECT COUNT(*) AS n FROM film_rated_admission'),[{n:0}],'the rolled-back batch wrote no admission row');
+ }
+ // (review 3, P1-B) the key-bearing scope fields are part of the exact proposition assertion
+ {
+  const f=fresh();
+  assert.equal((await go(f.env,{pair:pairOf(),now})).outcome,'admitted');
+  const evidence=(await withEvidence({pair:pairOf(),now})).evidence;
+  assert.equal(await evidencePropositionRecorded(f.env,evidence),true);
+  sqlite(f.file,'DROP TRIGGER IF EXISTS film_identity_evidence_no_update;UPDATE film_identity_evidence SET source_scope=\'other\'');
+  assert.equal(await evidencePropositionRecorded(f.env,evidence),false,'a stored row with a mismatching scope is not the exact proposition');
+  const condition=evidencePropositionCondition(evidence);
+  assert.ok(/source_scope IS \?/.test(condition.sql)&&/scope_evidence_key IS \?/.test(condition.sql)&&/supersedes_key IS \?/.test(condition.sql),'all three key-bearing fields are asserted, null-safe');
  }
  // (P1-C) a systemic failure keeps the current item's envelope
  {
