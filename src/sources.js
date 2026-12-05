@@ -686,7 +686,7 @@ async function localizeFilmTitles(films,cache,mode,coordination=null){
   if(response&&!response.ok)throw new Error('Russian film titles HTTP '+response.status);
   const data=response?await coordinatedJson(coordination,'wikidata',response):null,byId=new Map();
   for(const row of data?.results.bindings||[]){const id=row.tmdb.value,ru=row.ru.value,source=row.film.value;if(!/[а-яё]/i.test(ru))continue;const labels=byId.get(id)||new Map();labels.set(ru,source);byId.set(id,labels);}
-  for(const f of pending){const labels=byId.get(f.tmdbId);if(labels?.size===1){const [title,source]=[...labels][0];cache[f.id]={tmdbId:f.tmdbId,title,status:'provisional',sources:[source.replace('http:','https:').replace('/entity/','/wiki/')]};}}
+  for(const f of pending){const labels=byId.get(f.tmdbId);if(labels?.size===1){const [title,source]=[...labels][0];cache[f.id]={tmdbId:f.tmdbId,title,status:'provisional',sources:[source.replace('http:','https:').replace('/entity/','/wiki/')],titleLanguage:{tag:'ru',basis:'explicit',value:title,tmdbId:f.tmdbId}};}}
  }
  const legacy=(list,store)=>{for(const f of list){if(reviewedTitle(f)){applyReviewedTitle(f);continue;}const match=store[f.id];if(match&&match.tmdbId===f.tmdbId&&match.title){f.aliases=uniqueStrings([...(f.aliases||[]),f.original,f.title,match.title]);f.title=match.title;f.titleRu=match.title;f.titleStatus=match.status;f.titleSources=match.sources;}}};
  const domain=(list,store)=>{for(const f of list){if(reviewedTitle(f))applyReviewedTitle(f,'on');else if(store[f.id])applyCachedTitle(f,store[f.id],'on');}};

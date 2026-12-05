@@ -304,4 +304,26 @@ assert.equal(renders, before);
   advance(10000);
 }
 
+// AIR-773: the real toast of a Discovery start event after the baseline carries its meaningful detail and the same status; an unknown payload gets neither a success nor a detail.
+{
+  advance(20000);
+  const startEvent = (id, at, extra = {}) => ev(id, at, 'discovery', {kind: 'resumed', status: 'running', remaining: 14, ...extra});
+  const before = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const added = labels().slice(before).join(' | ');
+  assert.match(added, /Находки/);assert.match(added, /Появились новые задачи для обработки · в очереди 14/);
+  assert.match(added, /Успех/, 'the toast carries the same status as the card');
+  const nullBefore = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t0', 905000, {remaining: null}), startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const nullAdded = labels().slice(nullBefore);
+  assert.equal(nullAdded.length, 1, 'the production shape (remaining null) shows one toast');
+  assert.match(nullAdded[0], /Появились новые задачи для обработки/);assert.match(nullAdded[0], /Успех/);assert.doesNotMatch(nullAdded[0], /неизвестно|в очереди/);
+  const bad = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t2', 910000, {status: 'x', remaining: '<b>'}), startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const unknown = labels().slice(bad).join(' | ');
+  assert.ok(labels().slice(bad).length === 1, 'the malformed start still produces exactly one toast');
+  assert.match(unknown, /начало работы не подтверждено/);assert.doesNotMatch(unknown, /Успех|Появились|начал поиск/, 'a malformed start claims no start');
+  advance(10000);
+}
+
 console.log('events-toast ok');
