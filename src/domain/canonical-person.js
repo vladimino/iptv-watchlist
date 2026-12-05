@@ -207,7 +207,7 @@ function personStable(value) {
 //    source credited in that role under a shared accepted name, and each has that evidence with no other group. Every other
 //    pair with evidence stays a candidate: shared with another group (ambiguous_co_credit), joining two different keys of
 //    one source (conflicting_keys) or refused by the owner (owner_different).
-export function canonicalPersons({persons = [], credits = [], films = [], decisions = [], externalIds} = {}) {
+export function canonicalPersons({persons = [], credits = [], films = [], decisions = [], externalIds, impliedKeys = true} = {}) {
   const issues = [];
   // `externalIds` (ADR 0236 decisions 2 and 3, card S2) is the stored per-record key evidence: {recordId, scheme, value, trusted, conflicting?, obtained?}.
   // Passing it (even empty) selects the evidence mode: a record is then its own node, every link between records is made by a shared TRUSTED, NON-CONFLICTING key
@@ -293,7 +293,8 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       addRow({recordId: item.recordId, scheme: item.scheme, value: item.value, trusted: (item.trusted === true || item.trusted === 1) && !conflicting, conflicting, obtained: typeof item.obtained === 'string' ? item.obtained : 'credit'});
     }
     // Explicit evidence is added first, so it wins over the key a record's own id implies.
-    for (const id of ids) {
+    // `impliedKeys: false` (the stored-evidence writers) refuses the keys a record id implies: only a stored, explicit row is authoritative evidence there.
+    for (const id of impliedKeys === false ? [] : ids) {
       const key = personKey(id);
       if (key.source) addRow({recordId: id, scheme: key.source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person', value: key.key, trusted: true, conflicting: false, obtained: 'credit'});
     }

@@ -6,7 +6,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {canonicalPersons} from '../src/domain/canonical-person.js';
-import {chooseSurvivor, planFactScopes, planMerge, planSplit, mintSplitPersonId} from '../src/domain/canonical-person-membership.js';
+import {chooseSurvivor, planFactScopes, planMerge, planMergeChain, planSplit, mintSplitPersonId} from '../src/domain/canonical-person-membership.js';
 import * as Store from '../src/canonical-person-store.js';
 import * as Members from '../src/canonical-person-membership.js';
 
@@ -174,7 +174,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(replay.already, true);
   assert.equal(count(file, 'person_merge'), 3);
   assert.equal(rev(file, TA), 3);
-  assert.equal(await code(Members.mergePersons(envOf(file), {mergeId: 'm:' + [TA, TD].join('+'), personIds: [TA, TD], expectedRevisions: {}, basis: 'owner', at: AT})), 'person_merge_id_reused', 'a decision id is never reused for another decision');
+  assert.equal(await code(Members.mergePersons(envOf(file), {mergeId: 'm:' + [TA, TD].join('+'), personIds: [TA, TD], expectedRevisions: {}, basis: 'co_credit', at: AT})), 'person_merge_id_reused', 'a decision id is never reused for another decision');
 }
 
 // 3.2 lost revision race, bounds and guards: nothing is written, nothing is bumped
@@ -197,11 +197,11 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(members(file, TD).join(), TD);
   // Another merge between the caller's read and its commit moves the set: the history fence refuses the stale plan.
   const file2 = world();
-  await seed(file2, [TA, TD, LA, 'person:tmdb_actor/191']);
+  await seed(file2, [TA, TD, LA]);
   const stale = Members.mergePersons(envOf(file2), {mergeId: 'late', personIds: [TA, TD], expectedRevisions: revisions(file2, [TA, TD]), basis: 'same_key', evidence: {}, at: AT});
   await stale;
   assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late2', personIds: [TA, LA], expectedRevisions: {[TA]: 1, [LA]: 1}, basis: 'co_credit', at: AT})), 'film_person_revision_conflict', 'the Person moved since the caller read it');
-  assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late3', personIds: [TA, TD], expectedRevisions: {[TA]: 2, [TD]: 2}, basis: 'owner', ...ownerSame(TA, TD), at: AT})), 'film_person_precondition', 'a retired Person cannot be merged again');
+  assert.equal(await code(Members.mergePersons(envOf(file2), {mergeId: 'late3', personIds: [TA, TD], expectedRevisions: {[TA]: 2, [TD]: 2}, basis: 'same_key', at: AT})), 'film_person_precondition', 'a retired Person cannot be merged again');
   // A quarantined key cannot be the basis of a merge.
   const file3 = world();
   await seed(file3, [TA, TD]);
@@ -380,10 +380,10 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   const q = await Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TA, TD], source: 'owner', observedAt: AT, expectedRevisions: revisions(file, ids), at: AT});
   assert.deepEqual(plain(q.revisions), {[TA]: 2, [TD]: 2});
   const state = await Members.readKeyConflict(envOf(file), 'tmdb_person', '190');
-  assert.equal(state.generation, 1);
+  assert.equal(state.generation, 2, 'one conflict event on each of two records is two (record, event) pairs');
   assert.deepEqual(state.rows.map(item => item.conflicting), [true, true]);
   // Trusting both rows would leave two Persons claiming one key: they are the same human and must be merged first.
-  const attempt = trusted => Members.correctKeyConflict(envOf(file), {correctionId: 'r:x', scheme: 'tmdb_person', value: '190', conflictGeneration: 1, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted}], expectedRevisions: revisions(file, ids), at: AT});
+  const attempt = trusted => Members.correctKeyConflict(envOf(file), {correctionId: 'r:x', scheme: 'tmdb_person', value: '190', conflictGeneration: 2, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted}], expectedRevisions: revisions(file, ids), at: AT});
   assert.equal(await code(attempt(true)), 'person_correction_spans_persons');
   assert.equal((await Members.readKeyConflict(envOf(file), 'tmdb_person', '190')).open, true);
   const done = await attempt(false);
@@ -409,7 +409,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.notEqual(evidenceDump(file), before, 'only the concurrent writer changed the row');
   // A record leaves its Person between the plan and the commit of a merge: the membership proof fails and nothing moves.
   const file2 = world();
-  await seed(file2, [TA, TD, LA, 'person:tmdb_actor/191']);
+  await seed(file2, [TA, TD, LA]);
   exec(file2, `UPDATE person SET role_id=role_id WHERE id='${TA}';`);
   const moved = {DB: d1Standin(file2, {onBatch: async () => { if (!moved.done) { moved.done = true; exec(file2, `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/191','${TD}','tmdb','${AT}','${AT}') ON CONFLICT(record_id) DO UPDATE SET person_id='${TD}';`); } }})};
   assert.equal(await code(Members.mergePersons(moved, {mergeId: 'raced', personIds: [TA, TD], expectedRevisions: revisions(file2, [TA, TD]), basis: 'same_key', evidence: {}, at: AT})), 'film_person_precondition');
@@ -472,6 +472,118 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(first.already, false);
   assert.equal(await code(Members.splitPerson(envOf(sp), {splitId: 's1', personId: TA, expectedRevision: 0, separate: [LA], reverts: 'm1', at: AT, receiptMark: mark(TA)})), 'person_decision_consumed');
   assert.equal(await code(Members.splitPerson(envOf(sp), {splitId: 's1', personId: TA, expectedRevision: 0, separate: [LA], reverts: 'm1', at: AT, guards: [{sql: '1=0', params: []}]})), 'film_person_precondition');
+}
+
+// 3.11 second review (PR #1242): identity proof beyond the listed set, complete split evidence, per-record conflict tokens, guards on all four commands
+{
+  const C = 'person:tmdb_actor/191';
+  const keyWrite = (file, person, record, extra) => write(file, {personId: person, expectedRevision: rev(file, person), records: [{recordId: record, source: 'tmdb', ...extra}]});
+  // (a) a key quarantined on a Person OUTSIDE the merge set invalidates the link between the others: the key is quarantined as a whole
+  const file = world();
+  await seed(file, [TA, TD, C]);
+  await keyWrite(file, C, C, {externalIds: [{scheme: 'tmdb_person', value: '190', trusted: false, conflicting: true, source: 'owner', observedAt: AT}]});
+  const before = [evidenceDump(file), count(file, 'person_merge'), rev(file, TA)].join('|');
+  assert.equal(await code(merge(file, [TA, TD])), 'person_merge_unproven', 'a conflicting row of a third Person quarantines the key for the whole set');
+  assert.equal([evidenceDump(file), count(file, 'person_merge'), rev(file, TA)].join('|'), before);
+  // the same conflict arriving between the read and the commit is refused by the outside fence in the batch
+  const file2 = world();
+  await seed(file2, [TA, TD, C]);
+  const late = {DB: d1Standin(file2, {onBatch: async statements => { if (!late.done && statements.some(item => /person_merge_member|INSERT INTO person_merge /.test(item.text))) { late.done = true; exec(file2, `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('${C}','${C}','tmdb_person','190',0,1,'owner','owner','${AT}','{"events":[]}');`); } }})};
+  assert.equal(await code(Members.mergePersons(late, {mergeId: 'late-quarantine', personIds: [TA, TD], expectedRevisions: revisions(file2, [TA, TD]), basis: 'same_key', at: AT})), 'film_person_precondition', 'an off-set quarantine arriving before commit');
+  assert.equal(count(file2, 'person_merge'), 0);
+  // a third holder of the same trusted key is not in the set: the set is incomplete, not provable
+  const file3 = world();
+  await seed(file3, [TA, TD, C]);
+  await keyWrite(file3, C, C, {externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]});
+  assert.equal(await code(merge(file3, [TA, TD])), 'person_merge_unproven', 'a third Person holding the same trusted key must be in the set');
+  // (b) ambiguous co-credit: another record of the same Film and role with the same name competes
+  const file4 = world();
+  await seed(file4, [TA, LA, C]);
+  assert.equal(await code(merge(file4, [TA, LA], {basis: 'co_credit'})), 'person_merge_unproven', 'a competing same-name credit in the same Film and role makes the co-credit ambiguous');
+  assert.equal(count(file4, 'person_merge'), 0);
+  // (c) owner decisions are not provable by a writer: refused for any basis, with or without a guard
+  const owner = world();
+  await seed(owner, [TA, TD, LA]);
+  const forged = {decisions: [{personIds: [TD, LA], verdict: 'same', at: AT, basis: 'owner_review'}], guards: [{sql: '1=1', params: []}]};
+  assert.equal(await code(merge(owner, [TA, TD], {...forged})), 'person_owner_authority_unavailable');
+  assert.equal(await code(merge(owner, [TA, TD], {basis: 'owner', ...forged})), 'film_person_invalid');
+  assert.equal(await code(Members.splitPerson(envOf(owner), {splitId: 's:forged', personId: TA, expectedRevision: rev(owner, TA), separate: [TD], at: AT, ...forged})), 'person_owner_authority_unavailable');
+  assert.equal(count(owner, 'person_merge'), 0);
+  // (d) a stored record without an explicit key row is not linked through the key its id implies
+  const bare = world();
+  await seed(bare, [TD]);
+  await write(bare, {personId: TA, expectedRevision: 0, records: [{recordId: TA, source: 'tmdb', aliases: [{value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT}]}]});
+  assert.equal(await code(merge(bare, [TA, TD])), 'person_merge_unproven', 'an implied key is not authoritative evidence in a writer');
+  // (e) split regroups by the complete evidence: co-credit between two separated records keeps them one Person
+  const split = world();
+  await seed(split, [TA, LA]);
+  await merge(split, [TA, LA], {basis: 'co_credit', mergeId: 'm:cc'});
+  await keyWrite(split, TA, C, {externalIds: [{scheme: 'tmdb_person', value: '191', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}], aliases: [{value: 'Another Person', source: 'tmdb', type: 'credit', observedAt: AT}]});
+  const out = await Members.splitPerson(envOf(split), {splitId: 's:cc', personId: TA, expectedRevision: rev(split, TA), separate: [LA, TA], at: AT});
+  assert.equal(out.created.length, 1, 'two separated records that are one human by a verified co-credit stay one new Person');
+  assert.deepEqual(plain(out.created[0].recordIds), [LA, TA].sort());
+  assert.deepEqual(members(split, TA), [C]);
+  // a key conflicting on a STAYING record quarantines it for the leaving records too
+  const quarantined = world();
+  await seed(quarantined, [TA, TD]);
+  await merge(quarantined, [TA, TD], {mergeId: 'm:key'});
+  await keyWrite(quarantined, TA, C, {externalIds: [{scheme: 'tmdb_person', value: '190', trusted: false, conflicting: true, source: 'owner', observedAt: AT}]});
+  const apart = await Members.splitPerson(envOf(quarantined), {splitId: 's:quarantined', personId: TA, expectedRevision: rev(quarantined, TA), separate: [TA, TD], at: AT});
+  assert.equal(apart.created.length, 2, 'a key conflicting on a staying record no longer links the leaving records');
+  // (f) replay identity includes the command: the same id with another command is refused even where the membership matches
+  const replay = world();
+  await seed(replay, [TA, TD]);
+  await merge(replay, [TA, TD], {mergeId: 'r1'});
+  assert.equal(await code(Members.mergePersons(envOf(replay), {mergeId: 'r1', personIds: [TA, TD], expectedRevisions: {}, basis: 'external_bridge', at: AT})), 'person_merge_id_reused');
+  // (g) per-record conflict tokens: the same observation first delivered to another record is a NEW conflict
+  const gen = world();
+  await seed(gen, [TA, TD]);
+  const q = (record, observedAt, extra = {}) => Members.quarantineKey(envOf(gen), {scheme: 'tmdb_person', value: '190', recordIds: [record], source: 'owner', observedAt, expectedRevisions: {[record === TD ? TD : TA]: rev(gen, record === TD ? TD : TA)}, at: AT, ...extra});
+  await q(TD, '2026-12-06T10:00:00.000Z');
+  await q(TA, '2026-12-07T10:00:00.000Z');
+  assert.equal((await Members.readKeyConflict(envOf(gen), 'tmdb_person', '190')).generation, 2);
+  await q(TD, '2026-12-07T10:00:00.000Z');
+  assert.equal((await Members.readKeyConflict(envOf(gen), 'tmdb_person', '190')).generation, 3, 'C1 delivered to the second record is a new (record, event) pair');
+  const stale = Members.correctKeyConflict(envOf(gen), {correctionId: 'c:old', scheme: 'tmdb_person', value: '190', conflictGeneration: 2, basis: 'owner', observedAt: AT, rows: [{recordId: TA, trusted: true}, {recordId: TD, trusted: false}], expectedRevisions: revisions(gen, [TA, TD]), at: AT});
+  assert.equal(await code(stale), 'person_correction_stale', 'a correction planned before that delivery must not clear it');
+  // (h) old source evidence does not undo an explicit correction through the S1 upsert
+  const post = world();
+  await seed(post, [TA, TD]);
+  await Members.quarantineKey(envOf(post), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TD]: rev(post, TD)}, at: AT});
+  await Members.correctKeyConflict(envOf(post), {correctionId: 'c:distrust', scheme: 'tmdb_person', value: '190', conflictGeneration: 1, basis: 'owner', observedAt: '2026-12-07T10:00:00.000Z', rows: [{recordId: TD, trusted: false}], expectedRevisions: revisions(post, [TA, TD]), at: AT});
+  const row = () => sql(post, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='tmdb_person'`)[0];
+  assert.deepEqual(row(), {trusted: 0, conflicting: 0});
+  await write(post, {personId: TD, expectedRevision: rev(post, TD), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: '2026-12-01T10:00:00.000Z'}]}]});
+  assert.deepEqual(row(), {trusted: 0, conflicting: 0}, 'the old trusted observation does not restore trust');
+  // (i) the caller guards apply to quarantine and correction, on first application and on replay
+  const guarded = world();
+  await seed(guarded, [TA, TD]);
+  const bad = [{sql: '1=0', params: []}];
+  const qin = {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: '2026-12-06T10:00:00.000Z', expectedRevisions: {[TD]: 1}, at: AT};
+  assert.equal(await code(Members.quarantineKey(envOf(guarded), {...qin, guards: bad})), 'film_person_precondition');
+  assert.equal(count(guarded, 'person_record_external_id', 'conflicting=1'), 0);
+  await Members.quarantineKey(envOf(guarded), qin);
+  assert.equal(await code(Members.quarantineKey(envOf(guarded), {...qin, guards: bad})), 'film_person_precondition', 'a stale guard on a quarantine replay');
+  const cin = {correctionId: 'c:g', scheme: 'tmdb_person', value: '190', conflictGeneration: 1, basis: 'owner', observedAt: AT, rows: [{recordId: TD, trusted: false}], expectedRevisions: revisions(guarded, [TA, TD]), at: AT};
+  assert.equal(await code(Members.correctKeyConflict(envOf(guarded), {...cin, guards: bad})), 'film_person_precondition');
+  assert.equal(count(guarded, 'person_record_external_id', 'conflicting=1'), 1);
+  await Members.correctKeyConflict(envOf(guarded), cin);
+  assert.equal(await code(Members.correctKeyConflict(envOf(guarded), {...cin, guards: bad})), 'film_person_precondition', 'a stale guard on a correction replay');
+}
+
+// 3.12 the continuation contract: caps, key rows and the S3 boundary
+{
+  const person = (id, records, keyRows) => ({id, recordIds: Array.from({length: records}, (_, index) => id + '#' + index), keys: [], keyRows});
+  const path = list => list.slice(1).map((item, index) => [list[index].id, item.id]);
+  const small = Array.from({length: 20}, (_, index) => person('p' + String(index).padStart(2, '0'), 3, 3));
+  const chain = planMergeChain({persons: small, links: path(small)});
+  assert.equal(chain.ok, true);
+  assert.ok(chain.steps.every(step => step.length <= 8), 'every step lists at most the Person cap');
+  assert.equal(new Set(chain.steps.flat()).size, 20, 'every Person is reached');
+  const big = Array.from({length: 90}, (_, index) => person('q' + String(index).padStart(2, '0'), 1, 1));
+  const refused = planMergeChain({persons: big, links: path(big)});
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, 'key_rows_cap', 'a set whose key rows cannot fit one step is an explicit S3 prerequisite, not a truncation');
 }
 
 console.log('Canonical Person S2: extended resolver, reversible merge and split, quarantine and causal correction passed');

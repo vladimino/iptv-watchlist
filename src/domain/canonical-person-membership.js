@@ -112,13 +112,24 @@ export function planSplit(input) {
   }
   if (issues.length) return {ok: false, reason: 'shared_trusted_key', groups: [], issues};
   const own = new Set(leaving);
+  // The leaving records are regrouped by the single resolver over their COMPLETE current evidence: key rows (a key conflicting ANYWHERE, on a staying record or on a Person outside the split, is quarantined
+  // for the whole key), credits on verified Films (co_credit) and the neighbour records outside the split that share a key or a credited Film and role with them. Implied keys are never evidence here.
+  const quarantined = new Set();
+  for (const row of [...(input.externalIds || []), ...(input.neighborExternalIds || [])]) if (row?.conflicting) quarantined.add(row.scheme + '\n' + row.value);
+  const mark = row => (quarantined.has(row.scheme + '\n' + row.value) ? {...row, trusted: false, conflicting: true} : row);
+  const neighborIds = new Set((input.neighborPersons || []).map(person => person.id));
   const model = canonicalPersons({
-    persons: (input.persons || []).filter(person => own.has(person.id)),
-    externalIds: (input.externalIds || []).filter(row => own.has(row.recordId)),
-    credits: (input.credits || []).filter(credit => own.has(credit.personId)),
+    persons: [...(input.persons || []).filter(person => own.has(person.id)), ...(input.neighborPersons || [])],
+    externalIds: [...(input.externalIds || []).filter(row => own.has(row.recordId)), ...(input.neighborExternalIds || [])].map(mark),
+    credits: [...(input.credits || []).filter(credit => own.has(credit.personId)), ...(input.neighborCredits || [])],
     films: input.films || [],
-    decisions: (input.decisions || []).filter(decision => Array.isArray(decision?.personIds) && decision.personIds.every(id => own.has(id)))
+    decisions: [],
+    impliedKeys: false
   });
+  for (const human of model.humans) {
+    const members = human.memberIds || [];
+    if (members.some(id => own.has(id)) && members.some(id => neighborIds.has(id))) return {ok: false, reason: 'neighbor_joined', groups: [], issues};
+  }
   const byHuman = new Map();
   for (const id of leaving) {
     const human = model.humanOf[id] ?? id;
@@ -126,7 +137,8 @@ export function planSplit(input) {
     byHuman.get(human).push(id);
   }
   const groups = [...byHuman.values()].map(ids => sorted(ids)).sort((a, b) => text(a[0], b[0]));
-  return {ok: true, reason: null, staying, groups, issues};
+  const links = model.humans.filter(human => (human.memberIds || []).some(id => own.has(id))).flatMap(human => human.links || []);
+  return {ok: true, reason: null, staying, groups, links, issues};
 }
 
 // A merge plan: the records of every involved Person, the survivor, and the records whose membership changes.
@@ -153,6 +165,7 @@ export function planMergeChain({persons = [], links = []} = {}) {
   if (list.length < 2) return {ok: false, reason: 'invalid', steps: []};
   const survivor = chooseSurvivor(list);
   const byId = new Map(list.map(person => [person.id, person]));
+  const keysOf = person => (Number.isInteger(person.keyRows) ? person.keyRows : (person.recordIds || []).length);
   const adjacent = new Map(list.map(person => [person.id, new Set()]));
   for (const [a, b] of links) if (adjacent.has(a) && adjacent.has(b) && a !== b) { adjacent.get(a).add(b); adjacent.get(b).add(a); }
   const reached = new Set([survivor]);
@@ -166,12 +179,21 @@ export function planMergeChain({persons = [], links = []} = {}) {
   const steps = [];
   let current = [];
   let records = 0;
+  // Every step reads the key rows of the growing survivor too and must stay within KEY_ROWS_CAP; a set whose key rows cannot fit even then has no safe chain here
+  // (`key_rows_cap`): that is the explicit prerequisite of the offline reconciliation card S3 (evidence compaction), never a silent truncation or a product ceiling.
+  let accumulated = keysOf(byId.get(survivor));
+  let chunkKeys = 0;
   for (const id of order) {
     const size = (byId.get(id).recordIds || []).length;
+    const keys = keysOf(byId.get(id));
     if (size > MERGE_RECORD_CAP) return {ok: false, reason: 'record_cap', personId: id, steps: []};
-    if (current.length >= MERGE_PERSON_CAP - 1 || records + size > MERGE_RECORD_CAP) { steps.push(current); current = []; records = 0; }
+    if (current.length >= MERGE_PERSON_CAP - 1 || records + size > MERGE_RECORD_CAP || accumulated + chunkKeys + keys > KEY_ROWS_CAP) {
+      if (current.length) { steps.push(current); accumulated += chunkKeys; current = []; records = 0; chunkKeys = 0; }
+      if (accumulated + keys > KEY_ROWS_CAP) return {ok: false, reason: 'key_rows_cap', personId: id, steps: []};
+    }
     current.push(id);
     records += size;
+    chunkKeys += keys;
   }
   if (current.length) steps.push(current);
   return {ok: true, survivor, steps: steps.map(chunk => [survivor, ...chunk])};
