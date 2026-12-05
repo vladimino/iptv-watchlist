@@ -37,14 +37,15 @@ const pubSql=sql(full,"SELECT sql FROM sqlite_master WHERE name LIKE 'event_publ
 exec(full,M59);
 assert.equal(version(full),59);
 assert.deepEqual(names(full).filter(name=>!before.includes(name)),[
- 'event_legacy_key','event_legacy_key_insert_guard','event_legacy_key_no_delete','event_legacy_key_no_update','event_record','event_record_insert_guard',
- 'event_record_live_seq','event_record_no_delete','event_record_type_feed','event_record_update_guard','event_ref','event_ref_by_film','event_ref_insert_guard',
- 'event_ref_no_delete','event_ref_update_guard',
+ 'event_assert','event_assert_insert','event_legacy_key','event_legacy_key_insert_guard','event_legacy_key_no_delete','event_legacy_key_no_update','event_record',
+ 'event_record_insert_guard','event_record_live_seq','event_record_no_delete','event_record_type_feed','event_record_update_guard','event_ref','event_ref_by_film',
+ 'event_ref_insert_guard','event_ref_no_delete','event_ref_update_guard','event_source','event_source_by_ref','event_source_insert_guard','event_source_no_delete',
+ 'event_source_no_update',
 ]);
 assert.deepEqual(before.filter(name=>!names(full).includes(name)),[],'nothing removed');
 assert.deepEqual(sql(full,"SELECT sql FROM sqlite_master WHERE name LIKE 'event_publication%' ORDER BY name"),pubSql,'0057 objects are byte-identical');
 assert.deepEqual(sql(full,'SELECT * FROM film'),rowsBefore);
-for(const table of ['event_record','event_ref','event_legacy_key'])assert.equal(Number(sql(full,`SELECT COUNT(*) AS n FROM ${table}`)[0].n),0,table+' is empty');
+for(const table of ['event_record','event_ref','event_source','event_legacy_key','event_assert'])assert.equal(Number(sql(full,`SELECT COUNT(*) AS n FROM ${table}`)[0].n),0,table+' is empty');
 assert.equal(Number(sql(full,"SELECT COUNT(*) AS n FROM sqlite_sequence WHERE name='event_record'")[0].n),0,'no seq consumed');
 assert.notEqual(run(full,"UPDATE schema_contract SET version=58 WHERE id=1;").status,0,'no downgrade');
 refuse(copyOf(full),'second apply');
@@ -74,11 +75,14 @@ assert.match(filmPage,/COVERING INDEX event_ref_by_film \(film_id=\?\)/);
 assert.match(filmPage,/SEARCH e USING INDEX sqlite_autoindex_event_record_\d+ \(id=\?\)/);
 // The film page sorts that film's references (a measurement gate, never the feed): the temp B-tree is bounded by that film's Events only.
 assert.doesNotMatch(plan(db,"SELECT id FROM event_record ORDER BY sort_key LIMIT 20"),/TEMP B-TREE/);
+const bySource=plan(db,"SELECT event_id FROM event_source WHERE kind='run' AND ref='r1'");assert.match(bySource,/COVERING INDEX event_source_by_ref \(kind=\? AND ref=\?\)/);
+const sourcesOf=plan(db,"SELECT kind,ord,ref FROM event_source WHERE event_id='x' AND gen='g'");assert.match(sourcesOf,/PRIMARY KEY \(event_id=\? AND gen=\?\)/);
 const legacy=plan(db,"SELECT event_id FROM event_legacy_key WHERE legacy_key='events/items/x.json'");assert.match(legacy,/PRIMARY KEY|autoindex/);
 const filmIndex=plan(db,"SELECT event_id,gen FROM event_ref WHERE film_id='film:1' AND event_id>'a'");assert.match(filmIndex,/event_ref_by_film/);
 
 // ---- Bounds on the real schema --------------------------------------------------------------------------------------------
 // Bound parameters: 13 per child row, REFS_PER_STATEMENT rows per statement, under the 100 D1 allows; the statement text is far below 100,000 bytes.
+assert.equal(Store.REF_COLUMNS,14,'the column count the statements bind');
 assert.ok(Store.REF_COLUMNS*Store.REFS_PER_STATEMENT<=100);
 assert.ok(Store.REF_COLUMNS*(Store.REFS_PER_STATEMENT+1)>100,'the statement is as full as the parameter limit allows');
 const world=d1Standin(full,{maxBinds:100});
@@ -90,12 +94,16 @@ assert.equal(Number(sql(full,"SELECT COUNT(*) AS n FROM event_ref WHERE event_id
 const statementBytes=Math.max(...[...Array(Store.REFS_PER_STATEMENT)].map(()=>Buffer.byteLength('INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,rating_observed_at,explained_by,film_id) VALUES '+Array(Store.REFS_PER_STATEMENT).fill('(?,?,?,?,?,?,?,?,?,?,?,?,?)').join(','))));
 assert.ok(statementBytes<100000);
 // Row size: one child row of the largest caps is far below the 2,000,000 byte row limit; details are bounded by the CHECK at 2,000,000 bytes.
+const noCap=copyOf(full);
+exec(noCap,"INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details,child_count) VALUES (7000,'cap','watchlist','archive',0,'2025-03-01T10:00:00.000Z','2025-03-01T10:00:00.000Z','"+String(9999999999999-Date.parse('2025-03-01T10:00:00.000Z')).padStart(13,'0')+"1cap','"+'d'.repeat(64)+"',0,'"+'d'.repeat(64)+"','{}',2)");
+exec(noCap,"INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title) VALUES ('cap','"+'d'.repeat(64)+"','added',0,'letterboxd','"+'i'.repeat(5000)+"','"+'Ж'.repeat(5000)+"')");
+assert.throws(()=>exec(noCap,"INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title) VALUES ('cap','"+'d'.repeat(64)+"','added',1,'letterboxd','x','"+'я'.repeat(40001)+"')"),/CHECK constraint failed/,'only the 80,000-byte transport bound of one text value');
 const biggest=sql(full,"SELECT max(length(CAST(title AS BLOB))+length(CAST(source_ref AS BLOB))+length(CAST(ratingObservedAt AS BLOB))) AS n FROM (SELECT title,source_ref,rating_observed_at AS ratingObservedAt FROM event_ref)")[0].n;
 assert.ok(Number(biggest)<2000);
 assert.throws(()=>exec(full,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details) VALUES (999,'big','t','archive',0,'2026-12-05T00:00:00.000Z','2026-12-05T00:00:00.000Z','x','${'a'.repeat(64)}',0,'${'a'.repeat(64)}','not json')`),/CHECK constraint failed/);
 
 // ---- Schema facts: STRICT, no default product cap, constraints -----------------------------------------------------------
-for(const table of ['event_record','event_ref','event_legacy_key'])assert.match(sql(full,`SELECT sql FROM sqlite_master WHERE name='${table}'`)[0].sql,/\) STRICT/);
+for(const table of ['event_record','event_ref','event_source','event_legacy_key','event_assert'])assert.match(sql(full,`SELECT sql FROM sqlite_master WHERE name='${table}'`)[0].sql,/\) STRICT/);
 assert.throws(()=>exec(full,"INSERT INTO event_record (id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details) VALUES ('x'||'y','epg','live',1,'2026-12-05T00:00:00.000Z','2026-12-05T00:00:00.000Z','k','"+'b'.repeat(64)+"',0,'"+'b'.repeat(64)+"','{}')"),/event_record_seq|CHECK constraint failed/,'a live row without a seq or a computed key is refused');
 assert.throws(()=>exec(full,"INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details) VALUES (5000,'"+'i'.repeat(121)+"','epg','live',1,'2026-12-05T00:00:00.000Z','2026-12-05T00:00:00.000Z','k','"+'b'.repeat(64)+"',0,'"+'b'.repeat(64)+"','{}')"),/CHECK constraint failed/,'a live id is at most 120 characters');
 // An archive id may be up to 160 characters (the legacy reference grammar): the sort_key tie is that id.
