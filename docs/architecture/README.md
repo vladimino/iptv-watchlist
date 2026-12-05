@@ -30,6 +30,12 @@ For decisions read the [ADR register](../adr/README.md); for maintained implemen
 | [`observability-and-failures.md`](observability-and-failures.md) — **current** | Runtime diagnostic states, caller reports, retries, fault boundaries; an accepted, not-yet-implemented orchestration read model in prose ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md), Accepted) | `flowchart` | [Run diagnostics](../reference/api/run-diagnostics.md), [Provenance ADR](../adr/0016-run-diagnostic-provenance.md) | server evidence versus caller delivery remains distinct |
 | [`read-side-effects.md`](read-side-effects.md) — **current** with a labelled remaining **target** | What a GET, HEAD or MCP read tool may touch, the reads that still write and the writers that own each repair | `flowchart` | [Read side effects](../reference/api/read-side-effects.md), [ADR 0107](../adr/0107-get-head-read-side-effect-boundary.md) (Accepted), [ADR 0108](../adr/0108-epg-mirror-reconciliation-writer.md) (Accepted), [audit](../evidence/api/air-412-get-head-audit-2026-11-10.md) | solid arrows are verified current behavior, including EPG mirror reconciliation on the hourly ensure and prediction lease settlement on `prediction_batch_start`; dashed arrows remaining target (event outbox) |
 
+## Accepted target contract
+
+The [D1-native target architecture ADR 0237](../adr/0237-d1-native-target-architecture.md) is **Accepted** as the target, not as delivered runtime. Its target sections on the persistence, Film lifecycle, prediction, EPG, UI and read-model, and scheduling pages are labelled as target, not current behavior, and do not change what the current diagrams show.
+
+[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) (Events as D1-owned relational facts, history imported before the new contract) is **Accepted** (Product Owner, 5 December 2026) as a target contract, not current behavior; its target-versus-actual diagram is in [persistence and migration](persistence-and-migration.md#events-actual-storage-versus-the-accepted-target-not-current-behavior).
+
 ## Authoring checklist for future tasks
 
 Each page should identify the authoritative code/ref at review time; label deployed versus planned transitions; explain data ownership, trust boundaries, retry/error paths and rollback implications where relevant; and link the source ADR and maintained reference. When Mermaid is added, check rendering in GitHub and confirm arrows do not imply a non-existent D1 writer, internal credential-forwarding hop or autonomous discovery recursion.

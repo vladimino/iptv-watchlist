@@ -344,6 +344,9 @@ export const FILES={
  "canonical-person-mutation-producer.mjs": {
   "suite": "core"
  },
+ "canonical-person-membership.mjs": {
+  "suite": "core"
+ },
  "canonical-person-state-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -367,6 +370,15 @@ export const FILES={
  "canonical-producer-budget-lib.mjs": {
   "suite": "support",
   "note": "AIR-572 library: the Producer budget fixture and the chain driver. Executing this file runs no check; canonical-producer-budget.mjs and canonical-producer-budget-boundaries.mjs import it."
+ },
+ "canonical-producer-attempt-deadline.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-epoch-budget.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-attempt-prevention.mjs": {
+  "suite": "core"
  },
  "canonical-producer-budget.mjs": {
   "suite": "core"
@@ -443,6 +455,28 @@ export const FILES={
  },
  "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
+ },
+ "migration-0058-canonical-person.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-0058-production.mjs": {
+  "suite": "core"
+ },
+ "migration-0059-event-record.mjs": {
+  "suite": "core"
+ },
+ "event-record-publisher.mjs": {
+  "suite": "core"
+ },
+ "event-record-reader.mjs": {
+  "suite": "core"
+ },
+ "on-hold-migration-queue.mjs": {
+  "suite": "core"
+ },
+ "on-hold-chain.mjs": {
+  "suite": "support",
+  "note": "AIR-770 library: the historical chain (active files up to 0057 plus the on-hold files by their original numbers) that the dormant Watchlist handoff, acknowledgement and repair-outcome proofs build. Executing this file runs no check; those tests import it."
  },
  "letterboxd-claim-cohort-preflight-production.mjs": {
   "suite": "core"
@@ -742,6 +776,18 @@ export const FILES={
  "discovery-catalog-read-census.mjs": {
   "suite": "core"
  },
+ "discovery-chunk-catalog-projection.mjs": {
+  "suite": "core",
+  "note": "The chunk reads a projection of the catalog and the stored record of a Film only where it touches, gates or rewrites it, and persists the same decisions, admissions and shows as with every Film in full. Results, fences and refusals, not a heap target."
+ },
+ "discovery-chunk-ledger-descriptor.mjs": {
+  "suite": "core",
+  "note": "The paged chunk asks the ledger reader for its descriptor and reads no observation or show row, and persists the same decisions, admissions and shows as the chunk that read the ledger whole. Behaviour and read shape, not a heap target."
+ },
+ "discovery-catalog-sql-projection.mjs": {
+  "suite": "core",
+  "note": "A projecting catalog reader lets D1 extract the fields it needs: the same own properties and values as the parsed payload (absent, null, types, unicode), the same typed failures, names checked against a pattern. Behaviour, not a heap target."
+ },
  "discovery-chunk-catalog-read-census.mjs": {
   "suite": "core"
  },
@@ -812,6 +858,9 @@ export const FILES={
  "discovery-decisions-read.mjs": {
   "suite": "core"
  },
+ "discovery-events-d1.mjs": {
+  "suite": "core"
+ },
  "discovery-events.mjs": {
   "suite": "core"
  },
@@ -849,6 +898,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-fast-recovery.mjs": {
+  "suite": "core"
+ },
+ "discovery-busy-live-lease.mjs": {
   "suite": "core"
  },
  "discovery-fence-collision.mjs": {
@@ -942,6 +994,18 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-discovery-intent.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle-bundle.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle-chunk.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-settle.mjs": {
   "suite": "core"
  },
  "watchlist-discovery-wake.mjs": {
@@ -1124,13 +1188,25 @@ export const FILES={
  "event-publication-adapters.mjs": {
   "suite": "core"
  },
+ "event-publication-monitor.mjs": {
+  "suite": "core"
+ },
  "event-publication-s1.mjs": {
+  "suite": "core"
+ },
+ "event-publication-s2.mjs": {
+  "suite": "core"
+ },
+ "event-publication-s3.mjs": {
   "suite": "core"
  },
  "event-publication-writer.mjs": {
   "suite": "core"
  },
  "events-pagination-ui.mjs": {
+  "suite": "core"
+ },
+ "events-cursor-reset.mjs": {
   "suite": "core"
  },
  "events-result-status.mjs": {
@@ -1167,6 +1243,12 @@ export const FILES={
   "suite": "core"
  },
  "film-availability.mjs": {
+  "suite": "core"
+ },
+ "film-search.mjs": {
+  "suite": "core"
+ },
+ "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {
@@ -1414,6 +1496,9 @@ export const FILES={
  "identity-work-archive-evidence.mjs": {
   "suite": "core"
  },
+ "identity-work-route-budget.mjs": {
+  "suite": "core"
+ },
  "identity-work-inventory.mjs": {
   "suite": "core"
  },
@@ -1571,6 +1656,9 @@ export const FILES={
   "suite": "core"
  },
  "local-timeshift.mjs": {
+  "suite": "core"
+ },
+ "localization-russian-first.mjs": {
   "suite": "core"
  },
  "localization-sources.mjs": {
@@ -1795,6 +1883,10 @@ export const FILES={
  "prediction-materialization.mjs": {
   "suite": "core"
  },
+ "prediction-held-drain-reads.mjs": {
+  "suite": "core",
+  "note": "Read counts inside the stage_drain window (stored queue, programme). No heap or wall-clock bound."
+ },
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
@@ -1881,6 +1973,10 @@ export const FILES={
  "prediction-identity-observation.mjs": {
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
+ },
+ "prediction-commit-fence.mjs": {
+  "suite": "core",
+  "note": "AIR-712 S3: the proof-aware writer saveProven and the dormant proof builder: same-batch identity, facts and coverage fence for fingerprint and prediction writes, guard required, real lease rows. No runner call and no proof supplier until S4."
  },
  "prediction-coverage-reader.mjs": {
   "suite": "core",

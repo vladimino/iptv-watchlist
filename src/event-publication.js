@@ -237,8 +237,12 @@ export function eventObjectKey(event){
  return legacyEventKey(event);
 }
 export function discoveryHourKey(event){
- const match=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(String(event?.id||''));
- return match?match[1]:null;
+ const id=String(event?.id||'');
+ const hour=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(id);
+ if(hour)return hour[1];
+ // A work-episode start (`discovery-work-<generation>-<UTC second>`) follows the same hour-interval admission as the reports of its hour.
+ const work=/^discovery-work-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})\d{4}Z$/.exec(id);
+ return work?work[1]:null;
 }
 export function discoveryNewMode(env,event){
  const hour=discoveryHourKey(event);
@@ -489,4 +493,57 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
  const advanced=consumedSeq||state.l!==startLegacy;
  if(!exhausted&&!advanced&&emitted.length<FEED_WINDOW)throw feedFault('event_publication_unavailable');
  return {events:shapePage(emitted,shape),cursor:exhausted?null:encodeFeedCursor({s:state.s,l:state.l}),head:{seq:head}};
+}
+
+// AIR-718 / ADR 0230 decision 10. The Monitor's read-only VISIBILITY fact for the publication index: readability, the head `seq` and the number of
+// events still owed to it by the durable D1 outbox carriers in their ACTIVE PENDING state (a prediction row that is `quarantined` or `superseded` is
+// not pending and is not counted: this is not a total of every undelivered event). It is shown, never judged (the rule of `outcomeDelivery`): no state,
+// issue, alert, reminder or Telegram message reads it, and it is a publication status, not a domain outcome (a finished run stays finished while its event waits).
+// Bounded: one schema probe, one head row by primary key and three counts over the pending ranges of carriers that have a pending index
+// (`letterboxd_slot_event_pending`, `canonical_producer_outcome_pending`, `prediction_event_outbox_pending`). The fourth carrier, `catalog_enrichment_tick`, has
+// NO pending index and an undeleted history, so this reader never queries it: the Monitor's existing catalog read already makes one pass over that table and
+// hands the new-mode subset of the same pass in `options.catalogTicks` (`{count, oldestAt}`); absent or unreadable it is `unknown`. No second scan, counter or
+// sweeper. It never lists or counts R2 objects, writes, repairs or retries. The carriers whose parked event lives in a run record or an R2 checkpoint (EPG and
+// Watchlist runs, Started marks, Ratings runs, catalog posters, taste profile, the Discovery outbox and fault ledgers) are named in `uncounted` and are NOT
+// counted: the answer is a known lower bound, `partial: true`, never a claim that nothing is owed. A carrier whose count cannot be read, or whose aggregate is
+// malformed, is `unknown`, so a number is never invented for it. Facts are typed codes and counts, never payloads, ids or keys.
+export const PUBLICATION_UNCOUNTED_CARRIERS=Object.freeze(['run_record_events','started_mark','catalog_posters','taste_profile','discovery_outbox_and_ledgers']);
+const PENDING_CARRIERS=Object.freeze([
+ ['letterboxd_slot_event',"SELECT COUNT(*) AS n, MIN(e.at) AS oldest FROM letterboxd_slot_event e JOIN letterboxd_slot s ON s.slot_key=e.slot_key WHERE e.status='pending' AND s.pub_mode=2"],
+ ['canonical_producer_outcome',"SELECT COUNT(*) AS n, MIN(at) AS oldest FROM canonical_producer_outcome WHERE state='pending' AND pub_mode=2"],
+ ['prediction_event_outbox',"SELECT COUNT(*) AS n, MIN(since) AS oldest FROM prediction_event_outbox WHERE state='pending' AND journal_key LIKE 'events/pub/%'"],
+]);
+export const PUBLICATION_MONITOR_SQL=Object.freeze(Object.fromEntries(PENDING_CARRIERS));
+export const PUBLICATION_CARRIER_NAMES=Object.freeze(['letterboxd_slot_event','canonical_producer_outcome','catalog_enrichment_tick','prediction_event_outbox']);
+const monitorTime=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(Date.parse(value)).toISOString():null;
+// Only a non-negative integer number or a non-blank digit string is a count. `Number(null)`, `Number([])`, `Number(' ')` and `Number(false)` are 0 and must never become a known zero.
+const validCount=value=>(typeof value==='number'&&Number.isInteger(value)&&value>=0)||(typeof value==='string'&&/^\d+$/.test(value.trim()));
+function monitorAdmission(env){
+ try{const config=publicationConfig(env);return config.admit?'on':'off';}catch{return 'invalid';}
+}
+export async function readPublicationMonitorFacts(env,{catalogTicks=undefined}={}){
+ const admission=monitorAdmission(env);
+ if(!env?.DB)return {active:null,readable:false,reason:'event_publication_no_database',admission};
+ let schema;
+ try{schema=await readPublicationSchema(env);}catch(error){return {active:null,readable:false,reason:error?.code||'event_publication_schema_unreadable',admission};}
+ if(schema==='absent')return {active:false,readable:true,admission,head:null,pending:null,partial:false,uncounted:[]};
+ let head;
+ try{head=await env.DB.prepare("SELECT seq, published_at FROM event_publication ORDER BY seq DESC LIMIT 1").first();}
+ catch{return {active:true,readable:false,reason:'event_publication_head_unreadable',admission};}
+ if(head&&!validCount(head.seq))return {active:true,readable:false,reason:'event_publication_head_unreadable',admission};
+ const counted=await Promise.all(PENDING_CARRIERS.map(async([name,statement])=>{
+  try{const row=await env.DB.prepare(statement).first();return validCount(row?.n)?{name,count:Number(row.n),oldestAt:monitorTime(row.oldest)}:{name,count:null,oldestAt:null};}
+  catch{return {name,count:null,oldestAt:null};}
+ }));
+ counted.push(catalogTicks&&typeof catalogTicks==='object'&&validCount(catalogTicks.count)
+  ?{name:'catalog_enrichment_tick',count:Number(catalogTicks.count),oldestAt:monitorTime(catalogTicks.oldestAt)}
+  :{name:'catalog_enrichment_tick',count:null,oldestAt:null});
+ counted.sort((a,b)=>PUBLICATION_CARRIER_NAMES.indexOf(a.name)-PUBLICATION_CARRIER_NAMES.indexOf(b.name));
+ const known=counted.filter(item=>item.count!==null),unknown=counted.filter(item=>item.count===null).map(item=>item.name);
+ const oldest=known.filter(item=>item.count>0&&item.oldestAt).map(item=>item.oldestAt).sort()[0]||null;
+ return {active:true,readable:true,admission,
+  head:head?{seq:Number(head.seq),publishedAt:monitorTime(head.published_at)}:{seq:0,publishedAt:null},
+  pending:{known:known.reduce((sum,item)=>sum+item.count,0),oldestAt:oldest,byCarrier:Object.fromEntries(known.map(item=>[item.name,item.count])),unknown},
+  // `partial` is always true while an uncounted carrier exists: `pending.known` is then a lower bound, not the whole debt.
+  partial:true,uncounted:[...PUBLICATION_UNCOUNTED_CARRIERS]};
 }

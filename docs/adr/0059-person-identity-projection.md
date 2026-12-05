@@ -7,6 +7,7 @@
 **Related work:** [AIR-201](https://trello.com/c/1uvzKiGg), [AIR-44](https://trello.com/c/ojtZjVc9), [AIR-16](https://trello.com/c/LtoEguNS)  
 **Supersedes:** None  
 **Superseded by:** [ADR 0062](0062-d1-person-identity-read.md) in part: one opt-in GET loads this projection from current D1 rows. The live site filters stay on the stored role id. Everything else here stands.
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The derived-only projection contract is revised: the stored Canonical Person is authoritative, the projection stays the resolver and the transition read.  
 
 ## Context
 

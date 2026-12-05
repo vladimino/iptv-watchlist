@@ -191,6 +191,8 @@ sequenceDiagram
     end
 ```
 
+**Receipts, settlement and the post-close step (AIR-697, [ADR 0232](../adr/0232-watchlist-admission-wakes-discovery.md) decisions 2 and 4 to 7; inert while capture is off).** A Discovery chunk of the lease holder records one pending receipt per captured change that has none (`recordPendingReceipts`) and then settles at most five due receipts, oldest due first (`settleReadyReceipts`). Today it settles the exact occurrence, the trusted identity and stored core metadata, with the terminal write fenced on the occurrence and the identity; it does not settle showings, because the bounded candidate path is the next slice, so an added receipt stays pending (`coverage_pending`) with a real due time and a breach once ten minutes after the slot close have passed. Before it classifies a wake, `ensureWatchlistDiscovery` runs `advanceHandoff`: it marks the next handoff row done and advances the watermark one version at a time, only for a closed slot with every change receipted, without the Discovery fence and without reopening the slot. The diagram above is unchanged: no new actor or edge, all steps run inside the existing chunk and wake read. Showing settlement and the serving readout are later slices.
+
 The diagram shows the fast tick only; the hourly tick above is unchanged and may overlap with it. Overlap, a repeated cron and a durable wake create no second owner: the successor id is deterministic and the record write is an expected-etag CAS, both unchanged. An idle tick is one record read, one published-pointer read (plus one platform status call while an instance is alive) and no write.
 
 **Historical: pre-AIR-308 projector.** Before ADR 0155 the same tick also called the projector. When the tick granted a projector window, a scheduled reconcile that was refused as `projector_window` waited for that window's one expiry in the same invocation (at most three attempts) and then created a due successor. With the flag unset, the projector performed no R2 reads or D1 writes. With `dry`, it read the source and change keys and never wrote. With `on` and the Film/Person marker below `open`, it wrote changed Films and Persons in existing fenced batches. At `open` those canonical writes were refused as compare-only; the fenced adapters own them. At schema v5, `film_sync_state` used that same writer: sync clocks for an already-changing Film shared its batch, while a clock-only change used its own fenced batch. That schema is applied. At schema v6, the same clocks were written, and when the metadata cache marker is `d1` the metadata records came from D1. Schema v7 and v8 kept those clocks and cache reads; the projector wrote neither the prediction nor the published EPG domain. A partial prediction domain, or a complete one without a valid marker, failed the run before a write. None of the prediction tables on a later contract does not: prediction stays on the objects. `PREDICTION_DB_REQUIRED=on` makes a missing `DB` binding, or a bound database without `schema_contract`, fail the same way. The variable is not a new cron and not a new operational flag. The projector did not write R2 or the cache. A code deploy does not apply migration `0006` or `0007`. Production has applied `0006` and that marker is `d1` ([ADR 0073](../adr/0073-metadata-cache-d1-authority.md), [cutover](../evidence/d1-migration/air-313-metadata-cache-cutover-2026-11-01.md)). Production applied `0007` and activated the prediction marker on 3 November 2026 ([ADR 0078](../adr/0078-d1-authoritative-prediction-domain.md)).
@@ -603,3 +605,31 @@ The binding `LETTERBOXD_WORKFLOW`, the cron `30 * * * *` and the mode row are th
 - **Legacy writer fence.** While the Letterboxd mode is `switching` or `cloudflare`, `RatingsOrchestration.externalGate` refuses `start` and `step` (`external_writer_fenced`), an old instance's `admit` is refused, so the two Diary writers can never both be admitted. Setting the Ratings mode to `external` alone is not that fence.
 
 Operating the slots is described in the [Letterboxd Sync runbook](../runbooks/letterboxd-sync.md); the numeric budgets are in the [orchestration reliability reference](../reference/orchestration-reliability.md#letterboxd-sync-slots).
+
+## Target derivation of work (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The orchestration above is unchanged. In the accepted target a producer derives which Films need which process (metadata, credits, poster, availability matching, prediction, refresh) from authoritative facts, so every admitted Film is covered. Origin, Watchlist membership and availability set priority and never permanent eligibility. Only control state is persisted: leases, retries, cooldowns, in-flight operations, receipts and idempotency keys. An enrichment cohort is a rollout stage with an exit condition, not a permanent boundary.
+
+```mermaid
+flowchart TD
+    facts[("Authoritative facts: Film, metadata, membership,<br/>availability, personal facts, predictions")]
+    derive["Derive eligibility, readiness, freshness"]
+    priority["Priority from origin, membership, availability"]
+    select["Bounded indexed selection of Films"]
+    producer["Producer pass with per-Film isolation"]
+    control[("Persisted control state only: lease, retry, cooldown, receipt;<br/>any projection justified and owned")]
+    facts --> derive --> select --> producer
+    priority --> select
+    producer --> control
+    control -.-> select
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class derive,priority future
+```
+
+## Accepted target: wake and catch-up for universal Film enrichment ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
+
+The post-commit wake classifier would gain a Film-insert token and a Watchlist-membership token; the 15-minute reconcile cron stays a safety net and is not the AIR-697 proof. A one-row catch-up control state (cursor, residual, closed_at) seeds existing Films and is retired at its exit. No new scheduler, inbox or Scheduled Task is introduced.
+
+## Predictions selection and queue writers (accepted change, not delivered, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), Accepted)
+
+Current: the hourly `reconcilePredictionOrdering` writer, the EPG commit tail, `epg_scan`, profile publication and the resolver checkpoint write the stored prediction queue document. Accepted target (not delivered): none of them writes Predictions state; selection is computed at batch start from indexed facts, so the hourly ordering writer and the queue writes of the EPG commit and the profile publication retire after a fenced cutover. The four standing hourly Tasks, their labels and the runner lease are unchanged. The current schedule contract above remains the runtime contract until the delivery cards change it; acceptance creates or changes no Scheduled Task.

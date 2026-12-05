@@ -4,6 +4,7 @@
 // process (per-call fixture isolation: no module-scoped fixture is shared between two runs, which is what gave false kills in the in-process runner of the first mutation checks).
 // Controls: the unmutated test is run TWICE and must pass both times (the baseline is stable), and a NEUTRAL mutant (a comment appended to the driver) must SURVIVE (the harness does not kill everything). A surviving mutant is a rule no test depends on; a mutant that
 // does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards).
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
@@ -21,7 +22,7 @@ const MUTANTS=[
  ["maxSlicesPerRun has a default", DRIVER, "if(!intIn(params.maxSlicesPerRun,1,MAX_SLICES_CEILING))return 'maxSlicesPerRun';", ""],
  ["the prerequisite reader is optional", DRIVER, "if(typeof params.prerequisites!=='function')return 'prerequisites';", ""],
  ["the retry limit has a default", DRIVER, "return intIn(params.limit,1,DUE_LIMIT_MAX)?null:'limit';", "return null;"],
- ["the pass ignores the marker gate", DRIVER, "if(!(await producerRouteOpen(env)))"+SKIP+"\n  const plan=await buildEpgPlan(env,params);", "const plan=await buildEpgPlan(env,params);"],
+ ["the pass ignores the marker gate", DRIVER, "if(!(await producerRouteOpen(env)))"+SKIP+"\n  // ADR 0238 2.1: the SAME absolute gate at every actual phase entry of the pass, after the awaits before it: the second plan, the fingerprint, the run open and the setup of the slices.\n  const late=()=>Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt;\n  if(late())return {state:'partial',reason:'deadline'};\n  const plan=await buildEpgPlan(env,params);", "const late=()=>Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt;\n  if(late())return {state:'partial',reason:'deadline'};\n  const plan=await buildEpgPlan(env,params);"],
  ["the retry ignores the marker gate", DRIVER, "if(!(await producerRouteOpen(env)))"+SKIP+"\n  const clock=clockOf(params),now=nowOf(params),t0=clock();", "const clock=clockOf(params),now=nowOf(params),t0=clock();"],
  ["the dictionary pass ignores the marker gate", DRIVER, "if(!(await producerRouteOpen(env)))"+SKIP+"\n  const resolved=[],refused=[];", "const resolved=[],refused=[];"],
  ["a skipped answer of a layer is not a stop", DRIVER, "if(result.skipped===true)return {type:'stop',code:'film_person_not_open'};", ""],
@@ -52,7 +53,7 @@ const MUTANTS=[
  ["a resume starts at the first unit", DRIVER, "startIndex:opened.startIndex,absent:plan.absent,", "startIndex:0,absent:plan.absent,"],
  ["a release of an unstored Film stays in the plan", DRIVER, "if(!digestInput){absent++;continue;}", ""],
  ["an error message reaches the caller", DRIVER, "const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra});", "const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),message:String(error?.message),...extra});"],
- ["the EPG pass lets an exception out", DRIVER, "applyOptions:applyOptionsOf(params)});\n }catch(error){return errorResult(error);}\n}\n\n// ---------------------------------------------------------------------------------------------------------------------------------\n// The dictionary pass", "applyOptions:applyOptionsOf(params)});\n }catch(error){throw error;}\n}\n\n// ---------------------------------------------------------------------------------------------------------------------------------\n// The dictionary pass"],
+ ["the EPG pass lets an exception out", DRIVER, "applyOptions:applyOptionsOf(params)});\n }catch(error){diagnoseFailure(error,{phase:'plan'});return errorResult(error);}\n}\n\n// ---------------------------------------------------------------------------------------------------------------------------------\n// The dictionary pass", "applyOptions:applyOptionsOf(params)});\n }catch(error){diagnoseFailure(error,{phase:'plan'});throw error;}\n}\n\n// ---------------------------------------------------------------------------------------------------------------------------------\n// The dictionary pass"],
  ["the retry pass lets an exception out", DRIVER, "return {state:stopCode?'stopped':'done',...(stopCode?{code:stopCode}:{}),counts,reconcile};\n }catch(error){return errorResult(error);}", "return {state:stopCode?'stopped':'done',...(stopCode?{code:stopCode}:{}),counts,reconcile};\n }catch(error){throw error;}"],
  ["a superseded or abandoned result is not settled", DRIVER, "if(decision.action==='supersede'||decision.action==='abandon'){", "if(decision.action==='supersede'){"],
  ["a deferred schedule is not stored", DRIVER, "if(decision.action==='defer'){await updateResult(env,{row,patch:decision.patch,at:now()});counts.deferred++;continue;}", "if(decision.action==='defer'){counts.deferred++;continue;}"],
@@ -90,10 +91,12 @@ const MUTANTS=[
  ["a row of a later run is not left alone", DRIVER, "if(verdict===1)continue;", ""],
  ["an unproven order is skipped without failing the sweep", DRIVER, "if(verdict!==-1){if(isCovered)unproven=true;continue;}", "if(verdict!==-1){continue;}"],
  ["an unproven order does not fail the sweep closed", DRIVER, "if(unproven)return {complete:false,superseded,leftPlan,reason:'order_unproven'};", ""],
- ["the deadline is not checked before a sweep read", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n  const rows=", "const rows="],
- ["the deadline is not checked before a sweep write", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n   await settle(row,isCovered", "await settle(row,isCovered"],
+ ["the deadline is not checked before a sweep read", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n  if(out('sweep_read'))", "if(out('sweep_read'))"],
+ ["the deadline is not checked before a sweep write", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n   if(out('sweep_settle'))", "if(out('sweep_settle'))"],
+ ["the deadline is not checked before an own-page read", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n   if(out('sweep_read'))", "if(out('sweep_read'))"],
+ ["the deadline is not checked before a same-run settlement", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n    if(out('sweep_settle'))", "if(out('sweep_settle'))"],
  ["the deadline is not checked before the sweep", DRIVER, "if(expired())return {...base(),state:'partial',reason:'deadline'};\n   const sweep=", "const sweep="],
- ["the deadline is not checked before the claim", DRIVER, "if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded};", ""],
+ ["the deadline is not checked before the claim", DRIVER, "if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded,beforeClaim:true};", ""],
  ["the sweep bound can be raised", DRIVER, "Math.min(value,SUPERSEDE_MAX_PAGES)", "value"],
  ["the same-run read bound can be raised", DRIVER, "Math.min(value,SAME_RUN_LIVE_LIMIT)", "value"],
  ["a receipt-owned obsolete row is settled", DRIVER, "if(!row||row.retry_owner!=='unit')return null;", "if(!row)return null;"],
@@ -115,10 +118,9 @@ const MUTANTS=[
  ["an unsealed input is provenance", DRIVER, "provenance.sealed===true&&", ""],
  ["a truthy sealed flag is provenance", DRIVER, "provenance.sealed===true&&", "provenance.sealed&&"],
  ["another generation's input is provenance", DRIVER, "provenance.publishedGeneration===sourceGeneration", "true"],
- ["the same-run page budget is not a bound", DRIVER, "if(page>=maxPages)return {complete:false,superseded,leftPlan,reason:'max_pages'};\n   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n   const own=", "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n   const own="],
+ ["the same-run page budget is not a bound", DRIVER, "if(page>=maxPages)return {complete:false,superseded,leftPlan,reason:'max_pages'};\n   const own=", "const own="],
  ["only the first page of the same run is examined", DRIVER, "if(own.length<ownPage)break;", "break;"],
  ["the same-run page never advances", DRIVER, "afterOwn={pass_no:last.pass_no,kind:last.kind,unit_id:last.unit_id};", "afterOwn=null;"],
- ["the deadline is not checked before a same-run settlement", DRIVER, "if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};\n    await settle(row,'left_plan');", "await settle(row,'left_plan');"],
  ["a passing pass does not outrank a stopped one", STORE, "WHEN 'passing' THEN 2", "WHEN 'passing' THEN 0"],
  ["a passed pass does not outrank the others", STORE, "WHEN 'passed' THEN 3", "WHEN 'passed' THEN 0"],
  ["the same-run read has no continuation key", STORE, "(after?' AND (pass_no,kind,unit_id)>(?,?,?)':'')", "''"],
@@ -138,8 +140,8 @@ export async function runMutationPart(part,parts){
   for(const [name,file,from] of MUTANTS)assert.equal(text(file).split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
   // One shared template database (the whole migration chain), built once; every run copies it.
   const template=path.join(dir,'template.sqlite');
-  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
-  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+  const chain=holdNames();
+  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>holdRead(file)).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
   const run=env=>new Promise(resolve=>{
    const child=spawn(process.execPath,['tests/canonical-producer-driver.mjs'],{env:{...process.env,DRIVER_TEMPLATE:template,...env},stdio:['ignore','ignore','pipe']});
    let err='';child.stderr.on('data',chunk=>{err+=chunk;});

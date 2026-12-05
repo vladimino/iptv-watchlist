@@ -1906,8 +1906,9 @@ async function storedIdCatalogAliases(env,ids){
 }
 // Films by id, for the metadata of a batch: the watchlist first, then the admitted catalog films by indexed id lookup (never the whole
 // catalog). Outside D1 authority the R2 catalog serves them.
-async function readFilmsById(env,report,ids,known=undefined){
- const wanted=[...new Set((ids||[]).map(String))],found=new Map(),watchlist=new Map(eligibleEnrichmentFilms(report).map(f=>[String(f.id),f]));let rest=[];
+// AIR-748: `prebuilt` is the watchlist map of this same `report` (a caller that reads films one at a time builds it once, not a sorted copy of the whole programme per film).
+async function readFilmsById(env,report,ids,known=undefined,prebuilt=null){
+ const wanted=[...new Set((ids||[]).map(String))],found=new Map(),watchlist=prebuilt||new Map(eligibleEnrichmentFilms(report).map(f=>[String(f.id),f]));let rest=[];
  for(const id of wanted){const film=watchlist.get(id);if(film)found.set(id,film);else rest.push(id);}
  if(!rest.length)return found;
  if(known){for(const id of rest){const film=known[id]||Object.values(known).find(f=>String(f?.id)===id);if(film)found.set(id,film);}return found;}
@@ -2701,9 +2702,12 @@ const RUN_DIAGNOSTICS_PREFIX=ENRICHMENT_KEY+'run-diagnostics/';
 const RUN_DIAGNOSTICS_SETTLE_KEY=ENRICHMENT_KEY+'run-diagnostics-settle.json';
 const RUN_DIAGNOSTICS_SETTLE_LIMIT=10;
 function diagnosticKey(id,at){return RUN_DIAGNOSTICS_PREFIX+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+id+'.json';}
+// AIR-748: the diagnostics row takes two counters of the queue (`priorityCount`, `coldRemaining`). A caller that already holds the queue it is working on (the stage drain, which saves the run twice per held row) names it here, so
+// each save does not decode the whole stored queue again. Read nowhere else; absent, the row reads the stored queue as before.
+const QUEUE_COUNTS_HINT=Symbol.for('iptv.prediction.queueCountsHint');
 async function diagnosticCheckpoint(env,run,patch={}){
  if(run.runId.startsWith('blocked-'))return null; // Aggregate stop Events are not additional trigger attempts.
- const at=run.diagnosticStartedAt||run.createdAt,key=diagnosticKey(run.runId,at),old=await loadJSON(env,key),queue=await loadJSON(env,predictionQueueKey),lease=await loadJSON(env,RUNNER_LEASE_KEY),summary=runSummary(run);
+ const at=run.diagnosticStartedAt||run.createdAt,key=diagnosticKey(run.runId,at),old=await loadJSON(env,key),queue=env?.[QUEUE_COUNTS_HINT]||await loadJSON(env,predictionQueueKey),lease=await loadJSON(env,RUNNER_LEASE_KEY),summary=runSummary(run);
  const value={runId:run.runId,trigger:run.trigger==='scheduled'?'scheduled':'manual',startedAt:at,endedAt:run.completedAt||null,state:run.status==='complete'?'completed':run.status==='partial'?'blocked':run.status||'running',startResult:old?.startResult||run.startResult||'running',stopReason:run.stopReason||run.reason||null,leaseAcquiredAt:old?.leaseAcquiredAt||run.leaseAcquiredAt||null,leaseExpiredAt:lease?.runId===run.runId?new Date(lease.expiresAt||Date.parse(old?.leaseExpiredAt||at)).toISOString():old?.leaseExpiredAt||null,lastHeartbeatAt:run.lastHeartbeatAt||old?.lastHeartbeatAt||null,firstNextAt:run.firstNextAt||old?.firstNextAt||null,firstSubmitAt:run.firstSubmitAt||old?.firstSubmitAt||null,added:summary.added,updated:summary.updated,failed:summary.failed,hotRemaining:queue?.priorityCount??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??run.coldRemaining??null,batchesProcessed:Math.max(0,(run.batchCount||1)-1)+(run.selectedIds?.length&&run.selectedIds.every(id=>run.results?.[id])?1:0),...patch,steps:Array.isArray(old?.steps)?old.steps.slice(-8):[],lastAttemptedStep:old?.lastAttemptedStep||null,lastCompletedStep:old?.lastCompletedStep||null,serverFault:old?.serverFault||null,callerFault:run.callerFault||old?.callerFault||null,itemValidation:run.itemValidation||old?.itemValidation||null,delivery:'unconfirmed'};
  await saveJSON(env,key,value);return value;
 }
@@ -3672,7 +3676,7 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
      const drainToken=claimed?token:crypto.randomUUID();
      const gated=claimed?{status:'owned'}:await batchGateSet(env,run.runId,run.epoch,drainToken,requestId,'stage-drain',true);
      if(gated.status==='owned'){
-      try{drained=await boundedStage(env,'stage_drain',()=>drainBatchStage(env,run,{token:drainToken,requestId,epoch:run.epoch},profile));}
+      try{drained=await boundedStage(env,'stage_drain',()=>drainBatchStage(env,run,{token:drainToken,requestId,epoch:run.epoch},profile,{report,queue}));}
       finally{if(!claimed){try{await batchGateClear(env,run.runId,run.epoch,drainToken);}catch{/* gate expires */}}}
      }
     }
@@ -4193,7 +4197,18 @@ function stageOriginStale(item,profile,registry){
  return null;
 }
 const DRAIN_KEEP_ON_STAGE=new Set(['blocked','storage_error']);
-async function drainBatchStage(env,run,gate,profile){
+// AIR-748: the programme a caller already holds is the current one only when the publication fence it was read at is still the live one. A same-run patch (`patchProgramme`, `saveWatchlist`) changes the document in place and
+// advances the generation, so the run id is not enough: the document's recorded (run, generation) must equal `PublishedEpg.currentGeneration` now. A document with no recorded fence (the R2 programme, a pinned read, anything that is
+// not a D1 published read) or a moved fence is read again, as before; an unreadable fence is never taken for "unchanged".
+async function reusableProgramme(env,known){
+ const read=known&&typeof known==='object'?PROGRAMME_READ_FENCE.get(known):undefined;
+ if(!read||typeof PublishedEpg==='undefined')return loadJSON(env,'programme.json');
+ let live;try{live=await PublishedEpg.currentGeneration(env);}catch{return loadJSON(env,'programme.json');}
+ return live&&live.programmeRunId===read.run&&live.generation===read.generation&&!env?.epgPin?known:loadJSON(env,'programme.json');
+}
+// `held` is what the calling start already holds: its programme and its queue (read under the lease, a few seconds before). The drain reads neither again and decodes no further copy of them (AIR-748: a start with a held stage
+// kept three copies of each, and the queue write of the final settlement ran on top of all of them).
+async function drainBatchStage(env,run,gate,profile,held=null){
  const staged=await loadJSON(env,BATCH_STAGE_KEY);
  const rows=Array.isArray(staged?.items)?staged.items:[];
  const committed=[],dropped=[],remove=new Set();
@@ -4201,9 +4216,12 @@ async function drainBatchStage(env,run,gate,profile){
  const registry=(await fingerprintRegistryDigests()).registry;
  const freshness=await predictionFreshness(env,profile);
  const source=await loadJSON(env,ENRICHMENT_KEY+'sources/'+run.runId+'.json')||{};
- const report=await loadJSON(env,'programme.json');
- const queue=await loadJSON(env,predictionQueueKey);
- const ctx={run,freshness,change:null,source,epoch:gate.epoch,token:gate.token,requestId:gate.requestId,guarded:{...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:gate.epoch,token:gate.token}}};
+ let report=held?.report?await reusableProgramme(env,held.report):await loadJSON(env,'programme.json');
+ const queue=held?.queue||await loadJSON(env,predictionQueueKey);
+ const watchlist=new Map(eligibleEnrichmentFilms(report&&Array.isArray(report.films)?report:{films:[]}).map(f=>[String(f.id),f]));
+ const guarded={...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:gate.epoch,token:gate.token}};
+ if(queue)guarded[QUEUE_COUNTS_HINT]={priorityCount:queue.priorityCount,coldRemaining:queue.coldRemaining};
+ const ctx={run,freshness,change:null,source,epoch:gate.epoch,token:gate.token,requestId:gate.requestId,guarded};
  const saveRun=()=>batchGuardedCommit(env,ctx,()=>savePredictionRun(ctx.guarded,run));
  // With the sources in D1 a new revision commits WITH the run write (the run's binding moves in the same batch); the legacy path writes the R2 object.
  const saveSources=async()=>{
@@ -4217,7 +4235,7 @@ async function drainBatchStage(env,run,gate,profile){
  for(const row of rows){
   const id=row.filmId,stale=stageOriginStale(row,profile,registry);
   if(stale){dropped.push({filmId:id,reason:stale});remove.add(id);continue;}
-  const films=await readFilmsById(env,report,[id]),film=films.get(id),state=await readFilmState(env,id);
+  const films=await readFilmsById(env,report,[id],undefined,watchlist),film=films.get(id),state=await readFilmState(env,id);
   const plan=film&&freshness.fingerprintUsable(state.fingerprint,film.genres,id)?'prediction_only':'fingerprint_and_prediction';
   const liveHash=film?await stagedFilmInputHash(id,plan,modelMetadata(film),plan==='prediction_only'?state.fingerprint:null):null;
   if(!row.origin?.filmInputHash||!liveHash||row.origin.filmInputHash!==liveHash){dropped.push({filmId:id,reason:'stale_input'});remove.add(id);continue;}
@@ -4246,14 +4264,15 @@ async function drainBatchStage(env,run,gate,profile){
    run.batchIds=(run.batchIds||[]).filter(filmId=>filmId!==id);
   }
   remove.add(id);
-  if(outcome.failure)await batchGuardedCommit(env,ctx,()=>batchRecordRetry(ctx.guarded,run,outcome.failure,outcome.result));
+  if(outcome.failure){await batchGuardedCommit(env,ctx,()=>batchRecordRetry(ctx.guarded,run,outcome.failure,outcome.result));delete ctx.guarded[QUEUE_COUNTS_HINT];}// the retry record changed the queue: the next save reads its counters
   await saveRun();
  }
  const settled=Object.keys(run.results||{}).filter(id=>SETTLED_STATUSES.includes(run.results[id]));
  if(settled.length&&run.mode==='queued'){
   const current=profile;
   try{
-   await atStage('queue_refresh',async()=>{const report=await loadJSON(env,'programme.json'),stored=await currentPredictionQueue(env,report,current,'batch_progress');if(!stored||!settled.length)return stored;return await batchGuardedCommit(env,ctx,async()=>await mutatePredictionQueue(ctx.guarded,guardedSettle(await advanceContext(env,report,current,stored),settled,'batch_progress'),'batch_progress',stored))||stored;});
+   // The programme is checked against the live publication fence again before the settlement: a patch published during the drain is read, an unchanged one is not decoded a second time.
+   await atStage('queue_refresh',async()=>{report=await reusableProgramme(env,report);const stored=await currentPredictionQueue(env,report,current,'batch_progress');if(!stored||!settled.length)return stored;return await batchGuardedCommit(env,ctx,async()=>await mutatePredictionQueue(ctx.guarded,guardedSettle(await advanceContext(env,report,current,stored),settled,'batch_progress'),'batch_progress',stored))||stored;});
   }catch{/* the next submit of this run repeats settlement */}
  }
  if(remove.size)await dropStagedRows(ctx.guarded,[...remove].map(id=>rows.find(row=>row.filmId===id)));

@@ -1,10 +1,20 @@
-// ADR 0232, AIR-697. Durable occurrence receipts and the contiguous watermark. Dormant: the Worker does not import this module.
+// ADR 0232, AIR-697. Durable occurrence receipts and the contiguous watermark. Capture off and a schema below 59 make every entry point a no-op.
 // A deploy does not apply migration 0059 and does not set capture. Below schema 59 every call reports the contract absent and writes nothing.
 
+// Same exact-kind wake check as watchlist-d1.js (the bundle cannot import): the table plus two triggers attached to it. A same-name view is not the capability.
+const WAKE_KINDS={watchlist_discovery_wake:'table',watchlist_discovery_wake_forward:'trigger',watchlist_discovery_wake_no_delete:'trigger'};
+const WAKE_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ('watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete')";
+const wakeObjectsExact=rows=>Array.isArray(rows)&&rows.length===3&&Object.entries(WAKE_KINDS).every(([name,type])=>rows.some(row=>row?.name===name&&row.type===type&&row.tbl_name==='watchlist_discovery_wake'));
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
-const DISCOVERY_FENCE="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>? AND programme_run_id=?) AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)";
+// Expiry is enforced by the database clock inside the fenced batch, never by a value the caller read earlier (the same expression as the Discovery re-arm).
+const DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const DISCOVERY_FENCE="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>"+DB_NOW+" AND programme_run_id=?) AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)";
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 const OBJECTS=['watchlist_discovery_ack','watchlist_discovery_ack_forward','watchlist_discovery_ack_no_delete','watchlist_discovery_ack_due','watchlist_effect_handoff','watchlist_discovery_watermark','watchlist_discovery_watermark_forward','watchlist_discovery_watermark_no_delete'];
+// Terminal-write guards, evaluated inside the fenced batch. The occurrence is live only while no later change or receipt of the same lid exists and the lid is a member of the current snapshot
+// (add v1, remove v2, re-add v3: v1 is superseded and cannot settle on v3's membership). The identity is live only while the trusted Letterboxd claim still resolves to the stored Film.
+const OCCURRENCE_LIVE=" AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack n WHERE n.lid=watchlist_discovery_ack.lid AND n.watchlist_version>watchlist_discovery_ack.watchlist_version) AND NOT EXISTS (SELECT 1 FROM watchlist_change c2 JOIN watchlist_snapshot s2 ON s2.snapshot_id=c2.snapshot_id WHERE c2.lid=watchlist_discovery_ack.lid AND s2.version>watchlist_discovery_ack.watchlist_version) AND EXISTS (SELECT 1 FROM watchlist_current cur JOIN watchlist_snapshot s3 ON s3.version=cur.version JOIN watchlist_member m ON m.snapshot_id=s3.snapshot_id WHERE cur.id=1 AND m.lid=watchlist_discovery_ack.lid)";
+const IDENTITY_LIVE=" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=watchlist_discovery_ack.lid AND e.trusted=1 AND e.conflicting=0 AND COALESCE((SELECT r.to_film_id FROM film_redirect r WHERE r.from_id=e.film_id), e.film_id)=? AND NOT EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='letterboxd' AND x.value=e.value AND (x.conflicting=1 OR (x.trusted=1 AND x.film_id<>e.film_id))))";
 const HAS_ACK='EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version)';
 
 const database=source=>source&&typeof source.prepare==='function'?source:(source?.DB&&typeof source.DB.prepare==='function'?source.DB:null);
@@ -21,15 +31,29 @@ async function fenced(db,statements){
  }
 }
 
+// AIR-770: the acknowledgement capability is proven by its OBJECTS and their types, never by a schema_contract.version floor. The acknowledgement migration (formerly 0059)
+// is on hold and may return under any later number, so a higher version proves nothing about it. All eight objects absent is the proven inert state at any version. All
+// eight present with their exact kinds and tables, on top of the complete wake singleton, is the capability. Any other combination (some objects, a wrong kind or table,
+// acknowledgement objects without the wake singleton) is malformed and fails closed; an unreadable catalogue is unavailable.
+const ACK_KINDS={
+ watchlist_discovery_ack:['table','watchlist_discovery_ack'],watchlist_discovery_ack_forward:['trigger','watchlist_discovery_ack'],watchlist_discovery_ack_no_delete:['trigger','watchlist_discovery_ack'],
+ watchlist_discovery_ack_due:['index','watchlist_discovery_ack'],watchlist_effect_handoff:['index','watchlist_effect'],
+ watchlist_discovery_watermark:['table','watchlist_discovery_watermark'],watchlist_discovery_watermark_forward:['trigger','watchlist_discovery_watermark'],watchlist_discovery_watermark_no_delete:['trigger','watchlist_discovery_watermark'],
+};
 export async function readAckSchema(source){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
  try{
-  const version=Number((await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version);
-  const names=await many(db,"SELECT name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")",OBJECTS);
-  if(!Number.isInteger(version))return {ok:false,reason:'unavailable'};
-  if(version<59)return names.length?{ok:false,reason:'malformed'}:{ok:true,present:false};
-  if(names.length!==OBJECTS.length)return {ok:false,reason:'malformed'};
+  const catalogue=(await db.prepare("SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")").bind(...OBJECTS).all())?.results;
+  if(!Array.isArray(catalogue))return {ok:false,reason:'malformed'};
+  const found=catalogue;
+  if(found.length===0)return {ok:true,present:false};
+  if(found.length!==OBJECTS.length)return {ok:false,reason:'malformed'};
+  for(const row of found){
+   const expected=ACK_KINDS[row.name];
+   if(!expected||row.type!==expected[0]||row.tbl_name!==expected[1])return {ok:false,reason:'malformed'};
+  }
+  if(!wakeObjectsExact((await db.prepare(WAKE_CATALOGUE_SQL).all())?.results))return {ok:false,reason:'malformed'};
   const wake=await one(db,"SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1");
   const marks=Number((await one(db,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark'))?.n);
   if(!wake||(wake.mode!=='off'&&wake.mode!=='capture')||!Number.isInteger(Number(wake.generation))||marks>1)return {ok:false,reason:'malformed'};
@@ -80,7 +104,7 @@ export async function installWatermark(source,ctx={}){
 }
 
 // One exact change becomes a durable receipt. Pending is a receipt. Settlement and a due re-pin both require the identity and programme pin the row already stores.
-export async function acknowledgeChange(source,{snapshotId,kind,lid,version,state,dueAt=null,programmeGeneration,identity=null,expectedIdentity=null,expectedProgramme=null,expectedRevision=null,reason=null,breach=null,metadataState=null,servingState=null},ctx={}){
+export async function acknowledgeChange(source,{snapshotId,kind,lid,version,state,dueAt=null,programmeGeneration,identity=null,expectedIdentity=null,expectedProgramme=null,expectedRevision=null,reason=null,breach=null,metadataState=null,servingState=null,occurrenceLive=false,identityLive=false},ctx={}){
  const db=database(source);
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
@@ -101,11 +125,11 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  if(!existing&&state!=='pending')return {ok:false,reason:'shape'};
  if(existing&&!Number.isInteger(expectedRevision))return {ok:false,reason:'shape'};
  const stamp=iso(now);
- const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,now,programmeGeneration,programmeGeneration]];
+ const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,programmeGeneration,programmeGeneration]];
  const proved=[FENCE_SQL,[]];
  const settledOk="(?<>'settled' OR (? IS NOT NULL AND ?='ready' AND ? IN ('ready','absent') AND COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key)) IS NOT NULL AND COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), CASE WHEN closed_at IS NOT NULL THEN slot_status END)='finished'))";
  const mutation=existing
-  ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk,[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState]]
+  ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk+(occurrenceLive?OCCURRENCE_LIVE:'')+(identityLive?IDENTITY_LIVE:''),[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState,...(identityLive?[identity]:[])]]
   :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, 1, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? AND s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) JOIN watchlist_effect e ON e.snapshot_id=c.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=?",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
  const outcome=await fenced(db,[fence,proved,mutation,[FENCE_SQL,[]]]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
@@ -166,4 +190,49 @@ export async function readHandoffSummary(source){
   const at=watermark?Number(watermark.version):null;
   return {ok:true,present:true,idle:false,capture:wake.mode,captureGeneration:Number(wake.generation),baseline:at===null?'missing':'installed',watermark:at,current:Number(current.version),sourceAhead:at!==null&&Number(current.version)>at,pendingHandoff,nextDue};
  }catch{return {ok:false,reason:'unavailable',idle:false};}
+}
+
+// A receipt is recorded due now: the same chunk settles it without a deliberate wait. Settlement reschedules an unresolved one with its own due time.
+const PENDING_RECEIPT_DUE_MS=0;
+const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id WHERE s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version) ORDER BY s.version, c.kind, c.lid LIMIT ?";
+
+// The current lawful Discovery owner records one pending receipt per captured change that has none. Bounded, oldest version first, idempotent: a change that already has a receipt is not read again.
+// A refused or conflicting write stops the batch and is reported; it never throws and never settles anything.
+export async function recordPendingReceipts(source,{leaseId,programmeGeneration,clock=Date.now,limit=25}={}){
+ const db=database(source);
+ const schema=await readAckSchema(source);
+ if(!schema.ok)return schema;
+ if(!schema.present)return {ok:true,outcome:'absent',recorded:0};
+ if(typeof leaseId!=='string'||!leaseId||typeof programmeGeneration!=='string'||!programmeGeneration)return {ok:false,reason:'shape'};
+ let wake,rows;
+ try{
+  wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
+  if(wake?.mode!=='capture')return {ok:true,outcome:'off',recorded:0};
+  if(!await one(db,'SELECT 1 AS n FROM watchlist_discovery_watermark WHERE id=1'))return {ok:false,reason:'uninstalled'};
+  rows=await many(db,UNACKNOWLEDGED,[Math.max(1,Math.min(100,Number(limit)||25))]);
+ }catch{return {ok:false,reason:'unavailable'};}
+ let recorded=0;
+ for(const row of rows){
+  const now=clock();
+  const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),state:'pending',dueAt:iso(now+PENDING_RECEIPT_DUE_MS),programmeGeneration,reason:'pending'},{leaseId,now});
+  if(!result.ok)return {ok:false,reason:result.reason,recorded};
+  recorded++;
+ }
+ return {ok:true,outcome:recorded?'recorded':'none',recorded};
+}
+
+// The Watchlist-side post-close step, called by the existing fast, hourly, direct and Sync-close wake path. It advances the contiguous watermark one version at a time while the next
+// version is closed and fully receipted. It does not touch the Discovery fence, the lease or the closed slot, and a version that is not ready is a wait, not a failure.
+export async function advanceHandoff(source,{now=Date.now(),max=5}={}){
+ const db=database(source);
+ let epoch;
+ try{epoch=Number((await one(db,"SELECT epoch FROM letterboxd_sync_mode WHERE id=1 AND mode='cloudflare'"))?.epoch);}catch{return {ok:false,reason:'unavailable'};}
+ if(!Number.isInteger(epoch))return {ok:true,outcome:'no_writer',advanced:0};
+ let advanced=0,last={ok:true,outcome:'idle'};
+ for(let i=0;i<max;i++){
+  last=await reconcileHandoff(source,{now,epoch});
+  if(!last.ok||last.outcome!=='advanced')break;
+  advanced++;
+ }
+ return {...last,advanced};
 }

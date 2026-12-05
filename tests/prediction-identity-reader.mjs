@@ -314,7 +314,9 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
  const answer=await readPredictionIdentityObservations(env(file,{onQuery(sql){
   if(!held&&sql.startsWith('SELECT mode, generation, queue_generation')){held=true;sqlite(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");}
  }}),['alpha']);
- assert.equal(answer.results[0].reason,'held');
+ // ADR 0162 decision 1: `writes` is the import fence of the r2 mode, not part of the rule that serves a domain. A flip mid-read is neither a hold nor a movement.
+ assert.equal(answer.results[0].status,'ready');
+ assert.equal(answer.results[0].reason,'no_holder');
 }
 
 {
@@ -372,7 +374,8 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
   facts++;
   if(facts===2)sqlite(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
  }}),['alpha']);
- assert.equal(answer.results[0].reason,'held');
+ assert.equal(answer.results[0].status,'ready');
+ assert.equal(answer.results[0].reason,'no_holder');
 }
 
 {
@@ -431,4 +434,20 @@ function pointer(file,id,sha,key='enrichment/films/'+id+'/predictions.json'){
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('prediction-identity-reader'));
 }
 
+
+// Production-shaped marker (ADR 0162 decision 1): mode d1 with writes held is the normal state after activation and reads as ready, with the value carried on the token.
+{
+ const file=fileOf();
+ film(file,'film:f1',[['letterboxd','alpha']]);
+ sqlite(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+ const answer=await readPredictionIdentityObservations(env(file),['alpha']);
+ assert.equal(answer.results[0].status,'ready');
+ assert.equal(answer.results[0].reason,'no_holder');
+ assert.equal(answer.results[0].token.writes,'held');
+ // A marker that is not d1 still defers, held or open.
+ sqlite(file,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1");
+ const notD1=await readPredictionIdentityObservations(env(file),['alpha']);
+ assert.equal(notD1.results[0].status,'defer');
+ assert.equal(notD1.results[0].reason,'facts_unavailable');
+}
 console.log('prediction-identity-reader: ok');

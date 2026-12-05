@@ -1,6 +1,7 @@
 # ADR 0184: A trusted `letterboxd` claim is materialized on an existing Film only when the Ratings alias, canonical TMDB ownership and the absence of any competing claim agree
 
 **Status:** Accepted
+**Amended by ADR 0241:** [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) (Accepted 2026-12-05, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981)): a lid verified by admission may be claimed in the admission batch; the historical repair path, veto, revocation and scope retained. The original decision and its unaffected scope remain historical and binding; the accepted target takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-11-20
 **Recorded at:** 2026-11-20
 **Approval source:** explicit Product Owner approval on 2026-11-20 ([AIR-559 decision](https://trello.com/c/733sRAxu#comment-6b00b5d4f49dd64bcc597d54)), after [independent technical PASS](https://github.com/vladimino/iptv-watchlist/pull/829#pullrequestreview-5999341697). This accepts the identity-trust semantics and regular code delivery only; it authorizes no production run, backfill, flag, Task, migration or data write.

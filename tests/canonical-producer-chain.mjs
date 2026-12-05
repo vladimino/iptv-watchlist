@@ -1,6 +1,6 @@
 // AIR-497 / ADR 0141: dormant canonical_producer_chain store, GATE, launch/claim/handoff/takeover, RETRY_GATE, marker dormancy.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
-import {migrationHead} from './migration-head.mjs';
 import fs from 'node:fs';
 import os from 'os';
 import path from 'node:path';
@@ -18,10 +18,11 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
-const chainFiles=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+// AIR-770: this proof exercises the historical chain with the on-hold 0058-0060 files, so its head is the last file of that chain, not migrationHead().
+const chainFiles=holdNames();
 const template=path.join(root,'t.sqlite');
-assert.equal(sqlite(template,chainFiles.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
-assert.equal(Number(one(template,'SELECT version FROM schema_contract WHERE id=1')),migrationHead(),'the whole chain up to the head of the migration manifest (0054 retired legacy identity tables, empty; 0053 other-language provenance, dormant; 0050 Discovery enrichment scope, dormant; 0049 provenance, dormant): 0023, 0024 (dormant prediction recovery intent), 0025 (retention scan watermark), 0026 (EPG run certificate), 0027 (identity revoke intent kind) then 0028 (dormant Filter presets authority) then 0029 (dormant Started marks authority) then 0030 (dormant EPG checkpoint authority) then 0031 (dormant Watchlist authority) then 0032 (dormant EPG Channel authority), 0035 (dormant import receipts), 0036 (lookup indexes), 0037 (dormant Watchlist membership projection), 0038 (Producer outcome outbox, ADR 0208), 0039 (dormant receipt operation key, AIR-600), 0040 (retirement ledger movie_id index, AIR-667), 0041 (dormant identity evidence ledger, ADR 0213), 0042 (dormant identity evidence writer control, ADR 0215), 0043 (film_redirect target index, AIR-647)');
+assert.equal(sqlite(template,chainFiles.map(name=>holdRead(name)).join('\n')).status,0);
+assert.equal(Number(one(template,'SELECT version FROM schema_contract WHERE id=1')),Number(chainFiles.at(-1).slice(0,4)),'the whole chain up to the head of the migration manifest (0054 retired legacy identity tables, empty; 0053 other-language provenance, dormant; 0050 Discovery enrichment scope, dormant; 0049 provenance, dormant): 0023, 0024 (dormant prediction recovery intent), 0025 (retention scan watermark), 0026 (EPG run certificate), 0027 (identity revoke intent kind) then 0028 (dormant Filter presets authority) then 0029 (dormant Started marks authority) then 0030 (dormant EPG checkpoint authority) then 0031 (dormant Watchlist authority) then 0032 (dormant EPG Channel authority), 0035 (dormant import receipts), 0036 (lookup indexes), 0037 (dormant Watchlist membership projection), 0038 (Producer outcome outbox, ADR 0208), 0039 (dormant receipt operation key, AIR-600), 0040 (retirement ledger movie_id index, AIR-667), 0041 (dormant identity evidence ledger, ADR 0213), 0042 (dormant identity evidence writer control, ADR 0215), 0043 (film_redirect target index, AIR-647)');
 assert.equal(Number(one(template,'SELECT COUNT(*) FROM canonical_producer_chain')),0);
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 let n=0;
@@ -152,7 +153,7 @@ const P='run-p';
  // AIR-572 (production 24 Nov 2026): a large measured invocation hands over; infeasibility is the FLOOR plus the end reserve against the headroom (ADR 0141 D5), never a measured invocation.
  assert.deepEqual(Fence.successorDecision({spentCalls:37000,spentStatements:37000,estimateCalls:37000,estimateStatements:37000}),{continue:false,reason:'handoff'});
  assert.equal(Fence.successorDecision({spentCalls:0,spentStatements:0,estimateCalls:9000,estimateStatements:9000}).reason,'handoff');
- assert.equal(Fence.successorDecision({limitCalls:500}).reason,'producer_budget_infeasible','floor 200 + reserve 80 do not fit half of 500');
+ assert.equal(Fence.successorDecision({limitCalls:500}).reason,'producer_budget_infeasible','floor 200 + reserve 200 do not fit half of 500');
  // A-priori operation ceilings: a unit by kind and credits (two applies plus the slice commit), the end reserve kept on every admission, unknown operations never admitted.
  const C=Fence.CHAIN_COST;
  assert.equal(Fence.operationCost('unit',{kind:'person_mutation'}),2*C.unit.person_mutation+C.flush);
@@ -161,9 +162,11 @@ const P='run-p';
  assert.equal(Fence.operationCost('unit',{kind:'film_facts',refusal:true}),C.unit.refusal+C.flush);
  assert.equal(Fence.operationCost('teleport'),Infinity);
  const cap=Fence.CHAIN_HEADROOM*Fence.CHAIN_SUBREQUEST_LIMIT;
- assert.equal(Fence.admitOperation({spentCalls:cap-C.end-500,spentStatements:0,cost:500}),true,'exactly at the headroom with the end reserve');
- assert.equal(Fence.admitOperation({spentCalls:cap-C.end-499,spentStatements:0,cost:500}),false);
- assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-C.end-499,cost:500}),false,'statements are bounded too');
+ const R=Fence.CHAIN_END_RESERVE;
+ assert.equal(Fence.admitOperation({spentCalls:cap-R.calls-500,spentStatements:0,cost:500}),true,'exactly at the headroom with the end reserve');
+ assert.equal(Fence.admitOperation({spentCalls:cap-R.calls-499,spentStatements:0,cost:500}),false);
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-R.statements-500,cost:500}),true,'statements: exactly at the headroom with the statement reserve');
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-R.statements-499,cost:500}),false,'statements are bounded too');
  assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:0,cost:Infinity}),false);
  assert.equal(Fence.admitOperation({spentCalls:NaN,spentStatements:0,cost:1}),false);
 }
@@ -811,7 +814,7 @@ for(const [label,setup,expected] of [
 {
  const {readProducerMonitorFacts}=await import('../src/canonical-producer-workflow.js');
  const beforeRepair=path.join(root,'before-0059.sqlite');
- sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>holdRead(name)).join('\n'));
  const file=path.join(root,'monitor-floor.sqlite');
  fs.copyFileSync(beforeRepair,file);
  assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-p',generation=10 WHERE id=1").status,0);

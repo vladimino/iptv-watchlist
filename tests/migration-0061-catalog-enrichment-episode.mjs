@@ -1,13 +1,17 @@
-// AIR-735: migration 0061 (inert episode carriers, frozen emission, read-only probe). Offline scratch sqlite only.
+// AIR-735 / AIR-770: ON-HOLD migration 0061 (migrations/on-hold; never applied) (inert episode carriers, frozen emission, read-only probe). Offline scratch sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {holdMigrated,holdRead} from './on-hold-chain.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {acquireLease,renewLease} from '../src/catalog-enrichment-store.js';
 import * as Episode from '../src/catalog-enrichment-episode.js';
+import {readPublicationSchema} from '../src/event-publication.js';
+// The Worker bundle concatenates src modules into one scope; unbundled, the same function is the global the episode probe resolves.
+globalThis.readPublicationSchema=readPublicationSchema;
 
-const M61=fs.readFileSync('migrations/0061_catalog_enrichment_episode.sql','utf8');
+const M61=holdRead('0061_catalog_enrichment_episode.sql');
 const run=(file,text)=>sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});
 const exec=(file,text)=>{const result=run(file,text);if(result.status!==0)throw new Error(result.stderr);return String(result.stdout);};
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
@@ -17,7 +21,7 @@ let copies=0;
 const copyOf=file=>{const target=file.replace(/\.sqlite$/,'-c'+(copies++)+'.sqlite');fs.copyFileSync(file,target);return target;};
 const AT='2026-11-30T01:00:00.000Z';
 
-const v60=migrated(60);
+const v60=holdMigrated(60);
 assert.equal(version(v60),60);
 assert.ok(String(sql(v60,"SELECT sql FROM sqlite_master WHERE name='canonical_producer_outcome'")[0].sql).includes('n_recovered_sources'));
 assert.ok(!names(v60).includes('catalog_enrichment_episode_note'));
@@ -27,7 +31,7 @@ const refuse=(file,label)=>{
  assert.notEqual(result.status,0,label+' aborts');
  assert.equal(dump(file),before,label+' leaves the database unchanged');
 };
-refuse(copyOf(migrated(59)),'version 59');
+refuse(copyOf(holdMigrated(59)),'version 59');
 for(const [label,statement] of [
  ['missing contract','DELETE FROM schema_contract;'],
  ['column already present','ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER;'],
@@ -58,7 +62,8 @@ refuse(copyOf(seeded),'second apply');
 const env={DB:d1Standin(seeded)};
 assert.deepEqual(await Episode.readEpisodeSchema(env),{verdict:'ready',gateActive:false});
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v60)}),{verdict:'absent',gateActive:false});
-assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(migrated(59))}),{verdict:'invalid',gateActive:false},'schema 59 has no repair-outcome predecessor');
+// AIR-770: the probe is object-based. No episode object or column over a complete legacy shape is absent at ANY version, held predecessors or not; the apply guard keeps its own exact v60.
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(holdMigrated(59))}),{verdict:'absent',gateActive:false},'absence does not depend on the held predecessors');
 const partial=copyOf(v60);
 exec(partial,"CREATE TABLE catalog_enrichment_episode_note (x INTEGER);");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(partial)}),{verdict:'invalid',gateActive:false});
@@ -77,6 +82,38 @@ exec(seeded,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,count
 assert.notEqual(run(seeded,"UPDATE catalog_enrichment_tick SET emission=NULL WHERE tick_id='tick-member';").status,0);
 
 assert.equal(Episode.episodeSchemaVerdict({contract_rows:1,version_type:'integer',version:58,reserved:0,lease_sql:null,tick_sql:null}),'invalid','a missing predecessor is not absence');
+
+// AIR-770: object-based capability. The active chain ends at 0057; a higher schema_contract.version proves nothing about the episode objects.
+const v56=migrated(56),v57=migrated(57);
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v56)}),{verdict:'absent',gateActive:false},'complete legacy v56');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(v57)}),{verdict:'absent',gateActive:false},'complete v57');
+for(const higher of [58,61,99]){
+ const file=copyOf(v57);exec(file,'UPDATE schema_contract SET version='+higher+' WHERE id=1;');
+ assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(file)}),{verdict:'absent',gateActive:false},'v'+higher+' with no episode objects is the proven inert state');
+}
+const mixed=copyOf(v56);exec(mixed,'CREATE TABLE event_publication (seq INTEGER PRIMARY KEY);');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(mixed)}),{verdict:'invalid',gateActive:false},'publication without its pub_mode columns is partial');
+const viewPub=copyOf(v56);exec(viewPub,'CREATE VIEW event_publication AS SELECT 1 AS seq;');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(viewPub)}),{verdict:'invalid',gateActive:false},'a same-name view is not proof of publication absence');
+const strayPubMode=copyOf(v56);exec(strayPubMode,'ALTER TABLE catalog_enrichment_tick ADD COLUMN pub_mode TEXT;');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(strayPubMode)}),{verdict:'invalid',gateActive:false},'v56 with a stray pub_mode column and no publication table');
+const noPub=copyOf(seeded);exec(noPub,'DROP TABLE event_publication;');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(noPub)}),{verdict:'invalid',gateActive:false},'episode objects without their publication predecessor are not ready');
+for(const [label,base] of [['v57',v57],['complete episode',seeded]]){
+ const noIndex=copyOf(base);exec(noIndex,'DROP INDEX event_publication_by_type;');
+ assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(noIndex)}),{verdict:'invalid',gateActive:false},label+' without the publication index');
+ const noTrigger=copyOf(base);
+ exec(noTrigger,'DROP TRIGGER '+sql(noTrigger,"SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'event_publication%' LIMIT 1")[0].name+';');
+ assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(noTrigger)}),{verdict:'invalid',gateActive:false},label+' without a frozen publication trigger');
+}
+// Partial episode objects at any version fail closed.
+const partialHigh=copyOf(v57);exec(partialHigh,'UPDATE schema_contract SET version=99 WHERE id=1;CREATE TABLE catalog_enrichment_episode_note (x INTEGER);');
+assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(partialHigh)}),{verdict:'invalid',gateActive:false},'a partial episode at a higher version');
+// Malformed catalogue results are not proof of absence.
+for(const answer of [{},{results:null},undefined]){
+ const db={prepare:()=>({first:async()=>({}),all:async()=>answer,bind(){return this;}})};
+ assert.notEqual((await Episode.readEpisodeSchema({DB:db})).verdict,'absent','a malformed probe result is never absence');
+}
 assert.equal(Episode.episodeGateActive({reporting_baseline_gen:0,last_closed_gen:0,attempt_gen:null}),true,'a zero baseline before any generation is the initial gate');
 assert.equal(Episode.episodeGateActive({reporting_baseline_gen:0,last_closed_gen:2,attempt_gen:1}),false,'a close ahead of the taken generations is not an active gate');
 

@@ -296,6 +296,33 @@ async function readFenceState(env){
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!['idle','loading','committed'].includes(row.transfer))throw failed('discovery_unavailable');
  return {ready:true,programmeRunId:row.programmeRunId??null,transfer:row.transfer,transferBatches:Number(row.transferBatches)};
 }
+// AIR-746: the stored records of the named current admissions for a caller that holds the Discovery lease (the resolver chunk reads a projection of the catalog and then a few Films in full).
+// The statement carries the fence of the writes next to the rows: `lease_ok` is the lease check of `fence()` (the lease row names this lease and has not expired) and `gate_ok` is the gate
+// of every admission write (`ADMISSION_FENCE_SQL`: authority `d1`/`open`, the programme of the lease, no catalog load in progress). A lease that was lost is the typed `discovery_lease`, a gate that moved is
+// the typed `discovery_fence`, and a Film the caller knows but this read does not return is the caller's `discovery_fence` too, never an absence it may settle. No authority or transfer statement is read apart from that.
+// Why that is the whole fence: every writer of `discovery_admission` (`upsertAdmissions`, `replaceCatalog`, `supersedeAdmissions`, `applyPosters`, `ownerPolicyExclude`) fences on `fence()`, so it must hold
+// the one lease row, and a lease id never returns to that row once another holder took it; a chunk whose lease is current at its write has therefore seen no other writer since it took the lease.
+// Each row passes the identity check of the whole-catalog read. `readAdmissionsById` above stays the reader for a caller without a lease; it costs about five statements more.
+export async function readAdmissionRecords(env,ids,context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
+ const films=new Map();
+ const fenceSql=", EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?) AS lease_ok, EXISTS (SELECT 1 FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open'"+ADMISSION_FENCE_SQL+") AS gate_ok";
+ for(let at=0;at<wanted.length;at+=ADMISSION_IDS_PER_QUERY){
+  const slice=wanted.slice(at,at+ADMISSION_IDS_PER_QUERY);
+  const rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id"+fenceSql+" FROM discovery_admission WHERE state='current' AND film_id IN ("+slice.map(()=>'?').join(',')+')',[lease.id,nowMs(),...slice]);
+  for(const row of rows){
+   if(!Number(row.lease_ok))throw failed('discovery_lease');
+   if(!Number(row.gate_ok))throw failed('discovery_fence');
+   let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   row.payload_json=null;
+   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
+   films.set(String(row.film_id),film);
+  }
+ }
+ return films;
+}
 export async function readAdmissionsById(env,ids){
  const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
  const opened=await readAuthority(env);
@@ -580,7 +607,7 @@ async function readKey(env,key,gate,options=null){
  if(requested&&requested!==gate.programmeRunId)return null;
  if(key==='epg/discovery-resolution.json')return readDecisions(env,gate);
  if(key==='epg/discovered-films.json'||requested&&key.endsWith('discovered-films.json'))return readCatalog(env,gate,options);
- if(key==='epg/discovery-latest.json'||requested&&key.endsWith('discovery-latest.json'))return readLedger(env,gate);
+ if(key==='epg/discovery-latest.json'||requested&&key.endsWith('discovery-latest.json'))return readLedger(env,gate,options);
  if(key==='epg/discovery-status.json')return readPayload(env,'discovery_status');
  if(key==='epg/discovery-score-preview.json')return readScores(env,gate);
  if(key==='epg/resolver-continuation.json')return (await readContinuation(env)).record;
@@ -1017,10 +1044,12 @@ export async function streamActiveLedger(env,visit){
  if(!closedGate.ready||closedGate.generation!==opened.generation||closedGate.programmeRunId!==opened.programmeRunId||closedGate.transfer==='loading')throw failed('discovery_fence');
  return {handled:true,programmeRunId:opened.programmeRunId,itemCount,ledgerMode:opened.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
 }
-async function readLedger(env,gate){
+// AIR-746. `options.descriptor` is the paged chunk's request: it needs the ledger's size and archive, never its rows. It gets the descriptor the reader gives above READ_CAP
+// whatever the size, so the 13.9k observations and their 25.9k show rows are not materialized (about 28 MB of live heap beside the chunk's own state) only to be dropped.
+async function readLedger(env,gate,options=null){
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
- if(itemCount>READ_CAP)return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
+ if(itemCount>READ_CAP||options?.descriptor===true)return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
  const rows=await many(database(env),'SELECT observation_key, payload_json, evidence_key, seen_in_latest, last_seen_at, last_airing, confirmed_tmdb_id FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' ORDER BY observation_key');
  const showRows=await many(database(env),'SELECT observation_key, ordinal, channel_id, channel, start_ms, end_ms FROM discovery_observation_show WHERE source_key=\'active\' ORDER BY observation_key, ordinal');
  const shows=new Map();
@@ -1638,6 +1667,8 @@ export async function assignObservationSlots(env,spec,context={}){
  let decision=null;
  try{decision=row?JSON.parse(row.payload_json):null;}catch{decision=null;}
  if(!row||!decision||row.status!=='verified'||row.media_kind!=='movie'||!row.film_id||!row.tmdb_id){outcomes.decision_changed++;return stop('decision_changed');}
+ // AIR-697: a targeted caller binds the Film it selected the observation for; a decision that now names another Film assigns nothing.
+ if(spec.expectedFilmId!==undefined&&String(row.film_id)!==String(spec.expectedFilmId)){outcomes.decision_changed++;return stop('decision_changed');}
  const observation=await one(db,"SELECT confirmed_tmdb_id, payload_json, programme_run_id, seen_in_latest FROM discovery_observation WHERE source_key='active' AND residence='active' AND observation_key=?",[key]);
  if(!observation||observation.seen_in_latest!==1){outcomes.observation_inactive++;return stop('observation_inactive');}
  if(observation.programme_run_id!==run){outcomes.stale_run++;return stop('stale_run');}
@@ -1971,16 +2002,51 @@ export async function upsertAdmissions(env,films,context={}){
 function logCatalogRead(rows,started,projected){
  try{console.log(JSON.stringify({event:'discovery_catalog_read',rows,ms:Math.max(0,Date.now()-started),projected}));}catch{/* a log line is never part of the read */}
 }
+// AIR-746. `options.fields` (with `options.project`) names the top-level fields a projecting reader needs. D1 then extracts only those from each stored payload (`json_type` says whether a field is
+// present, absent or null; `json_extract` its value), so the 32 MB of payload text of the whole catalog (two-byte strings, parsed whole only to keep nine fields) never reaches the Worker: about 1 MB of rows
+// instead, and about 65% of a steady chunk's allocation volume gone. The film built from those columns has exactly the own properties of the parsed payload for those fields, so `project` and the identity
+// check see what they saw before. The names are code constants checked against an allowlist pattern, never caller data.
+const CATALOG_FIELD_NAME=/^[A-Za-z][A-Za-z0-9]{0,31}$/;
+function catalogFieldsOf(options){
+ const fields=options?.fields;
+ if(!Array.isArray(fields)||!fields.length||fields.length>16||!fields.every(name=>typeof name==='string'&&CATALOG_FIELD_NAME.test(name)))return null;
+ return [...new Set([...fields,'canonicalIdentity','tmdbId'])];
+}
+// `json_valid` (one argument) accepts RFC 8259 text only, never the JSON5 that json_extract would also read; the CASE keeps json_type/json_extract from raising on a row it rejects, so one bad payload is a typed
+// per-row failure below, never a statement error and never a reason to read the whole catalog. Supported invariant: stored payloads are JSON.stringify output (the only writer).
+const catalogFieldColumns=fields=>'json_valid(payload_json) AS ok, '+fields.map((name,index)=>`CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.${name}') END AS v${index}`).join(', ');
+function filmFromFields(row,fields){
+ if(row.ok!==1)throw new Error('payload is not strict JSON');
+ const film={};
+ for(const [index,name] of fields.entries()){
+  const type=row['t'+index];
+  if(type===null||type===undefined)continue;
+  const value=row['v'+index];
+  film[name]=type==='null'?null:type==='true'?true:type==='false'?false:type==='array'||type==='object'?JSON.parse(value):value;
+ }
+ return film;
+}
 async function readCatalog(env,gate,options=null){
  const started=Date.now();
- const rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+ // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
+ const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
+ const fields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields')}):null;
+ let rows=null;
+ // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
+ if(fields){try{rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogFieldColumns(fields)+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');}catch(error){throw failed('discovery_unavailable',error);}}
+ const projected=rows!==null;
+ if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}
  const catalog={},project=typeof options?.project==='function'?options.project:null;
  logCatalogRead(rows.length,started,project!==null);
  for(const row of rows){
-  let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
-  // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
-  row.payload_json=null;
+  let film;
+  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}}
+  else{
+   try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
+   row.payload_json=null;
+  }
   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
   // A projection that answers `undefined` leaves the film out (AIR-586: a reader that needs a few films keeps only those).
   if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}

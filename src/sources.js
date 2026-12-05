@@ -117,6 +117,9 @@ function canonicalDiscoveryCandidate(item){
 }
 function dedupeShows(shows){return [...new Map((shows||[]).filter(show=>show&&Number.isFinite(Number(show.start))).map(show=>[`${show.channelId}:${show.start}`,show])).values()];}
 const EPG_GENERATION_KEY='epg/published-generation.json';
+// AIR-748: the publication fence a programme document was read at ({run, generation}), keyed by the document object. Only a D1 published read records it (`readDocumentAt` proves the generation before and after);
+// a document from any other source has no entry, so its revision is unknown. An in-place `patchProgramme` or `saveWatchlist` keeps the run id and advances the generation, so the run id alone proves nothing.
+const PROGRAMME_READ_FENCE=new WeakMap();
 function epgGenerationKey(runId,name){return `epg/generations/${runId}/${name}`;}
 function mergeDiscoveryCandidates(previous,latest,options={}){
  const replaceShows=options.replaceShows===true,latestKeys=new Set(),merged=new Map();
@@ -683,7 +686,7 @@ async function localizeFilmTitles(films,cache,mode,coordination=null){
   if(response&&!response.ok)throw new Error('Russian film titles HTTP '+response.status);
   const data=response?await coordinatedJson(coordination,'wikidata',response):null,byId=new Map();
   for(const row of data?.results.bindings||[]){const id=row.tmdb.value,ru=row.ru.value,source=row.film.value;if(!/[а-яё]/i.test(ru))continue;const labels=byId.get(id)||new Map();labels.set(ru,source);byId.set(id,labels);}
-  for(const f of pending){const labels=byId.get(f.tmdbId);if(labels?.size===1){const [title,source]=[...labels][0];cache[f.id]={tmdbId:f.tmdbId,title,status:'provisional',sources:[source.replace('http:','https:').replace('/entity/','/wiki/')]};}}
+  for(const f of pending){const labels=byId.get(f.tmdbId);if(labels?.size===1){const [title,source]=[...labels][0];cache[f.id]={tmdbId:f.tmdbId,title,status:'provisional',sources:[source.replace('http:','https:').replace('/entity/','/wiki/')],titleLanguage:{tag:'ru',basis:'explicit',value:title,tmdbId:f.tmdbId}};}}
  }
  const legacy=(list,store)=>{for(const f of list){if(reviewedTitle(f)){applyReviewedTitle(f);continue;}const match=store[f.id];if(match&&match.tmdbId===f.tmdbId&&match.title){f.aliases=uniqueStrings([...(f.aliases||[]),f.original,f.title,match.title]);f.title=match.title;f.titleRu=match.title;f.titleStatus=match.status;f.titleSources=match.sources;}}};
  const domain=(list,store)=>{for(const f of list){if(reviewedTitle(f))applyReviewedTitle(f,'on');else if(store[f.id])applyCachedTitle(f,store[f.id],'on');}};

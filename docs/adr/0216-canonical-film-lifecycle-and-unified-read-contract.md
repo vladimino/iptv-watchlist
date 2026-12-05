@@ -7,6 +7,7 @@
 **Related work:** [AIR-628](https://trello.com/c/zwJum962), companion audit [AIR-627](https://trello.com/c/IOERZ9GI). Coordinated with, and not extending, Accepted [ADR 0214](0214-film-metadata-per-field-provenance.md) (per-field metadata provenance, AIR-613) and Accepted [ADR 0215](0215-identity-evidence-full-model.md) (full identity evidence model, AIR-616).  
 **Supersedes:** None. It amends no accepted decision.  
 **Superseded by:** None for the ADR as a whole. Only the `GET /api/d1/films/<id>` row of decision 11 ("Stays an operator view") is superseded, by [ADR 0223](0223-retire-unused-d1-catalog-http-views.md); choice F1 is unchanged and F2 remains a rejected alternative. The text below is preserved as the historical decision.
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): decision 5 rows `personal` and `predictions` and decision 6b: predictions are read by `film.id`; the Ratings coverage obligation retires.  
 
 ## Context
 

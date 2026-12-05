@@ -2,6 +2,8 @@
 
 **Status:** prepared under [AIR-709](https://trello.com/c/do8DZG1O) for [ADR 0228](../adr/0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decision 17. **This page authorizes no production operation.** Applying the file is [AIR-710](https://trello.com/c/EUgZ2PX0) and needs its own owner GO. A deploy does not apply it and does not start the Producer. No retry and no Time Travel restore are authorized here.
 
+**On hold (AIR-770, 4 Dec 2026).** The file is not part of the active migration chain: it moved byte-for-byte to [`migrations/on-hold/`](../../migrations/on-hold/README.md) and reserves no number. The owner cancelled the schema-only apply, so **this procedure is historical and not executable**. Returning the file needs a new disposition, the next free number and the then-actual predecessor.
+
 ## Expected pin before the apply
 
 Read-only, one statement each, `rows_written = 0`:

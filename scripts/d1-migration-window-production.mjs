@@ -55,7 +55,7 @@ export const RETIRED_TABLES=['identity_assertion','identity_rule_version','ident
 export const TICK_GUARD_MINUTES=5;
 // The quiet-window observation is valid only briefly: the apply re-reads the real clock before every file and refuses when the reads took longer.
 export const PREFLIGHT_MAX_MS=60000;
-const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window','--quiet-until':'quietUntil'};
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const gitBlob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+bytes.length+'\0'),bytes])).digest('hex');
 // Comments are dropped from both sides: the operator sends the extracted statements (no comments), a database built from the raw file keeps them.
@@ -440,9 +440,16 @@ export function parseArgs(argv){
  const through=Number(parsed.through),start=Number(parsed.start);
  const targets=v56?V56_TARGETS:TARGETS,base=v56?V56_BASE:BASE_VERSION,end=v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
+ // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
+ let quietUntilMs=null;
+ if(v56){
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(parsed.quietUntil||''))throw new OperatorStop('usage',2);
+  quietUntilMs=Date.parse(parsed.quietUntil);
+  if(!Number.isFinite(quietUntilMs))throw new OperatorStop('usage',2);
+ }else if(parsed.quietUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56?{window:'v56'}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56?{window:'v56',quietUntilMs}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -477,7 +484,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const result=await execute(parsed.command,{binding,ctx,params:parsed.params,clock,root});
   let after=null;
   if(parsed.command==='apply'&&readBookmarkAfter)try{after=await readBookmarkAfter();}catch{after=null;}
-  return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(ctx.bookmarkBefore60?{bookmarkBefore60:ctx.bookmarkBefore60}:{}),...(after?{bookmarkAfter:after}:{})}};
+  return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(Object.keys(ctx.bookmarks||{}).length?{bookmarks:ctx.bookmarks}:{}),...(after?{bookmarkAfter:after}:{})}};
  }catch(error){
   const stop=normalize(error);
   const applied=ctx.applied||[];
@@ -492,24 +499,22 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const details={...(stop.details||{})};delete details.applied;
   return {exit:stop.exit,result:{reason:stop.reason,writeState,writes:writeState==='none'?false:applied.length?true:null,...(any?{retry:false,partial:applied.length>0&&stop.reason!=='usage',applied,
    ...(ctx.submitted?{failedFile:ctx.submitted,failedFileOutcome:ctx.writeState==='unknown'?'unknown':'not_applied'}:{}),
-   ...(postState?{postState}:{}),...(ctx.beforeImage?{beforeImage:ctx.beforeImage}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(ctx.bookmarkBefore60?{bookmarkBefore60:ctx.bookmarkBefore60}:{}),...(bookmarkAfter?{bookmarkAfter}:{})}:{}),
+   ...(postState?{postState}:{}),...(ctx.beforeImage?{beforeImage:ctx.beforeImage}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(Object.keys(ctx.bookmarks||{}).length?{bookmarks:ctx.bookmarks}:{}),...(bookmarkAfter?{bookmarkAfter}:{})}:{}),
    ...(Object.keys(details).length?{details}:{})}};
  }
 }
-// ---- AIR-742: one ordered window v56 -> v59 (A) -> v60 (B) -> v61 (C). The historical 38..54 manifest above is not rewritten. ----
+// ---- AIR-742 / AIR-770: one ordered window v56 -> v57 (A). The historical 38..54 manifest above is not rewritten. ----
+// AIR-770: the Watchlist handoff/ack, repair-outcome and Catalog Enrichment episode files are held back (see migrations/README.md) and are not in this window: the active chain and this window end at 0057. The earlier 56 -> 61 and the provisional 56 -> 58 manifests are historical and not executable: their digests no longer match.
 export const V56_BASE=56;
-export const V56_END=61;
-export const V56_TARGETS=[59,60,61];
+export const V56_END=57;
+// Every confirmed version is a legal stop, so each file can be its own invocation with its own external quiet proof and expiry.
+export const V56_TARGETS=[57];
 export const V56_MANIFEST=[
  step(57,'event_publication','df19580b6c5e76c83ff1a14152b4d523f8ef5271','484a023622c3df4d00c81a35bee89b1271fb4dbf243d87280ee2e17ec8839f84','AIR-719'),
- step(58,'watchlist_discovery_handoff','6fc1e3d178af68f1e48c839dc491a448517998de','e2168bd4c5a06b1986dd56d009177edfeb275f5dd5a0bebcc4a6cb8713d73203','AIR-743'),
- step(59,'watchlist_discovery_ack','e2d1960d41e831f9920d6cc4b9cbdbf7446d130b','eb15776841527fa3eea06537da7e26c48e207a54a5ef5257cfc24c6caa0bcd41','AIR-743'),
- step(60,'canonical_producer_repair_outcome','9d7bf4e6528b728177d5db020f01e4c80a7193ab','3d71c59084251cedf00afea0221c26ea222a002c05d77f7b55585c55200c3592','AIR-710'),
- step(61,'catalog_enrichment_episode','c17389d4b6f057d770d81bf8b5596f43443cee86','b7940b30d01b26dced48898cb6eed657ef2ef17d2d3034b23c4a81e51a02e12a','AIR-738'),
 ];
 export const V56_REFERENCE_FILE='scripts/d1-migration-window-v56-reference.json';
-// The previously accepted alternate. It is NOT accepted here. Applicability to 56-61 needs a live read of this exact fingerprint and an explicit owner decision.
-export const KNOWN_UNCONFIRMED_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',accepted:false};
+// The one accepted alternate for 56-57 (owner decision 2 Dec 2026, AIR-719): this table, this type, this fingerprint, only inside this range. The loader refuses any other content.
+export const V56_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',canonicalHash:'068fdcaad8e8bc9d',fromVersion:56,toVersion:57};
 const OUTCOME_COLUMNS='id, programme_run_id, input_generation, outcome, owner_epoch, at, run_recorded, pass_no, unit_count, n_applied, n_noop, n_kept, n_failed, open_at_completion, run_created_at, stopped_by, recovery_class, recovery, prior_state, handoff_count, takeover_count, relaunch_count, reopen_count, rebase_count, recovery_attempts, state, attempts, next_attempt_at, delivered_at, created_at';
 const UNIT_COLUMNS='origin, run_key, pass_no, kind, unit_id, fingerprint, unit_digest, state, retry_owner, request_id, code, attempts, prereq_stamp, next_attempt_at, settled_by, created_at, updated_at, settled_at';
 const EFFECT_COLUMNS='snapshot_id, effect, status, receipt, attempts, done_at';
@@ -525,7 +530,11 @@ export function loadV56Reference(root=ROOT){
  const bytes=v56ReferenceBytes(root),key=sha256(bytes);
  if(v56Cache.has(key))return v56Cache.get(key);
  const data=JSON.parse(bytes.toString('utf8'));
- if(data.format!==1||data.window!=='v56'||data.baseVersion!==V56_BASE||Object.keys(data.acceptedAlternates||{}).length)throw new OperatorStop('reference_invalid',3);
+ if(data.format!==1||data.window!=='v56'||data.baseVersion!==V56_BASE)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared);
+ const entry=declared[V56_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V56_ALTERNATE.type||entry.hash!==V56_ALTERNATE.hash||entry.canonicalHash!==V56_ALTERNATE.canonicalHash||entry.fromVersion!==V56_ALTERNATE.fromVersion||entry.toVersion!==V56_ALTERNATE.toVersion)throw new OperatorStop('reference_invalid',3);
+ if(data.base[V56_ALTERNATE.name]?.[2]!==V56_ALTERNATE.canonicalHash)throw new OperatorStop('reference_invalid',3);
  const at=new Map();let current=new Map(Object.entries(data.base));at.set(V56_BASE,current);
  for(let version=V56_BASE+1;version<=V56_END;version++){
   const delta=data.steps[String(version)];
@@ -541,22 +550,23 @@ export function loadV56Reference(root=ROOT){
 }
 export function chainReportV56(state,{root=ROOT}={}){
  const version=state.schemaVersion;
- const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnconfirmed:false};
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[]};
  if(version===null||version<V56_BASE||version>V56_END)return empty;
  const {at,transient:transientNames}=loadV56Reference(root);
  const reference=at.get(version);
  const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
  const later=(name,fingerprint)=>{for(let v=version+1;v<=V56_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
  const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V56_END;v++)if(at.get(v).has(name)&&!at.get(V56_END).has(name))return true;return false;})();
- const missing=[],changed=[],extra=[],early=[];
+ const missing=[],changed=[],extra=[],early=[],accepted=[];
  for(const [name,spec] of reference){
   const found=actual.get(name);
   if(!found)missing.push(spec[0]+':'+name);
+  // the single owner-accepted alternate: this object, same type and table, this exact fingerprint, only inside its version range; every other difference stays `changed`
+  else if(stable(found)!==stable(spec)&&name===V56_ALTERNATE.name&&found[0]===V56_ALTERNATE.type&&spec[0]===V56_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V56_ALTERNATE.hash&&spec[2]===V56_ALTERNATE.canonicalHash&&version>=V56_ALTERNATE.fromVersion&&version<=V56_ALTERNATE.toVersion)accepted.push(spec[0]+':'+name);
   else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
  }
  for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
- const known=changed.length===1&&missing.length===0&&extra.length===0&&changed[0]==='table:'+KNOWN_UNCONFIRMED_ALTERNATE.name&&actual.get(KNOWN_UNCONFIRMED_ALTERNATE.name)?.[2]===KNOWN_UNCONFIRMED_ALTERNATE.hash;
- return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:[],knownAlternateUnconfirmed:known};
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort()};
 }
 const columnCount=async(binding,table,column)=>{
  const info=await rowsOf(binding,"SELECT COUNT(*) AS n FROM pragma_table_info('"+table+"') WHERE name='"+column+"'");
@@ -582,30 +592,15 @@ async function windowFacts(binding,state,{clock}){
   const row=await factOf(binding,'SELECT COUNT(*) AS n FROM '+table+' WHERE '+column+' IS NOT NULL','n');
   return {present:true,n:row.n};
  };
- const facts={eventPublication:await count('event_publication'),pubMode:{},ack:await count('watchlist_discovery_ack'),watermark:await count('watchlist_discovery_watermark'),notes:await count('catalog_enrichment_episode_note'),reports:await count('catalog_enrichment_episode_report')};
+ const facts={eventPublication:await count('event_publication'),pubMode:{},notes:await count('catalog_enrichment_episode_note'),reports:await count('catalog_enrichment_episode_report')};
  for(const name of CARRIERS)facts.pubMode[name]=await nulls(name,'pub_mode');
- facts.wake={present:tables.has('watchlist_discovery_wake')};
- if(facts.wake.present){
-  const rows=state.control.watchlist_discovery_wake;
-  if(!rows)facts.wake.readable=false;
-  else{facts.wake.n=rows.length;facts.wake.mode=rows[0]?.mode??null;facts.wake.generation=rows[0]?num(rows[0].generation):null;}
- }
- facts.repaired=tables.has('canonical_producer_outcome')?await nulls('canonical_producer_outcome','n_recovered_sources').then(async column=>{
-  if(!column.present)return {present:false};
-  const row=await factOf(binding,"SELECT COUNT(*) AS n FROM canonical_producer_outcome WHERE outcome='repaired'",'n');
-  const counters=await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_outcome WHERE n_recovered_sources IS NOT NULL OR n_recovered_films IS NOT NULL OR n_remaining_sources IS NOT NULL OR n_remaining_child_blocked IS NOT NULL OR n_coverage_open IS NOT NULL','n');
-  return {present:true,n:row.n,counters:counters.n};
- }):{present:false};
  facts.baselineSet=await nulls('projection_run','reporting_baseline_gen');
  facts.lastClosedSet=await nulls('projection_run','last_closed_gen');
  facts.attemptGenSet=await nulls('projection_run','attempt_gen');
  facts.boundaryThroughSet=await nulls('projection_run','boundary_through');
  facts.boundaryRevisionSet=await nulls('projection_run','boundary_revision');
- facts.resolvedTarget=await nulls('canonical_producer_unit_result','resolved_target');
- facts.repairOutcomeId=await nulls('canonical_producer_unit_result','repair_outcome_id');
  facts.emissionSet=await nulls('catalog_enrichment_tick','emission');
  facts.producerReleased=tables.has('canonical_producer_chain')?(await factOf(binding,"SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state='released'",'n')).n:null;
- facts.effectForeignKeys=tables.has('watchlist_effect')?(await rowsOf(binding,'PRAGMA foreign_key_check(watchlist_effect)')).length:null;
  const iso=new Date(clock()).toISOString();
  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso))throw new OperatorStop('unknown_state',3,{reason:'clock'});
  facts.enrichmentLease=tables.has('projection_run')?(await factOf(binding,"SELECT COUNT(*) AS n FROM projection_run WHERE lease_id IS NOT NULL AND lease_until > '"+iso+"'",'n')).n:null;
@@ -629,38 +624,8 @@ export function inertProblems(facts,version){
    else if(column.n!==0)problems.push(name+':pub_mode_set');
   }
  }else if(facts.eventPublication?.present)problems.push('event_publication:present_early');
- if(version>=58){
-  const wake=facts.wake;
-  if(!wake?.present)problems.push('watchlist_discovery_wake:absent');
-  else if(wake.readable===false)problems.push('watchlist_discovery_wake:unreadable');
-  else if(wake.n!==1||wake.mode!=='off'||wake.generation!==0)problems.push('watchlist_discovery_wake:not_off');
- }else if(facts.wake?.present)problems.push('watchlist_discovery_wake:present_early');
- if(version>=59){
-  if(!facts.ack?.present)problems.push('watchlist_discovery_ack:absent');
-  else if(facts.ack.n!==0)problems.push('watchlist_discovery_ack:not_empty');
-  if(!facts.watermark?.present)problems.push('watchlist_discovery_watermark:absent');
-  else if(facts.watermark.n!==0)problems.push('watchlist_discovery_watermark:not_empty');
- }
- if(version>=60){
-  if(!facts.repaired?.present)problems.push('repair_outcome:absent');
-  else if(facts.repaired.n!==0)problems.push('repair_outcome:repaired_row');
-  else if(facts.repaired.counters!==0)problems.push('repair_outcome:counter_set');
-  if(!facts.resolvedTarget?.present)problems.push('resolved_target:absent');
-  else if(facts.resolvedTarget.n!==0)problems.push('resolved_target:set');
-  if(!facts.repairOutcomeId?.present)problems.push('repair_outcome_id:absent');
-  else if(facts.repairOutcomeId.n!==0)problems.push('repair_outcome_id:set');
- }
- if(version>=61){
-  if(!facts.baselineSet?.present)problems.push('episode_baseline:absent');
-  else if(facts.baselineSet.n!==0)problems.push('episode_baseline:set');
-  if(!facts.lastClosedSet?.present||facts.lastClosedSet.n!==0)problems.push('episode_last_closed:set');
-  if(!facts.attemptGenSet?.present||facts.attemptGenSet.n!==0)problems.push('attempt_gen:set');
-  if(!facts.boundaryThroughSet?.present||facts.boundaryThroughSet.n!==0)problems.push('boundary_through:set');
-  if(!facts.boundaryRevisionSet?.present||facts.boundaryRevisionSet.n!==0)problems.push('boundary_revision:set');
-  if(!facts.notes?.present||facts.notes.n!==0)problems.push('episode_note:not_empty');
-  if(!facts.reports?.present||facts.reports.n!==0)problems.push('episode_report:not_empty');
-  if(!facts.emissionSet?.present||facts.emissionSet.n!==0)problems.push('tick_emission:set');
- }
+ // The episode carriers are on hold: none of their objects or columns may exist in this window.
+ for(const [key,label] of [['baselineSet','episode_baseline'],['lastClosedSet','episode_last_closed'],['attemptGenSet','attempt_gen'],['boundaryThroughSet','boundary_through'],['boundaryRevisionSet','boundary_revision'],['emissionSet','tick_emission'],['notes','episode_note'],['reports','episode_report']])if(facts[key]?.present)problems.push(label+':present_early');
  return problems;
 }
 export function decideV56(state,{through,start=null,nowMs=Date.now(),apply=false}={}){
@@ -668,7 +633,6 @@ export function decideV56(state,{through,start=null,nowMs=Date.now(),apply=false
  const version=state.schemaVersion;
  if(version<V56_BASE||version>V56_END)return {decision:'schema_unexpected'};
  if(!state.chain?.verified){
-  if(state.chain?.knownAlternateUnconfirmed)return {decision:'predecessor_unverified',detail:'known_alternate_unconfirmed'};
   return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified'};
  }
  if(!V56_TARGETS.includes(through))return {decision:'target_invalid'};
@@ -683,18 +647,15 @@ export function decideV56(state,{through,start=null,nowMs=Date.now(),apply=false
  if(!Number.isFinite(state.windowFacts?.enrichmentLease))return {decision:'state_unreadable',next:item.version};
  if(state.windowFacts.enrichmentLease>0)return {decision:'enrichment_lease_held',next:item.version};
  if(!Number.isFinite(state.windowFacts?.producerReleased))return {decision:'state_unreadable',detail:'producer_released',next:item.version};
- // 0057 alters canonical_producer_outcome and 0060 rebuilds it. A released chain can be claimed again (the 0060 runbook). 0058 and 0059 do not touch that table.
- if(state.windowFacts.producerReleased>0&&(item.version===57||item.version===60))return {decision:'producer_released',next:item.version};
- if(item.version===58&&state.windowFacts.effectForeignKeys!==0)return {decision:state.windowFacts.effectForeignKeys===null?'state_unreadable':'watchlist_effect_fk',next:item.version};
+ // 0057 alters canonical_producer_outcome. A released chain can be claimed again. 
+ if(state.windowFacts.producerReleased>0&&item.version===57)return {decision:'producer_released',next:item.version};
  if(!state.windowFacts.effectDigest||!state.windowFacts.outcomeDigest||!state.windowFacts.unitDigest)return {decision:'state_unreadable',detail:'before_image',next:item.version};
  return {decision:'apply',next:item.version};
 }
 const preservedProblems=(before,after,item)=>{
  const problems=[];
  if(stable(before.markers)!==stable(after.markers))problems.push('markers');
- const drop=name=>item.version===58&&name==='watchlist_discovery_wake';
- const pick=control=>Object.fromEntries(Object.entries(control).filter(([name])=>!drop(name)));
- if(stable(pick(before.control))!==stable(pick(after.control)))problems.push('control');
+ if(stable(before.control)!==stable(after.control))problems.push('control');
  for(const key of ['effectDigest','outcomeDigest','unitDigest','projectionDigest','tickDigest'])if(before.windowFacts[key]!==after.windowFacts[key])problems.push(key);
  return problems;
 };
@@ -705,7 +666,7 @@ async function readV56(binding,opts){
  return state;
 }
 const imageOf=state=>({markersDigest:sha256(stable(state.markers||null)),controlDigest:sha256(stable(state.control||null)),effect:state.windowFacts?.effectDigest||null,outcome:state.windowFacts?.outcomeDigest||null,unit:state.windowFacts?.unitDigest||null,projection:state.windowFacts?.projectionDigest||null,tick:state.windowFacts?.tickDigest||null,producerReleased:state.windowFacts?.producerReleased??null,effectForeignKeys:state.windowFacts?.effectForeignKeys??null});
-const v56View=state=>state?{...(({dormantBaseline,...rest})=>rest)(view(state)),window:'v56',baselineNote:'the 38-54 dormant baseline does not apply to this window; inert is the v56 verdict',knownAlternateUnconfirmed:Boolean(state.chain?.knownAlternateUnconfirmed),producerReleased:state.windowFacts?.producerReleased??null,inert:{ok:inertProblems(state.windowFacts,state.schemaVersion).length===0,problems:inertProblems(state.windowFacts,state.schemaVersion)},beforeImage:imageOf(state)}:null;
+const v56View=state=>state?{...(({dormantBaseline,...rest})=>rest)(view(state)),window:'v56',baselineNote:'the 38-54 dormant baseline does not apply to this window; inert is the v56 verdict',producerReleased:state.windowFacts?.producerReleased??null,inert:{ok:inertProblems(state.windowFacts,state.schemaVersion).length===0,problems:inertProblems(state.windowFacts,state.schemaVersion)},beforeImage:imageOf(state)}:null;
 async function executeV56(command,{binding,ctx,params,clock,root}){
  ctx.window='v56';
  ctx.applied=ctx.applied||[];
@@ -719,11 +680,11 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
  if(command==='status'){
   const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V56_END).sort();
   return {operation:'status',window:'v56',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v56ReferenceSha256(root),historicalManifestSha256:manifestSha256(root),filesPinned:pins,
-   files:V56_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:item.version<=59?'A':item.version===60?'B':'C',scope:item.scope})),
+   files:V56_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:'A',scope:item.scope})),
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v56View(current),
    plan:Object.fromEntries(V56_TARGETS.map(target=>[target,{remaining:current.schemaVersion===null?null:planOf(target),...decideV56(current,{through:target,nowMs:decidedMs})}])),
    unobservable:['EVENTS_PUBLICATION and Discovery publication intervals (Worker bindings, not D1 rows)','Workflow instances, including one that has not taken a D1 lease yet','Scheduled Tasks','an in-flight Watchlist promotion that has not changed watchlist_effect yet','deployed Worker version','D1 account and UUID, checked by the transport'],
-   externalValidity:'Each batch re-reads the D1 quiet facts immediately before it is sent: Producer chains (pending, live active, and released before 0057 and 0060), prediction and Discovery leases, a loading transfer, the projector, import runs, the catalog-enrichment lease, and the affected-table digests. The two-minute Discovery reconcile, the Letterboxd Watchlist slots and a Catalog Enrichment drain are not paused. A lease or row they take before the boundary read stops the file. Work that starts after that read is outside what D1 can show; these are external facts: they are not proven by this operator or by the GO, and the L3 plan must supply a per-file live preflight with an expiry and a safe stop for each (runbook section External quiet facts). This operator does not add a pause.'};
+   externalValidity:'Each batch re-reads the D1 quiet facts immediately before it is sent: Producer chains (pending, live active, and released before 0057), prediction and Discovery leases, a loading transfer, the projector, import runs, the catalog-enrichment lease, and the affected-table digests. The two-minute Discovery reconcile, the Letterboxd Watchlist slots and a Catalog Enrichment drain are not paused. A lease or row they take before the boundary read stops the file. Work that starts after that read is outside what D1 can show; these are external facts: they are not proven by this operator or by the GO, and the L3 plan must supply a per-file live preflight with an expiry and a safe stop for each (runbook section External quiet facts). This operator does not add a pause.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
@@ -739,10 +700,12 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
   const boundaryMs=clock();
   if(nearHourlyTick(boundaryMs))throw new OperatorStop('hourly_tick_window',3,{applied:[...done],at:new Date(boundaryMs).toISOString()});
   if(boundaryMs-observedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[...done],elapsedMs:boundaryMs-observedMs});
+  if(!Number.isFinite(params.quietUntilMs)||boundaryMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[...done],file:path.basename(item.file)});
   // The quiet facts are read again here, after the file bytes are pinned and immediately before the batch. A lease taken, released or renewed in between is a stop, not a send.
   // The observation that justifies the send is THIS read: its age and the tick distance are judged on a clock taken after the bookmark and after the read, never on the earlier one.
   const freshStartMs=clock();
-  if(item.version===60&&ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarkBefore60=mark;ctx.bookmarks={...(ctx.bookmarks||{}),before60:mark};}
+  // A recovery bookmark before every final reread, so each file has its own point taken after the quiet proof was read and before the send .
+  if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),['before'+item.version]:mark};}
   const fresh=await readV56(binding,{clock,root});
   const sendMs=clock();
   // The statements and `item` were chosen from the earlier read: the fresh read must still be at that predecessor and must still name the same next file.
@@ -752,6 +715,8 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
   if(again.next!==item.version)throw new OperatorStop('intervening_write',3,{applied:[...done],reason_detail:'next_file_changed',state:v56View(fresh),beforeImage:imageOf(current)});
   if(nearHourlyTick(sendMs))throw new OperatorStop('hourly_tick_window',3,{applied:[...done],at:new Date(sendMs).toISOString()});
   if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[...done],elapsedMs:sendMs-freshStartMs});
+  // The external quiet proof is judged at the same boundary, on the clock taken after the bookmark and the final read.
+  if(sendMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[...done],file:path.basename(item.file)});
   if(preservedProblems(current,fresh,item).length)throw new OperatorStop('intervening_write',3,{applied:[...done],state:v56View(fresh),beforeImage:imageOf(current)});
   current=fresh;
   ctx.beforeImage=imageOf(current);
@@ -772,8 +737,7 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
   if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
   if(!after.chain.verified)problems.push('chain');
   problems.push(...preservedProblems(current,after,item));
-  if(item.version===58&&after.windowFacts.effectForeignKeys!==0)problems.push('watchlist_effect_fk');
-  problems.push(...inertProblems(after.windowFacts,after.schemaVersion).map(name=>'inert:'+name));
+   problems.push(...inertProblems(after.windowFacts,after.schemaVersion).map(name=>'inert:'+name));
   if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[...done],state:v56View(after)});}
   ctx.track('committed');
   done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});

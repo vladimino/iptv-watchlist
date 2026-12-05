@@ -252,3 +252,87 @@ A film the owner watched leaves the watchlist, so the admitted catalogue holds i
 ### Recovery slots in the batch manifest (ADR 0197, Accepted)
 
 The selection step of the batch start ([ADR 0197](../adr/0197-recovery-slots-in-the-ordinary-batch-manifest.md)) reads the same intent overlay as the freshness rule. Before the ordinary hot-first order it fills at most `max(1, floor(N * 0.4))` of the `N` manifest slots (none for `N = 1`) with films that have an active, owner-confirmed intent and are queued in either lane, oldest confirmed cohort first, each only while its stored version is still the one the intent denies. The ordinary order then fills the remaining slots, with the fingerprint migration share applied to those; the quota is a hard cap, so films with an active intent that did not take a recovery slot stay out of the ordinary fill, and recovery probing has its own read bound. The selection reads the queue and writes nothing: lane, priority, retry records and queue membership are the rebuild's own, and the lease, validation, durable hold, idempotent submit and immutable lineage that follow the manifest are unchanged. Retry backoff and an exhausted budget are never bypassed, a pinned call is not reordered, and an unreadable recovery store ends the start before any manifest. The sequence above shows the preflight; the share is a rule inside its selection step, so no other diagram changes.
+
+## Target prediction ownership (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The pipeline above describes current behavior. The accepted target has one logical current prediction per canonical Film, read and written by `film.id`, independent of a personal rating and of an EPG show. Historical storage holders are used to reconcile into that one prediction and are not a normal planner input. The detailed ownership and transition contract belongs to a separate prediction ownership decision; this section fixes only the boundary.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: film.id")]
+    meta["Film metadata: targeted read by film.id"]
+    current[("One current prediction per Film, with lineage")]
+    select["Selection: derived from indexed facts for the chosen Films"]
+    rating["Personal rating: not required"]
+    epg["EPG show: priority only, not required"]
+    holders["Historical holders: reconciliation and lineage only"]
+    film --> meta --> select --> current
+    holders -.-> current
+    rating -.->|"not a precondition"| select
+    epg -.->|"priority"| select
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class holders future
+```
+
+## Accepted D1-native target (ADR 0245, Accepted, not delivered)
+
+[ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) is **Accepted** (2026-12-05) as design only: the runtime is unchanged until its cards deliver it. Everything above this section is the current contract. The two diagrams below separate **current** (traced at `main` `2c5a063`, [trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)) from **target** (accepted, not delivered). Neither is a production-state claim. The target diagram summarizes the priority groups; the normative P2/U1 order is Hot, Watchlist, proven unwatched, unknown, then proven watched (ADR 0245 decision 6).
+
+**Current.** The queue is one JSON document rebuilt from the whole catalog, programme and view index and rewritten whole; selection reads it whole; model input comes from the EPG programme copy or the admission payload; predictions are owned by a legacy storage key and their bodies are verified in R2 on every save.
+
+```mermaid
+flowchart TD
+    subgraph writers["Queue writers"]
+        w1["Runner settle and retry"]
+        w2["EPG commit tail and epg_scan"]
+        w3["Profile publication and resolver checkpoint"]
+        w4["queue/reconcile and hourly ordering writer"]
+    end
+    doc[("prediction_queue: one JSON document, chunks rewritten whole")]
+    r2m[("R2 mirrors: queue, predictions.json, fingerprint.json")]
+    sel["Batch start: decode whole document, take hot lane else cold lane"]
+    prog["programme.json or admission payload or watchlist.json: model metadata"]
+    man[("Manifest and stage in D1")]
+    sub["Submit: verify R2 bodies, one guarded D1 batch"]
+    ptr[("Pointer, fingerprint, lineage keyed by storage key")]
+    bod[("R2 immutable bodies keyed by storage key")]
+    writers --> doc
+    doc -.-> r2m
+    doc --> sel
+    prog --> sel
+    sel --> man
+    man --> sub
+    sub --> ptr
+    sub --> bod
+    bod -.->|"read to verify on save and read"| sub
+```
+
+**Target (proposed).** No stored queue. Selection is an indexed, bounded read of facts owned by their domains. One current prediction per `film.id`; versions, fingerprints, profile versions and assessments are D1 rows written in one guarded batch; historical holders are reconciled once into evidence by a deterministic comparator.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: film.id, typed identity, metadata, credits")]
+    avail[("Availability: last authoritative publication, by film.id")]
+    wl[("Watchlist membership, by film.id")]
+    pers[("Personal watched fact, by film.id, or unknown")]
+    ctl[("Control: retry or hold, lease, epoch, recovery intents")]
+    plan["Selection planner: ready predicate in SQL, categories Hot, Watchlist, Unwatched, Watched, composition R2 and M2, bounded candidate page"]
+    man[("Manifest and stage in D1")]
+    sub["Submit: one guarded D1 batch, version rows, pointer move, lineage"]
+    cur[("Current pointer per film.id, versions, fingerprints, lineage, input basis")]
+    rec["Reconciler, one time: version-level inventory, comparator, parity report"]
+    hold[("Historical holders and R2 objects: evidence only")]
+    film --> plan
+    avail --> plan
+    wl --> plan
+    pers -.-> plan
+    ctl --> plan
+    cur --> plan
+    plan --> man
+    man --> sub
+    sub --> cur
+    hold --> rec
+    rec --> cur
+```
+
+The selection order and the composition of a manifest (strict category priority, missing before refresh within a category, a protected recovery share with work-conserving fill, a migration share with work-conserving fill) are decisions 6 of the ADR. The delivery graph and the cutover boundary are its decisions 12 and 16.

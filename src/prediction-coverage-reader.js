@@ -98,6 +98,8 @@ function accept(item){
 function defer(item,reason){
  return {queueId:item?.queueId??null,filmId:item?.filmId??null,read:'defer',readReason:reason,write:'none',basis:null,commit:false,token:{identity:item?.token??null}};
 }
+// The compared projection of the identity proof. The prediction marker's `writes` column is the import fence of the r2 mode and not a serving or proof version predicate (ADR 0162
+// decision 1), so a flip of it between the opening and the closing identity read is not a movement; it stays on the token as diagnostic data only.
 function proofOf(item){
  const token=item?.token||{};
  const film=item?.filmId??null;
@@ -107,7 +109,7 @@ function proofOf(item){
  const claimKey=row=>row?.scheme==='tmdb'?'tmdb_'+row.value:row?.value;
  return JSON.stringify({
   status:item?.status??null,reason:item?.reason??null,filmId:film,representative:item?.representative??null,authorized:[...known].sort(),facts:token.facts??null,
-  generation:token.generation??null,predictionGeneration:token.predictionGeneration??null,queueGeneration:token.queueGeneration??null,profileGeneration:token.profileGeneration??null,writes:token.writes??null,
+  generation:token.generation??null,predictionGeneration:token.predictionGeneration??null,queueGeneration:token.queueGeneration??null,profileGeneration:token.profileGeneration??null,
   claims:(token.claims||[]).filter(row=>row&&(row.film===film||known.has(claimKey(row)))),
   revisions:(token.revisions||[]).filter(row=>row&&row.film===film),
   redirects:(token.redirects||[]).filter(row=>row&&(row.from===film||row.to===film)),
@@ -306,7 +308,7 @@ export async function readPredictionCoverage(env,observations){
   const fresh=again?.results?.[readyIds.indexOf(plan.item.queueId)];
   if(!fresh||proofOf(fresh)!==proofOf(plan.item))return {...defer(plan.item,'identity_moved'),token:{...base,coverage:null}};
   const found=plan.settlement;
-  const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null})),candidates:plan.candidates,pairs:plan.pairs,settlement:found?{claims:found.claims,retired:found.retired}:null};
+  const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null,hop:typeof edges.get(key)?.hop==='string'?edges.get(key).hop:null,aliases:[...(reverse.get(key)||[])].sort()})),candidates:plan.candidates,pairs:plan.pairs,settlement:found?{claims:found.claims,retired:found.retired}:null};
   if(plan.moved||plan.failed)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_moved',write:'none',basis:null,commit:false,token};
   if(plan.bad)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'ratings_unreadable',write:'none',basis:null,commit:false,token};
   if(plan.deep)return {queueId:plan.item.queueId,filmId:plan.item.filmId,read:'defer',readReason:'discovery_cap',write:'none',basis:null,commit:false,token};

@@ -116,9 +116,11 @@ Authority is per domain, not per database. A domain is D1-authoritative only whi
 
 What a domain does when its marker is not open is per domain, not universal. Canonical Film/Person `held` or unreadable fails closed: reads answer `503` or unavailable and never reach R2. The published EPG is served only at `d1`/`open`: a marker in mode `r2`, a held cutover or a partly installed set of tables is refused with `published_epg_unavailable` ([ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md)), mirror repair does not run and a publisher fails closed instead of writing R2; only the explicit local stand-in (`PUBLISHED_EPG_DB_OPTIONAL`) serves the R2 generation, and only when the tables are not installed. Ratings and predictions fail closed when their marker or tables are missing (`RATINGS_DB_REQUIRED` and `PREDICTION_DB_REQUIRED` are `on` in `wrangler.jsonc`); ratings also refuse a marker in mode `r2` or a held cutover for readers and writers, and predictions refuse a marker in mode `r2`, a contract below 7 and a database without the domain tables in production (`writes` `held` is the normal state after activation and is served) ([ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md)). Owner reviews and the metadata cache fail closed when the binding, schema, tables or marker are missing or invalid, or the marker is not `d1` (a local-only `standin` mode exists for development and tests), and Discovery is served only at `d1`/`open`: an installed marker in mode `r2` or a held cutover, and an unreadable authority, are refused with `discovery_unavailable` instead of reading the R2 ledger (a missing binding, schema or set of tables is refused too unless the explicit local stand-in `DISCOVERY_DB_OPTIONAL` is set, and then only for a domain that is not installed at all). The `standin` and `OPTIONAL` modes exist only for local runs and tests. The R2 branches that remain in code for these domains are the cutover and revert toolchain, local and test stand-ins, and the held-reader contract; the [retirement audit](../evidence/d1-migration/air-79-legacy-r2-runtime-audit-2026-11-17.md) classifies each one. Two findings were recorded there: one mutable R2 writer path (catalog poster hydration of the discovered-films catalog, still open) and one stale R2 metadata reader (the started-film event lookup, closed by AIR-516: `POST /api/started` now reads the canonical D1 Film and fails closed). Only the first is an R2 write authority; the second was a reader of a frozen mirror and never evidence that R2 owns canonical Film/Person metadata. GET of programme and watchlist does not write the R2 compatibility mirrors; the hourly EPG `ensure` and the publication tail do. The Finds person filter above is a reader of one GET, not a cutover. Recovery boundaries are in the [D1 authority and recovery runbook](../runbooks/recovery/d1-authority-and-time-travel.md); a code rollback reverts none of this.
 
-## Repair outcome schema (schema v60, not applied)
+## Repair outcome schema (on hold, formerly schema v60, not applied)
 
-`migrations/0060_canonical_producer_repair_outcome.sql` ([AIR-709](https://trello.com/c/do8DZG1O), [ADR 0228](../adr/0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decision 17) is in the repository and is not applied. It keeps the existing outcome outbox and the existing unit-result table: `repaired` becomes a legal outcome, five counters are stored on that row, and a settled EPG identity result whose settlement is `prerequisite_resolved` may be marked once with the repaired outcome of that same `epg:` run. Insert and a live row cannot carry the marker. No new queue, marker or authority. A deploy does not apply the file. The Stage 0 readers keep working on the schema from before the file and on the schema after it. Details: [D1 schema](../reference/data/d1-schema.md#repair-outcome-schema-v60-not-applied).
+**On hold (AIR-770):** the file is in [`migrations/on-hold`](../../migrations/on-hold/README.md), outside the active chain, and reserves no number. A queue of unapplied migrations may be held this way; an on-hold object is absent until a new disposition assigns the next free number, and no runtime probe takes a higher schema version as proof of it.
+
+`migrations/on-hold/0060_canonical_producer_repair_outcome.sql` ([AIR-709](https://trello.com/c/do8DZG1O), [ADR 0228](../adr/0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decision 17) is in the repository and is not applied. It keeps the existing outcome outbox and the existing unit-result table: `repaired` becomes a legal outcome, five counters are stored on that row, and a settled EPG identity result whose settlement is `prerequisite_resolved` may be marked once with the repaired outcome of that same `epg:` run. Insert and a live row cannot carry the marker. No new queue, marker or authority. A deploy does not apply the file. The Stage 0 readers keep working on the schema from before the file and on the schema after it. Details: [D1 schema](../reference/data/d1-schema.md#repair-outcome-schema-v60-not-applied).
 
 ## Identity evidence commit-time fence (schema v56, [ADR 0227](../adr/0227-commit-time-compatibility-fence-for-identity-evidence-writers.md))
 
@@ -193,3 +195,60 @@ Film/Person is served only at marker `d1` / cutover `open`; `held` is the fail-c
 ## Batch_v2 auxiliary prediction state (ADR 0194, schemas v34 and v35; D1 authority since 24 Nov 2026)
 
 The stage, source, manifest and outbox families of batch_v2 were mutable R2 objects until the cutover of 24 Nov 2026 (ledger: [AIR-546](../evidence/d1-migration/air-546-mutable-r2-inventory-2026-11-20.md)). [ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md) (Accepted) moves them to D1 as one cohort behind the marker `prediction_aux_authority`; [AIR-553](https://trello.com/c/ouMIBO00) delivered the schema `0034`, the repository module, the Worker branches and an offline importer dormant; [AIR-554](https://trello.com/c/UrS1gflv) activated it: `0034` and `0035` (the import receipts and seal triggers of [ADR 0202](../adr/0202-prediction-aux-resumable-import-with-receipts.md)) were applied on 23 Nov 2026, the marker was closed at 07:55 UTC on 24 Nov, the dataset was imported in ordered receipted chunks, sealed and verified, and the marker moved to `d1` at generation 2 at 08:22:18 UTC ([cutover evidence](../evidence/prediction/air-554-cutover-2026-11-24.md)). The R2 objects were a frozen pre-cutover image, and since [AIR-591](https://trello.com/c/4QzVYakE) no Worker code serves, writes or falls back to them (retirement prescribed by ADR 0194 and [ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md); [evidence](../evidence/prediction/air-591-legacy-aux-r2-retirement-2026-11-29.md)): the Worker answers only while the marker reads `d1` and refuses every other state with a typed error, with zero access to the retired families. AIR-591 stage A deleted the pinned allowlist (2,286 keys); a later list of that scope was empty ([stage A](../evidence/prediction/air-591-stage-a-inventory-2026-11-29.md)). Credential revocation and keys outside that allowlist were not part of the deletion. The 30 November re-audit headed `batch-stage.json` and `event-outbox.json` absent and listed the event prefixes at 0 keys. It did not re-list every source and manifest. An unreadable, partial or unknown authority is `prediction_aux_unavailable` (fail closed), never `r2`; `d1` is one-way by trigger. D1 cannot fence an R2 object, so excluding the old R2 writers at the cutover is a procedure ([runbook](../runbooks/prediction-aux-state-cutover.md)), not a marker effect. The Events journal, the deferred-start receipts, the run diagnostics projection and the assessment sidecars keep their R2 contracts.
+
+## Target authority model (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+This section is the accepted target and describes no live cutover. The tables and diagrams above remain the current contract. The target is a relational D1 system: D1 owns current structured facts, relationships and control state; R2 holds only justified immutable payloads, archives, backups and binary objects. Every domain fact is related to the canonical `film.id` when written, and each replaced path (mirror, fallback, replica, legacy holder) has a retirement outcome and an exit condition before a migration counts as complete.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: one film.id")]
+    domains[("Domain facts related by film.id at write:<br/>metadata, credits, Watchlist, availability,<br/>personal facts, predictions, Events (D1 by default)")]
+    control[("Control state: leases, retries,<br/>cooldowns, receipts, idempotency")]
+    r2[("R2: immutable payloads, archives,<br/>backups, binary objects")]
+    legacy["Compatibility mirrors, fallbacks,<br/>legacy holders"]
+    retire["Retired after proof:<br/>no ordinary runtime reader or writer"]
+    domains -->|"related at write"| film
+    control -.-> film
+    film -.->|"pointer to immutable payload"| r2
+    legacy -.->|"exit condition and operational proof"| retire
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class legacy,retire future
+```
+
+## Events: actual storage versus the accepted target (not current behavior)
+
+[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) is **Accepted** (Product Owner, 5 December 2026) as the target contract. Nothing below is delivered runtime, and no migration, import, flag, schedule or operational window follows from it: those keep their own gates. The **actual** split is the Accepted contract of [ADR 0230](../adr/0230-events-publication-index-in-d1.md): legacy Events are R2 objects under `events/items/`, and the new-mode path (inert, `EVENTS_PUBLICATION` off, index empty) writes an R2 payload and then a D1 index row. Read the present state live, not from this page.
+
+**Delivered inert (AIR-776, 5 December 2026).** Migration `0059_event_record.sql` (not applied) and the shared publisher `src/event-record-store.js` deliver the target's schema and its guarded writer **inert**: `event_record`, `event_ref` and `event_legacy_key` are new tables beside the untouched `event_publication`, and no producer, reader or route calls the publisher. The inert D1 reader of the same schema ([AIR-782](https://trello.com/c/zh4VyWFT), `src/event-record-reader.js`: `sort_key` keyset feed, live-only `head.seq` / `after`, bounded child pages, distinct Film events, injected canonical title resolver, explicit degraded error) is likewise called by no route. The actual flow below does not change; contract, inline bound and the deferred staging gate are in the [Events reference](../reference/domain/events.md#delivered-inert-d1-event-contract-air-776-adr-0240).
+
+**Delivered inert (AIR-780, 5 December 2026).** Migration `0060_film_search_index.sql` (not applied) adds the derived Film search index tables `film_search_term` and `film_search_sort` of [ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md) decisions 3 and 4: a droppable projection of `film`, `film_alias` and the title resolution with one foreign key to `film.id`, no second authority and no queue. No writer, reader or backfill exists; see the [D1 schema contract](../reference/data/d1-schema.md#film-search-index-inert-schema-schema-v60-not-applied).
+
+The diagram shows the **accepted target** (dashed, shaded) beside the actual path (solid). In the target, a domain keeps its own durable witness, one D1 batch inserts the Event and flips the witness marker where the witness is a D1 row in the same database, and history is imported to D1 before the new contract goes live. Where the witness is in another store, the arrow to the Event is an idempotent publication with an external acknowledgement, not an atomic commit.
+
+```mermaid
+flowchart LR
+    domain["Domain commit<br/>(durable witness in its own record)"]
+    r2legacy[("R2 events/items/*<br/>legacy Event object")]
+    r2pub[("R2 events/pub/*<br/>payload, inert new mode")]
+    idx[("D1 event_publication<br/>order and id only, empty")]
+    feedNow["GET /api/events<br/>merged R2 and D1 reader"]
+    ev[("D1 Event rows<br/>identity, times, origin, typed refs, bounded details")]
+    imp[("History import, owner-gated L3<br/>origin = archive, legacy_key kept")]
+    feedNext["GET /api/events<br/>one D1 feed; head.seq and ?after count live rows only"]
+    domain -->|"actual: put the object"| r2legacy
+    domain -->|"actual, inert: put the payload, then index row"| r2pub
+    r2pub --> idx
+    r2legacy --> feedNow
+    idx --> feedNow
+    domain -.->|"target: same D1 batch, or idempotent publication"| ev
+    r2legacy -.->|"target: import before activation, then offline evidence"| imp
+    imp -.-> ev
+    ev -.-> feedNext
+    classDef target fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class ev,imp,feedNext target
+```
+
+## Accepted target (not implemented): one Film admission commit ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
+
+The Film/Person authority and fences above are unchanged. ADR 0241 specifies that Film creation and verified claims be written by one fenced admission batch (marker generation, per-Film revision, owner-set and single-valued-scheme assertions, receipts of every owned attempt), that typed absence evidence use the existing evidence ledger, and that no new table or scheduler be added. No negative-proof rule is enabled; the retained ADR 0232 handoff schema is not active and is delivered by a separate slice. It is a target: no schema, marker or cutover changes until a slice is delivered and activated through its own gate.

@@ -1,5 +1,7 @@
 # Film / Person lifecycle and identity
 
+> **Accepted design, not delivered:** [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to store one Canonical Person per human and add Person enrichment. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run. Card S1 ([AIR-752](https://trello.com/c/zYq1m9RY)) delivered only the inert schema (`migrations/0058_canonical_person.sql`) and dormant repositories in the repository; no diagram on this page changes because no runtime flow changes ([schema](../reference/data/d1-schema.md#canonical-person-inert-schema-schema-v58-not-applied)). Card S2 ([AIR-753](https://trello.com/c/Bup7QFXQ)) delivered the resolver's opt-in stored-evidence mode (in the bundle, called by no producer) and, dormant and not bundled, the reversible merge, split, quarantine and causal-correction writers; no runtime flow changes, so no diagram on this page changes ([contract](../reference/domain/canonical-person.md#stored-evidence-mode-and-the-reversible-membership-writers-card-s2-dormant)). Card S2b ([AIR-778](https://trello.com/c/BnDtKCq3), [ADR 0242](../adr/0242-native-person-key-is-role-neutral-identity.md)) replaces the whole-key quarantine and the causal-correction protocol with native-first resolution, per-row rejection and a native-closed detach, still dormant; no diagram changes ([contract](../reference/domain/canonical-person.md#row-rejection-and-wrong-link-correction)).
+
 This diagram illustrates **five independent Film state dimensions** in the storage-neutral domain contract, not a monolithic database status machine. Canonical Film/Person storage is D1-authoritative at `open` (generation 2 as of 16 Nov 2026 UTC); the Mermaid below is unchanged. Sources: [Film/Person reference](../reference/domain/film-person.md), [identity ADR](../adr/0009-canonical-film-person-identity.md), [domain model](../../src/domain/film-person.js), [reader](../../src/domain/film-person-reader.js) and [backfill](../../src/domain/film-person-backfill.js). A second diagram shows the derived Person reference. It is not a stored map. The watchlist grid does not call it. One read route does, and the Finds actor and director filter reads that route ([ADR 0059](../adr/0059-person-identity-projection.md), [ADR 0062](../adr/0062-d1-person-identity-read.md), [ADR 0065](../adr/0065-finds-person-filter-d1-read.md), [projection](../reference/domain/person-identity-projection.md)).
 
 ```mermaid
@@ -28,6 +30,8 @@ flowchart LR
 ```
 
 Identity is not inferred from title alone: the watchlist keeps its Letterboxd identity; a Letterboxd film slug is an untrusted `letterboxd_slug` alias of the Film carrying its lid, never an identity or a link reason, and a slug on two Films is a reported collision ([ADR 0052](../adr/0052-letterboxd-slug-film-alias.md)); a TMDB TV entry is a separate `tmdb_tv` identity whose numbers are never compared with movie ids, and a retired TMDB movie id leaves the trusted identity only through an owner-confirmed retirement that keeps it as evidence ([ADR 0057](../adr/0057-tmdb-tv-identity-and-retired-movie-ids.md), Accepted), which the lifecycle reader (the offline domain contract; no deployed runtime applies it since AIR-537 slice 3) applies from the optional R2 object `identity/tmdb-retirements.json` over whatever the records say ([contract](../reference/domain/film-person.md#runtime-projection)); trusted external TMDB IDs and provenance govern linking; conflicting verified identities produce **collisions**, not automatic merges. `film:...` IDs are different from `normalizedTitle|year` observation keys. Person identities are role-/authority-specific and are not auto-merged by matching a displayed name. A reviewed localized title cannot be downgraded by an automatic translation. The Worker applies this localization rule on every programme and watchlist read and at the EPG commit, with no runtime switch; only the metadata sync's localization is still selected by `LIFECYCLE_LOCALIZATION` ([ADR 0037](../adr/0037-domain-localization-only.md)). An owner-confirmed title or name is read from `admin/owner-reviews.json` and stamped before the dictionary ([ADR 0072](../adr/0072-owner-reviewed-localization-overlay.md), Accepted) while the owner-review marker is absent or `r2`. The object is not a new lifecycle status. The diagram above is unchanged.
+
+**Canonical title language ([AIR-781](https://trello.com/c/pFwJAMTJ), inert).** `resolveLocalization` keeps the active `fixed_order` policy for every caller. A Film-only, opt-in `film_russian_first` policy (value-bound Russian source evidence ranks above unknown-language sources; owner, reviewed and conflict precedence unchanged) is delivered but not integrated: activation needs one agreed policy and resolver version across read, write, receipt and reconcile. See the [Film/Person reference](../reference/domain/film-person.md). No diagram changes.
 
 Accepted [ADR 0218](../adr/0218-film-lifecycle-dimensions-revision.md) (accepted target, partly implemented: stages 1 and 3) will persist only control state in `film_dimension` and derive the rest from the ADR 0216 sections; the diagram shows the current contract and is unchanged. Stage 3 ([AIR-662](https://trello.com/c/P8cCPv1V)) is in the writers only: a Film title source and its effective localization row are written in one fenced batch (Film revision CAS plus the owner-review token), a ranked title write creates the missing identity row as a `titleSource` carrier with the neutral status `unresolved` and no verdict ([ADR 0220](../adr/0220-identity-row-created-by-ranked-title-write-is-a-titlesource-carrier.md), Proposed), and no producer or merge moves a metadata lock ([reference](../reference/domain/film-person.md#readiness-is-derived-not-a-new-entity-status)). Five dimensions have independent transition guards. A new Taste Profile version makes a prediction stale **without** invalidating its film fingerprint. Changes to showtimes do not invalidate either artifact. `displayReady`, `catalogReady` and `predictionReady` are derived views, not sixth lifecycle statuses. The domain's `*.lifecycle.json` sidecars and dry-run backfill are projections/measurements, not authority to overwrite production objects. The metadata dimension's decision clocks that `film_metadata` does not store were historically copied into D1 `film_sync_state` by the enrichment projector at schema version 5 ([ADR 0070](../adr/0070-metadatasync-freshness-clocks.md)). The projector was removed in AIR-537 slice 3; at `d1`/`open`, the fenced canonical Film writers now maintain `film_sync_state` through `writeFilmFacts` (`src/canonical-film-writers.js`). While the schema v6 marker is absent or `r2`, `metadataSync` still branches on `metadata.json`. When that marker is `d1`, the same branch reads the D1 cache ([ADR 0073](../adr/0073-metadata-cache-d1-authority.md)). This adds no arrow above.
 
@@ -318,3 +322,71 @@ This subsection adds no diagram: no runtime flow changes. The `discovery_decisio
 ### Reconstruction import path ([ADR 0215](../adr/0215-identity-evidence-full-model.md), Accepted, decision 7; card ER [AIR-639](https://trello.com/c/wmCtyd2b); dormant)
 
 This subsection adds no diagram: no runtime flow changes, nothing writes the new tables and no Worker imports the operators. It records the contract the family cards (E3a-E3c) use; family (a), the 714 legacy rated admissions, stays a dormant extraction and mapping module ([AIR-621](https://trello.com/c/xTwNtXbc), [runbook](../runbooks/identity-evidence-manifest-import.md#family-a-the-714-legacy-rated-admissions-card-e3a-air-621-dormant)); its one production import of 29 Nov 2026 is the dated record [AIR-621 E3a import](../evidence/identity-evidence/air-621-e3a-import-2026-11-29.md) and is not a standing authorization; family (b), the Discovery history, is delivered dormant as an extraction and mapping module ([AIR-622](https://trello.com/c/cOVFfEYd), [runbook](../runbooks/identity-evidence-manifest-import.md#family-b-the-discovery-history-card-e3b-air-622-dormant)) with no new flow. The import is **not** a Film mutation: its chunk batch is fenced by the run's own state, lease and receipts (not by the Film/Person marker or a Film revision), reads the staged rows it inserts, and writes only `film_identity_evidence` rows of origin `reconstruction`; a Film-bound staged row is still refused by the ledger's own marker trigger unless the marker is `d1`/`open`. Lifecycle of a run: dry run (writes nothing) to a manifest and its SHA-256, the owner's GO naming that digest, load and atomic seal (immutable staging, read back and digest recomputed twice), then ordered chunks under a lease with an attempt number. A lost response is settled by the chunk's receipt; a resumed attempt takes a new lease (judged on the database's own clock) and a chunk sent under a stale or expired one fails the receipt's fence; a stale attempt cannot stop its successor. R2 objects are re-read by ETag before every submission. A listed source record that changed or disappeared (`source_moved`), a key present with another semantic identity (`collision`), an R2 object whose ETag moved, or a mismatching staging stops the run, and the owner re-runs the dry run for a new digest and a new GO. Late and backdated source records are outside the frozen cohort: they are not imported and do not stop the run.
+
+## Target admission and identity (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The current lifecycle above is unchanged. The accepted target admits identity first: the admission step verifies the Letterboxd and TMDB ids where they exist and records a typed state for each (`verified`, `proven_absent`, `unresolved`, `conflict`). A temporary failure or an unresolved conflict never creates a second Film; pending admission is work state and is not a Film. Every identifier resolves to the same `film.id` through an indexed read, and an ordinary read makes no external call.
+
+```mermaid
+flowchart TD
+    src["Source reference: Letterboxd id, TMDB id, EPG title"]
+    adm["Admission: verify identifiers, typed state per scheme"]
+    pending[("Admission work state, not a Film")]
+    film[("One canonical film.id")]
+    conflict["Conflict evidence retained, owner-gated resolution"]
+    reads["getById, getByLID, getByTmdbId:<br/>indexed, no external call"]
+    src --> adm
+    adm -->|"at least one verified identity,<br/>proof of absence for each missing required scheme"| film
+    adm -.->|"temporary failure or unresolved"| pending
+    adm -.->|"conflict"| conflict
+    film --> reads
+    person[("Canonical Person: unchanged, per its accepted ADR")]
+    film --- person
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class pending,conflict future
+```
+
+## Target Film enrichment lifecycle and measured provenance ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), **Accepted** target; not current behavior)
+
+Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; a trusted `tmdb` claim and an enabled scope are required; none on `film`). The accepted target gives every Film a scope-independent `present` signal and universal consume and selection predicates, seeds existing Films once with a bounded catch-up that exits, keeps ADR 0232 as the AIR-697 mechanism, and retires scopes, members, cutoffs, `metadata_sync`, the EPG metadata input, admission poster hydration and R2 mirrors after parity and the AIR-697 evidence. Provenance effects are measured in the receipt's applied UPDATE; credits and owner commands are separate writers outside that gate.
+
+```mermaid
+flowchart LR
+  filmIns["film INSERT trigger"] -->|present signal| c1["Catalog Enrichment, universal path"]
+  ack["ADR 0232 handoff and acknowledgement"] -.positive fact and due re-arm.-> c1
+  epgA["EPG: availability only"] -.priority.-> c1
+  c1 --> wff["writeFilmFacts"]
+  wff --> fm[("film_metadata_field and history")]
+  wff -->|final plan counts| rec[("receipt: measured, settled or unmeasured")]
+  c1 --> cred[("film credits via mutateFilm, outside the gate")]
+  owner["owner_route"] --> oc[("film_metadata_owner_command")]
+```
+
+## Accepted target (not implemented): one Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
+
+This section describes an **Accepted target**, not current behaviour, not delivered runtime and not a live schema. Today the Producer `film_facts` unit can create a `film:tmdb:<n>` Film without `requireExisting`, Discovery creates it from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. Acceptance authorizes implementation of the approved design only; no runtime contract changes until its delivery slices are delivered and activated through their own gates.
+
+```mermaid
+flowchart TD
+    lid["LID-first sources"] --> adm["Admission coordinator, ordered keys"]
+    tmdb["TMDB-first: Discovery"] --> adm
+    inf["Inferred pair: candidate only"] -->|"original code verified"| adm
+    unk["Producer unit, unknown Film"] -->|"refused per unit, owed"| sel["Selection from eligible verified source facts"]
+    sel --> adm
+    adm --> own{"owner sets of all verified claims"}
+    own -->|"one owner"| film[("same film.id: add verified claims")]
+    own -->|"no owner, valid proof"| mint["mint film tmdb n"] --> film
+    own -->|"two owners, retired or vetoed holder, second trusted value"| conf["conflict, nothing written"]
+    own -->|"lid not verified, refusal evidence"| pend["pending, no Film"]
+    film --> prod["Producers: requireExisting, resume owed units"]
+```
+
+The target keeps the Producer's actual targets (listed Watchlist ids); unresolved raw Watchlist keys stay Watchlist admission work. It also adds owner resolution across schemes (an existing owner is reused irrespective of its id spelling) and a durable handoff for producer units of an unknown Film; neither is current behaviour.
+
+## Search and read contract over canonical Films (Accepted target, AIR-654)
+
+[ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md) (Accepted 2026-12-05; a target, not delivered runtime behavior) specifies how every admitted Film, and only a committed Film, becomes searchable and addressable: a pending admission, a Discovery observation or a rated candidate is never a result (ADR 0237 decision 3). Terms are derived from the committed `film`, `film_alias` and effective title rows in the same fenced batch as the writer that changes them by one builder called from every writer of the writer inventory (the existing admission writers, `mergeFilms` and `retireFilm`, the localization projection; the owner apply, revoke and conflict write rewrites the Film's terms in its own batch, and the existing reconciler only backfills and repairs, including an index-only mismatch). Merge preserves the source names as alias facts so a rebuild reproduces the results, and a redirect source is never its own result. Production activation is gated on writer coverage and parity, not on Proposed ADR 0241 (AIR-775), which becomes one more builder caller when delivered. See [UI and read models](ui-and-read-models.md#target-title-and-search-contract-accepted-target-adr-0237-not-current-behavior) for the diagram.
+
+## Predictions ownership by `film.id` (accepted design, not delivered, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), Accepted)
+
+Current: predictions are keyed by a legacy storage key and read through Ratings coverage; model input comes from the EPG programme copy or admission payload. Accepted target (not delivered): one current prediction per `film.id`, model input read from canonical metadata and credits, no Ratings or EPG dependency for a prediction read or write, historical holders reconciled into lineage evidence. This is the accepted target, not a live runtime claim; the [current prediction diagrams](prediction-pipeline.md) describe the current behavior until the delivery cards change it.

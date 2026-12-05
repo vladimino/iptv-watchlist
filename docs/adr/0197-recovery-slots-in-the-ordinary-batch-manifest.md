@@ -7,6 +7,7 @@
 **Related work:** [AIR-577](https://trello.com/c/1fuEawPv), [AIR-478](https://trello.com/c/IbsSCRce) (the recovery cohort and its canary), [AIR-477](https://trello.com/c/WhwaXRRl); [ADR 0165](0165-scoped-prediction-recovery-intent.md), [ADR 0035](0035-selective-fingerprint-transition-compatibility.md), [ADR 0195](0195-scheduled-task-id-as-run-owner-label.md)  
 **Supersedes:** None. It adds to [ADR 0165](0165-scoped-prediction-recovery-intent.md) and does not replace any decision of it.  
 **Superseded by:** None
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): decisions 4 and 5 including 5a: R2 and M2 work-conserving fill; `BATCH_SCAN_LIMIT` 300 and `RECOVERY_SCAN_LIMIT` 100 retire as normative ceilings; decisions 1 to 3 retained.  
 
 ## Context
 

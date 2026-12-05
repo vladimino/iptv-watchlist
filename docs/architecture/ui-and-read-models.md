@@ -143,3 +143,79 @@ flowchart LR
 ## Film readiness (accepted target)
 
 Accepted [ADR 0218](../adr/0218-film-lifecycle-dimensions-revision.md) defines `displayReady`, `catalogReady` and `predictionReady` as ordered predicates over the [ADR 0216](../adr/0216-canonical-film-lifecycle-and-unified-read-contract.md) aggregate sections (typed results `true`, `false`, `unknown`, `not_applicable`). The offline derivation is **delivered dormant** ([AIR-665](https://trello.com/c/EgOYnLRE): `src/film-readiness.js` and `src/film-readiness-composition.js`, not in the bundle). The D1 **reader switch is not done**: no read model, route or diagnostic reads it today, only the domain diagnostics compute the old booleans; the wiring belongs to the aggregate activation ([AIR-648](https://trello.com/c/WKSwJOwm), own owner GO). Readiness gates no route, producer or eligibility.
+
+## Target title and search contract (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The read models above describe current behavior. The accepted target has one canonical Russian-first display title and one search contract shared by the main page, Film pages, Events and Admin. Search covers every known Film by canonical, original and alternative title and by supported ids, returns one result per `film.id` and links to a permanent detail page; Watchlist membership, availability and ratings are filters, not the catalog boundary. An Event shows the current canonical title while its stored payload keeps the original text.
+
+The Russian-first outcome is decided in one place, the automatic tier of `resolveLocalization` ([AIR-781](https://trello.com/c/pFwJAMTJ)). Its Film-only `film_russian_first` policy is delivered inert and opt-in; the active behavior is still `fixed_order`, and no reader, index builder (S3/S3b) or Admin path consumes the new policy yet. See the [Film/Person reference](../reference/domain/film-person.md) for the shared contract and the activation boundary.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: titles, aliases, ids")]
+    title["One display title: owner override, Russian first, fallbacks"]
+    search["One search contract: all Films, one result per film.id"]
+    page["Permanent Film detail page"]
+    main["Main page"]
+    admin["Admin"]
+    events["Events: current title at read, historical content preserved"]
+    film --> title
+    film --> search
+    search --> page
+    title --> main
+    title --> admin
+    title --> events
+    search --> main
+    search --> admin
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class search,title future
+```
+
+The derived term and sort tables behind this contract exist as an inert, unapplied schema ([AIR-780](https://trello.com/c/YmLKP2pX), [D1 schema contract](../reference/data/d1-schema.md#film-search-index-inert-schema-schema-v60-not-applied)); no route, writer or UI uses them yet, so current search behavior is unchanged.
+
+**Target refinement ([ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md), Accepted 2026-12-05, not current behavior: only inert slices are delivered (S1 normalization module, S2 unapplied schema and offline builder), applied or activated).** The search above would be realized as indexed reads over every non-redirect `film` row: a typed id is translated by a pure function and resolved through the typed identity read; a title query is a resumable traversal of derived rows in driver order (relevance: exact name, name prefix, true substring with all tokens inside one name; alphabetical and browse: a sort row per Film), one result per `film.id`, a browse of the whole catalog with no text or filter, optional alphabetical and domain-value orders, with a per-request work bound, an opaque cursor that is absent only at exhaustion, and live keyset semantics (no snapshot). Display titles reuse the canonical `resolved()` responsibility and keep `title_conflict` distinct from `title_missing`. Facets stay optional and `unavailable` until their domains are keyed by `film.id`. Owner-only title changes rewrite the Film's terms in the owner write itself, and an index-only mismatch is a valid reconcile outcome of the existing reconciler (backfill and repair). `/film/<id>` would take its status from the canonical identity verdict; the canonical link is the permanent `film.id`, with `tmdb_<n>` and Letterboxd routes kept as mandatory backward-compatible routes. The owner's product selections are part of the Accepted ADR.
+
+```mermaid
+flowchart TD
+    q["Request after pure input translation"]
+    cls{"request class"}
+    idr["Typed identity read: found, redirected, absent, retired, conflict, unverified"]
+    slug["Untrusted letterboxd_slug claim lookup: typed unverified"]
+    rel["Title query, relevance: exact name, name prefix, substring in one name"]
+    alpha["Alphabetical or domain order: driver chosen by selectivity, complete global order"]
+    sortrows[("Film sort rows: one per Film")]
+    domidx[("Domain value indexes: owned by each domain")]
+    browse["Browse the whole catalog: keyset over sort rows, filters as probes"]
+    terms[("Derived rows: name, trigram, token and sort rows per Film")]
+    film[("Canonical Film: titles, aliases, claims, redirects")]
+    hyd["Hydrate page: authoritative display title, metadata, optional membership, stale term flagged"]
+    out["Result page: 200 envelope, one item per film.id, keyset cursor, indexLag counter"]
+    perm["Permalink and HTTP status from the identity verdict; old TMDB and LID links keep working"]
+    owner["Owner apply, revoke, conflict write: replaces the Film rows in its own batch"]
+    writers["Other canonical writers and both merge writers: rows in the same batch"]
+    rec["Existing reconciler: backfill and index-only repair, bounded, authorized"]
+    q --> cls
+    cls -->|"typed id"| idr
+    cls -->|"letterboxd slug"| slug
+    cls -->|"free text, relevance"| rel
+    cls -->|"alphabetical or domain sort"| alpha
+    cls -->|"empty q"| browse
+    rel --> terms
+    alpha --> terms
+    alpha --> sortrows
+    alpha -.->|"only when that domain is ready"| domidx
+    browse --> terms
+    idr --> film
+    slug --> film
+    terms --> hyd
+    film --> hyd
+    hyd --> out
+    idr --> perm
+    owner -->|"owner-only changes: no pass needed"| terms
+    writers -->|"derive rows"| terms
+    owner --> film
+    writers --> film
+    rec -.->|"repair missing or stale rows"| terms
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class terms,writers,owner,rec,out,perm,browse,slug,alpha,rel,sortrows future
+```
