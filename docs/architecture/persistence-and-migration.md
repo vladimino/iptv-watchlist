@@ -216,11 +216,11 @@ flowchart TD
     class legacy,retire future
 ```
 
-## Events: actual storage versus a proposed target (not current behavior)
+## Events: actual storage versus the accepted target (not current behavior)
 
-[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) is **Proposed** and carries no owner acceptance. Nothing below is delivered runtime, and no migration, import, flag or schedule follows from it. The **actual** split is the Accepted contract of [ADR 0230](../adr/0230-events-publication-index-in-d1.md): legacy Events are R2 objects under `events/items/`, and the new-mode path (inert, `EVENTS_PUBLICATION` off, index empty) writes an R2 payload and then a D1 index row. Read the present state live, not from this page.
+[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) is **Accepted** (Product Owner, 5 December 2026) as the target contract. Nothing below is delivered runtime, and no migration, import, flag, schedule or operational window follows from it: those keep their own gates. The **actual** split is the Accepted contract of [ADR 0230](../adr/0230-events-publication-index-in-d1.md): legacy Events are R2 objects under `events/items/`, and the new-mode path (inert, `EVENTS_PUBLICATION` off, index empty) writes an R2 payload and then a D1 index row. Read the present state live, not from this page.
 
-The diagram shows the **proposed target** (dashed, shaded) beside the actual path (solid). In the target, a domain keeps its own durable witness, one D1 batch inserts the Event and flips the witness marker where the witness is a D1 row in the same database, and history is imported to D1 before the new contract goes live. Where the witness is in another store, the arrow to the Event is an idempotent publication with an external acknowledgement, not an atomic commit.
+The diagram shows the **accepted target** (dashed, shaded) beside the actual path (solid). In the target, a domain keeps its own durable witness, one D1 batch inserts the Event and flips the witness marker where the witness is a D1 row in the same database, and history is imported to D1 before the new contract goes live. Where the witness is in another store, the arrow to the Event is an idempotent publication with an external acknowledgement, not an atomic commit.
 
 ```mermaid
 flowchart LR

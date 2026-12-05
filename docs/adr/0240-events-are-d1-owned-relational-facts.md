@@ -1,11 +1,11 @@
 # ADR 0240: Events are D1-owned relational facts: durable admission is separate from visibility, and history moves to D1 before the new publication contract goes live
 
-**Status:** Proposed  
-**Original decision date:** not decided. Owner direction on the Concept Review of 5 Dec 2026 (history **C2**, recovery **R1**) is recorded below; it is direction, not acceptance of this record.  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `7c313503`). Earlier owner direction on the Concept Review of 5 Dec 2026 (history **C2**, recovery **R1**) and on the Discovery notice (**13(a)**) is recorded below and unchanged.  
 **Recorded at:** 2026-12-05  
-**Approval source:** not documented (Proposed). Concept Review direction: [owner choices C2 and R1, relayed by the Coordinator](https://trello.com/c/fqK6N0Nr#comment-6b13db3ac48a9c0a34ad84a1); [Concept Re-review PASS](https://trello.com/c/fqK6N0Nr#comment-6b13da02b99d893d04c9da18); Discovery notice direction (decision 13, option (a)): [owner direction recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1246#issuecomment-7436309982), a direction on one decision, not acceptance of this record.  
+**Approval source:** [Product Owner final decision, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1246#issuecomment-7436543698), recorded by the Delivery Controller after the [independent design re-review PASS](https://github.com/vladimino/iptv-watchlist/pull/1246#pullrequestreview-6202327744) of HEAD `7c313503`. Earlier direction: [owner choices C2 and R1, relayed by the Coordinator](https://trello.com/c/fqK6N0Nr#comment-6b13db3ac48a9c0a34ad84a1); [Concept Re-review PASS](https://trello.com/c/fqK6N0Nr#comment-6b13da02b99d893d04c9da18); Discovery notice direction (decision 13, option (a)): [owner direction recorded by the Coordinator](https://github.com/vladimino/iptv-watchlist/pull/1246#issuecomment-7436309982).  
 **Related work:** [AIR-774](https://trello.com/c/fqK6N0Nr), [AIR-749](https://trello.com/c/CUd1OuQ0) ([audit §13.4–13.6](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md)), [AIR-771](https://trello.com/c/JfHNRgxJ) ([ADR 0237](0237-d1-native-target-architecture.md), INV-11), [ADR 0230](0230-events-publication-index-in-d1.md), [ADR 0233](0233-catalog-enrichment-episode-report.md), [ADR 0208](0208-producer-outcome-events-delivery-store.md), [ADR 0194](0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md), [probe evidence](../evidence/architecture/air-774-events-d1-native-probe-2026-12-05.md)  
-**Supersedes:** None while Proposed. On acceptance it supersedes the clauses of [ADR 0230](0230-events-publication-index-in-d1.md) listed in decision 12 and nothing else. It does not change [ADR 0233](0233-catalog-enrichment-episode-report.md).  
+**Supersedes:** the clauses of [ADR 0230](0230-events-publication-index-in-d1.md) listed in decision 12 and nothing else. It does not change [ADR 0233](0233-catalog-enrichment-episode-report.md).  
 **Superseded by:** None
 
 ## Context
@@ -22,7 +22,7 @@ Confirmed facts at `main` `5016fb9` (offline reading; no production state was re
 
 ## Decision
 
-**Events are D1-owned relational facts. An Event row is a *visibility* fact; the durable *admission* of the domain fact it reports stays with the domain that owns it. History moves to D1 before the new publication contract goes live.** This ADR is a domain contract. It authorizes no migration, schema apply, flag, import, inventory, backfill, Scheduled Task or production write (decision 14). Where this ADR says "the delivery card decides", the choice is an implementation detail inside the stated constraints.
+**Events are D1-owned relational facts. An Event row is a *visibility* fact; the durable *admission* of the domain fact it reports stays with the domain that owns it. History moves to D1 before the new publication contract goes live.** This ADR is a domain contract. Its acceptance covers the approved design and delivery decomposition; it authorizes no migration, schema apply, flag, import, inventory, backfill, Scheduled Task or production write, and no quantified operational window (decision 14). Existing holds and L3 gates remain. Where this ADR says "the delivery card decides", the choice is an implementation detail inside the stated constraints.
 
 ### 1. Domain model (logical; the physical shape of 0057 is not a constraint)
 
@@ -206,7 +206,7 @@ The recovery baseline of Events is the **common D1 baseline**: [D1 Time Travel](
 
 ### 13. Discovery notice when D1 is fully unavailable: owner direction (a), D1-only
 
-**Direction recorded:** option **(a) D1-only Events**. Source: [Product Owner direction of 2026-12-05 recorded by the Coordinator on PR #1246](https://github.com/vladimino/iptv-watchlist/pull/1246#issuecomment-7436309982) (owner chat decision: a missed Event is not the major concern when the database itself is down). It is a **material direction decision only**: not the final acceptance of this ADR, not approval of the publication hold of decision 8, and not an independent review PASS. It is distinct from R1.
+**Direction recorded:** option **(a) D1-only Events**. Source: [Product Owner direction of 2026-12-05 recorded by the Coordinator on PR #1246](https://github.com/vladimino/iptv-watchlist/pull/1246#issuecomment-7436309982) (owner chat decision: a missed Event is not the major concern when the database itself is down). It was recorded as a material direction decision before the final acceptance, and is incorporated into the accepted record; it is distinct from R1.
 
 **What it decides.** The owner accepts that **no separate journal Event** exists for a Discovery hour in which D1 is fully unavailable, and rejects (b), a cross-store fault witness. No permanent R2 ledger is retained or introduced merely to preserve that diagnostic notice. There is **no synthetic backfill** of missed notices. The existing operational log and Monitor evidence is retained where available, and a computed gap is **not** claimed to establish an actual reason or status. **What it does not decide.** The exception is limited to the independent diagnostic notice during a **full** D1 outage; it does not waive durable admission, ordinary retry or the historical-content guarantees when D1 is available, and C2 and R1 are unchanged. Retirement of the existing ledgers stays gated (decision 10): a proven replacement, delivery compatibility and the agreed operational transition; this ADR changes no production state and no neighbouring card.
 
@@ -249,14 +249,14 @@ Reversible: this ADR (docs only), the inert contract delivery (additive code; a 
 
 ## Evidence
 
-- **Original decision:** not decided; owner direction C2 and R1 on [AIR-774](https://trello.com/c/fqK6N0Nr#comment-6b13db3ac48a9c0a34ad84a1).
+- **Original decision:** 2026-12-05, Product Owner option A, Accepted ([approval source](https://github.com/vladimino/iptv-watchlist/pull/1246#issuecomment-7436543698)); earlier owner direction C2 and R1 on [AIR-774](https://trello.com/c/fqK6N0Nr#comment-6b13db3ac48a9c0a34ad84a1).
 - **Implementation:** none.
 - **Dated verification:** [offline probes, 5 Dec 2026](../evidence/architecture/air-774-events-d1-native-probe-2026-12-05.md): `ON CONFLICT DO NOTHING` consumes `seq`, the trigger and `WHERE NOT EXISTS` do not, generation-bound child sets that refuse conflicting same-count bodies, the immutable `sort_key` order with the target-order plans, true worst-case row size; D1 limits and Time Travel read from the provider documentation. No D1 run, no production read.
 - **Uncertainty (named gates):** the number, size and type mix of `events/items/`; real watchlist and Discovery payload sizes; D1 capacity, duration and memory of the import; the live Discovery authority, the actual state of AIR-773 / ADR 0239 and the store behind the EPG run record; whether the mark write and the Event insert can share a batch for `started`; whether any `saveJSON` path of a non-watchlist type needs an overwrite; the Producer cadence requirement; behaviour of open browser sessions during import (a client fixture); the D1 behaviour and the inline bound of a large parent-plus-children batch and of the staging protocol.
 
 ## Follow-ups
 
-Proposed atomic delivery outcomes, **not registered** and not ordered by a native dependency until a separate roadmap reconciliation. Reuse: [AIR-719](https://trello.com/c/ig75hudd) (0057 applied, empty) and [AIR-736](https://trello.com/c/H18VuOQX) (the reader-first change) are delivered inputs and are not redone.
+Delivery decomposition approved with this record (atomic outcomes), **not registered** and not ordered by a native dependency until a separate roadmap reconciliation. Reuse: [AIR-719](https://trello.com/c/ig75hudd) (0057 applied, empty) and [AIR-736](https://trello.com/c/H18VuOQX) (the reader-first change) are delivered inputs and are not redone.
 
 1. **Event schema and shared publisher, inert.** The reshape migration, the guarded insert, the exact-replay and conflict contract, the child rows, the `rev` mutation, scratch-plan tests on the real migrations. Prerequisite: this ADR accepted.
 2. **Reader contract, inert.** The `sort_key` keyset cursor, archive rows served in the legacy shape, `head.seq` and `?after` over live rows, the child reads, title by the canonical resolver. Prerequisite: 1. Compatible with the existing merged reader.

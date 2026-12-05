@@ -1,6 +1,6 @@
 # AIR-774: Events D1-native design probes (offline)
 
-**Date:** 5 December 2026 (UTC); revised the same day after the independent design review. **Baseline:** `main` `5016fb9`. **Scope:** offline code reading, scratch SQLite probes (`node:sqlite`, Node 22) and the Cloudflare D1 documentation. No production read, no D1 or R2 access, no census. **Status of the evidence:** it distinguishes design alternatives; it is **not** a D1 proof and **not** a production size distribution. It supports [ADR 0240](../../adr/0240-events-are-d1-owned-relational-facts.md) (Proposed).
+**Date:** 5 December 2026 (UTC); revised the same day after the independent design review. **Baseline:** `main` `5016fb9`. **Scope:** offline code reading, scratch SQLite probes (`node:sqlite`, Node 22) and the Cloudflare D1 documentation. No production read, no D1 or R2 access, no census. **Status of the evidence:** it distinguishes design alternatives; it is **not** a D1 proof and **not** a production size distribution. It supports [ADR 0240](../../adr/0240-events-are-d1-owned-relational-facts.md) (Accepted).
 
 ## What each probe shows
 
