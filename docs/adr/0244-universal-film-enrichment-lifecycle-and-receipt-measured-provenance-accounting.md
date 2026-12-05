@@ -229,7 +229,9 @@ AIR-723 to AIR-729 stay in Freeze; no automatic unfreeze and no scratch gate. Pr
 | Existing un-enriched Film added to the Watchlist | `live` by a positive fact, within the AIR-697 ceiling under a synthetic backlog (D7) |
 | Existing enriched Film added to the Watchlist | no new upstream work |
 | EPG-only Film with no Watchlist | enriched (INV-9), `live` by availability |
-| Film with no known fact, large seeded backlog | per the owner's O-1 choice, measured |
+| Film with personal and availability authoritatively absent, large seeded backlog | `background` (O-1b), progresses in the background share |
+| Film with an unknown fact (read failure, pending identity) | `live` |
+| Film that gains a Watchlist fact | leaves `background` on the next pick |
 | Old Worker serving when the trigger is applied | blocked by the D5b proof; any skipped Film found by the catch-up |
 | TMDB id absent versus lookup failed | typed states; failure never creates another Film |
 | Documentary or concert Film | enriched, never excluded |
