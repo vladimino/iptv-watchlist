@@ -428,6 +428,13 @@ export function nextClass({hasLive,hasBackground,committedLive=0,committedBackgr
  if(!hasBackground)return 'live';
  return committedBackground*7<committedLive?'background':'live';
 }
+// AIR-756: inside one lane a Film is preferred; Person work takes about one unit in four of the committed units of the lane, so Person backlog never starves Film work. -> 'film' | 'person' | null
+export function pickInLane({filmDue,personDue,committedFilm=0,committedPerson=0}){
+ if(!filmDue&&!personDue)return null;
+ if(!personDue)return 'film';
+ if(!filmDue)return 'person';
+ return committedPerson*3<committedFilm?'person':'film';
+}
 // The indexed head of one cohort: at most `k` rows are examined; an item that failed or was backed off has its retry_at in the future and leaves the window. rows: [{retryAt, dueSince}] already ordered by the index.
 export function examineWindow(rows,now,k=50){
  return rows.filter(row=>!row.retryAt||row.retryAt<=now).slice(0,k);

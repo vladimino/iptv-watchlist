@@ -109,3 +109,7 @@ Identity, external ids, the role id and other records are not part of it: a link
 - The pure module still has no route of its own. The route, the confirm button and the R2 object are the [AIR-54 writer](../api/admin.md#person-name-confirmation-post-apiadminpeopleidname-review).
 - No canonical Person entity, no automatic dedupe, no id redirects, no alias delete or alias retype, and no bulk rename. `effect: add_alias` is the only way this contract adds a name without reviewing it. The canonical Person is the separate [AIR-44 read model](canonical-person.md), which reads the `roleLinks` this contract records as owner `same` decisions.
 - `people.json`, `titles.json`, `data/person-names.json` and `programme.json` are not rewritten by a name confirmation. The programme and watchlist reads, and the EPG commit, overlay the stored owner name after the dictionary and the cache (`overlayOwnerPersonNames` in `src/sources.js`). A later automatic or dictionary value is held, not applied.
+
+## Automatic name sources (AIR-756, inert)
+
+The automatic Person name path of [Catalog Enrichment](catalog-enrichment.md#person-enrichment-air-756-inert) ranks sources owner > credible external > validated provisional AI > historical bridge (the static dictionary, no longer an authority) > missing. An owner decision made here is never replaced by an automatic value; an AI name is provisional, carries its model and prompt version, and is replaced by any credible external name.
