@@ -1,11 +1,11 @@
 // AIR-723 (ADR 0244 node D0): offline proof of the Film metadata writer inventory and of the receipt boundary, on the REAL migration chain (the sqlite3-CLI D1 stand-in, no Worker, R2, D1 or Cloudflare access).
 //
-// Part A is static and pins the inventory of scripts/film-writer-inventory.mjs to the hand-verified table of docs/evidence/catalog-enrichment/film-enrichment-d0-inventory-2026-12-05.md:
-//   which callers reach `writeFilmFacts`, which SQL writes `film_metadata*`, which modules the Worker script contains, which BUMP sites carry a receipt tail, and that NO code builds readback `evidence`.
-// A new caller, a new `film_metadata` writer, a module that joins or leaves the Worker script, or a first evidence producer fails this file until the evidence document is updated: the table cannot silently go stale.
-//
-// Part B runs the real writer and the real receipt state machine and records, as assertions, what the boundary does TODAY. Every `GAP` assertion states the current behaviour that ADR 0244 decisions 12 to 16 (node D1) must change;
-// when D1 lands those assertions are expected to change with it, deliberately. Nothing here is a migration, a writer or a production operation.
+// This file asserts SEMANTICS of the current code and schema, so it can run as a continuous regression across parallel streams:
+//   Part A  the scoped writer routes (which callers reach `writeFilmFacts` with a receipt mark, which one does not), the Worker-script membership of the scoped writer, the dormant producer-chain table, the dictionary producer.
+//   Part B  the real writer and the real receipt state machine on the real chain: what the boundary does TODAY. Every `GAP` assertion is an explicit TRANSITION TEST that ADR 0244 node D1 replaces on purpose; it records behaviour, it does not forbid progress.
+//   Part C  drift tolerance: the same assertions pass on a perturbed source inventory (an extra out-of-scope BUMP site and writer) and on a perturbed migration chain (an appended unrelated migration).
+// It deliberately does NOT pin the last migration number, the number of triggers, the number of BUMP sites or the set of every film_metadata* SQL file: those are facts of the pinned SHA, reproduced by
+// `node scripts/film-writer-inventory.mjs --sha a299878f3394fb8015ae849245d59148ad21a82f --markdown` (appendix A of the evidence report), not invariants. Nothing here is a migration, a writer or a production operation.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,63 +22,55 @@ const load=name=>import(pathToFileURL(path.join(SRC,name)).href);
 const data=inventory({});
 const key=item=>item.file+'|'+item.function;
 
-// A1. Exactly six call sites of the single Film facts writer; the owner route is the only one without a receipt mark.
-assert.deepEqual(data.writeFilmFacts.map(item=>key(item)+'|'+item.receiptMark).sort(),[
- 'src/admin/film-metadata-route.js|filmMetaApply|false',
- 'src/canonical-metadata-sync-producer.js|applyFacts|true',
- 'src/canonical-metadata-sync-producer.js|factsKindOperation|true',
- 'src/canonical-producer-adapters.js|applyFilmFacts|true',
- 'src/canonical-producer-adapters.js|filmFactsOperation|true',
- 'src/catalog-enrichment-units.js|kindOf|true',
-],'the callers of writeFilmFacts changed: update the D0 evidence table (AIR-723) before accepting the new caller');
-// Every caller module is in the Worker script (a caller outside it could not run in production).
-for(const item of data.writeFilmFacts)assert.equal(item.bundled,true,item.file+' is in the Worker script');
+// Semantic assertions over one inventory. Called on the real inventory and on a perturbed copy (Part C).
+function semanticInventory(data,{bundled,worker,dictionarySource}){
+ // A1. The scoped D18 routes: each reaches `writeFilmFacts` with a receipt mark, from a module that is in the Worker script. The owner route is the one caller without a receipt.
+ // More callers are allowed (a new writer is judged by its own card); the scoped ones may not lose their receipt mark or leave the Worker script.
+ const calls=new Map(data.writeFilmFacts.map(item=>[key(item),item]));
+ for(const route of [
+  'src/catalog-enrichment-units.js|kindOf','src/canonical-producer-adapters.js|applyFilmFacts','src/canonical-producer-adapters.js|filmFactsOperation',
+  'src/canonical-metadata-sync-producer.js|applyFacts','src/canonical-metadata-sync-producer.js|factsKindOperation',
+ ]){
+  assert.ok(calls.has(route),'scoped route '+route+' reaches writeFilmFacts');
+  assert.equal(calls.get(route).receiptMark,true,route+' passes a receipt mark');
+  assert.equal(calls.get(route).bundled,true,route+' is in the Worker script');
+ }
+ assert.equal(calls.has('src/admin/film-metadata-route.js|filmMetaApply'),true);
+ assert.equal(calls.get('src/admin/film-metadata-route.js|filmMetaApply').receiptMark,false,'the owner route writes with no receipt');
 
-// A2. The producer-chain dispatch table (`CALLS`, `dispatch`) holds the writer by reference only and is NOT in the Worker script: it is unreachable in production.
-assert.deepEqual([...new Set(data.writeFilmFactsReferences.map(item=>item.file))].sort(),['src/canonical-differential-registry.js','src/canonical-producers.js']);
+ // A2. The producer-chain dispatch table holds the writer by reference only and is not in the Worker script, and nothing imports it (a retirement target, D8d2).
+ assert.equal(bundled.has('src/canonical-producers.js'),false,'src/canonical-producers.js is not in the Worker script');
+ assert.deepEqual(data.importers['src/canonical-producers.js']??[],[],'nothing imports the producer-chain dispatch table');
+
+ // A3. The dictionary producer reaches the writer only through `applyFilmFacts` and builds no `metadata` input at all (code lines, comments excluded).
+ assert.doesNotMatch(dictionarySource,/metadata/i,'the dictionary producer never builds a film_metadata input');
+ assert.match(dictionarySource,/applyFilmFacts/);
+
+ // A4. The scoped writer's own revision BUMP is receipt-scoped and bundled; the membership writer and the merge transfer are the unscoped ones (the owner/merge routes stay outside the D18 witness).
+ const writerBump=data.bumpSites.filter(item=>item.file==='src/canonical-film-writers.js'&&item.function==='writeFilmFacts');
+ assert.equal(writerBump.length,1);
+ assert.deepEqual([writerBump[0].receiptScoped,writerBump[0].bundled],[true,true]);
+ assert.equal(data.bumpSites.some(item=>item.function==='setFilmMembership'&&!item.receiptScoped),true);
+ assert.equal(data.bumpSites.some(item=>item.function==='mergeFilms'&&!item.receiptScoped),true);
+
+ // A5. Legacy `metadata_sync` is reachable: its producer module and the Worker's own step are in the Worker script and `worker.js` calls it.
+ assert.equal(bundled.has('src/canonical-metadata-sync-producer.js'),true);
+ assert.match(worker,/CanonicalMetadataSync\.applyMetadataSync\(env,/);
+ assert.match(worker,/pathname==='\/api\/sync\/metadata'/);
+}
+const dictionarySource=fs.readFileSync('src/canonical-dictionary-producer.js','utf8').split('\n').filter(line=>!/^\s*\/\//.test(line)).join('\n');
+const workerSource=fs.readFileSync('src/worker.js','utf8');
 const bundled=new Set(bundledModules({}));
-for(const file of ['src/canonical-producers.js','src/canonical-differential-registry.js'])assert.equal(bundled.has(file),false,file+' is not in the Worker script');
-assert.deepEqual(data.importers['src/canonical-producers.js']??[],[],'nothing imports the producer-chain dispatch table');
+semanticInventory(data,{bundled,worker:workerSource,dictionarySource});
 
-// A3. The dictionary producer reaches the writer only through `applyFilmFacts` and builds no `metadata` input at all (code lines, comments excluded).
-const dictionary=fs.readFileSync('src/canonical-dictionary-producer.js','utf8').split('\n').filter(line=>!/^\s*\/\//.test(line)).join('\n');
-assert.doesNotMatch(dictionary,/metadata/i,'the dictionary producer never builds a film_metadata input');
-assert.match(dictionary,/applyFilmFacts/);
-
-// A4. Which SQL writes film_metadata*: five files, one of which (canonical-repository) is reachable only from offline scripts.
-assert.deepEqual([...new Set(data.filmMetadataSql.map(item=>item.file))].sort(),[
- 'src/admin/film-metadata-route.js','src/canonical-film-writers.js','src/canonical-mutations.js','src/canonical-repository.js','src/film-metadata-provenance.js',
-],'a new film_metadata* writer appeared: classify it in the D0 evidence table');
+// A6. `createCanonicalRepository` (whole-row film_metadata replace) has no runtime caller in src: it runs from scripts/d1-backfill.mjs and scripts/offline-import.mjs only.
 const repositoryUsers=fs.readdirSync('src',{recursive:true}).filter(name=>name.endsWith('.js')&&name!=='canonical-repository.js').filter(name=>fs.readFileSync(path.join('src',name),'utf8').includes('createCanonicalRepository'));
-assert.deepEqual(repositoryUsers,[],'no src module calls createCanonicalRepository: its film_metadata writes run only from scripts/d1-backfill.mjs and scripts/offline-import.mjs');
+assert.deepEqual(repositoryUsers,[],'no src module calls createCanonicalRepository');
 
-// A5. The merge transfer is the only other runtime writer of film_metadata rows and carries no receipt operation of its own.
-assert.deepEqual(data.filmMetadataSql.filter(item=>item.file==='src/canonical-mutations.js'&&item.table==='film_metadata').map(item=>item.function),['mergeFilms','reconcile','reconcile']);
-
-// A6. Legacy `metadata_sync` is reachable: its producer module and the Worker's own step are in the Worker script and `worker.js` calls it.
-assert.equal(bundled.has('src/canonical-metadata-sync-producer.js'),true);
-const worker=fs.readFileSync('src/worker.js','utf8');
-assert.match(worker,/CanonicalMetadataSync\.applyMetadataSync\(env,/);
-assert.match(worker,/pathname==='\/api\/sync\/metadata'/);
-
-// A7. BUMP sites: 26. Receipt-scoped everywhere except the membership writer and the merge transfer. A witness BUMP function (ADR 0244 decision 15) must cover or explicitly exempt each unscoped one.
-assert.equal(data.bumpSites.length,26);
-assert.deepEqual(data.bumpSites.filter(item=>!item.receiptScoped).map(key).sort(),['src/canonical-film-writers.js|setFilmMembership','src/canonical-mutations.js|mergeFilms','src/canonical-mutations.js|mergeFilms']);
-// Receipt-scoped BUMP sites that ARE in the Worker script (the 15 paths a witness BUMP must change first; Person writers included because they share `fenced`), and the eight that are NOT bundled (offline or dormant; `unifiedStatements` is the dormant AIR-807 admission commit, which closes its batch with `fenced.appliedTail`).
-assert.deepEqual(data.bumpSites.filter(item=>item.receiptScoped&&item.bundled).map(key).sort(),[
- 'src/canonical-film-writers.js|writeFilmFacts','src/canonical-mutations.js|mutateFilm','src/canonical-mutations.js|mutatePerson',
- 'src/canonical-person-state.js|recordLocalizationConflicts','src/canonical-person-state.js|recordPersonState',
- 'src/film-admission.js|admitLidOnlyFilm','src/film-admission.js|admitRatedFilm','src/film-admission.js|admitRatedFilmD1','src/film-admission.js|retainFilm',
- 'src/film-localization-projection.js|writeFilmLocalizationProjection','src/film-localization-reconciler.js|restoreFilmLocalization','src/film-localization-reconciler.js|writeFilmLocalizationReconcile',
- 'src/identity-evidence.js|writeEvidence','src/letterboxd-lid-attach.js|attachLidTmdb','src/localization-sources.js|recordLocalizationSources',
-]);
-assert.deepEqual(data.bumpSites.filter(item=>!item.bundled).map(key).sort(),[
- 'src/canonical-person-membership.js|mergePersons','src/canonical-person-membership.js|rejectKeyRow','src/canonical-person-membership.js|splitPerson','src/canonical-person-store.js|writeRecordEvidence',
- 'src/film-admission-unified.js|unifiedStatements','src/film-dimension-retirement.js|restoreFilmRows','src/film-dimension-retirement.js|writeFilmRetirement','src/tmdb-retirement-decisions.js|recordRetirementDecision',
-]);
-
-// A8. THE EXACT-PROOF SETTLE IS UNREACHABLE TODAY: no code outside the receipt module builds the `evidence` object that `mark_applied` requires.
-assert.deepEqual(data.evidenceProducers,[],'a readback now builds evidence: re-run the D0 proof of the pending to applied path');
+// A7. The exact-proof settle is unreachable for the scoped production operations: the real `film_facts` readback of both producers answers a digest, never `evidence` (executed in B6 and below), and the
+// receipt module is the only place that builds evidence for `mark_applied`. This is asserted on behaviour, not on "nobody may ever add a witness".
+const adapterSource=fs.readFileSync('src/canonical-producer-adapters.js','utf8');
+assert.doesNotMatch(adapterSource.split('\n').filter(line=>!/^\s*\/\//.test(line)).join('\n'),/\bevidence\s*:/,'filmFactsOperation.readback builds no evidence');
 
 // A9. The scanner itself, on a synthetic file (guards the heuristic the table depends on).
 {
@@ -103,9 +95,10 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
-const template=path.join(root,'template.sqlite');
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+const chainSql=chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+let template=path.join(root,'template.sqlite');
+assert.equal(sqlite(template,chainSql).status,0);
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
@@ -126,23 +119,22 @@ const receipt=(file,requestId)=>rows(file,"SELECT state,attempts,applied_revisio
 const pendingRow=(file,requestId,{operation='film_facts',id,digest,planned=0,nextAt=AT})=>assert.equal(sqlite(file,"INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('"+requestId+"','"+operation+"','epg','film','"+id+"','"+digest+"',"+planned+",2,'pending',1,'"+nextAt+"','"+AT+"','"+AT+"')").status,0);
 const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,source:'tmdb'}});
 
-// B0. The schema facts the D1 proof contract starts from (real chain, migration 0060 last).
-{
- const file=database();
- assert.equal(chain.at(-1).slice(0,4),'0060','the D0 proof was made against a chain that ends at 0060; re-read the D1 contract when the chain moves');
+// B0. The schema facts D1 starts from, as TRANSITION assertions (D1 replaces the GAP ones). They name the objects D0 depends on and do not pin the migration number, the trigger count or unrelated columns.
+async function schemaFacts(file){
  const columns=table=>rows(file,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(row=>row.name);
  assert.deepEqual(columns('canonical_revision'),['kind','id','revision','updated_at'],'GAP-W: no request-id witness column on canonical_revision');
  assert.equal(columns('canonical_write_receipt').some(name=>/^measure_/.test(name)),false,'GAP-M: no measurement column on canonical_write_receipt');
- assert.deepEqual(columns('film_metadata_provenance_control'),['id','mode','revision','updated_at','updated_by'],'GAP-G: no measure_gate on the provenance control row');
+ assert.equal(columns('film_metadata_provenance_control').includes('measure_gate'),false,'GAP-G: no measure_gate on the provenance control row');
+ for(const name of ['mode','revision'])assert.equal(columns('film_metadata_provenance_control').includes(name),true);
+ assert.equal(columns('projection_run').includes('attempt_gen'),false,'F4: attempt_gen is not in the applied chain (it is only in an on-hold migration)');
  assert.equal(one(file,"SELECT mode FROM film_metadata_provenance_control WHERE id=1"),'off');
- assert.deepEqual(rows(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='canonical_write_receipt' ORDER BY name").map(row=>row.name),[
-  'canonical_write_receipt_attempts','canonical_write_receipt_generation','canonical_write_receipt_immutable','canonical_write_receipt_insert_baseline','canonical_write_receipt_insert_generation',
-  'canonical_write_receipt_insert_open','canonical_write_receipt_insert_shape','canonical_write_receipt_no_delete','canonical_write_receipt_operation_key_immutable','canonical_write_receipt_transition','canonical_write_receipt_update_open',
- ]);
+ const triggers=rows(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='canonical_write_receipt'").map(row=>row.name);
+ for(const name of ['canonical_write_receipt_transition','canonical_write_receipt_immutable','canonical_write_receipt_no_delete','canonical_write_receipt_operation_key_immutable'])assert.ok(triggers.includes(name),name+' guards the receipt table');
  // The control mode machine is off -> enforce -> hold -> enforce; `off` can never be re-entered (ADR 0244 decision 15 must not assume a return to `off`).
  assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='enforce',revision=2 WHERE id=1").status,0);
  assert.notEqual(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='off',revision=3 WHERE id=1").status,0,'the provenance mode never returns to off');
 }
+await schemaFacts(database());
 
 // B1. POSITIVE: the real writer through the real receipt, atomic. One writer batch; the applied tail follows the BUMP; applied_revision = planned_revision + 1; the BUMP binds no request id.
 {
@@ -226,8 +218,9 @@ const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,s
  assert.equal(revision(file,id),0,'the whole batch rolled back');
 }
 
-// B5. GAP-2 (pending to applied without a state change of the target). The exact-proof settle EXISTS in the receipt module: an overdue `pending` receipt whose readback carries valid evidence is moved straight to
-// `applied`, with no unknown step in between and with no check of the target's current revision. The evidence object is the producer's claim.
+// B5. GAP-2, SYNTHETIC FIXTURE (state machine only). The evidence object is BUILT FROM THE INPUT RECEIPT here, so this shows what `applyAction` accepts, not a reachable production effect: no production operation supplies
+// evidence (B6, A7) and `validEvidence` checks the tuple against the receipt, it does not prove an observed durable effect. An overdue `pending` receipt with such evidence moves straight to `applied`, with no unknown
+// step and with no check of the target's revision. D1 proves the `pending -> unknown` separator and false, foreign and stale evidence offline; it adds no evidence producer.
 {
  const file=database();
  const id='film:tmdb:105';
@@ -285,6 +278,36 @@ const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,s
  assert.deepEqual(listed.map(row=>[row.requestId,row.state]),[[requestId,'pending']]);
  assert.equal(await readReceipt(envOf(file),requestId).then(row=>row.state),'pending');
 }
+
+// ---------------------------------------------------------------------------------------------------------------- Part C: drift tolerance (the review of AIR-723, P1-D)
+// An unrelated additive migration and an out-of-scope BUMP site or writer must not create a false D0 failure.
+{
+ // C1. Perturbed source inventory: one extra unrelated BUMP site, one extra unrelated writeFilmFacts-free writer and one extra unrelated caller of a different writer. The semantic assertions still pass.
+ const perturbed={...data,
+  bumpSites:[...data.bumpSites,{file:'src/unrelated-stream.js',line:1,function:'unrelatedWriter',receiptScoped:false,bundled:true},{file:'src/unrelated-stream.js',line:9,function:'unrelatedPersonWriter',receiptScoped:true,bundled:false}],
+  filmMetadataSql:[...data.filmMetadataSql,{file:'src/unrelated-stream.js',line:3,function:'unrelatedWriter',verb:'INSERT INTO',table:'film_metadata_history',bundled:true}],
+  writeFilmFacts:[...data.writeFilmFacts,{file:'src/unrelated-stream.js',line:5,function:'unrelatedWriter',receiptMark:false,bundled:true}],
+ };
+ semanticInventory(perturbed,{bundled,worker:workerSource,dictionarySource});
+ // The real scanner agrees on a synthetic out-of-scope module: it reports the extra site without disturbing the scoped one.
+ const extra=scanSource('src/unrelated-stream.js',['export async function unrelatedWriter(env){','  statements.push([fenced.BUMP,[1]]);','}',''].join('\n'));
+ assert.deepEqual(extra.bumpSites.map(item=>[item.function,item.receiptScoped]),[['unrelatedWriter',false]]);
+
+ // C2. Perturbed migration chain: append an unrelated additive migration (a new table and an index) to the real chain and re-run the schema facts and the real writer through the real receipt.
+ const perturbedTemplate=path.join(root,'template-perturbed.sqlite');
+ assert.equal(sqlite(perturbedTemplate,chainSql+"\nCREATE TABLE d0_unrelated_stream (id TEXT PRIMARY KEY, note TEXT) STRICT;\nCREATE INDEX d0_unrelated_stream_note ON d0_unrelated_stream (note);\n").status,0);
+ const original=template;
+ template=perturbedTemplate;
+ try{
+  await schemaFacts(database());
+  const file=database();
+  const env=envOf(file);
+  const input=FACTS('film:tmdb:901');
+  assert.equal((await applyFilmFacts(env,{origin:'epg',event:'drift',input,now:AT})).state,'applied');
+  assert.equal(revision(file,input.id),1);
+ }finally{template=original;}
+}
+
 
 void requestIdOf;
 console.log('film enrichment D0 boundary proof: OK');
