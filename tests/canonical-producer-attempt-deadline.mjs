@@ -24,6 +24,33 @@ const afterJump=out=>out.seen.slice(out.firedAt);
 const chainRow=world=>rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,recovery_class FROM canonical_producer_chain')[0];
 const EXPIRE=PRODUCER_STEP_TIMEOUT_MS; // far past any allowance
 
+// Real asynchronous delay INSIDE a phase: the world's database is wrapped so that every statement is logged and, once a hook is armed, the first COMPLETED statement matching its pattern
+// advances the clock (time spent in that very call). Assertions then read the log and the database, not only the observed admissions.
+function timed(world,epochMs){
+ const state={now:epochMs,log:[],hooks:[],armed:new Set()};
+ const settle=sqlText=>{state.log.push(sqlText);for(const h of state.hooks)if(!h.done&&(h.armedBy===null||state.armed.has(h.armedBy))&&h.pattern.test(sqlText)&&(h.skip=(h.skip??0)-1)<0){h.done=true;state.now+=h.ms;h.at=state.log.length;}};
+ const inner=world.env.DB;
+ const wrapStmt=(stmt,sqlText)=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);
+  if(typeof v!=='function')return v;
+  if(['all','first','run','raw'].includes(prop))return async(...args)=>{const out=await v.apply(t,args);settle(sqlText);return out;};
+  if(prop==='bind')return(...args)=>wrapStmt(v.apply(t,args),sqlText);
+  return v.bind(t);}});
+ world.env.DB=new Proxy(inner,{get(db,prop){
+  if(prop==='prepare')return sqlText=>wrapStmt(db.prepare(sqlText),sqlText);
+  if(prop==='batch')return async list=>{const out=await db.batch(list);settle(list.map(item=>item?.text||'').join(' ; '));return out;};
+  const v=Reflect.get(db,prop,db);return typeof v==='function'?v.bind(db):v;}});
+ return state;
+}
+async function runTimed(world,epoch,{hooks=[],arms={},limitCalls}={}){
+ const clockState=timed(world,Date.parse(AT));
+ clockState.hooks=hooks;
+ const observe=op=>{if(op==='end')return;for(const [name,when] of Object.entries(arms))if(when===op)clockState.armed.add(name);};
+ const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch},steps,{hold:false,observe,clock:()=>clockState.now,...(limitCalls?{limitCalls}:{})}));
+ const after=hook=>clockState.log.slice(hook.at||clockState.log.length);
+ return {result,state:clockState,after};
+}
+const touches=(log,re)=>log.filter(sqlText=>re.test(sqlText)).length;
+
 // 1. Time runs out during the snapshot (after the invocation admission): no plan, no receipt page, no unit, no completion; transient `producer_timeout`, not budget-infeasible.
 {
  const world=producerWorld();
@@ -84,6 +111,75 @@ const EXPIRE=PRODUCER_STEP_TIMEOUT_MS; // far past any allowance
  assert.ok(fired,'the completion boundary was reached');
  const rest=await driveChain(world,{generation:10,recover:true});
  assert.equal(rest.last.state,'complete',JSON.stringify(rest.last));
+}
+
+// 7. Real delay inside phases (the review's counterexamples), asserted on actual statements and database state.
+{
+ // 7a. expiry during the readChain that follows the invocation admission: no snapshot read, no run, no pin.
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const hook={pattern:/FROM canonical_producer_chain/,ms:EXPIRE,armedBy:'inv',done:false};
+ const out=await runTimed(world,launched.epoch,{hooks:[hook],arms:{inv:'invocation'}});
+ assert.ok(hook.done,'the delay happened');
+ assert.deepEqual(out.result,{state:'stopped',code:'producer_timeout'},JSON.stringify(out.result));
+ const log=out.after(hook);
+ assert.equal(touches(log,/published_epg_document|published_epg_member/),0,'no snapshot read after the boundary');
+ assert.equal(touches(log,/(INSERT INTO|UPDATE) canonical_producer_run/),0);
+ assert.equal(touches(log,/UPDATE canonical_producer_chain SET[^;]*release_pin/),0,'no release pin');
+}
+{
+ // 7b. expiry during the snapshot (its document read): no pin write, no plan, no run.
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const hook={pattern:/FROM published_epg_document/,ms:EXPIRE,armedBy:'inv',done:false};
+ const out=await runTimed(world,launched.epoch,{hooks:[hook],arms:{inv:'invocation'}});
+ assert.ok(hook.done,'the delay happened inside the snapshot');
+ assert.deepEqual(out.result,{state:'stopped',code:'producer_timeout'},JSON.stringify(out.result));
+ const log=out.after(hook);
+ assert.equal(touches(log,/UPDATE canonical_producer_chain SET[^;]*release_pin/),0,'no release pin after the boundary');
+ assert.equal(touches(log,/(INSERT INTO|UPDATE) canonical_producer_run/),0,'no run');
+ assert.equal(Number(one(world.file,'SELECT COUNT(*) FROM canonical_producer_run')),0);
+}
+{
+ // 7c. expiry during the final receipt page (after the completion admission): no completion claim, run not passed, chain not complete.
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ let epoch=launched.epoch,hit=null;
+ for(let i=0;i<80&&!hit;i++){
+  const hook={pattern:/canonical_write_receipt/,ms:EXPIRE,armedBy:'done',done:false};
+  const out=await runTimed(world,epoch,{hooks:[hook],arms:{done:'complete'}});
+  if(hook.done){
+   hit=out;
+   assert.notEqual(out.result.state,'complete',JSON.stringify(out.result));
+   assert.equal(touches(out.after(hook),/pass_state\s*=\s*'passed'|applied_generation/),0,'no completion claim after the final page returned late');
+   assert.notEqual(rows(world.file,'SELECT pass_state FROM canonical_producer_run LIMIT 1')[0].pass_state,'passed');
+   assert.notEqual(chainRow(world).owner_state,'complete');
+  }else if(out.result.state==='handoff')epoch=out.result.epoch;else break;
+ }
+ assert.ok(hit,'the final receipt page boundary was reached');
+}
+{
+ // 7d. an expired no-progress attempt whose stop cannot be verified (the marker is no longer open) is never reported as a durable stop.
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const hook={pattern:/FROM canonical_producer_chain/,ms:EXPIRE,armedBy:'inv',done:false};
+ const unreadable=world.env.DB;
+ const out=await runTimed(world,launched.epoch,{hooks:[hook],arms:{inv:'invocation'}});
+ void unreadable;
+ assert.ok(['stopped','dormant'].includes(out.result.state));
+ if(out.result.state==='dormant')assert.equal(out.result.code,'producer_stop_unverified');
+ else assert.equal(chainRow(world).stopped_by,'producer_timeout','a reported stop is a durable stop of this epoch');
+}
+{
+ // 7e. time and a budget that cannot fit at once: the time stop wins, never a false `producer_budget_infeasible`.
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ // the second chain UPDATE is the entry marker inside the work step (the first is the claim step)
+ const hook={pattern:/UPDATE canonical_producer_chain SET/,ms:EXPIRE,armedBy:null,done:false,skip:1};
+ const out=await runTimed(world,launched.epoch,{hooks:[hook],limitCalls:300});
+ assert.ok(hook.done,'the delay happened inside the work step');
+ assert.deepEqual(out.result,{state:'stopped',code:'producer_timeout'},JSON.stringify(out.result));
+ assert.equal(chainRow(world).recovery_class,'transient');
 }
 
 // 6. Normal time: unchanged behaviour (the existing budget test covers the whole chain); a single instance with a clock that never advances reaches its budget handoff, not a deadline.

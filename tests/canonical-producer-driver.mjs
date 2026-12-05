@@ -761,6 +761,20 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.deepEqual([cut.state,cut.reason],['partial','deadline']);
  assert.equal(runRow(late).applied_generation,null);
  assert.equal((await runEpgProducerPass(envOf(late),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete');
+ // ADR 0238 2.1: the deadline passes DURING the caller's completion gate (the final receipt drain): the claim is a NEW operation and is refused, with the typed beforeClaim answer
+ const gated=database('open');
+ let clock3=0;
+ const claimCut=await runEpgProducerPass(envOf(gated),params({film:scripted(),clock:()=>clock3,deadlineAt:5e8,films:films(3),sliceSize:5,beforePassComplete:async()=>{clock3=1e9;}}));
+ assert.deepEqual([claimCut.state,claimCut.reason,claimCut.beforeClaim],['partial','deadline',true]);
+ assert.equal(runRow(gated).applied_generation,null,'no completion claim after the deadline passed in the gate');
+ assert.equal((await runEpgProducerPass(envOf(gated),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete','the next step resumes and completes');
+ // ADR 0238 2.1: the deadline passes while the run is being opened: the slices are never set up (no unit evaluated, no held read), and the next step resumes from the open run
+ const opening=database('open');
+ let clock4=0,opened4=false;
+ const opened=await runEpgProducerPass(envOf(opening,{onBatch:async statements=>{if(!opened4&&statements.some(item=>/canonical_producer_run/.test(item.text)&&/INSERT|UPDATE/.test(item.text))){opened4=true;clock4=1e9;}}}),params({film:scripted(),clock:()=>clock4,deadlineAt:5e8,films:films(3),sliceSize:5}));
+ assert.deepEqual([opened.state,opened.reason],['partial','deadline']);
+ assert.equal(runRow(opening).n_applied||0,0,'no unit was evaluated after the run open consumed the allowance');
+ assert.equal((await runEpgProducerPass(envOf(opening),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete');
  // the bound of the sweep is a reviewed constant: a larger override cannot raise it, a smaller one lowers it
  const pages=database('open'),penv=envOf(pages);
  await runEpgProducerPass(penv,params({runId:'R1',sourceGeneration:'gen-285',films:films(60),sliceSize:50,film:fail60}));

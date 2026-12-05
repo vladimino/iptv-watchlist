@@ -467,6 +467,8 @@ async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{},ti
   }
   // Acknowledged progress: the reconcile answered and settled at least one receipt.
   if((summary.considered||0)>0)progress();
+  // ADR 0238 2.1: a page that returned after the cutoff admits NO further read (the outstanding-receipt read below) and no completion; the settled prefix is already acknowledged.
+  if(!timeOk())return {yield:true,deadline:true};
   if((summary.considered||0)<limit){
    let open=[];
    try{
@@ -487,6 +489,8 @@ export const PRODUCER_STEP_TIMEOUT_MS=600000;
 export const PRODUCER_ATTEMPT_SAFETY_MS=30000;
 export const PRODUCER_ATTEMPT_PHASE_FLOOR_MS=60000;
 export const PRODUCER_ATTEMPT_FLUSH_RESERVE_MS=15000;
+// A NEW unit, sweep step or completion claim is admitted only with a conservative positive operation allowance PLUS the flush reserve left, never with one millisecond to spare.
+export const PRODUCER_ATTEMPT_OP_ALLOWANCE_MS=30000;
 // Options for tests only (production passes none): `limitCalls` narrows the instance limit to exercise the budget boundaries, `observe(op, detail, spent)` sees every admitted operation, `clock` replaces the one attempt clock.
 export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVERY_HOLD,limitCalls,observe,clock=Date.now}={}){
  if(hold!==false)return {state:HELD_BY_DELIVERY};
@@ -572,23 +576,28 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   }
   return {state:'dormant'};
  };
+ // ADR 0238 2.1: the time boundary is not the budget boundary. With acknowledged progress the successor resumes at the cursor (`reason: deadline`); without it the stop is the transient
+ // `producer_timeout`, never `producer_budget_infeasible` (reserved for a budget that provably cannot fit) and never a receipt conflict. The stop result is inspected: a skipped answer or
+ // a chain that does not show this epoch stopped with this code is never reported as a durable stop (honest `dormant`; the lease and the existing fenced takeover apply; no retry or read series).
+ const timeLeft=()=>attemptDeadline-clock();
+ const timeOk=()=>timeLeft()>=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
+ const yieldTime=async scoped=>{
+  if(!totals.progressed){
+   const stopped=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'});
+   const row=stopped?.chain;
+   if(stopped?.state!=='stopped'||!row||row.owner_state!=='stopped'||row.owner_epoch!==epoch||row.stopped_by!=='producer_timeout')return {state:'dormant',code:'producer_stop_unverified'};
+   return {state:'stopped',code:'producer_timeout'};
+  }
+  return handOver(scoped,'deadline');
+ };
  const yieldBudget=async scoped=>{
+  // A budget answer given after the time boundary is a time stop, never a false `producer_budget_infeasible`.
+  if(!timeOk())return yieldTime(scoped);
   if(!totals.progressed){
    await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_budget_infeasible'});
    return {state:'stopped',code:'producer_budget_infeasible'};
   }
   return handOver(scoped,'budget');
- };
- // ADR 0238 2.1: the time boundary is not the budget boundary. With acknowledged progress the successor resumes at the cursor (`reason: deadline`); without it the stop is the transient
- // `producer_timeout`, never `producer_budget_infeasible` (reserved for a budget that provably cannot fit) and never a receipt conflict.
- const timeLeft=()=>attemptDeadline-clock();
- const timeOk=()=>timeLeft()>=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
- const yieldTime=async scoped=>{
-  if(!totals.progressed){
-   await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'});
-   return {state:'stopped',code:'producer_timeout'};
-  }
-  return handOver(scoped,'deadline');
  };
  const work=async()=>{
   const meter={calls:0,statements:0,batches:0};
@@ -596,12 +605,14 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(!timeOk())return yieldTime(scoped);
   if(!admit('invocation'))return yieldBudget(scoped);
   const stored=await readChain(scoped,P);
+  if(!timeOk())return yieldTime(scoped);
   const pinned=parseReleasePin(stored?.release_pin);
   const snap=await acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{});
   if(!snap.ok){
    if(snap.code==='producer_input_superseded'||snap.code==='producer_generation_superseded'){
     if(rebases>=CHAIN_REBASE_CAP){await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_input_unstable'});return {state:'stopped',code:'producer_input_unstable'};}
     published=await readPublished(ienv);
+    if(!timeOk())return yieldTime(scoped);
     const rebased=await rebaseChain(ienv,{fence,revision:fence.revision,generation:Number(published.generation),at:new Date().toISOString()});
     if(rebased.state==='rebased'){fence=rebased.fence;rebases++;return work();}
     return {state:'stopped',code:'producer_input_superseded'};
@@ -611,17 +622,19 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    return {state:'stopped',code:snap.code,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})};
   }
   fence.inputGeneration=snap.generation;
+  if(!timeOk())return yieldTime(scoped);
   if(!stored?.release_pin){
    // `pinChainReleases` advances `fence.revision` IN PLACE. The fence must stay the SAME object that `scoped.producerFence` holds: every slice commit renews the lease through that object
    // and moves its revision, so a copy made here would fall behind and the later stop or hand-off would lose its revision CAS (production 24 Nov 2026, epoch 1: `producer_cas_lost`).
    const pinnedAt=await pinChainReleases(scoped,{fence,revision:fence.revision,departed:snap.departed,at:new Date().toISOString()});
    if(pinnedAt.chain)chain=pinnedAt.chain;
   }
+  if(!timeOk())return yieldTime(scoped);
   const at=new Date().toISOString();
   const passParams={
    runId:snap.label,sourceGeneration:snap.label,at,films:snap.films,departed:snap.departed,
    persons:snap.persons,credits:snap.credits,personRows:snap.personRows,
-   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:Math.min(CHAIN_SLICE_DEADLINE_MS,Math.max(1,timeLeft()-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS)),clock,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS,
+   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,
    prerequisites:async()=>({}),generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
   };
   if(!timeOk())return yieldTime(scoped);
@@ -650,8 +663,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   totals.invocations++;totals.calls+=meter.calls;totals.statements+=meter.statements;
   totals.maxCalls=Math.max(totals.maxCalls,meter.calls);totals.maxStatements=Math.max(totals.maxStatements,meter.statements);
   if(pass.state==='already_complete'){
+   if(!timeOk())return yieldTime(scoped);
    const row=await readChain(scoped,P);
    if(row?.owner_state==='complete')return {state:'complete',pass};
+   if(!timeOk())return yieldTime(scoped);
    try{await completeChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString()});}
    catch(error){
     const code=error?.code||'producer_not_owner';
@@ -666,7 +681,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:pass.code||'unclassified'}).catch(()=>{});
    return {state:'stopped',code:pass.code,pass};
   }
-  if(pass.state==='partial'&&pass.reason==='deadline'&&!timeOk())return yieldTime(scoped);
+  // Any resumable partial answer given after the time boundary (a deadline, a sweep that timed out, a budget refusal that raced it) is a time stop, checked BEFORE the budget fallback.
+  if(pass.state==='partial'&&!timeOk())return yieldTime(scoped);
   if(pass.state==='partial'&&(pass.reason==='budget'||pass.detail==='budget'))return yieldBudget(scoped);
   const decision=successorDecision({spentCalls:instance.calls,spentStatements:instance.statements,estimateCalls:totals.maxCalls||CHAIN_FLOOR_D1_CALLS,estimateStatements:totals.maxStatements||CHAIN_FLOOR_D1_STATEMENTS,...(Number.isFinite(limitCalls)?{limitCalls}:{})});
   if(decision.reason==='producer_budget_infeasible'){

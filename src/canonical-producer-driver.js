@@ -344,8 +344,9 @@ async function runSlices(env,ctx){
    while(index<entries.length&&inSlice<params.sliceSize){
     const entry=entries[index];
     failureKind=entry.kind;
-    if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
+    // ADR 0238 2.1: time is asked BEFORE the budget, so an expired attempt never reaches a budget answer.
     if(expired()){deadlineHit=true;break;}
+    if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
     const unit={kind:entry.kind,id:entry.id};
     const verdict=await evaluate(env,ctx,entry);
     if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
@@ -402,6 +403,8 @@ async function runSlices(env,ctx){
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
     if(gate&&gate.yield===true)return {...base(),state:'partial',reason:gate.deadline===true?'deadline':'budget',supersededEarlier:sweep.superseded};
    }
+   // The completion claim is a NEW operation: the absolute deadline (with its operation allowance and flush reserve) is asked once more, after the last receipt page and the gate above.
+   if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded,beforeClaim:true};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
    const answer=await commitPassComplete(env,{run,openAtCompletion:open,at:now()});
    if(answer.state==='skipped')throw fail('film_person_not_open');
@@ -429,14 +432,18 @@ export async function runEpgProducerPass(env,params={}){
   if(problem)return {state:'invalid_parameters',field:problem};
   if(typeof params.runId!=='string'||!params.runId||typeof params.sourceGeneration!=='string'||!params.sourceGeneration||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
+  // ADR 0238 2.1: the SAME absolute gate at every actual phase entry of the pass, after the awaits before it: the second plan, the fingerprint, the run open and the setup of the slices.
+  const late=()=>Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt;
+  if(late())return {state:'partial',reason:'deadline'};
   const plan=await buildEpgPlan(env,params);
-  // ADR 0238 2.1: the absolute deadline is asked again after the plan was built and before the run is opened; nothing is written past it.
-  if(Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt)return {state:'partial',reason:'deadline'};
+  if(late())return {state:'partial',reason:'deadline'};
   const event=epgEvent(params.runId);
   const fingerprint=await planFingerprint({origin:'epg',event,units:plan.entries});
+  if(late())return {state:'partial',reason:'deadline'};
   const opened=await openEpgRun(env,{runKey:event,sourceGeneration:params.sourceGeneration,fingerprint,units:plan.entries,at:nowOf(params)()});
   if(opened.state==='skipped')return {state:'skipped',reason:'film_person_route_not_open'};
   if(opened.run.pass_state==='passed'&&opened.run.applied_generation!==null)return {state:'already_complete',passNo:opened.run.pass_no,appliedGeneration:opened.run.applied_generation};
+  if(late())return {state:'partial',reason:'deadline'};
   return await runSlices(env,{params,origin:'epg',sourceGeneration:params.sourceGeneration,event,at:params.at,entries:plan.entries,byKey:plan.byKey,run:opened.run,startIndex:opened.startIndex,absent:plan.absent,
    prerequisites:params.prerequisites,appliers:applierOf(params),applyOptions:applyOptionsOf(params)});
  }catch(error){diagnoseFailure(error,{phase:'plan'});return errorResult(error);}
