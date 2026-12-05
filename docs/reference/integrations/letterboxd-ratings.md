@@ -205,6 +205,24 @@ The check names the TMDB state of each answer, so a later lid-only path (ADR 021
 
 The page's id and type values are read from the raw HTML, not only from `pageEvidence`, whose arrays keep just well-formed numeric ids and lowercase alphabetic types: a malformed value next to a valid one would otherwise disappear. `pageEvidence` and the live acceptance are unchanged. No state is downgraded to `tmdb_none`: that state (H1) does not exist in this code, and a page without any id is `tmdb_unreadable` until a later card proves a parseable absence marker. No state mints a Film or writes canonical data. Rollback is a code revert; no schema or data is involved.
 
+### Additive page-evidence fields for the real markup (AIR-806, [ADR 0241](../../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) slice S1; dormant)
+
+A real film page carries no `<link rel="shortlink">` or `<link rel="canonical">` ([AIR-678 evidence](../../evidence/letterboxd/air-678-h1-real-markup-2026-11-27.md), finding 2, kept as written). Its `boxd.it` code is the value of `<input id="url-field-film-N">` and its canonical path is `<meta property="og:url">`. `pageEvidence` (`src/letterboxd-identity.js`) therefore returns four **additive** fields. The legacy `shortCode`, `shortlinkPresent` and `canonicalPath` keep their meaning (the first link rel tag only), so no live consumer (Diary, rated, enrichment, the dormant H1 proof) changes a verdict; nothing reads the new fields yet.
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `boxdCode` / `boxdCodeState` | code or `null`; `ok`, `absent`, `invalid`, `conflict` | the `boxd.it` code the page's own markup names |
+| `ogPath` / `ogPathState` | `/film/<slug>/` or `null`; `ok`, `absent`, `foreign`, `invalid`, `conflict` | the canonical path the page's own markup names (`https` `letterboxd.com`, a `/film/<slug>/` path, no userinfo, port, query or fragment) |
+
+- **`ok` is an extraction result, not verified identity.** It says the page names exactly one code or path and no other observation of the same fact contradicts it. A state other than `ok` carries no value.
+- **All observations count, not the first.** The real element and every link rel tag are read independently of the legacy projection. Two different valid values are `conflict`; a present observation that cannot be read (malformed, off-site, empty, a repeated relevant attribute, a tag the scan cannot parse) is `invalid` or `foreign`, never absence and never agreement by construction. Link rel tags only cross-check: a page with rel tags and no real element stays `absent`. Equivalent URLs (trailing slash, protocol-relative code, relative canonical, extra rel tokens) agree.
+- **Only real elements and attributes count.** Comments, `script`/`style`/`textarea`/`title` contents, quoted attribute values and the inert content of `<template>` (nesting counted; an unclosed template swallows the rest of the page, as in HTML) are never read as markup; element and attribute names match exactly (no `data-*` lookalike) and case-insensitively as in HTML. Character references in the relevant attributes are decoded (`rel="short&#108;ink"` is a shortlink); a reference that cannot be decoded safely is ambiguity and fails closed, never "not relevant".
+- **Unreadable is not absent, for the link rel tags too.** A `link` tag the scan cannot read (no space between attributes, unterminated) that names `shortlink` or `canonical`, or holds a character reference, is a present, unreadable observation of the matching kind (or of both kinds when its kind cannot be established), so the valid markup beside it cannot report `ok`.
+- **Path against landing is a separate observation.** `ogPath` is reported even when it is not the landing path; the consumer compares it.
+- **Not an admission rule.** TV and movie pages are read alike: the type observation (`tmdbTypes`) is untouched. The fields add no absence predicate and do not activate the H1 branch. Slice S4 of ADR 0241 is their intended consumer (the reverse adapter), under its own proof rule.
+
+Rollback is a code revert; no schema or data is involved. The tests are `tests/letterboxd-real-markup-h1.mjs` (the three stored real controls through the real parser, plus negative mutations) and `tests/letterboxd-identity-resolve.mjs`.
+
 ### The lid-only page proof and the `lid_only` coordinator kind (AIR-672, [ADR 0217](../../adr/0217-source-independent-film-admission.md) decisions 2 to 7, delivery step 3; dormant)
 
 **Nothing live calls any of this.** H1 stays disabled, `film_lid_admission` (migration `0048`) is not applied, and the TMDB-proved path is unchanged.
