@@ -244,3 +244,7 @@ flowchart LR
     classDef target fill:#fff3de,stroke:#a56c2b,color:#42300e
     class ev,imp,feedNext target
 ```
+
+## Proposed target (not implemented): one Film admission commit ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Proposed)
+
+The Film/Person authority and fences above are unchanged. ADR 0241 proposes that Film creation and verified claims be written by one fenced admission batch (marker generation, per-Film revision, owner-set and single-valued-scheme assertions, receipts of every owned attempt), that typed absence evidence use the existing evidence ledger, and that no new table or scheduler be added. It is a proposal: no schema, marker or cutover changes until the ADR is Accepted and a slice is activated through its own gate.

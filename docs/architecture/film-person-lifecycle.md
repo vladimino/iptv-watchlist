@@ -347,3 +347,19 @@ flowchart TD
 ## Proposed target (not implemented): one Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Proposed)
 
 This section describes a **proposal**, not current behaviour and not a live schema. Today the Producer `film_facts` unit can create a `film:tmdb:<n>` Film without `requireExisting`, Discovery creates it from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The proposed target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. It changes no accepted contract until the ADR is Accepted and its delivery slices are activated through their own gates.
+
+```mermaid
+flowchart TD
+    lid["LID-first sources"] --> adm["Admission coordinator, ordered keys"]
+    tmdb["TMDB-first: Discovery"] --> adm
+    inf["Inferred pair: candidate only"] -->|"original code verified"| adm
+    unk["Producer unit, unknown Film"] -->|"refused per unit, owed"| sel["Computed selection of members without owner"]
+    sel --> adm
+    adm --> own{"owner sets of all verified claims"}
+    own -->|"one owner"| film[("same film.id: add verified claims")]
+    own -->|"no owner, valid proof"| mint["mint film tmdb n"] --> film
+    own -->|"two owners or second trusted value"| conf["conflict, nothing written"]
+    film --> prod["Producers: requireExisting, resume owed units"]
+```
+
+The proposal also adds owner resolution across schemes (an existing owner is reused irrespective of its id spelling) and a durable handoff for producer units of an unknown Film; neither is current behaviour.
