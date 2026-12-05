@@ -271,7 +271,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     const root = groups.find(leftRoot), other = root === leftRoot ? rightRoot : leftRoot;
     const absorbed = rootKeys.get(other);
     if (absorbed) for (const [scheme, values] of absorbed) for (const value of values) rootSet(root, scheme).add(value);
-    rootKeys.delete(other);
+    rootKeys.set(other, new Map());
   };
   if (evidenceMode) {
     const addRow = row => {
