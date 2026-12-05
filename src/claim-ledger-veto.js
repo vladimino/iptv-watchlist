@@ -101,8 +101,8 @@ live AS (
 )
 `;
 
-export function claimLedgerReasonSql(){
- return REDUCTION+`SELECT CASE
+// The verdict CASE and the eligible-proof EXISTS are each written ONCE and composed on the ONE shared REDUCTION: the veto, the S2 completion boolean and the S3 coherent decision are three projections of the same walk, never copies of it.
+const REASON_CASE=`CASE
  WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
  WHEN (SELECT keys FROM settled) IS NULL THEN 'identity_evidence_unresolved'
  WHEN EXISTS (
@@ -123,13 +123,17 @@ export function claimLedgerReasonSql(){
   AND NOT EXISTS (SELECT 1 FROM live WHERE polarity='asserts' AND method='page_check' AND origin='live' AND source_root IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts' AND origin='live' AND source_root IS NOT NULL)
   THEN 'identity_evidence_restricted'
- ELSE NULL END AS reason`;
+ ELSE NULL END`;
+const ELIGIBLE_EXISTS="EXISTS (SELECT 1 FROM live WHERE polarity='asserts' AND origin='live' AND source_root IS NOT NULL AND method IN ('page_check','owner_statement'))";
+
+export function claimLedgerReasonSql(){
+ return REDUCTION+`SELECT ${REASON_CASE} AS reason`;
 }
 
 // AIR-807: the SAME reduction answers one more boolean for the unified admission: an ELIGIBLE in-force positive proof of the pair (a live assert with a known root by page_check or owner_statement, in force after every withdrawal chain is settled). It is the
 // completion fact the commit asserts and the planner reads; there is no second eligibility reader. Absence of a veto is never proof; a withdrawn proof, even one whose withdrawal is itself withdrawn, is judged here exactly as the veto judges it.
 export function claimLedgerEligibleProofSql(){
- return '('+REDUCTION+"SELECT EXISTS (SELECT 1 FROM live WHERE polarity='asserts' AND origin='live' AND source_root IS NOT NULL AND method IN ('page_check','owner_statement')) AS hit)";
+ return '('+REDUCTION+`SELECT ${ELIGIBLE_EXISTS} AS hit)`;
 }
 export function claimLedgerEligibleProofGuard(lid,tmdb){
  const sql=claimLedgerEligibleProofSql();
@@ -141,6 +145,26 @@ export async function readClaimLedgerEligibleProof(db,{lid,tmdb}={}){
  const guard=claimLedgerEligibleProofGuard(String(lid),String(tmdb));
  try{return Number((await one(db,'SELECT '+guard.sql+' AS hit',guard.params))?.hit)===1;}
  catch(error){throw failed('film_person_unavailable',error);}
+}
+
+// AIR-823 (S3): the veto reason AND the eligible proof from ONE statement on the ONE reduction, so a concurrent append between two reads can never give a verdict from one snapshot and an
+// eligibility from another. `reason` is the veto reason (NULL: none) and `eligible` the in-force eligible positive proof; the returned shape is validated (a missing column, a non-string
+// reason or a non-0/1 eligible is `film_person_unavailable`, never a default).
+export function claimLedgerDecisionSql(){
+ return REDUCTION+`SELECT ${REASON_CASE} AS reason, ${ELIGIBLE_EXISTS} AS eligible`;
+}
+export async function readClaimLedgerDecision(db,{lid,tmdb}={}){
+ if(!db)throw failed('film_person_unavailable');
+ const sql=claimLedgerDecisionSql();
+ if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
+ let row;
+ try{row=await one(db,sql,[String(lid),String(tmdb)]);}
+ catch(error){throw failed('film_person_unavailable',error);}
+ if(!row||typeof row!=='object'||!Object.hasOwn(row,'reason')||!Object.hasOwn(row,'eligible')||(row.reason!==null&&typeof row.reason!=='string'))throw failed('film_person_unavailable');
+ // `eligible` is a SQL 0 or 1: a number (or a bigint) only. null, '', a boolean or a string is NOT read as 0, it is a damaged answer.
+ const eligible=typeof row.eligible==='bigint'?Number(row.eligible):row.eligible;
+ if(eligible!==0&&eligible!==1)throw failed('film_person_unavailable');
+ return {veto:verdictOf(row.reason),eligible:eligible===1};
 }
 
 const VERDICT={identity_evidence_unresolved:'not_proved',identity_evidence_refuted:'conflict',identity_evidence_restricted:'not_proved'};

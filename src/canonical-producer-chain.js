@@ -118,7 +118,7 @@ export async function handoffChain(env,{fence:f,revision,at,nowMs}={}){
     [nextEpoch,nextId,lease,at,f.programmeRunId,f.epoch,f.nonce,revision]],changesOne()]);
  }catch(error){
   const stored=await readChain(env,f.programmeRunId);
-  if(stored&&stored.owner_epoch===nextEpoch&&stored.owner_instance===nextId&&(stored.owner_state==='pending'||stored.owner_state==='active'))return {state:'handed_off',chain:stored,epoch:nextEpoch,instanceId:nextId};
+  if(stored&&stored.owner_epoch===nextEpoch&&stored.owner_instance===nextId&&(stored.owner_state==='pending'||stored.owner_state==='active'))return {state:'handed_off',chain:stored,epoch:nextEpoch,instanceId:nextId,uncertain:true};
   throw error;
  }
  return {state:'handed_off',chain:await readChain(env,f.programmeRunId),epoch:nextEpoch,instanceId:nextId};

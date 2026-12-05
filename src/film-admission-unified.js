@@ -35,7 +35,7 @@ import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
 import {hasLidAdmissionTable} from './film-admission.js';
 import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
-import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerEligibleProof,readClaimLedgerVeto} from './claim-ledger-veto.js';
+import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision} from './claim-ledger-veto.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
 export const UNIFIED_ADMISSION_SOURCE='unified_admission';
@@ -166,8 +166,6 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null,evidence=null}={})
  // A pair is admitted with its evidence row (decision 2): without the ledger there is nowhere to record it and nothing is admitted.
  if(l&&!ledger)return outcomeOf('refused',base,{reason:'evidence_ledger_absent'});
  if(l){
-  const veto=await readClaimLedgerVeto(db,{lid:l,tmdb:t});
-  if(veto)return veto.verdict==='conflict'?outcomeOf('conflict',base,{reason:'ledger_refuted',detail:veto.reason}):outcomeOf('refused',base,{reason:'not_proved',detail:veto.reason});
  }
  const owner=[...resolved][0]??null;
  // A redirect chain must end in a Film that exists; the minting spelling is not an identity claim, so an id that already exists WITHOUT a verified owner is never attached or upserted by spelling.
@@ -195,6 +193,10 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null,evidence=null}={})
   admission=await one(db,'SELECT tmdb,source_code FROM film_rated_admission WHERE film_id=?',[id]);
   if(admission&&(admission.tmdb!==t||admission.source_code!==l))return outcomeOf('conflict',base,{reason:'other_code_on_film',id});
  }
+ // ONE ledger decision, read AFTER the owner and admission reads: the veto reason and the eligible proof come from the same statement on the same reduction (AIR-823, no split snapshot). This planner result is an ADVISORY read, not a
+ // concurrency fence: an append after this statement is not seen, and the commit batch re-asserts the veto and the proof inside the fenced write (`unifiedStatements`), which is the only fence.
+ const decision=l?await readClaimLedgerDecision(db,{lid:l,tmdb:t}):null;
+ if(decision&&decision.veto)return decision.veto.verdict==='conflict'?outcomeOf('conflict',base,{reason:'ledger_refuted',detail:decision.veto.reason}):outcomeOf('refused',base,{reason:'not_proved',detail:decision.veto.reason});
  const revision=Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[id]))?.revision??0);
  const exists=!!film;
  const add=claimed.filter(scheme=>!holders[scheme]);
@@ -202,7 +204,7 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null,evidence=null}={})
  const heldLid=owner?(heldRows.find(row=>row.scheme==='letterboxd'&&own(row))?.value??null):null;
  // COMPLETE is claims, admission row AND the evidence of the relation: an eligible in-force proof stands for the pair and, when a fresh check is being admitted, that check's exact proposition is recorded. An owned Film with the
  // claims but without that evidence is an evidence-only attach, never present (the ledger veto returning null is the absence of a refusal, not proof).
- const proved=l?await readClaimLedgerEligibleProof(db,{lid:l,tmdb:t}):true;
+ const proved=l?decision.eligible:true;
  const recorded=l&&evidence?await evidencePropositionRecorded(env,evidence):true;
  // A fresh check whose exact proposition is already stored but whose proof is NOT in force (a scoped withdrawal of the only proof, not itself withdrawn) cannot be re-established by replaying the same key: typed refusal, no write, no receipt burned.
  if(l&&evidence&&recorded&&!proved)return outcomeOf('refused',base,{reason:'evidence_not_in_force',id});
