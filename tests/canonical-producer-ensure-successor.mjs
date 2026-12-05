@@ -126,5 +126,71 @@ for(const [name,sql] of [
  assert.equal(result.state,'handoff',JSON.stringify(result));
  assert.equal(log.calls.length,1);assert.equal(Number(one(world.file,'SELECT handoff_count FROM canonical_producer_chain')),1);
 }
+// 7. The generation is PINNED to the hand-off (or to the first observed pending successor of a replay), never re-read from the row: a chain row and a published generation that advance TOGETHER
+// between two tries are a changed input, and so is a held or closed authority and an unreadable revalidation.
+const BOTH="UPDATE canonical_producer_chain SET input_generation=input_generation+1,revision=revision+1;UPDATE published_epg_authority SET generation=generation+1 WHERE id=1";
+{
+ const out=await handOff(['lost','ok'],change(BOTH));
+ assert.equal(out.result.state,'handoff_unverified','row and published generation together '+JSON.stringify(out.result));
+ assert.equal(out.log.calls.length,1,'no create after the pinned generation changed');
+}
+{
+ // a replayed predecessor pins the generation of the FIRST pending successor it observed, then both advance together during its first failing create
+ const out=await handOff(['lost']);
+ const replayLog=binding(out.world,['lost','ok'],change(BOTH));
+ const replay=await quiet(()=>runProducerWorkflow(out.world.env,{programmeRunId:P,epoch:out.launched.epoch},out.steps,{hold:false}));
+ assert.equal(replay.state,'not_owner',JSON.stringify(replay));assert.equal(replayLog.calls.length,1);
+}
+{
+ // an unreadable revalidation (the database is unreachable after the first failing create): no further create, honest result
+ const out=await handOff(['lost','ok'],(world,call)=>{if(call===0)world.dead=true;});
+ assert.equal(out.result.state,'handoff_unverified',JSON.stringify(out.result));assert.equal(out.log.calls.length,1);
+}
+{
+ // the static delivery hold: a predecessor replayed with the hold on performs no I/O and creates nothing, although a pending exact successor exists
+ const out=await handOff(['lost']);
+ const log=binding(out.world,['ok']);
+ const result=await quiet(()=>runProducerWorkflow(out.world.env,{programmeRunId:P,epoch:out.launched.epoch},out.steps,{hold:true}));
+ assert.notEqual(result.state,'handoff',JSON.stringify(result));assert.equal(log.calls.length,0);
+}
+// 8. What the hand-off's own read-back shows is validated before the FIRST create. A fresh pending successor keeps the fast path (no revalidation read); an uncertain CAS, a moved row, an already
+// claimed successor or a changed input is revalidated first: a moved row never triggers a create and a claimed successor is success without one.
+async function afterHandoff(sql,script=['ok']){
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const inner=world.env.DB;
+ world.env.DB=new Proxy(inner,{get(d,p){
+  if(p==='batch')return async list=>{const out=await d.batch(list);if(sql&&list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''))){const r=sqlite(world.file,sql);assert.equal(r.status,0,String(r.stderr));sql=null;}return out;};
+  const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
+ const log=binding(world,script);
+ const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},cachedSteps(),{hold:false}));
+ return {world,log,result};
+}
+{
+ const fresh=await afterHandoff(null);
+ assert.equal(fresh.result.state,'handoff');assert.equal(fresh.log.calls.length,1,'a fresh verified pending successor is created at once');
+ const claimed=await afterHandoff("UPDATE canonical_producer_chain SET owner_state='active',claim_nonce='"+crypto.randomUUID()+"',revision=revision+1");
+ assert.equal(claimed.result.state,'handoff',JSON.stringify(claimed.result));assert.equal(claimed.result.verified,'claimed');assert.equal(claimed.log.calls.length,0,'a claimed successor needs no create');
+ for(const [name,sql] of [
+  ['moved epoch',"UPDATE canonical_producer_chain SET owner_epoch=3,owner_instance='"+Fence.producerInstanceId(P,3)+"',revision=revision+1"],
+  ['other owner instance',"UPDATE canonical_producer_chain SET owner_instance='"+Fence.producerInstanceId(P,3)+"',revision=revision+1"],
+  ['row and published generation together',BOTH],
+ ]){
+  const out=await afterHandoff(sql);
+  assert.equal(out.result.state,'handoff_unverified',name+' '+JSON.stringify(out.result));
+  assert.equal(out.log.calls.length,0,name+': a known changed row never triggers a create');
+ }
+}
+// (A held or closed authority that appears after a FRESH verified hand-off is not visible in the chain row: the fast path creates once, and the successor's own fenced claim is refused by the route.)
+// 9. Not atomic with the platform create, and not claimed to be: a STALE successor create that races a takeover is rejected by `claimChain` (the successor's own fenced claim), never by this slice.
+{
+ const out=await handOff(['ok']);
+ assert.equal(out.result.state,'handoff');
+ sqlite(out.world.file,"UPDATE canonical_producer_chain SET owner_epoch=3,owner_instance='"+Fence.producerInstanceId(P,3)+"',owner_state='pending',claim_nonce=NULL,revision=revision+1");
+ const row=chainRow(out.world);
+ const stale=await Chain.claimChain(out.world.env,{programmeRunId:P,epoch:2,instanceId:successorId,nonce:crypto.randomUUID(),generation:Number(row.input_generation),revision:Number(row.revision),at:AT,nowMs:Date.parse(AT)});
+ assert.equal(stale.state,'not_owner',JSON.stringify(stale));
+ assert.equal(chainRow(out.world).owner_epoch,3);assert.equal(chainRow(out.world).claim_nonce,null,'the stale successor claimed nothing');
+}
 assert.equal(Fence.CREATE_TRIES,Fence.CHAIN_CREATE_ATTEMPTS);
 console.log('canonical-producer-ensure-successor: an uncertain create is retried only for the same id after each revalidation, bounded by CREATE_TRIES; a replayed predecessor attaches without claiming; only a verified create, attach or observed claim is a hand-off');
