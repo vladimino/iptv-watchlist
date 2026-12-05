@@ -606,9 +606,9 @@ The binding `LETTERBOXD_WORKFLOW`, the cron `30 * * * *` and the mode row are th
 
 Operating the slots is described in the [Letterboxd Sync runbook](../runbooks/letterboxd-sync.md); the numeric budgets are in the [orchestration reliability reference](../reference/orchestration-reliability.md#letterboxd-sync-slots).
 
-## Target derivation of work (Proposed [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+## Target derivation of work (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
 
-The orchestration above is unchanged. In the proposed target a producer derives which Films need which process (metadata, credits, poster, availability matching, prediction, refresh) from authoritative facts, so every admitted Film is covered. Origin, Watchlist membership and availability set priority and never permanent eligibility. Only control state is persisted: leases, retries, cooldowns, in-flight operations, receipts and idempotency keys. An enrichment cohort is a rollout stage with an exit condition, not a permanent boundary.
+The orchestration above is unchanged. In the accepted target a producer derives which Films need which process (metadata, credits, poster, availability matching, prediction, refresh) from authoritative facts, so every admitted Film is covered. Origin, Watchlist membership and availability set priority and never permanent eligibility. Only control state is persisted: leases, retries, cooldowns, in-flight operations, receipts and idempotency keys. An enrichment cohort is a rollout stage with an exit condition, not a permanent boundary.
 
 ```mermaid
 flowchart TD

@@ -220,9 +220,9 @@ flowchart TD
     shows -.->|"channel_id of a show is the lookup key, by id only, never by name"| scan
 ```
 
-## Target role of EPG (Proposed [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+## Target role of EPG (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
 
-The publication flow above is unchanged. In the proposed target the published EPG supplies availability and priority only. Each show is related to the canonical `film.id` when written, the EPG title stays a source reference, and Film metadata is read from the canonical Film, never from the EPG document. A republication changes availability and priority and no model input; a metadata correction needs no republication.
+The publication flow above is unchanged. In the accepted target the published EPG supplies availability and priority only. Each show is related to the canonical `film.id` when written, the EPG title stays a source reference, and Film metadata is read from the canonical Film, never from the EPG document. A republication changes availability and priority and no model input; a metadata correction needs no republication.
 
 ```mermaid
 flowchart TD

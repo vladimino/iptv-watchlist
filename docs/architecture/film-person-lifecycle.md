@@ -321,9 +321,9 @@ This subsection adds no diagram: no runtime flow changes. The `discovery_decisio
 
 This subsection adds no diagram: no runtime flow changes, nothing writes the new tables and no Worker imports the operators. It records the contract the family cards (E3a-E3c) use; family (a), the 714 legacy rated admissions, stays a dormant extraction and mapping module ([AIR-621](https://trello.com/c/xTwNtXbc), [runbook](../runbooks/identity-evidence-manifest-import.md#family-a-the-714-legacy-rated-admissions-card-e3a-air-621-dormant)); its one production import of 29 Nov 2026 is the dated record [AIR-621 E3a import](../evidence/identity-evidence/air-621-e3a-import-2026-11-29.md) and is not a standing authorization; family (b), the Discovery history, is delivered dormant as an extraction and mapping module ([AIR-622](https://trello.com/c/cOVFfEYd), [runbook](../runbooks/identity-evidence-manifest-import.md#family-b-the-discovery-history-card-e3b-air-622-dormant)) with no new flow. The import is **not** a Film mutation: its chunk batch is fenced by the run's own state, lease and receipts (not by the Film/Person marker or a Film revision), reads the staged rows it inserts, and writes only `film_identity_evidence` rows of origin `reconstruction`; a Film-bound staged row is still refused by the ledger's own marker trigger unless the marker is `d1`/`open`. Lifecycle of a run: dry run (writes nothing) to a manifest and its SHA-256, the owner's GO naming that digest, load and atomic seal (immutable staging, read back and digest recomputed twice), then ordered chunks under a lease with an attempt number. A lost response is settled by the chunk's receipt; a resumed attempt takes a new lease (judged on the database's own clock) and a chunk sent under a stale or expired one fails the receipt's fence; a stale attempt cannot stop its successor. R2 objects are re-read by ETag before every submission. A listed source record that changed or disappeared (`source_moved`), a key present with another semantic identity (`collision`), an R2 object whose ETag moved, or a mismatching staging stops the run, and the owner re-runs the dry run for a new digest and a new GO. Late and backdated source records are outside the frozen cohort: they are not imported and do not stop the run.
 
-## Target admission and identity (Proposed [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+## Target admission and identity (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
 
-The current lifecycle above is unchanged. The proposed target admits identity first: the admission step verifies the Letterboxd and TMDB ids where they exist and records a typed state for each (`verified`, `proven_absent`, `unresolved`, `conflict`). A temporary failure or an unresolved conflict never creates a second Film; pending admission is work state and is not a Film. Every identifier resolves to the same `film.id` through an indexed read, and an ordinary read makes no external call.
+The current lifecycle above is unchanged. The accepted target admits identity first: the admission step verifies the Letterboxd and TMDB ids where they exist and records a typed state for each (`verified`, `proven_absent`, `unresolved`, `conflict`). A temporary failure or an unresolved conflict never creates a second Film; pending admission is work state and is not a Film. Every identifier resolves to the same `film.id` through an indexed read, and an ordinary read makes no external call.
 
 ```mermaid
 flowchart TD
@@ -334,7 +334,7 @@ flowchart TD
     conflict["Conflict evidence retained, owner-gated resolution"]
     reads["getById, getByLID, getByTmdbId:<br/>indexed, no external call"]
     src --> adm
-    adm -->|"verified or proven absent"| film
+    adm -->|"at least one verified identity,<br/>proof of absence for each missing required scheme"| film
     adm -.->|"temporary failure or unresolved"| pending
     adm -.->|"conflict"| conflict
     film --> reads

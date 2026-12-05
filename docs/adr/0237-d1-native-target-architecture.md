@@ -1,9 +1,9 @@
 # ADR 0237: D1-native target architecture: one cross-domain contract for identity, ownership, derivation and retirement
 
-**Status:** Proposed  
-**Original decision date:** not decided (Proposed, awaiting the Product Owner's ADR-specific disposition)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `e4daf7d`)  
 **Recorded at:** 2026-12-04, from `main` `e91c8b8` (the audit baseline); revised 2026-12-05 with the accepted audit, `main` at `02515ef`  
-**Approval source:** not documented (Proposed; this record is not mergeable until the owner decision is recorded under the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate))  
+**Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1234#issuecomment-7434518536), recorded by the Delivery Controller after the [independent re-review PASS](https://github.com/vladimino/iptv-watchlist/pull/1234#pullrequestreview-6201499019)  
 **Related work:** [AIR-771](https://trello.com/c/JfHNRgxJ); approved audit input: [AIR-749 revision 5](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (accepted by the Product Owner, option A, 5 December 2026, [decision](https://github.com/vladimino/iptv-watchlist/pull/1235#issuecomment-7434088654), merged at `02515ef`); informationally related, not prerequisites: [AIR-749](https://trello.com/c/CUd1OuQ0) (actual-state audit), [AIR-768](https://trello.com/c/rYrPyzwa) and [AIR-769](https://trello.com/c/z96Skw6c) (frozen domain successors), [AIR-770](https://trello.com/c/Ev1PUval) (held migration chain), [AIR-748](https://trello.com/c/awpxoPlJ), [AIR-747](https://trello.com/c/KJoj97xA)  
 **Supersedes:** None. It amends no Accepted record; clause dispositions below are proposals that take effect only through the explicit amendments of decision 9.  
 **Superseded by:** None
@@ -148,7 +148,7 @@ Every admitted Film is covered by metadata and credits enrichment, poster enrich
 
 ### 8. Retirement: disposition of replaced paths
 
-Each entry is retained, simplified, migrated or retired. "Exit" is the condition for the last two. Disposition is proposed; the actual presence and reachability of each path is for AIR-749 to state.
+Each entry is retained, simplified, migrated or retired. "Exit" is the condition for the last two. Dispositions are the Accepted target of this ADR; the actual presence and reachability of each path is for AIR-749 to state.
 
 | Path | Disposition | Exit condition and proof |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ Each entry is retained, simplified, migrated or retired. "Exit" is the condition
 | Whole-set owner-review replace | Simplify | Bounded keyed read and write, under the ADR 0236 Person stream where it already covers the Person side; mirror retirement stays with its domain |
 | `published_epg_document` whole-document chunk rows read and parsed by consumers | Simplify | Availability read by `film.id`; the document remains a justified archive only if the EPG domain states why; no consumer decodes a whole document to find a few Films |
 | Shared projector residue | Split | Retain live shared control rows (`projection_run` rows `catalog_enrichment` and `catalog_enrichment_run`; the `projector_window` reader fences until writers and readers are removed). Retire residue (`projection_state`, `projection_fence`, the `enrichment` row). Never drop a table that still has a live user (audit section 6.1). Current justified archives are distinguished from runtime copies |
-| Ratings and Letterboxd whole-document authority (`ratings_document`, the link index, the `ratings_view` overlay scan, the rated-candidates document) | Migrate | To the relational personal-facts model (decision 4). Proposed amendments to ADR 0084 decisions 1, 4 and 5 and ADR 0222 decisions 1, 2, 4 and 8 are limited to storage and authority mechanisms. A bounded keyed-document stage is a transition only if a concrete need is proven, with its own exit. Raw archive evidence and idempotency ledgers are retained |
+| Ratings and Letterboxd whole-document authority (`ratings_document`, the link index, the `ratings_view` overlay scan, the rated-candidates document) | Migrate | To the relational personal-facts model (decision 4). Proposed amendments to ADR 0084 decisions 1, 4 and 5 and ADR 0222 decisions 1, 2, 4 and 8 are limited to storage and authority mechanisms. A bounded keyed-document stage is a transition only if a concrete need is proven, with its own exit. Raw archive evidence and idempotency obligations and ledgers are retained as obligations; this is not blanket retention of their current R2 placement, which follows the R2 rows of this table |
 | Events: new writes under the legacy `events/items/` key family, per-type publication copies and per-carrier R2 ledger copies | Open (challenge) | The Events stream decides under INV-11; historical content is retained as evidence until a D1-owned or indexed copy is proven, and an owner decision covers migrating or freezing it. This ADR sets no disposition |
 | Producer `film_facts` unit creating a Film row outside admission (no `requireExisting`) | Retire | Every producer requires an existing Film; an unknown source key is routed to admission; test that no producer path mints a `film.id` |
 | Legacy holders of any fact in the target path | Retire | Named in the domain ADR's retirement list with proof |
@@ -180,7 +180,7 @@ Retirement keeps necessary history, provenance, conflict evidence and safety gua
 
 ### 9. Cross-ADR clauses
 
-Proposed dispositions. No Accepted record is changed by this ADR; any amend or supersede takes effect only through a later explicit owner-approved amendment or superseding ADR, at which point the registry rows are updated.
+Dispositions below are the Accepted target of this ADR. No other Accepted record is changed by this ADR; any amend or supersede takes effect only through a later explicit owner-approved amendment or superseding ADR, at which point the registry rows are updated.
 
 | ADR and clause | Disposition | Note |
 | --- | --- | --- |
@@ -270,7 +270,7 @@ Where a later finding contradicts a row of decision 2 or 8, the row is corrected
 
 ## Consequences
 
-Domain ADRs and cards have one contract to be reviewed against, and the architecture review checks have normative text to cite. Cost: three Accepted clauses are proposed for amendment or partial supersession, the prediction and personal-facts domains need attribution to `film.id`, and the retirement list adds delivery work that is not feature work. Risks: attribution at write needs a safe historical reconciliation path (decision 3 and 4) that is large and must stay lossless; the staged order must not leave two live owners of one fact (INV-13 and the per-domain gates). Nothing here changes runtime behavior until the domain ADRs and their cards are delivered and separately activated.
+Domain ADRs and cards have one contract to be reviewed against, and the architecture review checks have normative text to cite. Cost: clauses of seven Accepted records (ADR 0154, 0216, 0219, 0229, 0078, 0084 and 0222) are proposed for amendment or partial supersession by the decision 9 dispositions, and ADR 0230 remains an open amend-or-supersede question; none of these takes effect until its own explicit owner-approved record. In addition, the prediction and personal-facts domains need attribution to `film.id`, and the retirement list adds delivery work that is not feature work. Risks: attribution at write needs a safe historical reconciliation path (decision 3 and 4) that is large and must stay lossless; the staged order must not leave two live owners of one fact (INV-13 and the per-domain gates). Nothing here changes runtime behavior until the domain ADRs and their cards are delivered and separately activated.
 
 ## Recovery and migration boundary
 
