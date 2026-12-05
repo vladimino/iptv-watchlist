@@ -8,7 +8,7 @@ Dated record of the preparation of the Canonical Person O1 operation ([AIR-760](
 - Review P1 (owner review of 2e8a951, strict read path): reads now use the strict `exactBinding` transport of the identity writer operator, values are validated before coercion, and a malformed readback after the batch is `write_uncertain`. Building the regression test through the real production composition also found that the statements must be sent pre-rendered (two `CREATE TABLE` statements hold GLOB wildcards `?`); through `bind()` the apply would have stopped with `failed` before any batch was sent. Dropping `exactBinding` makes the new test fail (PRAGMA answer without a result array returned exit 0).
 - `tests/canonical-person-0058-production.mjs` (core): arguments, status on a v57 stand-in (no batch sent), one 68-statement batch with readback, repeat refused (`already_applied`), refusals that send nothing (version 56, partial schema, a Person authority table before the apply, missing 0057, held or missing Film/Person marker, wrong or altered file), a proven statement rejection (`statement_failed`), a lost response (`write_uncertain`, never retried) and a readback mismatch when a legacy row moves.
 
-## Pins of the first review round (recomputed on `main` `f28aaeae5689bf42392524326640d9daeaab82a0`; **superseded by the re-pin below**)
+## Historical baseline: pins of the first review round (recomputed on `main` `f28aaeae5689bf42392524326640d9daeaab82a0`; **superseded, not valid for any operation; the revised pins are in the re-pin section below**)
 
 | Item | Value |
 | --- | --- |
@@ -33,14 +33,14 @@ Cloudflare Workflow instances in flight, the Scheduled Task registry, a Watchlis
 
 ## Proposed plan for the owner (needs the owner's GO)
 
-1. A fresh coordinator `--status` in a short quiet window (decision `apply`, digest equal to the pin above).
+1. A fresh coordinator `--status` in a short quiet window (decision `apply`, digest equal to the **revised pin in the re-pin section below** (`1dbe29d3…`), not the superseded first-round pin above).
 2. One `--apply --confirm apply --migration-sha256 <digest>` invocation, no retry.
 3. Readback and a dated apply record: version 58, 10/9/45 objects, marker `legacy/0`, fence 1, zero shadow rows, legacy counts and the Film/Person marker unchanged, `foreign_key_check` empty, both Time Travel bookmarks.
 4. Forward-only rollback only (a new numbered migration with its own GO). O2 reconciliation, claim enforcement and activation are not part of this operation.
 
 ## Re-pin to the revised 0058 (S1b, ADR 0242; code-only preparation, not a GO)
 
-ADR 0242 (Accepted 5 Dec 2026) amends the unapplied `0058` before apply ([AIR-777](https://trello.com/c/iDNPq83Z) S1b, [PR 1254](https://github.com/vladimino/iptv-watchlist/pull/1254) `c664afc`, technical PASS). The Controller named the stable approved bytes on [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247) and the operator, its test and the runbook are re-pinned to them. The old file `6070502f…` / `aa56aec3…` is **no longer accepted** by the operator (`migration_not_approved`, nothing sent). Recomputed from the PR 1254 head, not copied from the handoff:
+ADR 0242 (Accepted 5 Dec 2026) amends the unapplied `0058` before apply ([AIR-777](https://trello.com/c/Cq77w5Bf) S1b, [PR 1254](https://github.com/vladimino/iptv-watchlist/pull/1254) `c664afc`, technical PASS). The Controller named the stable approved bytes on [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247) and the operator, its test and the runbook are re-pinned to them. The old file `6070502f…` / `aa56aec3…` is **no longer accepted** by the operator (`migration_not_approved`, nothing sent). Recomputed from the PR 1254 head, not copied from the handoff:
 
 | Item | Value |
 | --- | --- |
@@ -53,4 +53,4 @@ ADR 0242 (Accepted 5 Dec 2026) amends the unapplied `0058` before apply ([AIR-77
 
 What changed in the operator: the two pins, `EXPECTED_STATEMENTS` 68, trigger count 45, the marker query reads `mode, generation` and the readback expects `{mode:'legacy', generation:0}`. The reviewed contract is unchanged: one atomic batch, no retry, strict reads (`exactBinding`), values validated before coercion, an unreadable state before the batch fails closed and an unreadable readback after it is `write_uncertain`. `tests/canonical-person-0058-production.mjs` runs the status, the apply, the refusals and the malformed-readback cases (a malformed PRAGMA `foreign_key_check`, state read and count answer through the real production composition) on exactly these bytes.
 
-Order of delivery: PR 1254 must be merged into `main` first, then this branch merges `main` and the final CI runs on that exact head. Until then this record describes the preparation on an integration of the two branches; nothing here applies 0058, and O1 stays behind the owner's separate L3 GO.
+Order of delivery (as it happened): [PR 1254](https://github.com/vladimino/iptv-watchlist/pull/1254) was merged into `main` as `6a56525`; this branch then merged `main` (through AIR-779, `0caaa02`) and its final CI ran on that exact head `a9ee41a`. The revised `0058` blob on this head and on live `main` is identical (`b96e1cbf…`). Nothing here applies 0058, and O1 stays behind the owner's separate L3 GO.

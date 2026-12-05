@@ -3,7 +3,7 @@
 // write of the owner's exact L3 GO (D1 schema v57 -> v58) and nothing else: no flag, Task, marker change, reconciliation, claim enforcement, activation or any other migration. Modeled on the verified
 // 0036 and 0038 operators.
 //
-//   --status   (default) strictly read-only: pinned target identity, the SHA-256 and Git blob of the exact bytes of migrations/0058, schema_contract, the ten Person tables, nine indexes and 43 triggers
+//   --status   (default) strictly read-only: pinned target identity, the SHA-256 and Git blob of the exact bytes of migrations/0058, schema_contract, the ten Person tables, nine indexes and 45 triggers
 //              by exact name, the Film/Person authority marker, the four legacy Person table counts, the decision and its reason.
 //   --apply    --target iptv --confirm apply --migration-sha256 <full SHA-256 from status>: ONE atomic D1 batch of the 68 statements migrationStatements() (the CASE-aware splitter of
 //              scripts/published-epg-production.mjs) extracts from the unchanged file, then an independent readback. Never split, never retried: an unclear answer is `write_uncertain` and the operator
