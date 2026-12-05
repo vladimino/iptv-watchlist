@@ -75,6 +75,10 @@ Consequence for the activation: the fence alone turns a vetoed pair into a faile
 
 `tests/claim-ledger-veto.mjs` runs 60 seeded random ledgers of one proposition (up to 12 rows: restricts, page-check and owner asserts, reconstructed and rootless rows, proposition-level and scoped refutes, supersessions; half with an explicit, scrambled `seq`) and asserts that the SQL reason, the JS reduction, the guard boolean and `readClaimLedgerVeto` agree on every one that the schema accepts, that at least 48 of them are accepted, that at least 6 have a withdrawal below its target in `seq` and that at least three different verdicts are reached. The cost test asserts that four times the rows costs less than 4.6 times the VM steps for each shape and that 256 rows stay below 200 000 steps (a regression guard, not a product ceiling); run against the walk of #1190 it fails on the first shape (101 922 to 1 487 778 steps).
 
+## Reuse contract with AIR-807 S2 (#1264) and S3 (added 5 December 2026)
+
+One mechanism, one owner: `src/claim-ledger-veto.js` owns the proposition reduction (`claimLedgerReasonSql`, `classifyClaimLedger`), the read-side verdict (`readClaimLedgerVeto`) and the commit-time assertion (`claimLedgerGuard`). Checked on the S2 branch (`claude/dazzling-mayer-kgq59y`, HEAD `fa73b14c`): `src/film-admission-unified.js` imports `claimLedgerGuard` and `readClaimLedgerVeto` from this module, calls the read before the receipt reservation and adds the guard to the same fenced batch, and defines no evaluator of its own. S2 therefore needs no change from this PR and this PR does not wait for S2; the interface (`{lid, tmdb}` in, verdict out, guard boolean for `extraGuards`) is unchanged by the walk fix. S3 owns the typed evidence family and its reader; it must call this module rather than reimplement the reduction. Historical Ratings repair (S9/S10) keeps using the same read-before-reserve rule recorded above. Nothing here activates the legacy planner or the bundle: both still do not import the veto.
+
 ## Reproduce
 
 ```bash
