@@ -152,6 +152,28 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F1}' AND source='legacy'`), 0, 'the legacy origin is not mirrored over a named-source contribution of the same record and role');
 }
 
+// ---- 5b2. equal stored identity with a different payload is a conflict, never a silent loss (review follow-up) ----
+{
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA)]});
+  const F1 = 'film:tmdb:1', F2 = 'film:tmdb:2';
+  exec(file, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('${F2}',1,NULL,'${AT}');`);
+  const credit = (film, extra = {}) => mutateFilm(envOf(file), {id: film, expectedRevision: rev(file, 'film', film), at: AT, film: {contractVersion: 1, canonicalIdentity: film === F1 ? 'tmdb:1' : null, originalTitle: 'F', externalIds: [], aliases: []}, ...extra});
+  await credit(F1, {credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  await credit(F2, {credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  const row = (film, character) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${film}','${TA}','${TA}','actor','tmdb',2,'${character}','v','${AT}');`;
+  exec(file, row(F1, 'Alpha') + row(F2, 'Different'));
+  const before = JSON.stringify(sql(file, 'SELECT film_id,record_id,role,source,source_ordinal,character FROM film_person_credit_record ORDER BY 1,2,3,4,5'));
+  const refused = await code(mergeFilms(envOf(file), {from: F2, to: F1, expected: {from: rev(file, 'film', F2), to: rev(file, 'film', F1)}, at: AT, evidence: {verified: true}}));
+  assert.equal(refused, 'person_credit_conflict', 'the same identity with another character is a conflict');
+  assert.equal(JSON.stringify(sql(file, 'SELECT film_id,record_id,role,source,source_ordinal,character FROM film_person_credit_record ORDER BY 1,2,3,4,5')), before, 'nothing was dropped or rewritten');
+  assert.equal(one(file, `SELECT COUNT(*) FROM film WHERE id='${F2}'`), 1, 'the retired Film is untouched');
+  // The same identity with the same payload is one fact: the merge goes through and keeps one row.
+  exec(file, `UPDATE film_person_credit_record SET character='Alpha' WHERE film_id='${F2}' AND source='tmdb';`);
+  await mergeFilms(envOf(file), {from: F2, to: F1, expected: {from: rev(file, 'film', F2), to: rev(file, 'film', F1)}, at: AT, evidence: {verified: true}});
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F1}' AND source='tmdb' AND source_ordinal=2`), 1);
+}
+
 // ---- 5c. the existing receipted person_state path mirrors its aliases and revises the CURRENT holder (review P1 #3) ----
 {
   const file = world();

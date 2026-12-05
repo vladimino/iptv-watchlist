@@ -11,7 +11,7 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
-import {creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,readShadowPlan} from './canonical-person-shadow.js';
+import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,readShadowPlan} from './canonical-person-shadow.js';
 
 export const MUTATION_STATEMENT_CAP=60;
 const FILM_ID=/^film:.+/;
@@ -295,6 +295,7 @@ export async function mergeFilms(env,input){
  const db=database(env);
  // AIR-755: a merge moves credits, so its batch keeps the Person shadow of the credits in step (the shadow credit references the retired Film row it deletes).
  const shadowPlan=await readShadowPlan(env);
+ await assertNoCreditConflict(env,shadowPlan,{from,to});
  const shadow=mergeFilmShadowStatements({assertSql,BUMP},shadowPlan,{from,to,at});
  const existing=await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[from]);
  if(existing){

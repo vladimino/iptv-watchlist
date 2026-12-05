@@ -173,12 +173,20 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
 
 // The shadow statements of `mergeFilms`: the survivor's credits are mirrored from its legacy credits (after the legacy adoption), the retired Film's lossless shadow credits follow it first, and the retired Film's shadow rows are deleted
 // BEFORE the legacy statement that deletes the retired Film row (the shadow credit references it). `before` goes after the legacy adoption and `retire` right before the legacy deletes.
+// Two contributions with the SAME stored identity (record, role, source, source ordinal) but a different character or source value are not one fact, and the identity cannot hold both. Nothing is silently dropped and no source ordinal is rewritten:
+// the merge is refused (`person_credit_conflict`) until the conflict is resolved by its owner. Read first for the precise code, asserted again inside the batch for a conflict that appears between the read and the commit.
+const CREDIT_CONFLICT_SQL="EXISTS (SELECT 1 FROM film_person_credit_record c JOIN film_person_credit_record s ON s.film_id=? AND s.record_id=c.record_id AND s.role=c.role AND s.source=c.source AND s.source_ordinal=c.source_ordinal WHERE c.film_id=? AND c.source<>'legacy' AND (c.character IS NOT s.character OR c.source_value IS NOT s.source_value))";
+export async function assertNoCreditConflict(env,plan,{from,to}){
+ if(plan.state!=='ready')return;
+ if(await one(database(env),'SELECT '+CREDIT_CONFLICT_SQL+' AS conflict',[to,from]).then(row=>row&&Number(row.conflict)===1))throw failed('person_credit_conflict');
+}
 export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
  if(plan.state==='absent')return {proof:shadowProof(sql,plan),adopt:[],retire:[]};
  const credited='p.id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)';
  const adopt=[
   ...admitStatements(credited,[to],at),
   redirectStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],at),
+  assertion(sql,'NOT '+CREDIT_CONFLICT_SQL,[to,from]),
   // The contributions of the retired Film that name a source follow it UNCHANGED (film changed; source, source_ordinal, character and source_value kept), where the survivor does not already hold that exact source contribution. The legacy-origin rows are display order, which the legacy adoption re-numbers: they are re-derived below from the merged legacy credits, not copied.
   ['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT ?,c.record_id,c.person_id,c.role,c.source,c.source_ordinal,c.character,c.source_value,c.observed_at FROM film_person_credit_record c WHERE c.film_id=? AND c.source<>? AND NOT EXISTS (SELECT 1 FROM film_person_credit_record s WHERE s.film_id=? AND s.record_id=c.record_id AND s.role=c.role AND s.source=c.source AND s.source_ordinal=c.source_ordinal)',[to,from,LEGACY_ORIGIN,to]],
   mirrorStatement('l.film_id=?','',[to],at),
