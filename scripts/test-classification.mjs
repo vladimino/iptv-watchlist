@@ -380,6 +380,9 @@ export const FILES={
  "canonical-producer-stop-readback.mjs": {
   "suite": "core"
  },
+ "canonical-producer-ensure-successor.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },

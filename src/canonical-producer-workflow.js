@@ -322,10 +322,20 @@ export async function acquireSealedSnapshot(env,programmeRunId,{previousIds}={})
  return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist};
 }
 
-async function createInstance(env,id,params){
+// ADR 0238 2.5: the platform create of a (deterministic) instance id, at most CHAIN_CREATE_ATTEMPTS tries and NO hidden retry loop inside a try. An uncertain answer is retried only for the
+// SAME id and only after `revalidate` has proved the successor is still ours to start (it runs before every retry; `revalidateFirst` also before the first create, for a predecessor that
+// was replayed after the hand-off CAS and so did not just commit it). A platform `exists` answer proves only that the id exists (`attached`), never that a live instance holds the claim.
+// `revalidate` returns {ok:true}, {ok:true,claimed:true} (the successor already claimed: observed, nothing to create) or {ok:false,reason}.
+async function createInstance(env,id,params,{revalidate=null,revalidateFirst=false}={}){
  const binding=env.PRODUCER_WORKFLOW;
  if(!binding||typeof binding.create!=='function')return {ok:false,reason:'workflow_unavailable'};
  for(let attempt=0;attempt<CHAIN_CREATE_ATTEMPTS;attempt++){
+  if(revalidate&&(attempt>0||revalidateFirst)){
+   let verdict;
+   try{verdict=await revalidate();}catch{verdict={ok:false,reason:'revalidation_unreadable'};}
+   if(verdict.ok&&verdict.claimed)return {ok:true,reason:'claimed'};
+   if(!verdict.ok)return {ok:false,reason:verdict.reason||'revalidation_failed'};
+  }
   try{await binding.create({id,params});return {ok:true,reason:'started'};}
   catch(error){
    if(createError(error)==='exists')return {ok:true,reason:'attached'};
@@ -572,8 +582,35 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   }
   return ok;
  };
+// ADR 0238 2.5 revalidation of the successor before a retried create: the chain is still `pending` at epoch N+1 with exactly that `owner_instance` and no claim (a claimed successor is an
+// OBSERVED claim, which needs no create); the published (P, g) of the chain's input is unchanged; the Film/Person marker is d1/open. The delivery hold is the static `hold === false` that
+// this execution already required at its entry (the Producer has no other pause control). Every failure to prove any of this is `{ok:false}`: no create is attempted.
+ const successorCheck=(successorEpoch,instanceId)=>async()=>{
+  const row=await readChain(ienv,P);
+  if(row&&row.owner_epoch===successorEpoch&&row.owner_instance===instanceId&&row.owner_state==='active'&&row.claim_nonce)return {ok:true,claimed:true};
+  if(!row||row.owner_epoch!==successorEpoch||row.owner_instance!==instanceId||row.owner_state!=='pending'||row.claim_nonce!=null)return {ok:false,reason:'successor_moved'};
+  const live=await readPublished(ienv);
+  if(!live?.ready||live.programmeRunId!==P||Number(live.generation)!==Number(row.input_generation))return {ok:false,reason:'input_changed'};
+  const marker=await readAuthority(ienv);
+  if(marker.state!=='open'||marker.r2Allowed===true)return {ok:false,reason:'authority'};
+  return {ok:true};
+ };
+ const handoffResult=(created,successorEpoch,reason)=>{
+  if(!created.ok){
+   producerEventLog({event:'canonical_producer_handoff_unverified',epoch:successorEpoch,reason:created.reason==='workflow_unavailable'?'workflow_unavailable':created.reason==='create_uncertain'?'create_uncertain':'revalidation_failed'});
+   return {state:'handoff_unverified',epoch:successorEpoch,...(reason?{reason}:{})};
+  }
+  return {state:'handoff',epoch:successorEpoch,...(reason?{reason}:{}),...(created.reason==='claimed'?{verified:'claimed'}:{})};
+ };
  const nonce=await doStep('nonce',async()=>crypto.randomUUID());
  let chain=await readChain(ienv,P);
+ // ADR 0238 2.5: a predecessor replayed AFTER its hand-off CAS finds the chain `pending` at epoch + 1 with the deterministic owner instance and no claim. That is the ensure-successor branch
+ // (attach only: it never claims and never advances the epoch), before `not_owner`. The create is revalidated before its FIRST try, because this execution did not just commit the hand-off.
+ const successorEpoch=epoch+1;
+ if(chain&&chain.owner_epoch===successorEpoch&&chain.owner_state==='pending'&&chain.claim_nonce==null&&chain.owner_instance===producerInstanceId(P,successorEpoch)){
+  const created=await createInstance(env,chain.owner_instance,{programmeRunId:P,epoch:successorEpoch},{revalidate:successorCheck(successorEpoch,chain.owner_instance),revalidateFirst:true});
+  return created.ok||created.reason==='create_uncertain'||created.reason==='workflow_unavailable'?handoffResult(created,successorEpoch):{state:'not_owner'};
+ }
  if(!chain||chain.owner_epoch!==epoch)return {state:'not_owner'};
  let published=await readPublished(ienv);
  if(!published?.ready||published.programmeRunId!==P)return {state:'producer_generation_superseded'};
@@ -625,12 +662,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const handOver=async(scoped,reason)=>{
   const hand=await endHand(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),nowMs:Date.now()});
   if(hand.state==='handed_off'){
-   // ADR 0238 2.5 (slice 1, result reporting only): the create result is no longer ignored. `handoff` means a verified create or attach; otherwise the honest result is
-   // `handoff_unverified` and the chain stays `pending` at the successor epoch for the lease and the hourly takeover. No new read and no retry series is added here (the bounded
-   // same-id ensure path is a later slice, 2.5).
-   const created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
-   if(!created.ok){producerEventLog({event:'canonical_producer_handoff_unverified',epoch:hand.epoch,reason:created.reason==='workflow_unavailable'?'workflow_unavailable':'create_uncertain'});return {state:'handoff_unverified',epoch:hand.epoch,...(reason?{reason}:{})};}
-   return {state:'handoff',epoch:hand.epoch,...(reason?{reason}:{})};
+   // ADR 0238 2.5: `handoff` means a verified create or attach, or an observed claim of the successor; otherwise the honest result is `handoff_unverified` and the chain stays `pending`
+   // at the successor epoch for the lease and the hourly takeover. An uncertain create is retried only for the same deterministic id, after each revalidation (`successorCheck`).
+   const created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch},{revalidate:successorCheck(hand.epoch,hand.instanceId)});
+   return handoffResult(created,hand.epoch,reason);
   }
   if(hand.state==='stopped'){
    return stopWithReadback(scoped,hand.code);
