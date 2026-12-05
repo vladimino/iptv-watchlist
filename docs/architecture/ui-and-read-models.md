@@ -143,3 +143,28 @@ flowchart LR
 ## Film readiness (accepted target)
 
 Accepted [ADR 0218](../adr/0218-film-lifecycle-dimensions-revision.md) defines `displayReady`, `catalogReady` and `predictionReady` as ordered predicates over the [ADR 0216](../adr/0216-canonical-film-lifecycle-and-unified-read-contract.md) aggregate sections (typed results `true`, `false`, `unknown`, `not_applicable`). The offline derivation is **delivered dormant** ([AIR-665](https://trello.com/c/EgOYnLRE): `src/film-readiness.js` and `src/film-readiness-composition.js`, not in the bundle). The D1 **reader switch is not done**: no read model, route or diagnostic reads it today, only the domain diagnostics compute the old booleans; the wiring belongs to the aggregate activation ([AIR-648](https://trello.com/c/WKSwJOwm), own owner GO). Readiness gates no route, producer or eligibility.
+
+## Target title and search contract (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The read models above describe current behavior. The accepted target has one canonical Russian-first display title and one search contract shared by the main page, Film pages, Events and Admin. Search covers every known Film by canonical, original and alternative title and by supported ids, returns one result per `film.id` and links to a permanent detail page; Watchlist membership, availability and ratings are filters, not the catalog boundary. An Event shows the current canonical title while its stored payload keeps the original text.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: titles, aliases, ids")]
+    title["One display title: owner override, Russian first, fallbacks"]
+    search["One search contract: all Films, one result per film.id"]
+    page["Permanent Film detail page"]
+    main["Main page"]
+    admin["Admin"]
+    events["Events: current title at read, historical content preserved"]
+    film --> title
+    film --> search
+    search --> page
+    title --> main
+    title --> admin
+    title --> events
+    search --> main
+    search --> admin
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class search,title future
+```
