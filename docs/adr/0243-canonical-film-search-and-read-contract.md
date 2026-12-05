@@ -1,9 +1,9 @@
 # ADR 0243: One canonical Film search and read contract over every admitted Film, with a derived normalized term index, an index-order resumable traversal and a verdict-based permalink
 
-**Status:** Proposed  
-**Original decision date:** not decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `5696965`)  
 **Recorded at:** 2026-12-05, from `main` `2c5a063`; revised 2026-12-05 after the design review of PR 1250 (HEAD `c81656a`) and narrowed again after the re-review (HEAD `0efcdbf`) and revised to embody the owner's product selections (HEAD `21eb3b4`)  
-**Approval source:** not documented (the owner's product selections C1.1 to C1.5 and C2 of 5 December 2026 are recorded in the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365); they are not an Accepted disposition)  
+**Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439443538), recorded by the Delivery Controller after the [consolidated design review PASS](https://github.com/vladimino/iptv-watchlist/pull/1250#pullrequestreview-6203552985); the product selections C1.1 to C1.5 and C2 are recorded in the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365)  
 **Related work:** [AIR-654](https://trello.com/c/ikRazN31); realizes decision 7 and INV-1, INV-3, INV-4, INV-5, INV-10, INV-12, INV-14 of [ADR 0237](0237-d1-native-target-architecture.md) (Accepted); inputs: the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (sections 4.4, 5, F3 to F9) and the [traversal and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md); parallel design, interface only and not an activation condition: [AIR-775](https://trello.com/c/JrqUlFXd) (Proposed ADR 0241, one Film admission); held consumer migrations that this record neither revives nor waits for: [AIR-649](https://trello.com/c/AmxRHJOS), [AIR-651](https://trello.com/c/qOmC8529); independent: [AIR-623](https://trello.com/c/ogwMreGD), AIR-774 and AIR-721 (Event consumers)  
 **Supersedes:** None. It amends no Accepted record (decision 11).  
 **Superseded by:** None
@@ -401,7 +401,7 @@ No Accepted ADR is amended or superseded. The changes to `mergeFilms` and `retir
 
 ## Owner selections
 
-**Owner selections (recorded 5 December 2026; provenance: the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365); not an Accepted disposition).**
+**Owner selections (recorded 5 December 2026; provenance: the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365); accepted with the ADR on 2026-12-05).**
 
 | Choice | Selected | Where it lands |
 | --- | --- | --- |
@@ -413,7 +413,7 @@ No Accepted ADR is amended or superseded. The changes to `mergeFilms` and `retir
 | C1.6 cost bound | delegated engineering: `W` is a raw candidate budget per request, no minimum length, no result cap | decision 4 continuation |
 | C2 canonical link | A: the permanent `film.id`; existing TMDB and Letterboxd links keep working (mandatory) | decision 5 and S6 |
 
-C3 stays settled by ADR 0237. These are product selections; the final ADR disposition under the merge gate is still pending.
+C3 stays settled by ADR 0237. These product selections are part of the Accepted design. Acceptance authorizes offline and dark implementation of the slices only and authorizes no schema apply, backfill, production mutation or activation; the mandatory S5 proof obligations (indexed driver selection by selectivity, complete global order, no request storm, D1 measurement) and every writer, fence, repair, parity, Russian-first and compatibility condition stay binding.
 
 ## Alternatives considered
 
@@ -435,10 +435,10 @@ This record is documentation only; reverting it changes no data. The derived tab
 
 ## Evidence
 
-- **Original decision:** [AIR-654](https://trello.com/c/ikRazN31) owner disposition of 5 December 2026 (restart, Freeze lifted, new scope); owner design review of PR 1250 (HOLD at `c81656a`).
+- **Original decision:** [AIR-654](https://trello.com/c/ikRazN31) owner disposition of 5 December 2026 (restart, Freeze lifted, new scope); Coordinator design reviews of PR 1250 (HOLD at `c81656a` and `0efcdbf`, PASS at `7e15886` and `5696965`); owner decision of 2026-12-05 (Accepted, option A).
 - **Implementation:** none.
 - **Dated verification:** [traversal, oracle and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md) (offline, synthetic, 5 December 2026, 20 000 Films; sections 6 to 8 are the evidence for the traversal, sections 3 and 4 are historical and not a bound), and the accepted audit (code inspection at `e91c8b8`; consumers and writers re-read at `2c5a063`).
-- **Uncertainty:** no D1 measurement; the SQLite `lower()` and FTS5 facts and the plans are from a local SQLite build and are to be re-proved on the D1 runtime in S1 and S5; real title skew and Film count are not read; the trigram row estimate is an estimate; availability, personal and prediction facets depend on undelivered domain contracts; whether a Russian automatic title source exists today is not established; the exact interface between the owner write and the projection is to be agreed with their owners; the owner's selections are recorded but the final ADR disposition is open.
+- **Uncertainty:** no D1 measurement; the SQLite `lower()` and FTS5 facts and the plans are from a local SQLite build and are to be re-proved on the D1 runtime in S1 and S5; real title skew and Film count are not read; the trigram row estimate is an estimate; availability, personal and prediction facets depend on undelivered domain contracts; whether a Russian automatic title source exists today is not established; the exact interface between the owner write and the projection is to be agreed with their owners; the owner's selections and the Accepted disposition are recorded.
 
 ## Follow-ups
 

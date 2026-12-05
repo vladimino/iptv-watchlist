@@ -2,7 +2,7 @@
 
 **Date:** 5 December 2026 (UTC). **Pinned code:** `main` `2c5a063`. **Method:** code inspection plus a synthetic scratch SQLite fixture (SQLite 3.53.1, in memory). No production read, no D1 or R2 access, no external call, no write. Timings are local-process figures for orientation only; they are **not** D1 latencies and are not a gate. The statement counts and the query plans are the evidence.
 
-Input to [ADR 0243 (Proposed)](../../adr/0243-canonical-film-search-and-read-contract.md).
+Input to [ADR 0243 (Accepted)](../../adr/0243-canonical-film-search-and-read-contract.md).
 
 ## 1. What the code does today (read at `2c5a063`)
 
