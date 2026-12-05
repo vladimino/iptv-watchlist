@@ -174,6 +174,37 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F1}' AND source='tmdb' AND source_ordinal=2`), 1);
 }
 
+// ---- 5b3. verification points of the credit contract (coordinator follow-up) ----
+{
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA)]});
+  const F1 = 'film:tmdb:1', F2 = 'film:tmdb:2';
+  exec(file, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('${F2}',1,NULL,'${AT}');`);
+  const credit = (film, extra = {}) => mutateFilm(envOf(file), {id: film, expectedRevision: rev(file, 'film', film), at: AT, film: {contractVersion: 1, canonicalIdentity: film === F1 ? 'tmdb:1' : null, originalTitle: 'F', externalIds: [], aliases: []}, ...extra});
+  await credit(F1, {credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  await credit(F2, {credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  const ins = (film, value) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${film}','${TA}','${TA}','actor','tmdb',2,'C',${value},'${AT}');`;
+  // NULL against a value is a conflict (null-safe comparison), not an identical contribution.
+  exec(file, ins(F1, 'NULL') + ins(F2, "'x'"));
+  const input = () => ({from: F2, to: F1, expected: {from: rev(file, 'film', F2), to: rev(file, 'film', F1)}, at: AT, evidence: {verified: true}});
+  assert.equal(await code(mergeFilms(envOf(file), input())), 'person_credit_conflict', 'a source_value NULL against a value is a conflict');
+  // A conflict that arrives AFTER the pre-read (the batch assertion): atomic rollback, nothing written. The code is the writer's generic assertion code, not person_credit_conflict.
+  exec(file, `UPDATE film_person_credit_record SET source_value='x' WHERE film_id='${F1}' AND source='tmdb';`);
+  const before = JSON.stringify(sql(file, 'SELECT film_id,record_id,role,source,source_ordinal,character,source_value FROM film_person_credit_record ORDER BY 1,2,3,4,5'));
+  const late = {done: false};
+  const env = envOf(file, {onBatch: async () => { if (!late.done) { late.done = true; exec(file, `UPDATE film_person_credit_record SET source_value='changed' WHERE film_id='${F2}' AND source='tmdb';`); } }});
+  const refused = await code(mergeFilms(env, input()));
+  assert.ok(refused && refused !== 'person_credit_conflict', 'a conflict after the pre-read is refused by the in-batch assertion with the generic precondition code (' + refused + ')');
+  assert.equal(one(file, `SELECT COUNT(*) FROM film WHERE id='${F2}'`), 1, 'the retired Film is untouched: atomic rollback');
+  assert.equal(JSON.stringify(sql(file, 'SELECT film_id,record_id,role,source,source_ordinal,character,source_value FROM film_person_credit_record ORDER BY 1,2,3,4,5')).includes('changed'), true);
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F1}'`), Number(JSON.parse(before).filter(row => row.film_id === F1).length), 'the survivor gained no row');
+  // Retracting the last richer contribution leaves the legacy credit represented again after the next credit write of that pair.
+  exec(file, `DELETE FROM film_person_credit_record WHERE film_id='${F1}';`);
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit WHERE film_id='${F1}'`), 1, 'the legacy credit survives');
+  await credit(F1, {credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  assert.deepEqual(sql(file, `SELECT source FROM film_person_credit_record WHERE film_id='${F1}'`), [{source: 'legacy'}], 'the surviving legacy credit is represented again once no richer contribution holds the slot');
+}
+
 // ---- 5c. the existing receipted person_state path mirrors its aliases and revises the CURRENT holder (review P1 #3) ----
 {
   const file = world();
