@@ -51,6 +51,37 @@ const LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood',
   const lbBridge = canonicalPersons({persons: [P(LA), P(TA), P(TD)], externalIds: [ev(LA, 'tmdb_person', '190', {obtained: 'bridge'}), ev(TA, 'tmdb_person', '190'), ev(TD, 'tmdb_person', '190')]});
   assert.equal(lbBridge.humans.length, 1);
   assert.deepEqual(lbBridge.humans[0].links.map(link => link.basis).sort(), ['external_bridge', 'same_key']);
+  // Review P1 #2: a wrong raw assertion on a native record never poisons an independent compatible union. Native 191 asserts the wrong 190; a Letterboxd record b independently asserts 191: they still join, in every order.
+  {
+    const N1 = 'person:tmdb_actor/191', N2 = 'person:tmdb_director/191', LB = 'person:actor/b';
+    const rows = [ev(N1, 'tmdb_person', '190', {obtained: 'bridge'}), ev(LB, 'tmdb_person', '191', {obtained: 'bridge'})];
+    const run = (people, evidence) => canonicalPersons({persons: people.map(id => P(id)), externalIds: evidence});
+    const base = run([TA, TD, N1, N2, LB], rows);
+    assert.equal(base.humanOf[N1], base.humanOf[LB], 'the compatible LB bridge to 191 joins the native 191 group');
+    assert.equal(base.humanOf[N1], base.humanOf[N2]);
+    assert.notEqual(base.humanOf[N1], base.humanOf[TA], 'the wrong 190 assertion joins nothing');
+    assert.ok(base.candidates.some(item => item.reason === 'conflicting_keys' && item.keys?.includes('tmdb_person:190')));
+    for (const [people, evidence] of [[[LB, N2, N1, TD, TA], [...rows].reverse()], [[N1, LB, TA, N2, TD], rows]]) assert.deepEqual(plain(run(people, evidence)), plain(base), 'input order never matters');
+    // a native actor/director pair whose bridge values disagree is one human and does not stop an independent compatible union
+    const pair = run([TA, TD, LA], [ev(TA, 'wikidata', 'Q1', {obtained: 'external_ids'}), ev(TD, 'wikidata', 'Q2', {obtained: 'external_ids'}), ev(LA, 'tmdb_person', '190', {obtained: 'bridge'})]);
+    assert.equal(pair.humans.length, 1);
+  }
+  // Review P1 #3: two competing plausible targets are never chosen between. Native TMDB 190 and two native Letterboxd slugs a and b both assert 190: nothing joins, in either input order and either lexical order.
+  {
+    const run = (slugs, order) => canonicalPersons({persons: [TA, TD, ...slugs.map(slug => 'person:actor/' + slug)].map(id => P(id)), externalIds: order(slugs.map(slug => ev('person:actor/' + slug, 'tmdb_person', '190', {obtained: 'bridge'})))});
+    for (const slugs of [['a', 'b'], ['b', 'a'], ['zed', 'abe']]) for (const order of [rows => rows, rows => [...rows].reverse()]) {
+      const model = run(slugs, order);
+      assert.equal(model.humans.length, 3, 'the ambiguous association is refused, no slug is chosen');
+      assert.equal(model.humanOf[TA], model.humanOf[TD], 'the native mapping is retained');
+      assert.ok(model.candidates.some(item => item.reason === 'conflicting_keys' && item.keys?.includes('tmdb_person:190')));
+    }
+    // a mixed case: a wrong native (191) and a unique compatible Letterboxd slug: the unique one still joins
+    const mixed = canonicalPersons({persons: [TA, TD, 'person:tmdb_actor/191', 'person:actor/a'].map(id => P(id)), externalIds: [ev('person:tmdb_actor/191', 'tmdb_person', '190', {obtained: 'bridge'}), ev('person:actor/a', 'tmdb_person', '190', {obtained: 'bridge'})]});
+    assert.equal(mixed.humanOf[TA], mixed.humanOf['person:actor/a'], 'the unique compatible target joins');
+    assert.notEqual(mixed.humanOf[TA], mixed.humanOf['person:tmdb_actor/191']);
+  }
+  // Review P1 #1: a native link is same_key whatever its rows say
+  assert.deepEqual(canonicalPersons({persons: [P(TA), P(TD)], externalIds: [ev(TA, 'tmdb_person', '190', {obtained: 'bridge'})]}).humans[0].links.map(link => link.basis), ['same_key']);
   // The erroneous bridge: B (native TMDB 191) asserts 190, which native records A own. A's identity is never in doubt: direct 190 resolves to A, B's assertion is a computed candidate, nothing is stored.
   const B1 = 'person:tmdb_actor/191', B2 = 'person:tmdb_director/191';
   const wrongBridge = externalIds => canonicalPersons({persons: [P(TA), P(TD), P(B1), P(B2)], externalIds});
@@ -565,11 +596,28 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(await code(merge(owner, [TA, TD], {basis: 'owner', ...forged})), 'film_person_invalid');
   assert.equal(await code(Members.splitPerson(envOf(owner), {splitId: 's:forged', personId: TA, expectedRevision: rev(owner, TA), separate: [TD], at: AT, ...forged})), 'person_owner_authority_unavailable');
   assert.equal(count(owner, 'person_merge'), 0);
-  // (d) a stored record without an explicit key row is not linked through the key its id implies
+  // (d) ADR 0242: native identity of a STORED record is unconditional, with or without an explicit key row.
+  const bareWrite = (file, id, extra = {}) => write(file, {personId: id, expectedRevision: 0, records: [{recordId: id, source: source(id), aliases: [{value: 'Clint Eastwood', source: source(id), type: 'credit', observedAt: AT}], ...extra}]});
   const bare = world();
-  await seed(bare, [TD]);
-  await write(bare, {personId: TA, expectedRevision: 0, records: [{recordId: TA, source: 'tmdb', aliases: [{value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT}]}]});
-  assert.equal(await code(merge(bare, [TA, TD])), 'person_merge_unproven', 'an implied key is not authoritative evidence in a writer');
+  await bareWrite(bare, TA); await bareWrite(bare, TD);
+  const nativeMerge = await merge(bare, [TA, TD]);
+  assert.ok(nativeMerge.links.every(link => link.basis === 'same_key'), 'a native pair with no explicit row joins by same_key');
+  // two DISTINCT bare native ids never merge through a shared bridge key
+  const T191 = 'person:tmdb_actor/191';
+  const distinct = world();
+  await bareWrite(distinct, TA, {externalIds: [bridgeRow(TA)]}); await bareWrite(distinct, T191, {externalIds: [bridgeRow(T191)]});
+  assert.equal(await code(merge(distinct, [TA, T191], {basis: 'external_bridge'})), 'person_merge_unproven', 'distinct bare native ids are never one human');
+  assert.equal(count(distinct, 'person_merge'), 0);
+  // an outside bare native holder blocks an incomplete merge (TD would join TA)
+  const outside = world();
+  await bareWrite(outside, TA, {externalIds: [bridgeRow(TA)]}); await bareWrite(outside, LA, {externalIds: [bridgeRow(LA)]}); await bareWrite(outside, TD);
+  assert.equal(await code(merge(outside, [TA, LA], {basis: 'external_bridge'})), 'person_merge_unproven', 'the bare native TD of the same key joins TA: the set is incomplete');
+  // a bare native holder that arrives between the read and the commit fails the fenced batch
+  const arrival = world();
+  await bareWrite(arrival, TA, {externalIds: [bridgeRow(TA)]}); await bareWrite(arrival, LA, {externalIds: [bridgeRow(LA)]});
+  const arrives = {DB: d1Standin(arrival, {onBatch: async statements => { if (!arrives.done && statements.some(item => /INSERT INTO person_merge /.test(item.text))) { arrives.done = true; exec(arrival, `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${TD}','${TD}','tmdb','${AT}','${AT}');`); } }})};
+  assert.equal(await code(Members.mergePersons(arrives, {mergeId: 'late-native', personIds: [TA, LA], expectedRevisions: revisions(arrival, [TA, LA]), basis: 'external_bridge', at: AT})), 'film_person_precondition', 'a native holder arriving before commit changes the exact holder set');
+  assert.equal(count(arrival, 'person_merge'), 0);
   // (e) split regroups by the complete evidence: co-credit between two separated records keeps them one Person
   const split = world();
   await seed(split, [TA, LA]);

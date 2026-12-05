@@ -219,11 +219,11 @@ function personStable(value) {
 //    source credited in that role under a shared accepted name, and each has that evidence with no other group. Every other
 //    pair with evidence stays a candidate: shared with another group (ambiguous_co_credit), joining two different keys of
 //    one source (conflicting_keys) or refused by the owner (owner_different).
-export function canonicalPersons({persons = [], credits = [], films = [], decisions = [], externalIds, impliedKeys = true} = {}) {
+export function canonicalPersons({persons = [], credits = [], films = [], decisions = [], externalIds} = {}) {
   const issues = [];
   // `externalIds` (ADR 0236 decisions 2 and 3, card S2) is the stored per-record key evidence: {recordId, scheme, value, trusted, conflicting?, obtained?}.
   // Passing it (even empty) selects the evidence mode: a record is then its own node, every link between records is made by a shared TRUSTED, NON-CONFLICTING key
-  // (the key a record's own id carries is implied evidence unless explicit evidence names it), an owner `different` between records of one native key is the informational issue
+  // (the native key a record's own id carries is ALWAYS evidence, a pure function of the stored record id; an explicit row naming it only repeats it), an owner `different` between records of one native key is the informational issue
   // `owner_different_native_key`, and a rejected (`conflicting`) bridge row never links. Native rows are fixed (trusted, never rejected); incompatible bridge unions are COMPUTED candidates, nothing is stored. Absent: the derived-only behaviour, unchanged.
   const evidenceMode = externalIds !== undefined;
   // Records supplied twice: identical copies count once; copies that differ are left out entirely, with their credits and
@@ -267,9 +267,16 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   const keyRows = [];
   const rowsSeen = new Set();
   const rootKeys = new Map();
+  const rootNatives = new Map();
   const rootSet = (root, scheme) => {
     if (!rootKeys.has(root)) rootKeys.set(root, new Map());
     const byScheme = rootKeys.get(root);
+    if (!byScheme.has(scheme)) byScheme.set(scheme, new Set());
+    return byScheme.get(scheme);
+  };
+  const nativeSet = (root, scheme) => {
+    if (!rootNatives.has(root)) rootNatives.set(root, new Map());
+    const byScheme = rootNatives.get(root);
     if (!byScheme.has(scheme)) byScheme.set(scheme, new Set());
     return byScheme.get(scheme);
   };
@@ -278,15 +285,28 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     return (a === leftRoot && b === rightRoot) || (a === rightRoot && b === leftRoot);
   });
   // Joining these groups would put two distinct values of one scheme into one human (two TMDB ids, two Letterboxd slugs, two Wikidata items).
-  const valuesClash = roots => {
-    const seen = new Map();
-    for (const root of roots) for (const [scheme, values] of rootKeys.get(root) || []) {
-      if (!seen.has(scheme)) seen.set(scheme, new Set());
-      for (const value of values) seen.get(scheme).add(value);
+  // Joining these groups would put two distinct values of one scheme into one human. A scheme in which any of the groups holds a NATIVE identity is judged on the native values alone: a raw bridge assertion that
+  // contradicts a native id is a computed candidate of its own key (it can neither veto the native mapping nor an independent compatible union). A scheme with no native value is judged on the trusted values.
+  // `extra` is the key a candidate union itself stands on.
+  const valuesClash = (roots, extra = null) => {
+    const seen = new Map(), natives = new Map();
+    if (extra) seen.set(extra.scheme, new Set([extra.value]));
+    for (const root of roots) {
+      for (const [scheme, values] of rootNatives.get(root) || []) {
+        if (!natives.has(scheme)) natives.set(scheme, new Set());
+        for (const value of values) natives.get(scheme).add(value);
+      }
+      for (const [scheme, values] of rootKeys.get(root) || []) {
+        // A group whose own bridge assertions disagree in a scheme is unresolved there: its assertions are provenance and constrain no other group.
+        if (values.size !== 1) continue;
+        if (!seen.has(scheme)) seen.set(scheme, new Set());
+        for (const value of values) seen.get(scheme).add(value);
+      }
     }
+    for (const [scheme, values] of natives) seen.set(scheme, values);
     return [...seen.values()].some(values => values.size > 1);
   };
-  const keyClash = (leftRoot, rightRoot) => valuesClash([leftRoot, rightRoot]);
+  const keyClash = (leftRoot, rightRoot, extra = null) => valuesClash([leftRoot, rightRoot], extra);
   const joinGroups = (leftRoot, rightRoot) => {
     if (leftRoot === rightRoot) return;
     groups.union(leftRoot, rightRoot);
@@ -294,6 +314,9 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     const absorbed = rootKeys.get(other);
     if (absorbed) for (const [scheme, values] of absorbed) for (const value of values) rootSet(root, scheme).add(value);
     rootKeys.set(other, new Map());
+    const absorbedNatives = rootNatives.get(other);
+    if (absorbedNatives) for (const [scheme, values] of absorbedNatives) for (const value of values) nativeSet(root, scheme).add(value);
+    rootNatives.set(other, new Map());
   };
   const linkBasis = rows => (rows.some(row => BRIDGE_OBTAINED.includes(row.obtained)) ? 'external_bridge' : 'same_key');
   // A union that is not made is a COMPUTED candidate (nothing is stored for it): the resolved membership decides, never a pre-merge Person id.
@@ -315,13 +338,13 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       const conflicting = !native && (item.conflicting === true || item.conflicting === 1);
       addRow({recordId: item.recordId, scheme: item.scheme, value: item.value, trusted: native || ((item.trusted === true || item.trusted === 1) && !conflicting), conflicting, native, obtained: typeof item.obtained === 'string' ? item.obtained : 'credit'});
     }
-    // Explicit evidence is added first, so it wins over the key a record's own id implies.
-    // `impliedKeys: false` (the stored-evidence writers) refuses the keys a record id implies: only a stored, explicit row is authoritative evidence there.
-    for (const id of impliedKeys === false ? [] : ids) {
+    // The native key of every stored record is unconditional evidence (ADR 0242): explicit evidence is added first and the implied row only fills what is not stored.
+    for (const id of ids) {
       const key = nativeKey(id);
       if (key) addRow({recordId: id, scheme: key.scheme, value: key.value, trusted: true, conflicting: false, native: true, obtained: 'credit'});
     }
     for (const row of keyRows) if (row.trusted) rootSet(groups.find(nodeOf(row.recordId)), row.scheme).add(row.value);
+    for (const row of keyRows) if (row.native) nativeSet(groups.find(nodeOf(row.recordId)), row.scheme).add(row.value);
     const byKey = new Map();
     for (const row of keyRows) {
       const id = row.scheme + '\n' + row.value;
@@ -335,7 +358,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       const recordIds = [...new Set(natives.map(row => row.recordId))];
       if (recordIds.length < 2) continue;
       for (const recordId of recordIds.slice(1)) joinGroups(groups.find(nodeOf(recordIds[0])), groups.find(nodeOf(recordId)));
-      keyLinks.push({basis: linkBasis(natives), key: entry.scheme + ':' + entry.value, personIds: recordIds, obtained: [...new Set(natives.map(row => row.obtained))].sort(personText)});
+      keyLinks.push({basis: 'same_key', key: entry.scheme + ':' + entry.value, personIds: recordIds, obtained: [...new Set(natives.map(row => row.obtained))].sort(personText)});
     }
     // Step 2, bridge assertions: a REJECTED (`conflicting`) or untrusted row takes no part. The union of native groups is accepted when it is compatible with the native ids and with the owner decisions.
     for (const entry of ordered) {
@@ -344,16 +367,28 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       const bridge = entry.rows.filter(row => !row.native && row.trusted).sort((a, b) => personText(a.recordId, b.recordId));
       const record = row => row.recordId;
       if (natives.length) {
-        // Native first: the key resolves to the human holding its native records. Each bridge row is judged on its own against that anchor, so an incompatible assertion never vetoes the native mapping or another row.
+        // Native first: the key resolves to the human holding its native records. Each bridge row is judged against that anchor, so an incompatible assertion never vetoes the native mapping or another row.
         const anchor = () => groups.find(nodeOf(natives[0].recordId));
         const accepted = [];
+        const compatible = new Map();
         for (const row of bridge) {
           const root = groups.find(nodeOf(row.recordId));
           if (root === anchor()) { accepted.push(row); continue; }
           const names = [...new Set([row.recordId, ...natives.map(record)])].sort(personText);
           if (refusedBetween(anchor(), root)) keyCandidates.push({reason: 'owner_different', personIds: names, names: [], keys: [keyId]});
           else if (keyClash(anchor(), root)) keyCandidates.push({reason: 'conflicting_keys', personIds: names, names: [], keys: [keyId]});
-          else { joinGroups(anchor(), root); accepted.push(row); }
+          else compatible.set(root, [...(compatible.get(root) || []), row]);
+        }
+        // Competing plausible targets (two compatible groups that cannot be one human, e.g. two Letterboxd slugs asserting one TMDB id) stay computed: no lexical or input-order choice. A unique compatible group still joins.
+        const targets = [...compatible.keys()].sort(personText);
+        for (const root of targets) {
+          const rows = compatible.get(root);
+          const rival = targets.some(other => other !== root && keyClash(root, other));
+          const names = [...new Set([...rows.map(record), ...natives.map(record)])].sort(personText);
+          if (rival) { keyCandidates.push({reason: 'conflicting_keys', personIds: names, names: [], keys: [keyId]}); continue; }
+          if (keyClash(anchor(), root)) { keyCandidates.push({reason: 'conflicting_keys', personIds: names, names: [], keys: [keyId]}); continue; }
+          joinGroups(anchor(), root);
+          accepted.push(...rows);
         }
         if (accepted.length) {
           const rows = [...natives, ...accepted];
@@ -384,7 +419,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
         continue;
       }
       // Two different values of one scheme across the groups the key would join: the join is not made at all.
-      if (valuesClash(roots)) {
+      if (valuesClash(roots, {scheme: entry.scheme, value: entry.value})) {
         keyCandidates.push({reason: 'conflicting_keys', personIds: [...recordIds].sort(personText), names: [], keys: [keyId]});
         continue;
       }

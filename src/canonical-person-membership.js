@@ -5,8 +5,8 @@
 // Merge and split change MEMBERSHIP, never data (decision 1). Every evidence row is keyed by its record_id and is never rewritten, copied or deleted: only the denormalized `person_id` copy follows the record,
 // in the same fenced batch as the membership change. A merge retires the other Persons with `person_redirect`; a split mints a FRESH id (never a retired one) for each separated group.
 //
-// ONE IDENTITY DECISION. The writers do not take a basis on trust. They read the STORED evidence of the records involved (explicit key rows with trust, conflict and origin, a key a record id merely implies is
-// NOT evidence; names; for `co_credit` the credits and the verified Films), run the single resolver `canonicalPersons` in its stored-evidence mode over exactly that, and refuse unless that decision joins
+// ONE IDENTITY DECISION. The writers do not take a basis on trust. They read the STORED evidence of the records involved (explicit key rows with trust, conflict and origin, the native key of a record id, which is always evidence;
+// names; for `co_credit` the credits and the verified Films), run the single resolver `canonicalPersons` in its stored-evidence mode over exactly that, and refuse unless that decision joins
 // the listed Persons into ONE human by the claimed basis (`person_merge_unproven`). The proof is not local: a native key resolves to the human holding its native records (a bridge row cannot veto it), a trusted key held outside the set is a join, and a co-credit is
 // unique only if the decided record has exactly one partner across ALL its verified Film/role slots. So the neighbourhood is derived from the CANDIDATE evidence (every key of the decided records and, for co_credit and split, EVERY (Film, role) slot they are credited in), never from the
 // links already accepted: the other holders are read by indexable row-value lookups (never the catalog), holders first, then the revision of each holding Person, then their evidence, so a legal evidence write
@@ -30,7 +30,7 @@
 // Person that holds the rejected row).
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeSql, readPersonSchema} from './canonical-person-store.js';
+import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
@@ -184,18 +184,40 @@ const PAIR_ROWS_CAP = 400;
 const KEY_JOIN = "json_each(?) j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
 const SLOT_JOIN = "json_each(?) j JOIN film_person_credit_record c ON c.film_id=json_extract(j.value,'$[0]') AND c.role=json_extract(j.value,'$[1]')";
 
+// The record ids whose own id carries one native key (the inverse of the native-key function).
+const nativeRecordIds = (scheme, value) => (scheme === 'tmdb_person' ? ['person:tmdb_actor/' + value, 'person:tmdb_director/' + value] : scheme === 'letterboxd_person' ? ['person:actor/' + value, 'person:director/' + value] : []);
+// The native key of a stored record as SQL, from its id alone: scheme and value, NULL for a record with none.
+const nativeOf = alias => {
+  const id = alias + '.record_id';
+  return {
+    scheme: "CASE WHEN " + id + " GLOB 'person:tmdb_actor/*' OR " + id + " GLOB 'person:tmdb_director/*' THEN 'tmdb_person' WHEN " + id + " GLOB 'person:actor/*' OR " + id + " GLOB 'person:director/*' THEN 'letterboxd_person' END",
+    value: "CASE WHEN " + id + " GLOB 'person:tmdb_actor/*' THEN substr(" + id + ",19) WHEN " + id + " GLOB 'person:tmdb_director/*' THEN substr(" + id + ",22) WHEN " + id + " GLOB 'person:actor/*' THEN substr(" + id + ",14) WHEN " + id + " GLOB 'person:director/*' THEN substr(" + id + ",17) END"
+  };
+};
+
 // scope: {column: 'person_id' | 'record_id', values: [...]} selects the decided records; outsideSql excludes them from the neighbours (it names the column `person_id` unqualified).
 async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots}) {
   const decided = scope.column + ' IN (' + marks(scope.values) + ')';
-  const keys = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', scope.values);
+  const explicit = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', scope.values);
+  // ADR 0242: the native key of every decided STORED record is evidence whether or not an explicit row exists, so it joins the candidate keys, and the records whose own id carries a candidate native key are holders too (indexed primary-key lookups).
+  const decidedRecords = await many(db, 'SELECT record_id FROM person_record WHERE ' + decided + ' ORDER BY record_id', scope.values);
+  const keySet = new Map(explicit.map(row => [row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value}]));
+  for (const row of decidedRecords) {
+    const key = nativeKeyOf(row.record_id);
+    if (key) keySet.set(key.scheme + '\n' + key.value, key);
+  }
+  const keys = [...keySet.values()].sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   const slots = withSlots ? await many(db, 'SELECT DISTINCT film_id,role FROM film_person_credit_record WHERE ' + decided + ' ORDER BY film_id,role', scope.values) : [];
   if (keys.length > KEY_ROWS_CAP || slots.length > PAIR_ROWS_CAP) throw failed('film_person_bounded');
   const keyList = JSON.stringify(keys.map(row => [row.scheme, row.value]));
   const slotList = JSON.stringify(slots.map(row => [row.film_id, row.role]));
   const keyHolders = keys.length ? await many(db, 'SELECT DISTINCT e.scheme,e.value,e.record_id,e.person_id FROM ' + KEY_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'e.person_id') + ' ORDER BY e.scheme,e.value,e.record_id', [keyList, ...outsideParams]) : [];
   const slotHolders = slots.length ? await many(db, 'SELECT DISTINCT c.film_id,c.role,c.record_id,c.person_id FROM ' + SLOT_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'c.person_id') + ' ORDER BY c.film_id,c.role,c.record_id', [slotList, ...outsideParams]) : [];
-  const recordIds = sortedUnique([...keyHolders.map(row => row.record_id), ...slotHolders.map(row => row.record_id)]);
-  const personIds = sortedUnique([...keyHolders.map(row => row.person_id), ...slotHolders.map(row => row.person_id)]);
+  const nativeCandidates = sortedUnique(keys.flatMap(row => nativeRecordIds(row.scheme, row.value)));
+  const nativeList = JSON.stringify(nativeCandidates);
+  const nativeHolders = nativeCandidates.length ? await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ' ORDER BY record_id', [nativeList, ...outsideParams]) : [];
+  const recordIds = sortedUnique([...keyHolders.map(row => row.record_id), ...slotHolders.map(row => row.record_id), ...nativeHolders.map(row => row.record_id)]);
+  const personIds = sortedUnique([...keyHolders.map(row => row.person_id), ...slotHolders.map(row => row.person_id), ...nativeHolders.map(row => row.person_id)]);
   if (recordIds.length > NEIGHBOR_RECORDS_CAP || personIds.length > NEIGHBOR_PERSONS_CAP) throw failed('film_person_bounded');
   // The revisions come AFTER the holders and BEFORE the evidence they fence.
   const revisions = [];
@@ -209,7 +231,8 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
     for (const row of slotHolders) credits.push({filmId: row.film_id, personId: row.record_id, role: row.role});
   }
   return {
-    persons, externalIds, credits, revisions, personIds, keyList, slotList,
+    persons, externalIds, credits, revisions, personIds, keyList, slotList, nativeList,
+    nativeTuples: JSON.stringify(nativeHolders.map(row => [row.record_id, row.person_id])), nativeCount: nativeHolders.length,
     keyTuples: JSON.stringify(keyHolders.map(row => [row.scheme, row.value, row.record_id, row.person_id])), keyCount: keyHolders.length,
     slotTuples: JSON.stringify(slotHolders.map(row => [row.film_id, row.role, row.record_id, row.person_id])), slotCount: slotHolders.length,
   };
@@ -223,6 +246,11 @@ const outsideFence = (outsideSql, outsideParams, nb) => {
     out.push(assertion('(SELECT COUNT(*) FROM (SELECT DISTINCT e.scheme,e.value,e.record_id,e.person_id FROM ' + KEY_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'e.person_id') + '))=? AND '
       + "(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.scheme=json_extract(x.value,'$[0]') AND e.value=json_extract(x.value,'$[1]') AND e.record_id=json_extract(x.value,'$[2]') AND e.person_id=json_extract(x.value,'$[3]')))=?",
       [nb.keyList, ...outsideParams, nb.keyCount, nb.keyTuples, nb.keyCount]));
+  }
+  if (JSON.parse(nb.nativeList).length) {
+    out.push(assertion('(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ')=? AND '
+      + "(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=json_extract(x.value,'$[0]') AND r.person_id=json_extract(x.value,'$[1]')))=?",
+      [nb.nativeList, ...outsideParams, nb.nativeCount, nb.nativeTuples, nb.nativeCount]));
   }
   if (JSON.parse(nb.slotList).length) {
     out.push(assertion('(SELECT COUNT(*) FROM (SELECT DISTINCT c.film_id,c.role,c.record_id,c.person_id FROM ' + SLOT_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'c.person_id') + '))=? AND '
@@ -283,12 +311,12 @@ export async function mergePersons(env, input) {
   const plan = planMerge({persons: facts});
   if (!plan.ok) throw failed(plan.reason === 'bounded' ? 'film_person_bounded' : 'film_person_invalid');
   const survivor = plan.survivor;
-  // THE IDENTITY DECISION: the single resolver over the stored evidence of exactly these Persons (implied keys are not evidence) together with the other holders of every key they hold and every
+  // THE IDENTITY DECISION: the single resolver over the stored evidence of exactly these Persons (the native key of each stored record is always evidence) together with the other holders of every key they hold and every
   // candidate credit they share (the neighbourhood is derived from the candidate evidence, not from accepted links); the set must come out as exactly one human.
   const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
   const recordIds = facts.flatMap(item => item.recordIds);
   const setRecords = new Set(recordIds);
-  const resolve = nb => canonicalPersons({persons: [...identity.persons, ...(nb ? nb.persons : [])], externalIds: [...identity.externalIds, ...(nb ? nb.externalIds : [])], credits: [...identity.credits, ...(nb ? nb.credits : [])], films: identity.films, decisions: [], impliedKeys: false});
+  const resolve = nb => canonicalPersons({persons: [...identity.persons, ...(nb ? nb.persons : [])], externalIds: [...identity.externalIds, ...(nb ? nb.externalIds : [])], credits: [...identity.credits, ...(nb ? nb.credits : [])], films: identity.films, decisions: []});
   const humanOf = model => {
     const humans = new Set(recordIds.map(id => model.humanOf[id] ?? null));
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
@@ -306,8 +334,9 @@ export async function mergePersons(env, input) {
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
   statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
-  // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch. A disagreement between bridge values of one native human is provenance, not a second identity.
-  statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record_external_id a JOIN person_record_external_id b ON a.scheme=b.scheme AND a.value<>b.value WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + ') AND a.trusted=1 AND a.conflicting=0 AND b.trusted=1 AND b.conflicting=0 AND ' + nativeSql('a') + ' AND ' + nativeSql('b') + ')', [...ids, ...ids]));
+  // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).
+  const na = nativeOf('a'), nb2 = nativeOf('b');
+  statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
   statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id IN (' + marks(ids) + '))=?', [...ids, recordIds.length]));
   for (const part of chunks(moving, ASSERT_BINDS)) statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE (record_id||char(10)||person_id) IN (' + marks(part) + '))=?', [...part.map(item => item.recordId + '\n' + item.from), part.length]));
   statements.push(['INSERT INTO person_merge (merge_id,parent_merge_id,kind,survivor_person_id,basis,evidence_digest,at) VALUES (?,?,?,?,?,?,?)', [mergeId, parent, 'merge', survivor, basis, digest, at]]);

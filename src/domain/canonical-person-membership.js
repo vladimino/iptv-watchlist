@@ -116,16 +116,15 @@ export function planSplit(input) {
   if (issues.length) return {ok: false, reason: 'native_key_not_closed', groups: [], issues};
   const own = new Set(leaving);
   // The leaving records are regrouped by the single resolver over their COMPLETE current evidence: key rows, credits on verified Films (co_credit) and the neighbour records
-  // outside the split that share a key or a candidate credited Film and role with them. Implied keys are never evidence here; a rejected (`conflicting`) bridge row links nothing.
+  // outside the split that share a key or a candidate credited Film and role with them. The native key of every record is evidence; a rejected (`conflicting`) bridge row links nothing.
   const neighborIds = new Set((input.neighborPersons || []).map(person => person.id));
   const model = canonicalPersons({
     persons: [...(input.persons || []).filter(person => own.has(person.id)), ...leaving.filter(id => !(input.persons || []).some(person => person.id === id)).map(id => ({id, original: null, aliases: [], localization: null})), ...(input.neighborPersons || [])],
-    // The native key of a separated record is its identity (a function of its id), so it is always evidence here, with or without a stored row; a neighbour's implied key is not.
+    // The native key of a separated record is its identity (a function of its id), so it is always evidence here, with or without a stored row, as is a neighbour's.
     externalIds: [...(input.externalIds || []).filter(row => own.has(row.recordId)), ...leaving.flatMap(recordId => { const key = nativeKey(recordId); return key ? [{recordId, scheme: key.scheme, value: key.value, trusted: true, obtained: 'credit'}] : []; }), ...(input.neighborExternalIds || [])],
     credits: [...(input.credits || []).filter(credit => own.has(credit.personId)), ...(input.neighborCredits || [])],
     films: input.films || [],
-    decisions: [],
-    impliedKeys: false
+    decisions: []
   });
   for (const human of model.humans) {
     const members = human.memberIds || [];
