@@ -176,7 +176,7 @@ if(section('3')){
  assert.deepEqual(credits(file),[{person_id:PID(9),role:'actor',ordinal:0},{person_id:PID(3),role:'actor',ordinal:1},{person_id:PID(1),role:'actor',ordinal:2},{person_id:PID(2),role:'director',ordinal:0}]);
  assert.deepEqual(rows(file,"SELECT contract_version,canonical_identity,original_title,updated_at FROM film WHERE id='"+FID(1)+"'"),[{contract_version:2,canonical_identity:'ident1',original_title:'Kept Title',updated_at:T}],'identity, title and contract version are kept; the unit write clock moves updated_at');
  assert.equal(filmRow(FID(5)),before[5],'an unrelated Film is untouched');
- assert.equal(revision(file,'film',FID(1)),1);assert.equal(revision(file,'person',PID(1)),1);
+ assert.equal(revision(file,'film',FID(1)),1);assert.equal(revision(file,'person',PID(1)),2,'the person_state write and the credit shadow each revise the holder');
  assert.deepEqual(rows(file,"SELECT dimension,status,value FROM person_dimension WHERE person_id='"+PID(1)+"' ORDER BY dimension"),[{dimension:'identity',status:'resolved',value:null},{dimension:'localization',status:'provisional',value:'A'}]);
  // Again, and under a new run with the same facts: every unit is a no-op (absent ones stay absent), no receipt, no batch, identical database.
  const stable=dump(file);

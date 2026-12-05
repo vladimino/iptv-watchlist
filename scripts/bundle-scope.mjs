@@ -77,7 +77,9 @@ export function loadDiscoveryAuthority(run){
  // AIR-631: the merge reads the provenance control row, so the provenance module (and the pure planner whose anchor digest it shares) is scoped in front of the mutations, as build.mjs does.
  if(run('typeof CatalogEnrichmentPlan')==='undefined')run(scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'));
  run(scopedImports('src/film-metadata-provenance.js','FilmMetadataProvenance','const {failed,many,one}=FilmPersonAuthority;\nconst {computeAnchors,anchorSetGuard,canonicalJson}=CatalogEnrichmentPlan;'));
- run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;'));
+ run(scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one}=FilmPersonAuthority;'));
+ run(scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,one}=FilmPersonAuthority;\nconst {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey}=PersonKeys;'));
+ run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,readShadowPlan}=PersonShadow;'));
  run(scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'));
  run(scopedIdentityEvidence());
  run(scopedDiscoveryAuthority());

@@ -2,6 +2,7 @@
 // No I/O and no D1 here. Merge and split change MEMBERSHIP, never data: every function below only decides which record belongs to which Person
 // and what happens to Person-level facts whose scope is a set of records. Nothing imports this module at runtime until a later card wires a writer.
 import {canonicalPersons, nativeKey} from './canonical-person.js';
+import {stableJson} from '../canonical-person-key.js';
 
 export const MEMBERSHIP_VERSION = 1;
 // The caps are the arithmetic of one D1 batch, not product limits (decision of AIR-753): a batch carries at most MUTATION_STATEMENT_CAP (60) statements and a statement at most 100 bound
@@ -21,11 +22,7 @@ const text = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 const sorted = values => [...new Set(values)].sort(text);
 
 // Sorted keys, so two descriptions of one decision are one digest input.
-export function stableJson(value) {
-  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
-  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}';
-  return JSON.stringify(value ?? null);
-}
+export {stableJson};
 
 export async function evidenceDigest(value) {
   const bytes = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(stableJson(value))));

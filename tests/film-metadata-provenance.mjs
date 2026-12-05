@@ -18,6 +18,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm,mergeFilms,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+import {SHADOW_STATEMENT_ALLOWANCE} from '../src/canonical-person-shadow.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from '../src/canonical-film-writers.js';
 import {filmFactsOf} from '../src/canonical-producer-workflow.js';
 import {sha256Hex,valueDigest} from '../src/film-metadata-provenance.js';
@@ -564,7 +565,7 @@ const signals=file=>rows(file,"SELECT kind,subject,part FROM enrichment_signal W
   await declare(w.env,all(1999));await declare(w.env,all(1998),{id:B});
   const probe=batchSize(w.env);
   const done=await mergeFilms(probe.env,{...(await mergeInput(w)),resolve:{metadata:'retired'}});
-  assert.equal(done.merged,true);assert.ok(probe.seen.size<=MUTATION_STATEMENT_CAP,'the merge batch of six differing fields is '+probe.seen.size+' statements (cap '+MUTATION_STATEMENT_CAP+')');
+  assert.equal(done.merged,true);assert.ok(probe.seen.size<=MUTATION_STATEMENT_CAP+SHADOW_STATEMENT_ALLOWANCE,'the merge batch of six differing fields is '+probe.seen.size+' statements (cap '+MUTATION_STATEMENT_CAP+' plus the Person shadow allowance '+SHADOW_STATEMENT_ALLOWANCE+')');
   console.log('measured: merge of six differing fields = '+probe.seen.size+' statements');
  }
  void merged;

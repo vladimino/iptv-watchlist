@@ -402,3 +402,7 @@ The target keeps the Producer's actual targets (listed Watchlist ids); unresolve
 ## Predictions ownership by `film.id` (accepted design, not delivered, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), Accepted)
 
 Current: predictions are keyed by a legacy storage key and read through Ratings coverage; model input comes from the EPG programme copy or admission payload. Accepted target (not delivered): one current prediction per `film.id`, model input read from canonical metadata and credits, no Ratings or EPG dependency for a prediction read or write, historical holders reconciled into lineage evidence. This is the accepted target, not a live runtime claim; the [current prediction diagrams](prediction-pipeline.md) describe the current behavior until the delivery cards change it.
+
+### S4: identity-first writers and the causal shadow (AIR-755, dormant)
+
+The fenced writers `mutatePerson`, `mutateFilm` (credits) and `mergeFilms` append the Person shadow (record, trusted key evidence, aliases, credits, native-first claims) to their own batch, derived from the legacy write, with the schema verdict and the authority generation proven in the batch. Legacy stays authority before O3; an absent schema leaves the legacy write unchanged. Details, errors, the statement allowance and the O3 rollback boundary: [canonical Person reference](../reference/domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755). No production activation is part of S4.
