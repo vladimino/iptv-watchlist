@@ -7,6 +7,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm, mutatePerson, mergeFilms, MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {SHADOW_STATEMENT_ALLOWANCE} from '../src/canonical-person-shadow.js';
+import {recordPersonState} from '../src/canonical-person-state.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
 const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood';
@@ -124,6 +125,61 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND record_id='${LA}'`), 1, 'the survivor adopted the retired Film credit');
 }
 
+// ---- 5b. credit lifecycle: origin-aware retraction, same-batch remove + upsert, lossless Film merge (AIR-755 review P1 #2) ----
+{
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA)]});
+  const F1 = 'film:tmdb:1', F2 = 'film:tmdb:2';
+  exec(file, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('${F2}',1,NULL,'${AT}');`);
+  const credit = (film, extra = {}) => mutateFilm(envOf(file), {id: film, expectedRevision: rev(file, 'film', film), at: AT, film: {contractVersion: 1, canonicalIdentity: film === F1 ? 'tmdb:1' : null, originalTitle: 'F', externalIds: [], aliases: []}, ...extra});
+  await credit(F1, {credits: {upsert: [{personId: TA, role: 'actor', ordinal: 7}]}});
+  assert.deepEqual(sql(file, `SELECT source,source_ordinal,character FROM film_person_credit_record WHERE film_id='${F1}'`), [{source: 'legacy', source_ordinal: 7, character: null}], 'the legacy origin and its display ordinal are recorded as such, with the character unknown');
+  // Remove and upsert of the same pair in ONE call: the legacy credit and its mirror both survive.
+  await credit(F1, {credits: {remove: [{personId: TA, role: 'actor'}], upsert: [{personId: TA, role: 'actor', ordinal: 3}]}});
+  assert.equal(one(file, `SELECT ordinal FROM film_person_credit WHERE film_id='${F1}'`), 3);
+  assert.deepEqual(sql(file, `SELECT source,source_ordinal FROM film_person_credit_record WHERE film_id='${F1}'`), [{source: 'legacy', source_ordinal: 3}], 'remove + upsert in one call leaves the credit mirrored');
+  // Two characters of one record and role from a named source are two contributions, and a legacy removal retracts only the legacy origin.
+  exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${F1}','${TA}','${TA}','actor','tmdb',0,'Alpha','a','${AT}'),('${F1}','${TA}','${TA}','actor','tmdb',4,'Beta','b','${AT}');`);
+  await credit(F1, {credits: {remove: [{personId: TA, role: 'actor'}]}});
+  assert.deepEqual(sql(file, `SELECT source,source_ordinal,character FROM film_person_credit_record WHERE film_id='${F1}' ORDER BY source_ordinal`), [{source: 'tmdb', source_ordinal: 0, character: 'Alpha'}, {source: 'tmdb', source_ordinal: 4, character: 'Beta'}], 'a legacy removal never deletes another source contribution');
+  // Merge: the retired Film holds Beta at ordinal 4 and a legacy row; the survivor holds Alpha at 0. Nothing is lost, no source ordinal is rewritten.
+  await credit(F2, {credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${F2}','${TA}','${TA}','actor','tmdb',9,'Gamma','g','${AT}'),('${F2}','${TA}','${TA}','actor','tmdb',0,'Alpha','a','${AT}');`);
+  await mergeFilms(envOf(file), {from: F2, to: F1, expected: {from: rev(file, 'film', F2), to: rev(file, 'film', F1)}, at: AT, evidence: {verified: true}});
+  assert.deepEqual(sql(file, `SELECT source,source_ordinal,character FROM film_person_credit_record WHERE film_id='${F1}' AND source='tmdb' ORDER BY source_ordinal`), [{source: 'tmdb', source_ordinal: 0, character: 'Alpha'}, {source: 'tmdb', source_ordinal: 4, character: 'Beta'}, {source: 'tmdb', source_ordinal: 9, character: 'Gamma'}], 'every named-source contribution survives with its original ordinal; the identical one is not duplicated');
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F2}'`), 0);
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit WHERE film_id='${F1}' AND person_id='${TA}'`), 1, 'the legacy credit of the retired Film was adopted');
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F1}' AND source='legacy'`), 0, 'the legacy origin is not mirrored over a named-source contribution of the same record and role');
+}
+
+// ---- 5c. the existing receipted person_state path mirrors its aliases and revises the CURRENT holder (review P1 #3) ----
+{
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA)]});
+  await writePerson(file, TD, {externalIds: [nativeKey(TD)]});
+  assert.equal(one(file, `SELECT person_id FROM person_record WHERE record_id='${TD}'`), TA, 'the director record joined the actor holder');
+  const holderBefore = () => rev(file, 'person', TA);
+  const loc = {dimension: 'localization', status: 'provisional', updatedAt: AT, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Клинт'}, value: 'Клинт', nextAction: 'keep_provisional'};
+  // A reviewed owner value first; a later provisional value is held and its text becomes a legacy alias (the only path that writes person_alias here).
+  const reviewed = {...loc, status: 'reviewed', source: 'owner', sourceVersion: 'owner', value: 'Клинт Иствуд', provenance: {authority: 'owner', value: 'Клинт Иствуд'}, nextAction: 'keep_reviewed'};
+  await recordPersonState(envOf(file), {id: TD, expectedRevision: rev(file, 'person', TD), at: AT, requestId: 'r-state-0', person: {localization: reviewed}});
+  const before = holderBefore();
+  const out = await recordPersonState(envOf(file), {id: TD, expectedRevision: rev(file, 'person', TD), at: AT, requestId: 'r-state-1', person: {localization: loc}});
+  assert.equal(out.already, false);
+  assert.ok(Number(one(file, `SELECT COUNT(*) FROM person_alias WHERE person_id='${TD}'`)) >= 1, 'the legacy alias exists');
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TD}' AND value='Клинт'`), 1, 'the legacy alias is mirrored on the record in the same batch');
+  assert.equal(one(file, `SELECT person_id FROM person_record_alias WHERE record_id='${TD}' AND value='Клинт'`), TA, 'the mirror names the current holder');
+  assert.ok(rev(file, 'person', TA) > before, 'the holder, not only the source record, is revised, so a stale merge or split proof fails closed');
+  // A migration arriving between the read and the commit rolls the batch back (legacy world).
+  const legacy = legacyWorld();
+  const racing = {done: false};
+  const env = envOf(legacy, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(legacy, 'CREATE TABLE person_record (record_id TEXT PRIMARY KEY);'); } }});
+  await writePerson(legacy, TA, {externalIds: [nativeKey(TA)]});
+  const refused = await code(recordPersonState(env, {id: TA, expectedRevision: rev(legacy, 'person', TA), at: AT, requestId: 'r-state-2', person: {localization: loc}}));
+  assert.ok(refused, 'the absent proof fails the batch once the schema appears');
+  assert.equal(one(legacy, `SELECT COUNT(*) FROM person_alias WHERE person_id='${TA}'`), 0, 'no legacy alias without its shadow');
+}
+
 // ---- 6. the shadow stays within its statement allowance ----
 {
   const file = world();
@@ -131,6 +187,19 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   const env = envOf(file, {onBatch: async statements => { seen.add(statements.length); }});
   await writePerson(file, TA, {externalIds: [nativeKey(TA), ...Array.from({length: 10}, (_, i) => ({scheme: 'imdb_nm', value: 'nm' + i, trusted: true}))], aliases: Array.from({length: 10}, (_, i) => ({kind: 'name', value: 'N' + i}))}, env);
   assert.ok(Math.max(...seen) <= MUTATION_STATEMENT_CAP + SHADOW_STATEMENT_ALLOWANCE, 'the batch stays within the writer cap plus the shadow allowance');
+}
+
+// ---- 6b. the largest input the legacy writer accepts is never refused by the shadow (review P1 #5) ----
+{
+  for (const count of [31, 40, 45]) {
+    const file = world();
+    const seen = [];
+    const env = envOf(file, {onBatch: async statements => { seen.push(statements.length); }});
+    const aliases = Array.from({length: count}, (_, i) => ({kind: 'name', value: 'Name ' + i}));
+    await writePerson(file, TA, {externalIds: [nativeKey(TA), ...Array.from({length: 6}, (_, i) => ({scheme: 'imdb_nm', value: 'nm' + i, trusted: true}))], aliases}, env);
+    assert.equal(one(file, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TA}'`), count, count + ' aliases: all stored');
+    assert.ok(Math.max(...seen) <= MUTATION_STATEMENT_CAP + SHADOW_STATEMENT_ALLOWANCE, count + ' aliases within cap plus allowance (' + Math.max(...seen) + ')');
+  }
 }
 
 console.log('canonical person writers shadow (AIR-755): identity first, same-batch shadow, legacy compatibility, fail-closed gates, credits and merge: ok');

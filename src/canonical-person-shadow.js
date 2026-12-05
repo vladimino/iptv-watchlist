@@ -15,7 +15,8 @@ import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShad
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
 // The shadow adds statements to the writer's own batch (legacy statements are capped at MUTATION_STATEMENT_CAP). The shadow of one writer call is at most this many more; a call that needs more is refused `film_person_bounded` before the database is touched.
-export const SHADOW_STATEMENT_ALLOWANCE=40;
+// Derived, not chosen: the legacy writer accepts at most MUTATION_STATEMENT_CAP (60) statements, so at most 58 evidence rows (one statement each) and 58 aliases (10 per statement, 6 statements); the fixed part (proof, record, fences, claims, bumps, redirect) is at most 14. 58+6+14 = 78, rounded to 80.
+export const SHADOW_STATEMENT_ALLOWANCE=80;
 // Credit persons of one Film write: one D1 statement binds at most 100 values and the id list is bound once per statement.
 export const SHADOW_CREDIT_PERSONS_MAX=80;
 const PERSON_ID=/^person:.+/;
@@ -115,6 +116,16 @@ export async function personShadowStatements(env,sql,plan,{id,person,at}){
  return out;
 }
 
+// The shadow of the Person STATE writer (`recordPersonState`): its localization alias and held-value alias are legacy `person_alias` rows, so the same batch admits the record where needed, mirrors EVERY legacy alias of the Person into the record's shadow aliases
+// (set-based, idempotent, the source from the alias provenance or the record source, never overwriting a stored shadow alias), and revises the current holder, which is not the legacy Person id once the record joined another Person or was merged away.
+export async function stateShadowStatements(env,sql,plan,{id,at}){
+ const out=await personShadowStatements(env,sql,plan,{id,person:{externalIds:[],aliases:[]},at});
+ if(plan.state==='absent')return out;
+ out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
+ if(out.length>SHADOW_STATEMENT_ALLOWANCE)throw failed('film_person_bounded');
+ return out;
+}
+
 // ---- mutateFilm credits and mergeFilms ----
 // Set-based admission of the records of credited Persons: a missing record joins the holder of its native sibling or is its own Person. Two statements, the actor forms first, so a Person credited as actor AND director in one write is admitted once.
 function admitStatements(where,params,at){
@@ -129,8 +140,10 @@ const nativeKeysOf=ids=>{
  for(const id of ids){const key=nativeKeyOf(id);if(key&&validKey(key.scheme,key.value))keys.set(key.scheme+'\u0000'+key.value,[key.scheme,key.value]);}
  return [...keys.values()];
 };
-// A credit row mirrored from its legacy row: the shadow keeps the legacy ordinal and the source of the record, and never rewrites a (film, record, role) a lossless source already stored.
-const mirrorStatement=(filmWhere,idWhere,params,at)=>["INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT l.film_id,l.person_id,r.person_id,l.role,"+sourceSql('l.person_id')+",l.ordinal,NULL,NULL,? FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE "+filmWhere+idWhere+" AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)",[at,...params]];
+// A credit row mirrored from its legacy row. The legacy credit carries no source, character or source value, so the mirror records exactly what is known: source `legacy` (the origin is the legacy authority, NOT a guess from the record id),
+// the legacy display ordinal as the ordinal of that origin, and NULL character and source value (unknown, not empty). It never rewrites a (film, record, role) that any source already stored, so a richer contribution is kept as it is.
+const LEGACY_ORIGIN='legacy';
+const mirrorStatement=(filmWhere,idWhere,params,at)=>["INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT l.film_id,l.person_id,r.person_id,l.role,'"+LEGACY_ORIGIN+"',l.ordinal,NULL,NULL,? FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE "+filmWhere+idWhere+" AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)",[at,...params]];
 
 // The shadow statements of the credit part of one `mutateFilm` call, appended after the legacy credit statements. upsert: [{personId,role}], remove: [{personId,role}].
 export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at}){
@@ -139,15 +152,16 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
  const ids=sortedUnique(upsert.map(item=>item.personId));
  const touched=sortedUnique([...ids,...remove.map(item=>item.personId)]);
  if(ids.length>SHADOW_CREDIT_PERSONS_MAX||touched.length>SHADOW_CREDIT_PERSONS_MAX)throw failed('film_person_bounded');
+ // A legacy removal retracts only the legacy-origin contribution of that (record, role), and runs BEFORE the mirror: a remove and an upsert of the same pair in one call leaves the new legacy credit mirrored. A contribution of another source is not the legacy removal's to delete.
+ if(remove.length){
+  const pairs=sortedUnique(remove.map(item=>item.personId+'\n'+item.role));
+  out.push(["DELETE FROM film_person_credit_record WHERE film_id=? AND source='"+LEGACY_ORIGIN+"' AND (record_id||char(10)||role) IN ("+marks(pairs)+")",[filmId,...pairs]]);
+ }
  if(ids.length){
   const where='p.id IN ('+marks(ids)+')';
   out.push(...admitStatements(where,ids,at));
   out.push(redirectStatement('r.record_id IN ('+marks(ids)+')',ids,at));
   out.push(mirrorStatement('l.film_id=?',' AND l.person_id IN ('+marks(ids)+')',[filmId,...ids],at));
- }
- if(remove.length){
-  const pairs=sortedUnique(remove.map(item=>item.personId+'\n'+item.role));
-  out.push(['DELETE FROM film_person_credit_record WHERE film_id=? AND (record_id||char(10)||role) IN ('+marks(pairs)+')',[filmId,...pairs]]);
  }
  if(touched.length){
   out.push(bumpStatement('r.record_id IN ('+marks(touched)+')',touched,at));
@@ -165,8 +179,8 @@ export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
  const adopt=[
   ...admitStatements(credited,[to],at),
   redirectStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],at),
-  // the lossless credits of the retired Film follow the survivor's own, in their own order (the same rule as the legacy adoption), where the survivor does not credit that record in that role
-  ['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT ?,c.record_id,c.person_id,c.role,c.source,c.source_ordinal+(SELECT COALESCE(MAX(s.source_ordinal),-1)+1 FROM film_person_credit_record s WHERE s.film_id=? AND s.role=c.role),c.character,c.source_value,c.observed_at FROM film_person_credit_record c WHERE c.film_id=? AND NOT EXISTS (SELECT 1 FROM film_person_credit_record s WHERE s.film_id=? AND s.record_id=c.record_id AND s.role=c.role)',[to,to,from,to]],
+  // The contributions of the retired Film that name a source follow it UNCHANGED (film changed; source, source_ordinal, character and source_value kept), where the survivor does not already hold that exact source contribution. The legacy-origin rows are display order, which the legacy adoption re-numbers: they are re-derived below from the merged legacy credits, not copied.
+  ['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT ?,c.record_id,c.person_id,c.role,c.source,c.source_ordinal,c.character,c.source_value,c.observed_at FROM film_person_credit_record c WHERE c.film_id=? AND c.source<>? AND NOT EXISTS (SELECT 1 FROM film_person_credit_record s WHERE s.film_id=? AND s.record_id=c.record_id AND s.role=c.role AND s.source=c.source AND s.source_ordinal=c.source_ordinal)',[to,from,LEGACY_ORIGIN,to]],
   mirrorStatement('l.film_id=?','',[to],at),
   bumpStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?) OR r.record_id IN (SELECT record_id FROM film_person_credit_record WHERE film_id=?)',[to,from],at),
   // the native keys of the records the survivor credits: a record admitted just now gives its key to its holder

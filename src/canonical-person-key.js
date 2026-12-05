@@ -60,10 +60,9 @@ export async function readPersonSchema(env){
   // Exact (type, name) pairs: an unrelated table that reuses the name of a dropped trigger is not that trigger.
   const have=new Set(found.map(row=>row.type+'\u0000'+row.name));
   if(!ALL_PAIRS.every(([type,name])=>have.has(type+'\u0000'+name)))return {verdict:'invalid'};
-  const row=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
-  const version=await one(db,'SELECT version FROM schema_contract WHERE id=1');
-  const fence=await one(db,'SELECT ok FROM canonical_person_cas WHERE id=1');
-  if(!row||!fence||!version||Number(version.version)<PERSON_SCHEMA_VERSION)return {verdict:'invalid'};
+  // One read of the three single-row facts (authority, schema version, fence), so the schema check costs two queries, not four.
+  const row=await one(db,'SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT ok FROM canonical_person_cas WHERE id=1) AS fence');
+  if(!row||row.mode==null||row.fence==null||row.version==null||Number(row.version)<PERSON_SCHEMA_VERSION)return {verdict:'invalid'};
   return {verdict:'ready',mode:row.mode,generation:Number(row.generation)};
  }catch{return {verdict:'unreadable'};}
 }
@@ -155,6 +154,7 @@ export function normalizeShadowRecords(list,at){
 
 // The statements of a shadow write for ONE Person (no fence, no revision bump): admit every record, give each native key to its native holder, write the evidence, aliases and lossless credits of the records and
 // re-derive the claims of every key touched. `bumped` lists the Persons this batch bumps (a claim stores its holder's revision after the batch). The one definition behind writeRecordEvidence and the S4 writers.
+const ALIAS_ROWS_PER_STATEMENT=10;
 export function recordWriteStatements({person,records,at,bumped,assertSql}){
  if(typeof assertSql!=='function')throw failed('film_person_invalid');
  const statements=[];
@@ -174,7 +174,11 @@ export function recordWriteStatements({person,records,at,bumped,assertSql}){
    statements.push(['INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,scheme,value) DO UPDATE SET conflicting=MAX(person_record_external_id.conflicting,excluded.conflicting),trusted=CASE WHEN MAX(person_record_external_id.conflicting,excluded.conflicting)=1 THEN 0 ELSE excluded.trusted END,provenance_json=json_insert(person_record_external_id.provenance_json,\'$.events[#]\',json(?)) WHERE (excluded.conflicting=1 AND NOT '+EVENT_STORED+') OR (excluded.conflicting=0 AND person_record_external_id.conflicting=0 AND person_record_external_id.trusted IS NOT excluded.trusted)',[item.recordId,person,item.scheme,item.value,item.trusted,item.conflicting,item.source,item.obtained,item.observedAt,item.provenance,item.event,item.event]]);
    keys.set(item.scheme+'\u0000'+item.value,[item.scheme,item.value]);
   }
-  for(const item of record.aliases)statements.push(['INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,kind,value,source) DO NOTHING',[item.recordId,person,item.kind,item.value,item.source,item.language,item.type,item.observedAt,item.provenance]]);
+  // Aliases are bulk rows (10 per statement, 90 binds of the 100 D1 allows): the count of statements grows with a tenth of the aliases, so a long cast list never turns accepted input into a bounded refusal.
+  for(let at0=0;at0<record.aliases.length;at0+=ALIAS_ROWS_PER_STATEMENT){
+   const part=record.aliases.slice(at0,at0+ALIAS_ROWS_PER_STATEMENT);
+   statements.push(['INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES '+part.map(()=>'(?,?,?,?,?,?,?,?,?)').join(',')+' ON CONFLICT(record_id,kind,value,source) DO NOTHING',part.flatMap(item=>[item.recordId,person,item.kind,item.value,item.source,item.language,item.type,item.observedAt,item.provenance])]);
+  }
   for(const item of record.credits)statements.push(['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,record_id,role,source,source_ordinal) DO UPDATE SET character=COALESCE(film_person_credit_record.character,excluded.character),source_value=COALESCE(film_person_credit_record.source_value,excluded.source_value) WHERE (film_person_credit_record.character IS NULL AND excluded.character IS NOT NULL) OR (film_person_credit_record.source_value IS NULL AND excluded.source_value IS NOT NULL)',[item.filmId,item.recordId,person,item.role,item.source,item.sourceOrdinal,item.character,item.sourceValue,item.observedAt]]);
  }
  // Native keys of the admitted records are re-derived too, with or without an explicit evidence row of the record (ADR 0242: native identity is a function of the record id).

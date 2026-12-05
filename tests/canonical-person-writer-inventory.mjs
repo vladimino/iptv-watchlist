@@ -8,10 +8,9 @@ const TABLES = ['person', 'person_external_id', 'person_alias', 'film_person_cre
 const WRITE = new RegExp('(INSERT INTO|UPDATE|DELETE FROM|REPLACE INTO)\\s+(' + TABLES.join('|') + ')\\b', 'g');
 // class -> files. `shadowed` writers append the Person shadow to their own batch; the others have a stated reason not to.
 const CLASSES = {
-  shadowed: ['src/canonical-mutations.js'],
+  shadowed: ['src/canonical-mutations.js', 'src/canonical-person-state.js'],
   'offline importer and projector (D1 import under the held or prepared marker; not in the Worker bundle, no standing runtime writer)': ['src/canonical-repository.js'],
   'S2 membership writer (splits mint a legacy Person for a new holder; ADR 0236 decision 7)': ['src/canonical-person-membership.js'],
-  'S5 localization writer (aliases of a localized name; ADR 0236 decision 9)': ['src/canonical-person-state.js'],
   'operator script (offline or owner-run; guarded when the person schema exists)': ['scripts/tmdb-watchlist-credits.mjs', 'scripts/local-d1.mjs', 'scripts/epg-producer-m2b-synthetic.mjs'],
 };
 const known = new Map(Object.entries(CLASSES).flatMap(([name, files]) => files.map(file => [file, name])));
@@ -32,6 +31,8 @@ for (const file of known.keys()) assert.ok(found.has(file), file + ' is classifi
 // The shadowed class must really carry the hook for each of its three writers, and the Worker bundle must reach it.
 const mutations = fs.readFileSync('src/canonical-mutations.js', 'utf8');
 for (const hook of ['personShadowStatements(', 'creditShadowStatements(', 'mergeFilmShadowStatements(']) assert.ok(mutations.includes(hook), hook + ' is not called by its writer');
+// The receipted person_state writer carries its own alias mirror and holder revision (review P1 #3).
+assert.ok(fs.readFileSync('src/canonical-person-state.js', 'utf8').includes('stateShadowStatements('), 'recordPersonState must append the state shadow');
 // The operator script that can still write credits refuses to run its apply while the person schema exists (it has no shadow).
 const script = fs.readFileSync('scripts/tmdb-watchlist-credits.mjs', 'utf8');
 assert.ok(/canonical_person_schema/.test(script), 'tmdb-watchlist-credits --apply must fail closed once the person schema exists');
