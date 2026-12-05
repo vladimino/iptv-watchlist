@@ -64,15 +64,18 @@ for(const memory of ['fresh','same']){
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const claimRevision=()=>Number(JSON.parse(JSON.stringify(steps.cache.get('claim')?.chain?.revision??0)));
  const steps=cachedSteps();
- world.failBatch=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
+ // The instance DIES at its hand-off write (ADR 0238 2.4: a thrown error now takes the stop-with-readback table, so a killed instance is modelled as a database that stays unreachable:
+ // no stop and no readback are possible and the instance ends quietly, `dormant`; the platform then replays the step).
+ world.dieOn=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
  let first;
  if(memory==='fresh'){
-  await assert.rejects(()=>runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false}),error=>error?.code==='producer_transport');
-  assert.equal(steps.cache.has('work'),false,'the failed work step is not cached');
+  const quiet=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false});
+  assert.deepEqual(quiet,{state:'dormant',code:'producer_stop_unverified'},'the dead instance ends quietly, writing nothing');
+  steps.cache.delete('work');world.dead=false;
  }else{
-  // The runtime retries the failed step once in the same execution (same closure, same meter).
+  // The runtime replays the step once in the same execution (same closure, same meter).
   let retried=false;
-  const retrying={cache:steps.cache,do:async(name,fn)=>{try{return await steps.do(name,fn);}catch(error){if(name!=='work'||retried)throw error;retried=true;return steps.do(name,fn);}}};
+  const retrying={cache:steps.cache,do:async(name,fn)=>{const value=await steps.do(name,fn);if(name!=='work'||retried||value?.state!=='dormant')return value;retried=true;steps.cache.delete('work');world.dead=false;return steps.do(name,fn);}};
   first=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},retrying,{hold:false});
   assert.equal(retried,true);
   assert.deepEqual(first,{state:'stopped',code:'producer_work_replayed'});
