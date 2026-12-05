@@ -1,0 +1,288 @@
+// AIR-791 / ADR 0240 follow-up 4: reference and mutation compatibility (src/event-reference-d1.js) on the REAL migrations 0001..0059 and the REAL
+// shared publisher (src/event-record-store.js), offline scratch sqlite only. The env has NO R2 bucket: any R2 access would throw. Nothing here
+// touches production, a route or a legacy path.
+import assert from 'node:assert/strict';
+import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Store from '../src/event-record-store.js';
+import * as Ref from '../src/event-reference-d1.js';
+
+const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
+const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
+const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
+const world=()=>{const file=migrated();const seen=[];const env={DB:d1Standin(file,{onQuery:text=>{seen.push(text);},onBatch:statements=>{seen.push(...statements.map(item=>item.text));}})};return {file,env,seen};};
+const reverse13=ms=>String(9999999999999-ms).padStart(13,'0');
+const itemsKey=(at,id)=>'events/items/'+reverse13(Date.parse(at))+'-'+id+'.json';
+const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
+const AT='2026-12-05T10:00:00.000Z';
+const removedFilm=(ord,id,extra={})=>({role:'removed',ord,sourceKind:'letterboxd',sourceRef:id,title:'Фильм '+id,year:1999,...extra});
+const watchlist=(over={})=>({id:'wl-1',type:'watchlist',occurredAt:AT,details:{total:10,baseline:false},refs:[{role:'added',ord:0,sourceKind:'letterboxd',sourceRef:'new1',title:'Новый',year:2020},removedFilm(0,'a1'),removedFilm(1,'b2'),removedFilm(2,'c3')],...over});
+// An ARCHIVE row as the future import tool will write it: a real admission digest, the legacy `at` as both times, the sort key of the legacy order, the alias key.
+const archive=async (file,input,{alias=true}={})=>{
+ const gen=await Store.admissionDigest(input),ms=Date.parse(input.occurredAt),key=reverse13(ms)+'1'+input.id,refs=input.refs||[];
+ exec(file,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count)
+  VALUES ((SELECT coalesce(max(seq),0)+1 FROM event_record),${q(input.id)},${q(input.type)},'archive',0,${q(input.occurredAt)},${q(input.occurredAt)},${q(key)},${q(gen)},0,${q(gen)},NULL,${q(JSON.stringify(input.details))},${refs.length},0);`
+  +refs.map(ref=>`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by) VALUES (${q(input.id)},${q(gen)},${q(ref.role)},${ref.ord},${q(ref.sourceKind)},${q(ref.sourceRef)},${q(ref.title)},${ref.year??'NULL'},${q(ref.tmdb)},${ref.rating??'NULL'},NULL,${q(ref.ratingObservedAt)},NULL);`).join('\n')
+  +(alias?`\nINSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (${q(itemsKey(input.occurredAt,input.id))},${q(input.id)},'etag-1','${input.occurredAt}');`:''));
+ return gen;
+};
+const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text));
+
+// ---- reference grammar: both historical key families, the 160-character legacy bound ---------------------------------------------
+{
+ const id160='i'.repeat(160),id120='p'.repeat(120);
+ assert.deepEqual(Ref.parseEventRef(itemsKey(AT,'wl-1')),{family:'items',id:'wl-1',occurredAt:AT,legacyKey:itemsKey(AT,'wl-1')});
+ assert.equal(Ref.parseEventRef(itemsKey(AT,id160)).id,id160,'the legacy reference parser accepts an id of 160 characters');
+ assert.equal(Ref.parseEventRef(itemsKey(AT,id160+'x')),null,'161 characters is outside even the legacy grammar');
+ assert.equal(Ref.parseEventRef('events/pub/'+id120+'.json').family,'pub');
+ assert.equal(Ref.parseEventRef('events/pub/'+id120+'x.json'),null,'a live identity is at most 120 characters');
+ assert.equal(Ref.parseEventRef('events/pub/a.b:c-d.json').id,'a.b:c-d','the pub family keeps its dotted grammar');
+ for(const bad of ['','events/items/123-x.json','events/items/9999999999999-x.json'.replace('9999999999999','abcdefghijklm'),'events/other/x.json','events/items/'+reverse13(1)+'-a b.json',itemsKey(AT,'x')+'.bak',null,undefined,42])
+  assert.equal(Ref.parseEventRef(bad),null,'invalid '+String(bad));
+ assert.equal(Ref.parseEventRef('events/items/9999999999999-x.json').occurredAt,'1970-01-01T00:00:00.000Z','the reverse prefix decodes at the epoch edge');
+}
+
+// ---- resolution: pending alias, registered alias, direct id, derived, ambiguous, unavailable ------------------------------------
+{
+ const {env,file,seen}=world();
+ const key=itemsKey(AT,'wl-1'),pubKey='events/pub/wl-1.json';
+ // 1. A reference issued BEFORE any object or manifest row exists: pending, with the deterministic alias.
+ const before=await Ref.resolveEventRef(env,key);
+ assert.equal(before.status,'pending');assert.equal(before.id,'wl-1');assert.equal(before.alias,key);assert.equal(before.occurredAt,AT);
+ assert.equal((await Ref.resolveEventRef(env,pubKey)).status,'pending');
+ // 2. The first D1 publication registers that very key as the alias in its own batch: the reference now resolves, never stranded.
+ await Store.publishEvent(env,watchlist());
+ const after=await Ref.resolveEventRef(env,key);
+ assert.deepEqual([after.status,after.via,after.id,after.type,after.origin],['resolved','legacy_key','wl-1','watchlist','live']);
+ const direct=await Ref.resolveEventRef(env,pubKey);
+ assert.deepEqual([direct.status,direct.via,direct.id],['resolved','id','wl-1'],'an events/pub/ key names the stable id directly');
+ // 3. Resolution reads only: the statements it sent were all SELECTs, nothing was written, repaired or created.
+ const rows=['event_record','event_ref','event_legacy_key','event_source'].map(table=>count(file,table));
+ seen.length=0;
+ await Ref.resolveEventRefs(env,[key,pubKey,itemsKey(AT,'nobody'),'not a key']);
+ assert.ok(readonlyStatements(seen),'every statement of a resolution is a SELECT');
+ assert.deepEqual(['event_record','event_ref','event_legacy_key','event_source'].map(table=>count(file,table)),rows);
+ // 4. Mixed batch: order preserved, one answer per key, invalid keys answered without a read.
+ const mixed=await Ref.resolveEventRefs(env,[key,'garbage',itemsKey(AT,'nobody'),key]);
+ assert.deepEqual(mixed.map(item=>item.status),['resolved','invalid','pending','resolved']);
+ // 5. An Event published WITHOUT an alias resolves by its derived key only; the same id at another time is ambiguous, not guessed.
+ await Store.publishEvent(env,watchlist({id:'wl-2',occurredAt:'2026-12-04T09:00:00.000Z'}),{registerLegacyKey:false});
+ assert.equal((await Ref.resolveEventRef(env,itemsKey('2026-12-04T09:00:00.000Z','wl-2'))).via,'derived');
+ const other=await Ref.resolveEventRef(env,itemsKey('2026-12-04T09:00:01.000Z','wl-2'));
+ assert.deepEqual([other.status,other.reason],['ambiguous','occurred_at']);
+ // 6. An alias that names ANOTHER id than the key embeds is ambiguous (corrupt or conflicting), never resolved by guess.
+ exec(file,`INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (${q(itemsKey(AT,'ghost-id'))},'wl-1',NULL,NULL);`);
+ const mismatch=await Ref.resolveEventRef(env,itemsKey(AT,'ghost-id'));
+ assert.deepEqual([mismatch.status,mismatch.reason],['ambiguous','alias_identity']);
+ // 7. More than one alias key for one id (the legacy store can hold several): each resolves to the same Event.
+ exec(file,`INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (${q(itemsKey('2026-12-05T10:00:05.000Z','wl-1'))},'wl-1','e2',NULL);`);
+ assert.equal((await Ref.resolveEventRef(env,itemsKey('2026-12-05T10:00:05.000Z','wl-1'))).id,'wl-1');
+ // 8. Fail-closed: an absent, partial or unreadable schema is the explicit degraded error, NEVER `pending`.
+ assert.equal(await code(Ref.resolveEventRef({DB:d1Standin(migrated(58))},key)),'event_record_unavailable');
+ const partial=migrated();exec(partial,'DROP TRIGGER event_ref_no_delete;');
+ assert.equal(await code(Ref.resolveEventRef({DB:d1Standin(partial)},key)),'event_record_unavailable');
+ assert.equal(await code(Ref.resolveEventRef({},key)),'event_record_unavailable');
+ assert.equal(await code(Ref.resolveEventRef({DB:{prepare(){throw new Error('x');},batch:async()=>{throw new Error('x');}}},key)),'event_record_unavailable');
+ assert.deepEqual((await Ref.resolveEventRefs({DB:d1Standin(migrated(58))},['garbage']))[0],{eventKey:'garbage',status:'invalid'},'an invalid key needs no database');
+ // 9. More keys than one batch: chunked, every answer present and in order.
+ const many=[];for(let i=0;i<60;i++)many.push(itemsKey(AT,'n'+i));
+ const answers=await Ref.resolveEventRefs(env,many);
+ assert.equal(answers.length,60);assert.ok(answers.every((item,i)=>item.id==='n'+i&&item.status==='pending'));
+}
+
+// ---- an ARCHIVE identity of 121 to 160 characters: resolved, replayed and mutated through the shared publisher --------------------
+{
+ const {env,file}=world();
+ const id150='A'.repeat(150),at='2025-03-04T05:06:07.000Z';
+ const input={id:id150,type:'watchlist',occurredAt:at,details:{total:5,baseline:false},refs:[removedFilm(0,'zz9'),removedFilm(1,'yy8')],sources:[]};
+ const gen=await archive(file,input);
+ const key=itemsKey(at,id150);
+ const ref=await Ref.resolveEventRef(env,key);
+ assert.deepEqual([ref.status,ref.via,ref.id.length,ref.origin],['resolved','legacy_key',150,'archive']);
+ assert.equal(await code(Store.publishEvent(env,{...input,id:'L'.repeat(121)})),'event_invalid_id','a LIVE first publication stays within 120 characters');
+ assert.equal(await code(Store.planEventInsert(env,{...input,id:'L'.repeat(121)})),'event_invalid_id');
+ assert.equal(await code(Store.publishEvent(env,{...input,id:'L'.repeat(161)})),'event_invalid_id');
+ // The lost acknowledgement: the original body of the imported identity replays (nothing written), also with a witness acknowledged on that no-op.
+ exec(file,'CREATE TABLE pending_ack (k TEXT PRIMARY KEY, delivered INTEGER NOT NULL); INSERT INTO pending_ack VALUES (\'k1\',1);');
+ const ack=await Store.publishEvent(env,input,{witness:[{statement:env.DB.prepare("UPDATE pending_ack SET delivered=1 WHERE k='k1'").bind(),changes:1}]});
+ assert.equal(ack.outcome,'replayed');assert.equal(ack.gen,gen);assert.equal(count(file,'event_record'),1);
+ // A rating reaches the archive identity by the rev CAS: no new row, no new seq, the legacy time and the alias are unchanged.
+ const settled=await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'zz9',rating:4.5,observedAt:'2026-12-06T00:00:00.000Z'});
+ assert.deepEqual([settled.issue,settled.outcome],[null,'mutated']);
+ const row=sql(file,`SELECT seq,rev,gen,rev_digest,occurred_at,published_at,origin FROM event_record WHERE id=${q(id150)}`)[0];
+ assert.deepEqual([Number(row.seq),Number(row.rev),row.gen,row.origin,row.occurred_at,row.published_at],[1,1,gen,'archive',at,at]);
+ assert.notEqual(row.rev_digest,gen);
+ assert.equal(count(file,'event_legacy_key'),1);
+ // The original body still replays after the revision (also the stale outcome of an older replay).
+ assert.equal((await Store.publishEvent(env,input)).outcome,'replayed');
+ // A flush that carries the value but not the metadata it was stamped with is a stale outcome: settled, nothing changes.
+ const stale=await Store.publishEvent(env,{...input,refs:[removedFilm(0,'zz9',{rating:4.5}),removedFilm(1,'yy8')]});
+ assert.equal(stale.outcome,'settled');assert.equal(stale.rev,1);
+ const current=await Store.publishEvent(env,{...input,refs:[removedFilm(0,'zz9',{rating:4.5,ratingObservedAt:'2026-12-06T00:00:00.000Z'}),removedFilm(1,'yy8')]});
+ assert.equal(current.outcome,'replayed','the current revision replays');
+}
+
+// ---- one removal reference: the removal queue's vocabulary ------------------------------------------------------------------------
+{
+ const {env,file}=world();
+ const key=itemsKey(AT,'wl-1');
+ // Unknown identity: not created, not repaired, `event_missing`: the writer retries.
+ assert.deepEqual(await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'a1',rating:4}),{issue:'event_missing',outcome:null,id:'wl-1'});
+ assert.equal(count(file,'event_record'),0,'an unknown identity creates nothing');
+ const first=await Store.publishEvent(env,watchlist());
+ // A malformed or ambiguous reference and a wrong type are `event_identity`; a film that is not removed in the Event is `film_not_in_event`.
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/items/oops.json',filmId:'a1',rating:4})).issue,'event_identity');
+ await Store.publishEvent(env,{id:'ratings-1',type:'ratings',occurredAt:AT,details:{state:'finished'},refs:[]});
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/ratings-1.json',filmId:'a1',rating:4})).issue,'event_identity','only a watchlist Event is a removal Event');
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'new1',rating:4})).issue,'film_not_in_event','an ADDED film is not a removal');
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'nobody',rating:4})).issue,'film_not_in_event');
+ // Invalid input is a programming error, not a queue state.
+ for(const bad of [{filmId:'a1',rating:0},{filmId:'a1',rating:5.5},{filmId:'a1',rating:3.3},{filmId:'a1',rating:null},{filmId:'bad id',rating:4},{filmId:'',rating:4}])
+  assert.equal(await code(Ref.settleRemovalRefD1(env,{eventKey:key,...bad})),'removal_ref_invalid');
+ // The fill: by the pub key and the items key alike; value filled once, metadata filled with it; the reference as written is untouched.
+ const stamp='2026-12-06T08:00:00.000Z';
+ const done=await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-1.json',filmId:'a1',rating:3.5,observedAt:stamp});
+ assert.deepEqual([done.issue,done.outcome],[null,'mutated']);
+ const stored=await Store.readEvent(env,'wl-1');
+ const a1=stored.refs.find(item=>item.source_ref==='a1');
+ assert.deepEqual([a1.rating,a1.rating_observed_at,a1.title,a1.year,a1.role,Number(a1.ord)],[3.5,stamp,'Фильм a1',1999,'removed',0]);
+ assert.equal(stored.refs.find(item=>item.source_ref==='b2').rating,null,'another film is untouched');
+ assert.deepEqual([Number(stored.row.seq),Number(stored.row.rev),stored.row.published_at,stored.row.occurred_at],[first.seq,1,first.publishedAt,AT],'no new seq, published_at or announcement');
+ assert.equal(count(file,'event_record'),2);assert.equal(count(file,'event_ref',"event_id='wl-1'"),4);
+ // A second settle of the same film, even with ANOTHER value, keeps the stored one: never changed, never a conflict, never a second revision.
+ for(const value of [3.5,5,1]){
+  const again=await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'a1',rating:value,observedAt:'2027-01-01T00:00:00.000Z'});
+  assert.deepEqual([again.issue,again.outcome],[null,'kept']);
+ }
+ const kept=await Store.readEvent(env,'wl-1');
+ assert.deepEqual([kept.refs.find(item=>item.source_ref==='a1').rating,kept.refs.find(item=>item.source_ref==='a1').rating_observed_at,Number(kept.row.rev)],[3.5,stamp,1]);
+ // A rating without a valid stamp fills the value only; the metadata stays absent and is not invented.
+ await Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'b2',rating:2,observedAt:'not a date'});
+ const b2=(await Store.readEvent(env,'wl-1')).refs.find(item=>item.source_ref==='b2');
+ assert.deepEqual([b2.rating,b2.rating_observed_at],[2,null]);
+ // Frozen references and the admission body: the original body replays after both revisions (stale replay), the digest of admission never moved.
+ assert.equal((await Store.publishEvent(env,watchlist())).outcome,'replayed');
+ assert.equal(sql(file,"SELECT gen FROM event_record WHERE id='wl-1'")[0].gen,first.gen);
+ // A different value for an already filled film through the PUBLISHER is a conflict (the value is never changed); the adapter never issues one.
+ assert.equal(await code(Store.publishEvent(env,watchlist({refs:watchlist().refs.map(ref=>ref.sourceRef==='a1'?{...ref,rating:5}:ref)}))),'event_identity_conflict');
+ // The same film listed twice (a real shape of a repeated removal) is filled per copy by one settle of the first open copy and kept for the rest.
+ await Store.publishEvent(env,watchlist({id:'wl-dup',refs:[removedFilm(0,'d1'),removedFilm(1,'d1')]}));
+ const dup=await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4});
+ assert.equal(dup.issue,null);
+ assert.deepEqual((await Store.readEvent(env,'wl-dup')).refs.map(item=>item.rating),[4,null]);
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4})).outcome,'mutated','the second copy is filled by the next settle');
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4})).outcome,'kept');
+}
+
+// ---- concurrent writers converge by the rev compare-and-swap ---------------------------------------------------------------------
+{
+ const {env,file}=world();
+ await Store.publishEvent(env,watchlist());
+ const key=itemsKey(AT,'wl-1');
+ const results=await Promise.all([
+  Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'a1',rating:4}),
+  Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'b2',rating:3}),
+  Ref.settleRemovalRefD1(env,{eventKey:key,filmId:'c3',rating:5}),
+ ]);
+ assert.ok(results.every(item=>item.issue===null),'no writer is lost');
+ const stored=await Store.readEvent(env,'wl-1');
+ assert.deepEqual(stored.refs.filter(item=>item.role==='removed').map(item=>item.rating).sort(),[3,4,5]);
+ assert.equal(Number(stored.row.rev),3,'three legitimate mutations, three revisions');
+ assert.equal(count(file,'event_record'),1);
+}
+
+// ---- the recent window: D1 only, newest first, archive included, one failing Event never skips the rest ------------------------------
+{
+ const {env,file,seen}=world();
+ // Three live and two archive Events; two of them hold the rated film.
+ await Store.publishEvent(env,watchlist({id:'w-old',occurredAt:'2026-12-01T00:00:00.000Z'}));
+ await archive(file,{id:'w-arch',type:'watchlist',occurredAt:'2025-01-01T00:00:00.000Z',details:{total:3},refs:[removedFilm(0,'a1'),removedFilm(1,'q7')],sources:[]});
+ await Store.publishEvent(env,watchlist({id:'w-new',occurredAt:'2026-12-05T00:00:00.000Z'}));
+ await Store.publishEvent(env,{id:'ratings-x',type:'ratings',occurredAt:AT,details:{},refs:[removedFilm(0,'a1')].map(ref=>({...ref,role:'added'}))});
+ // An archive Event above the inline bound that holds the rated film (refused whole, never shortened), and a row whose revision digest does not reproduce (a fault).
+ await archive(file,{id:'w-big',type:'watchlist',occurredAt:'2024-01-01T00:00:00.000Z',details:{note:'x'.repeat(100000)},refs:[removedFilm(0,'a1')],sources:[]});
+ exec(file,"INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count) VALUES (9000,'w-bad','watchlist','archive',0,'2023-01-01T00:00:00.000Z','2023-01-01T00:00:00.000Z','"+reverse13(Date.parse('2023-01-01T00:00:00.000Z'))+"1w-bad','"+'b'.repeat(64)+"',0,'"+'b'.repeat(64)+"',NULL,'{}',0,0);");
+ const none=await Ref.enrichRecentRemovalRatingsD1(env,{a1:0,b2:5.5,c3:3.3,q7:'',zz:null},'2026-12-06T00:00:00.000Z');
+ assert.deepEqual(none,{scanned:0,enriched:0,mutated:0,replayed:0,settled:0,conflicts:0,refused:0,contended:0,failed:0},'no confirmed rating: no read at all');
+ seen.length=0;
+ const summary=await Ref.enrichRecentRemovalRatingsD1(env,new Map([['a1',4],['q7',3.5],['unknown',5],['new1',5]]),'2026-12-06T00:00:00.000Z');
+ assert.equal(summary.scanned,5,'five watchlist Events (the ratings Event is not one)');
+ assert.equal(summary.enriched,3);assert.equal(summary.mutated,3);
+ assert.equal(summary.refused,1,'the Event above the inline bound is refused whole, counted, and does not skip the rest');
+ assert.equal(summary.failed,1,'a row that does not reproduce its digest is a counted fault, and the pass goes on');
+ assert.equal(await code(Promise.resolve(Ref.enrichRecentRemovalRatingsD1({},{a1:4}))),'event_record_unavailable','a missing database is the explicit degraded error');
+ const rating=id=>sql(file,`SELECT source_ref,rating,rating_observed_at FROM event_ref WHERE event_id='${id}' AND role='removed' ORDER BY ord`);
+ assert.deepEqual(rating('w-arch').map(item=>[item.source_ref,item.rating]),[['a1',4],['q7',3.5]],'the archive row is mutated in place');
+ assert.deepEqual(rating('w-new').map(item=>[item.source_ref,item.rating]),[['a1',4],['b2',null],['c3',null]]);
+ assert.equal(rating('w-new')[0].rating_observed_at,'2026-12-06T00:00:00.000Z');
+ assert.equal(count(file,'event_ref',"event_id='ratings-x' AND rating IS NOT NULL"),0,'a non-watchlist Event is never rated');
+ assert.equal(count(file,'event_ref',"role='added' AND rating IS NOT NULL"),0,'only a REMOVED film is rated; an added film with a rated id is not');
+ assert.equal(Number(sql(file,"SELECT rev FROM event_record WHERE id='w-new'")[0].rev),1);
+ assert.equal(count(file,'event_record'),6,'no Event was created');
+ // A repeat finds nothing to do: no revision, no write (every film already rated, or not in the map).
+ const writes=[];
+ const quiet={DB:d1Standin(file,{onBatch:statements=>{writes.push(...statements.map(item=>item.text));}})};
+ const again=await Ref.enrichRecentRemovalRatingsD1(quiet,{a1:4,q7:3.5},'2026-12-07T00:00:00.000Z');
+ assert.deepEqual([again.enriched,again.mutated],[0,0]);
+ assert.ok(writes.every(text=>/^\s*(SELECT|WITH)\b/i.test(text)),'an idle pass is read-only: '+writes.filter(text=>!/^\s*(SELECT|WITH)\b/i.test(text)).slice(0,1));
+ assert.equal(Number(sql(file,"SELECT rev FROM event_record WHERE id='w-new'")[0].rev),1);
+ // The window is a bound: `limit` newest only.
+ const {env:env2,file:file2}=world();
+ for(let i=0;i<5;i++)await Store.publishEvent(env2,watchlist({id:'e'+i,occurredAt:`2026-12-0${i+1}T00:00:00.000Z`}));
+ const windowed=await Ref.enrichRecentRemovalRatingsD1(env2,{a1:4},null,{limit:2});
+ assert.equal(windowed.scanned,2);
+ assert.deepEqual(sql(file2,"SELECT event_id FROM event_ref WHERE rating IS NOT NULL ORDER BY event_id").map(item=>item.event_id),['e3','e4'],'the two NEWEST by the feed order');
+ assert.equal(Number(sql(file2,"SELECT rating_observed_at IS NULL AS n FROM event_ref WHERE event_id='e4' AND source_ref='a1'")[0].n),1,'no stamp is invented');
+}
+
+// ---- Discovery replacement through the shared publisher ----------------------------------------------------------------------------
+{
+ const {env,file}=world();
+ const hourAt='2026-12-05T09:00:00.000Z',id='discovery-hour-abcdefabcdef-20261205T09';
+ const notice={id,type:'discovery',kind:'report_failed',at:hourAt,generation:'abcdefab',reason:'write_conflict',status:null};
+ const provisional={id,type:'discovery',kind:'hour',at:hourAt,generation:'abcdefab',provisional:true,status:'idle',chunks:0,checked:0,added:0,remaining:null,queueEmpty:false,incomplete:false,error:null};
+ const final={id,type:'discovery',kind:'hour',at:hourAt,generation:'abcdefab',status:'running',chunks:2,checked:10,added:1,remaining:5,queueEmpty:false,incomplete:false,error:null};
+ const word=async event=>(await Ref.publishDiscoveryEventD1(env,event));
+ const phase=()=>sql(file,`SELECT phase,rev FROM event_record WHERE id='${id}'`)[0];
+ // The mapping: the phase from the kind, the payload as written without the envelope.
+ const mapped=Ref.discoveryEventOfD1({...final,pub:2});
+ assert.deepEqual([mapped.phase,mapped.occurredAt,mapped.refs,'pub' in mapped.details,'id' in mapped.details,mapped.details.kind],['final',hourAt,[],false,false,'hour']);
+ assert.equal(Ref.discoveryEventOfD1(provisional).phase,'provisional');assert.equal(Ref.discoveryEventOfD1(notice).phase,'report_failed');
+ assert.equal(Ref.discoveryEventOfD1({id:'discovery-work-x-20261205T090000Z',type:'discovery',kind:'resumed',at:hourAt,status:'running',remaining:3}).phase,null);
+ // report_failed -> first publication, then replaced by the provisional hour report, then by the final one; each replacement is the SAME row (no new seq).
+ assert.deepEqual(await word(notice),{result:'written',outcome:'published',code:null});
+ const seq=Number(sql(file,`SELECT seq FROM event_record WHERE id='${id}'`)[0].seq);
+ assert.deepEqual([(await word(notice)).result,(await word(notice)).outcome],['exists','replayed'],'a lost reply replays the notice');
+ assert.deepEqual(await word(provisional),{result:'written',outcome:'mutated',code:null});
+ assert.deepEqual(phase(),{phase:'provisional',rev:1});
+ assert.deepEqual(await word(final),{result:'written',outcome:'mutated',code:null});
+ assert.deepEqual(phase(),{phase:'final',rev:2});
+ assert.equal(Number(sql(file,`SELECT seq FROM event_record WHERE id='${id}'`)[0].seq),seq);
+ assert.equal(JSON.parse(sql(file,`SELECT details FROM event_record WHERE id='${id}'`)[0].details).chunks,2,'the replaced body is the final one');
+ // Stale outcomes are settled no-ops: a notice or a provisional over a final, a second final, the ORIGINAL notice after later revisions.
+ for(const stale of [notice,provisional,{...final,checked:99}])assert.equal((await word(stale)).result,'exists');
+ assert.deepEqual(phase(),{phase:'final',rev:2},'nothing moved');
+ assert.equal(JSON.parse(sql(file,`SELECT details FROM event_record WHERE id='${id}'`)[0].details).checked,10);
+ // Direct report_failed -> final, and provisional over a notice that was never replaced, on other hours.
+ const hour2={...final,id:'discovery-hour-abcdefabcdef-20261205T10',at:'2026-12-05T10:00:00.000Z'};
+ await word({...notice,id:hour2.id,at:hour2.at});assert.equal((await word(hour2)).outcome,'mutated');
+ // A notice never replaces anything; a provisional over a provisional is settled.
+ const hour3={...provisional,id:'discovery-hour-abcdefabcdef-20261205T11',at:'2026-12-05T11:00:00.000Z'};
+ await word(hour3);assert.equal((await word({...hour3,checked:3})).outcome,'settled');
+ assert.equal((await word({...notice,id:hour3.id,at:hour3.at})).outcome,'settled');
+ // Another occurrence under the same id is a conflict (reported, never thrown, nothing committed).
+ const moved=await word({...final,at:'2026-12-05T09:30:00.000Z'});
+ assert.deepEqual([moved.result,moved.code],['failed','event_identity_conflict']);
+ // A `resumed` start (no phase) is create-only: the same body replays, another body under its id is a conflict.
+ const resumed={id:'discovery-work-abcdefabcdef-20261205T090000Z',type:'discovery',kind:'resumed',at:'2026-12-05T09:00:00.000Z',generation:'abcdefab',status:'running',remaining:7};
+ assert.equal((await word(resumed)).outcome,'published');assert.equal((await word(resumed)).outcome,'replayed');
+ assert.equal((await word({...resumed,remaining:8})).code,'event_identity_conflict');
+ // Hostile or malformed input is `failed` with a code and never reaches the database.
+ for(const bad of [null,[],{type:'epg',id:'x',at:hourAt},{type:'discovery',id:7,at:hourAt},{type:'discovery',id:'ok',at:'yesterday'}])
+  assert.equal((await Ref.publishDiscoveryEventD1(env,bad)).result,'failed');
+ assert.equal((await Ref.publishDiscoveryEventD1({},final)).code,'event_record_unavailable','no database is a reported failure, as the legacy writer returns `failed`');
+ assert.equal((await Ref.publishDiscoveryEventD1({DB:d1Standin(migrated(58))},final)).result,'failed','an absent schema never writes');
+ assert.equal(count(file,'event_record',"type='discovery'"),4,'three hours and one start, nothing else');
+}
+console.log('event-reference-d1: ok');

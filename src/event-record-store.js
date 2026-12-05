@@ -45,6 +45,7 @@ export const REFS_PER_STATEMENT=7;
 export const REF_COLUMNS=14;
 export const PHASE_RANK=Object.freeze({report_failed:0,provisional:1,final:2});
 const MAX_ATTEMPTS=4;
+const LIVE_ID_MAX=120;
 const SOURCE_KINDS=new Set(['letterboxd','tmdb','film_id','other']);
 const REF_KEYS=new Set(['role','ord','sourceKind','sourceRef','title','year','tmdb','rating','previousRating','ratingObservedAt','explainedBy','filmId']);
 const TOKEN=/^[a-z][a-z0-9_]{0,39}$/;
@@ -125,7 +126,10 @@ export const admissionDigest=input=>digestOf(eventBody(input));
 
 function validate(event){
  const id=String(event?.id??''),type=String(event?.type??'');
- if(!/^[A-Za-z0-9_.:-]{1,120}$/.test(id))throw fault('event_invalid_id');
+ // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
+ // first publication stays within 120 (checked where a row would be inserted), so an existing archive Event of 121 to 160 characters can still be
+ // replayed or mutated through this publisher (AIR-791).
+ if(!/^[A-Za-z0-9_.:-]{1,160}$/.test(id))throw fault('event_invalid_id');
  if(!TOKEN.test(type))throw fault('event_invalid_type');
  const occurred=eventOccurredAt(event.occurredAt);
  if(!occurred)throw fault('event_invalid_occurred_at');
@@ -339,6 +343,7 @@ export async function publishEvent(env,event,{witness=[],registerLegacyKey=true}
 // existing Event of another revision is the publisher's concern (publishEvent), never a slot close's.
 export async function planEventInsert(env,event,{registerLegacyKey=true}={}){
  const input=validate(event);
+ if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
  const verdict=await readEventRecordSchema(env);
  if(verdict!=='active')throw fault('event_record_schema_absent');
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
@@ -358,6 +363,7 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey){
  const state=await snapshot(env,input.id);
  const acknowledge=witnessStatements(env,witness);
  if(!state){
+  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
   const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
   const inserts=insertStatements(env,input,gen,legacyKey);
   // Index 1 reads the parent insert's own change count: this call inserted the parent (first visibility) or found it already visible.
