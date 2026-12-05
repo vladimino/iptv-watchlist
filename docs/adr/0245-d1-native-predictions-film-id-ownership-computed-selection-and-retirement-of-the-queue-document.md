@@ -24,7 +24,7 @@
 
 ## Decision
 
-This record proposes one Predictions domain contract. It is a design. Nothing here is delivered, deployed, applied or activated, and it grants no production operation (see Recovery and migration boundary).
+This record proposes one Predictions domain contract. The current and target diagrams are in the [prediction pipeline page](../architecture/prediction-pipeline.md#proposed-d1-native-target-adr-0245-proposed-not-delivered). It is a design. Nothing here is delivered, deployed, applied or activated, and it grants no production operation (see Recovery and migration boundary).
 
 ### 1. Ownership and typed states
 
