@@ -414,6 +414,9 @@ assert.ok(refusal, 'the writer refuses the split the planner did not choose: ' +
 assert.equal(JSON.stringify(readMembership(file)), before, 'a refused command changed nothing');
 await applyUnit(file, delta.units[0]);
 assert.notEqual(readMembership(file)[TA(700)], readMembership(file)[LA('b-actor')]);
+// The ambiguous state is validated BEFORE any later owner rejection: the correction alone leaves no Person spanning two humans and the stored claims equal the derived ones (the b-actor native key is still on two Persons until its join, which is the next ready unit).
+const ambiguous = await R.validateReconciliation(readInput(file), readMembership(file), {storedClaims: storedClaims(file)});
+for (const name of ['no_person_spans_two_humans', 'claims_parity', 'every_record_has_one_person']) assert.equal(ambiguous.checks.find(check => check.name === name).ok, true, name + ' ' + JSON.stringify(ambiguous.checks.find(check => check.name === name).detail));
 // The owner rejects the two wrong rows; the union of b-actor and 700 is supported again and the next delta joins the Persons from their current state (not redone).
 await Members.rejectKeyRow(envOf(file), {scheme: 'tmdb_person', value: '500', recordId: TA(721), source: 'owner', observedAt: AT, expectedRevisions: {[TA(721)]: rev(file, TA(721))}, at: AT});
 await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: 'nm0000999', recordId: TA(720), source: 'owner', observedAt: AT, expectedRevisions: {[TA(720)]: rev(file, TA(720))}, at: AT});

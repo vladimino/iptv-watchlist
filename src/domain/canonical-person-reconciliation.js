@@ -105,7 +105,10 @@ function neighborhood(view, decidedRecords, outside, {withSlots}) {
   const persons = sorted([...holders].map(view.personById));
   if (holders.size > WRITER_BOUNDS.neighborRecords) exceeds.push({bound: 'neighborRecords', value: holders.size, cap: WRITER_BOUNDS.neighborRecords});
   if (persons.length > WRITER_BOUNDS.neighborPersons) exceeds.push({bound: 'neighborPersons', value: persons.length, cap: WRITER_BOUNDS.neighborPersons});
-  return {exceeds, neighborIds: [...holders].sort(text), slotHolders: [...slotHolders].sort(text)};
+  // The writer returns, for a slot holder, ONLY the credit rows at the decided slots (`neighborEvidence`: one tuple per (film, role, record)), never the rest of that holder's credits.
+  const slotCredits = [];
+  for (const id of [...slotHolders].sort(text)) for (const credit of records(view.creditsOf.get(id))) if (slots.has(credit.filmId + '\n' + credit.role)) slotCredits.push(credit);
+  return {exceeds, neighborIds: [...holders].sort(text), slotHolders: [...slotHolders].sort(text), slotCredits};
 }
 
 const filmsOfCredits = (view, credits) => sorted(credits.map(credit => credit.filmId)).map(id => ({id, verified: view.filmVerified.get(id) === true}));
@@ -138,7 +141,7 @@ export function proveMerge(view, personIds, basis) {
   if (exceeds.length) return {ok: false, reason: 'bounded', exceeds};
   const decidedSet = new Set(decidedRecords);
   const everyone = [...decidedRecords, ...near.neighborIds];
-  const credits = withCredits ? distinctCredits([...decidedRecords.flatMap(id => records(view.creditsOf.get(id))), ...near.slotHolders.flatMap(id => records(view.creditsOf.get(id)))]) : [];
+  const credits = withCredits ? distinctCredits([...decidedRecords.flatMap(id => records(view.creditsOf.get(id))), ...near.slotCredits]) : [];
   const model = canonicalPersons({
     persons: everyone.map(id => view.personsById.get(id)).filter(Boolean),
     externalIds: everyone.flatMap(id => records(view.rowsOf.get(id))),
@@ -174,7 +177,7 @@ export function proveSplit(view, personId, separate) {
     films: filmsOfCredits(view, own),
     neighborPersons: near.neighborIds.map(id => view.personsById.get(id)).filter(Boolean),
     neighborExternalIds: near.neighborIds.flatMap(id => records(view.rowsOf.get(id))),
-    neighborCredits: distinctCredits(near.slotHolders.flatMap(id => records(view.creditsOf.get(id))))
+    neighborCredits: distinctCredits(near.slotCredits)
   });
   if (!plan.ok) return {ok: false, reason: 'unproven', exceeds, why: plan.reason};
   if (plan.groups.length > WRITER_BOUNDS.splitGroups) return {ok: false, reason: 'bounded', exceeds: [{bound: 'splitGroups', value: plan.groups.length, cap: WRITER_BOUNDS.splitGroups}]};
