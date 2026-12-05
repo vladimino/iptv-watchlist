@@ -24,14 +24,14 @@ const NEW_OBJECTS = [
   'film_prediction_fingerprint', 'film_prediction_fingerprint_generation', 'film_prediction_generation_replay', 'film_prediction_generation_by_content', 'film_prediction_version',
   'film_prediction_assessment', 'film_prediction_basis', 'film_prediction_basis_by_version', 'film_prediction_basis_by_generation', 'film_prediction_pointer', 'film_prediction_pointer_conflict',
   'film_prediction_lineage', 'film_prediction_lineage_by_time', 'film_prediction_reconciliation', 'film_prediction_retry', 'film_prediction_retry_by_attempts', 'film_prediction_retry_by_time',
-  'prediction_profile_chunk',
+  'prediction_profile_record', 'prediction_profile_record_active', 'prediction_profile_chunk',
 ];
-const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_generation', 'film_prediction_version', 'film_prediction_assessment', 'film_prediction_basis', 'film_prediction_pointer', 'film_prediction_lineage', 'film_prediction_reconciliation', 'film_prediction_retry', 'prediction_profile_chunk'];
+const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_generation', 'film_prediction_version', 'film_prediction_assessment', 'film_prediction_basis', 'film_prediction_pointer', 'film_prediction_lineage', 'film_prediction_reconciliation', 'film_prediction_retry', 'prediction_profile_record', 'prediction_profile_chunk'];
 
 // ---- No runtime reader or writer: the schema is inert whether or not the tables exist --------------------------------------------------------------------------
 {
   const walk = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
-  const hits = [...walk('src'), ...walk('scripts')].filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => /film_prediction_|prediction_profile_chunk/.test(fs.readFileSync(f, 'utf8')));
+  const hits = [...walk('src'), ...walk('scripts')].filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => /film_prediction_|prediction_profile_chunk|prediction_profile_record/.test(fs.readFileSync(f, 'utf8')));
   assert.deepEqual(hits, [], 'no runtime source or script references the new tables (P2 delivers the dormant repository)');
 }
 
@@ -44,12 +44,27 @@ for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
   ['missing film_search_term', 'DROP TABLE film_search_term;'],
   ['missing prediction_profile', 'DROP TABLE prediction_profile;'],
+  ['missing film', 'PRAGMA foreign_keys=OFF; DROP TABLE film;'],
+  ['missing film_redirect', 'DROP TABLE film_redirect;'],
+  ['missing film_metadata', 'DROP TABLE film_metadata;'],
+  ['missing film_person_credit', 'DROP TABLE film_person_credit;'],
+  ['missing person', 'PRAGMA foreign_keys=OFF; DROP TABLE person;'],
+  ['missing film_search_sort', 'DROP TABLE film_search_sort;'],
+  ['missing prediction_pointer', 'DROP TABLE prediction_pointer;'],
+  ['missing prediction_fingerprint', 'DROP TABLE prediction_fingerprint;'],
+  ['missing prediction_lineage', 'DROP TABLE prediction_lineage;'],
+  // The predecessor guard names the indexes it depends on: a v60 whose index is gone is refused, not silently completed.
+  ['missing index film_search_term_by_film', 'DROP INDEX film_search_term_by_film;'],
+  ['missing index film_search_sort_order', 'DROP INDEX film_search_sort_order;'],
+  ['missing index film_person_credit_order', 'DROP INDEX film_person_credit_order;'],
   ['missing film_metadata_field', 'DROP TABLE film_metadata_field;'],
   ['version 61 already', 'UPDATE schema_contract SET version=61 WHERE id=1;'],
   ['no downgrade guard', 'DROP TRIGGER schema_contract_no_downgrade;'],
   ...NEW_OBJECTS.filter(n => TABLES.includes(n)).map(n => ['partial schema: table ' + n, `CREATE TABLE ${n} (x INTEGER);`]),
   ['partial schema: index name taken', 'CREATE INDEX film_prediction_retry_by_time ON film (updated_at);'],
   ['partial schema: foreign name pattern', 'CREATE TABLE film_prediction_extra (x INTEGER);'],
+  ['partial schema: profile record name pattern', 'CREATE TABLE prediction_profile_record_extra (x INTEGER);'],
+  ['partial schema: profile chunk name pattern', 'CREATE INDEX prediction_profile_chunk_stray ON film (updated_at);'],
   ['partial schema: trigger name pattern', 'CREATE TRIGGER film_prediction_stray BEFORE DELETE ON film BEGIN SELECT 1; END;'],
 ]) { const file = copyOf(v60); exec(file, statement); refuse(file, label); }
 
@@ -67,7 +82,7 @@ const legacyRows = Object.fromEntries(['film', 'prediction_pointer', 'prediction
 exec(full, M61);
 assert.equal(version(full), 61);
 const added = names(full).filter(n => !before.includes(n));
-assert.deepEqual(added.filter(n => !/_no_(update|delete)$|_invalidate_only$|_baseline_never|_lineage_not_current$|_owner_fixed$/.test(n)).sort(), [...NEW_OBJECTS].sort(), 'exactly the tables and indexes of the card, plus guard triggers');
+assert.deepEqual(added.filter(n => !/_no_(update|delete)$|_invalidate_only$|_baseline_never|_lineage_not_current$|_owner_fixed$|_active_only$|_within_count$/.test(n)).sort(), [...NEW_OBJECTS].sort(), 'exactly the tables and indexes of the card, plus guard triggers');
 assert.deepEqual(before.filter(n => !names(full).includes(n)), [], 'nothing removed');
 assert.deepEqual(sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name IN (" + legacyObjects.map(o => "'" + o.name + "'").join(',') + ') ORDER BY name'), legacyObjects, 'no existing object definition changed');
 for (const [table, rows] of Object.entries(legacyRows)) assert.deepEqual(sql(full, `SELECT * FROM ${table}`), rows, `${table}: legacy rows are byte-identical after the apply`);
@@ -89,7 +104,7 @@ const H = label => P0.hashOf(label);
 const q = v => v === null ? 'NULL' : typeof v === 'number' ? String(v) : "'" + String(v).replace(/'/g, "''") + "'";
 const insert = (table, row) => `INSERT INTO ${table} (${Object.keys(row).join(',')}) VALUES (${Object.values(row).map(q).join(',')});`;
 const fp = (film, label, extra = {}) => insert('film_prediction_fingerprint', {film_id: film, fingerprint_hash: H(label), features_json: '{"f":"' + label + '"}', content_sha256: H('body:' + label), created_at: T, ...extra});
-const gen = (film, id, label, extra = {}) => insert('film_prediction_fingerprint_generation', {film_id: film, generation_event_id: id, fingerprint_hash: H(label), schema_version: 1, prompt_version: 1, origin: 'generated', run_id: 'run-' + id, input_digest: 'digest-' + id, discriminator: 0, produced: 'generated', generated_at: T, created_at: T, ...extra});
+const gen = (film, id, label, extra = {}) => insert('film_prediction_fingerprint_generation', {film_id: film, generation_event_id: id, fingerprint_hash: H(label), schema_version: 1, prompt_version: 1, origin: 'submit', run_id: 'run-' + id, input_digest: 'digest-' + id, discriminator: 0, produced: 'generated', generated_at: T, created_at: T, ...extra});
 const ver = (film, id, genId, label, extra = {}) => insert('film_prediction_version', {film_id: film, version_id: H('version:' + id), predicted_rating: 3.5, probability_4plus: 0.45, confidence: 'medium', profile_version: 1, profile_hash: H('profile-a'), prediction_prompt_version: 1, run_id: 'run-' + id, generated_at: T,
   bound_fingerprint_generation_id: genId, bound_fingerprint_hash: H(label), bound_fingerprint_schema_version: 1, payload_json: '{"predictedRating":3.5}', payload_sha256: H('payload:' + id), created_at: T, ...extra});
 const ptr = (film, id, genId, extra = {}) => insert('film_prediction_pointer', {film_id: film, state: 'present', version_id: H('version:' + id), current_fingerprint_generation_id: genId, reason: null, updated_at: T, ...extra});
@@ -125,11 +140,30 @@ bad(gen('film:1', 'g1c', 'c1', {produced: 'unknown'}), 'a generated occurrence t
 bad(gen('film:1', 'g1c', 'c1', {produced: 'partial'}), 'partial without its regenerated fields');
 ok(gen('film:1', 'g1c', 'c1', {produced: 'partial', produced_fields_json: '["genres"]'}), 'partial with its regenerated fields');
 bad(gen('film:1', 'g1c', 'c1', {produced_fields_json: '["genres"]'}), 'regenerated fields on a non-partial occurrence');
-const legacy = {origin: 'legacy_import', run_id: null, input_digest: null, produced: 'unknown', generated_at: null};
-ok(gen('film:1', 'gl', 'c1', legacy), 'a legacy import: produced=unknown, prompt version 1, no run, never a fabricated generation');
-bad(gen('film:1', 'gl', 'c1', {...legacy, produced: 'generated'}), 'a legacy import that claims how it was produced');
-bad(gen('film:1', 'gl', 'c1', {...legacy, prompt_version: 2}), 'a legacy import with an invented prompt version');
+const legacy = {origin: 'legacy_import', run_id: null, input_digest: null, produced: 'unknown', generated_at: null, prompt_version_source: 'defaulted_absent'};
+ok(gen('film:1', 'gl', 'c1', legacy), 'a legacy import with no provable provenance: produced=unknown, prompt version 1 defaulted, no run, never a fabricated generation');
+bad(gen('film:1', 'gl', 'c1', {...legacy, prompt_version: 2}), 'an unknown legacy import with an invented prompt version');
+bad(gen('film:1', 'gl', 'c1', {...legacy, prompt_version_source: 'recorded'}), 'an unknown legacy import that claims a recorded stamp');
 bad(gen('film:1', 'gl', 'c1', {...legacy, run_id: 'r'}), 'a legacy import with an invented run');
+bad(gen('film:1', 'gl', 'c1', {...legacy, input_digest: 'd'}), 'a legacy import with an invented input digest');
+bad(gen('film:1', 'gl', 'c1', {...legacy, discriminator: 1}), 'a legacy import with an invented discriminator');
+bad(gen('film:1', 'gl', 'c1', {...legacy, produced_fields_json: '["genres"]'}), 'an unknown legacy import with regenerated fields');
+bad(gen('film:1', 'gl', 'c1', {...legacy, legacy_record_json: '[1]'}), 'a legacy record that is not an object');
+// Known legacy provenance is imported as known (the review finding): generated and partial records keep how and when they were produced, with the verbatim record as evidence.
+const KNOWN = {origin: 'legacy_import', run_id: null, input_digest: null, discriminator: 0};
+ok(gen('film:1', 'gk1', 'c1', {...KNOWN, produced: 'generated', generated_at: T, prompt_version: 2, prompt_version_source: 'recorded', legacy_record_json: '{"filmId":"tmdb_1","produced":"generated","fingerprintPromptVersion":2,"previous":null}'}), 'a known generated legacy record keeps its recorded prompt version, generatedAt and verbatim record');
+ok(gen('film:1', 'gk2', 'c1', {...KNOWN, produced: 'generated', generated_at: T, prompt_version: 1, prompt_version_source: 'defaulted_absent', legacy_record_json: '{"filmId":"tmdb_1","produced":"generated"}'}), 'a known generated legacy record with an absent prompt stamp: version 1 by the ADR 0035 default, marked defaulted_absent');
+ok(gen('film:1', 'gk3', 'c1', {...KNOWN, produced: 'partial', produced_fields_json: '["genres","year"]', generated_at: T, legacy_record_json: '{"produced":"partial","fields":["genres","year"]}'}), 'a known partial legacy record keeps its regenerated fields');
+ok(gen('film:1', 'gk4', 'c1', {...KNOWN, produced: 'generated', generated_at: T, legacy_record_json: null}), 'a known legacy occurrence without a stored verbatim record');
+bad(gen('film:1', 'gk5', 'c1', {...KNOWN, produced: 'generated', generated_at: null}), 'known legacy provenance without its generatedAt');
+ok(gen('film:1', 'gk5', 'c1', {...KNOWN, produced: 'partial', generated_at: T}), 'a partial legacy record whose fields were never stored is still imported as partial (fields unknown, nothing invented)');
+bad(gen('film:1', 'gk5', 'c1', {run_id: 'r', input_digest: 'd', legacy_record_json: '{}'}), 'a new submit that carries a legacy record');
+bad(gen('film:1', 'gk5', 'c1', {prompt_version_source: 'defaulted_absent'}), 'a new submit with a defaulted stamp (a new submit records its stamp)');
+bad(gen('film:1', 'gk5', 'c1', {origin: 'invented'}), 'an unknown origin');
+{
+  // A restoration is not a generation occurrence: the legacy shape produced='restored' has no row here. It is reconciliation evidence only (asserted with the fixtures below).
+  bad(gen('film:1', 'gr', 'c1', {...KNOWN, produced: 'restored', generated_at: T}), "produced='restored' is not an occurrence");
+}
 ok(gen('film:1', 'gi', 'c1', {invalidated_at: T2}), 'an occurrence may be recorded as already invalidated (an imported fact)');
 bad(gen('film:1', 'gx', 'c1', {evidence_json: '{broken'}), 'evidence that is not JSON');
 
@@ -145,6 +179,8 @@ bad(gen('film:1', 'gx', 'c1', {evidence_json: '{broken'}), 'evidence that is not
     `UPDATE film_prediction_fingerprint_generation SET prompt_version=2 WHERE generation_event_id='g1b'`,
     `UPDATE film_prediction_fingerprint_generation SET invalidated_at='${T2}', generated_at='${T2}' WHERE generation_event_id='g1b'`,
     `UPDATE film_prediction_fingerprint_generation SET evidence_json='{}' WHERE generation_event_id='g1b'`,
+    `UPDATE film_prediction_fingerprint_generation SET legacy_record_json='{}' WHERE generation_event_id='g1b'`,
+    `UPDATE film_prediction_fingerprint_generation SET prompt_version_source='defaulted_absent' WHERE generation_event_id='g1b'`,
     `DELETE FROM film_prediction_fingerprint_generation WHERE generation_event_id='g1b'`,
   ]) assert.notEqual(run(file, statement).status, 0, statement + ' is refused');
 }
@@ -187,10 +223,10 @@ bad(insert('film_prediction_assessment', {film_id: 'film:2', version_id: H('vers
 bad(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{}', created_at: T}) + insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{}', created_at: T}), 'two assessments of one version', /UNIQUE|PRIMARY/);
 
 // basis: exactly one owner, a closed role, generated_with is never accompanied by an observed baseline
-const basis = (extra = {}) => insert('film_prediction_basis', {film_id: 'film:1', version_id: H('version:v1'), generation_event_id: null, role: 'generated_with', basis_status: null, observed_at: null, year_digest: H('y'), runtime_digest: H('r'), synopsis_digest: H('s'), genres_digest: H('g'), original_title: 'Amélie', credits_version: 3, recorded_at: T, ...extra});
+const basis = (extra = {}) => insert('film_prediction_basis', {film_id: 'film:1', version_id: H('version:v1'), generation_event_id: null, role: 'generated_with', basis_status: null, observed_at: null, year_digest: H('y'), runtime_digest: H('r'), synopsis_digest: H('s'), genres_digest: H('g'), original_title: 'Amélie', credits_signature: 'actor:person:a|director:person:d', recorded_at: T, ...extra});
 ok(basis(), 'a generated_with basis of a version');
 ok(basis({version_id: null, generation_event_id: 'g1'}), 'a generated_with basis of a generation (its own basis, independent of the version)');
-ok(basis({year_digest: null, runtime_digest: null, synopsis_digest: null, genres_digest: null, original_title: null, credits_version: null}), 'unknown field facts stay NULL, never fabricated');
+ok(basis({year_digest: null, runtime_digest: null, synopsis_digest: null, genres_digest: null, original_title: null, credits_signature: null}), 'unknown field facts stay NULL, never fabricated');
 bad(basis({version_id: null}), 'a basis with no owner');
 bad(basis({generation_event_id: 'g1'}), 'a basis with two owners');
 bad(basis({role: 'guess'}), 'an unknown role');
@@ -211,7 +247,7 @@ ok(basis({version_id: null, generation_event_id: 'g1'}) + basis(baseline), 'a ba
 bad(basis(baseline) + basis(baseline), 'two baselines of one version', /UNIQUE/);
 {
   const file = ok(basis(), 'setup');
-  for (const statement of ['UPDATE film_prediction_basis SET credits_version=9', 'DELETE FROM film_prediction_basis']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (immutable)');
+  for (const statement of ['UPDATE film_prediction_basis SET credits_signature=\'x\'', 'DELETE FROM film_prediction_basis']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (immutable)');
 }
 
 // pointer: two independent references, present or conflict
@@ -300,24 +336,48 @@ bad(retry({kind: ''}), 'an empty kind');
   assert.equal(count(file, 'film_prediction_retry'), 0, 'a success deletes the record (ADR 0152)');
 }
 
-// profile chunks hang off the existing prediction_profile header
+// profile record and chunks: a D1-native body with NO R2 key; the legacy prediction_profile header is neither required nor touched
+const prof = (extra = {}) => insert('prediction_profile_record', {version: 1, profile_hash: H('profile-a'), origin: 'd1', legacy_r2_key: null, content_sha256: H('record-1'), total_bytes: 40, chunk_count: 2, lineage_json: null, active: 0, created_at: T, ...extra});
 const chunk = (extra = {}) => insert('prediction_profile_chunk', {version: 1, ordinal: 0, chunk_text: '{"version":1}', ...extra});
-ok(chunk(), 'a chunk of an existing profile version');
-bad(chunk({version: 7}), 'a chunk of a profile version that does not exist', /FOREIGN KEY/);
-bad(chunk() + chunk(), 'a second chunk with one ordinal', /UNIQUE|PRIMARY/);
-bad(chunk({chunk_text: ''}), 'an empty chunk');
-bad(chunk({ordinal: -1}), 'a negative ordinal');
-ok(chunk({chunk_text: 'x'.repeat(65536)}), 'a chunk of exactly 65,536 bytes');
-bad(chunk({chunk_text: 'x'.repeat(65537)}), 'a chunk above 65,536 bytes, the hard bound under the 100 KB statement limit');
-bad(chunk({chunk_text: 'я'.repeat(32769)}), 'the chunk bound counts UTF-8 bytes');
+ok(prof(), 'a D1-native profile header with no R2 key and no legacy header behind it');
 {
-  const file = ok(chunk(), 'setup');
-  for (const statement of ["UPDATE prediction_profile_chunk SET chunk_text='x'", 'DELETE FROM prediction_profile_chunk']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (immutable)');
+  const file = ok(prof() + chunk() + chunk({ordinal: 1, chunk_text: 'x'}), 'a header with its two chunks');
+  assert.equal(count(file, 'prediction_profile'), 1, 'the legacy header table is untouched (only the seeded legacy row)');
+  assert.deepEqual(sql(file, 'SELECT * FROM prediction_profile'), legacyRows.prediction_profile, 'the legacy header rows are byte-identical');
 }
-// The existing prediction_profile header is still not deletable while a body hangs off it.
+ok(prof({version: 7}), 'a version with no legacy counterpart');
+ok(prof({origin: 'legacy_import', legacy_r2_key: 'enrichment/profile/versions/1.json'}), 'an imported historical header keeps its R2 key as evidence only');
+bad(prof({origin: 'd1', legacy_r2_key: 'enrichment/profile/versions/1.json'}), 'a D1-native header that claims an R2 key');
+bad(prof({origin: 'r2'}), 'an unknown origin');
+bad(prof({chunk_count: 0}), 'a header of no chunks');
+bad(prof({total_bytes: 1}), 'a header smaller than any record');
+bad(prof({version: 0}), 'version 0');
+bad(prof({profile_hash: 'zz'}), 'a malformed profile hash');
+bad(prof({content_sha256: 'zz'}), 'a malformed content hash');
+bad(prof() + prof(), 'two headers of one version', /UNIQUE|PRIMARY/);
+bad(prof({active: 2}), 'an active flag outside 0/1');
+bad(prof({active: 1}) + prof({version: 2, active: 1}), 'two active headers (the dormant flag keeps its single-active shape)', /UNIQUE/);
+ok(prof({active: 1}) + prof({version: 2}), 'one active header beside an inactive one');
 {
-  const file = ok(chunk(), 'setup');
-  assert.notEqual(run(file, 'PRAGMA foreign_keys=ON;\nDELETE FROM prediction_profile WHERE version=1;').status, 0, 'the header cannot be removed from under its body');
+  const file = ok(prof(), 'setup');
+  exec(file, 'UPDATE prediction_profile_record SET active=1 WHERE version=1');
+  assert.equal(Number(sql(file, 'SELECT active AS a FROM prediction_profile_record')[0].a), 1, 'the dormant active flag is the one mutable column');
+  for (const statement of ["UPDATE prediction_profile_record SET content_sha256='" + H('x') + "'", 'UPDATE prediction_profile_record SET chunk_count=9', "UPDATE prediction_profile_record SET legacy_r2_key='k', origin='legacy_import'", 'DELETE FROM prediction_profile_record']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused');
+}
+bad(chunk(), 'a chunk whose header does not exist', /FOREIGN KEY/);
+ok(prof() + chunk(), 'a chunk of an existing header');
+bad(prof() + chunk({version: 7}), 'a chunk of a profile version that does not exist', /FOREIGN KEY/);
+bad(prof() + chunk() + chunk(), 'a second chunk with one ordinal', /UNIQUE|PRIMARY/);
+bad(prof() + chunk({chunk_text: ''}), 'an empty chunk');
+bad(prof() + chunk({ordinal: -1}), 'a negative ordinal');
+bad(prof() + chunk({ordinal: 2}), 'a chunk beyond the header chunk_count', /prediction_profile_chunk_ordinal/);
+ok(prof() + chunk({chunk_text: 'x'.repeat(65536)}), 'a chunk of exactly 65,536 bytes');
+bad(prof() + chunk({chunk_text: 'x'.repeat(65537)}), 'a chunk above 65,536 bytes, the hard bound under the 100 KB statement limit');
+bad(prof() + chunk({chunk_text: 'я'.repeat(32769)}), 'the chunk bound counts UTF-8 bytes');
+{
+  const file = ok(prof() + chunk(), 'setup');
+  for (const statement of ["UPDATE prediction_profile_chunk SET chunk_text='x'", 'DELETE FROM prediction_profile_chunk']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (immutable)');
+  assert.notEqual(run(file, 'PRAGMA foreign_keys=ON;\nDELETE FROM prediction_profile_record WHERE version=1;').status, 0, 'the header cannot be removed from under its body');
 }
 
 // ---- The P0 identity and ledger fixtures loaded into the real tables: parity by version and by generation ------------------------------------------------------
@@ -333,8 +393,8 @@ function loadScenario(file, scenario) {
       if (!contents.has(g.contentHash)) { contents.add(g.contentHash); statements.push(insert('film_prediction_fingerprint', {film_id: film, fingerprint_hash: g.contentHash, features_json: '{"c":"' + g.contentHash.slice(0, 8) + '"}', content_sha256: P0.hashOf('b:' + g.contentHash), created_at: T})); }
       const legacyGen = g.produced === 'unknown';
       generationsById.set(g.eventId, g);
-      statements.push(insert('film_prediction_fingerprint_generation', {film_id: film, generation_event_id: g.eventId, fingerprint_hash: g.contentHash, schema_version: g.schema, prompt_version: g.prompt, origin: legacyGen ? 'legacy_import' : 'generated',
-        run_id: legacyGen ? null : 'run-' + g.eventId, input_digest: legacyGen ? null : 'digest-' + g.eventId, discriminator: 0, produced: legacyGen ? 'unknown' : g.produced, generated_at: g.generatedAt, invalidated_at: g.invalidatedAt, created_at: T}));
+      statements.push(insert('film_prediction_fingerprint_generation', {film_id: film, generation_event_id: g.eventId, fingerprint_hash: g.contentHash, schema_version: g.schema, prompt_version: g.prompt, origin: 'legacy_import', prompt_version_source: legacyGen ? 'defaulted_absent' : 'recorded',
+        run_id: null, input_digest: null, discriminator: 0, produced: g.produced, generated_at: g.generatedAt, invalidated_at: g.invalidatedAt, created_at: T}));
     }
   }
   for (const h of live) for (const v of h.versions) {
@@ -408,7 +468,7 @@ function loadScenario(file, scenario) {
         continue;
       }
       seen.set(id, true); events.push(id);
-      exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_fingerprint_generation', {film_id: 'film:1', generation_event_id: id, fingerprint_hash: hash, schema_version: a.schema || 1, prompt_version: a.prompt || 1, origin: 'generated', run_id: a.runId, input_digest: a.inputDigest,
+      exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_fingerprint_generation', {film_id: 'film:1', generation_event_id: id, fingerprint_hash: hash, schema_version: a.schema || 1, prompt_version: a.prompt || 1, origin: 'submit', run_id: a.runId, input_digest: a.inputDigest,
         discriminator: a.discriminator ? Number(String(a.discriminator).replace(/\D/g, '')) : 1, produced: 'generated', generated_at: a.generatedAt, created_at: T}));
     }
     assert.equal(count(file, 'film_prediction_fingerprint_generation'), expected, testCase.id + ': generation occurrences');
@@ -419,24 +479,58 @@ function loadScenario(file, scenario) {
   }
 }
 
+// ---- Legacy generation record shapes (src/enrichment.js generation record): known provenance survives, a restoration is evidence and never an occurrence ------------
+{
+  const records = [
+    {filmId: 'tmdb_1', fingerprintHash: H('c1'), fingerprintSchemaVersion: 1, fingerprintPromptVersion: 3, generatedAt: T, produced: 'generated', previous: null},
+    {filmId: 'tmdb_1', fingerprintHash: H('c1'), fingerprintSchemaVersion: 1, generatedAt: T2, produced: 'partial', fields: ['genres'], previous: 'x'},
+    {filmId: 'tmdb_1', fingerprintHash: H('c1'), fingerprintSchemaVersion: 1, generatedAt: T2, produced: 'restored', previous: 'x'},
+  ];
+  const file = copyOf(base);
+  let n = 0;
+  for (const r of records) {
+    if (r.produced === 'restored') {
+      // Not an occurrence: it proves the content was restored, not that it was generated again. Reconciliation evidence only, the version stays tied to its real occurrence.
+      exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_reconciliation', {film_id: 'film:1', historical_key: 'tmdb_1', version_ref: 'restored-' + n, kind: 'fingerprint', content_hash: r.fingerprintHash, source_object_key: null, classification: 'unproven', reason: 'restored_not_an_occurrence',
+        version_id: null, generation_event_id: null, comparator_version: 1, explanation_json: JSON.stringify({record: r}), recorded_at: T}));
+      continue;
+    }
+    n += 1;
+    exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_fingerprint_generation', {film_id: 'film:1', generation_event_id: 'legacy-' + n, fingerprint_hash: r.fingerprintHash, schema_version: r.fingerprintSchemaVersion, prompt_version: r.fingerprintPromptVersion || 1,
+      prompt_version_source: r.fingerprintPromptVersion ? 'recorded' : 'defaulted_absent', origin: 'legacy_import', run_id: null, input_digest: null, discriminator: 0, produced: r.produced, produced_fields_json: r.fields ? JSON.stringify(r.fields) : null, generated_at: r.generatedAt, legacy_record_json: JSON.stringify(r), created_at: T}));
+  }
+  const rows = sql(file, "SELECT generation_event_id AS id, produced, prompt_version, prompt_version_source AS src, generated_at, produced_fields_json AS fields, legacy_record_json AS rec FROM film_prediction_fingerprint_generation WHERE origin='legacy_import' ORDER BY id");
+  assert.deepEqual(rows.map(r => [r.id, r.produced, r.prompt_version, r.src, r.generated_at, r.fields]), [['legacy-1', 'generated', 3, 'recorded', T, null], ['legacy-2', 'partial', 1, 'defaulted_absent', T2, '["genres"]']], 'known legacy provenance is kept exactly, a missing stamp is the defaulted version 1');
+  assert.deepEqual(rows.map(r => JSON.parse(r.rec)), records.slice(0, 2), 'the verbatim legacy record is kept losslessly');
+  assert.equal(sql(file, "SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE origin='legacy_import'")[0].n, 2, 'two real occurrences; the restored record added none');
+  assert.equal(sql(file, "SELECT COUNT(*) AS n FROM film_prediction_reconciliation WHERE reason='restored_not_an_occurrence'")[0].n, 1, 'the restoration is reconciliation evidence');
+}
+
 // ---- Material input basis: an indexed comparison with the Film domain's existing per-field digests, no hashing in SQL, no projection ----------------------------
+// Credits are compared by a content-sensitive signature of film_person_credit (role:person_id in (role, ordinal) order), NOT by film_metadata.people_version: that column is a format
+// stamp (=1) that a credits replacement leaves unchanged, so a comparison on it would be a false negative (the review counterexample, executed below on the real tables).
 {
   const file = copyOf(base);
   const digest = {year: H('year:1999'), runtime: H('runtime:100'), synopsis: H('synopsis:a'), genres: H('genres:a'), poster: H('poster:a'), url: H('url:a')};
   const field = (name, extra = {}) => insert('film_metadata_field', {film_id: 'film:1', field: name, tier: 'automatic', source: 'tmdb', origin: 'catalog_enrichment', anchor_scheme: 'tmdb', anchor_value: '1', anchor_digest: H('anchor'), agreement: 'confirmed', language: null, language_basis: null,
     observed_at: T, checked_at: T, value_digest: digest[name], write_key: 'k-' + name, written_revision: 1, updated_at: T, ...extra});
-  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_metadata', {film_id: 'film:1', schema_version: 1, year: 1999, genres_json: '[]', people_version: 3, payload_json: '{}', updated_at: T}) + ['year', 'runtime', 'synopsis', 'genres', 'poster', 'url'].map(n => field(n)).join('\n'));
-  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_basis', {film_id: 'film:1', version_id: H('version:v1'), role: 'generated_with', year_digest: digest.year, runtime_digest: digest.runtime, synopsis_digest: digest.synopsis, genres_digest: digest.genres, original_title: 'Amélie', credits_version: 3, recorded_at: T}));
+  const credit = (person, role, ordinal) => insert('film_person_credit', {film_id: 'film:1', person_id: person, role, ordinal});
+  const people = ['a', 'b', 'd', 'e'].map(n => insert('person', {id: 'person:' + n, role_id: 'role-' + n, contract_version: 1, updated_at: T})).join('\n');
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_metadata', {film_id: 'film:1', schema_version: 1, year: 1999, genres_json: '[]', people_version: 1, payload_json: '{}', updated_at: T}) + ['year', 'runtime', 'synopsis', 'genres', 'poster', 'url'].map(n => field(n)).join('\n')
+    + people + credit('person:d', 'director', 0) + credit('person:a', 'actor', 0) + credit('person:b', 'actor', 1));
+  const SIG = `(SELECT group_concat(role || ':' || person_id, '|') FROM (SELECT role, person_id FROM film_person_credit WHERE film_id = b.film_id ORDER BY role, ordinal))`;
+  const signature = () => sql(file, `SELECT ${SIG.replace(/b\.film_id/, "'film:1'")} AS s`)[0].s;
+  assert.equal(signature(), 'actor:person:a|actor:person:b|director:person:d', 'the signature is the ordered credits of the Film');
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_basis', {film_id: 'film:1', version_id: H('version:v1'), role: 'generated_with', year_digest: digest.year, runtime_digest: digest.runtime, synopsis_digest: digest.synopsis, genres_digest: digest.genres, original_title: 'Amélie', credits_signature: signature(), recorded_at: T}));
   const differs = `SELECT b.id FROM film_prediction_basis b
     JOIN film f ON f.id = b.film_id
-    LEFT JOIN film_metadata m ON m.film_id = b.film_id
     LEFT JOIN film_metadata_field fy ON fy.film_id = b.film_id AND fy.field = 'year'
     LEFT JOIN film_metadata_field fr ON fr.film_id = b.film_id AND fr.field = 'runtime'
     LEFT JOIN film_metadata_field fs ON fs.film_id = b.film_id AND fs.field = 'synopsis'
     LEFT JOIN film_metadata_field fg ON fg.film_id = b.film_id AND fg.field = 'genres'
     WHERE b.film_id = 'film:1' AND b.role = 'generated_with' AND b.version_id = '${H('version:v1')}'
       AND (b.year_digest IS NOT fy.value_digest OR b.runtime_digest IS NOT fr.value_digest OR b.synopsis_digest IS NOT fs.value_digest OR b.genres_digest IS NOT fg.value_digest
-        OR b.original_title IS NOT f.original_title OR b.credits_version IS NOT m.people_version)`;
+        OR b.original_title IS NOT f.original_title OR b.credits_signature IS NOT ${SIG})`;
   const differing = () => sql(file, differs).length;
   assert.equal(differing(), 0, 'unchanged material input: no work');
   exec(file, "UPDATE film_metadata_field SET value_digest='" + H('poster:b') + "' WHERE field='poster'; UPDATE film_metadata_field SET value_digest='" + H('url:b') + "' WHERE field='url';");
@@ -445,12 +539,26 @@ function loadScenario(file, scenario) {
   assert.equal(differing(), 1, 'a material field change is detected');
   exec(file, "UPDATE film_metadata_field SET value_digest='" + H('synopsis:a') + "' WHERE field='synopsis'");
   assert.equal(differing(), 0);
-  exec(file, "UPDATE film_metadata SET people_version=4 WHERE film_id='film:1'");
-  assert.equal(differing(), 1, 'a credits change (people_version) is detected');
-  exec(file, "UPDATE film_metadata SET people_version=3 WHERE film_id='film:1'; UPDATE film SET original_title='Le fabuleux destin' WHERE id='film:1'");
+  // The counterexample: a credits replacement that leaves film_metadata.people_version untouched is detected, because the signature is read from the credit rows.
+  exec(file, 'PRAGMA foreign_keys=ON;\nDELETE FROM film_person_credit WHERE person_id=\'person:b\'; ' + credit('person:e', 'actor', 1));
+  assert.equal(Number(sql(file, 'SELECT people_version AS v FROM film_metadata')[0].v), 1, 'film_metadata.people_version did not change: it is a format stamp');
+  assert.equal(differing(), 1, 'a credits replacement is detected although people_version is unchanged (a people_version comparison would be a false negative)');
+  exec(file, 'PRAGMA foreign_keys=ON;\nDELETE FROM film_person_credit WHERE person_id=\'person:e\'; ' + credit('person:b', 'actor', 1));
+  assert.equal(differing(), 0, 'restoring the credits restores equality');
+  exec(file, "PRAGMA foreign_keys=ON;\nDELETE FROM film_person_credit WHERE role='actor'; " + credit('person:b', 'actor', 0) + credit('person:a', 'actor', 1));
+  assert.equal(differing(), 1, 'a reorder of the billing (ordinal) is a credits change');
+  exec(file, "PRAGMA foreign_keys=ON;\nDELETE FROM film_person_credit WHERE role='actor'; " + credit('person:a', 'actor', 0) + credit('person:b', 'actor', 1));
+  assert.equal(differing(), 0);
+  // A Person display-name change is not part of the signature (no name lives in these tables); whether it is a material credits change is a P3 decision, flagged in the evidence.
+  exec(file, "UPDATE person SET updated_at='" + T2 + "' WHERE id='person:a'");
+  assert.equal(differing(), 0, 'a person row touch does not change the credits signature');
+  exec(file, "UPDATE film SET original_title='Le fabuleux destin' WHERE id='film:1'");
   assert.equal(differing(), 1, 'an original-title change is detected from the stored value, with no hashing');
   const lines = plan(file, differs);
-  assert.ok(lines.length >= 6 && lines.every(l => /^SEARCH /.test(l)), 'every table of the comparison is reached by key, none is scanned: ' + lines.join(' ; '));
+  assert.ok(lines.every(l => !/^SCAN /.test(l) || /^SCAN \(subquery-\d+\)$/.test(l)), 'the only scan is over the credit rows of the one Film already selected by key: ' + lines.join(' ; '));
+  assert.ok(lines.some(l => /film_person_credit USING (COVERING )?INDEX film_person_credit_order \(film_id=\?\)/.test(l)), 'the credits signature walks the existing film_person_credit_order index by film: ' + lines.join(' ; '));
+  assert.ok(!lines.some(l => /^SCAN (f|fy|fr|fs|fg|film_metadata_field|film)\b/.test(l)), 'no catalog table is scanned: ' + lines.join(' ; '));
+  assert.ok(lines.filter(l => /^SEARCH (f|fy|fr|fs|fg|b) /.test(l)).length >= 5, 'the material-field comparison is reached by key: ' + lines.join(' ; '));
 }
 
 // ---- Real query plans of ADR 0245 section 3: read by Film, N Films, the no-false-negative predicate, lineage, retry, conflict, replay, profile body ---------------
@@ -538,7 +646,9 @@ function loadScenario(file, scenario) {
     const chunks = split(m.record);
     v += 1;
     const sha = P0.sha256(m.record);
-    exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('prediction_profile', {version: v, profile_hash: H('profile'), active: 0, created_at: T, r2_key: 'enrichment/profile/versions/' + v + '.json', content_sha256: sha, lineage_json: null}) + chunks.map((c, i) => insert('prediction_profile_chunk', {version: v, ordinal: i, chunk_text: c})).join('\n'));
+    exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('prediction_profile_record', {version: v, profile_hash: H('profile'), origin: 'd1', legacy_r2_key: null, content_sha256: sha, total_bytes: Buffer.byteLength(m.record), chunk_count: chunks.length, lineage_json: null, active: 0, created_at: T}) + chunks.map((c, i) => insert('prediction_profile_chunk', {version: v, ordinal: i, chunk_text: c})).join('\n'));
+    assert.equal(sql(file, `SELECT COUNT(*) AS n FROM prediction_profile WHERE version=${v}`)[0].n, 0, label + ': the version exists with no legacy header and therefore no R2 key (the review finding: no R2 dependency for a new version)');
+    assert.deepEqual(sql(file, `SELECT origin, legacy_r2_key, total_bytes, chunk_count FROM prediction_profile_record WHERE version=${v}`)[0], {origin: 'd1', legacy_r2_key: null, total_bytes: Buffer.byteLength(m.record), chunk_count: chunks.length}, label + ': header facts');
     const back = sql(file, `SELECT chunk_text FROM prediction_profile_chunk WHERE version=${v} ORDER BY ordinal`).map(r => r.chunk_text).join('');
     assert.equal(P0.sha256(back), sha, label + ': lossless round trip, verified against the existing header content_sha256');
     assert.equal(back, m.record);

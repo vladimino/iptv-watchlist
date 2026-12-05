@@ -7,18 +7,24 @@
 -- historical_key of film_prediction_reconciliation.
 -- Entities (all STRICT):
 --   film_prediction_fingerprint             fingerprint CONTENT, (film_id, fingerprint_hash). Immutable. Content identity is not generation identity.
---   film_prediction_fingerprint_generation  one row per actual generation OCCURRENCE, (film_id, generation_event_id). Immutable except the one-way invalidated_at.
+--   film_prediction_fingerprint_generation  one row per actual generation OCCURRENCE, (film_id, generation_event_id). Immutable except the one-way invalidated_at. A new submit
+--                                           carries its run and input digest (origin 'submit'); a historical record is imported with the provenance it proves and nothing it does
+--                                           not (origin 'legacy_import': known generated or partial with its stamp, or unknown), with the verbatim legacy record kept as evidence.
+--                                           A restoration is not an occurrence: it is evidence on a reconciliation row, never a generation row.
 --   film_prediction_version                 one prediction version, (film_id, version_id = canonical content hash), with its EXACT binding to a generation (id, hash and
 --                                           schema version, one composite foreign key). Immutable. The single payload_json replaces the pointer display copy.
 --   film_prediction_assessment              the optional assessment, child of one version, at most 3,000 bytes (ADR 0132). Immutable.
 --   film_prediction_basis                   input basis, child of exactly one version OR one generation, role generated_with or observed_baseline. Immutable. It stores the
 --                                           per-field values the Film domain already holds (film_metadata_field.value_digest, film_metadata.people_version, film.original_title)
---                                           so a material change is an indexed comparison with no hashing in SQL; no metadata projection is created.
+--                                           so a material change is an indexed comparison with no hashing in SQL; no metadata projection is created. Credits are a content-sensitive
+--                                           signature of film_person_credit (role, person_id, ordinal in order), NOT film_metadata.people_version, which is only a format stamp.
 --   film_prediction_pointer                 the current pointer, one row per Film: the current version and, independently, the current usable fingerprint generation.
 --   film_prediction_lineage                 append-only, a version that is no longer current, with the reason.
 --   film_prediction_reconciliation          append-only, one row per attributed historical holder version (evidence and parity).
 --   film_prediction_retry                   the per-Film retry or hold control state of ADR 0152 (success deletes the row).
---   prediction_profile_chunk                the body of a profile version as bounded rows, hanging off the EXISTING prediction_profile header (no second profile authority).
+--   prediction_profile_record               the D1-native header of a profile version (hash, size, chunk count, sha256, dormant active flag). No R2 key is required: a new version has none;
+--                                           a legacy_import header keeps the historical R2 key as evidence only. The legacy prediction_profile keeps serving until the P11 marker.
+--   prediction_profile_chunk                the body of a profile version as bounded rows under that header.
 -- Deliberately NOT created: a verdict memo (ADR 0245 section 3: only if proven needed offline; P1 did not prove it, a later additive migration may add it with that evidence),
 -- a metadata material-version projection (reusable per-field digests and people_version exist), a derived queue, lane, count or signature, and any table for runners,
 -- leases, runs, stages, outbox or recovery intents (existing families, unchanged contract).
@@ -31,10 +37,13 @@ WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
  AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 60)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
-  'film', 'film_redirect', 'film_metadata', 'film_metadata_field', 'film_search_term', 'film_search_sort', 'prediction_profile', 'prediction_pointer', 'prediction_fingerprint', 'prediction_lineage'
- )) = 10
+  'film', 'film_redirect', 'film_metadata', 'film_metadata_field', 'film_person_credit', 'person', 'film_search_term', 'film_search_sort', 'prediction_pointer', 'prediction_fingerprint', 'prediction_lineage', 'prediction_profile'
+ )) = 12
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (
+  'film_search_term_by_film', 'film_search_sort_order', 'film_person_credit_order'
+ )) = 3
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'film_prediction\_%' ESCAPE '\' OR name = 'prediction_profile_chunk' OR name LIKE 'prediction_profile_chunk\_%' ESCAPE '\')
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'film_prediction\_%' ESCAPE '\' OR name LIKE 'prediction_profile\_record%' ESCAPE '\' OR name LIKE 'prediction_profile\_chunk%' ESCAPE '\')
 );
 
 CREATE TABLE film_prediction_fingerprint (
@@ -52,26 +61,36 @@ CREATE TABLE film_prediction_fingerprint_generation (
  fingerprint_hash TEXT NOT NULL,
  schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
  prompt_version INTEGER NOT NULL CHECK (prompt_version >= 1),
- origin TEXT NOT NULL CHECK (origin IN ('generated', 'legacy_import')),
+ -- 'recorded' is a stamp the source carried; 'defaulted_absent' is the ADR 0035 reading of a missing stamp as version 1 (never a claim about how it was produced).
+ prompt_version_source TEXT NOT NULL DEFAULT 'recorded' CHECK (prompt_version_source IN ('recorded', 'defaulted_absent')),
+ origin TEXT NOT NULL CHECK (origin IN ('submit', 'legacy_import')),
  run_id TEXT CHECK (run_id IS NULL OR length(run_id) BETWEEN 1 AND 100),
  input_digest TEXT CHECK (input_digest IS NULL OR length(input_digest) BETWEEN 1 AND 128),
  discriminator INTEGER NOT NULL DEFAULT 0 CHECK (discriminator >= 0),
  produced TEXT NOT NULL CHECK (produced IN ('generated', 'partial', 'unknown')),
  produced_fields_json TEXT CHECK (produced_fields_json IS NULL OR (json_valid(produced_fields_json) AND json_type(produced_fields_json) = 'array')),
  generated_at TEXT CHECK (generated_at IS NULL OR (length(generated_at) = 24 AND substr(generated_at, -1) = 'Z')),
+ -- The verbatim historical generation record (filmId, hashes, versions, generatedAt, produced, fields, previous) of an import, kept as evidence. NULL when none exists.
+ legacy_record_json TEXT CHECK (legacy_record_json IS NULL OR (json_valid(legacy_record_json) AND json_type(legacy_record_json) = 'object')),
  evidence_json TEXT CHECK (evidence_json IS NULL OR json_valid(evidence_json)),
  invalidated_at TEXT CHECK (invalidated_at IS NULL OR (length(invalidated_at) = 24 AND substr(invalidated_at, -1) = 'Z')),
  created_at TEXT NOT NULL CHECK (length(created_at) = 24 AND substr(created_at, -1) = 'Z'),
  PRIMARY KEY (film_id, generation_event_id),
  UNIQUE (film_id, generation_event_id, fingerprint_hash, schema_version),
  FOREIGN KEY (film_id, fingerprint_hash) REFERENCES film_prediction_fingerprint(film_id, fingerprint_hash),
- CHECK ((produced = 'partial') = (produced_fields_json IS NOT NULL)),
- CHECK (origin <> 'legacy_import' OR (produced = 'unknown' AND prompt_version = 1 AND run_id IS NULL AND input_digest IS NULL)),
- CHECK (origin <> 'generated' OR (produced IN ('generated', 'partial') AND run_id IS NOT NULL AND input_digest IS NOT NULL AND generated_at IS NOT NULL))
+ CHECK (produced_fields_json IS NULL OR produced = 'partial'),
+ -- Known provenance is never discarded: a generated or partial occurrence (either origin) needs its generatedAt; only 'unknown' may lack it, and only an import may be unknown.
+ CHECK (produced = 'unknown' OR generated_at IS NOT NULL),
+ CHECK (produced <> 'unknown' OR origin = 'legacy_import'),
+ -- The new-submit invariant: a submit occurrence has its run and input digest and a recorded stamp, and a partial one its fields. An import has no submit identity (none exists).
+ CHECK (origin <> 'submit' OR (run_id IS NOT NULL AND input_digest IS NOT NULL AND prompt_version_source = 'recorded' AND legacy_record_json IS NULL AND (produced = 'generated' OR produced_fields_json IS NOT NULL))),
+ CHECK (origin <> 'legacy_import' OR (run_id IS NULL AND input_digest IS NULL AND discriminator = 0)),
+ CHECK (produced <> 'unknown' OR (prompt_version = 1 AND prompt_version_source = 'defaulted_absent' AND produced_fields_json IS NULL))
 ) STRICT, WITHOUT ROWID;
 
 -- An exact submit replay reuses the occurrence: the submit idempotency identity (run, Film, input digest) plus the explicit discriminator is unique. An independent
--- regeneration with identical content is a NEW occurrence (a new discriminator or run), never a content-equality collapse.
+-- regeneration with identical content is a NEW occurrence (a new discriminator or run), never a content-equality collapse. An import has no submit identity, so the index
+-- (partial on run_id) never constrains it, and importing known provenance does not weaken the replay invariant of a new submit.
 CREATE UNIQUE INDEX film_prediction_generation_replay ON film_prediction_fingerprint_generation (film_id, run_id, input_digest, discriminator) WHERE run_id IS NOT NULL;
 CREATE INDEX film_prediction_generation_by_content ON film_prediction_fingerprint_generation (film_id, fingerprint_hash, generated_at);
 
@@ -119,7 +138,9 @@ CREATE TABLE film_prediction_basis (
  synopsis_digest TEXT CHECK (synopsis_digest IS NULL OR (length(synopsis_digest) = 64 AND synopsis_digest NOT GLOB '*[^0-9a-f]*')),
  genres_digest TEXT CHECK (genres_digest IS NULL OR (length(genres_digest) = 64 AND genres_digest NOT GLOB '*[^0-9a-f]*')),
  original_title TEXT,
- credits_version INTEGER CHECK (credits_version IS NULL OR credits_version >= 0),
+ -- The ordered credits of the Film as the canonical credits hold them: role:person_id joined by '|' in (role, ordinal) order (the unique index film_person_credit_order).
+ -- NOT film_metadata.people_version, which is a format stamp (1) that a credits replacement leaves unchanged. NULL when unknown.
+ credits_signature TEXT,
  recorded_at TEXT NOT NULL CHECK (length(recorded_at) = 24 AND substr(recorded_at, -1) = 'Z'),
  CHECK ((version_id IS NULL) <> (generation_event_id IS NULL)),
  CHECK ((role = 'generated_with' AND basis_status IS NULL AND observed_at IS NULL) OR (role = 'observed_baseline' AND basis_status IS NOT NULL AND observed_at IS NOT NULL)),
@@ -192,12 +213,42 @@ CREATE TABLE film_prediction_retry (
 CREATE INDEX film_prediction_retry_by_attempts ON film_prediction_retry (attempts, film_id);
 CREATE INDEX film_prediction_retry_by_time ON film_prediction_retry (retry_at, film_id) WHERE retry_at IS NOT NULL;
 
+-- A profile version is a D1-native header plus bounded chunk rows. A new version has NO R2 object and no R2 key; an imported historical version keeps its R2 key as evidence only.
+-- `active` is dormant: until the P11 marker the legacy prediction_profile.active stays the only active-profile authority, and this header is read by nothing. Parity with the
+-- legacy header is by (version, profile_hash, content_sha256) and is the business of the shadow backfill (P8), not a foreign key.
+CREATE TABLE prediction_profile_record (
+ version INTEGER PRIMARY KEY CHECK (version >= 1),
+ profile_hash TEXT NOT NULL CHECK (length(profile_hash) = 64 AND profile_hash NOT GLOB '*[^0-9a-f]*'),
+ origin TEXT NOT NULL CHECK (origin IN ('d1', 'legacy_import')),
+ legacy_r2_key TEXT CHECK (legacy_r2_key IS NULL OR length(legacy_r2_key) BETWEEN 1 AND 400),
+ content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+ total_bytes INTEGER NOT NULL CHECK (total_bytes >= 2),
+ chunk_count INTEGER NOT NULL CHECK (chunk_count >= 1),
+ lineage_json TEXT CHECK (lineage_json IS NULL OR json_valid(lineage_json)),
+ active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1)),
+ created_at TEXT NOT NULL CHECK (length(created_at) = 24 AND substr(created_at, -1) = 'Z'),
+ CHECK (origin = 'legacy_import' OR legacy_r2_key IS NULL)
+) STRICT;
+
+CREATE UNIQUE INDEX prediction_profile_record_active ON prediction_profile_record (active) WHERE active = 1;
+
 CREATE TABLE prediction_profile_chunk (
- version INTEGER NOT NULL REFERENCES prediction_profile(version),
+ version INTEGER NOT NULL REFERENCES prediction_profile_record(version),
  ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
  chunk_text TEXT NOT NULL CHECK (length(CAST(chunk_text AS BLOB)) BETWEEN 1 AND 65536),
  PRIMARY KEY (version, ordinal)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER prediction_profile_chunk_within_count BEFORE INSERT ON prediction_profile_chunk
+WHEN NEW.ordinal >= (SELECT chunk_count FROM prediction_profile_record WHERE version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'prediction_profile_chunk_ordinal'); END;
+
+-- A profile header is immutable except its dormant `active` flag; it is never deleted.
+CREATE TRIGGER prediction_profile_record_no_delete BEFORE DELETE ON prediction_profile_record BEGIN SELECT RAISE(ABORT, 'film_prediction_immutable'); END;
+CREATE TRIGGER prediction_profile_record_active_only BEFORE UPDATE ON prediction_profile_record
+WHEN NOT (NEW.version = OLD.version AND NEW.profile_hash = OLD.profile_hash AND NEW.origin = OLD.origin AND NEW.legacy_r2_key IS OLD.legacy_r2_key AND NEW.content_sha256 = OLD.content_sha256
+ AND NEW.total_bytes = OLD.total_bytes AND NEW.chunk_count = OLD.chunk_count AND NEW.lineage_json IS OLD.lineage_json AND NEW.created_at = OLD.created_at)
+BEGIN SELECT RAISE(ABORT, 'film_prediction_immutable'); END;
 
 -- Immutability. A version, its fingerprint content, its assessment, its basis, its lineage row, its reconciliation row and a profile chunk are evidence: never updated, never
 -- deleted. The ownership of a Film moves by the existing film_redirect, never by rewriting these rows.
@@ -222,10 +273,10 @@ CREATE TRIGGER film_prediction_generation_invalidate_only BEFORE UPDATE ON film_
 WHEN NOT (
  OLD.invalidated_at IS NULL AND NEW.invalidated_at IS NOT NULL
  AND NEW.film_id = OLD.film_id AND NEW.generation_event_id = OLD.generation_event_id AND NEW.fingerprint_hash = OLD.fingerprint_hash
- AND NEW.schema_version = OLD.schema_version AND NEW.prompt_version = OLD.prompt_version AND NEW.origin = OLD.origin
+ AND NEW.schema_version = OLD.schema_version AND NEW.prompt_version = OLD.prompt_version AND NEW.prompt_version_source = OLD.prompt_version_source AND NEW.origin = OLD.origin
  AND NEW.run_id IS OLD.run_id AND NEW.input_digest IS OLD.input_digest AND NEW.discriminator = OLD.discriminator
  AND NEW.produced = OLD.produced AND NEW.produced_fields_json IS OLD.produced_fields_json AND NEW.generated_at IS OLD.generated_at
- AND NEW.evidence_json IS OLD.evidence_json AND NEW.created_at = OLD.created_at
+ AND NEW.legacy_record_json IS OLD.legacy_record_json AND NEW.evidence_json IS OLD.evidence_json AND NEW.created_at = OLD.created_at
 )
 BEGIN SELECT RAISE(ABORT, 'film_prediction_generation_invalidate_only'); END;
 
@@ -251,5 +302,5 @@ BEGIN SELECT RAISE(ABORT, 'film_prediction_pointer_owner_fixed'); END;
 
 UPDATE schema_contract
 SET version = 61,
-    note = 'Schema v61: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile chunks. Empty, no backfill, no writer. Follows a complete version 60.'
+    note = 'Schema v61: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 60.'
 WHERE id = 1 AND version = 60;
