@@ -304,4 +304,20 @@ assert.equal(renders, before);
   advance(10000);
 }
 
+// AIR-773: the real toast of a Discovery start event after the baseline carries its meaningful detail and the same status; an unknown payload gets neither a success nor a detail.
+{
+  advance(20000);
+  const startEvent = (id, at, extra = {}) => ev(id, at, 'discovery', {kind: 'resumed', status: 'running', remaining: 14, ...extra});
+  const before = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const added = labels().slice(before).join(' | ');
+  assert.match(added, /Находки/);assert.match(added, /Появились новые задачи для обработки · в очереди 14/);
+  assert.match(added, /Успех/, 'the toast carries the same status as the card');
+  const bad = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t2', 910000, {status: 'x', remaining: '<b>'}), startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const unknown = labels().slice(bad).join(' | ');
+  assert.doesNotMatch(unknown, /Успех|Появились/, 'an unknown start payload is neither a success nor a detail');
+  advance(10000);
+}
+
 console.log('events-toast ok');

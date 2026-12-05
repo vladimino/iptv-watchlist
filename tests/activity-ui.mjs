@@ -24,9 +24,12 @@ assert.match(vm.runInContext('eventHTML(partial,older)',context),/Пакет п�
  html=card({...hour,added:0,checked:0,chunks:0,status:'empty',queueEmpty:true,remaining:0});assert.match(html,/Очередь Discovery пуста/);assert.match(html,/<dd>пуста<\/dd>/);
  // AIR-773 (ADR 0239): the start of a work episode is its own compact card with fixed text; the remaining count is a strict integer, and nothing from the stored event is markup.
  const start={type:'discovery',kind:'resumed',id:'discovery-work-abc-20261111T100000Z',at:'2026-11-11T10:00:00Z',generation:'abc',status:'running',remaining:14};
- html=card(start);assert.match(html,/Discovery начал работу/);assert.match(html,/<dd>14<\/dd>/);
- for(const junk of [-1,1.5,'7',null,'<b>x</b>'])assert.match(card({...start,remaining:junk}),/<dd>неизвестно<\/dd>/,'an unreadable count is unknown, never 0');
- html=card({...start,status:'<script>x</script>',generation:'<i>'});assert.doesNotMatch(html,/<script>|<i>/);
+ html=card(start);assert.match(html,/Discovery начал поиск новых фильмов/);assert.match(html,/Появились новые задачи для обработки/);assert.match(html,/<dd>14<\/dd>/);assert.doesNotMatch(html,/раз в час|неизвестно/);assert.match(html,/event-status-success/,'a valid start has the success class');
+ for(const junk of [-1,1.5,'7',null,'<b>x</b>']){const h=card({...start,remaining:junk});assert.doesNotMatch(h,/<dd>/,'an unreadable count shows no row, never 0');assert.doesNotMatch(h,/неизвестно/);}
+ html=card({...start,status:'<script>x</script>',generation:'<i>'});assert.doesNotMatch(html,/<script>|<i>/);assert.doesNotMatch(html,/event-status-success/,'an unknown payload is never a success');
+ context.discoveryEvent=start;assert.equal(vm.runInContext('eventToastDetail(discoveryEvent)',context),'Появились новые задачи для обработки · в очереди 14');
+ context.discoveryEvent={...start,remaining:null};assert.equal(vm.runInContext('eventToastDetail(discoveryEvent)',context),'Появились новые задачи для обработки');
+ context.discoveryEvent={...start,status:'x'};assert.equal(vm.runInContext('eventToastDetail(discoveryEvent)',context),'');
  assert.doesNotMatch(card(hour),/начал работу|возобнов/,'an ordinary report claims no start');
  html=card({...hour,added:0,checked:0,status:'idle',remaining:4});assert.match(html,/запуска не требовалось/);assert.doesNotMatch(html,/Очередь Discovery пуста/);
  html=card({...hour,status:'interrupted',reason:'interrupted',added:13,checked:254,tmdbCalls:352,remaining:null,queueEmpty:false});assert.match(html,/Discovery прерван и сам не продолжится/);assert.match(html,/event-status-interrupted/);assert.match(html,/<dt>Новых фильмов<\/dt><dd>13<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>неизвестно<\/dd>/);assert.doesNotMatch(html,/запуска не требовалось|Очередь Discovery пуста/);
