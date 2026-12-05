@@ -4,6 +4,7 @@
 // process (per-call fixture isolation: no module-scoped fixture is shared between two runs, which is what gave false kills in the in-process runner of the first mutation checks).
 // Controls: the unmutated test is run TWICE and must pass both times (the baseline is stable), and a NEUTRAL mutant (a comment appended to the driver) must SURVIVE (the harness does not kill everything). A surviving mutant is a rule no test depends on; a mutant that
 // does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards).
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
@@ -138,8 +139,8 @@ export async function runMutationPart(part,parts){
   for(const [name,file,from] of MUTANTS)assert.equal(text(file).split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
   // One shared template database (the whole migration chain), built once; every run copies it.
   const template=path.join(dir,'template.sqlite');
-  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
-  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+  const chain=holdNames();
+  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>holdRead(file)).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
   const run=env=>new Promise(resolve=>{
    const child=spawn(process.execPath,['tests/canonical-producer-driver.mjs'],{env:{...process.env,DRIVER_TEMPLATE:template,...env},stdio:['ignore','ignore','pipe']});
    let err='';child.stderr.on('data',chunk=>{err+=chunk;});

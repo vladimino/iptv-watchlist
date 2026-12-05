@@ -1,4 +1,5 @@
 // AIR-709 / ADR 0228 decision 17: inert migration 0060. Offline sqlite only. Nothing here is applied to production.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,13 +9,13 @@ import {outcomeEvent, readOutcomeSchema} from '../src/canonical-producer-events.
 import {d1Standin} from './d1-standin.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air709-'));
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const M60=fs.readFileSync('migrations/0060_canonical_producer_repair_outcome.sql','utf8');
+const names=holdNames();
+const M60=holdRead('0060_canonical_producer_repair_outcome.sql');
 assert.equal(names[names.indexOf('0060_canonical_producer_repair_outcome.sql')-1],'0059_watchlist_discovery_ack.sql','0060 follows the acknowledgement migration, and is not assumed to be the last file');
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const trySql=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
-const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=upTo=>names.filter(name=>name<=upTo).map(name=>holdRead(name)).join('\n');
 const AT='2026-11-25T08:00:00.000Z';
 const H='a'.repeat(64);
 const v57=path.join(root,'v57.sqlite');
