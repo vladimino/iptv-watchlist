@@ -282,10 +282,28 @@ function unitCostInput(ctx,entry){
  return {kind:entry.kind,credits,refusal:entry.refusal!==undefined};
 }
 
+// ADR 0238 2.6 observation: `params.onTiming(kind, ms, ok)` (optional) receives the elapsed time of ONE awaited operation scope, whether it finished or threw (`ok` false), under a fixed kind name
+// (plan2, fingerprint, open, setup, held_read, unit, flush, sweep, coverage, complete). The clock is read only when an observer is present, and an observer exception never changes the pass.
+async function timed(params,kind,fn){
+ if(typeof params.onTiming!=='function')return fn();
+ const clock=clockOf(params),start=clock();
+ let ok=false;
+ try{const out=await fn();ok=true;return out;}
+ finally{try{params.onTiming(kind,Math.max(0,clock()-start),ok);}catch{/* an observer never changes the pass */}}
+}
+// ADR 0238 2.6: the PHASE rule at every phase entry of the pass (second plan, fingerprint, run open, slice setup and the held-results read), wall time and lease asked INDEPENDENTLY: `phaseDeadlineAt`
+// is the attempt deadline minus the phase floor (without it the unit deadline stays the bound), `leasePhaseGate()` answers false when the lease left no longer covers one phase. Never the unit gate.
+function phaseLate(params){
+ const timeLate=Number.isFinite(params.phaseDeadlineAt)?clockOf(params)()>params.phaseDeadlineAt:(Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt);
+ return timeLate||(typeof params.leasePhaseGate==='function'&&params.leasePhaseGate()===false);
+}
+
 async function runSlices(env,ctx){
  const {params,entries}=ctx,clock=clockOf(params),now=nowOf(params);
  const t0=clock();
- const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt);
+ // ADR 0238 2.6: `params.leaseGate()` (optional) answers false when the lease left no longer covers one more unit plus its flush; the slice then ends at a durable boundary (its commit renews the lease).
+ const leaseShort=()=>typeof params.leaseGate==='function'&&params.leaseGate()===false;
+ const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt)||leaseShort();
  // Optional instance budget (ADR 0141 D5, AIR-572): `params.admit(op, detail)` answers false when the caller's metered spend has no room for the next operation at its a-priori
  // ceiling (a unit by its kind and input size, a sweep read or settle, the completion). Asked BEFORE every unit, every sweep read and write and the completion; a refusal ends the
  // step `partial` with reason `budget` at a durable boundary (the slice prefix is committed first, nothing is claimed), and the next step resumes from the cursor.
@@ -303,7 +321,7 @@ async function runSlices(env,ctx){
  const flush=async()=>{
   if(!pending.last)return;
   let answer;
-  try{answer=await commitSlice(env,{run,next:{cursor_kind:pending.last.kind,cursor_id:pending.last.id,...strikeColumns(folded)},writes:pending.writes,counts:pending.counts,at:now()});}
+  try{answer=await timed(params,'flush',()=>commitSlice(env,{run,next:{cursor_kind:pending.last.kind,cursor_id:pending.last.id,...strikeColumns(folded)},writes:pending.writes,counts:pending.counts,at:now()}));}
   catch(error){commitFailed=true;throw error;}
   if(answer.state==='skipped'){commitFailed=true;throw fail('film_person_not_open');}
   run=answer.run;
@@ -320,17 +338,17 @@ async function runSlices(env,ctx){
  };
  try{
   // ADR 0238 2.1: the setup of the slices is a phase boundary too: asked before the resume and again after it, before the held-results read.
-  if(expired())return {...base(),state:'partial',reason:'deadline'};
+  if(phaseLate(params))return {...base(),state:'partial',reason:'deadline'};
   // A run an earlier step stopped is taken over: it is `passing` again before any slice or strike is written (the cursor and the strike columns are not touched by that move).
   if(run.pass_state==='stopped'){
-   const answer=await commitResume(env,{run,at:now()});
+   const answer=await timed(params,'setup',()=>commitResume(env,{run,at:now()}));
    if(answer.state==='skipped')throw fail('film_person_not_open');
    run=answer.run;
-   if(expired())return {...base(),state:'partial',reason:'deadline'};
+   if(phaseLate(params))return {...base(),state:'partial',reason:'deadline'};
   }
   // The live results this run already holds (an earlier pass of it): a unit that now succeeds settles its obsolete row in the slice batch. At most SAME_RUN_LIVE_LIMIT are read once; more than that and every success is looked up exactly.
   const cap=sameRunBound(params.sameRunLiveLimit);
-  const held=await liveRunResults(env,{origin:ctx.origin,runKey:run.run_key,limit:cap+1});
+  const held=await timed(params,'held_read',()=>liveRunResults(env,{origin:ctx.origin,runKey:run.run_key,limit:cap+1}));
   const overflow=held.length>cap;
   const heldRows=new Map(held.slice(0,cap).map(row=>[keyOf({kind:row.kind,id:row.unit_id}),row]));
   const obsolete=async(unit,entry,outcome)=>{
@@ -352,6 +370,9 @@ async function runSlices(env,ctx){
     if(expired()){deadlineHit=true;break;}
     if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
     const unit={kind:entry.kind,id:entry.id};
+    // The COMPLETE admitted unit is one timed scope: the evaluation and everything the unit then does (stamp, live-result lookup, strike, obsolete settle), also when it throws.
+    const unitScope=typeof params.onTiming==='function'?{start:clock()}:null;
+    try{
     const verdict=await evaluate(env,ctx,entry);
     if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
     if(verdict.type==='done'){
@@ -381,6 +402,8 @@ async function runSlices(env,ctx){
     if(pending.cost+cost>SLICE_STATEMENT_CAP)await flush();
     pending.writes.push(write);pending.cost+=cost;pending.counts.failed++;
     folded={...folded,...step.run};pending.last=unit;index++;inSlice++;
+    }catch(error){if(unitScope)unitScope.ok=false;throw error;}
+    finally{if(unitScope){try{params.onTiming('unit',Math.max(0,clock()-unitScope.start),unitScope.ok!==false);}catch{/* an observer never changes the pass */}}}
    }
    await flush();
    slices++;
@@ -394,11 +417,11 @@ async function runSlices(env,ctx){
    // result of a unit this plan does not cover stays live: it keeps blocking `current` and is never discarded silently (bounded: a sweep that cannot finish does not claim).
    // The remaining deadline holds through the whole sweep and before the claim: no write and no claim after it; the next step resumes (the cursor is already past the last unit).
    if(expired())return {...base(),state:'partial',reason:'deadline'};
-   const sweep=await supersedeEarlierResults(env,{run,entries,now,order:params.generationOrder,expired,admit:op=>admitted(op),settled:durable,provenance:inputProvenanceOk(params.inputProvenance,ctx.sourceGeneration),ownPage:sameRunPageBound(params.sameRunPage),maxPages:supersedeBound(params.supersedeMaxPages)});
+   const sweep=await timed(params,'sweep',()=>supersedeEarlierResults(env,{run,entries,now,order:params.generationOrder,expired,admit:op=>admitted(op),settled:durable,provenance:inputProvenanceOk(params.inputProvenance,ctx.sourceGeneration),ownPage:sameRunPageBound(params.sameRunPage),maxPages:supersedeBound(params.supersedeMaxPages)}));
    if(!sweep.complete)return {...base(),state:'partial',reason:'supersession_pending',detail:sweep.reason,supersededEarlier:sweep.superseded,leftPlan:sweep.leftPlan};
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
-   const open=await liveCoverageObligations(env);
+   const open=await timed(params,'coverage',()=>liveCoverageObligations(env));
    if(typeof params.beforePassComplete==='function'){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
@@ -410,7 +433,7 @@ async function runSlices(env,ctx){
    // The completion claim is a NEW operation: the absolute deadline (with its operation allowance and flush reserve) is asked once more, after the last receipt page and the gate above.
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded,beforeClaim:true};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
-   const answer=await commitPassComplete(env,{run,openAtCompletion:open,at:now()});
+   const answer=await timed(params,'complete',()=>commitPassComplete(env,{run,openAtCompletion:open,at:now()}));
    if(answer.state==='skipped')throw fail('film_person_not_open');
    run=answer.run;
    durable();
@@ -437,14 +460,15 @@ export async function runEpgProducerPass(env,params={}){
   if(typeof params.runId!=='string'||!params.runId||typeof params.sourceGeneration!=='string'||!params.sourceGeneration||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
   // ADR 0238 2.1: the SAME absolute gate at every actual phase entry of the pass, after the awaits before it: the second plan, the fingerprint, the run open and the setup of the slices.
-  const late=()=>Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt;
+  // The PASS phases (second plan, fingerprint, run open, slice setup) are gated by the PHASE bound (`params.leasePhaseGate`), never by the unit bound of `runSlices` (`params.leaseGate`).
+  const late=()=>phaseLate(params);
   if(late())return {state:'partial',reason:'deadline'};
-  const plan=await buildEpgPlan(env,params);
+  const plan=await timed(params,'plan2',()=>buildEpgPlan(env,params));
   if(late())return {state:'partial',reason:'deadline'};
   const event=epgEvent(params.runId);
-  const fingerprint=await planFingerprint({origin:'epg',event,units:plan.entries});
+  const fingerprint=await timed(params,'fingerprint',()=>planFingerprint({origin:'epg',event,units:plan.entries}));
   if(late())return {state:'partial',reason:'deadline'};
-  const opened=await openEpgRun(env,{runKey:event,sourceGeneration:params.sourceGeneration,fingerprint,units:plan.entries,at:nowOf(params)()});
+  const opened=await timed(params,'open',()=>openEpgRun(env,{runKey:event,sourceGeneration:params.sourceGeneration,fingerprint,units:plan.entries,at:nowOf(params)()}));
   if(opened.state==='skipped')return {state:'skipped',reason:'film_person_route_not_open'};
   if(opened.run.pass_state==='passed'&&opened.run.applied_generation!==null)return {state:'already_complete',passNo:opened.run.pass_no,appliedGeneration:opened.run.applied_generation};
   if(late())return {state:'partial',reason:'deadline'};

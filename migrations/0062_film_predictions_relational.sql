@@ -1,4 +1,4 @@
--- Schema v61: the inert relational Predictions model keyed by film.id (ADR 0245 decisions 2, 3, 7, 9, 10, 11 and 16 node P1, Accepted; AIR-832).
+-- Schema v62: the inert relational Predictions model keyed by film.id (ADR 0245 decisions 2, 3, 7, 9, 10, 11 and 16 node P1, Accepted; AIR-832).
 -- INERT. A deploy does not apply this file. Applying it is a separate owner GO (P7). It writes no prediction row, no basis, no retry row and no profile chunk: the only
 -- row it writes is the schema_contract version. No reader, writer or repository uses the new objects yet (P2 adds the dormant repository). The legacy authority
 -- (prediction_pointer, prediction_fingerprint, prediction_lineage, prediction_queue, prediction_profile and the R2 bodies) keeps running unchanged whether or not this
@@ -28,14 +28,14 @@
 -- Deliberately NOT created: a verdict memo (ADR 0245 section 3: only if proven needed offline; P1 did not prove it, a later additive migration may add it with that evidence),
 -- a metadata material-version projection (reusable per-field digests and people_version exist), a derived queue, lane, count or signature, and any table for runners,
 -- leases, runs, stages, outbox or recovery intents (existing families, unchanged contract).
--- It follows a complete version 60 and refuses anything else before it creates an object, and a partial presence of any new object fails closed. The version becomes 61
--- and never goes down. If another change takes 61 first, this file is renumbered at merge (the on-hold files reserve no number).
+-- It follows a complete version 61 and refuses anything else before it creates an object, and a partial presence of any new object fails closed. The version becomes 62
+-- and never goes down. It is renumbered from 0061 because the typed refusal ledger took 61 first; a later change that takes 62 first renumbers it again (the on-hold files reserve no number).
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 60)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 61)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
   'film', 'film_redirect', 'film_metadata', 'film_metadata_field', 'film_person_credit', 'person', 'film_search_term', 'film_search_sort', 'prediction_pointer', 'prediction_fingerprint', 'prediction_lineage', 'prediction_profile'
  )) = 12
@@ -301,6 +301,6 @@ WHEN NEW.film_id <> OLD.film_id
 BEGIN SELECT RAISE(ABORT, 'film_prediction_pointer_owner_fixed'); END;
 
 UPDATE schema_contract
-SET version = 61,
-    note = 'Schema v61: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 60.'
-WHERE id = 1 AND version = 60;
+SET version = 62,
+    note = 'Schema v62: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 61.'
+WHERE id = 1 AND version = 61;

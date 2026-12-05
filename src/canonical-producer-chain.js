@@ -8,7 +8,7 @@ import {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery} from './canonical
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,
  CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,
- fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,PROOF_GATED_OPEN_SQL,proofGatedRecoverable,
+ fenceStatements,recordLeaseRenewal,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,PROOF_GATED_OPEN_SQL,proofGatedRecoverable,
 } from './canonical-producer-fence.js';
 
 const {assertSql,FENCE}=fenced;
@@ -256,7 +256,20 @@ export async function markWorkEntered(env,{fence:f,at,nowMs}={}){
  if(!gate.open)return SKIPPED;
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),...leaseRenewStatements(f,at,nowMs,f.revision)]);
  f.revision+=1;
+ recordLeaseRenewal(f,nowMs??Date.parse(at));
  return {state:'entered'};
+}
+
+// ADR 0238 2.6: a renewal at a PHASE BOUNDARY, under the same owner fence as the entry marker (the revision moves, nothing else). It never interrupts an outstanding call; it is written only
+// between phases, when the lease left no longer covers the next phase. A fenced rejection (a takeover advanced the epoch) throws and the caller ends without any further write.
+export async function renewChainLease(env,{fence:f,at,nowMs}={}){
+ requireFence(f,['chain']);
+ const gate=await routeOf(env);
+ if(!gate.open)return SKIPPED;
+ await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),...leaseRenewStatements(f,at,nowMs,f.revision)]);
+ f.revision+=1;
+ recordLeaseRenewal(f,nowMs??Date.parse(at));
+ return {state:'renewed'};
 }
 
 export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass,nowMs,caps=RECOVERY_CAPS}={}){
