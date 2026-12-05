@@ -1,9 +1,9 @@
 # ADR 0239: Discovery reports a change of state, the start of work and hourly progress while there is work, not an unchanged proven-empty idle
 
-**Status:** Proposed  
-**Original decision date:** 2026-12-05 (product direction); the design below awaits the ADR-specific Product Owner decision  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (product direction on AIR-773; ADR disposition options 1A, 2A and A, selected 2026-12-05)  
 **Recorded at:** 2026-12-05  
-**Approval source:** not documented (the product direction is recorded on [AIR-773](https://trello.com/c/vbxHihFK); the final ADR disposition is pending under the ADR merge gate)  
+**Approval source:** [Product Owner decision recorded by the Delivery Controller on PR #1241](https://github.com/vladimino/iptv-watchlist/pull/1241#issuecomment-7438275614) (2026-12-05, reviewed HEAD baf3a9c): 1A (admission-based start after confirmed owed work, first-useful-chunk fallback for watchlist wake and unavailable admission evidence), 2A (terminal empty report at the next hourly close, normally within one hour), A (Accepted, including eventual, not ordered, delivery and the existing delayed-close semantics)  
 **Related work:** [AIR-773](https://trello.com/c/vbxHihFK), [AIR-410](https://trello.com/c/M9yidPgX), [AIR-439](https://trello.com/c/8bt41F8s), [AIR-595](https://trello.com/c/dPjrNIbQ), [AIR-598](https://trello.com/c/76LlZPnW), [AIR-745](https://trello.com/c/aFg4PjgT), [ADR 0111](0111-discovery-hourly-reports.md), [ADR 0118](0118-discovery-report-failure-notice.md), [ADR 0209](0209-discovery-report-fault-ledger-in-two-objects.md), [events reference](../reference/domain/events.md#discovery-hourly-report-discovery)  
 **Supersedes:** [ADR 0111](0111-discovery-hourly-reports.md), in part: Decision 1 and the consequence "a Discovery line every hour, including quiet hours" (one report per scheduled firing). [ADR 0118](0118-discovery-report-failure-notice.md), in part: Decision 1's "every scheduled hour has a line" for a proven-empty hour that has nothing to report, and the provisional-empty amendment of a held window (removed here, see Decision 6). Everything else in both records stands  
 **Superseded by:** None
