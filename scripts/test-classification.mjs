@@ -468,6 +468,9 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-record-reader.mjs": {
+  "suite": "core"
+ },
  "on-hold-migration-queue.mjs": {
   "suite": "core"
  },
@@ -1248,6 +1251,9 @@ export const FILES={
  "film-search.mjs": {
   "suite": "core"
  },
+ "migration-0060-film-search-index.mjs": {
+  "suite": "core"
+ },
  "film-card-actions.mjs": {
   "suite": "core"
  },
@@ -1653,6 +1659,9 @@ export const FILES={
   "suite": "core"
  },
  "local-timeshift.mjs": {
+  "suite": "core"
+ },
+ "localization-russian-first.mjs": {
   "suite": "core"
  },
  "localization-sources.mjs": {

@@ -273,3 +273,66 @@ flowchart TD
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class holders future
 ```
+
+## Accepted D1-native target (ADR 0245, Accepted, not delivered)
+
+[ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) is **Accepted** (2026-12-05) as design only: the runtime is unchanged until its cards deliver it. Everything above this section is the current contract. The two diagrams below separate **current** (traced at `main` `2c5a063`, [trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)) from **target** (accepted, not delivered). Neither is a production-state claim. The target diagram summarizes the priority groups; the normative P2/U1 order is Hot, Watchlist, proven unwatched, unknown, then proven watched (ADR 0245 decision 6).
+
+**Current.** The queue is one JSON document rebuilt from the whole catalog, programme and view index and rewritten whole; selection reads it whole; model input comes from the EPG programme copy or the admission payload; predictions are owned by a legacy storage key and their bodies are verified in R2 on every save.
+
+```mermaid
+flowchart TD
+    subgraph writers["Queue writers"]
+        w1["Runner settle and retry"]
+        w2["EPG commit tail and epg_scan"]
+        w3["Profile publication and resolver checkpoint"]
+        w4["queue/reconcile and hourly ordering writer"]
+    end
+    doc[("prediction_queue: one JSON document, chunks rewritten whole")]
+    r2m[("R2 mirrors: queue, predictions.json, fingerprint.json")]
+    sel["Batch start: decode whole document, take hot lane else cold lane"]
+    prog["programme.json or admission payload or watchlist.json: model metadata"]
+    man[("Manifest and stage in D1")]
+    sub["Submit: verify R2 bodies, one guarded D1 batch"]
+    ptr[("Pointer, fingerprint, lineage keyed by storage key")]
+    bod[("R2 immutable bodies keyed by storage key")]
+    writers --> doc
+    doc -.-> r2m
+    doc --> sel
+    prog --> sel
+    sel --> man
+    man --> sub
+    sub --> ptr
+    sub --> bod
+    bod -.->|"read to verify on save and read"| sub
+```
+
+**Target (proposed).** No stored queue. Selection is an indexed, bounded read of facts owned by their domains. One current prediction per `film.id`; versions, fingerprints, profile versions and assessments are D1 rows written in one guarded batch; historical holders are reconciled once into evidence by a deterministic comparator.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: film.id, typed identity, metadata, credits")]
+    avail[("Availability: last authoritative publication, by film.id")]
+    wl[("Watchlist membership, by film.id")]
+    pers[("Personal watched fact, by film.id, or unknown")]
+    ctl[("Control: retry or hold, lease, epoch, recovery intents")]
+    plan["Selection planner: ready predicate in SQL, categories Hot, Watchlist, Unwatched, Watched, composition R2 and M2, bounded candidate page"]
+    man[("Manifest and stage in D1")]
+    sub["Submit: one guarded D1 batch, version rows, pointer move, lineage"]
+    cur[("Current pointer per film.id, versions, fingerprints, lineage, input basis")]
+    rec["Reconciler, one time: version-level inventory, comparator, parity report"]
+    hold[("Historical holders and R2 objects: evidence only")]
+    film --> plan
+    avail --> plan
+    wl --> plan
+    pers -.-> plan
+    ctl --> plan
+    cur --> plan
+    plan --> man
+    man --> sub
+    sub --> cur
+    hold --> rec
+    rec --> cur
+```
+
+The selection order and the composition of a manifest (strict category priority, missing before refresh within a category, a protected recovery share with work-conserving fill, a migration share with work-conserving fill) are decisions 6 of the ADR. The delivery graph and the cutover boundary are its decisions 12 and 16.

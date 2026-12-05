@@ -8,6 +8,7 @@
 **Related work:** [AIR-477](https://trello.com/c/WhwaXRRl), [AIR-478](https://trello.com/c/IbsSCRce) (production activation), [AIR-281](https://trello.com/c/bjKa4hRj) (read-only recovery assessment), [AIR-451](https://trello.com/c/NN3N6kRp) (batch v2 runner)  
 **Supersedes:** None  
 **Superseded by:** None
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): decisions 1 to 3 are reconciled: a successful recovery produces a new generation event whose fresh `generatedAt` satisfies the intent; intents are keyed by `film.id`.  
 
 ## Context
 
