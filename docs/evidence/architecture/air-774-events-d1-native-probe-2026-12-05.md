@@ -86,9 +86,11 @@ console.log('film bytes: cyrillic', b(mk('я')), '| astral (4-byte)', b(mk('😀
 for (const [n, v] of [['control', b(mk('\u0001'))], ['astral', b(mk('😀'))]]) console.log(n, 'films per 2,000,000-byte value', Math.floor(2e6 / v));
 ```
 
-## Third probe: immutable order key and generation-bound child sets (current design)
+## Third probe: immutable order key and sealed generation-bound child sets (current design)
 
-Refutation of the count-only staging of the earlier script (found by the independent re-review and reproduced): staging `(e, 0, A0)` from attempt A and `(e, 0, B0), (e, 1, B1)` from attempt B with `INSERT OR IGNORE` satisfies a count of 2 for digest B while the committed children are `A0, B1`. The third script keys children by `(event_id, gen, role, ord)`, guards identical replay and conflicting rows by trigger, counts only real inserts, and finalizes by a counter lookup. Expected output (`node --no-warnings probe-sets.mjs`): feed order `L > A > B > C` (live first, then legacy id ascending, independent of import order); the feed and type keyset plans search `sort_key` with no temp B-tree; the Film page plan is a covering child index, a lookup of each parent by id, and `USE TEMP B-TREE FOR ORDER BY` over that film's references only; `B finalizes first: ok`, visible `0:B0,1:B1`; `A finalizes after: event_identity_conflict`, still `0:B0,1:B1`; `B replay: ok`, one parent, max `seq` 5 (no `seq` consumed by the replay or the conflict); a conflicting child row `child_conflict` with the row unchanged; a chunk whose later row conflicts commits nothing (`staged 0`, `received 0`); a resumed chunk with a replayed row ends `received 3`; finalization plan `SEARCH event_set USING PRIMARY KEY`; open sets by creation time via the partial index. In this script `film_id` plays the as-written reference; the separate resolved column of the ADR is not exercised. SQLite semantics only, not D1 and not a batch-size or fault test.
+Two refutations found by the independent re-reviews and reproduced. (1) Count-only staging: `(e, 0, A0)` from attempt A and `(e, 0, B0), (e, 1, B1)` from attempt B with `INSERT OR IGNORE` satisfy a count of 2 for digest B while the committed children are `A0, B1`. (2) An unsealed generation: after finalizing `(e, g)` with children `0:A0, 1:A1`, a stale insert of ordinal 2 under the same `g` succeeded and became visible. The third script keys children by `(event_id, gen, role, ord)`, appends only to an **open** set, treats an identical row as a read-only replay (also after sealing), refuses a different or extra row, counts only real inserts, finalizes by a counter lookup that **seals the set in the same batch**, and reads the parent back (an absent parent is not a successful publication). A reaper **claims** an abandoned open set (a sealed set cannot be claimed), which refuses a late chunk and a late finalization, then deletes in bounded role-and-ordinal ranges.
+
+Expected output (`node --no-warnings probe-sets.mjs`): feed order `L > A > B > C` (live first, then legacy id ascending, independent of import order); the feed and type keyset plans search `sort_key` with no temp B-tree; the Film page plan is a covering child index, a lookup of each parent by id and `USE TEMP B-TREE FOR ORDER BY` over that film's references (a measurement gate, not a fixed bound); `B finalizes first: ok` (visible `0:B0,1:B1`); `A finalizes after: event_identity_conflict`; `B replay: ok`, one parent, max `seq` 5; `child_conflict` for a conflicting child row; a chunk whose later row conflicts commits nothing (`staged 0`, `received 0`); a resumed chunk with a replayed row ends `received 3`; finalization plan `SEARCH event_set USING PRIMARY KEY`; sealed state `{"state":1,"received":2}`; **`post-seal NEW ordinal: set_not_open`** with the visible set unchanged; an exact replay after sealing `ok` with `received` still 2; the reaper claims an open set (`1`) and not a sealed one (`0`); after the claim a resumed chunk gives `set_not_open` and finalization `not_published` with no parent; after the bounded reap `0` children and `0` sets and a fresh attempt reopens (`ok`, `2`); the plan of the range delete is a primary-key search on `(event_id, gen, role, ord)`. In this script `film_id` plays the as-written reference; the separate resolved column of the ADR is not exercised. SQLite semantics only, not D1 and not a batch-size or fault test.
 
 ```js
 // AIR-774 scratch probe 3: immutable legacy-equivalent order key, generation-bound child sets, conflicting same-count bodies, crash/replay, bounded finalization and cleanup.
@@ -99,16 +101,18 @@ CREATE TABLE event(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQU
   sort_key TEXT NOT NULL UNIQUE, gen TEXT NOT NULL, expected INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE INDEX event_type_feed ON event(type, sort_key);
 CREATE INDEX event_live_seq ON event(seq) WHERE origin_rank=1;
-CREATE TABLE event_set(event_id TEXT NOT NULL, gen TEXT NOT NULL, expected INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, finalized INTEGER NOT NULL DEFAULT 0,
+CREATE TABLE event_set(event_id TEXT NOT NULL, gen TEXT NOT NULL, expected INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, state INTEGER NOT NULL DEFAULT 0, -- 0 open, 1 sealed (visible), 2 claimed by the reaper
   created_at TEXT NOT NULL, PRIMARY KEY(event_id, gen)) STRICT, WITHOUT ROWID;
-CREATE INDEX event_set_open ON event_set(created_at) WHERE finalized=0;
+CREATE INDEX event_set_open ON event_set(created_at) WHERE state=0;
 CREATE TABLE event_child(event_id TEXT NOT NULL, gen TEXT NOT NULL, role TEXT NOT NULL, ord INTEGER NOT NULL, film_id TEXT, title TEXT,
   PRIMARY KEY(event_id, gen, role, ord)) STRICT, WITHOUT ROWID;
 CREATE INDEX event_child_by_film ON event_child(film_id, event_id, gen) WHERE film_id IS NOT NULL;
 -- identical replay of a child row is ignored (and counts nothing); a different body under the same key aborts the whole statement/batch
+-- a chunk may append only to an EXISTING OPEN set; an identical row is a read-only replay (also after sealing); anything else is refused
 CREATE TRIGGER child_guard BEFORE INSERT ON event_child BEGIN
   SELECT CASE WHEN EXISTS(SELECT 1 FROM event_child c WHERE c.event_id=NEW.event_id AND c.gen=NEW.gen AND c.role=NEW.role AND c.ord=NEW.ord AND c.film_id IS NEW.film_id AND c.title IS NEW.title) THEN RAISE(IGNORE)
-              WHEN EXISTS(SELECT 1 FROM event_child c WHERE c.event_id=NEW.event_id AND c.gen=NEW.gen AND c.role=NEW.role AND c.ord=NEW.ord) THEN RAISE(ABORT,'child_conflict') END; END;
+              WHEN EXISTS(SELECT 1 FROM event_child c WHERE c.event_id=NEW.event_id AND c.gen=NEW.gen AND c.role=NEW.role AND c.ord=NEW.ord) THEN RAISE(ABORT,'child_conflict')
+              WHEN NOT EXISTS(SELECT 1 FROM event_set t WHERE t.event_id=NEW.event_id AND t.gen=NEW.gen AND t.state=0) THEN RAISE(ABORT,'set_not_open') END; END;
 CREATE TRIGGER child_count AFTER INSERT ON event_child BEGIN UPDATE event_set SET received=received+1 WHERE event_id=NEW.event_id AND gen=NEW.gen; END;
 -- same id and same admission digest: no-op; same id and another digest: conflict, nothing else in the batch commits
 CREATE TRIGGER event_guard BEFORE INSERT ON event BEGIN
@@ -130,10 +134,11 @@ plan('type keyset', 'SELECT * FROM event WHERE type=? AND sort_key>? ORDER BY so
 plan('film page (bounded sort)', 'SELECT e.id,e.sort_key FROM (SELECT DISTINCT event_id,gen FROM event_child WHERE film_id=?) r JOIN event e ON e.id=r.event_id AND e.gen=r.gen WHERE e.sort_key>? ORDER BY e.sort_key LIMIT 20');
 // 2. generation-bound sets
 const openSet = (id, gen, n) => db.prepare("INSERT OR IGNORE INTO event_set(event_id,gen,expected,created_at) VALUES(?,?,?,'2026-12-05T00:00:00Z')").run(id, gen, n);
+const setState = (id, gen) => db.prepare('SELECT state,received FROM event_set WHERE event_id=? AND gen=?').get(id, gen);
 const chunk = (id, gen, rows) => { db.exec('BEGIN'); try { for (const [ord, title] of rows) db.prepare('INSERT INTO event_child(event_id,gen,role,ord,film_id,title) VALUES(?,?,?,?,?,?)').run(id, gen, 'added', ord, 'f' + ord, title); db.exec('COMMIT'); return 'ok'; } catch (e) { db.exec('ROLLBACK'); return e.message; } };
 const finalize = (id, gen, key) => { db.exec('BEGIN'); try {
-  db.prepare("INSERT INTO event(id,type,origin_rank,sort_key,gen,expected) SELECT ?,'watchlist',1,?,?,expected FROM event_set WHERE event_id=? AND gen=? AND received=expected").run(id, key, gen, id, gen);
-  db.prepare('UPDATE event_set SET finalized=1 WHERE event_id=? AND gen=? AND EXISTS(SELECT 1 FROM event e WHERE e.id=? AND e.gen=?)').run(id, gen, id, gen); db.exec('COMMIT'); return 'ok'; } catch (e) { db.exec('ROLLBACK'); return e.message; } };
+  db.prepare("INSERT INTO event(id,type,origin_rank,sort_key,gen,expected) SELECT ?,'watchlist',1,?,?,expected FROM event_set WHERE event_id=? AND gen=? AND received=expected AND state=0").run(id, key, gen, id, gen);
+  db.prepare('UPDATE event_set SET state=1 WHERE event_id=? AND gen=? AND state=0 AND EXISTS(SELECT 1 FROM event e WHERE e.id=? AND e.gen=?)').run(id, gen, id, gen); db.exec('COMMIT'); return db.prepare('SELECT 1 FROM event WHERE id=? AND gen=?').get(id, gen) ? 'ok' : 'not_published'; } catch (e) { db.exec('ROLLBACK'); return e.message; } }; // readback: an absent parent is NOT a successful publication
 const visible = id => db.prepare('SELECT c.ord,c.title FROM event e JOIN event_child c ON c.event_id=e.id AND c.gen=e.gen WHERE e.id=? ORDER BY c.ord').all(id).map(r => r.ord + ':' + r.title).join(',') || '(not visible)';
 // attempt A (digest dA): one child, then a conflicting same-count attempt B (digest dB): two children, same event id
 openSet('e', 'dA', 1); chunk('e', 'dA', [[0, 'A0']]);
@@ -147,10 +152,21 @@ openSet('big', 'dBig', 3);
 console.log('chunk fails on 3rd row :', chunk('big', 'dBig', [[0, 'a'], [1, 'b'], [2, 'c'], [0, 'DIFFERENT']]), '| staged:', db.prepare("SELECT count(*) n FROM event_child WHERE event_id='big'").get().n, '| received:', db.prepare("SELECT received r FROM event_set WHERE event_id='big'").get().r, '(expect 0 and 0: nothing committed)');
 console.log('resume (replay + rest) :', chunk('big', 'dBig', [[0, 'a'], [1, 'b']]), chunk('big', 'dBig', [[1, 'b'], [2, 'c']]), '| received:', db.prepare("SELECT received r FROM event_set WHERE event_id='big'").get().r, '(expect 3, replay counted nothing)');
 console.log('finalize big           :', finalize('big', 'dBig', liveKey(t + 8000, 203)), '| children visible:', visible('big').split(',').length);
-console.log('finalize plan          :', db.prepare("EXPLAIN QUERY PLAN INSERT INTO event(id,type,origin_rank,sort_key,gen,expected) SELECT ?,'w',1,?,?,expected FROM event_set WHERE event_id=? AND gen=? AND received=expected").all().map(r => r.detail).join(' ; '));
-// 4. bounded cleanup of an abandoned set: oldest open sets first, children by ord range
-plan('open sets, oldest first', "SELECT event_id,gen FROM event_set WHERE finalized=0 ORDER BY created_at LIMIT 20");
-plan('children by ord range', 'DELETE FROM event_child WHERE event_id=? AND gen=? AND ord>=? AND ord<?');
+console.log('finalize plan          :', db.prepare("EXPLAIN QUERY PLAN INSERT INTO event(id,type,origin_rank,sort_key,gen,expected) SELECT ?,'w',1,?,?,expected FROM event_set WHERE event_id=? AND gen=? AND received=expected AND state=0").all().map(r => r.detail).join(' ; '));
+// 4. sealed generation: a stale insert after sealing is refused and an exact replay is read-only
+console.log('sealed set state       :', JSON.stringify(setState('e', 'dB')), '| visible', visible('e'));
+console.log('post-seal NEW ordinal  :', chunk('e', 'dB', [[2, 'B2']]), '| visible:', visible('e'), '(expect set_not_open, still 0:B0,1:B1)');
+console.log('post-seal exact replay :', chunk('e', 'dB', [[0, 'B0']]), '| received:', setState('e', 'dB').received, '(read-only: ok, still 2)');
+// 5. reaper claim fenced against resumption and finalization; bounded ord-range deletes
+openSet('gone', 'dG', 2); chunk('gone', 'dG', [[0, 'g0']]);
+const claim = (id, gen) => db.prepare('UPDATE event_set SET state=2 WHERE event_id=? AND gen=? AND state=0').run(id, gen).changes;
+console.log('reaper claims open set :', claim('gone', 'dG'), '| claim of a sealed set:', claim('e', 'dB'), '(expect 1 and 0)');
+console.log('resume after claim     :', chunk('gone', 'dG', [[1, 'g1']]), '| finalize after claim:', finalize('gone', 'dG', liveKey(t + 9000, 300)), '| visible:', visible('gone'), '(expect set_not_open and not_published, no parent)');
+for (const role of ['added', 'removed']) db.prepare('DELETE FROM event_child WHERE event_id=? AND gen=? AND role=? AND ord>=? AND ord<?').run('gone', 'dG', role, 0, 1000);
+db.prepare('DELETE FROM event_set WHERE event_id=? AND gen=? AND state=2').run('gone', 'dG');
+console.log('after bounded reap     :', db.prepare("SELECT count(*) n FROM event_child WHERE event_id='gone'").get().n, 'children,', db.prepare("SELECT count(*) n FROM event_set WHERE event_id='gone'").get().n, 'sets; fresh attempt reopens:', (openSet('gone', 'dG', 2), chunk('gone', 'dG', [[0, 'g0'], [1, 'g1']])), setState('gone', 'dG').received);
+plan('open sets, oldest first', "SELECT event_id,gen FROM event_set WHERE state=0 ORDER BY created_at LIMIT 20");
+plan('children by role+ord range', 'DELETE FROM event_child WHERE event_id=? AND gen=? AND role=? AND ord>=? AND ord<?');
 ```
 
 ## Unknowns this evidence does not settle
