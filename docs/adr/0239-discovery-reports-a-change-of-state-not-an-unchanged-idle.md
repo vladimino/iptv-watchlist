@@ -29,7 +29,7 @@ Two facts are needed that the accumulator does not yet hold: what the last **pub
 6. **No provisional empty.** The ADR 0118 amendment that published a provisional proven-empty hour without a record write is removed. It could repeat first-empty events and claimed a deduplication that no committed observation backed. A held window now refuses the close like any other write: a reportable hour becomes the truthful `report_failed` notice, replaced by its report once the write can be made; a quiet hour that cannot be committed takes the same typed `report_failed` path (Decision 2). Only an actual committed hourly close, quiet or published, advances `lastClosedHour`; a late close may carry newer deltas under its earlier scheduled hour label (not strict wall-clock attribution). Stored provisional events are still replaced by the report of their hour.
 7. **Nothing else changes.** Identity of the hourly report (`discovery-hour-<generation>-<UTC hour>`), UTC hours and DST, deltas by commit time, exactly-once attribution, the capped outbox, `report_failed` notices, the fault ledgers, the fast tick, the cron and the reconcile are as before. No migration, flag, Task, schedule, queue, consumer cursor or index change, no second state store and no feed scan.
 
-**Failed or delayed close.** A close that does not commit keeps the legacy semantics: the accumulated deltas stay in the open accumulator and are reported once by the next committed close, with `from` reaching back; no checkpoint marks an unclosed hour closed. Only an actual successful quiet close advances `lastClosedHour`. Product boundaries, stated for the disposition: a start through the watchlist-wake path uses the first-useful-chunk fallback, and the drain is published at the next hourly close.
+**Failed or delayed close.** A close that does not commit keeps the legacy semantics: the accumulated deltas stay in the open accumulator and are reported once by the next committed close, with `from` reaching back; no checkpoint marks an unclosed hour closed. Only committed hourly closes, quiet or published, advance `lastClosedHour`; after an unsuccessful close, the later close under the earlier scheduled hour label may include deltas committed after that hour (not strict wall-clock attribution). Product boundaries, stated for the disposition: a start through the watchlist-wake path uses the first-useful-chunk fallback, and the drain is published at the next hourly close.
 
 **Not decided here.** A resumption event faster than the checkpoint, a terminal event faster than the next hourly close, changing the volume of any other event type; any production operation.
 
@@ -41,14 +41,14 @@ Two facts are needed that the accumulator does not yet hold: what the last **pub
 - **Open the episode only at the first useful chunk (the second draft).** Rejected after review: it answers "work completed", not "work owed", and says nothing when known work appears but the first chunk stalls or fails. The admission proof is now primary and the chunk is the fallback.
 - **Mark the resumption on the next hourly report (the first draft).** Rejected after review: it was neither a real event nor tied to confirmed work, and a quiet hour that wrote nothing could be replayed over new work.
 - **Keep the provisional empty.** Rejected (Decision 6): it can repeat first-empty events and needs a dedup claim that nothing committed.
-- **Emit the terminal empty at the last chunk.** Deferred: the chunk cannot yet prove the strict empty state that the hourly close proves; the one hour of latency is presented to the owner as part of the ADR decision.
+- **Emit the terminal empty at the last chunk.** Deferred: the chunk cannot yet prove the strict empty state that the hourly close proves; the one hour of latency was accepted by the Product Owner (option 2A).
 
 ## Consequences
 
 - A quiet day produces a handful of Discovery events (the first empty, the start, hourly progress while work lasts, the final empty) instead of 24.
 - A quiet hour performs one fenced record write (no journal object); admission adds one bounded read of small Discovery records per instance creation. In D1 authority that write advances the Discovery generation like the published close it replaces, so there is no write saving on the record, only on events.
 - The absence of an event is meaningful together with the Monitor: after a published `empty` it is normal; while work is going on, a missing hourly report is not.
-- The terminal empty can appear up to one hour after the last chunk, while the start is immediate. This latency is a boundary for the Product Owner's ADR-specific decision; it is not accepted until that decision is recorded.
+- The terminal empty can appear up to one hour after the last chunk, while the start is immediate. This latency, normally within one hour, was accepted by the Product Owner (option 2A, 2026-12-05).
 - After a rollback to the earlier code, hourly reports resume and the fields are ignored and dropped; after the roll forward they are `null`, so the emptiness is confirmed once more and an episode opens at the next useful chunk. An older Worker's checkpoint opens no episode, so its chunk is reported by the hourly close, never silenced.
 - `kind:'resumed'` is an additive event kind; older readers show the generic Discovery card or ignore it, and older events are unchanged.
 
@@ -58,7 +58,7 @@ Code, tests and documents only. No migration, flag, Task, Access, schedule or da
 
 ## Evidence
 
-- **Original decision:** product direction on [AIR-773](https://trello.com/c/vbxHihFK) (5 December 2026); the ADR disposition is pending.
+- **Original decision:** product direction on [AIR-773](https://trello.com/c/vbxHihFK) (5 December 2026); the ADR disposition is Accepted with options 1A, 2A and A (2026-12-05, see the approval source above).
 - **Implementation:** `src/discovery-workflow.js` (`closeHourlyDiscoveryReport`, `discoveryOwedStart`, `openDiscoveryEpisode`, `discoveryEpisodePatch`, `normalizeDiscoveryReport`, the checkpoint in the Workflow), `src/event-publication.js` (`discoveryHourKey`), `public/app.js` (the start card).
 - **Dated verification:** offline only: `tests/discovery-events.mjs` section 20 (quiet hours with durable fence and replays, the start event, the empty → work → hourly → drain → silence story and delta sums, concurrent suppression against a checkpoint, uncertain commit, window and EPG refusals, delivery retry including a legacy tick, legacy and junk state, a real Workflow run), `tests/discovery-events-d1.mjs` (the real D1 workflow authority in both publication modes), `tests/event-publication-writer.mjs`, `tests/activity-ui.mjs`. A mutation that disables the suppression fails the suite.
 - **Uncertainty:** no production observation. The volume reduction is reasoned from the owner's report of at least 20 of 24 daily events being the repeated empty; natural verification is by the observed Events Log after deploy.
