@@ -622,6 +622,9 @@ export const FILES={
  "film-history-work.mjs": {
   "suite": "core"
  },
+ "film-enrichment-d0-boundary.mjs": {
+  "suite": "core"
+ },
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
