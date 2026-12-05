@@ -1,85 +1,48 @@
 // AIR-758 / ADR 0236 card S7 (Accepted), ADR 0242. The PURE part of the Canonical Person read model: the one display-name hierarchy (decision 6), the
 // alias projection and the filmography cursor. No I/O, no clock, no storage. The D1 reader (src/canonical-person-reader.js) loads bounded rows and calls this.
 
-// Decision 6: owner, credible external, validated provisional AI, historical bridge, missing. Exactly this order everywhere.
+import {candidateOfFact, compareCandidates, displayable, evidenceOf, rankOf, tierOf} from './person-name-policy.js';
+
+// Decision 6: owner, credible external, validated provisional AI, historical bridge, missing. The ranking, the proof each tier needs and the mapping of a persisted fact to a candidate are the ONE
+// shared leaf `person-name-policy.js` (the Person Enrichment writer, card S5, consumes the same functions); nothing here validates a name. The public `tier` is the decision 6 group.
 export const NAME_TIERS = Object.freeze(['owner', 'external', 'ai', 'historical_bridge']);
-// Credible external sources in the order of decision 6: Wikidata `ru` label, TMDB person `translations`, TMDB `also_known_as`. An unlisted automatic
-// source is still external but ranks after the listed ones; it never outranks them and never reaches the owner tier.
-export const EXTERNAL_SOURCE_ORDER = Object.freeze(['wikidata', 'tmdb_translation', 'tmdb_also_known_as']);
+const GROUP = Object.freeze({owner: 'owner', wikidata_ru_label: 'external', tmdb_ru_translation: 'external', tmdb_aka: 'external', ai: 'ai', bridge: 'historical_bridge'});
+const STATUS = Object.freeze({owner: 'owner', external: 'external', ai: 'provisional', historical_bridge: 'historical'});
 
-const externalRank = source => {
-  const index = EXTERNAL_SOURCE_ORDER.indexOf(source);
-  return index === -1 ? EXTERNAL_SOURCE_ORDER.length : index;
-};
-
-// One stored localization fact of one source record -> its tier, or null when it is NOT an accepted display name.
-// `fact`: {recordId, status, source, authority, value, language, observedAt, origin: 'dimension'|'source'}. `language` is `'ru'` ONLY when the reader proved it with the existing
-// value-bound evidence of the automatic localization source module (`declaredLanguage`: explicit language, the value itself and a Russian letter). A source name, a cache label or Cyrillic alone is never proof.
-//  - owner: person_dimension `reviewed` with owner authority. Any non-empty value, the owner's own decision.
-//  - external: a credible source of decision 6 (EXTERNAL_SOURCE_ORDER) AND value-bound Russian evidence. An unlisted source token (`legacy`, `epg`, ...) or a value without evidence is never external.
-//  - ai: source `ai` with a Russian letter AND the validation provenance of the Person Enrichment AI writer (AIR-756, ADR 0236 decision 7): a non-empty `model` and `promptVersion` in the stored provenance, the evidence that the
-//    value passed the item-by-item validation of that writer (src/person-enrichment-ai.js validateBatch) before it was stored. A raw `ai` row with no such provenance (a legacy or hand-written row) is NOT validated AI:
-//    it stays a searchable `unverified` alias. The reader never validates a model answer itself; it only refuses to promote a value that carries no proof it was validated.
-//  - historical_bridge: a dictionary value (reviewed or provisional). It stays historical and never outranks anything above it.
-//  - null: every other value (an English name, an unverified candidate, a reviewed value of no known authority). It is not a display name; it stays a searchable alias (`unverified`).
-const RUSSIAN_LETTER = /[\u0430-\u044f\u0451]/i;
-const present = value => typeof value === 'string' && value.trim().length > 0;
-export const validatedAi = fact => Boolean(fact) && typeof fact.value === 'string' && RUSSIAN_LETTER.test(fact.value) && present(fact.provenance?.model) && present(fact.provenance?.promptVersion);
-export function tierOf(fact) {
-  if (!fact || typeof fact.value !== 'string' || !fact.value.trim()) return null;
-  const external = () => (EXTERNAL_SOURCE_ORDER.includes(fact.source) && fact.language === 'ru' ? 'external' : null);
-  if (fact.origin === 'source') return fact.source === 'ai' ? (validatedAi(fact) ? 'ai' : null) : external();
-  if (fact.status === 'reviewed') {
-    if (fact.authority === 'owner') return 'owner';
-    return fact.authority === 'dictionary' || fact.source === 'dictionary' ? 'historical_bridge' : null;
-  }
-  if (fact.status === 'provisional') {
-    if (fact.source === 'ai') return validatedAi(fact) ? 'ai' : null;
-    return fact.source === 'dictionary' ? 'historical_bridge' : external();
-  }
-  return null;
+// One stored fact -> its decision 6 group, or null when it is NOT an accepted display name (it stays a searchable alias of type `unverified`): an English or unproven value, a bare external or AI row without the
+// persisted proof of person-name-policy.js, a reviewed value of no known authority.
+export function groupOfFact(fact) {
+  const candidate = candidateOfFact(fact);
+  return candidate && displayable(candidate) ? GROUP[tierOf(candidate)] : null;
 }
 
-// The provenance the read contract keeps beside a name (never dropped): the model and prompt version of a validated AI value, the declared language of an external one, the source version of the stored row.
-const EVIDENCE_KEYS = Object.freeze(['model', 'promptVersion', 'confidence', 'language', 'languageBasis']);
-function evidenceOf(fact) {
-  const out = {};
-  for (const key of EVIDENCE_KEYS) if (fact.provenance && Object.hasOwn(fact.provenance, key)) out[key] = fact.provenance[key];
-  return Object.keys(out).length ? out : null;
-}
-const tierIndex = tier => NAME_TIERS.indexOf(tier);
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const clock = value => { const ms = Date.parse(value); return Number.isFinite(ms) ? ms : 0; };
 
-// The preferred display name of one Person from the facts of its member records. Deterministic and independent of input order:
-// tier, then (external only) source order, then the NEWEST observation (the most recent owner decision wins across a merge, ADR 0236 decision 6; the same newer-first rule
-// as resolveLocalization), then record id, then value. A name is never derived from identity evidence.
+// The preferred display name of one Person from the facts of its member records. Deterministic and independent of input order: the rank of person-name-policy.js, then the NEWEST observation (the most recent
+// owner decision wins across a merge, ADR 0236 decision 6), then record id, then value. A name is never derived from identity evidence.
 // `original` is the original-alphabet name used as search and identity evidence; it is returned beside a missing name and is not the preferred value.
 // `conflicts` keeps every other value of the SAME tier (never dropped, never promoted); `signal` is `owner_name_conflict` or `name_conflict` when there is one, the input of the later owner queue.
 export function preferredName(facts, original = null) {
   const accepted = [];
   for (const fact of Array.isArray(facts) ? facts : []) {
-    const tier = tierOf(fact);
-    if (tier) accepted.push({tier, fact});
+    const candidate = candidateOfFact(fact);
+    if (candidate && displayable(candidate)) accepted.push({candidate, fact});
   }
-  accepted.sort((a, b) => tierIndex(a.tier) - tierIndex(b.tier)
-    || (a.tier === 'external' ? externalRank(a.fact.source) - externalRank(b.fact.source) : 0)
-    || clock(b.fact.observedAt) - clock(a.fact.observedAt)
-    || byText(a.fact.recordId, b.fact.recordId)
-    || byText(a.fact.value, b.fact.value));
+  accepted.sort((a, b) => compareCandidates(a.candidate, b.candidate));
   const top = accepted[0];
   if (!top) return {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original, conflicts: [], signal: null};
   const seen = new Set([top.fact.value]);
   const conflicts = [];
   for (const item of accepted.slice(1)) {
-    if (item.tier !== top.tier || seen.has(item.fact.value)) continue;
+    if (rankOf(item.candidate) !== rankOf(top.candidate) || seen.has(item.fact.value)) continue;
     seen.add(item.fact.value);
     conflicts.push({value: item.fact.value, source: item.fact.source ?? null, recordId: item.fact.recordId});
   }
+  const group = GROUP[tierOf(top.candidate)];
   return {
     value: top.fact.value,
-    status: top.tier === 'owner' ? 'owner' : top.tier === 'external' ? 'external' : top.tier === 'ai' ? 'provisional' : 'historical',
-    tier: top.tier,
+    status: STATUS[group],
+    tier: group,
     source: top.fact.source ?? null,
     authority: top.fact.authority ?? null,
     recordId: top.fact.recordId,
@@ -87,7 +50,7 @@ export function preferredName(facts, original = null) {
     evidence: evidenceOf(top.fact),
     original,
     conflicts,
-    signal: conflicts.length ? (top.tier === 'owner' ? 'owner_name_conflict' : 'name_conflict') : null,
+    signal: conflicts.length ? (group === 'owner' ? 'owner_name_conflict' : 'name_conflict') : null,
   };
 }
 
@@ -108,7 +71,7 @@ export function projectAliases({aliases, facts, preferred}) {
   for (const item of Array.isArray(aliases) ? aliases : []) if (item && typeof item.value === 'string' && item.value) items.push({value: item.value, kind: item.kind ?? 'name', source: item.source ?? null, language: item.language ?? null, type: item.type ?? null, recordId: item.recordId ?? null, observedAt: item.observedAt ?? null, accepted: false});
   for (const fact of Array.isArray(facts) ? facts : []) {
     if (!fact || typeof fact.value !== 'string' || !fact.value.trim()) continue;
-    const tier = tierOf(fact);
+    const tier = groupOfFact(fact);
     // An unverified value is searchable evidence, never a display name.
     items.push({value: fact.value, kind: 'name', source: fact.source ?? null, language: tier ? 'ru' : null, type: tier ?? 'unverified', recordId: fact.recordId, observedAt: fact.observedAt ?? null, accepted: tier !== null});
   }

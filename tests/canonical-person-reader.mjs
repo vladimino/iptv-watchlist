@@ -10,38 +10,71 @@ import * as Store from '../src/canonical-person-store.js';
 import * as Members from '../src/canonical-person-membership.js';
 import * as Reader from '../src/canonical-person-reader.js';
 import * as Model from '../src/domain/canonical-person-read-model.js';
+import * as Policy from '../src/domain/person-name-policy.js';
 
 globalThis.fetch = () => { throw new Error('network is forbidden for the Person reader'); };
 const AT = '2026-12-05T10:00:00.000Z';
 const plain = value => JSON.parse(JSON.stringify(value));
 const code = promise => promise.then(() => null, error => error.code || error.message);
 const LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood', TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190';
-const evidence = value => JSON.stringify({language: 'ru', languageBasis: 'explicit', languageValue: value});
+const evidence = (value, extra = {kind: 'ru_label', proof: {key: 'Q42', responseDigest: 'sha:q42'}}) => JSON.stringify({language: 'ru', languageBasis: 'explicit', languageValue: value, ...extra});
 
 // ---- 1. the pure model ----
 {
   const f = (recordId, status, source, authority, value, origin = 'dimension', observedAt = AT, language = null) => ({recordId, status, source, authority, value, origin, observedAt, language});
+  const PROOF = {key: 'Q1', responseDigest: 'sha:1'};
+  // the persisted shapes of person-name-policy.js: an external fact needs its typed kind, value-bound language AND the identity-verified response proof; an AI fact needs the validated proof bound to its value and input
+  const ext = (recordId, source, kind, value, observedAt = AT) => ({...f(recordId, null, source, null, value, 'source', observedAt, 'ru'), provenance: {kind, proof: PROOF}, sourceVersion: 'sv'});
   const owner = f('r1', 'reviewed', 'owner', 'owner', 'Владелец');
-  const wiki = f('r2', null, 'wikidata', null, 'Википедия', 'source', AT, 'ru');
-  const tmdbTr = f('r3', null, 'tmdb_translation', null, 'ТМДБ', 'source', AT, 'ru');
-  const VALIDATED = {model: '@cf/test/model', promptVersion: 'v1', confidence: 0.9};
+  const wiki = ext('r2', 'wikidata', 'ru_label', 'Википедия');
+  const tmdbTr = ext('r3', 'tmdb', 'ru_translation', 'ТМДБ');
+  const aka = ext('r6', 'tmdb', 'aka', 'Прозвище');
+  const VALIDATED = {validated: true, kind: 'ru_translation', model: '@cf/test/model', promptVersion: 'v1', inputDigest: 'in:1', acceptedValue: 'Модель', confidence: 'high', quality: 'shape_only'};
   const ai = {...f('r4', 'provisional', 'ai', null, 'Модель'), provenance: VALIDATED, sourceVersion: 'v1'};
   const dict = f('r5', 'reviewed', 'dictionary', 'dictionary', 'Словарь');
-  const all = [dict, ai, tmdbTr, wiki, owner];
+  const all = [dict, ai, aka, tmdbTr, wiki, owner];
   assert.equal(Model.preferredName(all).value, 'Владелец', 'owner first');
-  assert.equal(Model.preferredName(all.filter(item => item !== owner)).value, 'Википедия', 'then the credible external in the ADR source order');
-  assert.equal(Model.preferredName([dict, ai, tmdbTr]).value, 'ТМДБ');
+  assert.equal(Model.preferredName(all.filter(item => item !== owner)).value, 'Википедия', 'then the Wikidata ru label');
+  assert.equal(Model.preferredName([dict, ai, aka, tmdbTr]).value, 'ТМДБ', 'then the TMDB ru translation');
+  assert.equal(Model.preferredName([dict, ai, aka]).value, 'Прозвище', 'then a TMDB Cyrillic AKA');
   assert.equal(Model.preferredName([dict, ai]).value, 'Модель', 'a validated provisional AI value outranks the historical bridge');
   assert.equal(Model.preferredName([dict, ai]).status, 'provisional');
-  // The AI tier is admitted only with the validation provenance of the Person Enrichment writer; the evidence travels with the name.
-  assert.deepEqual(plain(Model.preferredName([dict, ai]).evidence), {model: '@cf/test/model', promptVersion: 'v1', confidence: 0.9});
+  // the evidence and the source version travel with the name
+  assert.deepEqual(plain(Model.preferredName([dict, ai]).evidence), {kind: 'ru_translation', model: '@cf/test/model', promptVersion: 'v1', inputDigest: 'in:1', confidence: 'high', quality: 'shape_only'});
   assert.equal(Model.preferredName([dict, ai]).sourceVersion, 'v1');
-  for (const raw of [{...ai, provenance: null}, {...ai, provenance: {}}, {...ai, provenance: {model: 'm'}}, {...ai, provenance: {promptVersion: 'v1'}}, {...ai, provenance: {model: ' ', promptVersion: 'v1'}}, {...ai, origin: 'source', provenance: null, value: 'Неверный Latin x'}, {...ai, origin: 'source', provenance: null}]) {
-    assert.equal(Model.preferredName([raw]).status, 'missing', 'a raw ai row with no validation provenance is not a name');
+  assert.deepEqual(plain(Model.preferredName([wiki]).evidence), {kind: 'ru_label', proof: PROOF});
+  // The AI tier needs the VALIDATED proof bound to the value; metadata strings are not proof (the exact counterexample of the review: model and prompt only).
+  const badAi = [{...ai, provenance: null}, {...ai, provenance: {}}, {...ai, provenance: {model: 'fake', promptVersion: 'fake'}}, {...ai, provenance: {...VALIDATED, validated: false}}, {...ai, provenance: {...VALIDATED, validated: 'true'}},
+    {...ai, provenance: {...VALIDATED, inputDigest: ''}}, {...ai, provenance: {...VALIDATED, inputDigest: undefined}}, {...ai, provenance: {...VALIDATED, model: ' '}}, {...ai, provenance: {...VALIDATED, promptVersion: undefined}},
+    {...ai, provenance: {...VALIDATED, acceptedValue: 'Другое'}}, {...ai, provenance: {...VALIDATED, acceptedValue: undefined}}, {...ai, provenance: {...VALIDATED, kind: 'aka'}},
+    {...ai, origin: 'source', value: 'Неверный Latin x', provenance: null}, {...ai, value: 'Latin only', provenance: {...VALIDATED, acceptedValue: 'Latin only'}}, {...ai, origin: 'source', provenance: {model: 'fake', promptVersion: 'fake'}, value: 'Брюс Уиллис'}];
+  for (const raw of badAi) {
+    assert.equal(Model.preferredName([raw]).status, 'missing', 'an ai row without the validated, value-bound proof is not a name');
     assert.equal(Model.preferredName([dict, raw]).value, 'Словарь', 'and never outranks the historical bridge');
     assert.equal(Model.projectAliases({aliases: [], facts: [raw], preferred: Model.preferredName([raw])})[0].type, 'unverified', 'it stays a searchable alias');
   }
   assert.equal(Model.preferredName([{...ai, origin: 'source', status: null}]).status, 'provisional', 'a validated ai source row is admitted too');
+  // The EXTERNAL tier needs typed kind, value-bound Russian language AND the identity-verified response proof. A language flag or a source name alone is not external.
+  const badExternal = [{...wiki, provenance: {kind: 'ru_label'}}, {...wiki, provenance: {kind: 'ru_label', proof: {key: 'Q1'}}}, {...wiki, provenance: {kind: 'ru_label', proof: {responseDigest: 'd'}}}, {...wiki, provenance: {kind: 'ru_label', proof: {key: ' ', responseDigest: 'd'}}},
+    {...wiki, provenance: null}, {...wiki, language: null}, {...wiki, provenance: {kind: 'aka', proof: PROOF}}, {...wiki, provenance: {kind: 'ru_translation', proof: PROOF}}, {...tmdbTr, provenance: {kind: 'ru_label', proof: PROOF}}, {...tmdbTr, provenance: {proof: PROOF}},
+    {...wiki, source: 'tmdb_translation'}, {...wiki, source: 'legacy'}, {...wiki, source: 'epg'}, {...f('x', null, 'wikidata', null, 'Только язык', 'source', AT, 'ru')}, {...wiki, value: 'English', language: 'ru'}];
+  for (const raw of badExternal) {
+    assert.equal(Model.preferredName([raw]).status, 'missing', 'an external fact without kind, language and identity proof is not a name: ' + JSON.stringify(raw.provenance) + ' ' + raw.source);
+    assert.equal(Model.preferredName([dict, raw]).value, 'Словарь');
+  }
+  assert.equal(Model.projectAliases({aliases: [], facts: [badExternal[0]], preferred: Model.preferredName([badExternal[0]])})[0].type, 'unverified');
+  // the shared leaf itself: the ranking, displayability and sufficiency the Person Enrichment writer consumes too
+  assert.deepEqual(['owner', 'wikidata_ru_label', 'tmdb_ru_translation', 'tmdb_aka', 'ai', 'bridge', 'missing'].map(tier => Policy.RANK[tier]), [100, 90, 80, 70, 60, 50, 0]);
+  const cand = (source, kind, value, extra = {}) => ({source, kind, value, ...extra});
+  assert.equal(Policy.rankOf(cand('ai', 'ru_translation', 'Имя')), 0, 'an AI candidate without the validated flag is missing');
+  assert.equal(Policy.rankOf(cand('ai', 'ru_translation', 'Имя', {validated: true})), 60);
+  assert.equal(Policy.displayable(cand('wikidata', 'ru_label', 'Latin')), false, 'an automatic tier needs Russian script');
+  assert.equal(Policy.displayable(cand('owner', 'owner', 'Latin Owner')), true);
+  assert.equal(Policy.sufficient(cand('ai', 'ru_translation', 'Имя', {validated: true})), false, 'AI never stops further work');
+  assert.equal(Policy.sufficient(cand('tmdb', 'aka', 'Имя')), true);
+  assert.equal(Policy.candidateOfFact({...wiki, provenance: {kind: 'ru_label'}}), null);
+  assert.deepEqual(plain(Policy.candidateOfFact(wiki)), {value: 'Википедия', recordId: 'r2', observedAt: AT, source: 'wikidata', kind: 'ru_label'});
+  assert.ok(!/^\s*import\b/m.test(fs.readFileSync('src/domain/person-name-policy.js', 'utf8')), 'the shared policy is a pure leaf with no imports');
   assert.equal(Model.preferredName([dict]).status, 'historical', 'a historical bridge value is a temporary display value');
   assert.deepEqual(plain(Model.preferredName([], 'Hong Gil-dong')), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original: 'Hong Gil-dong', conflicts: [], signal: null});
   assert.equal(Model.preferredName([{...ai, value: '  '}, f('r', 'rejected', 'x', null, 'Нет')]).status, 'missing', 'an empty or unaccepted value is no name');
@@ -54,7 +87,8 @@ const evidence = value => JSON.stringify({language: 'ru', languageBasis: 'explic
     assert.equal(name.value, 'Новое'); assert.deepEqual(plain(name.conflicts).map(item => item.value), ['Старое']); assert.equal(name.signal, 'owner_name_conflict');
     assert.deepEqual(plain(Model.projectAliases({aliases: [], facts: order, preferred: name})).map(item => item.value).sort(), ['Новое', 'Старое'], 'both owner variants stay aliases');
   }
-  assert.equal(Model.preferredName([f('a', null, 'wikidata', null, 'Один', 'source', AT, 'ru'), f('b', null, 'wikidata', null, 'Два', 'source', '2026-12-04T00:00:00.000Z', 'ru')]).signal, 'name_conflict');
+  assert.equal(Model.preferredName([ext('a', 'wikidata', 'ru_label', 'Один'), ext('b', 'wikidata', 'ru_label', 'Два', '2026-12-04T00:00:00.000Z')]).signal, 'name_conflict');
+  assert.equal(Model.preferredName([ext('a', 'wikidata', 'ru_label', 'Один'), ext('b', 'wikidata', 'ru_label', 'Два', '2026-12-04T00:00:00.000Z')]).value, 'Один', 'newest observation within one tier');
   // Unsupported values are never a Russian-first name: an unlisted source, a listed source without value-bound evidence, English text, a bare reviewed value.
   const unverified = [f('a', null, 'legacy', null, 'English name', 'source', AT, 'ru'), f('b', null, 'wikidata', null, 'Без доказательства', 'source', AT, null), f('c', 'reviewed', 'wikidata', null, 'Просто проверено'), f('d', 'provisional', 'ai', null, 'Latin only'), f('e', 'provisional', 'wikidata', null, 'Кэш', 'dimension', AT, null)];
   assert.equal(Model.preferredName(unverified).status, 'missing');
@@ -157,13 +191,19 @@ const walk = async (env, input) => {
   const raw = await Reader.readCanonicalPerson(env, TA);
   assert.deepEqual([raw.name.value, raw.name.status], [null, 'missing'], 'a raw ai row is not validated AI');
   assert.ok(raw.aliases.some(item => item.value === 'Клинт Иствуд (ИИ)' && item.type === 'unverified'));
+  // metadata strings alone (model and prompt) are still not validation
   exec(file, `UPDATE person_dimension SET provenance_json='{"model":"@cf/test/model","promptVersion":"2026-12-05","confidence":0.8}' WHERE person_id='${TA}';`);
+  assert.equal((await Reader.readCanonicalPerson(env, TA)).name.status, 'missing', 'model and prompt strings are not proof');
+  exec(file, `UPDATE person_dimension SET provenance_json='{"validated":true,"kind":"ru_translation","model":"@cf/test/model","promptVersion":"2026-12-05","inputDigest":"in:1","acceptedValue":"Клинт Иствуд (ИИ)","confidence":"high","quality":"shape_only"}' WHERE person_id='${TA}';`);
   const ai = await Reader.readCanonicalPerson(env, TA);
   assert.deepEqual([ai.name.value, ai.name.status], ['Клинт Иствуд (ИИ)', 'provisional'], 'a value stored with the validated-AI provenance is provisional; Cyrillic and a source name alone are not external evidence');
-  assert.deepEqual(plain(ai.name.evidence), {model: '@cf/test/model', promptVersion: '2026-12-05', confidence: 0.8}, 'the provenance is kept in the read contract');
+  assert.deepEqual(plain(ai.name.evidence), {kind: 'ru_translation', model: '@cf/test/model', promptVersion: '2026-12-05', inputDigest: 'in:1', confidence: 'high', quality: 'shape_only'}, 'the provenance is kept in the read contract');
   assert.ok(ai.aliases.some(item => item.value === 'Клинт Иствуд' && item.type === 'unverified'));
   assert.ok(ai.aliases.some(item => item.value === 'Clint Eastwood Jr' && !item.preferred));
   assert.equal((await Reader.readCanonicalPerson(env, LA)).name.status, 'historical');
+  // language evidence WITHOUT the identity-verified response proof is not external
+  exec(file, `UPDATE person_localization_source SET provenance_json='${evidence('Клинт Иствуд', {})}' WHERE person_id='${TA}' AND source='wikidata';`);
+  assert.equal((await Reader.readCanonicalPerson(env, TA)).name.status, 'provisional', 'a language flag alone is not external; the validated AI value stays');
   exec(file, `UPDATE person_localization_source SET provenance_json='${evidence('Клинт Иствуд')}' WHERE person_id='${TA}' AND source='wikidata';`);
   const external = await Reader.readCanonicalPerson(env, TA);
   assert.deepEqual([external.name.value, external.name.status, external.name.source], ['Клинт Иствуд', 'external', 'wikidata'], 'value-bound Russian evidence from a credible source is external');
@@ -454,10 +494,10 @@ const walk = async (env, input) => {
 // ---- 3. dormant: nothing in the Worker imports the reader and it is not bundled ----
 {
   const importers = [];
-  const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$/.test(entry.name) && /canonical-person-read(er|-model)/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
+  const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
   assert.deepEqual(importers, [], 'no Worker module imports the Canonical Person reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
-  assert.ok(!/canonical-person-read(er|-model)/.test(build), 'the build does not bundle it');
+  assert.ok(!/canonical-person-read(er|-model)|person-name-policy/.test(build), 'the build does not bundle it');
 }
 console.log('canonical-person-reader: ok');
