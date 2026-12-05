@@ -52,6 +52,7 @@ const intIn=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max;
 export function parameterProblem(params,{retry=false}={}){
  if(!plain(params))return 'params';
  if(!intIn(params.sliceDeadlineMs,1,MAX_DEADLINE_MS))return 'sliceDeadlineMs';
+ if(params.deadlineAt!==undefined&&!Number.isFinite(params.deadlineAt))return 'deadlineAt';
  if(typeof params.prerequisites!=='function')return 'prerequisites';
  if(retry)return intIn(params.limit,1,DUE_LIMIT_MAX)?null:'limit';
  if(!intIn(params.sliceSize,1,EPG_UNIT_HARD_CAP))return 'sliceSize';
@@ -204,8 +205,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   if(typeof settled==='function')settled();
  };
  for(let page=0;page<maxPages&&!finished;page++){
-  if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+  if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
   const rows=await earlierLiveResults(env,{runKey:run.run_key,after,limit:SUPERSEDE_PAGE});
   for(const row of rows){
    // ADR 0228 D11/D14: a film_identity row is not settled by kind+id. Stage 0 leaves it live (the coverage predicate keeps counting it). The witness transfer is Stage 1 and is not run here.
@@ -216,8 +217,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
    try{verdict=typeof order==='function'?await order(row.run_source_generation,run.source_generation):null;}catch{verdict=null;}
    if(verdict===1)continue;
    if(verdict!==-1){if(isCovered)unproven=true;continue;}
-   if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
    if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+   if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
    await settle(row,isCovered?'newer_run':'left_plan');
    if(isCovered)superseded++;else leftPlan++;
   }
@@ -232,15 +233,15 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   // `max_pages`, no claim, and the next call resumes (the settled rows are no longer live, so it makes progress as long as the unsettleable rows fit in one call's budget).
   let afterOwn=null;
   for(let page=0;;page++){
+   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
    if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
    if(page>=maxPages)return {complete:false,superseded,leftPlan,reason:'max_pages'};
-   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
    const own=await liveRunResults(env,{origin:'epg',runKey:run.run_key,after:afterOwn,limit:ownPage});
    for(const row of own){
     if(row.kind==='film_identity')continue;
     if(row.retry_owner!=='unit'||covered.has(keyOf({kind:row.kind,id:row.unit_id})))continue;
-    if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+    if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     await settle(row,'left_plan');
     leftPlan++;
    }
@@ -283,7 +284,7 @@ function unitCostInput(ctx,entry){
 async function runSlices(env,ctx){
  const {params,entries}=ctx,clock=clockOf(params),now=nowOf(params);
  const t0=clock();
- const expired=()=>clock()-t0>=params.sliceDeadlineMs;
+ const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt);
  // Optional instance budget (ADR 0141 D5, AIR-572): `params.admit(op, detail)` answers false when the caller's metered spend has no room for the next operation at its a-priori
  // ceiling (a unit by its kind and input size, a sweep read or settle, the completion). Asked BEFORE every unit, every sweep read and write and the completion; a refusal ends the
  // step `partial` with reason `budget` at a durable boundary (the slice prefix is committed first, nothing is claimed), and the next step resumes from the cursor.
@@ -317,11 +318,14 @@ async function runSlices(env,ctx){
   return {...base(),state:'stopped',code,recorded};
  };
  try{
+  // ADR 0238 2.1: the setup of the slices is a phase boundary too: asked before the resume and again after it, before the held-results read.
+  if(expired())return {...base(),state:'partial',reason:'deadline'};
   // A run an earlier step stopped is taken over: it is `passing` again before any slice or strike is written (the cursor and the strike columns are not touched by that move).
   if(run.pass_state==='stopped'){
    const answer=await commitResume(env,{run,at:now()});
    if(answer.state==='skipped')throw fail('film_person_not_open');
    run=answer.run;
+   if(expired())return {...base(),state:'partial',reason:'deadline'};
   }
   // The live results this run already holds (an earlier pass of it): a unit that now succeeds settles its obsolete row in the slice batch. At most SAME_RUN_LIVE_LIMIT are read once; more than that and every success is looked up exactly.
   const cap=sameRunBound(params.sameRunLiveLimit);
@@ -343,8 +347,9 @@ async function runSlices(env,ctx){
    while(index<entries.length&&inSlice<params.sliceSize){
     const entry=entries[index];
     failureKind=entry.kind;
-    if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
+    // ADR 0238 2.1: time is asked BEFORE the budget, so an expired attempt never reaches a budget answer.
     if(expired()){deadlineHit=true;break;}
+    if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
     const unit={kind:entry.kind,id:entry.id};
     const verdict=await evaluate(env,ctx,entry);
     if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
@@ -399,8 +404,10 @@ async function runSlices(env,ctx){
     catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no});return await stop(codeOf(error)||'receipt_state_conflict');}
     if(gate&&gate.stop===true)return await stop(gate.code||'receipt_state_conflict');
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
-    if(gate&&gate.yield===true)return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
+    if(gate&&gate.yield===true)return {...base(),state:'partial',reason:gate.deadline===true?'deadline':'budget',supersededEarlier:sweep.superseded};
    }
+   // The completion claim is a NEW operation: the absolute deadline (with its operation allowance and flush reserve) is asked once more, after the last receipt page and the gate above.
+   if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded,beforeClaim:true};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
    const answer=await commitPassComplete(env,{run,openAtCompletion:open,at:now()});
    if(answer.state==='skipped')throw fail('film_person_not_open');
@@ -428,12 +435,18 @@ export async function runEpgProducerPass(env,params={}){
   if(problem)return {state:'invalid_parameters',field:problem};
   if(typeof params.runId!=='string'||!params.runId||typeof params.sourceGeneration!=='string'||!params.sourceGeneration||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
+  // ADR 0238 2.1: the SAME absolute gate at every actual phase entry of the pass, after the awaits before it: the second plan, the fingerprint, the run open and the setup of the slices.
+  const late=()=>Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt;
+  if(late())return {state:'partial',reason:'deadline'};
   const plan=await buildEpgPlan(env,params);
+  if(late())return {state:'partial',reason:'deadline'};
   const event=epgEvent(params.runId);
   const fingerprint=await planFingerprint({origin:'epg',event,units:plan.entries});
+  if(late())return {state:'partial',reason:'deadline'};
   const opened=await openEpgRun(env,{runKey:event,sourceGeneration:params.sourceGeneration,fingerprint,units:plan.entries,at:nowOf(params)()});
   if(opened.state==='skipped')return {state:'skipped',reason:'film_person_route_not_open'};
   if(opened.run.pass_state==='passed'&&opened.run.applied_generation!==null)return {state:'already_complete',passNo:opened.run.pass_no,appliedGeneration:opened.run.applied_generation};
+  if(late())return {state:'partial',reason:'deadline'};
   return await runSlices(env,{params,origin:'epg',sourceGeneration:params.sourceGeneration,event,at:params.at,entries:plan.entries,byKey:plan.byKey,run:opened.run,startIndex:opened.startIndex,absent:plan.absent,
    prerequisites:params.prerequisites,appliers:applierOf(params),applyOptions:applyOptionsOf(params)});
  }catch(error){diagnoseFailure(error,{phase:'plan'});return errorResult(error);}
