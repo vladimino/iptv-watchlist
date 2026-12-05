@@ -7,13 +7,13 @@
 | Question | Result | Limit of the result |
 | --- | --- | --- |
 | Does an idempotent insert burn `seq`? | `INSERT … ON CONFLICT(id) DO NOTHING` on an `AUTOINCREMENT` table **consumes** a sequence value per ignored replay (two replays, then a new row received `seq` 4 instead of 2). A `BEFORE INSERT … RAISE(IGNORE)` trigger (the [0057](../../../migrations/0057_event_publication.sql) mechanism) and `INSERT … SELECT … WHERE NOT EXISTS` do not (new row `seq` 2). | SQLite semantics; D1 is SQLite but the probe did not run on D1 |
-| Is parent plus child insert atomic? | In one transaction, a failure on the third child row left no parent and no children. The repository already relies on the D1 batch being one transaction ([`closeSlot`](https://github.com/vladimino/iptv-watchlist/blob/5016fb9/src/letterboxd-sync.js#L241)). | SQLite transaction semantics, not a D1 fault test |
+| Is parent plus child insert atomic? | In one transaction, a failure on the third child row left no parent and no children (**reproduced by the first probe only** (`probe.mjs`, not reproduced in the scripts below); the third script below shows the equivalent rollback of a chunk). The repository already relies on the D1 batch being one transaction ([`closeSlot`](https://github.com/vladimino/iptv-watchlist/blob/5016fb9/src/letterboxd-sync.js#L241)). | SQLite transaction semantics, not a D1 fault test |
 | Exact replay versus conflict | Comparing a stored content digest on the existing `id` classifies exact replay (same digest, same `seq`) and conflict (different digest) | Classification logic only |
-| Query plans (scratch schema, not the real migrations) | newest-first by `seq`: `SEARCH event USING INTEGER PRIMARY KEY (rowid<?)`; by type: `event_by_type (type=? AND seq<?)`; children of one event: primary key `(event_id, role, ord)`; Events of one film: a child row that carries `event_seq` with index `(film_id, event_seq DESC)` is a `COVERING INDEX` with no temp B-tree, while a join through `event.id` needs `USE TEMP B-TREE FOR ORDER BY` | A plan on an empty scratch table distinguishes access paths, not cost at production size |
+| **Historical** (first design, superseded by the `sort_key` rows below): query plans (scratch schema, not the real migrations) | newest-first by `seq`: `SEARCH event USING INTEGER PRIMARY KEY (rowid<?)`; by type: `event_by_type (type=? AND seq<?)`; children of one event: primary key `(event_id, role, ord)`; Events of one film: a child row that carries `event_seq` with index `(film_id, event_seq DESC)` is a `COVERING INDEX` with no temp B-tree, while a join through `event.id` needs `USE TEMP B-TREE FOR ORDER BY` | A plan on an empty scratch table distinguishes access paths, not cost at production size |
 | True size upper bound of one film under the `eventFilmOf` caps (id 80, title 200, tmdb 20, `ratingObservedAt` 40) | JSON bytes: 725 Cyrillic, 1,365 four-byte characters, **2,005 control characters** (six bytes each when escaped); column bytes at most 1,280 for the longest text. At least 997 worst-case films fit in one 2,000,000-byte value; a statement of 7 parameters inserts 14 child rows. (The earlier 651-byte figure was a sample, not a bound.) | Caps come from the writer code; the production diff size is **unknown** |
-| Target order `(published_at DESC, origin_rank DESC, seq DESC)` | Feed page: `SEARCH event USING INDEX event_feed`; type page: `event_type_feed`; live head: `COVERING INDEX event_live_seq` (partial, `origin_rank=1`); live `after`: `event_live_seq (seq>?)`; Film page with `SELECT DISTINCT event_seq`: `COVERING INDEX event_film_by_film`; children of a parent: primary key `(event_seq, role, ord)` with `ord` range; **no temp B-tree in any plan** | Empty-table plans distinguish access paths, not cost |
+| **Superseded design** (the order key was replaced by the immutable `sort_key`; the plans of the third probe below are the current ones): order `(published_at DESC, origin_rank DESC, seq DESC)` | Feed page: `SEARCH event USING INDEX event_feed`; type page: `event_type_feed`; live head: `COVERING INDEX event_live_seq` (partial, `origin_rank=1`); live `after`: `event_live_seq (seq>?)`; Film page with `SELECT DISTINCT event_seq`: `COVERING INDEX event_film_by_film`; children of a parent: primary key `(event_seq, role, ord)` with `ord` range; **no temp B-tree in any plan** | Empty-table plans distinguish access paths, not cost |
 | Dedup and tie behaviour with data | The same film in two roles of one Event returns that Event once, in order; at an equal time a live row sorts before an archive row, including an archive row inserted later | Logic on a scratch schema |
-| Staged large Event (5,000 children) | A wrong expected count leaves no parent and 5,000 invisible staged rows; the right count gives one parent, 5,000 children and an empty stage; a replay is a no-op and burns no `seq` | SQLite semantics, not a D1 batch-size or fault test |
+| **Superseded design** (count-only staging; refuted, see below): staged large Event (5,000 children) | A wrong expected count leaves no parent and 5,000 invisible staged rows; the right count gives one parent, 5,000 children and an empty stage; a replay is a no-op and burns no `seq` | SQLite semantics, not a D1 batch-size or fault test |
 
 ## Cloudflare D1 documentation read on 5 December 2026 (Workers Paid)
 
@@ -84,6 +84,73 @@ const mk = (c) => ({ id: c.repeat(80), title: c.repeat(200), tmdb: '9'.repeat(20
 const b = (o) => Buffer.byteLength(JSON.stringify(o));
 console.log('film bytes: cyrillic', b(mk('я')), '| astral (4-byte)', b(mk('😀')), '| control char (JSON \\u00XX, 6 bytes)', b(mk('\u0001')), '| column bytes astral', Buffer.byteLength('😀'.repeat(320)));
 for (const [n, v] of [['control', b(mk('\u0001'))], ['astral', b(mk('😀'))]]) console.log(n, 'films per 2,000,000-byte value', Math.floor(2e6 / v));
+```
+
+## Third probe: immutable order key and generation-bound child sets (current design)
+
+Refutation of the count-only staging of the earlier script (found by the independent re-review and reproduced): staging `(e, 0, A0)` from attempt A and `(e, 0, B0), (e, 1, B1)` from attempt B with `INSERT OR IGNORE` satisfies a count of 2 for digest B while the committed children are `A0, B1`. The third script keys children by `(event_id, gen, role, ord)`, guards identical replay and conflicting rows by trigger, counts only real inserts, and finalizes by a counter lookup. Expected output (`node --no-warnings probe-sets.mjs`): feed order `L > A > B > C` (live first, then legacy id ascending, independent of import order); the feed and type keyset plans search `sort_key` with no temp B-tree; the Film page plan is a covering child index, a lookup of each parent by id, and `USE TEMP B-TREE FOR ORDER BY` over that film's references only; `B finalizes first: ok`, visible `0:B0,1:B1`; `A finalizes after: event_identity_conflict`, still `0:B0,1:B1`; `B replay: ok`, one parent, max `seq` 5 (no `seq` consumed by the replay or the conflict); a conflicting child row `child_conflict` with the row unchanged; a chunk whose later row conflicts commits nothing (`staged 0`, `received 0`); a resumed chunk with a replayed row ends `received 3`; finalization plan `SEARCH event_set USING PRIMARY KEY`; open sets by creation time via the partial index. In this script `film_id` plays the as-written reference; the separate resolved column of the ADR is not exercised. SQLite semantics only, not D1 and not a batch-size or fault test.
+
+```js
+// AIR-774 scratch probe 3: immutable legacy-equivalent order key, generation-bound child sets, conflicting same-count bodies, crash/replay, bounded finalization and cleanup.
+import {DatabaseSync} from 'node:sqlite';
+const db = new DatabaseSync(':memory:');
+db.exec(`
+CREATE TABLE event(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, type TEXT NOT NULL, origin_rank INTEGER NOT NULL,
+  sort_key TEXT NOT NULL UNIQUE, gen TEXT NOT NULL, expected INTEGER NOT NULL DEFAULT 0) STRICT;
+CREATE INDEX event_type_feed ON event(type, sort_key);
+CREATE INDEX event_live_seq ON event(seq) WHERE origin_rank=1;
+CREATE TABLE event_set(event_id TEXT NOT NULL, gen TEXT NOT NULL, expected INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, finalized INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, PRIMARY KEY(event_id, gen)) STRICT, WITHOUT ROWID;
+CREATE INDEX event_set_open ON event_set(created_at) WHERE finalized=0;
+CREATE TABLE event_child(event_id TEXT NOT NULL, gen TEXT NOT NULL, role TEXT NOT NULL, ord INTEGER NOT NULL, film_id TEXT, title TEXT,
+  PRIMARY KEY(event_id, gen, role, ord)) STRICT, WITHOUT ROWID;
+CREATE INDEX event_child_by_film ON event_child(film_id, event_id, gen) WHERE film_id IS NOT NULL;
+-- identical replay of a child row is ignored (and counts nothing); a different body under the same key aborts the whole statement/batch
+CREATE TRIGGER child_guard BEFORE INSERT ON event_child BEGIN
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM event_child c WHERE c.event_id=NEW.event_id AND c.gen=NEW.gen AND c.role=NEW.role AND c.ord=NEW.ord AND c.film_id IS NEW.film_id AND c.title IS NEW.title) THEN RAISE(IGNORE)
+              WHEN EXISTS(SELECT 1 FROM event_child c WHERE c.event_id=NEW.event_id AND c.gen=NEW.gen AND c.role=NEW.role AND c.ord=NEW.ord) THEN RAISE(ABORT,'child_conflict') END; END;
+CREATE TRIGGER child_count AFTER INSERT ON event_child BEGIN UPDATE event_set SET received=received+1 WHERE event_id=NEW.event_id AND gen=NEW.gen; END;
+-- same id and same admission digest: no-op; same id and another digest: conflict, nothing else in the batch commits
+CREATE TRIGGER event_guard BEFORE INSERT ON event BEGIN
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM event e WHERE e.id=NEW.id AND e.gen=NEW.gen) THEN RAISE(IGNORE)
+              WHEN EXISTS(SELECT 1 FROM event e WHERE e.id=NEW.id) THEN RAISE(ABORT,'event_identity_conflict') END; END;
+`);
+const rev = ms => String(9999999999999 - ms).padStart(13, '0');
+const archiveKey = (ms, id) => rev(ms) + '1' + id;                                  // legacy key order: reverse time, then id ascending
+const liveKey = (ms, seqHint) => rev(ms) + '0' + String(9999999999999999 - seqHint).padStart(16, '0'); // live first at an equal time, later seq first
+const t = Date.parse('2025-03-01T10:00:00.000Z');
+const ins = db.prepare('INSERT INTO event(id,type,origin_rank,sort_key,gen) VALUES(?,?,?,?,?)');
+// 1. legacy order independent of ingestion order: A imported first, B discovered in a later pass, same `at`
+ins.run('A', 'watchlist', 0, archiveKey(t, 'A'), 'g'); ins.run('C', 'watchlist', 0, archiveKey(t - 1000, 'C'), 'g'); ins.run('B', 'watchlist', 0, archiveKey(t, 'B'), 'g');
+const live = db.prepare('SELECT 1'); db.exec(`INSERT INTO event(id,type,origin_rank,sort_key,gen) VALUES('L','watchlist',1,'${liveKey(t, 100)}','g')`);
+console.log('feed order (time desc, live first, then legacy id asc):', db.prepare('SELECT id FROM event ORDER BY sort_key').all().map(r => r.id).join(' > '), '(expect L > A > B > C)');
+const plan = (l, q) => console.log(l.padEnd(26), '|', db.prepare('EXPLAIN QUERY PLAN ' + q).all().map(r => r.detail).join(' ; '));
+plan('feed keyset', 'SELECT * FROM event WHERE sort_key>? ORDER BY sort_key LIMIT 20');
+plan('type keyset', 'SELECT * FROM event WHERE type=? AND sort_key>? ORDER BY sort_key LIMIT 20');
+plan('film page (bounded sort)', 'SELECT e.id,e.sort_key FROM (SELECT DISTINCT event_id,gen FROM event_child WHERE film_id=?) r JOIN event e ON e.id=r.event_id AND e.gen=r.gen WHERE e.sort_key>? ORDER BY e.sort_key LIMIT 20');
+// 2. generation-bound sets
+const openSet = (id, gen, n) => db.prepare("INSERT OR IGNORE INTO event_set(event_id,gen,expected,created_at) VALUES(?,?,?,'2026-12-05T00:00:00Z')").run(id, gen, n);
+const chunk = (id, gen, rows) => { db.exec('BEGIN'); try { for (const [ord, title] of rows) db.prepare('INSERT INTO event_child(event_id,gen,role,ord,film_id,title) VALUES(?,?,?,?,?,?)').run(id, gen, 'added', ord, 'f' + ord, title); db.exec('COMMIT'); return 'ok'; } catch (e) { db.exec('ROLLBACK'); return e.message; } };
+const finalize = (id, gen, key) => { db.exec('BEGIN'); try {
+  db.prepare("INSERT INTO event(id,type,origin_rank,sort_key,gen,expected) SELECT ?,'watchlist',1,?,?,expected FROM event_set WHERE event_id=? AND gen=? AND received=expected").run(id, key, gen, id, gen);
+  db.prepare('UPDATE event_set SET finalized=1 WHERE event_id=? AND gen=? AND EXISTS(SELECT 1 FROM event e WHERE e.id=? AND e.gen=?)').run(id, gen, id, gen); db.exec('COMMIT'); return 'ok'; } catch (e) { db.exec('ROLLBACK'); return e.message; } };
+const visible = id => db.prepare('SELECT c.ord,c.title FROM event e JOIN event_child c ON c.event_id=e.id AND c.gen=e.gen WHERE e.id=? ORDER BY c.ord').all(id).map(r => r.ord + ':' + r.title).join(',') || '(not visible)';
+// attempt A (digest dA): one child, then a conflicting same-count attempt B (digest dB): two children, same event id
+openSet('e', 'dA', 1); chunk('e', 'dA', [[0, 'A0']]);
+openSet('e', 'dB', 2); chunk('e', 'dB', [[0, 'B0'], [1, 'B1']]);
+console.log('B finalizes first      :', finalize('e', 'dB', liveKey(t + 5000, 200)), '| visible:', visible('e'), '(expect only B0,B1)');
+console.log('A finalizes after      :', finalize('e', 'dA', liveKey(t + 6000, 201)), '| visible:', visible('e'), '(expect event_identity_conflict, still only B0,B1)');
+console.log('B replay               :', finalize('e', 'dB', liveKey(t + 7000, 202)), '| parent rows:', db.prepare("SELECT count(*) n FROM event WHERE id='e'").get().n, '| max seq:', db.prepare('SELECT max(seq) m FROM event').get().m);
+console.log('conflicting child row  :', chunk('e', 'dB', [[1, 'X1']]), '| row unchanged:', visible('e'));
+// 3. crash mid-chunk (a failure on the third child rolls the whole chunk back) and resume
+openSet('big', 'dBig', 3);
+console.log('chunk fails on 3rd row :', chunk('big', 'dBig', [[0, 'a'], [1, 'b'], [2, 'c'], [0, 'DIFFERENT']]), '| staged:', db.prepare("SELECT count(*) n FROM event_child WHERE event_id='big'").get().n, '| received:', db.prepare("SELECT received r FROM event_set WHERE event_id='big'").get().r, '(expect 0 and 0: nothing committed)');
+console.log('resume (replay + rest) :', chunk('big', 'dBig', [[0, 'a'], [1, 'b']]), chunk('big', 'dBig', [[1, 'b'], [2, 'c']]), '| received:', db.prepare("SELECT received r FROM event_set WHERE event_id='big'").get().r, '(expect 3, replay counted nothing)');
+console.log('finalize big           :', finalize('big', 'dBig', liveKey(t + 8000, 203)), '| children visible:', visible('big').split(',').length);
+console.log('finalize plan          :', db.prepare("EXPLAIN QUERY PLAN INSERT INTO event(id,type,origin_rank,sort_key,gen,expected) SELECT ?,'w',1,?,?,expected FROM event_set WHERE event_id=? AND gen=? AND received=expected").all().map(r => r.detail).join(' ; '));
+// 4. bounded cleanup of an abandoned set: oldest open sets first, children by ord range
+plan('open sets, oldest first', "SELECT event_id,gen FROM event_set WHERE finalized=0 ORDER BY created_at LIMIT 20");
+plan('children by ord range', 'DELETE FROM event_child WHERE event_id=? AND gen=? AND ord>=? AND ord<?');
 ```
 
 ## Unknowns this evidence does not settle
