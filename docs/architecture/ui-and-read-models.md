@@ -148,6 +148,8 @@ Accepted [ADR 0218](../adr/0218-film-lifecycle-dimensions-revision.md) defines `
 
 The read models above describe current behavior. The accepted target has one canonical Russian-first display title and one search contract shared by the main page, Film pages, Events and Admin. Search covers every known Film by canonical, original and alternative title and by supported ids, returns one result per `film.id` and links to a permanent detail page; Watchlist membership, availability and ratings are filters, not the catalog boundary. An Event shows the current canonical title while its stored payload keeps the original text.
 
+The Russian-first outcome is decided in one place, the automatic tier of `resolveLocalization` ([AIR-781](https://trello.com/c/pFwJAMTJ)). Its Film-only `film_russian_first` policy is delivered inert and opt-in; the active behavior is still `fixed_order`, and no reader, index builder (S3/S3b) or Admin path consumes the new policy yet. See the [Film/Person reference](../reference/domain/film-person.md) for the shared contract and the activation boundary.
+
 ```mermaid
 flowchart TD
     film[("Canonical Film: titles, aliases, ids")]
