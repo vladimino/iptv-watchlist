@@ -7,7 +7,8 @@ export const MEMBERSHIP_VERSION = 1;
 // The caps are the arithmetic of one D1 batch, not product limits (decision of AIR-753): a batch carries at most MUTATION_STATEMENT_CAP (60) statements and a statement at most 100 bound
 // parameters. A merge batch is about 20 fixed statements plus one revision assertion and one bump per Person (8 Persons: 16), so 8 Persons; a ledger member row binds 4 values, so 24 rows
 // per insert and at most 4 inserts (96 records); the exact-evidence assertion binds one composite string per key row plus the Person ids (88 + 8 = 96). A decision beyond a cap is never truncated:
-// planMergeChain splits it into chained merges, each its own ledger row with the previous one as parent, each proven by the resolver on its own.
+// There is NO chain here: a trusted key held by more Persons than one batch carries cannot be merged in provable steps (every step must see the whole holder set), so a larger decision is refused
+// (`film_person_bounded`) and is the explicit prerequisite of card S3 (see the contract).
 export const MERGE_PERSON_CAP = 8;
 export const MERGE_RECORD_CAP = 96;
 export const SPLIT_GROUP_CAP = 6;
@@ -99,8 +100,12 @@ export function planSplit(input) {
   if (!leaving.length || leaving.some(id => !all.includes(id))) return {ok: false, reason: 'separate_not_members', groups: [], issues};
   if (leaving.length >= all.length) return {ok: false, reason: 'nothing_remains', groups: [], issues};
   const staying = all.filter(id => !leaving.includes(id));
+  // A key conflicting ANYWHERE (a staying record, a Person outside the split) is quarantined for the whole key BEFORE any shared-key judgement: it is neither shared nor linking.
+  const quarantined = new Set();
+  for (const row of [...(input.externalIds || []), ...(input.neighborExternalIds || [])]) if (row?.conflicting) quarantined.add(row.scheme + '\n' + row.value);
+  const mark = row => (quarantined.has(row.scheme + '\n' + row.value) ? {...row, trusted: false, conflicting: true} : row);
   const shared = new Map();
-  for (const row of input.externalIds || []) {
+  for (const row of (input.externalIds || []).map(mark)) {
     if (!row || row.conflicting || !row.trusted || !all.includes(row.recordId)) continue;
     const id = row.scheme + ':' + row.value;
     if (!shared.has(id)) shared.set(id, new Set());
@@ -112,11 +117,8 @@ export function planSplit(input) {
   }
   if (issues.length) return {ok: false, reason: 'shared_trusted_key', groups: [], issues};
   const own = new Set(leaving);
-  // The leaving records are regrouped by the single resolver over their COMPLETE current evidence: key rows (a key conflicting ANYWHERE, on a staying record or on a Person outside the split, is quarantined
-  // for the whole key), credits on verified Films (co_credit) and the neighbour records outside the split that share a key or a credited Film and role with them. Implied keys are never evidence here.
-  const quarantined = new Set();
-  for (const row of [...(input.externalIds || []), ...(input.neighborExternalIds || [])]) if (row?.conflicting) quarantined.add(row.scheme + '\n' + row.value);
-  const mark = row => (quarantined.has(row.scheme + '\n' + row.value) ? {...row, trusted: false, conflicting: true} : row);
+  // The leaving records are regrouped by the single resolver over their COMPLETE current evidence: key rows (quarantine as above), credits on verified Films (co_credit) and the neighbour records
+  // outside the split that share a key or a candidate credited Film and role with them. Implied keys are never evidence here.
   const neighborIds = new Set((input.neighborPersons || []).map(person => person.id));
   const model = canonicalPersons({
     persons: [...(input.persons || []).filter(person => own.has(person.id)), ...(input.neighborPersons || [])],
@@ -155,46 +157,4 @@ export function planMerge({persons = []} = {}) {
   if (moving.length > MERGE_RECORD_CAP) return {ok: false, reason: 'bounded', moving: moving.length};
   moving.sort((a, b) => text(a.recordId, b.recordId));
   return {ok: true, survivor, retired: ids.filter(id => id !== survivor), moving};
-}
-
-// The chain of merges for a decision over more Persons or records than one batch carries. persons: [{id, recordIds, keys}], links: [[personIdA, personIdB]] the evidence adjacency between Persons
-// (from the resolver). The survivor is the deterministic one of the WHOLE set; losers are taken breadth first from the survivor along the links, so every step joins Persons that are already
-// connected to what the survivor holds and is provable by the resolver on its own. Fails closed on a loser whose own records exceed one batch or that no link reaches.
-export function planMergeChain({persons = [], links = []} = {}) {
-  const list = Array.isArray(persons) ? persons : [];
-  if (list.length < 2) return {ok: false, reason: 'invalid', steps: []};
-  const survivor = chooseSurvivor(list);
-  const byId = new Map(list.map(person => [person.id, person]));
-  const keysOf = person => (Number.isInteger(person.keyRows) ? person.keyRows : (person.recordIds || []).length);
-  const adjacent = new Map(list.map(person => [person.id, new Set()]));
-  for (const [a, b] of links) if (adjacent.has(a) && adjacent.has(b) && a !== b) { adjacent.get(a).add(b); adjacent.get(b).add(a); }
-  const reached = new Set([survivor]);
-  const order = [];
-  const queue = [survivor];
-  while (queue.length) {
-    const head = queue.shift();
-    for (const next of [...adjacent.get(head)].sort(text)) if (!reached.has(next)) { reached.add(next); order.push(next); queue.push(next); }
-  }
-  if (order.length !== list.length - 1) return {ok: false, reason: 'unconnected', steps: []};
-  const steps = [];
-  let current = [];
-  let records = 0;
-  // Every step reads the key rows of the growing survivor too and must stay within KEY_ROWS_CAP; a set whose key rows cannot fit even then has no safe chain here
-  // (`key_rows_cap`): that is the explicit prerequisite of the offline reconciliation card S3 (evidence compaction), never a silent truncation or a product ceiling.
-  let accumulated = keysOf(byId.get(survivor));
-  let chunkKeys = 0;
-  for (const id of order) {
-    const size = (byId.get(id).recordIds || []).length;
-    const keys = keysOf(byId.get(id));
-    if (size > MERGE_RECORD_CAP) return {ok: false, reason: 'record_cap', personId: id, steps: []};
-    if (current.length >= MERGE_PERSON_CAP - 1 || records + size > MERGE_RECORD_CAP || accumulated + chunkKeys + keys > KEY_ROWS_CAP) {
-      if (current.length) { steps.push(current); accumulated += chunkKeys; current = []; records = 0; chunkKeys = 0; }
-      if (accumulated + keys > KEY_ROWS_CAP) return {ok: false, reason: 'key_rows_cap', personId: id, steps: []};
-    }
-    current.push(id);
-    records += size;
-    chunkKeys += keys;
-  }
-  if (current.length) steps.push(current);
-  return {ok: true, survivor, steps: steps.map(chunk => [survivor, ...chunk])};
 }

@@ -6,7 +6,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {canonicalPersons} from '../src/domain/canonical-person.js';
-import {chooseSurvivor, planFactScopes, planMerge, planMergeChain, planSplit, mintSplitPersonId} from '../src/domain/canonical-person-membership.js';
+import {chooseSurvivor, planFactScopes, planMerge, planSplit, mintSplitPersonId} from '../src/domain/canonical-person-membership.js';
 import * as Store from '../src/canonical-person-store.js';
 import * as Members from '../src/canonical-person-membership.js';
 
@@ -98,7 +98,7 @@ const chain = migrated();
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-m' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
-const IDS = [LA, LD, TA, TD, 'person:tmdb_actor/191'];
+const IDS = [LA, LD, TA, TD, 'person:tmdb_actor/191', 'person:tmdb_actor/192'];
 const world = ({enforce = false} = {}) => {
   const file = copyOf(chain);
   exec(file, `
@@ -212,7 +212,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
 // 3.3 late imports land on the right side of a later split, and a split restores every record with all of its rows
 {
   const file = world();
-  await seed(file);
+  await seed(file, [TA, LA]);
   await merge(file, [TA, LA], {basis: 'co_credit'});
   // A late import after the merge targets the record of the merged Person and keeps the record id on every row.
   await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: LA, source: 'tmdb', aliases: [{value: 'Клинт Иствуд', source: 'wikidata', type: 'label', language: 'ru', observedAt: AT}], credits: [{filmId: 'film:tmdb:2', role: 'director', source: 'tmdb', sourceOrdinal: 3, character: null, observedAt: AT}]}]});
@@ -244,7 +244,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
 // 3.4 scopes on one side and on both sides, and a split after an owner review and an AI result
 {
   const file = world();
-  await seed(file);
+  await seed(file, [TA, LA]);
   await merge(file, [TA, LA], {basis: 'co_credit'});
   const facts = [
     {factId: 'owner:director-only', kind: 'owner_name', scope: [LA]},
@@ -571,19 +571,62 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(await code(Members.correctKeyConflict(envOf(guarded), {...cin, guards: bad})), 'film_person_precondition', 'a stale guard on a correction replay');
 }
 
-// 3.12 the continuation contract: caps, key rows and the S3 boundary
+// 3.12 third review (PR #1242): a consistent neighbourhood, candidate-derived (not link-derived) outside evidence, the evidence digest of the ledger
 {
-  const person = (id, records, keyRows) => ({id, recordIds: Array.from({length: records}, (_, index) => id + '#' + index), keys: [], keyRows});
-  const path = list => list.slice(1).map((item, index) => [list[index].id, item.id]);
-  const small = Array.from({length: 20}, (_, index) => person('p' + String(index).padStart(2, '0'), 3, 3));
-  const chain = planMergeChain({persons: small, links: path(small)});
-  assert.equal(chain.ok, true);
-  assert.ok(chain.steps.every(step => step.length <= 8), 'every step lists at most the Person cap');
-  assert.equal(new Set(chain.steps.flat()).size, 20, 'every Person is reached');
-  const big = Array.from({length: 90}, (_, index) => person('q' + String(index).padStart(2, '0'), 1, 1));
-  const refused = planMergeChain({persons: big, links: path(big)});
-  assert.equal(refused.ok, false);
-  assert.equal(refused.reason, 'key_rows_cap', 'a set whose key rows cannot fit one step is an explicit S3 prerequisite, not a truncation');
+  const C = 'person:tmdb_actor/191', D = 'person:tmdb_actor/192';
+  const actor = (id, key, name) => ({recordId: id, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: key, trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}], aliases: [{value: name, source: 'tmdb', type: 'credit', observedAt: AT}], credits: [{filmId: 'film:tmdb:1', role: 'actor', source: 'tmdb', sourceOrdinal: 0, observedAt: AT}]});
+  const outsider = async (file, id, key, name) => write(file, {personId: id, expectedRevision: 0, records: [actor(id, key, name)]});
+  // (a) the baseline: a distinct-name outside credit does not make the co-credit ambiguous
+  const base = world();
+  await seed(base, [TA, LA]);
+  await outsider(base, C, '191', 'Other Name');
+  assert.equal((await merge(base, [TA, LA], {basis: 'co_credit'})).survivor, TA);
+  // (b) an actual S1 write that makes the outside credit competing, injected at each point of the read: the merge is refused and nothing is written.
+  const attempt = async hook => {
+    const file = world();
+    await seed(file, [TA, LA]);
+    await outsider(file, C, '191', 'Other Name');
+    let fired = false;
+    const inject = async () => { if (fired) return; fired = true; await write(file, {personId: C, expectedRevision: rev(file, C), records: [{recordId: C, source: 'tmdb', aliases: [{value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT}]}]}); };
+    const env = {DB: d1Standin(file, hook(inject))};
+    const result = await code(Members.mergePersons(env, {mergeId: 'consistent', personIds: [TA, LA], expectedRevisions: revisions(file, [TA, LA]), basis: 'co_credit', at: AT}));
+    assert.ok(fired, 'the S1 write ran');
+    assert.ok(result === 'person_merge_unproven' || result === 'film_person_precondition', 'refused: ' + result);
+    assert.equal(count(file, 'person_merge'), 0);
+    assert.deepEqual(members(file, LA), [LA]);
+  };
+  await attempt(inject => ({onQuery: async text => { if (/FROM person_record_alias WHERE record_id IN/.test(text)) await inject(); }}));
+  await attempt(inject => ({onQuery: async text => { if (/SELECT COALESCE\(\(SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:tmdb_actor\/191'/.test(text)) await inject(); }}));
+  await attempt(inject => ({onBatch: async statements => { if (statements.some(item => /INSERT INTO person_merge /.test(item.text))) await inject(); }}));
+  // (c) split: a separated SINGLETON whose trusted key is also held by an outside Person is joined by the full resolver; no fresh Person is minted
+  const single = world();
+  await seed(single, [TA, TD]);
+  await write(single, {personId: TA, expectedRevision: rev(single, TA), records: [actor(C, '191', 'Another Person')]});
+  assert.equal(await code(Members.splitPerson(envOf(single), {splitId: 's:single', personId: TA, expectedRevision: rev(single, TA), separate: [TA], at: AT})), 'person_split_unproven', 'an outside Person with the same trusted key is joined');
+  assert.equal(count(single, 'person_merge'), 0);
+  assert.deepEqual(members(single, TA), [C, TA].sort());
+  // (d) split: a competing outside credit of the same Film, role and name makes the co-credit between the separated records ambiguous: they are NOT linked and stay separate Persons
+  const negative = world();
+  await seed(negative, [TA, LA]);
+  await merge(negative, [TA, LA], {basis: 'co_credit', mergeId: 'm:neg'});
+  await outsider(negative, D, '192', 'Clint Eastwood');
+  await write(negative, {personId: TA, expectedRevision: rev(negative, TA), records: [actor(C, '191', 'Another Person')]});
+  const apart = await Members.splitPerson(envOf(negative), {splitId: 's:neg', personId: TA, expectedRevision: rev(negative, TA), separate: [LA, TA], at: AT});
+  assert.equal(apart.created.length, 2, 'an unproven co-credit link stays separate');
+  // (e) the ledger keeps the digest of the actual EVIDENCE: the same command decided on different facts has a different digest
+  const digest = file => sql(file, 'SELECT evidence_digest d FROM person_merge ORDER BY seq').map(row => row.d);
+  const plain1 = world();
+  await seed(plain1, [TA, TD]);
+  await merge(plain1, [TA, TD], {mergeId: 'same-id'});
+  const richer = world();
+  await seed(richer, [TA, TD]);
+  const wikidata = id => ({recordId: id, source: 'tmdb', externalIds: [{scheme: 'wikidata', value: 'Q1', trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]});
+  await write(richer, {personId: TA, expectedRevision: rev(richer, TA), records: [wikidata(TA)]});
+  await write(richer, {personId: TD, expectedRevision: rev(richer, TD), records: [wikidata(TD)]});
+  await merge(richer, [TA, TD], {mergeId: 'same-id'});
+  assert.match(digest(plain1)[0], /^[0-9a-f]{64}$/);
+  assert.notEqual(digest(plain1)[0], digest(richer)[0], 'the digest covers the evidence, not only the command');
+  assert.equal(await code(Members.mergePersons(envOf(plain1), {mergeId: 'same-id', personIds: [TA, TD], expectedRevisions: {}, basis: 'same_key', at: AT})), null, 'a replay is still keyed by the stable command');
 }
 
 console.log('Canonical Person S2: extended resolver, reversible merge and split, quarantine and causal correction passed');

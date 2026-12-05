@@ -7,11 +7,12 @@
 //
 // ONE IDENTITY DECISION. The writers do not take a basis on trust. They read the STORED evidence of the records involved (explicit key rows with trust, conflict and origin, a key a record id merely implies is
 // NOT evidence; names; for `co_credit` the credits and the verified Films), run the single resolver `canonicalPersons` in its stored-evidence mode over exactly that, and refuse unless that decision joins
-// the listed Persons into ONE human by the claimed basis (`person_merge_unproven`). The proof is not local: a key is quarantined as a WHOLE and a co-credit is unique only if nobody else holds the competing
-// credit, so for the keys and (Film, role) pairs of the links found the writer also reads the other holders by indexed lookup (never the catalog), feeds them to the same resolver, requires the result to
-// still be exactly the listed set, and fences in the batch what it did not read: the number of outside rows of those keys and credits and the revision of every outside Person that holds one (every evidence
-// write bumps its Person's revision, so a revision is the established fence of that Person's rows). The listed Persons' key rows are asserted exactly (trust, conflict, origin) and their revisions are fenced;
-// alias and credit COUNTS are only a cheap secondary check, the revision is the fence. Film verification is asserted in the batch. Where each basis is validated:
+// the listed Persons into ONE human by the claimed basis (`person_merge_unproven`). The proof is not local: a key is quarantined as a WHOLE, a trusted key held outside the set is a join, and a co-credit is
+// unique only if nobody else holds the competing credit. So the neighbourhood is derived from the CANDIDATE evidence (every key of the decided records, every (Film, role) credited by two of them), never from the
+// links already accepted: the other holders are read by indexable row-value lookups (never the catalog), holders first, then the revision of each holding Person, then their evidence, so a legal evidence write
+// after the revision read bumps it above the fenced value; the batch fences the number of outside rows and those revisions. The listed Persons' key rows are asserted exactly (trust, conflict, origin) and their
+// revisions are fenced; alias and credit COUNTS are only a cheap secondary check, the revision is the fence. Film verification is asserted in the batch. The ledger keeps the digest of the actual EVIDENCE.
+// Where each basis is validated:
 //   same_key, external_bridge  the resolver, over the stored key rows and the other holders of those keys;
 //   co_credit                  the resolver, over the stored credits, names, Film identities and the other credits of the same (Film, role);
 //   owner                      NOT available. An owner decision is authenticated by the owner-review authority and stored in the Person-level fact tables of card S5; a writer cannot prove one before that
@@ -31,7 +32,7 @@ import {assertWritable, database, failed, many, one, readWriterGate} from './fil
 import {fenced} from './canonical-mutations.js';
 import {PERSON_STATEMENT_CAP, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
-import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planMergeChain, planSplit, stableJson} from './domain/canonical-person-membership.js';
+import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
 export const CORRECTION_BASES = Object.freeze(['owner', 'evidence']);
@@ -171,55 +172,64 @@ function memberFence(mergeId, rows) {
   return out;
 }
 
-// The identity evidence OUTSIDE the listed Persons that a decision depends on. The proof of a link is not local: a key is quarantined as a WHOLE (a conflicting row on a third Person
-// invalidates a link between two others) and a co-credit is unique only if no other record has the competing credit. For exactly the keys and the (Film, role) pairs of the links the first
-// pass found, the writer reads the other holders by indexed lookup (never the catalog), feeds their records to the same resolver, and fences the absence of anything unread in the batch:
-// the number of outside rows of those keys and credits, and the revision of every Person that holds an outside record (every evidence write bumps its Person's revision).
-const NEIGHBOR_KEYS_CAP = 40;
-const NEIGHBOR_PAIRS_CAP = 40;
+// The identity evidence OUTSIDE the decided records that a decision depends on. The proof is not local: a key is quarantined as a WHOLE (a conflicting row on a third Person invalidates a link between
+// two others), a trusted key held by a record outside is a join the decision must not ignore, and a co-credit is unique only if nobody else holds the competing credit. The neighbourhood is derived from the
+// CANDIDATE evidence, never from the links already accepted (an absence of local links proves nothing about the others): every (scheme, value) of every key row of the decided records, and every
+// (Film, role) credited by at least two decided records (the only credits a co_credit between them can stand on). The other holders are read by indexable row-value predicates on (scheme, value) and
+// (film_id, role) (never the catalog). Order matters for consistency: holders are discovered, THEN the revision of every holding Person is read, THEN their evidence; a legal evidence write after the
+// revision read bumps that revision above the fenced one and fails the batch, so the evidence read is never newer than the fence it is judged by. What the writer did not read is fenced in the batch: the
+// number of outside rows of those keys and credits (a new holder) and the revision of every Person that holds one.
+// A neighbour record that the resolver would JOIN to a decided record is never absorbed: a merge is then `person_merge_unproven` (the set is incomplete), a split `person_split_unproven`.
 const NEIGHBOR_RECORDS_CAP = 24;
 const NEIGHBOR_PERSONS_CAP = 12;
-const NEIGHBOR_CHUNK = 40;
+const NEIGHBOR_CHUNK = 44;
+const PAIR_ROWS_CAP = 400;
 
-async function neighborEvidence(db, ids, links) {
-  const keys = sortedUnique(links.filter(link => typeof link.key === 'string').map(link => link.key));
-  const pairs = sortedUnique(links.filter(link => link.basis === 'co_credit').flatMap(link => (link.films || []).flatMap(film => (link.roles || []).map(role => film + '\n' + role))));
-  if (keys.length > NEIGHBOR_KEYS_CAP || pairs.length > NEIGHBOR_PAIRS_CAP) throw failed('film_person_bounded');
-  const keyTexts = keys.map(key => { const at = key.indexOf(':'); return key.slice(0, at) + '\n' + key.slice(at + 1); });
-  const outside = 'person_id NOT IN (' + marks(ids) + ')';
+// scope: {column: 'person_id' | 'record_id', values: [...]} selects the decided records; `outside` is the SQL fragment that excludes them from the neighbours.
+async function neighborEvidence(db, scope, outsideSql, outsideParams) {
+  const decided = scope.column + ' IN (' + marks(scope.values) + ')';
+  const keys = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', scope.values);
+  const pairs = await many(db, 'SELECT film_id,role FROM film_person_credit_record WHERE ' + decided + ' GROUP BY film_id,role HAVING COUNT(DISTINCT record_id)>=2 ORDER BY film_id,role', scope.values);
+  if (keys.length > KEY_ROWS_CAP || pairs.length > PAIR_ROWS_CAP) throw failed('film_person_bounded');
   const keyChunks = [], pairChunks = [];
-  const keyRows = [], creditRows = [];
-  for (const part of chunks(keyTexts, NEIGHBOR_CHUNK)) {
-    const rows = await many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE (scheme||char(10)||value) IN (' + marks(part) + ') AND ' + outside + ' ORDER BY record_id,scheme,value', [...part, ...ids]);
-    keyChunks.push({texts: part, count: rows.length});
-    keyRows.push(...rows);
+  const holders = [];
+  for (const part of chunks(keys.map(row => [row.scheme, row.value]), NEIGHBOR_CHUNK)) {
+    const flat = part.flat();
+    const rows = await many(db, 'SELECT record_id,person_id FROM person_record_external_id WHERE (scheme,value) IN (VALUES ' + part.map(() => '(?,?)').join(',') + ') AND ' + outsideSql, [...flat, ...outsideParams]);
+    keyChunks.push({flat, count: rows.length});
+    holders.push(...rows);
   }
-  for (const part of chunks(pairs, NEIGHBOR_CHUNK)) {
-    const rows = await many(db, 'SELECT DISTINCT film_id,record_id,person_id,role FROM film_person_credit_record WHERE (film_id||char(10)||role) IN (' + marks(part) + ') AND ' + outside + ' ORDER BY film_id,record_id,role', [...part, ...ids]);
-    const count = Number((await one(db, 'SELECT COUNT(*) AS n FROM film_person_credit_record WHERE (film_id||char(10)||role) IN (' + marks(part) + ') AND ' + outside, [...part, ...ids])).n);
-    pairChunks.push({texts: part, count});
-    creditRows.push(...rows);
+  for (const part of chunks(pairs.map(row => [row.film_id, row.role]), NEIGHBOR_CHUNK)) {
+    const flat = part.flat();
+    const rows = await many(db, 'SELECT film_id,record_id,person_id,role FROM film_person_credit_record WHERE (film_id,role) IN (VALUES ' + part.map(() => '(?,?)').join(',') + ') AND ' + outsideSql + ' ORDER BY film_id,record_id,role', [...flat, ...outsideParams]);
+    pairChunks.push({flat, count: rows.length});
+    holders.push(...rows.map(row => ({record_id: row.record_id, person_id: row.person_id})));
   }
-  const recordIds = sortedUnique([...keyRows.map(row => row.record_id), ...creditRows.map(row => row.record_id)]);
-  const personIds = sortedUnique([...keyRows.map(row => row.person_id), ...creditRows.map(row => row.person_id)]);
+  const recordIds = sortedUnique(holders.map(row => row.record_id));
+  const personIds = sortedUnique(holders.map(row => row.person_id));
   if (recordIds.length > NEIGHBOR_RECORDS_CAP || personIds.length > NEIGHBOR_PERSONS_CAP) throw failed('film_person_bounded');
+  // The revisions come BEFORE the evidence they fence.
+  const revisions = [];
+  for (const id of personIds) revisions.push({id, revision: Number((await one(db, "SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0) AS revision", [id])).revision)});
   const persons = [], externalIds = [], credits = [];
   if (recordIds.length) {
     const own = await many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (' + marks(recordIds) + ') ORDER BY record_id,scheme,value', recordIds);
     const aliases = await many(db, "SELECT record_id,value FROM person_record_alias WHERE record_id IN (" + marks(recordIds) + ") AND kind='name' ORDER BY record_id,value", recordIds);
     for (const id of recordIds) persons.push({id, original: null, aliases: aliases.filter(row => row.record_id === id).map(row => ({kind: 'name', value: row.value})), localization: null});
     for (const row of own) externalIds.push({recordId: row.record_id, scheme: row.scheme, value: row.value, trusted: row.trusted === 1, conflicting: row.conflicting === 1, obtained: row.obtained});
-    for (const row of creditRows) credits.push({filmId: row.film_id, personId: row.record_id, role: row.role});
+    if (pairs.length) {
+      const credited = await many(db, 'SELECT DISTINCT film_id,record_id,role FROM film_person_credit_record WHERE record_id IN (' + marks(recordIds) + ') ORDER BY film_id,record_id,role', recordIds);
+      const wanted = new Set(pairs.map(row => row.film_id + '\n' + row.role));
+      for (const row of credited) if (wanted.has(row.film_id + '\n' + row.role)) credits.push({filmId: row.film_id, personId: row.record_id, role: row.role});
+    }
   }
-  const revisions = [];
-  for (const id of personIds) revisions.push({id, revision: Number((await one(db, "SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0) AS revision", [id])).revision)});
-  return {persons, externalIds, credits, keyChunks, pairChunks, revisions, personIds};
+  return {persons, externalIds, credits, keyChunks, pairChunks, revisions, personIds, pairs: pairs.map(row => row.film_id)};
 }
 
-const outsideFence = (ids, nb) => {
+const outsideFence = (outsideSql, outsideParams, nb) => {
   const out = [];
-  for (const chunk of nb.keyChunks) out.push(assertion('(SELECT COUNT(*) FROM person_record_external_id WHERE (scheme||char(10)||value) IN (' + marks(chunk.texts) + ') AND person_id NOT IN (' + marks(ids) + '))=?', [...chunk.texts, ...ids, chunk.count]));
-  for (const chunk of nb.pairChunks) out.push(assertion('(SELECT COUNT(*) FROM film_person_credit_record WHERE (film_id||char(10)||role) IN (' + marks(chunk.texts) + ') AND person_id NOT IN (' + marks(ids) + '))=?', [...chunk.texts, ...ids, chunk.count]));
+  for (const chunk of nb.keyChunks) out.push(assertion('(SELECT COUNT(*) FROM person_record_external_id WHERE (scheme,value) IN (VALUES ' + chunk.flat.map((_, index) => (index % 2 ? '' : '(?,?)')).filter(Boolean).join(',') + ') AND ' + outsideSql + ')=?', [...chunk.flat, ...outsideParams, chunk.count]));
+  for (const chunk of nb.pairChunks) out.push(assertion('(SELECT COUNT(*) FROM film_person_credit_record WHERE (film_id,role) IN (VALUES ' + chunk.flat.map((_, index) => (index % 2 ? '' : '(?,?)')).filter(Boolean).join(',') + ') AND ' + outsideSql + ')=?', [...chunk.flat, ...outsideParams, chunk.count]));
   if (nb.revisions.length) out.push(assertion('(SELECT COUNT(*) FROM (' + nb.revisions.map((item, index) => (index ? 'SELECT ?,?' : 'SELECT ? AS id,? AS rev')).join(' UNION ALL ') + ") v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=v.id),0)=v.rev)=?", [...nb.revisions.flatMap(item => [item.id, item.revision]), nb.revisions.length]));
   return out;
 };
@@ -237,7 +247,7 @@ const filmFence = filmIds => {
 const OWNER_UNAVAILABLE = 'person_owner_authority_unavailable';
 
 // MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
-// input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; use planMergeChain beyond it), expectedRevisions: {personId: revision} for EVERY listed Person,
+// input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
 //         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?}
 // There is no owner basis and no `decisions` input: an owner decision is authenticated by the owner-review authority, which stores it in the Person-level fact tables of card S5. Until that exists a
 // writer cannot prove one, so any `decisions` is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed. The pure resolver still models owner decisions.
@@ -255,17 +265,16 @@ export async function mergePersons(env, input) {
   const authority = await readyAuthority(env);
   const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
   const db = database(env);
-  // The identity of the COMMAND (not of the evidence it found): a replay must name the same command.
-  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids});
-  const stored = await one(db, 'SELECT kind,basis,survivor_person_id,evidence_digest FROM person_merge WHERE merge_id=?', [mergeId]);
+  const stored = await one(db, 'SELECT kind,basis,survivor_person_id FROM person_merge WHERE merge_id=?', [mergeId]);
   if (stored) {
     const rows = await many(db, 'SELECT record_id,from_person_id,to_person_id FROM person_merge_member WHERE merge_id=? ORDER BY record_id', [mergeId]);
     const involved = sortedUnique([stored.survivor_person_id, ...rows.map(row => row.from_person_id)]);
-    if (stored.kind !== 'merge' || stored.basis !== basis || stored.evidence_digest !== digest || involved.length !== ids.length || involved.some((id, index) => id !== ids[index])) throw failed('person_merge_id_reused');
+    // The identity of the COMMAND is its stable id, kind, basis, the listed Persons and the durable member rows; the ledger digest is the evidence it was decided on and is not re-derived on a replay.
+    if (stored.kind !== 'merge' || stored.basis !== basis || involved.length !== ids.length || involved.some((id, index) => id !== ids[index])) throw failed('person_merge_id_reused');
     if (input.receiptMark !== undefined) throw failed('person_decision_consumed');
     const statements = prefix(gate, [], authority, []);
     statements.push(...guards);
-    statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND basis=? AND survivor_person_id=? AND evidence_digest=?)", [mergeId, basis, stored.survivor_person_id, digest]), ...memberFence(mergeId, rows));
+    statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND basis=? AND survivor_person_id=?)", [mergeId, basis, stored.survivor_person_id]), ...memberFence(mergeId, rows));
     await commit(env, gate, statements, [], []);
     return {mergeId, survivor: stored.survivor_person_id, already: true};
   }
@@ -274,8 +283,8 @@ export async function mergePersons(env, input) {
   const plan = planMerge({persons: facts});
   if (!plan.ok) throw failed(plan.reason === 'bounded' ? 'film_person_bounded' : 'film_person_invalid');
   const survivor = plan.survivor;
-  // THE IDENTITY DECISION: the single resolver over the stored evidence of exactly these Persons (implied keys are not evidence), then again with the other holders of the keys and credits the
-  // first pass stood on; the set must still be exactly one human.
+  // THE IDENTITY DECISION: the single resolver over the stored evidence of exactly these Persons (implied keys are not evidence) together with the other holders of every key they hold and every
+  // candidate credit they share (the neighbourhood is derived from the candidate evidence, not from accepted links); the set must come out as exactly one human.
   const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
   const recordIds = facts.flatMap(item => item.recordIds);
   const setRecords = new Set(recordIds);
@@ -284,20 +293,21 @@ export async function mergePersons(env, input) {
     const humans = new Set(recordIds.map(id => model.humanOf[id] ?? null));
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
   };
-  const first = humanOf(resolve(null));
-  if (!first || !first.links.some(link => link.basis === basis)) throw failed('person_merge_unproven');
-  const nb = await neighborEvidence(db, ids, first.links);
+  const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
+  const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids);
   const human = humanOf(resolve(nb));
   if (!human || human.memberIds.some(id => !setRecords.has(id)) || !human.links.some(link => link.basis === basis)) throw failed('person_merge_unproven');
   const linkFilms = sortedUnique(human.links.flatMap(link => link.films || []));
   if (linkFilms.length > LINK_FILMS_CAP) throw failed('film_person_bounded');
   const parent = await latestMerge(db, ids);
+  // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
+  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: linkFilms, revisions: nb.revisions});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: survivor});
   const expected = new Map(entities.map(entity => [entity.id, entity.expected]));
   const moving = plan.moving;
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
-  statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(ids, nb), ...filmFence(linkFilms));
+  statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(linkFilms));
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record_external_id a JOIN person_record_external_id b ON a.scheme=b.scheme AND a.value<>b.value WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + ') AND a.trusted=1 AND a.conflicting=0 AND b.trusted=1 AND b.conflicting=0)', [...ids, ...ids]));
   statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id IN (' + marks(ids) + '))=?', [...ids, recordIds.length]));
   for (const part of chunks(moving, ASSERT_BINDS)) statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE (record_id||char(10)||person_id) IN (' + marks(part) + '))=?', [...part.map(item => item.recordId + '\n' + item.from), part.length]));
@@ -334,17 +344,16 @@ export async function splitPerson(env, input) {
   const authority = await readyAuthority(env);
   const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
   const db = database(env);
-  const digest = await evidenceDigest({kind: 'split', personId: person, separate, reverts});
-  const stored = await one(db, 'SELECT kind,survivor_person_id,evidence_digest FROM person_merge WHERE merge_id=?', [splitId]);
+  const stored = await one(db, 'SELECT kind,survivor_person_id FROM person_merge WHERE merge_id=?', [splitId]);
   if (stored) {
     const rows = await many(db, 'SELECT record_id,from_person_id,to_person_id FROM person_merge_member WHERE merge_id=? ORDER BY record_id', [splitId]);
     const reverted = await one(db, 'SELECT merge_id FROM person_merge WHERE reverted_by=?', [splitId]);
     const movedIds = rows.map(row => row.record_id);
-    if (stored.kind !== 'split' || stored.survivor_person_id !== person || stored.evidence_digest !== digest || movedIds.length !== separate.length || movedIds.some((id, index) => id !== separate[index]) || (reverted ? reverted.merge_id : null) !== reverts) throw failed('person_merge_id_reused');
+    if (stored.kind !== 'split' || stored.survivor_person_id !== person || movedIds.length !== separate.length || movedIds.some((id, index) => id !== separate[index]) || (reverted ? reverted.merge_id : null) !== reverts) throw failed('person_merge_id_reused');
     if (input.receiptMark !== undefined) throw failed('person_decision_consumed');
     const statements = prefix(gate, [], authority, []);
     statements.push(...guards);
-    statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='split' AND survivor_person_id=? AND evidence_digest=?)", [splitId, person, digest]), ...memberFence(splitId, rows));
+    statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='split' AND survivor_person_id=?)", [splitId, person]), ...memberFence(splitId, rows));
     if (reverts !== null) statements.push(assertion('EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND reverted_by=?)', [reverts, splitId]));
     await commit(env, gate, statements, [], []);
     return {splitId, personId: person, already: true};
@@ -354,28 +363,27 @@ export async function splitPerson(env, input) {
   if (facts.recordIds.length > MERGE_RECORD_CAP) throw failed('film_person_bounded');
   const identity = await readIdentity(db, [person], {withCredits: true});
   const base = {personId: person, recordIds: facts.recordIds, separate, persons: identity.persons, externalIds: identity.externalIds, credits: identity.credits, films: identity.films};
-  const planned = planSplit(base);
-  if (!planned.ok) throw failed(planned.reason === 'shared_trusted_key' ? 'person_split_shared_key' : 'film_person_invalid');
-  // Second pass: the other holders of the keys and credits the first pass grouped on; the grouping must not change and no outside record may join a separated one.
-  const nb = await neighborEvidence(db, [person], planned.links);
+  // The neighbourhood of the SEPARATED records (all their keys and candidate credits), then one resolver pass over their complete evidence.
+  const outsideSql = 'person_id <> ?';
+  const nb = await neighborEvidence(db, {column: 'record_id', values: separate}, outsideSql, [person]);
   const plan = planSplit({...base, neighborPersons: nb.persons, neighborExternalIds: nb.externalIds, neighborCredits: nb.credits});
   if (!plan.ok) throw failed(plan.reason === 'shared_trusted_key' ? 'person_split_shared_key' : plan.reason === 'neighbor_joined' ? 'person_split_unproven' : 'film_person_invalid');
-  if (JSON.stringify(plan.groups) !== JSON.stringify(planned.groups)) throw failed('person_split_unproven');
   if (plan.groups.length > SPLIT_GROUP_CAP) throw failed('film_person_bounded');
   const groups = [];
   for (const recordIds of plan.groups) groups.push({personId: await mintSplitPersonId({splitId, recordIds}), recordIds});
   const created = groups.map(group => group.personId);
   const entities = [{kind: 'person', id: person, expected: expectedRevision}, ...created.map(id => ({kind: 'person', id, expected: 0}))];
   const parent = await latestMerge(db, [person]);
+  const linkFilms = sortedUnique(plan.links.flatMap(link => link.films || []));
+  const digest = await evidenceDigest({kind: 'split', personId: person, separate, reverts, groups: groups.map(group => group.recordIds), staying: plan.staying, links: plan.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: linkFilms, revisions: nb.revisions});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: person});
   const all = [person, ...created];
   const moving = groups.flatMap(group => group.recordIds.map(recordId => ({recordId, to: group.personId})));
-  const linkFilms = sortedUnique(plan.links.flatMap(link => link.films || []));
   if (linkFilms.length > LINK_FILMS_CAP) throw failed('film_person_bounded');
   const statements = fenced.head(gate, entities);
   statements.push(assertion('EXISTS (SELECT 1 FROM canonical_person_authority WHERE id=1 AND generation=? AND claims=?)', [authority.generation, authority.claims]));
   statements.push(assertion('EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id IN (' + marks(all) + '))', [person, ...all]));
-  statements.push(parentGuard([person], parent), ...guards, ...identityFence([person], identity), ...outsideFence([person], nb), ...filmFence(linkFilms));
+  statements.push(parentGuard([person], parent), ...guards, ...identityFence([person], identity), ...outsideFence(outsideSql, [person], nb), ...filmFence(linkFilms));
   if (reverts !== null) statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND reverted_by IS NULL AND survivor_person_id=?)", [reverts, person]));
   statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=?)=?', [person, facts.recordIds.length]));
   for (const part of chunks(moving, ASSERT_BINDS)) statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=? AND record_id IN (' + marks(part) + '))=?', [person, ...part.map(item => item.recordId), part.length]));
@@ -546,4 +554,4 @@ export async function correctKeyConflict(env, input) {
   return {correctionId, scheme, value, already: false, generation: input.conflictGeneration, revisions: Object.fromEntries(entities.map(entity => [entity.id, entity.expected + 1]))};
 }
 
-export {KEY_ROWS_CAP, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, planMergeChain};
+export {KEY_ROWS_CAP, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP};
