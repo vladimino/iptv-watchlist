@@ -1,7 +1,7 @@
 // AIR-753 / ADR 0236 (Accepted) card S2: the PURE planners behind the dormant reversible merge and split writers (src/canonical-person-membership.js).
 // No I/O and no D1 here. Merge and split change MEMBERSHIP, never data: every function below only decides which record belongs to which Person
 // and what happens to Person-level facts whose scope is a set of records. Nothing imports this module at runtime until a later card wires a writer.
-import {canonicalPersons} from './canonical-person.js';
+import {canonicalPersons, nativeKey} from './canonical-person.js';
 
 export const MEMBERSHIP_VERSION = 1;
 // The caps are the arithmetic of one D1 batch, not product limits (decision of AIR-753): a batch carries at most MUTATION_STATEMENT_CAP (60) statements and a statement at most 100 bound
@@ -89,7 +89,9 @@ export function planFactScopes({facts = [], groups = []} = {}) {
 
 // The groups of a split. `separate` names the records that leave `personId`; the REMAINING records stay with it. The separated records are regrouped by the single
 // resolver from current evidence (a shared trusted key, a verified bridge or co-credit, the owner), so two separated records that are still one human stay together.
-// A separated record that still shares a trusted, non-conflicting key with a remaining one cannot be split off: the key must be quarantined first (decision 2).
+// ADR 0242 decision 3: the separated set must be CLOSED UNDER NATIVE KEYS. All records of one native key (the actor and the director record of one TMDB id or Letterboxd slug) leave together or stay together;
+// a native pair is never torn apart (`native_key_not_closed`). A bridge key shared with a staying record is NOT a refusal: detaching the wrongly linked contribution is exactly how a wrong link is corrected, and the key is then
+// ambiguous (it maps to no Person) until its wrong row is rejected.
 // input: {personId, recordIds (all records of the Person), separate: [recordId...], persons (resolver records), externalIds, credits, films, decisions}
 export function planSplit(input) {
   const personId = input?.personId;
@@ -100,29 +102,26 @@ export function planSplit(input) {
   if (!leaving.length || leaving.some(id => !all.includes(id))) return {ok: false, reason: 'separate_not_members', groups: [], issues};
   if (leaving.length >= all.length) return {ok: false, reason: 'nothing_remains', groups: [], issues};
   const staying = all.filter(id => !leaving.includes(id));
-  // A key conflicting ANYWHERE (a staying record, a Person outside the split) is quarantined for the whole key BEFORE any shared-key judgement: it is neither shared nor linking.
-  const quarantined = new Set();
-  for (const row of [...(input.externalIds || []), ...(input.neighborExternalIds || [])]) if (row?.conflicting) quarantined.add(row.scheme + '\n' + row.value);
-  const mark = row => (quarantined.has(row.scheme + '\n' + row.value) ? {...row, trusted: false, conflicting: true} : row);
-  const shared = new Map();
-  for (const row of (input.externalIds || []).map(mark)) {
-    if (!row || row.conflicting || !row.trusted || !all.includes(row.recordId)) continue;
-    const id = row.scheme + ':' + row.value;
-    if (!shared.has(id)) shared.set(id, new Set());
-    shared.get(id).add(row.recordId);
+  const nativeSides = new Map();
+  for (const recordId of all) {
+    const key = nativeKey(recordId);
+    if (!key) continue;
+    const id = key.scheme + ':' + key.value;
+    if (!nativeSides.has(id)) nativeSides.set(id, {leaving: [], staying: []});
+    nativeSides.get(id)[leaving.includes(recordId) ? 'leaving' : 'staying'].push(recordId);
   }
-  for (const [key, holders] of [...shared.entries()].sort((a, b) => text(a[0], b[0]))) {
-    const sides = new Set([...holders].map(id => (leaving.includes(id) ? 'leaving' : 'staying')));
-    if (sides.size > 1) issues.push({code: 'shared_trusted_key', key, recordIds: sorted([...holders])});
+  for (const [key, sides] of [...nativeSides.entries()].sort((a, b) => text(a[0], b[0]))) {
+    if (sides.leaving.length && sides.staying.length) issues.push({code: 'native_key_not_closed', key, recordIds: sorted([...sides.leaving, ...sides.staying])});
   }
-  if (issues.length) return {ok: false, reason: 'shared_trusted_key', groups: [], issues};
+  if (issues.length) return {ok: false, reason: 'native_key_not_closed', groups: [], issues};
   const own = new Set(leaving);
-  // The leaving records are regrouped by the single resolver over their COMPLETE current evidence: key rows (quarantine as above), credits on verified Films (co_credit) and the neighbour records
-  // outside the split that share a key or a candidate credited Film and role with them. Implied keys are never evidence here.
+  // The leaving records are regrouped by the single resolver over their COMPLETE current evidence: key rows, credits on verified Films (co_credit) and the neighbour records
+  // outside the split that share a key or a candidate credited Film and role with them. Implied keys are never evidence here; a rejected (`conflicting`) bridge row links nothing.
   const neighborIds = new Set((input.neighborPersons || []).map(person => person.id));
   const model = canonicalPersons({
-    persons: [...(input.persons || []).filter(person => own.has(person.id)), ...(input.neighborPersons || [])],
-    externalIds: [...(input.externalIds || []).filter(row => own.has(row.recordId)), ...(input.neighborExternalIds || [])].map(mark),
+    persons: [...(input.persons || []).filter(person => own.has(person.id)), ...leaving.filter(id => !(input.persons || []).some(person => person.id === id)).map(id => ({id, original: null, aliases: [], localization: null})), ...(input.neighborPersons || [])],
+    // The native key of a separated record is its identity (a function of its id), so it is always evidence here, with or without a stored row; a neighbour's implied key is not.
+    externalIds: [...(input.externalIds || []).filter(row => own.has(row.recordId)), ...leaving.flatMap(recordId => { const key = nativeKey(recordId); return key ? [{recordId, scheme: key.scheme, value: key.value, trusted: true, obtained: 'credit'}] : []; }), ...(input.neighborExternalIds || [])],
     credits: [...(input.credits || []).filter(credit => own.has(credit.personId)), ...(input.neighborCredits || [])],
     films: input.films || [],
     decisions: [],

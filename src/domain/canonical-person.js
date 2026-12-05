@@ -16,9 +16,10 @@ export const PERSON_EVIDENCE_LINK_BASES = ['same_key', 'external_bridge', 'owner
 export const PERSON_KEY_SCHEMES = ['tmdb_person', 'letterboxd_person', 'imdb_nm', 'wikidata'];
 const BRIDGE_OBTAINED = ['bridge', 'external_ids'];
 export const PERSON_CANDIDATE_REASONS = ['ambiguous_co_credit', 'conflicting_keys', 'owner_different', 'name_only', 'same_name'];
-export const PERSON_ISSUES = ['invalid_person', 'duplicate_person', 'unknown_person', 'invalid_credit', 'invalid_decision', 'owner_split_same_key'];
+// `owner_different_native_key` (ADR 0242) is informational: an owner `different` between records that share a native key is not an identity decision and changes nothing.
+export const PERSON_ISSUES = ['invalid_person', 'duplicate_person', 'unknown_person', 'invalid_credit', 'invalid_decision', 'owner_different_native_key'];
 // The extra issues of the stored-evidence mode.
-export const PERSON_EVIDENCE_ISSUES = [...PERSON_ISSUES, 'owner_key_conflict', 'invalid_external_id'];
+export const PERSON_EVIDENCE_ISSUES = [...PERSON_ISSUES, 'invalid_external_id'];
 
 const PERSON_ID = /^person:(actor|director|tmdb_actor|tmdb_director|role)\/(.+)$/;
 const PERSON_ROLES = ['actor', 'director'];
@@ -53,6 +54,17 @@ export function personKey(personId) {
   if (role === 'role') return {source: null, key: null, role: null, node: 'record:' + personId};
   const source = role.startsWith('tmdb_') ? 'tmdb' : 'letterboxd';
   return {source, key, role: role.replace(/^tmdb_/, ''), node: source + ':' + key};
+}
+
+// ADR 0242 decision 1: the NATIVE key of a record, a pure function of its id (tmdb_person=<id> for person:tmdb_actor/<id> and person:tmdb_director/<id>, letterboxd_person=<slug> for person:actor/<slug> and
+// person:director/<slug>, none for person:role/<text>). The same function as `nativeKeyOf` of src/canonical-person-store.js and of migration 0058, kept here so the domain stays free of storage code.
+export function nativeKey(personId) {
+  const key = personKey(personId);
+  return key && key.source ? {scheme: key.source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person', value: key.key} : null;
+}
+function isNative(recordId, scheme, value) {
+  const key = nativeKey(recordId);
+  return key !== null && key.scheme === scheme && key.value === value;
 }
 
 // Every name a record is known by, as the D1 review queues read them: the original credit text, the name aliases and an
@@ -211,8 +223,8 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   const issues = [];
   // `externalIds` (ADR 0236 decisions 2 and 3, card S2) is the stored per-record key evidence: {recordId, scheme, value, trusted, conflicting?, obtained?}.
   // Passing it (even empty) selects the evidence mode: a record is then its own node, every link between records is made by a shared TRUSTED, NON-CONFLICTING key
-  // (the key a record's own id carries is implied evidence unless explicit evidence names it), an owner `different` on a shared key quarantines it instead of
-  // being refused, and a conflicting key never links. Absent: the derived-only behaviour, unchanged.
+  // (the key a record's own id carries is implied evidence unless explicit evidence names it), an owner `different` between records of one native key is the informational issue
+  // `owner_different_native_key`, and a rejected (`conflicting`) bridge row never links. Native rows are fixed (trusted, never rejected); incompatible bridge unions are COMPUTED candidates, nothing is stored. Absent: the derived-only behaviour, unchanged.
   const evidenceMode = externalIds !== undefined;
   // Records supplied twice: identical copies count once; copies that differ are left out entirely, with their credits and
   // decisions, because no rule can pick one without depending on input order. Nothing is joined on a record in doubt.
@@ -244,14 +256,15 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   for (const verdict of verdicts) {
     const [left, right] = verdict.personIds;
     if (verdict.verdict === 'different') {
-      if (nodeOf(left) === nodeOf(right)) issues.push({code: 'owner_split_same_key', personIds: verdict.personIds, key: nodeOf(left)});
+      // ADR 0242: records that share a native key are one human by the source's own id; an owner `different` between them is informational and changes nothing.
+      const shared = nativeKey(left) !== null && personKey(left).node === personKey(right).node;
+      if (shared) issues.push({code: 'owner_different_native_key', personIds: verdict.personIds, key: nativeKey(left).scheme + ':' + nativeKey(left).value});
       else refused.push(verdict);
     }
   }
-  // Key evidence (decisions 2 and 3): same_key and external_bridge. Applied key by key in a fixed order, so the grouping is a function of the evidence alone.
+  // Key evidence (ADR 0242 decisions 1 and 2): native identity first, then bridge assertions that PROPOSE a union of native groups. Applied key by key in a fixed order, so the grouping is a function of the evidence alone.
   const keyLinks = [];
   const keyRows = [];
-  const quarantined = new Map();
   const rowsSeen = new Set();
   const rootKeys = new Map();
   const rootSet = (root, scheme) => {
@@ -264,11 +277,16 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     const a = groups.find(nodeOf(item.personIds[0])), b = groups.find(nodeOf(item.personIds[1]));
     return (a === leftRoot && b === rightRoot) || (a === rightRoot && b === leftRoot);
   });
-  const keyClash = (leftRoot, rightRoot) => {
-    const left = rootKeys.get(leftRoot), right = rootKeys.get(rightRoot);
-    if (!left || !right) return false;
-    return PERSON_KEY_SCHEMES.some(scheme => left.get(scheme)?.size && right.get(scheme)?.size && [...left.get(scheme)].some(value => !right.get(scheme).has(value)));
+  // Joining these groups would put two distinct values of one scheme into one human (two TMDB ids, two Letterboxd slugs, two Wikidata items).
+  const valuesClash = roots => {
+    const seen = new Map();
+    for (const root of roots) for (const [scheme, values] of rootKeys.get(root) || []) {
+      if (!seen.has(scheme)) seen.set(scheme, new Set());
+      for (const value of values) seen.get(scheme).add(value);
+    }
+    return [...seen.values()].some(values => values.size > 1);
   };
+  const keyClash = (leftRoot, rightRoot) => valuesClash([leftRoot, rightRoot]);
   const joinGroups = (leftRoot, rightRoot) => {
     if (leftRoot === rightRoot) return;
     groups.union(leftRoot, rightRoot);
@@ -277,6 +295,9 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     if (absorbed) for (const [scheme, values] of absorbed) for (const value of values) rootSet(root, scheme).add(value);
     rootKeys.set(other, new Map());
   };
+  const linkBasis = rows => (rows.some(row => BRIDGE_OBTAINED.includes(row.obtained)) ? 'external_bridge' : 'same_key');
+  // A union that is not made is a COMPUTED candidate (nothing is stored for it): the resolved membership decides, never a pre-merge Person id.
+  const keyCandidates = [];
   if (evidenceMode) {
     const addRow = row => {
       const id = row.recordId + '\n' + row.scheme + '\n' + row.value;
@@ -289,14 +310,16 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
         if (!excluded.has(item?.recordId)) issues.push({code: 'invalid_external_id', personIds: typeof item?.recordId === 'string' ? [item.recordId] : [], scheme: item?.scheme ?? null, value: typeof item?.value === 'string' ? item.value : null});
         continue;
       }
-      const conflicting = item.conflicting === true || item.conflicting === 1;
-      addRow({recordId: item.recordId, scheme: item.scheme, value: item.value, trusted: (item.trusted === true || item.trusted === 1) && !conflicting, conflicting, obtained: typeof item.obtained === 'string' ? item.obtained : 'credit'});
+      // A native row is fixed (ADR 0242): trusted and never rejected, whatever the caller's flags say. Only a bridge assertion can be `conflicting` (rejected).
+      const native = isNative(item.recordId, item.scheme, item.value);
+      const conflicting = !native && (item.conflicting === true || item.conflicting === 1);
+      addRow({recordId: item.recordId, scheme: item.scheme, value: item.value, trusted: native || ((item.trusted === true || item.trusted === 1) && !conflicting), conflicting, native, obtained: typeof item.obtained === 'string' ? item.obtained : 'credit'});
     }
     // Explicit evidence is added first, so it wins over the key a record's own id implies.
     // `impliedKeys: false` (the stored-evidence writers) refuses the keys a record id implies: only a stored, explicit row is authoritative evidence there.
     for (const id of impliedKeys === false ? [] : ids) {
-      const key = personKey(id);
-      if (key.source) addRow({recordId: id, scheme: key.source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person', value: key.key, trusted: true, conflicting: false, obtained: 'credit'});
+      const key = nativeKey(id);
+      if (key) addRow({recordId: id, scheme: key.scheme, value: key.value, trusted: true, conflicting: false, native: true, obtained: 'credit'});
     }
     for (const row of keyRows) if (row.trusted) rootSet(groups.find(nodeOf(row.recordId)), row.scheme).add(row.value);
     const byKey = new Map();
@@ -306,24 +329,47 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       byKey.get(id).rows.push(row);
     }
     const ordered = [...byKey.values()].sort((a, b) => PERSON_KEY_SCHEMES.indexOf(a.scheme) - PERSON_KEY_SCHEMES.indexOf(b.scheme) || personText(a.value, b.value));
+    // Step 1, direct identities first: the records of one native key are one human before any cross-source evidence is read.
     for (const entry of ordered) {
-      const conflictRows = entry.rows.filter(row => row.conflicting);
-      // A key with ANY conflicting row is quarantined as a whole: it links nothing until the evidence is corrected, whatever the corroborating rows say.
-      if (conflictRows.length) {
-        quarantined.set(entry.scheme + ':' + entry.value, {scheme: entry.scheme, value: entry.value, personIds: [...new Set(entry.rows.map(row => row.recordId))].sort(personText), conflictingIds: [...new Set(conflictRows.map(row => row.recordId))].sort(personText)});
+      const natives = entry.rows.filter(row => row.native).sort((a, b) => personText(a.recordId, b.recordId));
+      const recordIds = [...new Set(natives.map(row => row.recordId))];
+      if (recordIds.length < 2) continue;
+      for (const recordId of recordIds.slice(1)) joinGroups(groups.find(nodeOf(recordIds[0])), groups.find(nodeOf(recordId)));
+      keyLinks.push({basis: linkBasis(natives), key: entry.scheme + ':' + entry.value, personIds: recordIds, obtained: [...new Set(natives.map(row => row.obtained))].sort(personText)});
+    }
+    // Step 2, bridge assertions: a REJECTED (`conflicting`) or untrusted row takes no part. The union of native groups is accepted when it is compatible with the native ids and with the owner decisions.
+    for (const entry of ordered) {
+      const keyId = entry.scheme + ':' + entry.value;
+      const natives = entry.rows.filter(row => row.native).sort((a, b) => personText(a.recordId, b.recordId));
+      const bridge = entry.rows.filter(row => !row.native && row.trusted).sort((a, b) => personText(a.recordId, b.recordId));
+      const record = row => row.recordId;
+      if (natives.length) {
+        // Native first: the key resolves to the human holding its native records. Each bridge row is judged on its own against that anchor, so an incompatible assertion never vetoes the native mapping or another row.
+        const anchor = () => groups.find(nodeOf(natives[0].recordId));
+        const accepted = [];
+        for (const row of bridge) {
+          const root = groups.find(nodeOf(row.recordId));
+          if (root === anchor()) { accepted.push(row); continue; }
+          const names = [...new Set([row.recordId, ...natives.map(record)])].sort(personText);
+          if (refusedBetween(anchor(), root)) keyCandidates.push({reason: 'owner_different', personIds: names, names: [], keys: [keyId]});
+          else if (keyClash(anchor(), root)) keyCandidates.push({reason: 'conflicting_keys', personIds: names, names: [], keys: [keyId]});
+          else { joinGroups(anchor(), root); accepted.push(row); }
+        }
+        if (accepted.length) {
+          const rows = [...natives, ...accepted];
+          keyLinks.push({basis: linkBasis(accepted), key: keyId, personIds: [...new Set(rows.map(record))].sort(personText), obtained: [...new Set(rows.map(row => row.obtained))].sort(personText)});
+        }
         continue;
       }
-      const trusted = entry.rows.filter(row => row.trusted).sort((a, b) => personText(a.recordId, b.recordId));
-      const recordIds = [...new Set(trusted.map(row => row.recordId))];
+      // A bridge-only key: the compatible RESOLVED group. It links all of its groups or none (no partial union).
+      const recordIds = [...new Set(bridge.map(record))];
       if (recordIds.length < 2) continue;
-      const keyId = entry.scheme + ':' + entry.value;
       const roots = [...new Set(recordIds.map(recordId => groups.find(nodeOf(recordId))))].sort(personText);
       if (roots.length === 1) {
-        keyLinks.push({basis: trusted.some(row => BRIDGE_OBTAINED.includes(row.obtained)) ? 'external_bridge' : 'same_key', key: keyId, personIds: recordIds, obtained: [...new Set(trusted.map(row => row.obtained))].sort(personText)});
+        keyLinks.push({basis: linkBasis(bridge), key: keyId, personIds: recordIds, obtained: [...new Set(bridge.map(row => row.obtained))].sort(personText)});
         continue;
       }
-      // Whole-key preflight, BEFORE any union: the key links all of its groups or none. An owner `different` between two of the groups quarantines the key; the
-      // competing rows are those of the two refused groups (an unrelated corroborating group is not demoted), and the issue names the actual refused pair.
+      // An owner `different` between two of the groups forbids the union; the competing rows are those of the two refused groups (an unrelated corroborating group is not demoted).
       const refusedPairs = refused.filter(item => {
         const a = groups.find(nodeOf(item.personIds[0])), b = groups.find(nodeOf(item.personIds[1]));
         return a !== b && roots.includes(a) && roots.includes(b);
@@ -331,25 +377,19 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       if (refusedPairs.length) {
         const competing = new Set();
         for (const item of refusedPairs) {
-          issues.push({code: 'owner_key_conflict', personIds: [...item.personIds].sort(personText), key: keyId});
           const sides = item.personIds.map(id => groups.find(nodeOf(id)));
           for (const recordId of recordIds) if (sides.includes(groups.find(nodeOf(recordId)))) competing.add(recordId);
         }
-        quarantined.set(keyId + '\nowner', {scheme: entry.scheme, value: entry.value, personIds: [...recordIds], conflictingIds: [...competing].sort(personText)});
+        keyCandidates.push({reason: 'owner_different', personIds: [...competing].sort(personText), names: [], keys: [keyId]});
         continue;
       }
-      // Two different trusted values of one scheme across the groups the key would join: the join is not made at all (no partial union).
-      const seen = new Map();
-      for (const root of roots) for (const [scheme, values] of rootKeys.get(root) || []) {
-        if (!seen.has(scheme)) seen.set(scheme, new Set());
-        for (const value of values) seen.get(scheme).add(value);
-      }
-      if ([...seen.values()].some(values => values.size > 1)) {
-        quarantined.set(keyId + '\nclash', {scheme: entry.scheme, value: entry.value, personIds: [...recordIds], conflictingIds: []});
+      // Two different values of one scheme across the groups the key would join: the join is not made at all.
+      if (valuesClash(roots)) {
+        keyCandidates.push({reason: 'conflicting_keys', personIds: [...recordIds].sort(personText), names: [], keys: [keyId]});
         continue;
       }
       for (const root of roots.slice(1)) joinGroups(groups.find(roots[0]), groups.find(root));
-      keyLinks.push({basis: trusted.some(row => BRIDGE_OBTAINED.includes(row.obtained)) ? 'external_bridge' : 'same_key', key: keyId, personIds: [...recordIds], obtained: [...new Set(trusted.map(row => row.obtained))].sort(personText)});
+      keyLinks.push({basis: linkBasis(bridge), key: keyId, personIds: [...recordIds], obtained: [...new Set(bridge.map(row => row.obtained))].sort(personText)});
     }
   }
   const ownerLinks = [];
@@ -464,7 +504,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
     joinGroups(pair.left, pair.right);
     coCreditLinks.push(out);
   }
-  for (const item of [...quarantined.values()].sort((a, b) => personText(a.scheme + ':' + a.value, b.scheme + ':' + b.value))) candidates.push({reason: 'conflicting_keys', personIds: item.personIds, names: [], keys: [item.scheme + ':' + item.value], quarantine: true});
+  candidates.push(...keyCandidates);
   for (const slot of ambiguousSlots) candidates.push({reason: 'ambiguous_co_credit', personIds: slot.personIds, films: [slot.filmId], roles: [slot.role], names: [slot.name]});
 
   // Humans.
@@ -477,7 +517,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   const humanOf = new Map();
   const humans = [];
   for (const memberIds of members.values()) {
-    const human = humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, evidenceMode ? {keyLinks, keyRows, quarantined: [...quarantined.values()]} : null);
+    const human = humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, evidenceMode ? {keyLinks, keyRows} : null);
     for (const id of memberIds) humanOf.set(id, human.id);
     humans.push(human);
   }
@@ -533,15 +573,9 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
 function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, evidence = null) {
   const keys = {letterboxd: new Set(), tmdb: new Set()};
   const keyless = [];
-  // Stored-evidence mode: a key that is disputed (quarantined) or that a record's own evidence does not trust names no human, so two groups that a dispute keeps apart can never
-  // share the id its key would give them. Such a record names its group by its own record id instead.
-  const disputed = evidence ? new Set(evidence.quarantined.map(item => item.scheme + ':' + item.value)) : null;
-  const untrusted = evidence ? new Set(evidence.keyRows.filter(row => !row.trusted).map(row => row.recordId + '\n' + row.scheme + ':' + row.value)) : null;
   for (const id of memberIds) {
     const key = personKey(id);
-    const scheme = key.source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person';
-    const named = key.source && !(disputed && (disputed.has(scheme + ':' + key.key) || untrusted.has(id + '\n' + scheme + ':' + key.key)));
-    if (named) keys[key.source].add(key.key); else keyless.push(id);
+    if (key.source) keys[key.source].add(key.key); else keyless.push(id);
   }
   const keyIds = [...[...keys.letterboxd].sort(personText).map(key => 'human:letterboxd:' + key), ...[...keys.tmdb].sort(personText).map(key => 'human:tmdb:' + key), ...keyless.map(id => 'human:record:' + id.slice('person:'.length))];
   const id = keyIds[0];
@@ -592,8 +626,7 @@ function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, eviden
   for (const source of PERSON_SOURCES) {
     for (const key of [...keys[source]].sort(personText)) externalIds.push({scheme: source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person', value: key, trusted: true, personIds: memberIds.filter(member => personKey(member).source === source && personKey(member).key === key)});
   }
-  // Evidence mode: every typed key of the members (trusted and not conflicting), and the quarantined keys that touch them.
-  let quarantinedKeys;
+  // Evidence mode: every typed key of the members (trusted and not rejected).
   if (evidence) {
     externalIds.length = 0;
     const held = new Map();
@@ -604,7 +637,6 @@ function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, eviden
       held.get(id).personIds.push(row.recordId);
     }
     for (const entry of [...held.values()].sort((a, b) => PERSON_KEY_SCHEMES.indexOf(a.scheme) - PERSON_KEY_SCHEMES.indexOf(b.scheme) || personText(a.value, b.value))) externalIds.push({...entry, personIds: entry.personIds.sort(personText)});
-    quarantinedKeys = evidence.quarantined.filter(item => item.personIds.some(member => inGroup.has(member))).map(item => ({scheme: item.scheme, value: item.value, personIds: item.personIds})).sort((a, b) => personText(a.scheme + ':' + a.value, b.scheme + ':' + b.value));
   }
   const credits = [];
   for (const member of memberIds) for (const credit of creditsOf.get(member) || []) {
@@ -623,7 +655,6 @@ function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, eviden
     nameConflicts,
     aliases: aliases.sort((a, b) => personText(a.value, b.value)),
     links,
-    credits,
-    ...(quarantinedKeys ? {quarantinedKeys} : {})
+    credits
   };
 }

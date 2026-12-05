@@ -155,7 +155,7 @@ const across={
  assert.notEqual(humanOf(model,'person:actor/jane-doe').id,humanOf(model,'person:tmdb_actor/11').id,'at the same time different wins');
  model=canonicalPersons({...across,decisions:[{personIds:['person:actor/jane-doe','person:director/jane-doe'],verdict:'different',at:at('12')}]});
  assert.equal(humanOf(model,'person:actor/jane-doe').id,humanOf(model,'person:director/jane-doe').id);
- assert.deepEqual(plain(model.issues),[{code:'owner_split_same_key',personIds:['person:actor/jane-doe','person:director/jane-doe'],key:'letterboxd:jane-doe'}]);
+ assert.deepEqual(plain(model.issues),[{code:'owner_different_native_key',personIds:['person:actor/jane-doe','person:director/jane-doe'],key:'letterboxd_person:jane-doe'}]);
  // A same that contradicts an owner different between the two groups is refused, not applied.
  model=canonicalPersons({persons:[person('person:actor/x','X'),person('person:director/x','X'),person('person:tmdb_actor/1','X')],decisions:[{personIds:['person:director/x','person:tmdb_actor/1'],verdict:'different',at:at('10')},{personIds:['person:actor/x','person:tmdb_actor/1'],verdict:'same',at:at('11')}]});
  assert.equal(model.humans.length,2);
