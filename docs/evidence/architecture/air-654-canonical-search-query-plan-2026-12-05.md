@@ -25,7 +25,9 @@ Historical size evidence (not re-measured here): 13,488 catalog Films in the AIR
 - An FTS5 table with `unicode61 remove_diacritics 2` did **not** match `ежик` against `Ёжик в тумане` (0 rows). FTS5 alone does not give the product's ё→е fold either; it would need the same pre-normalization.
 - Consequence: a stored normalized key is necessary for any indexed search, whichever structure holds it.
 
-## 3. Query plans on a 20,000-Film synthetic fixture
+## 3. Simple query plans (superseded as a bound by sections 6 to 8)
+
+The plans below show only that the candidate reads are index ranges. A SEARCH plan or a LIMIT is **not** a bound on rows visited and does not prove correct ordered pages; sections 6 to 8 replace them as evidence.
 
 Fixture: 20,000 Films, two to four names each (Cyrillic syllable words), `film_external_id` with a TMDB claim per Film, and a conceptual term table `film_search_term(term, film_id, kind)` `WITHOUT ROWID`, primary key `(term, film_id, kind)`: 209,259 rows, 10.5 rows per Film (one `name` row per normalized name and one `token` row per distinct token).
 
@@ -39,7 +41,7 @@ Fixture: 20,000 Films, two to four names each (Cyrillic syllable words), `film_e
 
 The only sort step is over the capped candidate set, not the collection. Local wall times were 0.1 to 1.2 ms per statement.
 
-## 4. Read-count estimate for one result page of 25 (estimate, not a measurement)
+## 4. Read-count estimate for one result page of 25 (estimate only; superseded by sections 6 to 8)
 
 | Step | Statements |
 | --- | --- |
@@ -54,3 +56,32 @@ Total on the order of 8 to 15 statements per page, independent of the collection
 ## 5. Limits
 
 Synthetic names do not model real title skew (very common short tokens); the cap and the typed `partial` answer exist for that. No D1 measurement exists. No production count was read for this fixture. Index write amplification (about 10 rows per Film at this fixture) is a cost to be re-measured with real titles and is not a go or no-go threshold under the Workers Paid baseline.
+
+## 6. Skewed traversal fixture (offline, revised contract)
+
+Synthetic SQLite 3.53.1 fixture: 20,000 Films, 194,445 term rows (`film_search_term(kind, term, film_id, src_mask)`, `WITHOUT ROWID`, primary key `(kind, term, film_id)`, plus index `(film_id, kind, term)`). Skew is deliberate: a very common token prefix with more than 8,000 matching Films (far above any per-request cap), duplicate aliases of one Film, Films matching in several tiers, and a member filter that keeps about 1 percent. The tool is a scratch script (not committed); the contract it checks is ADR 0243 decision 4.
+
+Traversal: tier 1 exact normalized name, tier 2 name prefix, tier 3 every query token a prefix of some token of the Film (AND across that Film's names). Order is `(tier, matched term, film_id)`. A request reads at most `W` raw candidate rows in index order, emits a row only if it is the Film's best row (three probes on the by-film index), and returns the position of the last row visited as the cursor. The oracle is a brute-force Python evaluation of the same definition over all Films.
+
+| Query | Filter | Results | Pages at W=50 | Empty intermediate pages | Equal to oracle in order |
+| --- | --- | --- | --- | --- | --- |
+| `кара` | none | 8,201 | 329 | 0 | yes |
+| `кара` | member | 114 | many | 70 | yes |
+| `кара те` | none | 40 | few | some | yes |
+| `ми ка` | none | oracle count | | | yes |
+| `мило` | member | oracle count | | | yes |
+| `кара ро` | none | oracle count | | | yes |
+
+All queries were identical to the oracle at W=50 and W=500. Raw rows visited per request stayed within about three to four times W (1,929 at W=500). `next` was absent only at exhaustion; empty intermediate pages carried a cursor and the concatenation was still complete.
+
+## 7. Query plan of the ranked probes
+
+The "no earlier row of the same Film" probe, written naively, was planned as a scan of the whole prefix range through the primary key. With `INDEXED BY film_search_term_by_film` every probe is `SEARCH ... USING COVERING INDEX film_search_term_by_film (film_id=? AND kind=? AND term>? AND term<?)`. The candidate read is `SEARCH ... USING PRIMARY KEY (kind=? AND term>? AND term<?)` ordered by the key, so no sort step exists. The ADR requires the plan to be asserted in S5 on the real schema and D1.
+
+## 8. Live pagination under concurrent change
+
+During one traversal, 937 Films had their names changed between pages. Result: Films repeated although their terms were not mutated: 0; Films missed although unchanged: 0. Mutated Films could be missed or repeated, as the live keyset contract states. No snapshot is involved.
+
+## 9. Limits of sections 6 to 8
+
+Local SQLite, synthetic names, no D1 runtime, no real title skew, no measurement of D1 rows read or latency. `W` is therefore not fixed; S5 sets it from a D1 measurement. The results table rows without counts were verified equal to the oracle but their counts were not recorded in this note.
