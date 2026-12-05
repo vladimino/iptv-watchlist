@@ -12,7 +12,7 @@
 //    `head.seq` and `after` are defined over origin = 'live' only (partial index), so the toast watermark never sees archive rows.
 //  - CHILDREN: no fact is dropped by the page bound. An Event with more than CHILD_PAGE references returns the first CHILD_PAGE and
 //    `refsMore: {role, ord}`; readEventRefs() continues strictly after that primary-key position. CHILD_PAGE is a transport bound, not a product
-//    cap, and is not below the legacy FILM_CAP (100), so no capped legacy Event changes its list view.
+//    cap, and covers the complete capped legacy shapes (FILM_CAP = 100 applies to `added` and `removed` separately, so 200 for a slot Watchlist Event), so no capped legacy Event changes its list view.
 //  - TITLE: the current display title is derived at read by the INJECTED canonical resolver (`titles(filmIds) -> Map(filmId -> {title, year})`),
 //    asked only for references that carry a verified `film_id`. No match, an unavailable Film or a failing resolver keeps the historical text
 //    as written (`title`); a differing resolved title is shown as `title` and the stored one stays in `snapshotTitle`. This module owns no
@@ -25,8 +25,8 @@
 import {eventRecordSchemaVerdict,PROBE_SQL} from './event-record-store.js';
 
 export const PAGE_SIZE=20;
-export const CHILD_PAGE=100;
-export const TITLE_BATCH_MAX=2000;
+export const CHILD_PAGE=250;
+export const TITLE_BATCH_MAX=PAGE_SIZE*CHILD_PAGE;
 const SORT_KEY=/^\d{13}[01][A-Za-z0-9_.:-]{1,160}$/;
 const FILM_ID=/^film:.{1,200}$/;
 const TYPE=/^[a-z][a-z0-9_]{0,39}$/;
@@ -81,6 +81,7 @@ const PARENT_COLUMNS='seq,id,type,origin,occurred_at,published_at,sort_key,gen,r
 const REF_COLUMNS='role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by,film_id';
 const HEAD_SQL="SELECT max(seq) AS head_seq FROM event_record WHERE origin='live'";
 const REFS_SQL="SELECT "+REF_COLUMNS+" FROM event_ref WHERE event_id=? AND gen=? ORDER BY role,ord LIMIT "+CHILD_PAGE;
+const REFS_BEFORE_SQL="SELECT count(*) AS n FROM event_ref WHERE event_id=? AND gen=? AND (role,ord)<=(?,?)";
 const REFS_AFTER_SQL="SELECT "+REF_COLUMNS+" FROM event_ref WHERE event_id=? AND gen=? AND (role,ord)>(?,?) ORDER BY role,ord LIMIT "+(CHILD_PAGE+1);
 
 const headOf=rows=>{const seq=rows[0]?.head_seq;return seq==null?0:Number(seq);};
@@ -99,10 +100,15 @@ function refOf(row){
  return out;
 }
 // A parent in its served shape. Details are spread first, so a stored key never overrides identity or time.
+// Fields the reader alone owns. A stored details key of one of these names is never served: an archive row must not gain a `seq` or
+// `occurredAt` (the legacy observation boundary), and no `phase` or continuation can be invented. Every other historical key is preserved. A
+// non-object details value (an array or a scalar; null carries nothing) is kept whole under `details`, never silently dropped.
+export const RESERVED_FIELDS=Object.freeze(['id','type','at','rev','seq','occurredAt','phase','refs','refsMore','origin','details']);
 function eventOf(row,refs,more){
- const details=jsonOf(row.details);
- const base=details&&typeof details==='object'&&!Array.isArray(details)?details:{};
- const event={...base,id:String(row.id),type:String(row.type),at:String(row.published_at),rev:Number(row.rev)};
+ const stored=jsonOf(row.details),event={};
+ if(stored&&typeof stored==='object'&&!Array.isArray(stored)){for(const key of Object.keys(stored))if(!RESERVED_FIELDS.includes(key))event[key]=stored[key];}
+ else if(stored!==null)event.details=stored;
+ Object.assign(event,{id:String(row.id),type:String(row.type),at:String(row.published_at),rev:Number(row.rev)});
  if(row.origin==='live'){event.seq=Number(row.seq);event.occurredAt=String(row.occurred_at);}
  if(row.phase!=null)event.phase=String(row.phase);
  event.refs=refs;
@@ -222,7 +228,15 @@ export async function readEventRefs(env,{id,role='',ord=-1,titles=null}={}){
  const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,child_count FROM event_record WHERE id=?").bind(String(id))]);
  requireActive(probe);
  if(!parent.length)return null;
- const [rows]=await batch(db,()=>[db.prepare(REFS_AFTER_SQL).bind(String(id),String(parent[0].gen),String(role),Number(ord))]);
+ // The references before the position, the page and the parent's declared count are read in ONE batch (one snapshot). The count before is a
+ // primary-key range inside one generation, bounded by the inline bound (INLINE_MAX_REFS); a staged generation (deferred, ADR 0240 decision 7)
+ // would verify against the sealed set's `expected` counter instead. A generation that does not add up to the declared cardinality is a fault.
+ const gen=String(parent[0].gen),declared=Number(parent[0].child_count);
+ const [before,rows]=await batch(db,()=>[db.prepare(REFS_BEFORE_SQL).bind(String(id),gen,String(role),Number(ord)),db.prepare(REFS_AFTER_SQL).bind(String(id),gen,String(role),Number(ord))]);
+ const prior=Number(before[0]?.n);
+ if(!Number.isInteger(prior))throw unavailable();
+ const total=prior+rows.length;
+ if(rows.length>CHILD_PAGE?total>declared:total!==declared)throw fault('event_record_inconsistent');
  const page=rows.slice(0,CHILD_PAGE),refs=page.map(refOf);
  const more=rows.length>CHILD_PAGE?positionOf(refs[refs.length-1]):null;
  const holder=[{refs}];

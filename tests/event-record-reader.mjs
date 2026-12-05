@@ -133,21 +133,21 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  const {env,file}=world();
  exec(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:7',1,'2026-12-05T00:00:00.000Z'),('film:8',1,'2026-12-05T00:00:00.000Z')");
  const refs=[];
- for(let i=0;i<150;i++)refs.push({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'id'+i,title:'Фильм '+i,year:2000+(i%20)});
+ for(let i=0;i<300;i++)refs.push({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'id'+i,title:'Фильм '+i,year:2000+(i%20)});
  for(let i=0;i<3;i++)refs.push({role:'removed',ord:i,sourceKind:'letterboxd',sourceRef:'rm'+i,title:'Удалён '+i,year:null,rating:3.5,ratingObservedAt:'2026-12-01T00:00:00.000Z',explainedBy:['watched']});
  refs.push({role:'updated',ord:0,sourceKind:'tmdb',sourceRef:'603',title:'Matrix',year:1999,tmdb:'603',rating:4,previousRating:3,filmId:'film:7'});
  await live(env,'big','ratings',{refs});
  const page=await Reader.readEventFeed(env);
  const event=page.events[0];
  assert.equal(event.refs.length,Reader.CHILD_PAGE,'the first page of children is bounded');
- assert.deepEqual(event.refsMore,{role:'added',ord:99},'and names the exact primary-key position to continue from');
+ assert.deepEqual(event.refsMore,{role:'added',ord:249},'and names the exact primary-key position to continue from');
  assert.equal(event.refs[0].id,'id0');assert.equal(event.refs[0].title,'Фильм 0');assert.equal(event.type,'ratings');assert.equal(event.n,'big','stored details are flat on the event');
  // Continue to the end: every fact exactly once, in (role, ord) order, no dropped later role.
  const all=[...event.refs];let more=event.refsMore,rounds=0;
  while(more&&rounds++<10){const next=await Reader.readEventRefs(env,{id:'big',...more});all.push(...next.refs);more=next.more;}
- assert.equal(all.length,154);
+ assert.equal(all.length,304);
  assert.deepEqual(all.map(ref=>ref.role+':'+ref.ord),sql(file,"SELECT role||':'||ord AS k FROM event_ref WHERE event_id='big' ORDER BY role,ord").map(row=>row.k),'complete and in key order');
- assert.equal(new Set(all.map(ref=>ref.role+':'+ref.ord)).size,154,'no duplicate');
+ assert.equal(new Set(all.map(ref=>ref.role+':'+ref.ord)).size,304,'no duplicate');
  const removed=all.find(ref=>ref.role==='removed');
  assert.deepEqual([removed.rating,removed.ratingObservedAt,removed.explainedBy,removed.year],[3.5,'2026-12-01T00:00:00.000Z',['watched'],null]);
  const updated=all.find(ref=>ref.role==='updated');
@@ -161,6 +161,94 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  // A short child set (a damaged generation) is never served as if it were whole.
  exec(file,"DROP TRIGGER event_ref_no_delete;DELETE FROM event_ref WHERE event_id='small';CREATE TRIGGER event_ref_no_delete BEFORE DELETE ON event_ref BEGIN SELECT RAISE(ABORT, 'event_ref_no_delete'); END;");
  assert.equal(await code(Reader.readEventFeed(env)),'event_record_inconsistent','an incomplete generation is a fault, not a partial page');
+}
+
+
+// ---- review fixes: reserved fields, the complete capped legacy shape, continuation completeness -------------------------------------------------
+{
+ const {env,file}=world();
+ // 1. Stored details can never set the reader's own fields: an archive row gains no seq / occurredAt / phase / refsMore.
+ archive(file,'hostile','2026-03-01T00:00:00.000Z',{details:{seq:9999,occurredAt:'2030-01-01T00:00:00.000Z',refsMore:{role:'added',ord:99},phase:'final',id:'other',type:'x',at:'y',rev:7,refs:['z'],origin:'live',kept:'yes',nested:{a:1}}});
+ const hostile=(await Reader.readEventFeed(env)).events.find(event=>event.id==='hostile');
+ assert.equal(hostile.seq,undefined);assert.equal(hostile.occurredAt,undefined);assert.equal(hostile.refsMore,undefined);assert.equal(hostile.phase,undefined);
+ assert.deepEqual([hostile.id,hostile.type,hostile.at,hostile.rev,hostile.refs],['hostile','watchlist','2026-03-01T00:00:00.000Z',0,[]]);
+ assert.equal(hostile.origin,undefined);assert.equal(hostile.kept,'yes');assert.deepEqual(hostile.nested,{a:1},'non-reserved historical data is preserved');
+ // The same on a live row: the stored values never replace the real seq, time or phase, and no continuation is invented.
+ const published=await live(env,'hostile-live','watchlist',{details:{seq:1,occurredAt:'2001-01-01T00:00:00.000Z',refsMore:{role:'x',ord:1},phase:'final',n:5}});
+ const liveEvent=(await Reader.readEventFeed(env)).events.find(event=>event.id==='hostile-live');
+ assert.equal(liveEvent.seq,published.seq);assert.equal(liveEvent.occurredAt,'2026-12-05T10:00:00.000Z');assert.equal(liveEvent.phase,undefined);assert.equal(liveEvent.refsMore,undefined);assert.equal(liveEvent.n,5);
+ // A non-object details value is kept whole, never dropped.
+ archive(file,'array-details','2026-02-01T00:00:00.000Z',{details:[1,2,{a:3}]});
+ archive(file,'scalar-details','2026-02-02T00:00:00.000Z',{details:'text'});
+ const events=(await drain(env)).pages.flatMap(page=>page.events);
+ assert.deepEqual(events.find(event=>event.id==='array-details').details,[1,2,{a:3}]);
+ assert.equal(events.find(event=>event.id==='scalar-details').details,'text');
+ // A real discovery phase is still served.
+ await Store.publishEvent(env,{id:'hour-1',type:'discovery',occurredAt:'2026-12-05T11:00:00.000Z',phase:'provisional',details:{},refs:[],sources:[]});
+ assert.equal((await Reader.readEventFeed(env)).events.find(event=>event.id==='hour-1').phase,'provisional');
+}
+{
+ // 2. A legitimate capped slot Watchlist Event (100 added AND 100 removed) is complete on the first page, with no continuation.
+ const {env}=world();
+ const refs=[];
+ for(let i=0;i<100;i++)refs.push({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'a'+i,title:'A'+i,year:2000});
+ for(let i=0;i<100;i++)refs.push({role:'removed',ord:i,sourceKind:'letterboxd',sourceRef:'r'+i,title:'R'+i,year:2001});
+ await live(env,'slot-cap','watchlist',{refs});
+ const event=(await Reader.readEventFeed(env)).events[0];
+ assert.equal(event.refs.length,200);assert.equal(event.refsMore,undefined,'the complete existing capped shape needs no continuation');
+ assert.equal(event.refs.filter(ref=>ref.role==='removed').length,100,'the removed group is on the first page');
+ assert.ok(Reader.CHILD_PAGE>=200);
+}
+{
+ // 3. Continuation proves completion against the declared cardinality: a damaged tail, a boundary and an extra row all fail explicitly.
+ const damage=async(declaredRows,remove,{keepTrigger=true}={})=>{
+  const {env,file}=world();
+  const refs=[];for(let i=0;i<declaredRows;i++)refs.push({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'k'+i,title:'K'+i,year:1});
+  await live(env,'gen',  'watchlist',{refs});
+  if(remove)exec(file,`DROP TRIGGER event_ref_no_delete;${remove};CREATE TRIGGER event_ref_no_delete BEFORE DELETE ON event_ref BEGIN SELECT RAISE(ABORT, 'event_ref_no_delete'); END;`);
+  return {env,file};
+ };
+ // The reviewer's case: 300 declared, only the first page present. The feed returns refsMore, the continuation must fail, not report exhaustion.
+ {
+  const {env}=await damage(300,"DELETE FROM event_ref WHERE event_id='gen' AND ord>=250");
+  const first=(await Reader.readEventFeed(env)).events[0];
+  assert.deepEqual(first.refsMore,{role:'added',ord:249});
+  assert.equal(await code(Reader.readEventRefs(env,{id:'gen',...first.refsMore})),'event_record_inconsistent','a damaged tail is a fault, never an exhausted continuation');
+ }
+ // A damaged middle of the tail (declared 300, 49 missing).
+ {
+  const {env}=await damage(300,"DELETE FROM event_ref WHERE event_id='gen' AND ord>=251 AND ord<300");
+  assert.equal(await code(Reader.readEventRefs(env,{id:'gen',role:'added',ord:249})),'event_record_inconsistent');
+ }
+ // A hole BEFORE the position changes the count, so a continuation from the right position still fails.
+ {
+  const {env}=await damage(300,"DELETE FROM event_ref WHERE event_id='gen' AND ord=10");
+  assert.equal(await code(Reader.readEventRefs(env,{id:'gen',role:'added',ord:249})),'event_record_inconsistent');
+ }
+ // A valid generation continues to exactly its end, at the boundary sizes (the page, the page + 1, exactly two pages, one over).
+ for(const size of [250,251,500,501]){
+  const {env}=await damage(size,null);
+  const first=(await Reader.readEventFeed(env)).events[0];
+  const all=[...first.refs];let more=first.refsMore,rounds=0;
+  while(more&&rounds++<5){const next=await Reader.readEventRefs(env,{id:'gen',...more});all.push(...next.refs);more=next.more;}
+  assert.equal(all.length,size,'size '+size+' completes');assert.equal(more??null,null);
+  assert.equal(size>250,first.refsMore!==undefined,'a continuation exists exactly when the set is larger than a page');
+ }
+ // Continuing from a position at the end of a complete set is an empty, valid end; from the start it is the whole set.
+ {
+  const {env}=await damage(3,null);
+  assert.deepEqual(await Reader.readEventRefs(env,{id:'gen',role:'added',ord:2}),{refs:[],more:null});
+  assert.equal((await Reader.readEventRefs(env,{id:'gen'})).refs.length,3);
+  // A position that does not match the declared cardinality (a stale or forged position beyond the set) cannot pass: 3 before + 0 after = 3 is complete, but a position that leaves the sum short is refused.
+  assert.equal(await code(Reader.readEventRefs(env,{id:'gen',role:'added',ord:0})),null,'a valid mid position adds up');
+ }
+ // A parent that declares zero children but holds one is a fault.
+ {
+  const {env,file}=await damage(0,null);
+  const guard=sql(file,"SELECT sql FROM sqlite_master WHERE name='event_ref_insert_guard'")[0].sql;
+  exec(file,"DROP TRIGGER event_ref_insert_guard;INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) SELECT id,gen,'added',0,'letterboxd','x' FROM event_record WHERE id='gen';"+guard+';');
+  assert.equal(await code(Reader.readEventRefs(env,{id:'gen'})),'event_record_inconsistent');
+ }
 }
 
 // ---- events of a film: indexed, distinct, keyset ---------------------------------------------------------------------------------------
@@ -196,9 +284,9 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  assert.match(after,/event_record_live_seq/);assert.doesNotMatch(after,/TEMP B-TREE/,after);
  const filmPlan=plan(Reader.FILM_EVENTS_SQL(true).replace(/\?/g,"'film:1'")+'21');
  assert.match(filmPlan,/event_ref_by_film/,filmPlan);assert.doesNotMatch(filmPlan,/SCAN event_record\b/,'the feed table is never scanned for a film page');
- const children=plan("SELECT role FROM event_ref WHERE event_id='big' AND gen='g' ORDER BY role,ord LIMIT 100");
+ const children=plan("SELECT role FROM event_ref WHERE event_id='big' AND gen='g' ORDER BY role,ord LIMIT 250");
  assert.doesNotMatch(children,/TEMP B-TREE|SCAN/,children);
- const continuation=plan("SELECT role FROM event_ref WHERE event_id='big' AND gen='g' AND (role,ord)>('added',99) ORDER BY role,ord LIMIT 101");
+ const continuation=plan("SELECT role FROM event_ref WHERE event_id='big' AND gen='g' AND (role,ord)>('added',249) ORDER BY role,ord LIMIT 251");
  assert.doesNotMatch(continuation,/TEMP B-TREE/,continuation);
 }
 
