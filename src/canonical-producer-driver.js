@@ -205,8 +205,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   if(typeof settled==='function')settled();
  };
  for(let page=0;page<maxPages&&!finished;page++){
-  if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+  if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
   const rows=await earlierLiveResults(env,{runKey:run.run_key,after,limit:SUPERSEDE_PAGE});
   for(const row of rows){
    // ADR 0228 D11/D14: a film_identity row is not settled by kind+id. Stage 0 leaves it live (the coverage predicate keeps counting it). The witness transfer is Stage 1 and is not run here.
@@ -217,8 +217,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
    try{verdict=typeof order==='function'?await order(row.run_source_generation,run.source_generation):null;}catch{verdict=null;}
    if(verdict===1)continue;
    if(verdict!==-1){if(isCovered)unproven=true;continue;}
-   if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
    if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+   if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
    await settle(row,isCovered?'newer_run':'left_plan');
    if(isCovered)superseded++;else leftPlan++;
   }
@@ -233,15 +233,15 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   // `max_pages`, no claim, and the next call resumes (the settled rows are no longer live, so it makes progress as long as the unsettleable rows fit in one call's budget).
   let afterOwn=null;
   for(let page=0;;page++){
+   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
    if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
    if(page>=maxPages)return {complete:false,superseded,leftPlan,reason:'max_pages'};
-   if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
    const own=await liveRunResults(env,{origin:'epg',runKey:run.run_key,after:afterOwn,limit:ownPage});
    for(const row of own){
     if(row.kind==='film_identity')continue;
     if(row.retry_owner!=='unit'||covered.has(keyOf({kind:row.kind,id:row.unit_id})))continue;
-    if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+    if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     await settle(row,'left_plan');
     leftPlan++;
    }
@@ -318,11 +318,14 @@ async function runSlices(env,ctx){
   return {...base(),state:'stopped',code,recorded};
  };
  try{
+  // ADR 0238 2.1: the setup of the slices is a phase boundary too: asked before the resume and again after it, before the held-results read.
+  if(expired())return {...base(),state:'partial',reason:'deadline'};
   // A run an earlier step stopped is taken over: it is `passing` again before any slice or strike is written (the cursor and the strike columns are not touched by that move).
   if(run.pass_state==='stopped'){
    const answer=await commitResume(env,{run,at:now()});
    if(answer.state==='skipped')throw fail('film_person_not_open');
    run=answer.run;
+   if(expired())return {...base(),state:'partial',reason:'deadline'};
   }
   // The live results this run already holds (an earlier pass of it): a unit that now succeeds settles its obsolete row in the slice batch. At most SAME_RUN_LIVE_LIMIT are read once; more than that and every success is looked up exactly.
   const cap=sameRunBound(params.sameRunLiveLimit);

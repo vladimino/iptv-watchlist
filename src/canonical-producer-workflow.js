@@ -552,6 +552,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const scoped={...ienv,producerFence:fence};
   const row=await readChain(scoped,P);
   if(row&&row.owner_epoch===epoch&&row.claim_nonce===nonce&&Number(row.revision)!==claimRevision)return replayed(scoped);
+  // ADR 0238 2.1: the entry read may have consumed the allowance; the entry write is a new operation (a replay above is an end path and is not gated).
+  if(!timeOk())return yieldTime(scoped);
   instance.calls+=operationCost('entry');instance.statements+=operationCost('entry');
   await markWorkEntered(scoped,{fence,at:new Date().toISOString()});
   return null;
@@ -583,7 +585,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const timeOk=()=>timeLeft()>=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
  const yieldTime=async scoped=>{
   if(!totals.progressed){
-   const stopped=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'});
+   const stopped=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'}).catch(()=>null);
    const row=stopped?.chain;
    if(stopped?.state!=='stopped'||!row||row.owner_state!=='stopped'||row.owner_epoch!==epoch||row.stopped_by!=='producer_timeout')return {state:'dormant',code:'producer_stop_unverified'};
    return {state:'stopped',code:'producer_timeout'};

@@ -389,7 +389,7 @@ for(const stage of ['legacy','r2','prepared']){
  const clock=()=>{ms+=1000;return ms;};
  const cut=await runEpgProducerPass(envOf(timed),params({clock,sliceDeadlineMs:3500}));
  assert.deepEqual([cut.state,cut.reason],['partial','deadline']);
- assert.equal(runRow(timed).cursor_id,ID(2),'the units visited before the deadline are committed');
+ assert.equal(runRow(timed).cursor_id,ID(1),'the units visited before the deadline are committed (the clock is read at each gate, so the setup gates consume ticks)');
 }
 
 // 12. Exception isolation: nothing thrown reaches the caller, whatever fails and wherever.
@@ -775,6 +775,28 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.deepEqual([opened.state,opened.reason],['partial','deadline']);
  assert.equal(runRow(opening).n_applied||0,0,'no unit was evaluated after the run open consumed the allowance');
  assert.equal((await runEpgProducerPass(envOf(opening),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete');
+ // ADR 0238 2.1: the deadline passes DURING the resume of a stopped run: no held-results read and no unit after it; the next step completes
+ const stoppedFile=database('open'),resFilm=scripted();
+ let failOnce=true;
+ await runEpgProducerPass(envOf(stoppedFile,{onBatch:async statements=>{if(failOnce&&statements.some(item=>/n_applied=n_applied\+/.test(item.text))){failOnce=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film:resFilm}));
+ assert.equal(runRow(stoppedFile).pass_state,'stopped');
+ const before=resFilm.log.length;
+ let clock5=0,resumed5=false,heldReads=0;
+ const resumeCut=await runEpgProducerPass(envOf(stoppedFile,{onBatch:async statements=>{if(!resumed5&&statements.some(item=>/pass_state\s*=\s*'passing'/.test(item.text))){resumed5=true;clock5=1e9;}},onQuery:async text=>{if(resumed5&&/canonical_producer_unit_result/.test(text))heldReads++;}}),params({film:resFilm,clock:()=>clock5,deadlineAt:5e8}));
+ assert.ok(resumed5,'the resume write happened');
+ assert.deepEqual([resumeCut.state,resumeCut.reason],['partial','deadline']);
+ assert.equal(resFilm.log.length,before,'no unit evaluated after the resume consumed the allowance');
+ assert.equal(heldReads,0,'no held-results read after the resume');
+ assert.equal((await runEpgProducerPass(envOf(stoppedFile),params({film:resFilm}))).state,'complete');
+ // ADR 0238 2.1: expiry and a budget refusal at the same sweep boundary: the answer is the deadline, never a budget stop
+ const swp=database('open');
+ const failSwp=scripted(Object.fromEntries(Array.from({length:3},(_,i)=>[ID(i),()=>FAIL('film_person_bounded')])));
+ await runEpgProducerPass(envOf(swp),params({runId:'R1',sourceGeneration:'gen-285',films:films(3),sliceSize:5,film:failSwp}));
+ let tS=0,sweepAdmits=0;
+ // the first sweep read is admitted and takes the rest of the allowance; every later sweep operation is both out of time and refused by the budget
+ const swept=await runEpgProducerPass(envOf(swp,{onQuery:async()=>{if(sweepAdmits===1)tS=1e9;}}),params({runId:'R2',sourceGeneration:'gen-286',films:films(3),sliceSize:5,film:scripted(),clock:()=>tS,deadlineAt:5e8,now:mkNow('2026-11-14T10:00:00.000Z'),admit:op=>{if(op==='sweep_read'||op==='sweep_settle')return ++sweepAdmits===1;return true;}}));
+ assert.equal(sweepAdmits,1,'the budget was not even asked after the time boundary');
+ assert.deepEqual([swept.state,swept.reason,swept.detail],['partial','supersession_pending','deadline'],'time wins over a coincident budget refusal at the sweep');
  // the bound of the sweep is a reviewed constant: a larger override cannot raise it, a smaller one lowers it
  const pages=database('open'),penv=envOf(pages);
  await runEpgProducerPass(penv,params({runId:'R1',sourceGeneration:'gen-285',films:films(60),sliceSize:50,film:fail60}));
@@ -973,6 +995,11 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const slow=envOf(file,{onBatch:async statements=>{if(statements.some(item=>/'left_plan'/.test(item.text)))tj=1e9;}});
  const cut=await runEpgProducerPass(slow,params({films:small,film:scripted(),inputProvenance:PROV,sameRunPage:2,supersedeMaxPages:50,clock:()=>tj,now:mkNow('2026-11-14T09:00:00.000Z')}));
  assert.deepEqual([cut.state,cut.detail,cut.leftPlan],['partial','deadline',1]);
+ // ADR 0238 2.1: time that runs out on the LAST settlement of an own page: the next page is never read
+ let tk=0,nk=0,readsAfter=0;
+ const paging=envOf(file,{onBatch:async statements=>{if(statements.some(item=>/'left_plan'/.test(item.text))&&++nk===2)tk=1e9;},onQuery:async text=>{if(tk>0&&/canonical_producer_unit_result/.test(text))readsAfter++;}});
+ const cut2=await runEpgProducerPass(paging,params({films:small,film:scripted(),inputProvenance:PROV,sameRunPage:2,supersedeMaxPages:50,clock:()=>tk,now:mkNow('2026-11-14T09:30:00.000Z')}));
+ assert.deepEqual([cut2.state,cut2.detail,readsAfter],['partial','deadline',0],'no own-page read after the deadline');
  let last=null,calls=0;
  const seen=[];
  do{

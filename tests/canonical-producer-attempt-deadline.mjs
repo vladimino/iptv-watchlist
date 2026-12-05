@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {CHAIN_SLICE_SIZE} from '../src/canonical-producer-fence.js';
-import {AT,P,one,rows,producerWorld,driveChain} from './canonical-producer-budget-lib.mjs';
+import {AT,P,one,rows,sqlite,producerWorld,driveChain} from './canonical-producer-budget-lib.mjs';
 const {runProducerWorkflow,PRODUCER_STEP_TIMEOUT_MS,PRODUCER_ATTEMPT_PHASE_FLOOR_MS}=await import('../src/canonical-producer-workflow.js');
 const quiet=async fn=>{const log=console.log;console.log=()=>{};try{return await fn();}finally{console.log=log;}};
 const steps={do:(name,fn)=>name==='nonce'?Promise.resolve(crypto.randomUUID()):fn()};
@@ -28,7 +28,7 @@ const EXPIRE=PRODUCER_STEP_TIMEOUT_MS; // far past any allowance
 // advances the clock (time spent in that very call). Assertions then read the log and the database, not only the observed admissions.
 function timed(world,epochMs){
  const state={now:epochMs,log:[],hooks:[],armed:new Set()};
- const settle=sqlText=>{state.log.push(sqlText);for(const h of state.hooks)if(!h.done&&(h.armedBy===null||state.armed.has(h.armedBy))&&h.pattern.test(sqlText)&&(h.skip=(h.skip??0)-1)<0){h.done=true;state.now+=h.ms;h.at=state.log.length;}};
+ const settle=sqlText=>{state.log.push(sqlText);for(const h of state.hooks)if(!h.done&&(h.armedBy===null||state.armed.has(h.armedBy))&&h.pattern.test(sqlText)&&(h.skip=(h.skip??0)-1)<0){h.done=true;state.now+=h.ms;h.at=state.log.length;if(h.run)h.run();}};
  const inner=world.env.DB;
  const wrapStmt=(stmt,sqlText)=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);
   if(typeof v!=='function')return v;
@@ -159,16 +159,14 @@ const touches=(log,re)=>log.filter(sqlText=>re.test(sqlText)).length;
  assert.ok(hit,'the final receipt page boundary was reached');
 }
 {
- // 7d. an expired no-progress attempt whose stop cannot be verified (the marker is no longer open) is never reported as a durable stop.
+ // 7d. an expired no-progress attempt whose stop cannot be verified (the authority is held when the stop is attempted) is never reported as a durable stop.
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const hook={pattern:/FROM canonical_producer_chain/,ms:EXPIRE,armedBy:'inv',done:false};
- const unreadable=world.env.DB;
+ const hook={pattern:/FROM canonical_producer_chain/,ms:EXPIRE,armedBy:'inv',done:false,run:()=>{const r=sqlite(world.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");assert.equal(r.status,0,String(r.stderr));}};
  const out=await runTimed(world,launched.epoch,{hooks:[hook],arms:{inv:'invocation'}});
- void unreadable;
- assert.ok(['stopped','dormant'].includes(out.result.state));
- if(out.result.state==='dormant')assert.equal(out.result.code,'producer_stop_unverified');
- else assert.equal(chainRow(world).stopped_by,'producer_timeout','a reported stop is a durable stop of this epoch');
+ assert.ok(hook.done,'the delay and the marker change happened');
+ assert.deepEqual(out.result,{state:'dormant',code:'producer_stop_unverified'},JSON.stringify(out.result));
+ assert.notEqual(chainRow(world).owner_state,'stopped','no durable stop is recorded');
 }
 {
  // 7e. time and a budget that cannot fit at once: the time stop wins, never a false `producer_budget_infeasible`.
@@ -182,6 +180,20 @@ const touches=(log,re)=>log.filter(sqlText=>re.test(sqlText)).length;
  assert.equal(chainRow(world).recovery_class,'transient');
 }
 
+{
+ // 7f. expiry during the entry read of the work step: the entry marker is never written; time stop, no unit, no run.
+ const world=producerWorld();
+ const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ // chain reads: the claim step reads twice (before and after its fenced write); the entry read is the third
+ const hook={pattern:/^SELECT[^;]*FROM canonical_producer_chain/,ms:EXPIRE,armedBy:null,done:false,skip:2};
+ const out=await runTimed(world,launched.epoch,{hooks:[hook]});
+ assert.ok(hook.done,'the delay happened at the entry read');
+ assert.deepEqual(out.result,{state:'stopped',code:'producer_timeout'},JSON.stringify(out.result));
+ const log=out.after(hook);
+ assert.equal(touches(log,/SET lease_expires_at/),0,'no entry write after the boundary');
+ assert.equal(touches(log,/(INSERT INTO|UPDATE) canonical_producer_run/),0);
+}
+
 // 6. Normal time: unchanged behaviour (the existing budget test covers the whole chain); a single instance with a clock that never advances reaches its budget handoff, not a deadline.
 {
  const world=producerWorld();
@@ -189,5 +201,13 @@ const touches=(log,re)=>log.filter(sqlText=>re.test(sqlText)).length;
  const out=await runOne(world,launched.epoch,[]);
  assert.equal(out.result.state,'handoff');assert.equal(out.result.reason,'budget');
 }
-assert.ok(PRODUCER_ATTEMPT_PHASE_FLOOR_MS<PRODUCER_STEP_TIMEOUT_MS);
+// the step timeout the Workflow platform enforces is the value the deadline is computed from: the generated entrypoint literal is pinned to the shared constant.
+{
+ const {readFileSync}=await import('node:fs');
+ const build=readFileSync(new URL('../build.mjs',import.meta.url),'utf8');
+ const m=build.match(/name === \\'work\\' \? step\.do\(name, \{ timeout: (\d+) \}, fn\)/);
+ assert.ok(m,'the work step carries an explicit timeout in the generated entrypoint');
+ assert.equal(Number(m[1]),PRODUCER_STEP_TIMEOUT_MS);
+ assert.ok(PRODUCER_ATTEMPT_PHASE_FLOOR_MS<PRODUCER_STEP_TIMEOUT_MS);
+}
 console.log('canonical-producer-attempt-deadline: the absolute attempt deadline gates snapshot, plan, receipt pages, units, completion and the second pass; typed yields keep the acknowledged prefix passed');
