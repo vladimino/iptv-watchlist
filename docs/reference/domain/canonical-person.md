@@ -1,6 +1,6 @@
 # Canonical Person — identities, aliases and roles
 
-> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run. Card S1 ([AIR-752](https://trello.com/c/zYq1m9RY)) added the inert stored schema (`migrations/0058_canonical_person.sql`, not applied) and the dormant repositories `src/canonical-person-store.js`; the derived-only resolver described below stays the runtime ([schema](../data/d1-schema.md#canonical-person-inert-schema-schema-v58-not-applied)).
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run. Card S1 ([AIR-752](https://trello.com/c/zYq1m9RY)) added the inert stored schema (`migrations/0058_canonical_person.sql`, not applied) and the dormant repositories `src/canonical-person-store.js`; the derived-only resolver described below stays the runtime ([schema](../data/d1-schema.md#canonical-person-inert-schema-schema-v58-not-applied)). Card S2 ([AIR-753](https://trello.com/c/Bup7QFXQ)) added, also dormant and not bundled, the stored-evidence mode of the resolver and the reversible membership writers `src/canonical-person-membership.js` ([contract](canonical-person.md#stored-evidence-mode-and-the-reversible-membership-writers-card-s2-dormant)).
 
 **Role:** active technical reference for the pure canonical Person contract, `src/domain/canonical-person.js`. Decision: [ADR 0058](../../adr/0058-canonical-person-grouping.md) (Accepted). Verified against the source on **2026-10-30**.
 
@@ -103,3 +103,56 @@ Pairs with evidence that do not join become **candidates**, never links:
 - No stored human, owner decision or D1 table of either. The [person identity projection](person-identity-projection.md) is the consumer reference over this grouping. One GET loads a bounded neighborhood and calls that projection ([ADR 0062](../../adr/0062-d1-person-identity-read.md)). The Finds actor and director filter reads that GET and does not store a human ([ADR 0065](../../adr/0065-finds-person-filter-d1-read.md)). Persisting humans or decisions stays separate work.
 - No fetching of credits. Films without TMDB credits in D1 give no coCredit evidence until a separately approved credits step adds them; this includes the watchlist Films added after AIR-286.
 - No decision UI in this contract. The owner name form is [`POST /api/admin/people/<id>/name-review`](../api/admin.md#person-name-confirmation-post-apiadminpeopleidname-review) ([AIR-54](https://trello.com/c/yKtj1ahy)). It can store `roleLinks` on the review object. A caller that passes those records still counts the links as `same`. The identity GET and the Finds filter do not load `admin/owner-reviews.json`, so a saved link does not by itself change that grouping, and it does not replace a role id.
+
+## Stored-evidence mode and the reversible membership writers (card S2, dormant)
+
+Delivered by [AIR-753](https://trello.com/c/Bup7QFXQ) under [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) decisions 1 to 3. **Nothing here is runtime:** no Worker module imports it, the build does not bundle it, and it needs the S1 schema, which is applied only by card O1. The derived-only call `canonicalPersons({persons, credits, films, decisions})` above is unchanged, byte for byte.
+
+### The resolver in stored-evidence mode
+
+`canonicalPersons({..., externalIds})` selects this mode when `externalIds` is passed (an empty array counts). `externalIds` are the per-record rows of `person_record_external_id`: `{recordId, scheme, value, trusted, conflicting?, obtained?}` with `scheme` one of `tmdb_person`, `letterboxd_person`, `imdb_nm`, `wikidata`.
+
+- A record is its own node. The key a record's own id carries (`tmdb:190`, `letterboxd:<slug>`) is **implied evidence** unless an explicit row for the same record and key says otherwise, so a quarantined key does not keep joining the records its id would have joined.
+- Links come only from a shared **trusted, non-conflicting** key, applied key by key in a fixed order (scheme order above, then value), so the grouping is a function of the evidence and never of input order:
+  - `same_key`: the linking rows were obtained from the source's own record (`credit`, `legacy`, `owner`);
+  - `external_bridge`: at least one linking row was obtained through `external_ids` or a verified `bridge`;
+  - then the existing `owner` and `co_credit` steps, unchanged.
+- Two different trusted values of one scheme on the joined humans are a **clash**: the join is not made and the pair is a `conflicting_keys` candidate (generalizing the old one-Letterboxd-one-TMDB check to every scheme).
+- A key with **any** conflicting row is **quarantined as a whole**: it links nothing, whatever the corroborating rows say, and is reported as a `conflicting_keys` candidate with `quarantine: true` and `keys`. Each human lists its `quarantinedKeys`.
+- An owner `different` between two records that share a trusted key is the issue `owner_key_conflict` (names the key); the records stay apart. The derived-only mode keeps `owner_split_same_key`.
+- A name, a transliteration, a portrait or a model output is never evidence. Ambiguity stays a candidate. Evidence for an unknown record, an unknown scheme or an empty value is the issue `invalid_external_id` and is never guessed.
+- Additive output: `links` totals gain `external_bridge`, a link carries `key` and `obtained`, and a human carries typed `externalIds` and `quarantinedKeys` in this mode.
+
+### Pure planners
+
+`src/domain/canonical-person-membership.js`, no I/O: `chooseSurvivor` (a trusted TMDB key, then a Letterboxd key, then the smallest id), `planMerge` (bounded to 12 Persons and 24 moving records, fails closed), `planSplit` (the separated records are regrouped by the resolver, so records that are still one human stay together; a trusted key shared between a leaving and a staying record refuses the split), `mintSplitPersonId` (a fresh id derived from the split's identity and records, never a retired id) and `planFactScopes`.
+
+`planFactScopes` implements "Person-level facts keep their scope": a fact (`owner_name`, `owner_preferred`, `ai_localization`, `person_decision`) whose record scope falls wholly inside one resulting Person goes with that Person; a fact spanning several is transferred to **none**, stays as history, re-arms every Person it touches and, for owner kinds, yields an `owner_scope_review` item; a fact wholly outside the change is untouched. S2 stores no Person-level fact (their tables belong to card S5): `splitPerson` returns this plan as `scopes`.
+
+### Writer and receipt contract
+
+Four dormant commands, each ONE D1 batch (the [AIR-367 pattern](film-person.md)), each carrying the commit-time proofs of the S1 repositories: the Film/Person marker is `d1`/`open` at the generation read, the `revision` of **every** Person it touches, the person authority `generation` and `claims` switch, the Persons exist and are not redirects, the caller's `guards`. A batch that proves false rolls back whole (`film_person_revision_conflict` for a lost revision race, `film_person_precondition` for any other false proof). Every touched Person's revision is bumped. A `receiptMark` adds the same atomic receipt tail as `writeRecordEvidence`; its target is the survivor of a merge, the Person that was split, or the lowest id among the Persons a quarantine or correction touches. A replay carries no receipt tail.
+
+| Command | Does | Replay |
+| --- | --- | --- |
+| `mergePersons` | Membership change of 2 to 12 Persons into the deterministic survivor: `person_merge` row (parent = newest ledger row of the set, fenced in the batch), `person_merge_member` per moving record, the denormalized `person_id` of every evidence row follows its record, claims of the keys of the set are deleted and recomputed from the evidence, retired ids get `person_redirect` (earlier redirects are repointed, so a chain stays one hop). Refused while the set holds two different trusted values of one scheme or a key the merge stands on (`keys`) is quarantined. | Keyed by `mergeId` (the stable identity of the decision). Same content: proven no-op, whatever the membership is by then, so a merge undone by a split is never re-applied. Other content: `person_merge_id_reused`. |
+| `splitPerson` | Separated records leave a Person; each regrouped group becomes a NEW Person (`person:h/...`, `role_id` = id) with its records, aliases, ids, credits, ordinals and portrait evidence, **including rows imported after the merge** (they were written against the record id). The original Person keeps its id and its redirects. `reverts` writes `reverted_by` once on the merge it undoes. Refused when a trusted non-conflicting key would end up on two of the Persons (`person_split_shared_key`): quarantine first. | Keyed by `splitId`; same rule as merge. |
+| `quarantineKey` | One batch across all Persons holding the named rows: the key is marked `conflicting` and untrusted on **those rows only**, the claim is removed, a conflict event (the S1 event shape, so a redelivery of the same source observation counts once) is appended to each row's history. Corroborating rows elsewhere are untouched and can never re-claim the key. | A row whose history already holds the event: no-op. |
+| `correctKeyConflict` | The single causal correction command, below. | Keyed by `correctionId`. |
+
+Claims are written only while `canonical_person_authority.claims` is `enforce`, and every batch asserts that value. No command writes the legacy `person_external_id`, `person_alias` or `film_person_credit`, changes an authority marker, calls a model, TMDB or an external service, or runs from a route, job or Task.
+
+### The causal correction command
+
+S1 stores a conflict and its evidence and never clears it: `writeRecordEvidence` still rejects `corrections`. Only `correctKeyConflict` makes a quarantined key trusted again, and only when the decision is:
+
+- **Stable.** `correctionId` identifies the decision (an owner review, a verified source observation), never an invocation; `at`, the revision and a retry do not enter it. A consumed correction is a replay and never applies again, even while a **later** conflict on the same key is open. The same id with another content is `person_correction_id_reused`.
+- **Causal.** It names `conflictGeneration`, the number of distinct conflict events ever recorded for the key (`readKeyConflict`, monotonic). The batch proves the conflict is open, the generation is that number and the id is not consumed. A correction first delivered after a newer conflict opened is `person_correction_stale`, writes nothing and restores no claim.
+- **Complete and bounded.** It resolves **every** conflicting row of the key (`person_correction_incomplete` otherwise), saying per row whether the record's key is trusted again. Trusted rows may belong to one Person only (`person_correction_spans_persons`): two Persons that share a trusted key are one human and are merged first, or a row is distrusted.
+- **Lossless.** The decision is appended to each row's `provenance_json` events; the conflict event stays. The claim is recomputed in the same batch as a pure function of the evidence.
+
+Acceptance sequence covered by `tests/canonical-person-membership.mjs`: C1, R1, C2, repeat R1 with a new revision and time (no-op, C2 stands, no claim); a late first-delivered correction for C1 while C2 is open (stale); repeat C1 after R1 (never reopened); a new R2 for C2 (applies); a concurrent conflict that lands between plan and commit (the in-batch generation proof fails).
+
+### Limits and what is not here
+
+Not here: the producers that call the resolver at admission (card S4), Person-level fact tables, state and signals (S5), the read model (S7), the offline reconciliation proof (S3) and every production operation (O1 to O5). A merge or split over the caps is refused (`film_person_bounded`), never truncated; large reconciliations are card S3's concern.

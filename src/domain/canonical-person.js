@@ -9,9 +9,12 @@
 
 export const CANONICAL_PERSON_VERSION = 1;
 export const PERSON_SOURCES = ['letterboxd', 'tmdb'];
-export const PERSON_LINK_BASES = ['same_key', 'owner', 'co_credit'];
+export const PERSON_LINK_BASES = ['same_key', 'external_bridge', 'owner', 'co_credit'];
+// The typed identity schemes of ADR 0236 decision 2, in the fixed order in which key evidence is applied (so the result never depends on input order).
+export const PERSON_KEY_SCHEMES = ['tmdb_person', 'letterboxd_person', 'imdb_nm', 'wikidata'];
+const BRIDGE_OBTAINED = ['bridge', 'external_ids'];
 export const PERSON_CANDIDATE_REASONS = ['ambiguous_co_credit', 'conflicting_keys', 'owner_different', 'name_only', 'same_name'];
-export const PERSON_ISSUES = ['invalid_person', 'duplicate_person', 'unknown_person', 'invalid_credit', 'invalid_decision', 'owner_split_same_key'];
+export const PERSON_ISSUES = ['invalid_person', 'duplicate_person', 'unknown_person', 'invalid_credit', 'invalid_decision', 'owner_split_same_key', 'owner_key_conflict', 'invalid_external_id'];
 
 const PERSON_ID = /^person:(actor|director|tmdb_actor|tmdb_director|role)\/(.+)$/;
 const PERSON_ROLES = ['actor', 'director'];
@@ -200,8 +203,13 @@ function personStable(value) {
 //    source credited in that role under a shared accepted name, and each has that evidence with no other group. Every other
 //    pair with evidence stays a candidate: shared with another group (ambiguous_co_credit), joining two different keys of
 //    one source (conflicting_keys) or refused by the owner (owner_different).
-export function canonicalPersons({persons = [], credits = [], films = [], decisions = []} = {}) {
+export function canonicalPersons({persons = [], credits = [], films = [], decisions = [], externalIds} = {}) {
   const issues = [];
+  // `externalIds` (ADR 0236 decisions 2 and 3, card S2) is the stored per-record key evidence: {recordId, scheme, value, trusted, conflicting?, obtained?}.
+  // Passing it (even empty) selects the evidence mode: a record is then its own node, every link between records is made by a shared TRUSTED, NON-CONFLICTING key
+  // (the key a record's own id carries is implied evidence unless explicit evidence names it), an owner `different` on a shared key quarantines it instead of
+  // being refused, and a conflicting key never links. Absent: the derived-only behaviour, unchanged.
+  const evidenceMode = externalIds !== undefined;
   // Records supplied twice: identical copies count once; copies that differ are left out entirely, with their credits and
   // decisions, because no rule can pick one without depending on input order. Nothing is joined on a record in doubt.
   const copies = new Map();
@@ -222,7 +230,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   }
   const ids = [...byId.keys()].sort(personText);
   const records = ids.map(id => byId.get(id));
-  const nodeOf = id => personKey(id).node;
+  const nodeOf = evidenceMode ? id => id : id => personKey(id).node;
   const groups = unionFind();
   for (const id of ids) groups.find(nodeOf(id));
 
@@ -236,11 +244,95 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       else refused.push(verdict);
     }
   }
-  const ownerLinks = [];
+  // Key evidence (decisions 2 and 3): same_key and external_bridge. Applied key by key in a fixed order, so the grouping is a function of the evidence alone.
+  const keyLinks = [];
+  const keyRows = [];
+  const quarantined = new Map();
+  const rowsSeen = new Set();
+  const rootKeys = new Map();
+  const rootSet = (root, scheme) => {
+    if (!rootKeys.has(root)) rootKeys.set(root, new Map());
+    const byScheme = rootKeys.get(root);
+    if (!byScheme.has(scheme)) byScheme.set(scheme, new Set());
+    return byScheme.get(scheme);
+  };
   const refusedBetween = (leftRoot, rightRoot) => refused.some(item => {
     const a = groups.find(nodeOf(item.personIds[0])), b = groups.find(nodeOf(item.personIds[1]));
     return (a === leftRoot && b === rightRoot) || (a === rightRoot && b === leftRoot);
   });
+  const keyClash = (leftRoot, rightRoot) => {
+    const left = rootKeys.get(leftRoot), right = rootKeys.get(rightRoot);
+    if (!left || !right) return false;
+    return PERSON_KEY_SCHEMES.some(scheme => left.get(scheme)?.size && right.get(scheme)?.size && [...left.get(scheme)].some(value => !right.get(scheme).has(value)));
+  };
+  const joinGroups = (leftRoot, rightRoot) => {
+    if (leftRoot === rightRoot) return;
+    groups.union(leftRoot, rightRoot);
+    const root = groups.find(leftRoot), other = root === leftRoot ? rightRoot : leftRoot;
+    const absorbed = rootKeys.get(other);
+    if (absorbed) for (const [scheme, values] of absorbed) for (const value of values) rootSet(root, scheme).add(value);
+    rootKeys.delete(other);
+  };
+  if (evidenceMode) {
+    const addRow = row => {
+      const id = row.recordId + '\n' + row.scheme + '\n' + row.value;
+      if (rowsSeen.has(id)) return;
+      rowsSeen.add(id);
+      keyRows.push(row);
+    };
+    for (const item of Array.isArray(externalIds) ? externalIds : []) {
+      if (!personObject(item) || !byId.has(item.recordId) || !PERSON_KEY_SCHEMES.includes(item.scheme) || typeof item.value !== 'string' || !item.value) {
+        if (!excluded.has(item?.recordId)) issues.push({code: 'invalid_external_id', personIds: typeof item?.recordId === 'string' ? [item.recordId] : [], scheme: item?.scheme ?? null, value: typeof item?.value === 'string' ? item.value : null});
+        continue;
+      }
+      const conflicting = item.conflicting === true || item.conflicting === 1;
+      addRow({recordId: item.recordId, scheme: item.scheme, value: item.value, trusted: (item.trusted === true || item.trusted === 1) && !conflicting, conflicting, obtained: typeof item.obtained === 'string' ? item.obtained : 'credit'});
+    }
+    // Explicit evidence is added first, so it wins over the key a record's own id implies.
+    for (const id of ids) {
+      const key = personKey(id);
+      if (key.source) addRow({recordId: id, scheme: key.source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person', value: key.key, trusted: true, conflicting: false, obtained: 'credit'});
+    }
+    for (const row of keyRows) if (row.trusted) rootSet(groups.find(nodeOf(row.recordId)), row.scheme).add(row.value);
+    const byKey = new Map();
+    for (const row of keyRows) {
+      const id = row.scheme + '\n' + row.value;
+      if (!byKey.has(id)) byKey.set(id, {scheme: row.scheme, value: row.value, rows: []});
+      byKey.get(id).rows.push(row);
+    }
+    const ordered = [...byKey.values()].sort((a, b) => PERSON_KEY_SCHEMES.indexOf(a.scheme) - PERSON_KEY_SCHEMES.indexOf(b.scheme) || personText(a.value, b.value));
+    for (const entry of ordered) {
+      const conflictRows = entry.rows.filter(row => row.conflicting);
+      // A key with ANY conflicting row is quarantined as a whole: it links nothing until the evidence is corrected, whatever the corroborating rows say.
+      if (conflictRows.length) {
+        quarantined.set(entry.scheme + ':' + entry.value, {scheme: entry.scheme, value: entry.value, personIds: [...new Set(entry.rows.map(row => row.recordId))].sort(personText), conflictingIds: [...new Set(conflictRows.map(row => row.recordId))].sort(personText)});
+        continue;
+      }
+      const trusted = entry.rows.filter(row => row.trusted).sort((a, b) => personText(a.recordId, b.recordId));
+      const recordIds = [...new Set(trusted.map(row => row.recordId))];
+      if (recordIds.length < 2) continue;
+      const linked = new Set([recordIds[0]]);
+      for (const recordId of recordIds.slice(1)) {
+        const a = groups.find(nodeOf(recordIds[0])), b = groups.find(nodeOf(recordId));
+        if (a === b) { linked.add(recordId); continue; }
+        if (refusedBetween(a, b)) {
+          issues.push({code: 'owner_key_conflict', personIds: [recordIds[0], recordId].sort(personText), key: entry.scheme + ':' + entry.value});
+          continue;
+        }
+        if (keyClash(a, b)) {
+          quarantined.set(entry.scheme + ':' + entry.value + '\nclash', {scheme: entry.scheme, value: entry.value, personIds: [recordIds[0], recordId].sort(personText), conflictingIds: []});
+          continue;
+        }
+        joinGroups(a, b);
+        linked.add(recordId);
+      }
+      if (linked.size > 1) {
+        const bridged = trusted.some(row => linked.has(row.recordId) && BRIDGE_OBTAINED.includes(row.obtained));
+        keyLinks.push({basis: bridged ? 'external_bridge' : 'same_key', key: entry.scheme + ':' + entry.value, personIds: [...linked].sort(personText), obtained: [...new Set(trusted.filter(row => linked.has(row.recordId)).map(row => row.obtained))].sort(personText)});
+      }
+    }
+  }
+  const ownerLinks = [];
   for (const verdict of verdicts) {
     if (verdict.verdict !== 'same') continue;
     const [left, right] = verdict.personIds;
@@ -249,7 +341,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       issues.push({code: 'invalid_decision', personIds: verdict.personIds, reason: 'contradicts_owner_different'});
       continue;
     }
-    groups.union(a, b);
+    joinGroups(a, b);
     ownerLinks.push(verdict);
   }
 
@@ -313,12 +405,17 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       partners.get(own).add(other);
     }
   }
-  const keysOf = new Map();
+  // The derived-only clash (one Letterboxd and one TMDB key per human), exactly as before key evidence existed.
+  const legacyKeys = new Map();
   for (const id of ids) {
     const root = groups.find(nodeOf(id)), key = personKey(id);
-    if (!keysOf.has(root)) keysOf.set(root, {letterboxd: new Set(), tmdb: new Set()});
-    if (key.source) keysOf.get(root)[key.source].add(key.key);
+    if (!legacyKeys.has(root)) legacyKeys.set(root, {letterboxd: new Set(), tmdb: new Set()});
+    if (key.source) legacyKeys.get(root)[key.source].add(key.key);
   }
+  const legacyClash = (leftRoot, rightRoot) => {
+    const leftKeys = legacyKeys.get(leftRoot), rightKeys = legacyKeys.get(rightRoot);
+    return PERSON_SOURCES.some(source => leftKeys[source].size && rightKeys[source].size && [...leftKeys[source]].some(key => !rightKeys[source].has(key)));
+  };
   const candidates = [];
   const coCreditLinks = [];
   const evidenceOut = items => {
@@ -333,17 +430,17 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   const accepted = [];
   for (const pair of [...pairs.values()].sort((a, b) => personText(pairKey(a.left, a.right), pairKey(b.left, b.right)))) {
     const out = evidenceOut(pair.evidence);
-    const leftKeys = keysOf.get(pair.left), rightKeys = keysOf.get(pair.right);
-    const clash = PERSON_SOURCES.some(source => leftKeys[source].size && rightKeys[source].size && [...leftKeys[source]].some(key => !rightKeys[source].has(key)));
+    const clash = evidenceMode ? keyClash(pair.left, pair.right) : legacyClash(pair.left, pair.right);
     if (partners.get(pair.left).size > 1 || partners.get(pair.right).size > 1) candidates.push({reason: 'ambiguous_co_credit', ...out});
     else if (clash) candidates.push({reason: 'conflicting_keys', ...out});
     else if (refusedBetween(pair.left, pair.right)) candidates.push({reason: 'owner_different', ...out});
     else accepted.push({pair, out});
   }
   for (const {pair, out} of accepted) {
-    groups.union(pair.left, pair.right);
+    joinGroups(pair.left, pair.right);
     coCreditLinks.push(out);
   }
+  for (const item of [...quarantined.values()].sort((a, b) => personText(a.scheme + ':' + a.value, b.scheme + ':' + b.value))) candidates.push({reason: 'conflicting_keys', personIds: item.personIds, names: [], keys: [item.scheme + ':' + item.value], quarantine: true});
   for (const slot of ambiguousSlots) candidates.push({reason: 'ambiguous_co_credit', personIds: slot.personIds, films: [slot.filmId], roles: [slot.role], names: [slot.name]});
 
   // Humans.
@@ -356,7 +453,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   const humanOf = new Map();
   const humans = [];
   for (const memberIds of members.values()) {
-    const human = humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks);
+    const human = humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, evidenceMode ? {keyLinks, keyRows, quarantined: [...quarantined.values()]} : null);
     for (const id of memberIds) humanOf.set(id, human.id);
     humans.push(human);
   }
@@ -389,7 +486,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
   candidates.sort((a, b) => PERSON_CANDIDATE_REASONS.indexOf(a.reason) - PERSON_CANDIDATE_REASONS.indexOf(b.reason) || personText((a.personIds || a.humanIds).join(' '), (b.personIds || b.humanIds).join(' ')) || personText(a.names.join(' '), b.names.join(' ')) || personText((a.films || []).join(' '), (b.films || []).join(' ')));
 
   issues.sort((a, b) => personText(personStable(a), personStable(b)));
-  const totals = {persons: ids.length, humans: humans.length, joined: humans.filter(human => human.memberIds.length > 1).length, links: {same_key: 0, owner: 0, co_credit: 0}, candidates: {}, issues: issues.length};
+  const totals = {persons: ids.length, humans: humans.length, joined: humans.filter(human => human.memberIds.length > 1).length, links: {same_key: 0, external_bridge: 0, owner: 0, co_credit: 0}, candidates: {}, issues: issues.length};
   for (const human of humans) for (const link of human.links) totals.links[link.basis] += 1;
   for (const reason of PERSON_CANDIDATE_REASONS) totals.candidates[reason] = candidates.filter(item => item.reason === reason).length;
   return {version: CANONICAL_PERSON_VERSION, totals, humans, humanOf: Object.fromEntries([...humanOf.entries()].sort((a, b) => personText(a[0], b[0]))), candidates, issues};
@@ -399,7 +496,7 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
 // a keyless record's own id; the ids each member key would have had alone are kept as formerIds, so a reader that stored an
 // earlier id still finds the human. The preferred name is the highest-ranked localization of any member (owner review, then
 // reviewed, then provisional); two different names of the same rank are a nameConflict, kept as aliases, never dropped.
-function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks) {
+function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks, evidence = null) {
   const keys = {letterboxd: new Set(), tmdb: new Set()};
   const keyless = [];
   for (const id of memberIds) {
@@ -410,7 +507,8 @@ function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks) {
   const id = keyIds[0];
   const inGroup = new Set(memberIds);
   const links = [];
-  for (const source of PERSON_SOURCES) {
+  if (evidence) for (const link of evidence.keyLinks) if (link.personIds.every(member => inGroup.has(member))) links.push({basis: link.basis, key: link.key, personIds: link.personIds, obtained: link.obtained});
+  for (const source of evidence ? [] : PERSON_SOURCES) {
     for (const key of [...keys[source]].sort(personText)) {
       const sameKey = memberIds.filter(member => personKey(member).source === source && personKey(member).key === key);
       if (sameKey.length > 1) links.push({basis: 'same_key', key: source + ':' + key, personIds: sameKey});
@@ -454,6 +552,20 @@ function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks) {
   for (const source of PERSON_SOURCES) {
     for (const key of [...keys[source]].sort(personText)) externalIds.push({scheme: source === 'tmdb' ? 'tmdb_person' : 'letterboxd_person', value: key, trusted: true, personIds: memberIds.filter(member => personKey(member).source === source && personKey(member).key === key)});
   }
+  // Evidence mode: every typed key of the members (trusted and not conflicting), and the quarantined keys that touch them.
+  let quarantinedKeys;
+  if (evidence) {
+    externalIds.length = 0;
+    const held = new Map();
+    for (const row of evidence.keyRows) {
+      if (!inGroup.has(row.recordId) || !row.trusted) continue;
+      const id = row.scheme + ':' + row.value;
+      if (!held.has(id)) held.set(id, {scheme: row.scheme, value: row.value, trusted: true, personIds: []});
+      held.get(id).personIds.push(row.recordId);
+    }
+    for (const entry of [...held.values()].sort((a, b) => PERSON_KEY_SCHEMES.indexOf(a.scheme) - PERSON_KEY_SCHEMES.indexOf(b.scheme) || personText(a.value, b.value))) externalIds.push({...entry, personIds: entry.personIds.sort(personText)});
+    quarantinedKeys = evidence.quarantined.filter(item => item.personIds.some(member => inGroup.has(member))).map(item => ({scheme: item.scheme, value: item.value, personIds: item.personIds})).sort((a, b) => personText(a.scheme + ':' + a.value, b.scheme + ':' + b.value));
+  }
   const credits = [];
   for (const member of memberIds) for (const credit of creditsOf.get(member) || []) {
     if (!credits.some(item => item.filmId === credit.filmId && item.role === credit.role)) credits.push({filmId: credit.filmId, role: credit.role});
@@ -471,6 +583,7 @@ function humanView(memberIds, byId, creditsOf, ownerLinks, coCreditLinks) {
     nameConflicts,
     aliases: aliases.sort((a, b) => personText(a.value, b.value)),
     links,
-    credits
+    credits,
+    ...(quarantinedKeys ? {quarantinedKeys} : {})
   };
 }

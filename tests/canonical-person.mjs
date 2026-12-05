@@ -22,7 +22,7 @@ const humanOf=(model,id)=>model.humans.find(human=>human.memberIds.includes(id))
 
 // Units.
 assert.equal(CANONICAL_PERSON_VERSION,1);
-assert.deepEqual(PERSON_LINK_BASES,['same_key','owner','co_credit']);
+assert.deepEqual(PERSON_LINK_BASES,['same_key','external_bridge','owner','co_credit']);
 assert.deepEqual(personKey('person:actor/jane-doe'),{source:'letterboxd',key:'jane-doe',role:'actor',node:'letterboxd:jane-doe'});
 assert.deepEqual(personKey('person:tmdb_director/11'),{source:'tmdb',key:'11',role:'director',node:'tmdb:11'});
 assert.deepEqual(personKey('person:role/Narrator'),{source:null,key:null,role:null,node:'record:person:role/Narrator'});
@@ -84,7 +84,7 @@ const across={
  assert.deepEqual(plain(jane.externalIds.map(item=>[item.scheme,item.value])),[['letterboxd_person','jane-doe'],['tmdb_person','11']]);
  assert.notEqual(humanOf(model,'person:actor/someone').id,humanOf(model,'person:tmdb_actor/12').id,'a shared Film without a shared name is no link');
  assert.equal(model.humanOf['person:tmdb_director/11'],'human:letterboxd:jane-doe');
- assert.deepEqual(plain(model.totals),{persons:6,humans:3,joined:1,links:{same_key:2,owner:0,co_credit:1},candidates:{ambiguous_co_credit:0,conflicting_keys:0,owner_different:0,name_only:0,same_name:0},issues:0});
+ assert.deepEqual(plain(model.totals),{persons:6,humans:3,joined:1,links:{same_key:2,external_bridge:0,owner:0,co_credit:1},candidates:{ambiguous_co_credit:0,conflicting_keys:0,owner_different:0,name_only:0,same_name:0},issues:0});
 }
 // An unverified Film carries no evidence.
 {
@@ -276,7 +276,7 @@ const across={
  assert.deepEqual(plain(model.issues.map(issue=>issue.code)).sort(),['duplicate_person','invalid_credit','invalid_credit','invalid_decision','invalid_decision','invalid_decision','invalid_person','invalid_person','unknown_person','unknown_person'].sort());
  for(const issue of model.issues)assert.ok(PERSON_ISSUES.includes(issue.code));
  for(const reason of new Set(model.candidates.map(item=>item.reason)))assert.ok(PERSON_CANDIDATE_REASONS.includes(reason));
- assert.deepEqual(plain(canonicalPersons()),{version:1,totals:{persons:0,humans:0,joined:0,links:{same_key:0,owner:0,co_credit:0},candidates:{ambiguous_co_credit:0,conflicting_keys:0,owner_different:0,name_only:0,same_name:0},issues:0},humans:[],humanOf:{},candidates:[],issues:[]});
+ assert.deepEqual(plain(canonicalPersons()),{version:1,totals:{persons:0,humans:0,joined:0,links:{same_key:0,external_bridge:0,owner:0,co_credit:0},candidates:{ambiguous_co_credit:0,conflicting_keys:0,owner_different:0,name_only:0,same_name:0},issues:0},humans:[],humanOf:{},candidates:[],issues:[]});
 }
 
 console.log('Canonical Person: keys, coCredit on verified Films, ambiguity and collision guards, owner decisions, reviewed precedence, dictionary import and non-destructive grouping passed');
