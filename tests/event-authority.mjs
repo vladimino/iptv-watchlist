@@ -70,26 +70,42 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
     assert.equal(await code(Store.publishEvent(e, slot())), 'event_authority_unavailable', label + ': the publisher refuses');
     assert.equal(await code(Reader.readEventFeed(e)), 'event_authority_unavailable', label + ': the reader refuses');
   };
-  const missingTable = migrated(); exec(missingTable, 'DROP TABLE event_authority_cas; DROP TABLE event_authority;');
+  const missingTable = migrated(); exec(missingTable, 'DROP TABLE event_authority_assert; DROP TABLE event_authority;');
   await unavailable('a missing marker at the current schema', env(missingTable));
-  const partial = migrated(); exec(partial, 'DROP TABLE event_authority_cas;');
-  await unavailable('a partial marker install', env(partial));
+  const partial = migrated(); exec(partial, 'DROP TABLE event_authority_assert;');
+  await unavailable('a partial marker install (the fence sink dropped)', env(partial));
+  // Every object of the integrity contract is required: a missing trigger still never authorizes a route.
+  for (const trigger of ['event_authority_assert_insert', 'event_authority_one_way', 'event_authority_chain', 'event_authority_no_replace', 'event_authority_keep']) {
+    const file = migrated(); exec(file, `DROP TRIGGER ${trigger};`);
+    await unavailable('a missing trigger (' + trigger + ')', env(file));
+  }
+  // A trigger on the wrong table is not the guard, and a trigger stripped of its abort is not the fence or the one-way chain.
+  const wrongTarget = migrated(); exec(wrongTarget, 'DROP TRIGGER event_authority_keep; CREATE TRIGGER event_authority_keep BEFORE DELETE ON film BEGIN SELECT 1; END;');
+  await unavailable('a guard trigger on the wrong table', env(wrongTarget));
+  const strippedFence = migrated(); exec(strippedFence, 'DROP TRIGGER event_authority_assert_insert; CREATE TRIGGER event_authority_assert_insert BEFORE INSERT ON event_authority_assert FOR EACH ROW BEGIN SELECT RAISE(IGNORE); END;');
+  await unavailable('a malformed fence (it can no longer abort)', env(strippedFence));
+  const strippedOneWay = migrated(); exec(strippedOneWay, 'DROP TRIGGER event_authority_one_way; CREATE TRIGGER event_authority_one_way BEFORE UPDATE ON event_authority FOR EACH ROW BEGIN SELECT 1; END;');
+  await unavailable('a one-way guard stripped of its contract', env(strippedOneWay));
+  const noReplace = migrated(); exec(noReplace, 'DROP TRIGGER event_authority_no_replace; CREATE TRIGGER event_authority_no_replace BEFORE INSERT ON event_authority FOR EACH ROW BEGIN SELECT 1; END;');
+  await unavailable('a replacement guard stripped of its contract', env(noReplace));
+  // Trigger-only (or index-only) residue below the version is a damaged install, never legitimate absence.
+  const residue = migrated(60); exec(residue, 'CREATE TRIGGER event_authority_keep BEFORE DELETE ON film BEGIN SELECT 1; END;');
+  await unavailable('trigger-only residue below the version', env(residue));
+  const tableResidue = migrated(60); exec(tableResidue, 'CREATE TABLE event_authority_assert (ok INTEGER);');
+  await unavailable('a fence table below the version', env(tableResidue));
   const versionMismatch = migrated(); exec(versionMismatch, 'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version=60;');
   await unavailable('the marker tables below their schema version', env(versionMismatch));
   const noRow = migrated(); exec(noRow, 'DROP TRIGGER event_authority_keep; DELETE FROM event_authority;');
   await unavailable('a missing marker row', env(noRow));
-  const brokenFence = migrated(); exec(brokenFence, 'DELETE FROM event_authority_cas;');
-  await unavailable('a missing fence row', env(brokenFence));
   const noContract = migrated(); exec(noContract, 'DELETE FROM schema_contract;');
   await unavailable('no contract row', env(noContract));
   await unavailable('a database that fails every call', {DB: {prepare() { throw new Error('boom'); }, batch: async () => { throw new Error('boom'); }}});
   // The row as the database answers it, forced past its CHECK constraints (a damaged or tampered database): every shape the contract does not name is refused.
   const forced = {
-    'an unknown mode': {mode: 'closed', generation: 1, switched_at: null, fence: 1},
-    'd1 at generation 0': {mode: 'd1', generation: 0, switched_at: '2026-12-05T20:00:00.000Z', fence: 1},
-    'r2 at generation 1': {mode: 'r2', generation: 1, switched_at: null, fence: 1},
-    'r2 with a switch time': {mode: 'r2', generation: 0, switched_at: '2026-12-05T20:00:00.000Z', fence: 1},
-    'a false fence': {mode: 'r2', generation: 0, switched_at: null, fence: 0},
+    'an unknown mode': {mode: 'closed', generation: 1, switched_at: null},
+    'd1 at generation 0': {mode: 'd1', generation: 0, switched_at: '2026-12-05T20:00:00.000Z'},
+    'r2 at generation 1': {mode: 'r2', generation: 1, switched_at: null},
+    'r2 with a switch time': {mode: 'r2', generation: 0, switched_at: '2026-12-05T20:00:00.000Z'},
   };
   for (const [label, row] of Object.entries(forced)) {
     const real = d1Standin(migrated());
@@ -119,7 +135,7 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   assert.equal(count(file, 'event_record'), 2);
   const plan = await Store.planEventInsert(e, slot({id: 'planned-1'}));
   assert.equal(plan.statements.length > 1, true);
-  assert.match(plan.statements[0].text, /^UPDATE event_authority_cas SET ok=coalesce\(\(EXISTS \(SELECT 1 FROM event_authority WHERE id=1 AND mode='d1' AND generation=1\)\),0\) WHERE id=1/, 'the first statement of a caller batch is the d1 fence');
+  assert.match(plan.statements[0].text, /^INSERT INTO event_authority_assert \(ok\) SELECT coalesce\(\(EXISTS \(SELECT 1 FROM event_authority WHERE id=1 AND mode='d1' AND generation=1\)\),0\)/, 'the first statement of a caller batch is the d1 fence');
   assert.equal((await Reader.readEventFeed(e)).events.length, 2, 'the D1 reader serves at d1');
 }
 
@@ -150,11 +166,12 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   assert.equal(count(file, 'legacy_witness'), 1, 'a legacy batch commits while the marker is r2 at its generation');
   assert.equal(await code(Store.publishEvent(e, slot())), 'event_authority_legacy', 'the D1 publisher cannot write before the switch');
   exec(file, SWITCH_SQL);
-  // The same legacy writer, still holding its r2 read, refuses at its own commit: the whole batch rolls back.
+  // The same legacy writer, still holding its r2 read, refuses at the commit of its D1 batch: the whole batch rolls back. (This is the same-D1 fence only: an R2 effect is outside it, and the
+  // cross-store guarantee is the C2 quiescence and drain proof, not this module.)
   const stale = await code(e.DB.batch(legacyBatch('after-switch')));
   assert.match(String(stale), /event_authority_fence/, 'a stale r2 authority cannot commit a legacy batch');
   assert.equal(count(file, 'legacy_witness'), 1, 'nothing of the stale batch committed');
-  assert.equal(await code(Authority.guardLegacyEventWrite(e)), 'event_authority_d1', 'a fresh legacy guard refuses');
+  assert.equal(await code(Authority.guardLegacyEventWrite(e)), 'event_authority_d1', 'a fresh legacy precheck refuses once the switch is visible');
   assert.equal((await Store.publishEvent(e, slot())).outcome, 'published', 'the D1 publisher writes after the switch');
   assert.equal(count(file, 'event_record'), 1);
   // A legacy batch read as "migration absent" is refused after the marker migration is applied too.
@@ -192,7 +209,7 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   const real2 = d1Standin(file2);
   let tampered2 = false;
   const spy2 = {DB: {prepare: text => real2.prepare(text), batch: async list => {
-    if (!tampered2 && list.some(item => /^UPDATE event_authority_cas/.test(item.text))) { tampered2 = true; exec(file2, "DROP TRIGGER event_authority_one_way; DROP TRIGGER event_authority_chain; UPDATE event_authority SET mode='r2', generation=0, switched_at=NULL WHERE id=1;"); }
+    if (!tampered2 && list.some(item => /^INSERT INTO event_authority_assert/.test(item.text))) { tampered2 = true; exec(file2, "DROP TRIGGER event_authority_one_way; DROP TRIGGER event_authority_chain; UPDATE event_authority SET mode='r2', generation=0, switched_at=NULL WHERE id=1;"); }
     return real2.batch(list);
   }}};
   const filled = slot({refs: slot().refs.map(ref => ref.role === 'removed' ? {...ref, rating: 4.5, ratingObservedAt: '2026-12-05T12:00:00.000Z', explainedBy: ['watched']} : ref)});
@@ -200,6 +217,38 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   // The pre-batch read of the authority sees d1; the tamper happens inside the batch call, so the mutation batch is the one fenced.
   assert.equal(await code(Store.publishEvent(spy2, filled)), 'event_authority_stale', 'a lifecycle mutation is fenced');
   assert.deepEqual(sql(file2, 'SELECT rev, rev_digest FROM event_record'), before, 'the mutation did not commit');
+}
+
+// ---- The marker row disappears between planning and commit: the fence is an INSERT that always evaluates ---------------------------------
+{
+  const strip = file => exec(file, 'DROP TRIGGER event_authority_keep; DELETE FROM event_authority;');
+  // The publisher (admission batch): the marker row is gone at commit, so the assertion is false and nothing commits.
+  const file = migratedD1(), real = d1Standin(file);
+  let hit = false;
+  const spy = {DB: {prepare: text => real.prepare(text), batch: async list => { if (!hit && list.some(item => /INSERT INTO event_record/.test(item.text))) { hit = true; strip(file); } return real.batch(list); }}};
+  assert.equal(await code(Store.publishEvent(spy, slot())), 'event_authority_stale', 'a missing marker row at commit is a false fence');
+  assert.equal(count(file, 'event_record'), 0); assert.equal(count(file, 'event_ref'), 0);
+  // planEventInsert with a carrier witness (the Letterboxd slot shape): the caller batch rolls back whole, the carrier row included.
+  const f2 = migratedD1(), e2 = env(f2);
+  exec(f2, "CREATE TABLE carrier (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO carrier VALUES ('c1','pending')");
+  const plan = await Store.planEventInsert(e2, slot({id: 'planned-2'}));
+  strip(f2);
+  const batch = [...plan.statements, e2.DB.prepare("UPDATE carrier SET state='delivered' WHERE id='c1'")];
+  assert.match(String(await code(e2.DB.batch(batch))), /event_authority_fence/, 'the planned batch aborts');
+  assert.equal(count(f2, 'event_record'), 0); assert.deepEqual(sql(f2, 'SELECT state FROM carrier'), [{state: 'pending'}], 'no carrier write committed');
+  // A stale legacy condition (read as r2) whose marker row is gone.
+  const f3 = migrated(), e3 = env(f3);
+  exec(f3, 'CREATE TABLE legacy_witness (id TEXT PRIMARY KEY)');
+  const start = await Authority.readEventAuthority(e3);
+  strip(f3);
+  assert.match(String(await code(e3.DB.batch([Authority.fenceStatement(e3, Authority.legacyBatchCondition(start)), e3.DB.prepare("INSERT INTO legacy_witness VALUES ('x')")]))), /event_authority_fence/);
+  assert.equal(count(f3, 'legacy_witness'), 0, 'the legacy D1 batch rolled back');
+  // The fence sink itself missing is a batch error, never a silent pass.
+  const f4 = migratedD1(), e4 = env(f4);
+  const plan4 = await Store.planEventInsert(e4, slot({id: 'planned-4'}));
+  exec(f4, 'DROP TABLE event_authority_assert;');
+  assert.notEqual(await code(e4.DB.batch(plan4.statements)), null, 'a missing sink aborts the batch');
+  assert.equal(count(f4, 'event_record'), 0);
 }
 
 // ---- A read-only database: fail closed, nothing written --------------------------------------------------------------------------

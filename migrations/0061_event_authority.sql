@@ -1,4 +1,4 @@
--- Schema v61: the one Events authority marker `event_authority` and its batch fence `event_authority_cas` (ADR 0240 decision 8, H2 steps 6 and 10; AIR-796).
+-- Schema v61: the one Events authority marker `event_authority` and its batch fence `event_authority_assert` (ADR 0240 decision 8, H2 steps 6 and 10; AIR-796).
 -- INERT. A deploy does not apply this file. Applying it is a separate owner GO (L3). It copies nothing and switches nothing: the only rows it writes are the marker
 -- (mode `r2`, generation 0), the fence row and the schema_contract version. At `r2`, and while this file is absent, every Event writer and reader behaves exactly as before
 -- (R2 `events/items/`, the 0057 publication index, the merged reader of ADR 0230); the D1 Event publisher and reader of 0059 refuse until the marker says `d1`.
@@ -13,9 +13,12 @@
 --       deleting the row and a lower generation. After the first live Event under d1 a return to legacy writers would fork the journal.
 -- The generation counts the single transition: 0 at `r2` and 1 at `d1`. A row that keeps its mode may not move its generation. The database itself enforces the chain, because a
 -- writer that never read the marker cannot be told apart from one that did.
--- event_authority_cas is the batch fence, not a switch (the pattern of started_cas and film_person_cas): a writer's batch carries an UPDATE of its single row whose value is the
--- assertion about the marker; a false assertion violates the named CHECK and rolls the whole batch back. The D1 publisher asserts `d1` at the generation it read; a legacy D1 batch
--- asserts `r2` at its generation, or that this table is still absent (a batch prepared before this file was applied cannot commit after it).
+-- event_authority_assert is the batch fence, not a switch: a write-only sink (the pattern of event_assert in 0059) whose BEFORE INSERT trigger aborts the whole batch when the inserted
+-- value is not 1 and otherwise stores nothing. A writer's batch carries an INSERT of its assertion about the marker; the INSERT always evaluates, so a missing or false marker row
+-- aborts the batch (there is no singleton fence row whose disappearance could turn the assertion into a silent no-op). The D1 publisher asserts `d1` at the generation it read; a legacy
+-- D1 batch asserts `r2` at its generation (or, read as "marker absent", that the objects are still absent, through its own mechanism: this sink does not exist then).
+-- This fence is atomic ONLY within the one D1 batch. It does not make an R2 effect transactional: the cross-store guarantee is the C2 quiescence, drain and exclusion proof of ADR 0240 decision 8.
+-- The chain also refuses a replacement of the existing marker (INSERT OR REPLACE does not fire the DELETE trigger when recursive triggers are off), so the row can only be created once, as `r2`.
 -- Short lowercase codes, ISO-8601 UTC times only. D1 evaluates a LIKE or GLOB pattern of at most 50 bytes, so every CHECK keeps its patterns short (see 0021).
 
 INSERT INTO schema_contract (id, version, note)
@@ -38,11 +41,18 @@ CREATE TABLE event_authority (
  CHECK ((mode = 'r2' AND generation = 0) OR (mode = 'd1' AND generation = 1))
 ) STRICT;
 
-CREATE TABLE event_authority_cas (
- id INTEGER PRIMARY KEY CHECK (id = 1),
- ok INTEGER NOT NULL,
- CONSTRAINT event_authority_fence CHECK (ok = 1)
+-- The write-only fence sink. Nothing is ever stored: the trigger either aborts (value not 1) or ignores the insert.
+CREATE TABLE event_authority_assert (
+ ok INTEGER
 ) STRICT;
+
+CREATE TRIGGER event_authority_assert_insert
+BEFORE INSERT ON event_authority_assert
+FOR EACH ROW
+BEGIN
+ SELECT RAISE(ABORT, 'event_authority_fence') WHERE NEW.ok IS NOT 1;
+ SELECT RAISE(IGNORE);
+END;
 
 -- d1 is terminal, the generation never goes down and the switch time, once set, never changes.
 CREATE TRIGGER event_authority_one_way
@@ -63,6 +73,15 @@ BEGIN
  SELECT RAISE(ABORT, 'event_authority_chain');
 END;
 
+-- The row is created once, as r2 (the migration's own insert); a second insert, including INSERT OR REPLACE, is refused.
+CREATE TRIGGER event_authority_no_replace
+BEFORE INSERT ON event_authority
+FOR EACH ROW
+WHEN EXISTS (SELECT 1 FROM event_authority) OR NEW.mode <> 'r2'
+BEGIN
+ SELECT RAISE(ABORT, 'event_authority_no_replace');
+END;
+
 -- The row is never deleted: an absent row at or above this version is a damaged schema, never a legacy one.
 CREATE TRIGGER event_authority_keep
 BEFORE DELETE ON event_authority
@@ -72,9 +91,8 @@ BEGIN
 END;
 
 INSERT INTO event_authority (id, mode, generation, switched_at) VALUES (1, 'r2', 0, NULL);
-INSERT INTO event_authority_cas (id, ok) VALUES (1, 1);
 
 UPDATE schema_contract
 SET version = 61,
-    note = 'Schema v61: the Events authority marker event_authority (inserted as r2, generation 0; the only transition is r2 -> d1, terminal) and its batch fence event_authority_cas (ADR 0240). Follows a complete version 60.'
+    note = 'Schema v61: the Events authority marker event_authority (inserted as r2, generation 0; the only transition is r2 -> d1, terminal, never replaced) and its write-only batch fence event_authority_assert (ADR 0240). Follows a complete version 60.'
 WHERE id = 1 AND version = 60;
