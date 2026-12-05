@@ -509,6 +509,16 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
  let after=null;
  try{after=await readReceipt(env,row.requestId);}catch{/* settled below */}
  if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};
+ // AIR-807: an explicit, VERIFIED release. A writer that deliberately did not apply its receipt returns `{released:true, errorClass}`; the receipt is abandoned here by a fenced transition (changes()>=1) and read back. Only that
+ // explicit result takes this path: every other non-applied atomic result is still `atomic_mark_missing`, and a release that cannot be confirmed by the readback is `release_unconfirmed` (unknown, needs review), never a clean abandon.
+ if(atomic&&result&&result.released===true&&typeof result.errorClass==='string'){
+  let back=null;
+  // The transition and its readback are SEPARATE attempts: a committed transition whose reply is lost still reads back as released, and only an unavailable readback is unknown.
+  try{await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'abandoned',errorClass:result.errorClass},clock());}catch{/* the reply may be lost after a commit: the readback decides */}
+  try{back=await readReceipt(env,row.requestId);}catch{/* unconfirmed below */}
+  if(back?.state==='abandoned'&&back.errorClass===result.errorClass&&back.attempts===attempt)return {ran:true,state:'abandoned',released:true,errorClass:result.errorClass,result,receipt:back};
+  return {ran:true,state:'unknown',result,needsReview:true,errorClass:'release_unconfirmed'};
+ }
  if(atomic){
   try{const now=clock();await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);}catch{/* stays pending */}
   return {ran:true,state:'unknown',result,needsReview:true,errorClass:'atomic_mark_missing'};

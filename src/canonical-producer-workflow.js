@@ -2,12 +2,12 @@
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
-import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness} from './canonical-producer-driver.js';
+import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError} from './canonical-producer-driver.js';
 import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,
- snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,
+ snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,recoveryClassOf,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,
@@ -17,6 +17,8 @@ import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-st
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
+// Failures of a stop write that prove nothing was written and that a retry cannot cure (the route refusals of `writerRoute`, thrown before any batch, and the batch rollbacks that `refuse` maps in `commit`). `producer_store_missing` is deliberately NOT here: `readChain` also throws it AFTER a committed stop, so by code alone it is not proof of no write. A lost CAS is not here either: it is read back and retried.
+const DEFINITE_REFUSAL=new Set(['film_person_held','film_person_not_open','film_person_unavailable','film_person_fence','producer_marker_unreadable']);
 // AIR-572 delivery hold: a static guard in code. While true, neither Producer entrypoint performs any I/O: the hourly
 // `reconcileProducerChain` reads nothing, writes nothing and creates no Workflow instance, and an already existing instance entering
 // `runProducerWorkflow` returns before its nonce, claim or any D1 access. It depends on no secret, env, D1 state or Cloudflare setting.
@@ -507,8 +509,59 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // the fenced write, its classification) can be measured on ONE meter with a consistent baseline. `observe` is absent in production.
  let endMarked=false;
  const markEnd=()=>{if(endMarked)return;endMarked=true;if(typeof observe==='function')observe('end_path',null,{calls:instance.calls,statements:instance.statements});};
- const endStop=(...args)=>{markEnd();return stopChain(...args);};
  const endHand=(...args)=>{markEnd();return handoffChain(...args);};
+ // ADR 0238 2.4: a stop is followed by a readback of the chain and takes ONE table, decided by `certify`. A row that shows THIS epoch `stopped` with EXACTLY the requested cause is
+// durable (also when the reply of the write was lost). The same epoch stopped with another or an absent cause does not certify the requested stop: it is reported as observed, the
+// row is never rewritten and no cause is made up. `active` with this epoch and nonce means the stop did not commit and is retried at the read revision; another epoch, state or
+// nonce is not our chain any more and the instance ends quietly (`not_owner`); an unreadable answer is re-read and NEVER written, then the instance ends quietly and the lease falls
+// to the takeover (`dormant` / `producer_stop_unverified`). A write the route refuses (authority held or closed) is not retried and not read back.
+// Bounds. `STOP_TRIES` fenced stop writes and `READBACK_MAX` EXPLICIT post-write reads per table; the read of the chain that `stopChain` itself performs before and after its commit
+// belongs to the stop ceiling (`CHAIN_COST.stop`), not to the readback count, and a verifying read before the first write counts as a readback. An execution that did not write its own
+// entry marker (a replay, or a failure before the entry) is bounded by the REDUCED table (`REPLAY_TRIES`, `REPLAY_READS`), the one booked per re-entry in the epoch reserve.
+ let entered=false;
+ const certify=(row,stoppedBy)=>{
+  if(!row||row.owner_epoch!==epoch)return {state:'not_owner'};
+  if(row.owner_state==='stopped'){
+   if(row.stopped_by===stoppedBy)return {state:'stopped',code:stoppedBy};
+   return {state:'dormant',code:'producer_stop_unverified',observed:{stoppedBy:typeof row.stopped_by==='string'&&row.stopped_by?row.stopped_by:null}};
+  }
+  if(row.owner_state==='active'&&row.claim_nonce===nonce)return null;
+  return {state:'not_owner'};
+ };
+ const stopWithReadback=async(scoped,stoppedBy,{verify=false,finalizer=false}={})=>{
+  markEnd();
+  // The full table only for the callback invocation that wrote its OWN entry marker (`entered` is reset at every callback invocation and set only by a successful marker write). The body
+  // finalizer, which may run after a callback that already spent its terminal allowance, always uses the reduced table (one write) with its verifying read and one readback.
+  const full=entered&&!finalizer;
+  const tries=full?STOP_TRIES:REPLAY_TRIES,maxReads=full?READBACK_MAX:finalizer?FINALIZER_READS:REPLAY_READS;
+  let reads=0;
+  const read=async()=>{if(reads>=maxReads)return undefined;reads++;try{return await readChain(scoped,P);}catch{return undefined;}};
+  const observeRow=async known=>{let row=known;if(row===undefined)row=await read();while(row===undefined&&reads<maxReads)row=await read();return row;};
+  const unverified={state:'dormant',code:'producer_stop_unverified'};
+  const refresh=row=>{fence.revision=Number(row.revision);fence.inputGeneration=Number(row.input_generation);};
+  if(verify){
+   const row=await observeRow();
+   if(row===undefined)return unverified;
+   const settled=certify(row,stoppedBy);
+   if(settled)return settled;
+   refresh(row);
+  }
+  for(let attempt=0;attempt<tries;attempt++){
+   let wrote=null;
+   try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}
+   // A definite pre-write refusal (the route or the authority refused before any batch, or the store is missing) proves nothing was written and retrying cannot help: no retry, no readback.
+   // An uncertain answer (a transport error, which may follow a committed batch) and a lost revision CAS are always read back.
+   catch(error){if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
+   if(wrote?.state==='skipped')return unverified;
+   // A write that answered `stopped` already returns the chain read after its commit: that IS the readback. Any other answer (a thrown error with a possibly lost reply) is read back here.
+   const row=await observeRow(wrote?.state==='stopped'?(wrote.chain??null):undefined);
+   if(row===undefined)return unverified;
+   const settled=certify(row,stoppedBy);
+   if(settled)return settled;
+   refresh(row);
+  }
+  return unverified;
+ };
  const totals={calls:0,statements:0,invocations:0,maxCalls:0,maxStatements:0,admitted:0,progressed:false};
  const admit=(op,detail)=>{
   const cost=op==='receipt'?operationCost('receipt')*Math.max(1,Number(detail?.count)||1):operationCost(op,detail);
@@ -535,8 +588,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active'};
  if(outcomes==='producer_outcome_schema_unreadable')return {state:'error',code:outcomes};
  if(outcomes!=='active'&&outcomes!=='absent'){
-  await endStop({...ienv,producerFence:fence},{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_outcome_schema_invalid'}).catch(()=>{});
-  return {state:'stopped',code:'producer_outcome_schema_invalid'};
+  return stopWithReadback({...ienv,producerFence:fence},'producer_outcome_schema_invalid');
  }
  let rebases=0;
  let attemptDeadline=Infinity;
@@ -551,8 +603,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const row=await readChain(scoped,P);
   if(!row||row.owner_epoch!==epoch||row.claim_nonce!==nonce||row.owner_state!=='active')return {state:'not_owner',replayed:true};
   fence.revision=Number(row.revision);fence.inputGeneration=Number(row.input_generation);
-  await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_work_replayed'});
-  return {state:'stopped',code:'producer_work_replayed'};
+  return stopWithReadback(scoped,'producer_work_replayed');
  };
  const enter=async()=>{
   const scoped={...ienv,producerFence:fence};
@@ -561,7 +612,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   // ADR 0238 2.1: the entry read may have consumed the allowance; the entry write is a new operation (a replay above is an end path and is not gated).
   if(!timeOk())return yieldTime(scoped);
   instance.calls+=operationCost('entry');instance.statements+=operationCost('entry');
-  await markWorkEntered(scoped,{fence,at:new Date().toISOString()});
+  const marked=await markWorkEntered(scoped,{fence,at:new Date().toISOString()});
+  // A refused marker (the route is not open) wrote nothing: this is no entry, no work runs and the lease falls to the takeover.
+  if(marked?.state!=='entered')return {state:'dormant',code:'producer_stop_unverified'};
+  entered=true;
   return null;
  };
  // The budget ran out at a durable boundary. An instance that made NO durable progress (no unit, sweep settle, completion or reconciled receipt) cannot progress in any instance:
@@ -573,28 +627,24 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(hand.state==='handed_off'){
    // ADR 0238 2.5 (slice 1, result reporting only): the create result is no longer ignored. `handoff` means a verified create or attach; otherwise the honest result is
    // `handoff_unverified` and the chain stays `pending` at the successor epoch for the lease and the hourly takeover. No new read and no retry series is added here (the bounded
-   // same-id ensure path is delivered with the reserved end path in a later slice).
+   // same-id ensure path is a later slice, 2.5).
    const created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
    if(!created.ok){producerEventLog({event:'canonical_producer_handoff_unverified',epoch:hand.epoch,reason:created.reason==='workflow_unavailable'?'workflow_unavailable':'create_uncertain'});return {state:'handoff_unverified',epoch:hand.epoch,...(reason?{reason}:{})};}
    return {state:'handoff',epoch:hand.epoch,...(reason?{reason}:{})};
   }
   if(hand.state==='stopped'){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:hand.code});
-   return {state:'stopped',code:hand.code};
+   return stopWithReadback(scoped,hand.code);
   }
   return {state:'dormant'};
  };
  // ADR 0238 2.1: the time boundary is not the budget boundary. With acknowledged progress the successor resumes at the cursor (`reason: deadline`); without it the stop is the transient
  // `producer_timeout`, never `producer_budget_infeasible` (reserved for a budget that provably cannot fit) and never a receipt conflict. The stop result is inspected: a skipped answer or
- // a chain that does not show this epoch stopped with this code is never reported as a durable stop (honest `dormant`; the lease and the existing fenced takeover apply; no retry or read series).
+ // a chain that does not show this epoch stopped with this code is never reported as a durable stop (honest `dormant`; the lease and the existing fenced takeover apply). Since ADR 0238 2.4 the stop goes through `stopWithReadback` (bounded retry and readback, `certify`).
  const timeLeft=()=>attemptDeadline-clock();
  const timeOk=()=>timeLeft()>=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
  const yieldTime=async scoped=>{
   if(!totals.progressed){
-   const stopped=await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'}).catch(()=>null);
-   const row=stopped?.chain;
-   if(stopped?.state!=='stopped'||!row||row.owner_state!=='stopped'||row.owner_epoch!==epoch||row.stopped_by!=='producer_timeout')return {state:'dormant',code:'producer_stop_unverified'};
-   return {state:'stopped',code:'producer_timeout'};
+   return stopWithReadback(scoped,'producer_timeout');
   }
   return handOver(scoped,'deadline');
  };
@@ -602,8 +652,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   // A budget answer given after the time boundary is a time stop, never a false `producer_budget_infeasible`.
   if(!timeOk())return yieldTime(scoped);
   if(!totals.progressed){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_budget_infeasible'});
-   return {state:'stopped',code:'producer_budget_infeasible'};
+   return stopWithReadback(scoped,'producer_budget_infeasible');
   }
   return handOver(scoped,'budget');
  };
@@ -618,16 +667,19 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const snap=await acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{});
   if(!snap.ok){
    if(snap.code==='producer_input_superseded'||snap.code==='producer_generation_superseded'){
-    if(rebases>=CHAIN_REBASE_CAP){await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_input_unstable'});return {state:'stopped',code:'producer_input_unstable'};}
+    if(rebases>=CHAIN_REBASE_CAP)return stopWithReadback(scoped,'producer_input_unstable');
     published=await readPublished(ienv);
     if(!timeOk())return yieldTime(scoped);
     const rebased=await rebaseChain(ienv,{fence,revision:fence.revision,generation:Number(published.generation),at:new Date().toISOString()});
     if(rebased.state==='rebased'){fence=rebased.fence;rebases++;return work();}
-    return {state:'stopped',code:'producer_input_superseded'};
+    // `rebaseChain` stops the chain itself at the rebase cap (a committed stop with its readback); any other answer wrote nothing and no stop is claimed.
+    if(rebased.state==='stopped')return certify(rebased.chain,'producer_input_unstable')||{state:'dormant',code:'producer_stop_unverified'};
+    return {state:'dormant',code:'producer_stop_unverified'};
    }
    // A named identity refusal stops the chain on the record (visible to the monitor) instead of leaving a lease to expire.
-   if(typeof snap.code==='string'&&snap.code.startsWith('producer_identity_'))await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:snap.code}).catch(()=>{});
-   return {state:'stopped',code:snap.code,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})};
+   // Any other refusal writes nothing (the lease lapses and the takeover applies): the honest result is `dormant`, not a stop.
+   const stopped=typeof snap.code==='string'&&snap.code.startsWith('producer_identity_')?await stopWithReadback(scoped,snap.code):{state:'dormant',code:snap.code};
+   return stopped.state==='stopped'||stopped.state==='dormant'?{...stopped,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})}:stopped;
   }
   fence.inputGeneration=snap.generation;
   if(!timeOk())return yieldTime(scoped);
@@ -653,8 +705,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,timeOk);}
   catch(error){
    const code=error?.code||'receipt_state_conflict';
-   await endStop(scoped,{fence,revision:fence.revision,at,stoppedBy:code}).catch(()=>{});
-   return {state:'stopped',code};
+   return stopWithReadback(scoped,code);
   }
   if(drained?.yield===true){totals.invocations++;return drained.deadline===true?yieldTime(scoped):yieldBudget(scoped);}
   if(!timeOk())return yieldTime(scoped);
@@ -678,30 +729,41 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    try{await completeChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString()});}
    catch(error){
     const code=error?.code||'producer_not_owner';
-    await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:code}).catch(()=>{});
-    return {state:'stopped',code,pass};
+    return {...(await stopWithReadback(scoped,code)),pass};
    }
    return {state:'complete',pass};
   }
   if(pass.state==='complete')return {state:'complete',pass};
   if(pass.state==='skipped')return {state:'dormant',pass};
   if(pass.state==='stopped'||pass.state==='error'){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:pass.code||'unclassified'}).catch(()=>{});
-   return {state:'stopped',code:pass.code,pass};
+   return {...(await stopWithReadback(scoped,pass.code||'unclassified')),pass};
   }
   // Any resumable partial answer given after the time boundary (a deadline, a sweep that timed out, a budget refusal that raced it) is a time stop, checked BEFORE the budget fallback.
   if(pass.state==='partial'&&!timeOk())return yieldTime(scoped);
   if(pass.state==='partial'&&(pass.reason==='budget'||pass.detail==='budget'))return yieldBudget(scoped);
   const decision=successorDecision({spentCalls:instance.calls,spentStatements:instance.statements,estimateCalls:totals.maxCalls||CHAIN_FLOOR_D1_CALLS,estimateStatements:totals.maxStatements||CHAIN_FLOOR_D1_STATEMENTS,...(Number.isFinite(limitCalls)?{limitCalls}:{})});
   if(decision.reason==='producer_budget_infeasible'){
-   await endStop(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_budget_infeasible'});
-   return {state:'stopped',code:'producer_budget_infeasible'};
+   return stopWithReadback(scoped,'producer_budget_infeasible');
   }
   if(!decision.continue)return handOver(scoped);
   return work();
  };
  // The attempt clock starts at the entry of the platform callback, before the entry read, not after it.
- const result=await doStep('work',async()=>{attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;return (await enter())||work();});
+ // ADR 0238 2.4: an error thrown inside the work callback returns a typed, serialisable failure (so the platform does not retry a step that already knows its cause) and the stop runs HERE,
+// in the instance body, outside the timed step. A rejection of the awaited step itself (a platform timeout, exhausted retries, any failure outside the callback) takes the same path.
+// The failure path first reads the chain (`verify`): it refreshes the revision after durable progress and writes nothing when this epoch, nonce or authority is gone.
+// The recorded cause is the classified code of the error, whatever its recovery class (fail_closed, terminal, authority and transient codes keep their own class); only a genuinely
+// unclassified error takes the existing `film_person_unavailable` fallback (a transient stop).
+ const failureCause=error=>{
+  const code=classifyProducerError(error).code;
+  return code!=='unclassified'?code:'film_person_unavailable';
+ };
+ const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
+ let outcome;
+ try{
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+ }catch(error){outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
+ const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
  return result;
 }
