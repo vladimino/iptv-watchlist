@@ -161,7 +161,8 @@ export async function readClaimLedgerDecision(db,{lid,tmdb}={}){
  try{row=await one(db,sql,[String(lid),String(tmdb)]);}
  catch(error){throw failed('film_person_unavailable',error);}
  if(!row||typeof row!=='object'||!Object.hasOwn(row,'reason')||!Object.hasOwn(row,'eligible')||(row.reason!==null&&typeof row.reason!=='string'))throw failed('film_person_unavailable');
- const eligible=Number(row.eligible);
+ // `eligible` is a SQL 0 or 1: a number (or a bigint) only. null, '', a boolean or a string is NOT read as 0, it is a damaged answer.
+ const eligible=typeof row.eligible==='bigint'?Number(row.eligible):row.eligible;
  if(eligible!==0&&eligible!==1)throw failed('film_person_unavailable');
  return {veto:verdictOf(row.reason),eligible:eligible===1};
 }

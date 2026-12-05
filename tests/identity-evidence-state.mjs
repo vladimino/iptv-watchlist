@@ -13,6 +13,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {ANSWER_CLASSES,CLAIM_STATES,PROOF_STATES,PROVEN_ABSENT_RULES,REFUSAL_STATES,VALIDITY_REASONS,absenceValidity,planRefusalWrite,propositionOf,provenAbsentOf,readClaimState,readRefusalState,readRelationProof,refusalOf} from '../src/identity-evidence-state.js';
 import * as stateModule from '../src/identity-evidence-state.js';
+import {planUnifiedAdmission} from '../src/film-admission-unified.js';
 import {claimLedgerDecisionSql,claimLedgerReasonSql,readClaimLedgerDecision,readClaimLedgerEligibleProof,readClaimLedgerVeto} from '../src/claim-ledger-veto.js';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-evidence-state-'));
@@ -29,10 +30,10 @@ const fresh=options=>{const file=path.join(root,'f-'+(copies++)+'.sqlite');fs.co
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
 const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
 const FID='film:tmdb:1',U='2026-11-01T00:00:00.000Z';
-function evidence(file,{key,kind='letterboxd_lid',value='AAA1',objectValue='1',polarity,route,method,root:source='root-live',scope=null,supersedes=null,origin='live',order=null}){
+function evidence(file,{key,kind='letterboxd_lid',value='AAA1',objectValue='1',polarity,route,method,root:source='root-live',scope=null,supersedes=null,origin='live',order=null,seq=null}){
  const run=origin==='reconstruction'?"'run-1','record-1'":'NULL,NULL';
- sqlite(file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("
-  +[q(key),q(FID),q(kind),q(value),q('same_work'),q('tmdb_movie'),q(objectValue),q(polarity),q(route),q(method),q(source),q(scope),q(supersedes),origin==='live'?q(U):'NULL',q(origin),run,q('req-'+key),q(U),order==null?'NULL':String(order)].join(',')+")");
+ sqlite(file,"INSERT INTO film_identity_evidence ("+(seq==null?'':'seq,')+"evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("
+  +[...(seq==null?[]:[String(seq)]),q(key),q(FID),q(kind),q(value),q('same_work'),q('tmdb_movie'),q(objectValue),q(polarity),q(route),q(method),q(source),q(scope),q(supersedes),origin==='live'?q(U):'NULL',q(origin),run,q('req-'+key),q(U),order==null?'NULL':String(order)].join(',')+")");
 }
 const key=label=>sha(label);
 const proof=(f,pair={lid:'AAA1',tmdb:'1'})=>readRelationProof(f.env,pair);
@@ -69,7 +70,7 @@ const noPermission=result=>{for(const field of ['eligible','authorized','mint','
  assert.equal(seen.length,1,'one statement for the decision');
  assert.equal(seen.filter(text=>/WITH RECURSIVE/.test(text)).length,1,'one reduction');
  // a malformed answer shape is unavailable, never a default
- for(const row of [null,{reason:null},{eligible:1},{reason:5,eligible:0},{reason:null,eligible:2}]){
+ for(const row of [null,{reason:null},{eligible:1},{reason:5,eligible:0},{reason:null,eligible:2},{reason:null,eligible:null},{reason:null,eligible:''},{reason:null,eligible:false},{reason:null,eligible:true},{reason:null,eligible:'1'},{reason:null,eligible:'0'}]){
   const db={prepare:()=>({bind:()=>({first:async()=>row,all:async()=>({results:row?[row]:[]})})})};
   await expectCode(readClaimLedgerDecision(db,{lid:'AAA1',tmdb:'1'}),'film_person_unavailable');
  }
@@ -166,16 +167,28 @@ const noPermission=result=>{for(const field of ['eligible','authorized','mint','
  }
 }
 
-{ // a non-topological sequence: the withdrawal is recorded BEFORE its target exists in key order (the target's key sorts after), and a later supersession replaces the withdrawal
- const f=fresh();
- const target='f'.repeat(64),w1='0'.repeat(63)+'1',w2='0'.repeat(63)+'2';
- evidence(f.file,{key:target,polarity:'asserts',...OWNER,root:sha('t'),order:1});
- evidence(f.file,{key:w1,polarity:'refutes',...OWNER,root:sha('w1'),scope:target,order:2});
- assert.equal((await proof(f)).state,'unknown','withdrawn');
- evidence(f.file,{key:w2,polarity:'refutes',...OWNER,root:sha('w2'),scope:w1,order:3});
- assert.equal((await proof(f)).state,'eligible','the withdrawal is withdrawn: restored');
- const decision=await readClaimLedgerDecision(f.env.DB,{lid:'AAA1',tmdb:'1'});
- assert.equal(decision.eligible,await readClaimLedgerEligibleProof(f.env.DB,{lid:'AAA1',tmdb:'1'}));
+{ // a REAL out-of-order sequence (the AIR-624 fixture): the schema accepts an explicit `seq`, so a withdrawal can sit BELOW its target in seq; the fast walk and the closure answer alike
+ const build=seqs=>{
+  const f=fresh();
+  const assign=key('fwd'),w1=key('fwd-w1'),w2=key('fwd-w2');
+  evidence(f.file,{key:assign,polarity:'asserts',...OWNER,root:sha('fwd'),order:1,seq:seqs[0]});
+  evidence(f.file,{key:key('fwd-r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('fwd-r'),seq:200});
+  evidence(f.file,{key:w1,polarity:'refutes',...OWNER,root:sha('fwd-w1'),scope:assign,order:2,seq:seqs[1]});
+  if(seqs[2]!=null)evidence(f.file,{key:w2,polarity:'refutes',...OWNER,root:sha('fwd-w2'),scope:w1,order:3,seq:seqs[2]});
+  return f;
+ };
+ const backwards=build([100,50,null]);
+ assert.deepEqual(rows(backwards.file,"SELECT seq FROM film_identity_evidence WHERE evidence_key IN ('"+key('fwd')+"','"+key('fwd-w1')+"') ORDER BY seq").map(row=>row.seq),[50,100],'the withdrawal is stored below its target in seq');
+ const withdrawn=await proof(backwards);
+ assert.equal(withdrawn.state,'unresolved','the assert is withdrawn wherever it sits in seq, so restricts stands');assert.equal(withdrawn.reason,'identity_evidence_restricted');
+ for(const seqs of [[100,50,20],[20,50,100],[50,100,20]]){
+  const f=build(seqs);
+  const s2=await proof(f);
+  assert.equal(s2.state,'eligible','a withdrawn withdrawal restores the proof: '+seqs);
+  const decision=await readClaimLedgerDecision(f.env.DB,{lid:'AAA1',tmdb:'1'});
+  assert.equal(decision.eligible,await readClaimLedgerEligibleProof(f.env.DB,{lid:'AAA1',tmdb:'1'}),'S2 parity '+seqs);
+  assert.equal(decision.veto?.reason??null,(await readClaimLedgerVeto(f.env.DB,{lid:'AAA1',tmdb:'1'}))?.reason??null,'veto parity '+seqs);
+ }
 }
 
 { // supersession: a superseded withdrawal no longer withdraws
@@ -214,6 +227,33 @@ const noPermission=result=>{for(const field of ['eligible','authorized','mint','
  evidence(v.file,{key:key('w'),polarity:'refutes',...OWNER,root:sha('w'),scope:key('p'),order:1});
  const gone=await claims(v);
  assert.equal(gone.state,'incomplete','the only proof withdrawn: the claims stay, the proof is missing, typed');assert.equal(gone.proofInForce,false);
+}
+
+{ // the ORIGINAL race through the canonical-claims reader and the S2 planner (the present/reuse path): ONE ledger statement, so an append between two ledger reads cannot exist
+ const complete=g=>{seedFilm(g.file,'film:o',[['tmdb','1'],['letterboxd','AAA1']],'tmdb:1');admit(g.file,'film:o','1','AAA1');evidence(g.file,{key:key('p'),...PAGE,root:sha('page')});};
+ const seen=[];
+ const g=fresh({onQuery:text=>{seen.push(text);}});
+ complete(g);
+ seen.length=0;
+ const c=await claims(g);
+ assert.equal(c.state,'verified');
+ assert.equal(seen.filter(text=>/WITH RECURSIVE/.test(text)).length,1,'readClaimState: one ledger reduction in total');
+ seen.length=0;
+ const plan=await planUnifiedAdmission(g.env,{tmdb:'1',lid:'AAA1'});
+ assert.equal(plan.outcome,'present');assert.equal(plan.proved,true);
+ assert.equal(seen.filter(text=>/WITH RECURSIVE/.test(text)).length,1,'S2 planner: one ledger reduction in total');
+ // a refutation appended immediately AFTER the ledger statement ran cannot leave the answer half-refuted: the planner answers from the one snapshot (`present`), and the NEXT read sees the refutation
+ let ran=false,appended=false;
+ const h=fresh({onQuery:async text=>{if(appended)return;if(ran){appended=true;evidence(h.file,{key:key('late'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha('o')});return;}if(/WITH RECURSIVE/.test(text))ran=true;}});
+ complete(h);
+ const before=await planUnifiedAdmission(h.env,{tmdb:'1',lid:'AAA1'});
+ assert.equal(before.outcome,'present','the answer is one coherent snapshot');
+ if(!appended)evidence(h.file,{key:key('late'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha('o')});
+ const after=await planUnifiedAdmission(h.env,{tmdb:'1',lid:'AAA1'});
+ assert.equal(after.outcome,'conflict');assert.equal(after.reason,'ledger_refuted');
+ assert.equal((await claims(h)).state,'conflict');
+ // the same through the commit's shortcut input: an advisory read, the commit batch re-asserts inside the fenced write (S2 tests prove the assertions)
+ assert.match(fs.readFileSync('src/film-admission-unified.js','utf8'),/ADVISORY read, not a[\s/]+concurrency fence/);
 }
 
 { // conflicts of OWNERS are S2's own checks, read as typed states: two owners, an untrusted holder, a retired movie id, a second trusted value, a veto refutation
