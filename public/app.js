@@ -3133,7 +3133,10 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
  else if(event.type==='discovery'&&event.kind==='resumed'){
   // ADR 0239: the start of a work episode. Fixed text only; the remaining count is shown only when it is a strict non-negative integer, otherwise the row is omitted.
   const left=Number.isInteger(event.remaining)&&event.remaining>=0?event.remaining.toLocaleString('ru'):null;
-  body=`<p>Discovery начал поиск новых фильмов</p><p class="event-note">Появились новые задачи для обработки.</p>${left!==null?`<dl><div><dt>Осталось в очереди</dt><dd>${left}</dd></div></dl>`:''}`;
+  // A start record without `status=running` confirms no start: a neutral, truthful card.
+  body=event.status==='running'
+   ?`<p>Discovery начал поиск новых фильмов</p><p class="event-note">Появились новые задачи для обработки.</p>${left!==null?`<dl><div><dt>Осталось в очереди</dt><dd>${left}</dd></div></dl>`:''}`
+   :'<p>Событие Discovery</p><p class="event-note">Начало работы не подтверждено.</p>';
  }
  else if(event.type==='discovery'&&event.kind==='report_failed'){
   // ADR 0118: the REPORT of an hour could not be completed. No counters and no queue facts are drawn (none were read), and Discovery is named only when the
@@ -3241,7 +3244,7 @@ function eventToastDetail(event){
   case 'discovery':{
    const num=v=>v.toLocaleString('ru'),state={failed:'Discovery остановлен после повторных ошибок',stalled:'Discovery остановлен: восстановление просрочено',interrupted:'Discovery прерван и сам не продолжится',waiting:'Discovery ждёт повтора',blocked:'Discovery не запустился: временный отказ'}[event.status],pause=event.reason==='epg_priority'?'приостановлен на время обновления программы':'';
    if(event.kind==='report_failed')return [pause||'отчёт за час не удалось сформировать',state||'',event.fault==='queue_unreadable'?'очередь не прочитана':''].filter(Boolean).join(' · ');
-   if(event.kind==='resumed')return event.status==='running'?['Появились новые задачи для обработки',int(event.remaining)?`в очереди ${num(event.remaining)}`:''].filter(Boolean).join(' · '):'';
+   if(event.kind==='resumed')return event.status==='running'?['Появились новые задачи для обработки',int(event.remaining)?`в очереди ${num(event.remaining)}`:''].filter(Boolean).join(' · '):'начало работы не подтверждено';
    if(event.kind!=='hour')return '';
    if(event.incomplete===true||!int(event.checked)||!int(event.added))return 'отчёт за час неполный';
    const empty=event.queueEmpty===true,work=event.checked>0||event.added>0,left=int(event.remaining)&&event.remaining>0?event.remaining:0;
