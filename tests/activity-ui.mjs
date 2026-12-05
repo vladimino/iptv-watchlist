@@ -22,6 +22,11 @@ assert.match(vm.runInContext('eventHTML(partial,older)',context),/Пакет п�
  html=card({...hour,added:0});assert.match(html,/Новых фильмов не найдено/);assert.match(html,/<dt>Новых фильмов<\/dt><dd>0<\/dd>/,'a proven zero is shown');
  html=card({...hour,added:0,checked:0,chunks:0});assert.match(html,/Discovery запущен, полезного прогресса за час нет/);assert.doesNotMatch(html,/Discovery работает/,'zero work is never shown as working');
  html=card({...hour,added:0,checked:0,chunks:0,status:'empty',queueEmpty:true,remaining:0});assert.match(html,/Очередь Discovery пуста/);assert.match(html,/<dd>пуста<\/dd>/);
+ // AIR-773 (ADR 0237): a report that follows a proven-empty one and shows work says so, once; a stored `resumed` that is not exactly `true` says nothing, and nothing else reaches the page.
+ html=card({...hour,resumed:true});assert.match(html,/Discovery возобновил работу после пустой очереди/);assert.match(html,/Найдено новых фильмов: 3/);
+ html=card({...hour,added:0,checked:0,chunks:0,status:'running',resumed:true});assert.match(html,/Discovery возобновил работу после пустой очереди/);assert.match(html,/полезного прогресса за час нет/);
+ for(const junk of [false,'true',1,null,'<b>x</b>'])assert.doesNotMatch(card({...hour,resumed:junk}),/возобновил работу/);
+ assert.doesNotMatch(card(hour),/возобновил работу/,'an ordinary report does not claim a resumption');
  html=card({...hour,added:0,checked:0,status:'idle',remaining:4});assert.match(html,/запуска не требовалось/);assert.doesNotMatch(html,/Очередь Discovery пуста/);
  html=card({...hour,status:'interrupted',reason:'interrupted',added:13,checked:254,tmdbCalls:352,remaining:null,queueEmpty:false});assert.match(html,/Discovery прерван и сам не продолжится/);assert.match(html,/event-status-interrupted/);assert.match(html,/<dt>Новых фильмов<\/dt><dd>13<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>неизвестно<\/dd>/);assert.doesNotMatch(html,/запуска не требовалось|Очередь Discovery пуста/);
  html=card({...hour,status:'interrupted',reason:'interrupted',added:0,checked:0,tmdbCalls:0,remaining:null,queueEmpty:false});assert.match(html,/Discovery прерван и сам не продолжится/);assert.match(html,/<dt>Новых фильмов<\/dt><dd>0<\/dd>/);assert.doesNotMatch(html,/запуска не требовалось/);

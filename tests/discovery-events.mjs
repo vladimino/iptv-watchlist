@@ -1185,5 +1185,190 @@ resetAll();
  armWorkflowAdmission();
 }
 
+// 20. AIR-773 (ADR 0237): the report is about a CHANGE of state, not a heartbeat of an unchanged idle. A proven-empty hour that follows a published proven-empty report, with
+// no chunk and no counter to attribute, writes nothing (no event, no record write). Work that appears is reported when it is seen and then hourly until it drains; the drain
+// is one final empty report carrying the deltas; then silence again. Unknown, failed, stalled, blocked, waiting and report_failed are never suppressed.
+{
+ const hourIso=n=>new Date(BASE+n*HOUR).toISOString();
+ const settleEmpty=(generation=GENERATION)=>{
+  set('epg/discovery-workflow.json',{...(workflowRecord()||{schemaVersion:1,series:0,instanceId:INSTANCE,updatedAt:iso,waitingUntil:null,recovery:null}),programmeRunId:generation,phase:'stopped',reason:'complete'});
+  set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:generation,hopId:'hop-c',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,checked:0,error:null,at:iso});
+  set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:generation});
+ };
+ const fresh=()=>{resetAll();seed({stage:'complete',remaining:0,reason:null,count:3});settleEmpty();};
+ const stoppedOf=generation=>({started:false,reason:'stopped',programmeRunId:generation});
+ const work=(tag,delta,generation=GENERATION)=>call('settleWorkflowIfOwner')(env,workflowRecord().instanceId,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:delta.checked,added:delta.added,reused:0,screenedOut:0,touched:0,tmdbCalls:delta.tmdbCalls||1,remaining:delta.remaining??0,cheapRemaining:0,error:null},workflowRecord().instanceId+':'+tag,generation)}));
+ const running=generation=>({started:false,reason:'in_progress',programmeRunId:generation});
+
+ // (a) A fresh install: no earlier known state, so ONE confirmation of emptiness; every later proven-empty hour is silent and writes nothing at all.
+ fresh();
+ {
+  const first=await closed(stoppedOf(GENERATION),0);
+  assert.equal(first.closed,true);assert.deepEqual(reports().map(event=>[event.status,event.queueEmpty,event.resumed]),[['empty',true,undefined]],'the initial state is confirmed once');
+  assert.equal(workflowRecord().report.lastStatus,'empty');
+  const recordBefore=JSON.stringify(workflowRecord()),putsBefore=puts.length,etagBefore=etags.get('epg/discovery-workflow.json');
+  for(let n=1;n<=8;n++){const quiet=await closed(stoppedOf(GENERATION),n);assert.equal(quiet.closed,false);assert.equal(quiet.reason,'idle_unchanged',`hour ${n}`);}
+  assert.equal(reports().length,1,'eight quiet hours publish nothing');assert.equal(puts.length,putsBefore,'no event write and no record write for a quiet hour');
+  assert.equal(JSON.stringify(workflowRecord()),recordBefore,'the accumulator, outbox and lastClosedHour are untouched');assert.equal(etags.get('epg/discovery-workflow.json'),etagBefore);
+  // replays and duplicates of a quiet hour and of the published hour add nothing either
+  assert.equal((await closed(stoppedOf(GENERATION),0)).reason,'already_closed');assert.equal(puts.length,putsBefore);
+  assert.equal((await closed(stoppedOf(GENERATION),5)).reason,'idle_unchanged');assert.equal(puts.length,putsBefore);
+  // concurrent firings of quiet hours write nothing
+  const both=await Promise.all([closed(stoppedOf(GENERATION),9),closed(stoppedOf(GENERATION),9),closed(stoppedOf(GENERATION),10)]);
+  assert.deepEqual(both.map(item=>item.reason),['idle_unchanged','idle_unchanged','idle_unchanged']);assert.equal(puts.length,putsBefore);assert.equal(reports().length,1);
+  assert.equal(warnings.some(entry=>entry.event==='discovery_hour_close_failed'),false,'a quiet hour is not a failure');
+ }
+
+ // (b) The story of the card: empty in the evening, silence, work appears (a saved chunk), hourly reports while there is work, one final empty with the deltas, silence again.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);await closed(stoppedOf(GENERATION),1);await closed(stoppedOf(GENERATION),2);
+  assert.equal(reports().length,1);
+  // work appears after hour 2 was closed quietly: its chunk is committed, the chain is running at hour 3
+  await work('a',{checked:10,added:2,remaining:14});
+  set('epg/discovery-status.json',{schemaVersion:2,stage:'partial',programmeRunId:GENERATION,hopId:'hop-p',remaining:14,cheapRemaining:0,deferred:0,waitingRetry:0,checked:10,error:null,at:iso});
+  set('epg/resolver-continuation.json',{stage:'paused',reason:null,at:iso,hopId:'hop-p',remainingChunks:2,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
+  await closed(running(GENERATION),3);
+  const resumed=reports().find(event=>event.at===hourIso(3));
+  assert.ok(resumed,'the resumption is reported at the first firing that sees the work, not later');
+  assert.equal(resumed.status,'running');assert.equal(resumed.resumed,true);assert.equal(resumed.added,2);assert.equal(resumed.chunks,1);assert.equal(resumed.from,hourIso(0),'it reaches back to the last PUBLISHED report over the silent hours');
+  // hourly reports while the work lasts, even when an hour brings nothing new
+  await closed(running(GENERATION),4);
+  await work('b',{checked:10,added:0,remaining:6});await closed(running(GENERATION),5);
+  await closed(running(GENERATION),6);
+  const active=[3,4,5,6].map(n=>reports().find(event=>event.at===hourIso(n)));
+  assert.deepEqual(active.map(event=>event?.status),['running','running','running','running'],'one report per hour while there is work');
+  assert.deepEqual(active.map(event=>event.resumed),[true,undefined,undefined,undefined],'only the first one says it is a resumption');
+  assert.deepEqual(active.map(event=>event.added),[2,0,0,0]);assert.deepEqual(active.map(event=>event.checked),[10,0,10,0]);
+  // the drain: the last chunk lands, the queue is proven empty, ONE final report carries the deltas
+  await work('c',{checked:4,added:1,remaining:0});settleEmpty();
+  const final=await closed(stoppedOf(GENERATION),7);assert.equal(final.closed,true);
+  const last=reports().find(event=>event.at===hourIso(7));
+  assert.deepEqual([last.status,last.queueEmpty,last.added,last.checked,last.chunks,last.resumed],['empty',true,1,4,1,undefined],'one final empty with the accumulated deltas');
+  const publishedBefore=reports().length,putsBefore=puts.length;
+  for(let n=8;n<=12;n++)assert.equal((await closed(stoppedOf(GENERATION),n)).reason,'idle_unchanged');
+  assert.equal(reports().length,publishedBefore);assert.equal(puts.length,putsBefore,'silence again after the drain');
+  assert.equal(sumOf(reports(),'added'),3,'no delta is lost or counted twice across the whole story');assert.equal(sumOf(reports(),'checked'),24);
+  assert.deepEqual(outbox(),[]);
+ }
+
+ // (c) Work that appears and ends between two firings: the start and the finish are not lost, the deltas arrive once, in one report that says it is a resumption.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);await closed(stoppedOf(GENERATION),1);
+  await work('x',{checked:7,added:4,remaining:3});await work('y',{checked:3,added:1,remaining:0});settleEmpty();
+  await closed(stoppedOf(GENERATION),2);
+  const event=reports().find(event=>event.at===hourIso(2));
+  assert.deepEqual([event.status,event.queueEmpty,event.added,event.checked,event.chunks,event.resumed],['empty',true,5,10,2,true],'work and drain inside one hour: not silent, the deltas are in one report');
+  assert.equal(reports().length,2);assert.equal((await closed(stoppedOf(GENERATION),3)).reason,'idle_unchanged');
+ }
+
+ // (d) A new generation by itself is not work: a proven-empty hour of a new generation with nothing to attribute stays silent; with work it is reported.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  const carried=workflowRecord().report;
+  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:OTHER,series:0,instanceId:'discovery_other_0',phase:'stopped',reason:'complete',updatedAt:iso,waitingUntil:null,recovery:null,report:carried});
+  set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:OTHER,hopId:'hop-o',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,checked:0,error:null,at:iso});
+  set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-o',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:OTHER});
+  armWorkflowAdmission(OTHER);
+  const quiet=await closed(stoppedOf(OTHER),1);assert.equal(quiet.reason,'idle_unchanged');assert.equal(reports().length,1,'a new generation with nothing to do does not repeat the empty report');
+  await call('settleWorkflowIfOwner')(env,'discovery_other_0',record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:2,added:1,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:0,cheapRemaining:0,error:null},'discovery_other_0:1',OTHER)}));
+  await closed(stoppedOf(OTHER),2);
+  const event=reports().find(item=>item.at===hourIso(2));assert.deepEqual([event.status,event.added,event.resumed,event.generation],['empty',1,true,OTHER.replace(/-/g,'').slice(0,8)],'a new generation that did work is reported');
+  armWorkflowAdmission();
+ }
+
+ // (e) A change of state back to empty is reported again: only the SAME published state is repeated silently.
+ for(const [label,outcome,status] of [['failed',{started:false,reason:'recovery_exhausted'},'failed'],['waiting',{started:false,reason:'recovery_waiting'},'waiting'],['blocked by the EPG pause',{started:false,reason:'epg_priority'},'blocked'],['blocked by a refusal',{started:false,reason:'authority_held'},'blocked'],['started',{started:true,reason:'started'},'running'],['in progress',{started:false,reason:'in_progress'},'running']]){
+  fresh();set('epg/discovery-workflow.json',{...workflowRecord(),programmeRunId:GENERATION});
+  await closed(stoppedOf(GENERATION),0);
+  const shown=await closed({...outcome,programmeRunId:GENERATION},1);assert.equal(shown.closed,true,label);
+  const event=reports().find(item=>item.at===hourIso(1));assert.ok(event,label+' is never suppressed');assert.equal(event.status,status,label);
+  assert.equal(workflowRecord().report.lastStatus,status,label);
+  if(status!=='running'||outcome.reason==='started')await closed(stoppedOf(GENERATION),2);
+  else await closed(stoppedOf(GENERATION),2);
+  assert.equal(reports().some(item=>item.at===hourIso(2)&&item.status==='empty'),true,label+': the return to empty is reported once');
+  assert.equal((await closed(stoppedOf(GENERATION),3)).reason,'idle_unchanged',label);
+ }
+ // an unreadable or unproven queue is not empty and is never suppressed, however many hours repeat it
+ for(const [label,mutate] of [['no status',()=>records.delete('epg/discovery-status.json')],['remaining unknown',()=>set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:GENERATION,hopId:'hop-c',remaining:null,cheapRemaining:0,deferred:0,waitingRetry:0,error:null,at:iso})],['a live writer',()=>set('epg/resolver-lease.json',{id:'hop-live',expiresAt:Date.now()+60000})]]){
+  fresh();await closed(stoppedOf(GENERATION),0);mutate();
+  await closed(stoppedOf(GENERATION),1);await closed(stoppedOf(GENERATION),2);
+  const unproven=reports().filter(event=>event.at!==hourIso(0));
+  assert.equal(unproven.length,2,label+': an unproven queue is reported every hour');assert.equal(unproven.every(event=>event.queueEmpty===false&&event.status==='idle'),true,label);
+ }
+ // an unreadable queue (a thrown read) is said, never hidden
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  const realGet=bucket.get;bucket.get=async key=>{if(key==='epg/resolver-continuation.json')throw new Error('unreadable');return realGet(key);};
+  await closed(stoppedOf(GENERATION),1);bucket.get=realGet;
+  const event=reports().find(item=>item.at===hourIso(1));assert.ok(event,'an unreadable queue is reported');assert.equal(event.queueUnreadable,true);assert.equal(event.queueEmpty,false);
+ }
+
+ // (f) A report_failed hour is never suppressed and does not disturb the quiet state: the notice carries no state of its own.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  const filler=Array.from({length:64},(_,index)=>({id:'discovery-hour-filler'+index+'-20261111T00',type:'discovery',kind:'hour',at:hourIso(0),status:'running'}));
+  set('epg/discovery-workflow.json',{...workflowRecord(),outbox:filler});
+  const refused=await closed(stoppedOf(GENERATION),1);assert.equal(refused.reason,'outbox_full');
+  assert.equal(notices().some(event=>event.at===hourIso(1)&&event.reason==='outbox_full'),true,'an outbox at its limit still says so, even for a quiet hour');
+  set('epg/discovery-workflow.json',{...workflowRecord(),outbox:[]});
+  assert.equal(workflowRecord().report.lastStatus,'empty','the notice left the state alone');
+  assert.equal((await closed(stoppedOf(GENERATION),2)).reason,'idle_unchanged');
+ }
+
+ // (g) Crash and delivery retry: the published empty is durable in the outbox together with its state; a put that failed is delivered by the next firing, which is itself silent.
+ fresh();
+ {
+  failEventPuts=true;
+  const first=await closed(stoppedOf(GENERATION),0);assert.equal(first.closed,true);failEventPuts=false;
+  assert.equal(outbox().length,1,'the report is durable in the outbox');assert.equal(workflowRecord().report.lastStatus,'empty','and so is the state it set, in the same write');
+  assert.equal(reports().length,0);
+  const quiet=await closed(stoppedOf(GENERATION),1);assert.equal(quiet.reason,'idle_unchanged');
+  assert.deepEqual(outbox(),[],'a silent firing still delivers what was pending');assert.equal(reports().length,1,'exactly one empty event, once');
+  assert.equal(reports()[0].at,hourIso(0));
+ }
+
+ // (h) Rollback and legacy compatibility: a record written before this change has no state, so the first proven-empty hour is confirmed once; a junk state is the same as none.
+ fresh();
+ {
+  set('epg/discovery-workflow.json',{...workflowRecord(),report:{since:hourIso(0),chunks:0,remaining:null,cheapRemaining:null,error:null,queueGeneration:null,seen:[],lastClosedHour:call('discoveryHourStamp')(BASE),checked:0,added:0,reused:0,screenedOut:0,touched:0,tmdbCalls:0}});
+  await closed(stoppedOf(GENERATION),1);assert.equal(reports().length,1,'no stored state: the emptiness is confirmed once');assert.equal(workflowRecord().report.lastStatus,'empty');
+  await closed(stoppedOf(GENERATION),2);assert.equal(reports().length,1);
+  set('epg/discovery-workflow.json',{...workflowRecord(),report:{...workflowRecord().report,lastStatus:'bogus'}});
+  assert.equal(call('normalizeDiscoveryReport')(workflowRecord().report).lastStatus,null,'an unknown state is never read as empty');
+  await closed(stoppedOf(GENERATION),3);assert.equal(reports().length,2,'a junk state is the same as none');
+  // an older Worker rewrites the accumulator without the field: the next firing of this code confirms once more, never silently loses a report
+  const {lastStatus,...stripped}=workflowRecord().report;void lastStatus;
+  set('epg/discovery-workflow.json',{...workflowRecord(),report:stripped});
+  await closed(stoppedOf(GENERATION),4);assert.equal(reports().length,3);assert.equal(workflowRecord().report.lastStatus,'empty');
+  // stored events and their fields are unchanged: nothing is added to an event except `resumed`, and only on a resumption
+  assert.equal(reports().every(event=>!('resumed' in event)),true);
+ }
+ fresh();
+ {
+  // the provisional empty path (a window that outlasts the firing) is unchanged for a hour that has to be reported
+  const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000,state:'held'};throw error;};
+  const realWrite=context.DiscoveryAuthority.writeWorkflow;context.DiscoveryAuthority.writeWorkflow=windowBusy;
+  const prov=await call('closeHourlyDiscoveryReport')(env,stoppedOf(GENERATION),{...cron(0),wait:async()=>{}});
+  context.DiscoveryAuthority.writeWorkflow=realWrite;
+  assert.equal(prov.provisional,true);assert.equal(reports()[0].provisional,true);assert.equal(workflowRecord().report?.lastStatus??null,null,'a provisional event writes no state');
+ }
+ // a quiet hour inside a held projector window writes no notice: nothing is attempted
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000,state:'held'};throw error;};
+  const realWrite=context.DiscoveryAuthority.writeWorkflow;context.DiscoveryAuthority.writeWorkflow=windowBusy;
+  const quiet=await call('closeHourlyDiscoveryReport')(env,stoppedOf(GENERATION),{...cron(1),wait:async()=>{throw new Error('must not wait');}});
+  context.DiscoveryAuthority.writeWorkflow=realWrite;
+  assert.equal(quiet.reason,'idle_unchanged');assert.equal(notices().length,0);assert.equal(reports().length,1);
+ }
+ armWorkflowAdmission();
+}
+
 bucket.put=realPut;
-console.log('Discovery events: hourly reports with deltas across rollovers, duplicate/late/missed crons, every state, strict empty queue, replay-safe counts, checkpoint race, outbox recovery and cap, unknown never shown as 0, DST hours, generation handoff and legacy delivery passed');
+console.log('Discovery events: hourly reports with deltas across rollovers, duplicate/late/missed crons, every state, strict empty queue, replay-safe counts, checkpoint race, outbox recovery and cap, unknown never shown as 0, DST hours, generation handoff, legacy delivery and the quiet-idle suppression of ADR 0237 passed');
