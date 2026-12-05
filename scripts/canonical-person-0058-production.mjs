@@ -17,6 +17,9 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter,D1Error} from './d1-backfill.mjs';
 import {createPublishedBinding,migrationStatements,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {PERSON_OBJECTS} from '../src/canonical-person-store.js';
+// The strict read transport of the identity writer operator: every read must be exactly ONE successful statement result carrying the rows array (a malformed HTTP 200 is an error, never an empty table) and a
+// read that states a written row is refused. `exactBinding` calls `adapter.allStrict` on the UNDERLYING adapter because the write tracker drops the `exact` option.
+import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const MIGRATION_PATH=path.join(ROOT,'migrations/0058_canonical_person.sql');
@@ -51,15 +54,22 @@ export function migrationSql(bytes=migrationBytes()){
  return statements;
 }
 
-const rowsOf=async(binding,sql)=>(await binding.prepare(sql).bind().all()).results;
-const num=value=>Number(value);
+const rowsOf=async(binding,sql)=>{
+ const rows=(await binding.prepare(sql).bind().all()).results;
+ if(!Array.isArray(rows))throw new OperatorStop('unknown_state',3);
+ return rows;
+};
+// A count, version or generation is validated BEFORE any coercion: null, undefined, a string or a negative number is an unreadable state, never zero (the zero-shadow proof depends on it).
+const num=value=>{if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)throw new OperatorStop('unknown_state',3);return value;};
+// A singleton read: no row is null, two rows are an error, never "row 0".
+const singleton=async(binding,sql)=>{const rows=await rowsOf(binding,sql);if(rows.length>1)throw new OperatorStop('not_singleton',3);return rows[0]??null;};
 export async function readState(binding){
  try{
   const contract=(await rowsOf(binding,'SELECT id, version FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version)}));
   const master=await rowsOf(binding,"SELECT type, name FROM sqlite_master WHERE type IN ('table','index','trigger')");
   const names=type=>new Set(master.filter(row=>row.type===type).map(row=>row.name));
   const tables=names('table'),indexes=names('index'),triggers=names('trigger');
-  const one=async sql=>(await rowsOf(binding,sql))[0]??null;
+  const one=sql=>singleton(binding,sql);
   const state={
    contract,schemaVersion:contract.length===1&&contract[0].id===1?contract[0].version:null,
    tables:PERSON_OBJECTS.tables.filter(name=>tables.has(name)).length,indexes:PERSON_OBJECTS.indexes.filter(name=>indexes.has(name)).length,triggers:PERSON_OBJECTS.triggers.filter(name=>triggers.has(name)).length,
@@ -67,11 +77,11 @@ export async function readState(binding){
   };
   if(tables.has('film_person_authority')){const row=await one('SELECT mode, cutover, generation FROM film_person_authority WHERE id=1');state.filmPersonMarker=row?{mode:row.mode,cutover:row.cutover??null,generation:num(row.generation)}:null;}
   if(tables.has('canonical_person_authority')){const row=await one('SELECT mode, claims, generation FROM canonical_person_authority WHERE id=1');state.personAuthority=row?{mode:row.mode,claims:row.claims,generation:num(row.generation)}:null;}
-  if(tables.has('canonical_person_cas'))state.fence=num((await one('SELECT COUNT(*) AS n FROM canonical_person_cas WHERE id=1')).n);
-  if(DATA_TABLES.every(name=>tables.has(name)))state.shadowRows=num((await one('SELECT '+DATA_TABLES.map(name=>'(SELECT COUNT(*) FROM '+name+')').join(' + ')+' AS n')).n);
+  if(tables.has('canonical_person_cas'))state.fence=num((await one('SELECT COUNT(*) AS n FROM canonical_person_cas WHERE id=1'))?.n);
+  if(DATA_TABLES.every(name=>tables.has(name)))state.shadowRows=num((await one('SELECT '+DATA_TABLES.map(name=>'(SELECT COUNT(*) FROM '+name+')').join(' + ')+' AS n'))?.n);
   if(LEGACY_TABLES.every(name=>tables.has(name))){
    const row=await one('SELECT '+LEGACY_TABLES.map(name=>'(SELECT COUNT(*) FROM '+name+') AS '+name).join(', '));
-   state.legacy=Object.fromEntries(LEGACY_TABLES.map(name=>[name,num(row[name])]));
+   state.legacy=Object.fromEntries(LEGACY_TABLES.map(name=>[name,num(row?.[name])]));
   }
   return state;
  }catch(error){
@@ -121,7 +131,8 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},byte
  if(command==='status')return {operation:'status',writes:false,writeState:'none',migrationSha256:digest,statements:approved(bytes)?migrationSql(bytes).length:null,approvedGitBlob:APPROVED_GIT_BLOB,approvedSha256Match:approved(bytes),decision,...view(before)};
  if(params.migrationSha256!==digest)throw new OperatorStop('migration_sha256_mismatch',3);
  if(decision!=='apply')throw new OperatorStop(decision,3);
- await write(binding,migrationSql(bytes).map(sql=>binding.prepare(sql).bind()),ctx);
+ // The statements are sent as the PRE-RENDERED texts of the unchanged file, never through `bind()`: three CHECK constraints hold the GLOB wildcard `?` (`'person:?*'`), which `renderSql` would read as a missing parameter.
+ await write(binding,migrationSql(bytes).map(text=>({text})),ctx);
  let after,shape;
  try{after=await readState(binding);shape=await readShape(binding);}
  catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{reason:'readback_unreadable'});}
@@ -174,10 +185,10 @@ export async function runCanonicalPerson0058Production({argv=process.argv,env=pr
    target=productionTarget(env);
    if(target.accountId!==PRODUCTION_ACCOUNT_ID)throw new OperatorStop('account_mismatch',3);
    // retries:0 — no request of this operator is ever repeated automatically (a write never is anyway).
-   const adapter=trackProductionWrites(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl,retries:0}),{writeState:'none'});
+   const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0});
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
-   binding=createPublishedBinding(adapter);
+   binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
    if(parsed.command==='apply')ctx.bookmark=await readBookmark(target,fetchImpl);
   }
   const result=await execute(parsed.command,{binding,ctx,params:parsed.params});

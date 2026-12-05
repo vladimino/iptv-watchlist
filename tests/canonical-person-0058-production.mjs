@@ -7,11 +7,14 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {D1Error} from '../scripts/d1-backfill.mjs';
 import * as Op from '../scripts/canonical-person-0058-production.mjs';
+import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 
 const sha=Op.migrationSha256();
 assert.equal(sha,createHash('sha256').update(fs.readFileSync('migrations/0058_canonical_person.sql')).digest('hex'),'the pin is the SHA-256 of the exact bytes');
 assert.equal(Op.approved(),true,'the file on disk is the approved file (SHA-256 and Git blob)');
 assert.equal(Op.approved(Buffer.concat([Op.migrationBytes(),Buffer.from('\n')])),false,'one extra byte is not the approved file');
+{const marked=Op.migrationSql().filter(text=>text.includes('?'));assert.equal(marked.length,2,'two statements');assert.equal(marked.join('').split('?').length-1,3,'hold three GLOB wildcards ?, so the statements must go out pre-rendered and never through bind()');}
 assert.equal(Op.migrationSql().length,66,'guard, ten tables, nine indexes, 43 triggers, marker, fence, version update');
 const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason));return error;}assert.fail('expected '+reason);};
 const tracker=()=>{const states=[];return {states,track:state=>states.push(state)};};
@@ -103,5 +106,89 @@ for(const [label,prepare,reason] of [
  const ctx=tracker();
  const error=await stop(Op.execute('apply',{binding:tampering,ctx,params:{migrationSha256:sha}}),'write_uncertain');
  assert.ok(error.details.problems.includes('legacy_changed'));assert.equal(ctx.states.at(-1),'unknown');
+}
+
+// ---- the REAL production composition: mocked D1 REST over sqlite, strict reads (AIR-760 review P1) ----
+// A malformed HTTP 200 (no result rows array, two statement results, a null count) must never become an empty table or a zero. Before the batch it fails closed with nothing sent;
+// after the batch an unreadable readback is write_uncertain with `retry:false`, never a committed exit 0.
+const ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE',NODE_USE_ENV_PROXY:''};
+const rest=(file,{envelope=null,tamper=null}={})=>{
+ const calls=[],state={batched:false};
+ const lite=(input,json)=>sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
+ const answer=(body,code=200)=>({ok:code>=200&&code<300,status:code,json:async()=>body});
+ const fetchImpl=async(url,init)=>{
+  calls.push({url:String(url),method:init.method,body:init.body});
+  if(String(url).endsWith('/time_travel/bookmark'))return answer({success:true,result:{bookmark:'bookmark-'+calls.length}});
+  if(init.method==='GET')return answer({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
+  const body=JSON.parse(init.body);
+  if(body.batch){
+   const result=lite('BEGIN;\n'+body.batch.map(item=>item.sql).join('\n')+'\nCOMMIT;');
+   if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+   state.batched=true;
+   return answer({success:true,result:body.batch.map(()=>({success:true,results:[],meta:{rows_written:1}}))});
+  }
+  const text=String(body.sql);
+  const raw=envelope&&envelope(text,state);
+  if(raw)return answer(raw);
+  const result=lite(text,true);
+  if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+  const out=String(result.stdout).trim();
+  let list=out?JSON.parse(out):[];
+  if(tamper)list=tamper(text,list,state)||list;
+  return answer({success:true,result:[{success:true,results:list,meta:{rows_written:0}}]});
+ };
+ return {fetchImpl,calls,state};
+};
+const APPLY=A('--target','iptv','--apply','--confirm','apply','--migration-sha256',sha);
+const production=async(argv,file,options)=>{const mock=rest(file,options);const out=await Op.runCanonicalPerson0058Production({argv,env:ENV,fetchImpl:mock.fetchImpl});return {...out,calls:mock.calls,state:mock.state};};
+const batches=calls=>calls.filter(call=>call.body&&JSON.parse(call.body).batch).length;
+const fkCheck=text=>/foreign_key_check/i.test(text);
+// the happy path through the real wrapper: status, then apply with every read exact
+{
+ const {file}=world(57);
+ const status=await production(A('--target','iptv','--status'),file);
+ assert.equal(status.exit,0);assert.equal(status.result.decision,'apply');assert.equal(status.result.writes,false);assert.equal(batches(status.calls),0);
+ const out=await production(APPLY,file);
+ assert.equal(out.exit,0,JSON.stringify(out.result));assert.equal(out.result.writeState,'committed');assert.equal(batches(out.calls),1);assert.equal(version(file),58);
+}
+// before the batch: malformed reads fail closed and send nothing
+for(const [label,envelope] of [
+ ['no result array',text=>/FROM schema_contract/.test(text)?{success:true,result:[{success:true,meta:{rows_written:0}}]}:null],
+ ['no result at all',text=>/FROM schema_contract/.test(text)?{success:true}:null],
+ ['two statement results',text=>/FROM schema_contract/.test(text)?{success:true,result:[{success:true,results:[],meta:{rows_written:0}},{success:true,results:[],meta:{rows_written:0}}]}:null],
+ ['an unsuccessful statement result',text=>/FROM schema_contract/.test(text)?{success:true,result:[{success:false,results:[],meta:{rows_written:0}}]}:null],
+]){
+ const {file}=world(57);
+ const out=await production(APPLY,file,{envelope});
+ assert.equal(out.exit,3,label);assert.equal(out.result.writeState,'none',label);assert.equal(out.result.writes,false,label);assert.equal(batches(out.calls),0,label+' sent no batch');assert.equal(version(file),57,label);
+}
+// a null zero-shadow or legacy count before the batch is unreadable, not zero
+{
+ const {file}=world(57);
+ const out=await production(APPLY,file,{tamper:text=>/FROM person\b/.test(text)&&/AS person/.test(text)?[{person:null,person_external_id:0,person_alias:0,film_person_credit:0}]:null});
+ assert.equal(out.result.reason,'unknown_state');assert.equal(out.result.writeState,'none');assert.equal(batches(out.calls),0);assert.equal(version(file),57);
+}
+// after the batch: a malformed PRAGMA foreign_key_check answer must not become success
+for(const [label,envelope] of [
+ ['PRAGMA answer without a result array',(text,state)=>state.batched&&fkCheck(text)?{success:true,result:[{success:true,meta:{rows_written:0}}]}:null],
+ ['PRAGMA answer with no result',(text,state)=>state.batched&&fkCheck(text)?{success:true}:null],
+ ['the post-batch state read without a result array',(text,state)=>state.batched&&/FROM schema_contract/.test(text)?{success:true,result:[{success:true,meta:{rows_written:0}}]}:null],
+]){
+ const {file}=world(57);
+ const out=await production(APPLY,file,{envelope});
+ assert.equal(out.exit,3,label);assert.equal(out.result.reason,'write_uncertain',label);assert.equal(out.result.writeState,'unknown',label);assert.equal(out.result.writes,null,label);assert.equal(out.result.retry,false,label);
+ assert.equal(batches(out.calls),1,label+': exactly one batch, never repeated');
+}
+// after the batch: a null shadow-row count is not a zero
+{
+ const {file}=world(57);
+ const out=await production(APPLY,file,{tamper:(text,list,state)=>state.batched&&/FROM person_record\b/.test(text)?[{n:null}]:null});
+ assert.equal(out.exit,3);assert.equal(out.result.reason,'write_uncertain');assert.equal(out.result.writeState,'unknown');assert.equal(batches(out.calls),1);
+}
+// a read that states a written row is refused (accountedFetch), before the batch
+{
+ const {file}=world(57);
+ const out=await production(APPLY,file,{envelope:text=>/FROM schema_contract/.test(text)?{success:true,result:[{success:true,results:[{id:1,version:57}],meta:{rows_written:1}}]}:null});
+ assert.equal(out.exit>0,true);assert.equal(out.result.writeState,'none');assert.equal(batches(out.calls),0);
 }
 console.log('canonical-person-0058-production ok');
