@@ -1,11 +1,11 @@
 # ADR 0242: A native Person key is the identity of a source record; bridge evidence only proposes links, and a wrong link is corrected by detaching its records
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-05 (revised after the independent review of the same day)
-**Decision date:** not decided. The Product Owner confirmed the *principle* in chat on the card ("именно", 2026-12-05); that is direction, not the disposition of this record
-**Approval source:** not documented ([direction on the card](https://trello.com/c/iDNPq83Z#comment-6b13e181b5f29fbd2a4f7deb), not a disposition)
+**Decision date:** 2026-12-05 (Europe/Madrid). Selected option: **A, Accepted**, the design and delivery plan reviewed at `94492e8`; the ADR text is unchanged at the later head `9df7521` (a merge of `main`). The Product Owner stated in chat: «Моё решение по ADR 0242, HEAD 94492e8: A — Accepted. Утверждаю архитектуру и план поставки.»
+**Approval source:** [Product Owner decision recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1249#pullrequestreview-6203378154). Earlier direction: [owner entry on the card](https://trello.com/c/iDNPq83Z#comment-6b13e181b5f29fbd2a4f7deb)
 **Related work:** [AIR-754](https://trello.com/c/iDNPq83Z), [AIR-747](https://trello.com/c/KJoj97xA), [AIR-753](https://trello.com/c/Bup7QFXQ), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247) (O1 operator that pins `0058`)
-**Supersedes:** None. Proposes to amend ADR 0236 decisions 1, 2, 3, 11 and 12 only
+**Supersedes:** None. Amends ADR 0236 decisions 1, 2, 3, 11 and 12 only; ADR 0236's original acceptance and its unaffected scope stand
 **Superseded by:** None
 
 ## Context
@@ -20,7 +20,7 @@ Confirmed from the repository on 2026-12-05 (no census, no production read, no p
 
 The problem is therefore not "reconcile a hypothetical native-key conflict" but "the model lets the weakest evidence (a bridge assertion, an owner `different`) revoke the strongest (a source's own person id)".
 
-## Decision (proposed): the minimal contract
+## Decision: the minimal contract
 
 Three facts, each with one owner, and no new evidence lifecycle.
 
@@ -88,7 +88,7 @@ Out of scope: any edit to `0058`, code or ADR 0236 text before Acceptance; local
 
 ## Alternatives considered
 
-- **A (proposed):** native identity from the record id, bridge evidence as link assertions, per-row rejection, detach with a native-closed split, `0058` simplified before apply.
+- **A (chosen):** native identity from the record id, bridge evidence as link assertions, per-row rejection, detach with a native-closed split, `0058` simplified before apply.
 - **B: keep decision 2 as delivered** and rebuild S3 fixtures around synthetic native conflicts. Keeps a path where the weakest evidence unseats a source id and a claims-off period that O3 cannot fill atomically.
 - **A1: native rule only, keep whole-key quarantine and claim clauses for bridge keys.** Contradicts the failure class above: a bridge row naming a native key would still remove the native claim.
 - **C: drop the `conflicting` column.** Per-row rejection then needs another persisted marker or a rule that trust never rises on re-observation; the existing column is the smallest representation. Rejected.
@@ -104,7 +104,7 @@ Recommendation: A.
 
 ## Recovery and migration boundary
 
-Documentation only. No code, schema, flag, Task, backfill or production write follows from this record. Accepted status would authorize S1b, S2b and the revised S3 scope under ADR 0236's delivery rules and the stated coordination with PR 1247; O1 and later operations keep their own owner approval and the old `0058` file is not applied.
+Documentation only. No code, schema, flag, Task, backfill or production write follows from this record. Accepted status authorizes S1b, S2b and the revised S3 scope under ADR 0236's delivery rules and the stated coordination with PR 1247. It is not an O1 L3 GO or any production mutation authorization: O1 and later operations keep their own owner approval, and the old `0058` file is not applied.
 
 ## Evidence
 
@@ -115,4 +115,4 @@ Documentation only. No code, schema, flag, Task, backfill or production write fo
 
 ## Follow-ups
 
-S1b, S2b and the revised [AIR-754](https://trello.com/c/iDNPq83Z) scope; coordination with [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247) and the S4/S5 acceptance wording; ADR 0236 gets an `Amended by` line only when this record is Accepted.
+S1b, S2b and the revised [AIR-754](https://trello.com/c/iDNPq83Z) scope; coordination with [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247) and the S4/S5 acceptance wording; ADR 0236 now carries an `Amended by ADR 0242` line.
