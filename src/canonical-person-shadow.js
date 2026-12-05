@@ -11,7 +11,7 @@
 // The holder is DERIVED INSIDE THE BATCH from `person_record` (set-based statements), so there is no stale membership copy to fence; the holder's `canonical_revision` is BUMPED in the batch, so a merge or split that read it earlier fails closed.
 // Stored: ids, keys and ordinals the legacy write already carries; no new payload, name or personal data.
 import {database,failed,one} from './film-person-authority.js';
-import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey} from './canonical-person-key.js';
+import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
 // The shadow adds statements to the writer's own batch (legacy statements are capped at MUTATION_STATEMENT_CAP). The shadow of one writer call is at most this many more; a call that needs more is refused `film_person_bounded` before the database is touched.
@@ -63,17 +63,24 @@ export function shadowProof(sql,plan){
 
 // ---- mutatePerson ----
 // What the legacy Person write carries, as shadow records: its typed identity evidence and its source aliases. An id that is not a typed Person key (scheme and value form of ADR 0236 decision 2) is not stored as evidence: it is never invented or
-// coerced. A native row is fixed (ADR 0242 decision 1): the caller's trust and conflict flags never apply to it. `removeExternalIds` is not mirrored: shadow evidence is append-only provenance (a retraction is a per-row rejection, card S5).
+// coerced. A native row is fixed (ADR 0242 decision 1): the caller's trust and conflict flags never apply to it. A committed `removeExternalIds` of a non-native key is mirrored as a rejected assertion (a retraction event on the row, raw evidence kept); a native key is never revoked by it.
 function shadowRecordOf(id,person,at){
  const source=recordSourceOf(id);
  const externalIds=[];
  for(const item of person.externalIds||[]){
-  const value=String(item?.value);
-  if(!validKey(item?.scheme,value))continue;
-  const native=isNativeRow(id,item.scheme,value);
+  const typed=typedLegacyKey(item?.scheme,item?.value);
+  if(!typed)continue;
+  const {scheme,value}=typed;
+  const native=isNativeRow(id,scheme,value);
   const conflicting=!native&&item.conflicting?true:false;
   const prov=item.provenance&&typeof item.provenance==='object'?item.provenance:null;
-  externalIds.push({scheme:item.scheme,value,trusted:native?true:(item.trusted&&!conflicting?true:false),conflicting,source:typeof prov?.source==='string'&&prov.source?prov.source.slice(0,64):source,obtained:OBTAINED.includes(prov?.obtained)?prov.obtained:'legacy',observedAt:at,provenance:item.provenance??null});
+  externalIds.push({scheme,value,trusted:native?true:(item.trusted&&!conflicting?true:false),conflicting,source:typeof prov?.source==='string'&&prov.source?prov.source.slice(0,64):source,obtained:OBTAINED.includes(prov?.obtained)?prov.obtained:'legacy',observedAt:at,provenance:item.provenance??null});
+ }
+ // A committed legacy removal is a RETRACTION, not a deletion: the shadow row becomes a rejected assertion with its event (raw evidence stays), so the claim no longer counts it. A native key is never revoked by a bridge removal.
+ for(const item of person.removeExternalIds||[]){
+  const typed=typedLegacyKey(item?.scheme,item?.value);
+  if(!typed||isNativeRow(id,typed.scheme,typed.value))continue;
+  externalIds.push({scheme:typed.scheme,value:typed.value,trusted:false,conflicting:true,source,obtained:'legacy',observedAt:at,provenance:{reason:'legacy_retraction'}});
  }
  const aliases=[];
  for(const item of person.aliases||[]){
@@ -132,6 +139,17 @@ function admitStatements(where,params,at){
  const admit=(extra)=>["INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) SELECT p.id,COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id="+siblingSql('p.id')+"),p.id),"+sourceSql('p.id')+",?,? FROM person p WHERE "+where+" AND NOT EXISTS (SELECT 1 FROM person_record x WHERE x.record_id=p.id) AND "+extra,[at,at,...params]];
  return [admit('NOT '+DIRECTOR_SQL('p.id')),admit(DIRECTOR_SQL('p.id'))];
 }
+// A record admitted through the credit path (or a merge) carries the legacy key and name facts the legacy Person already holds: they are mirrored set-based, typed by the same mapping as `typedLegacyKey`, idempotent, never overwriting a stored shadow row. A native key is forced trusted and not
+// rejected (ADR 0242). A legacy key that maps to no typed key is not mirrored (it stays in the legacy table, authority before O3, and in the baseline).
+const TYPED_SCHEME_SQL="(CASE WHEN e.scheme IN ('tmdb','tmdb_person') AND e.value NOT GLOB '*[^0-9]*' AND e.value GLOB '[1-9]*' AND length(e.value)<=12 THEN 'tmdb_person' WHEN e.scheme IN ('imdb','imdb_nm') AND e.value GLOB 'nm[0-9]*' AND substr(e.value,3) NOT GLOB '*[^0-9]*' AND length(e.value) BETWEEN 9 AND 12 THEN 'imdb_nm' WHEN e.scheme='wikidata' AND e.value GLOB 'Q[1-9]*' AND substr(e.value,2) NOT GLOB '*[^0-9]*' AND length(e.value)<=13 THEN 'wikidata' WHEN e.scheme IN ('letterboxd','letterboxd_person') AND e.value GLOB '[A-Za-z0-9]*' AND e.value NOT GLOB '*[^A-Za-z0-9._-]*' AND length(e.value)<=100 THEN 'letterboxd_person' END)";
+function legacyFactsStatements(where,params,at){
+ const typed=TYPED_SCHEME_SQL;
+ const native="(("+typed+"='tmdb_person' AND (r.record_id='person:tmdb_actor/'||e.value OR r.record_id='person:tmdb_director/'||e.value)) OR ("+typed+"='letterboxd_person' AND (r.record_id='person:actor/'||e.value OR r.record_id='person:director/'||e.value)))";
+ return [
+  ["INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) SELECT r.record_id,r.person_id,"+typed+",e.value,CASE WHEN "+native+" THEN 1 WHEN e.conflicting=1 THEN 0 ELSE e.trusted END,CASE WHEN "+native+" THEN 0 ELSE e.conflicting END,"+sourceSql('r.record_id')+",'legacy',?,'{\"observation\":{\"source\":\"legacy\"},\"events\":[]}' FROM person_external_id e JOIN person_record r ON r.record_id=e.person_id WHERE "+typed+" IS NOT NULL AND r.record_id IN (SELECT p.id FROM person p WHERE "+where+") ON CONFLICT(record_id,scheme,value) DO NOTHING",[at,...params]],
+  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]],
+ ];
+}
 const redirectStatement=(where,params,at)=>['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT r.record_id,r.person_id,? FROM person_record r WHERE '+where+' AND r.person_id<>r.record_id ON CONFLICT(from_id) DO NOTHING',[at,...params]];
 // The holders of the records are revised (a merge, split or reconciliation that read them earlier fails closed); a claim stores its holder's revision after this batch, so the bump comes first.
 const bumpStatement=(where,params,at)=>["INSERT INTO canonical_revision (kind,id,revision,updated_at) SELECT DISTINCT 'person',r.person_id,1,? FROM person_record r WHERE "+where+" ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at",[at,...params]];
@@ -160,6 +178,7 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
  if(ids.length){
   const where='p.id IN ('+marks(ids)+')';
   out.push(...admitStatements(where,ids,at));
+  out.push(...legacyFactsStatements(where,ids,at));
   out.push(redirectStatement('r.record_id IN ('+marks(ids)+')',ids,at));
   out.push(mirrorStatement('l.film_id=?',' AND l.person_id IN ('+marks(ids)+')',[filmId,...ids],at));
  }
@@ -185,6 +204,7 @@ export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
  const credited='p.id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)';
  const adopt=[
   ...admitStatements(credited,[to],at),
+  ...legacyFactsStatements(credited,[to],at),
   redirectStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],at),
   assertion(sql,'NOT '+CREDIT_CONFLICT_SQL,[to,from]),
   // The contributions of the retired Film that name a source follow it UNCHANGED (film changed; source, source_ordinal, character and source_value kept), where the survivor does not already hold that exact source contribution. The legacy-origin rows are display order, which the legacy adoption re-numbers: they are re-derived below from the merged legacy credits, not copied.

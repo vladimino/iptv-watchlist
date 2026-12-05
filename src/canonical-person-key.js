@@ -28,6 +28,10 @@ export const PERSON_ID=/^person:.+/;
 // The supported forms of each identity scheme. A value outside its form is never a key: null, undefined and objects are not stringified into 'null', 'undefined' or '[object Object]'.
 export const KEY_FORMS=Object.freeze({tmdb_person:/^[1-9][0-9]{0,11}$/,imdb_nm:/^nm[0-9]{7,10}$/,wikidata:/^Q[1-9][0-9]{0,11}$/,letterboxd_person:/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/});
 export const validKey=(scheme,value)=>SCHEMES.includes(scheme)&&typeof value==='string'&&KEY_FORMS[scheme].test(value);
+// The typed mapping of the schemes the LEGACY person_external_id actually carries (the standing producers write `tmdb`, `imdb`, `letterboxd` and `wikidata`) to the typed shadow schemes. A legacy key whose mapped (scheme, value) is not a valid typed key is NOT mirrored
+// and is not discarded either: it stays in the legacy table, which is authority before O3 and which the baseline reads.
+const LEGACY_SCHEMES=Object.freeze({tmdb:'tmdb_person',tmdb_person:'tmdb_person',imdb:'imdb_nm',imdb_nm:'imdb_nm',wikidata:'wikidata',letterboxd:'letterboxd_person',letterboxd_person:'letterboxd_person'});
+export const typedLegacyKey=(scheme,value)=>{const mapped=LEGACY_SCHEMES[scheme];const text=value===undefined||value===null?'':String(value);return mapped&&validKey(mapped,text)?{scheme:mapped,value:text}:null;};
 
 // ADR 0242 decision 1: the NATIVE key of a source record, a pure function of its record id. person:tmdb_actor/<id> and person:tmdb_director/<id> give tmdb_person=<id>; person:actor/<slug>
 // and person:director/<slug> give letterboxd_person=<slug>; person:role/<text> gives none. Never derived from a caller flag, the scheme alone or the `obtained` column. Migration 0058 repeats this

@@ -62,6 +62,33 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(file, `SELECT COUNT(*) FROM person_record WHERE record_id='${LA}'`), 1, 'the record itself is still admitted');
 }
 
+// ---- 1b. typed legacy schemes, retraction as evidence, credit-path admission carries the legacy facts (review P1 #4) ----
+{
+  const file = world();
+  // The standing producers write `tmdb` and `imdb`: they map to the typed shadow schemes, not into the void.
+  await writePerson(file, LA, {externalIds: [nativeKey(LA), {scheme: 'tmdb', value: '190', trusted: true}, {scheme: 'imdb', value: 'nm0000142', trusted: true}, {scheme: 'tvdb', value: '77', trusted: true}]});
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND scheme='tmdb_person' AND value='190' AND trusted=1`), 1, 'legacy tmdb maps to tmdb_person');
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm' AND value='nm0000142' AND trusted=1`), 1, 'legacy imdb maps to imdb_nm');
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}'`), 3, 'an unmappable scheme (tvdb) stays in the legacy table only; nothing is invented');
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_external_id WHERE person_id='${LA}' AND scheme='tvdb'`), 1, 'and it is not discarded: the legacy authority keeps it');
+  const claim = () => one(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'");
+  assert.equal(claim(), LA, 'the bridge key is claimed by its holder');
+  // A committed legacy removal is a retraction event on the row: the claim no longer counts it, the raw row stays.
+  await writePerson(file, LA, {removeExternalIds: [{scheme: 'imdb', value: 'nm0000142'}]});
+  assert.deepEqual(sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`), [{trusted: 0, conflicting: 1}], 'the retracted bridge row is a rejected assertion, not a deletion');
+  assert.equal(claim() ?? null, null, 'the claim of a retracted bridge key is gone');
+  assert.ok(String(one(file, `SELECT provenance_json FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`)).includes('legacy_retraction'), 'the retraction event is kept');
+  // A native key is never revoked by a removal.
+  await writePerson(file, LA, {removeExternalIds: [{scheme: 'letterboxd', value: 'clint-eastwood'}]});
+  assert.deepEqual(sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${LA}' AND scheme='letterboxd_person'`), [{trusted: 1, conflicting: 0}], 'a bridge removal never revokes native identity');
+  // A record that first appears through the credit path carries the legacy key and name facts its legacy Person already holds.
+  const other = world();
+  exec(other, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${TA}','${TA.slice(7)}',1,'${AT}');INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${TA}','tmdb','190',1,0,NULL),('${TA}','imdb','nm0000142',1,0,NULL);INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${TA}','name','Clint Eastwood',NULL);`);
+  await mutateFilm(envOf(other), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:1', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  assert.equal(one(other, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${TA}' AND ((scheme='tmdb_person' AND value='190' AND trusted=1 AND conflicting=0) OR (scheme='imdb_nm' AND value='nm0000142'))`), 2, 'the credit-path record carries its legacy keys');
+  assert.equal(one(other, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TA}' AND value='Clint Eastwood'`), 1, 'and its legacy name');
+}
+
 // ---- 2. legacy compatibility: without the migration the writer is byte-for-byte the legacy writer ----
 {
   const file = legacyWorld();
