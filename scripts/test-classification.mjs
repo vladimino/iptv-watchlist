@@ -468,6 +468,9 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-record-reader.mjs": {
+  "suite": "core"
+ },
  "on-hold-migration-queue.mjs": {
   "suite": "core"
  },

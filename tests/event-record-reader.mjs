@@ -1,0 +1,253 @@
+// AIR-782: the inert D1 Event reader (src/event-record-reader.js) on the REAL migrations 0001..0059 and the REAL shared publisher
+// (src/event-record-store.js), offline scratch sqlite only. Nothing here touches production, R2 or a route.
+import assert from 'node:assert/strict';
+import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Store from '../src/event-record-store.js';
+import * as Reader from '../src/event-record-reader.js';
+
+const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
+const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
+const HEX=char=>char.repeat(64);
+const world=(options={})=>{const file=migrated();const seen=[];const env={DB:d1Standin(file,{onQuery:text=>{seen.push(text);},onBatch:statements=>{seen.push(...statements.map(item=>item.text));},...options})};return {file,env,seen};};
+const reverse13=ms=>String(9999999999999-ms).padStart(13,'0');
+// An archive row as the future import tool will write it: the legacy `at` is both times, the sort key is the legacy key order.
+const archive=(file,id,at,{type='watchlist',details={},refs=[]}={})=>{
+ const ms=Date.parse(at),key=reverse13(ms)+'1'+id,q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
+ const gen=HEX('a');
+ exec(file,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count)
+  VALUES ((SELECT coalesce(max(seq),0)+1 FROM event_record),${q(id)},${q(type)},'archive',0,${q(at)},${q(at)},${q(key)},${q(gen)},0,${q(gen)},NULL,${q(JSON.stringify(details))},${refs.length},0);`
+  +refs.map((ref,i)=>`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year) VALUES (${q(id)},${q(gen)},${q(ref.role??'added')},${i},'letterboxd',${q(ref.id)},${q(ref.title)},${ref.year??'NULL'});`).join('\n'));
+ return key;
+};
+const live=(env,id,type='watchlist',extra={})=>Store.publishEvent(env,{id,type,occurredAt:'2026-12-05T10:00:00.000Z',details:{n:id},refs:[],...extra});
+const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(let i=0;i<50;i++){const page=await Reader.readEventFeed(env,{cursor,...options});pages.push(page);ids.push(...page.events.map(event=>event.id));cursor=page.cursor;if(!cursor)break;}return {ids,pages};};
+
+// ---- empty and the schema probe (fail-closed, degraded, never a legacy fallback) ------------------------------------------------
+{
+ const {env}=world();
+ const page=await Reader.readEventFeed(env);
+ assert.deepEqual(page,{events:[],cursor:null,head:{seq:0}},'an empty table: no events, no cursor, head 0');
+ assert.deepEqual(await Reader.readEventsAfter(env,{after:0}),{events:[],head:{seq:0},more:false});
+ const absent={DB:d1Standin(migrated(58))};
+ for(const call of [()=>Reader.readEventFeed(absent),()=>Reader.readEventsAfter(absent,{after:0}),()=>Reader.readFilmEvents(absent,{filmId:'film:1'}),()=>Reader.readEventRefs(absent,{id:'x'})])
+  assert.equal(await code(call()),'event_record_unavailable','an absent schema is the explicit degraded error');
+ const partial=migrated();exec(partial,'DROP TRIGGER event_ref_no_delete;');
+ assert.equal(await code(Reader.readEventFeed({DB:d1Standin(partial)})),'event_record_unavailable','a partial schema is refused');
+ assert.equal(await code(Reader.readEventFeed({})),'event_record_unavailable','no binding');
+ assert.equal(await code(Reader.readEventFeed({DB:{prepare(){throw new Error('boom');},batch:async()=>{throw new Error('boom');}}})),'event_record_unavailable','a failing database');
+}
+
+// ---- no read writes -------------------------------------------------------------------------------------------------------------
+{
+ const {env,file,seen}=world();
+ await live(env,'live-1');archive(file,'old-1','2026-11-01T00:00:00.000Z');
+ const before=sql(file,"SELECT (SELECT count(*) FROM event_record) AS e,(SELECT count(*) FROM event_ref) AS r,(SELECT count(*) FROM event_legacy_key) AS k,(SELECT seq FROM sqlite_sequence WHERE name='event_record') AS s")[0];
+ seen.length=0;
+ await Reader.readEventFeed(env);await Reader.readEventsAfter(env,{after:0});await Reader.readEventRefs(env,{id:'live-1'});await Reader.readFilmEvents(env,{filmId:'film:9'});
+ assert.ok(seen.length>0,'reads ran');assert.deepEqual(seen.filter(text=>!/^\s*SELECT/i.test(text)).map(text=>text.slice(0,80)),[],'every statement a read issues is a SELECT');
+ assert.deepEqual(sql(file,"SELECT (SELECT count(*) FROM event_record) AS e,(SELECT count(*) FROM event_ref) AS r,(SELECT count(*) FROM event_legacy_key) AS k,(SELECT seq FROM sqlite_sequence WHERE name='event_record') AS s")[0],before,'no row and no seq changed');
+}
+
+// ---- order, equal times, keyset pagination without a gap or a duplicate ----------------------------------------------------------
+{
+ const {env,file}=world();
+ // Archive rows: equal times tie by id ascending (the legacy key suffix); times older than every live row.
+ const keys=[];
+ for(let i=0;i<30;i++)keys.push(archive(file,'a'+String(i).padStart(2,'0'),i%3===0?'2026-10-01T00:00:00.000Z':`2026-10-0${1+(i%9)}T0${i%10}:00:00.000Z`));
+ const published=[];
+ for(let i=0;i<25;i++)published.push((await live(env,'l'+String(i).padStart(2,'0'),i%2?'epg':'watchlist')).id);
+ const all=sql(file,'SELECT id FROM event_record ORDER BY sort_key').map(row=>row.id);
+ assert.equal(all.length,55);
+ const {ids,pages}=await drain(env);
+ assert.deepEqual(ids,all,'the feed is the sort_key order, every row exactly once');
+ assert.deepEqual(pages.map(page=>page.events.length),[20,20,15]);
+ assert.equal(pages[2].cursor,null,'exhausted: no cursor');
+ assert.ok(pages[0].cursor&&pages[1].cursor,'a non-final page carries a cursor');
+ // Live rows precede archive rows; later seq first among equal live times.
+ const live0=pages[0].events.filter(event=>event.seq!==undefined);
+ assert.ok(live0.length>0);
+ for(let i=1;i<live0.length;i++)assert.ok(live0[i-1].at>live0[i].at||(live0[i-1].at===live0[i].at&&live0[i-1].seq>live0[i].seq),'live: published_at desc, then seq desc');
+ // Archive: legacy shape, no seq, `at` is the legacy time, and the id order at an equal time.
+ const old=pages[2].events;
+ assert.ok(old.every(event=>event.seq===undefined&&event.occurredAt===undefined&&event.at===sql(file,`SELECT published_at FROM event_record WHERE id='${event.id}'`)[0].published_at),'archive rows have no seq and no occurredAt');
+ const equal=ids.filter(id=>id.startsWith('a')&&sql(file,`SELECT published_at FROM event_record WHERE id='${id}'`)[0].published_at==='2026-10-01T00:00:00.000Z');
+ assert.deepEqual(equal,[...equal].sort(),'equal times: id ascending, exactly the legacy key order');
+ // The head and the watermark are live only: archive rows are numbered above live ones here and must not move head.seq.
+ archive(file,'a-late','2026-09-01T00:00:00.000Z');
+ const head=(await Reader.readEventFeed(env)).head.seq;
+ assert.equal(head,Math.max(...sql(file,"SELECT seq FROM event_record WHERE origin='live'").map(row=>row.seq)),'head.seq is over live rows only');
+ // Type filter: same order, indexed by (type, sort_key), nothing of another type.
+ const epg=await drain(env,{type:'epg'});
+ assert.deepEqual(epg.ids,sql(file,"SELECT id FROM event_record WHERE type='epg' ORDER BY sort_key").map(row=>row.id));
+ assert.equal(await code(Reader.readEventFeed(env,{type:'Bad Type'})),'invalid_type');
+ // A smaller limit pages the same sequence.
+ const small=await drain(env,{limit:7});
+ assert.deepEqual(small.ids,sql(file,'SELECT id FROM event_record ORDER BY sort_key').map(row=>row.id));
+ assert.equal(await code(Reader.readEventFeed(env,{limit:21})),'invalid_limit');
+}
+
+// ---- late arrival: a row that sorts before the cursor is never shown twice and one after it is not lost -------------------------------
+{
+ const {env,file}=world();
+ archive(file,'m1','2026-06-02T00:00:00.000Z');archive(file,'m3','2026-06-04T00:00:00.000Z');
+ const first=await Reader.readEventFeed(env,{limit:1});
+ assert.deepEqual(first.events.map(event=>event.id),['m3']);
+ archive(file,'m2','2026-06-03T00:00:00.000Z');   // imported late, sorts right after m3: still ahead of the cursor
+ archive(file,'m4','2026-06-05T00:00:00.000Z');   // imported late, sorts BEFORE the cursor: the client's gap scan finds it, not this page
+ const rest=await drain(env,{cursor:first.cursor});
+ assert.deepEqual(rest.ids,['m2','m1'],'no duplicate and no row ahead of the cursor is lost');
+ assert.deepEqual((await drain(env)).ids,['m4','m3','m2','m1'],'a fresh read from the first page sees the legacy order');
+ // A live event published late (an old occurrence) is ordered by published_at, at the top.
+ await live(env,'late-live','watchlist',{occurredAt:'2026-01-01T00:00:00.000Z'});
+ assert.equal((await Reader.readEventFeed(env)).events[0].id,'late-live');
+ assert.equal((await Reader.readEventFeed(env)).events[0].occurredAt,'2026-01-01T00:00:00.000Z');
+}
+
+// ---- live catch-up (?after) -------------------------------------------------------------------------------------------------------
+{
+ const {env,file}=world();
+ archive(file,'arch','2026-05-01T00:00:00.000Z');
+ const a=await live(env,'x1'),b=await live(env,'x2'),c=await live(env,'x3');
+ archive(file,'arch2','2026-05-02T00:00:00.000Z');
+ const all=await Reader.readEventsAfter(env,{after:0});
+ assert.deepEqual(all.events.map(event=>event.id),['x1','x2','x3'],'ascending, live only, archive rows never');
+ assert.deepEqual(all.events.map(event=>event.seq),[a.seq,b.seq,c.seq]);
+ assert.equal(all.head.seq,c.seq);assert.equal(all.more,false);
+ assert.deepEqual((await Reader.readEventsAfter(env,{after:b.seq})).events.map(event=>event.id),['x3']);
+ assert.deepEqual((await Reader.readEventsAfter(env,{after:c.seq})).events,[]);
+ assert.deepEqual((await Reader.readEventsAfter(env,{after:9999})).events,[],'a watermark above head is empty, not an error');
+ // More than a page: `more` and a contiguous ascending resume from the last returned seq.
+ for(let i=0;i<24;i++)await live(env,'y'+i);
+ const one=await Reader.readEventsAfter(env,{after:0});
+ assert.equal(one.events.length,20);assert.equal(one.more,true);
+ const two=await Reader.readEventsAfter(env,{after:one.events[19].seq});
+ assert.equal(one.events.length+two.events.length,27);assert.equal(two.more,false);
+ assert.equal(await code(Reader.readEventsAfter(env,{after:'-1'})),'invalid_cursor');
+ assert.equal(await code(Reader.readEventsAfter(env,{after:'abc'})),'invalid_cursor');
+}
+
+// ---- children: typed, multi-role, bounded, continued without losing a fact -------------------------------------------------------------
+{
+ const {env,file}=world();
+ exec(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:7',1,'2026-12-05T00:00:00.000Z'),('film:8',1,'2026-12-05T00:00:00.000Z')");
+ const refs=[];
+ for(let i=0;i<150;i++)refs.push({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'id'+i,title:'Фильм '+i,year:2000+(i%20)});
+ for(let i=0;i<3;i++)refs.push({role:'removed',ord:i,sourceKind:'letterboxd',sourceRef:'rm'+i,title:'Удалён '+i,year:null,rating:3.5,ratingObservedAt:'2026-12-01T00:00:00.000Z',explainedBy:['watched']});
+ refs.push({role:'updated',ord:0,sourceKind:'tmdb',sourceRef:'603',title:'Matrix',year:1999,tmdb:'603',rating:4,previousRating:3,filmId:'film:7'});
+ await live(env,'big','ratings',{refs});
+ const page=await Reader.readEventFeed(env);
+ const event=page.events[0];
+ assert.equal(event.refs.length,Reader.CHILD_PAGE,'the first page of children is bounded');
+ assert.deepEqual(event.refsMore,{role:'added',ord:99},'and names the exact primary-key position to continue from');
+ assert.equal(event.refs[0].id,'id0');assert.equal(event.refs[0].title,'Фильм 0');assert.equal(event.type,'ratings');assert.equal(event.n,'big','stored details are flat on the event');
+ // Continue to the end: every fact exactly once, in (role, ord) order, no dropped later role.
+ const all=[...event.refs];let more=event.refsMore,rounds=0;
+ while(more&&rounds++<10){const next=await Reader.readEventRefs(env,{id:'big',...more});all.push(...next.refs);more=next.more;}
+ assert.equal(all.length,154);
+ assert.deepEqual(all.map(ref=>ref.role+':'+ref.ord),sql(file,"SELECT role||':'||ord AS k FROM event_ref WHERE event_id='big' ORDER BY role,ord").map(row=>row.k),'complete and in key order');
+ assert.equal(new Set(all.map(ref=>ref.role+':'+ref.ord)).size,154,'no duplicate');
+ const removed=all.find(ref=>ref.role==='removed');
+ assert.deepEqual([removed.rating,removed.ratingObservedAt,removed.explainedBy,removed.year],[3.5,'2026-12-01T00:00:00.000Z',['watched'],null]);
+ const updated=all.find(ref=>ref.role==='updated');
+ assert.deepEqual([updated.previousRating,updated.filmId,updated.sourceKind,updated.tmdb],[3,'film:7','tmdb','603']);
+ // A set that fits in one page has no continuation; an unknown id is null; a bad position is refused.
+ await live(env,'small','watchlist',{refs:[{role:'added',ord:0,sourceKind:'letterboxd',sourceRef:'s',title:'S',year:1}]});
+ assert.equal((await Reader.readEventFeed(env)).events[0].refsMore,undefined);
+ assert.equal(await Reader.readEventRefs(env,{id:'nope'}),null);
+ assert.equal(await code(Reader.readEventRefs(env,{id:'big',role:'Bad'})),'invalid_cursor');
+ assert.equal(await code(Reader.readEventRefs(env,{id:'big',ord:-2})),'invalid_cursor');
+ // A short child set (a damaged generation) is never served as if it were whole.
+ exec(file,"DROP TRIGGER event_ref_no_delete;DELETE FROM event_ref WHERE event_id='small';CREATE TRIGGER event_ref_no_delete BEFORE DELETE ON event_ref BEGIN SELECT RAISE(ABORT, 'event_ref_no_delete'); END;");
+ assert.equal(await code(Reader.readEventFeed(env)),'event_record_inconsistent','an incomplete generation is a fault, not a partial page');
+}
+
+// ---- events of a film: indexed, distinct, keyset ---------------------------------------------------------------------------------------
+{
+ const {env,file}=world();
+ exec(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:1',1,'2026-12-05T00:00:00.000Z'),('film:2',1,'2026-12-05T00:00:00.000Z')");
+ const ref=(role,ord,filmId,over={})=>({role,ord,sourceKind:'film_id',sourceRef:filmId,title:'T'+filmId,year:2000,filmId,...over});
+ // Two roles and two ordinals of the same film in ONE event: it counts once.
+ await live(env,'e1','ratings',{refs:[ref('added',0,'film:1'),ref('updated',0,'film:1'),ref('added',1,'film:1',{sourceRef:'film:1-b'}),ref('added',2,'film:2')]});
+ await live(env,'e2','watchlist',{refs:[ref('removed',0,'film:1')]});
+ await live(env,'e3','watchlist',{refs:[ref('added',0,'film:2')]});
+ archive(file,'old-film','2026-01-01T00:00:00.000Z',{refs:[{id:'x',title:'X',year:1}]});
+ exec(file,"UPDATE event_ref SET film_id='film:1' WHERE event_id='old-film'");
+ const events=await Reader.readFilmEvents(env,{filmId:'film:1'});
+ assert.deepEqual(events.events.map(event=>event.id),['e2','e1','old-film'],'distinct events of the film, newest first, archive included');
+ assert.equal(events.cursor,null);
+ const paged=[];let cursor=null;
+ do{const page=await Reader.readFilmEvents(env,{filmId:'film:1',cursor,limit:1});paged.push(...page.events.map(event=>event.id));cursor=page.cursor;}while(cursor);
+ assert.deepEqual(paged,['e2','e1','old-film'],'the keyset continues after the dedup with no gap');
+ assert.deepEqual((await Reader.readFilmEvents(env,{filmId:'film:9'})).events,[],'a film with no events');
+ assert.equal(await code(Reader.readFilmEvents(env,{filmId:'tmdb:1'})),'invalid_film','only a canonical film.id names a film');
+ // The event is served whole (all its references), not only the references of that film.
+ assert.equal(events.events[1].refs.length,4);
+ // Plans: the feed and the type page search sort_key, live head and after use the partial seq index, a film page uses the covering index.
+ const plan=text=>{const result=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text+';',encoding:'utf8'});if(result.status!==0)throw new Error(result.stderr);return String(result.stdout).split('\n').slice(1).join(' | ');};
+ const feed=plan("SELECT seq FROM event_record WHERE sort_key > 'a' ORDER BY sort_key LIMIT 21");
+ assert.match(feed,/sort_key/);assert.doesNotMatch(feed,/TEMP B-TREE/,feed);
+ const typed=plan("SELECT seq FROM event_record WHERE type='epg' AND sort_key > 'a' ORDER BY sort_key LIMIT 21");
+ assert.match(typed,/event_record_type_feed/);assert.doesNotMatch(typed,/TEMP B-TREE/,typed);
+ const head=plan("SELECT max(seq) FROM event_record WHERE origin='live'");
+ assert.match(head,/event_record_live_seq/,head);
+ const after=plan("SELECT seq FROM event_record WHERE origin='live' AND seq > 1 AND seq <= 9 ORDER BY seq LIMIT 21");
+ assert.match(after,/event_record_live_seq/);assert.doesNotMatch(after,/TEMP B-TREE/,after);
+ const filmPlan=plan(Reader.FILM_EVENTS_SQL(true).replace(/\?/g,"'film:1'")+'21');
+ assert.match(filmPlan,/event_ref_by_film/,filmPlan);assert.doesNotMatch(filmPlan,/SCAN event_record\b/,'the feed table is never scanned for a film page');
+ const children=plan("SELECT role FROM event_ref WHERE event_id='big' AND gen='g' ORDER BY role,ord LIMIT 100");
+ assert.doesNotMatch(children,/TEMP B-TREE|SCAN/,children);
+ const continuation=plan("SELECT role FROM event_ref WHERE event_id='big' AND gen='g' AND (role,ord)>('added',99) ORDER BY role,ord LIMIT 101");
+ assert.doesNotMatch(continuation,/TEMP B-TREE/,continuation);
+}
+
+// ---- titles: the injected canonical resolver by verified film_id, historical text as the fallback --------------------------------------
+{
+ const {env,file}=world();
+ exec(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:1',1,'2026-12-05T00:00:00.000Z'),('film:2',1,'2026-12-05T00:00:00.000Z'),('film:3',1,'2026-12-05T00:00:00.000Z')");
+ const ref=(ord,sourceRef,title,filmId=null)=>({role:'added',ord,sourceKind:filmId?'film_id':'letterboxd',sourceRef,title,year:1995,...(filmId?{filmId}:{})});
+ await live(env,'t1','watchlist',{refs:[ref(0,'film:1','Outcast','film:1'),ref(1,'lb-2','Free text'),ref(2,'film:2','Same','film:2'),ref(3,'film:3','Gone','film:3')]});
+ let asked=null;
+ const titles=async ids=>{asked=ids;return new Map([['film:1',{title:'Эпидемия',year:1995}],['film:2',{title:'Same',year:1996}],['film:99',{title:'Not asked',year:1}]]);};
+ const event=(await Reader.readEventFeed(env,{titles})).events[0];
+ assert.deepEqual(asked.sort(),['film:1','film:2','film:3'],'the resolver is asked only for references with a verified film_id');
+ assert.equal(event.refs[0].title,'Эпидемия');assert.equal(event.refs[0].snapshotTitle,'Outcast','the historical text stays visible as the snapshot');
+ assert.equal(event.refs[1].title,'Free text','a source reference with no film_id is never resolved by name or id');
+ assert.equal(event.refs[1].snapshotTitle,undefined);
+ assert.equal(event.refs[2].title,'Same');assert.equal(event.refs[2].snapshotTitle,undefined,'an equal title adds nothing');assert.equal(event.refs[2].year,1996);
+ assert.equal(event.refs[3].title,'Gone','an unavailable Film keeps the historical text');
+ // The stored row is not rewritten by presentation.
+ assert.equal(sql(file,"SELECT title FROM event_ref WHERE event_id='t1' AND ord=0")[0].title,'Outcast');
+ // A failing or malformed resolver is presentation only: the page is served with the stored text.
+ for(const broken of [async()=>{throw new Error('down');},async()=>({}),async()=>new Map([['film:1',{title:''}]]),'not a function']){
+  const page=await Reader.readEventFeed(env,{titles:broken});
+  assert.equal(page.events[0].refs[0].title,'Outcast');
+ }
+ // A later localization changes presentation at the next read and creates no event and no seq.
+ const head=(await Reader.readEventFeed(env)).head.seq;
+ await Reader.readEventFeed(env,{titles});
+ assert.equal((await Reader.readEventFeed(env)).head.seq,head);
+}
+
+// ---- cursor -----------------------------------------------------------------------------------------------------------------------
+{
+ const key='9999998000000'+'0'+'9999999999999990';
+ assert.equal(Reader.decodeEventCursor(Reader.encodeEventCursor(key)),key);
+ assert.equal(Reader.decodeEventCursor(null),null);assert.equal(Reader.decodeEventCursor(''),null);
+ for(const bad of ['!!','e30','eyJrIjoxfQ',Buffer.from('{"k":"short"}').toString('base64url'),Buffer.from('{"k":"'+key+'","x":1}').toString('base64url'),Buffer.from('nonsense').toString('base64url'),Buffer.from('{"s":1,"l":null}').toString('base64url')])
+  assert.throws(()=>Reader.decodeEventCursor(bad),error=>error.code==='invalid_cursor',bad);
+ const {env}=world();
+ assert.equal(await code(Reader.readEventFeed(env,{cursor:'!!'})),'invalid_cursor');
+}
+
+// ---- the pre-switch reader never sees these rows ------------------------------------------------------------------------------------------
+{
+ const {env,file}=world();
+ await live(env,'new-1');archive(file,'arch-1','2026-04-01T00:00:00.000Z');
+ const {readPublicationSchema}=await import('../src/event-publication.js');
+ assert.equal(await readPublicationSchema(env),'active','0057 is untouched and the merged reader keeps working');
+ assert.equal(Number(sql(file,'SELECT count(*) AS n FROM event_publication')[0].n),0,'event_record rows are not in the 0057 index the merged reader reads');
+}
+
+console.log('event-record-reader: ok');
