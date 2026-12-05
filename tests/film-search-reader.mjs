@@ -549,6 +549,45 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.deepEqual(calls.identity, [], 'free text never reaches the identity read');
 }
 
+// ---- review fixes: the digest binds identity semantics; a >50-owner slug claim set is complete and resumable --------------------------------------------------------------------
+{
+  // q=300 (identity hit film:z300 excluded from title pages) and q=300! (title-only) share mode and tokens: their cursors must not be interchangeable.
+  const first = await run({q: '300', limit: 2});
+  const titleOnly = await run({q: '300!', limit: 2});
+  assert.ok(first.body.next && titleOnly.body.next, 'both have a continuation');
+  assert.notEqual(Reader.decodeFilmSearchCursor(first.body.next).qd, Reader.decodeFilmSearchCursor(titleOnly.body.next).qd, 'the digest differs');
+  assert.equal(await code(run({q: '300!', limit: 2, cursor: first.body.next})), '400:cursor_mismatch:query_digest', 'the identity cursor does not continue the title-only query');
+  assert.equal(await code(run({q: '300', limit: 2, cursor: titleOnly.body.next})), '400:cursor_mismatch:query_digest', 'the title-only cursor does not continue the identity query');
+  const titleAll = await drain({q: '300!'}, {limit: 2});
+  assert.ok(titleAll.ids.includes('film:z300'), 'the title-only sequence still lists the Film the identity query excludes');
+  // Equivalent text-only spellings keep one digest.
+  assert.equal(Reader.queryDigest(Reader.parseFilmSearchRequest({q: 'fog city'})), Reader.queryDigest(Reader.parseFilmSearchRequest({q: '  Fog   CITY '})));
+}
+{
+  const bulk = migrated(60);
+  const tail = new Array(130).fill(0).map((_, i) => `('film:bulk${String(i).padStart(3, '0')}',1,'Bulk ${i}','${T}')`).join(',');
+  exec(bulk, `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ${tail};INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) SELECT id,'letterboxd_slug','crowded',0,0,NULL FROM film;`);
+  const bulkEnv = {DB: d1Standin(bulk)};
+  const bulkCalls = [];
+  const bulkDeps = {authority: async () => ({state: 'open', generation: 1}), identity: async id => { bulkCalls.push(id); return {verdict: 'absent', http: 404}; }, displayTitles: async () => ({titles: new Map(), resolverVersion: 'v'})};
+  for (const sort of ['alphabetical', 'relevance']) {
+  const seenOwners = [];
+  let cursor = null, pages = 0;
+  do {
+    const page = await Reader.filmSearchResponse(bulkEnv, {q: 'letterboxd.com/film/crowded/', limit: 50, cursor, sort}, bulkDeps);
+    assert.equal(page.http, 200, JSON.stringify(page.body));
+    assert.equal('identityClaimsTruncated' in page.body, false, 'nothing is truncated');
+    for (const item of page.body.items) { assert.equal(item.verdict, 'unverified'); assert.equal(item.reason, 'untrusted_slug_claim'); seenOwners.push(item.filmId); }
+    cursor = page.body.next ?? null; pages += 1;
+  } while (cursor && pages < 20);
+  assert.equal(pages, 3, '130 owners at 50 per page');
+  assert.equal(seenOwners.length, 130);
+  assert.equal(new Set(seenOwners).size, 130, 'no duplicated claim');
+  assert.deepEqual(seenOwners, [...seenOwners].sort(), 'owners are returned in film_id order');
+  }
+  assert.deepEqual(bulkCalls, [], 'the slug is never given to the identity resolver');
+}
+
 // ---- titles: one canonical display title, typed conflict/missing, stale hits, hydration shape ------------------------------------------------------------------------
 {
   const result = await drain({q: 'fog'}, {limit: 50});
@@ -560,6 +599,8 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.equal(by('film:m1').title, null);
   assert.equal(by('film:c1').titleState, 'title_conflict', 'an owner conflict is not title_missing');
   assert.equal(by('film:c1').title, null, 'no value and no lower tier replaces a conflict');
+  assert.equal(by('film:c1').originalTitle, 'Conflict Original', 'the original title stays a separate fact');
+  assert.equal('titleFallback' in by('film:c1'), false, 'a title_conflict never exposes a display fallback (decision 2 allows it for title_missing only)');
   assert.deepEqual(by('film:c1').titleConflict.candidates, [{value: 'Конфликт А'}, {value: 'Конфликт Б'}]);
   assert.equal(by('film:c1').matched.kind, 'alias', 'a conflicted Film is still searchable by its other names');
   assert.equal(by('film:a1').titleState, 'title_missing');
@@ -711,6 +752,8 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.equal(answer.http, 200);
   assert.equal(answer.body.items.length, 1);
   assert.equal(answer.body.items[0].filmId, 'film:w1');
+  assert.equal(direct.resolverVersion, ReadModel.FILM_DISPLAY_TITLE_RESOLVER_VERSION, 'the real resolver reports its version');
+  assert.equal(answer.body.titleResolver.version, ReadModel.FILM_DISPLAY_TITLE_RESOLVER_VERSION, 'the default reader echoes the real resolver version, not a stub');
   assert.equal(answer.body.items[0].titleState, direct.titles.get('film:w1').value ? 'resolved' : 'title_missing', 'the default reader shows the resolver output');
   const browse = await Reader.searchFilms(wiredEnv, {}, {});
   assert.deepEqual(browse.body.items.map(item => item.filmId), ['film:w1', 'film:w2'].sort((a, b) => cmp(Index.buildFilmSearchRows({filmId: a, displayTitle: a === 'film:w1' ? 'Жара' : null, originalTitle: a === 'film:w1' ? 'Heat' : 'Nameless Original'}).sort.sortKey, Index.buildFilmSearchRows({filmId: b, displayTitle: b === 'film:w1' ? 'Жара' : null, originalTitle: b === 'film:w1' ? 'Heat' : 'Nameless Original'}).sort.sortKey)));

@@ -49,7 +49,6 @@ export const FILM_SEARCH_LIMIT_MAX=50;
 export const FILM_SEARCH_WORK_BOUND=200;
 export const FILM_SEARCH_SET_MAX=500;
 const CHUNK=80;
-const IDENTITY_CLAIM_MAX=50;
 const SELECTIVITY_TRIGRAMS=8;
 const TOP='\u{10FFFF}';
 
@@ -166,7 +165,9 @@ const b64=text=>{const bytes=new TextEncoder().encode(text);let binary='';for(co
 const unb64=text=>{const padded=text.replace(/-/g,'+').replace(/_/g,'/');const binary=atob(padded+'==='.slice((padded.length+3)%4));return new TextDecoder().decode(Uint8Array.from(binary,char=>char.charCodeAt(0)));};
 
 export function queryDigest(request){
- return fnv(JSON.stringify([request.mode,request.tokens.join(' '),request.sort,request.direction,request.filters]));
+ // The digest binds the canonical translated query: the identity semantics (typed ids and the slug) are part of it, so a cursor of `603` (identity hit excluded from the title pages) never continues `603!`.
+ const translation=request.translation||{ids:[],slug:null};
+ return fnv(JSON.stringify([request.mode,request.tokens.join(' '),translation.ids.map(entry=>entry.input),translation.slug,request.sort,request.direction,request.filters]));
 }
 export function encodeFilmSearchCursor(payload){
  const json=JSON.stringify(payload);
@@ -534,7 +535,7 @@ async function identityItems(ctx){
  const items=[];
  const hits=new Set();
  const resolve=ctx.deps.identity||((id)=>resolveFilmIdentity(ctx.env,id));
- for(const entry of translation.ids){
+ for(const entry of ctx.cursor?[]:translation.ids){
   const requested={form:entry.form,input:entry.input};
   let result;
   try{result=await resolve(entry.input);}catch{result={verdict:'unavailable',reason:'identity_unavailable',http:503};}
@@ -548,12 +549,16 @@ async function identityItems(ctx){
   }
  }
  if(translation.slug!==null){
-  const rows=await read(ctx,"SELECT film_id FROM film_external_id WHERE scheme='letterboxd_slug' AND value=? ORDER BY film_id LIMIT ?",[translation.slug,IDENTITY_CLAIM_MAX+1],'probeStatements');
-  const owners=[...new Set(rows.map(row=>row.film_id))];
-  const shown=owners.slice(0,IDENTITY_CLAIM_MAX);
+  // The untrusted claim collection is complete and resumable: owners are paged by film_id keyset (one item per owning Film, no total cap); the cursor of an identity request carries the last Film shown.
+  const alpha=ctx.request.sort!=='relevance';
+  const after=ctx.cursor?.k?ctx.cursor.k[alpha?1:0]:'';
+  const limit=ctx.request.limit;
+  const rows=await read(ctx,"SELECT DISTINCT film_id FROM film_external_id WHERE scheme='letterboxd_slug' AND value=? AND film_id>? ORDER BY film_id LIMIT ?",[translation.slug,after,limit+1],'probeStatements');
+  const owners=rows.map(row=>row.film_id);
+  const shown=owners.slice(0,limit);
   for(const filmId of shown){hits.add(filmId);items.push({kind:'identity',tier:0,requested:{form:'letterboxd_slug',input:translation.slug},verdict:'unverified',http:409,reason:'untrusted_slug_claim',filmId});}
-  if(!shown.length)items.push({kind:'identity',tier:0,requested:{form:'letterboxd_slug',input:translation.slug},verdict:'absent',http:404,reason:'no_slug_claim'});
-  if(owners.length>IDENTITY_CLAIM_MAX)ctx.identityClaimsTruncated=true;
+  if(!shown.length&&!ctx.cursor)items.push({kind:'identity',tier:0,requested:{form:'letterboxd_slug',input:translation.slug},verdict:'absent',http:404,reason:'no_slug_claim'});
+  if(owners.length>limit)ctx.identityNext={ph:0,k:alpha?['',shown[shown.length-1]]:[shown[shown.length-1],0]};
  }
  return {items,hits};
 }
@@ -593,7 +598,7 @@ async function hydrate(ctx,found){
 }
 
 function titleOf(entry,original){
- if(entry&&entry.tier==='owner_conflict')return {state:'title_conflict',title:null,fallback:original?{value:original,label:'original_title'}:null,conflict:{candidates:(entry.ownerConflict||[]).map(item=>({value:item.value}))}};
+ if(entry&&entry.tier==='owner_conflict')return {state:'title_conflict',title:null,fallback:null,conflict:{candidates:(entry.ownerConflict||[]).map(item=>({value:item.value}))}};
  if(entry&&typeof entry.value==='string'&&entry.value)return {state:'resolved',title:{value:entry.value,tier:entry.tier,source:entry.source??null},fallback:null,conflict:null};
  return {state:'title_missing',title:null,fallback:original?{value:original,label:'original_title'}:null,conflict:null};
 }
@@ -646,7 +651,7 @@ export async function searchFilms(env,input,deps={}){
  }
  ctx.excluded=new Set(cursor?cursor.x?[cursor.x]:[]:[]);
  let identity={items:[],hits:new Set()};
- if(!cursor&&request.mode!=='browse'&&(request.translation.ids.length||request.translation.slug!==null)){
+ if((!cursor||request.mode==='identity')&&request.mode!=='browse'&&(request.translation.ids.length||request.translation.slug!==null)){
   identity=await identityItems(ctx);
   for(const id of identity.hits)ctx.excluded.add(id);
  }
@@ -674,13 +679,13 @@ export async function searchFilms(env,input,deps={}){
  const again=await authorityGate(ctx);
  if((again.generation??null)!==(gate.generation??null))throw unavailable('film_person_generation_moved');
  const body={...base,items};
+ if(ctx.identityNext&&request.mode==='identity')traversal={...traversal,next:ctx.identityNext};
  if(traversal.next){
-  const x=identity.hits.size===1?[...identity.hits][0]:cursor?.x??null;
+  const x=request.mode==='identity'?null:identity.hits.size===1?[...identity.hits][0]:cursor?.x??null;
   body.next=encodeFilmSearchCursor({v:1,s:request.sort==='relevance'?'relevance':'alphabetical',d:request.direction,ph:traversal.next.ph,k:traversal.next.k,dr:request.sort==='relevance'&&traversal.next.ph===2?(ctx.driver||cursor?.dr||null):null,qd:digest,x,g:gate.generation??null});
  }
  body.workBound=traversal.workBound;
  body.indexLag=ctx.indexLag;
- if(ctx.identityClaimsTruncated)body.identityClaimsTruncated=true;
  if(ctx.resolverVersion!=null)body.titleResolver={version:ctx.resolverVersion};
  body.work=finish(ctx,started,{plan,empty:items.filter(item=>item.kind!=='identity').length===0&&Boolean(traversal.next)});
  return {http:200,body};
