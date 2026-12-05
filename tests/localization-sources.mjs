@@ -279,6 +279,17 @@ const code=expected=>error=>error.code===expected;
 }
 
 // 9. Static: inactive. No Worker file imports the module, it is not bundled, no route, job or cron names it, and the existing R2 writer is unchanged.
+ // AIR-808 S3.2a: the pure half lives in src/localization-resolution.js, which imports NO writer (so the fenced canonical writers can resolve a title without a cycle); this module
+ // re-exports every name it moved and keeps only the fenced writer.
+ {
+  const pure=fs.readFileSync('src/localization-resolution.js','utf8');
+  assert.ok(!/from '\.\/(canonical-mutations|localization-sources|canonical-film-writers|film-localization-projection|canonical-receipts)\.js'/.test(pure),'the pure resolution imports no writer');
+  const Sources=await import('../src/localization-sources.js');
+  const Pure=await import('../src/localization-resolution.js');
+  for(const name of ['resolveLocalization','loadLocalizationInputs','readLocalization','compareLocalization','ownerCandidatesFromEntries','localizationInputsFromRows','isOwnerProjection','declaredLanguage','AUTOMATIC_SOURCE_ORDER','LOCALIZATION_SOURCE_CAP','LOCALIZATION_READ_CHUNK','OWNER_PROJECTION','POLICY_FIXED_ORDER','POLICY_FILM_RUSSIAN_FIRST'])assert.strictEqual(Sources[name],Pure[name],name+' is the same binding');
+  assert.equal(typeof Sources.recordLocalizationSources,'function');
+  assert.equal('recordLocalizationSources' in Pure,false,'the writer is not in the pure module');
+ }
 {
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('localization-sources'))importers.push(full);}};
