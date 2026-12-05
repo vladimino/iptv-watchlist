@@ -315,6 +315,34 @@ The client shows a compact toast (top right, over the page) for each event that 
 - **Queue.** One batch is shown oldest first, newest at the bottom; at most four are visible and a toast is shown only when the region can display it unclipped (on a short viewport fewer are visible), the rest wait in a FIFO queue without loss. Each toast lives about 10 s from its own display; a click or Escape closes only it, the others slide up (Web Animations, skipped under `prefers-reduced-motion`). The region is height-limited to the viewport, `role="status"`, toasts are focusable buttons.
 - In-app only: no system push while the site is closed.
 
+## Delivered inert D1 Event contract (AIR-776, [ADR 0240](../../adr/0240-events-are-d1-owned-relational-facts.md))
+
+**Current behaviour is unchanged.** Runtime Events stay the legacy R2 objects plus the inert 0057 index. Migration `0059_event_record.sql` and `src/event-record-store.js` deliver the schema and the shared publisher **inert**: nothing calls the publisher, nothing reads the tables, no schema was applied to production, no import, flag, producer integration or reader cutover exists. Schema: [D1 schema contract](../data/d1-schema.md#event-record-inert-schema-schema-v59-not-applied).
+
+`publishEvent(env, event, {witness, registerLegacyKey})` is the one writer. The caller passes the `id`, `type`, `occurredAt`, optional `phase` (Discovery), `details` and typed `refs`. It returns:
+
+| Outcome | Meaning | Effect |
+| --- | --- | --- |
+| `published` | first visibility of the id | parent, child rows and the derived legacy key alias in **one** `db.batch`; new `seq`, database `published_at` (never below the previous live row), immutable `sort_key` |
+| `replayed` | the same admission digest `gen` (also after later revisions) or the current `rev_digest` | nothing written, no new `seq`; the `witness` statements still run, so a lost reply is acknowledged by the retry |
+| `mutated` | a permitted next transition of the closed table | `rev + 1` by compare-and-swap; no new `seq`, `published_at` or announcement |
+| `settled` | a stale outcome the row already passed | nothing changes |
+| error `event_identity_conflict` | anything else on an existing id, or a conflicting child or alias | the whole batch aborts; nothing is committed, a witness marker is not flipped |
+
+Closed mutation table, as ADR 0240 decision 4: `watchlist` fills the rating **value** of a **removed** film once (never changed or cleared) and the rating metadata (`ratingObservedAt`, `explainedBy`) when absent, including for an already confirmed value; `discovery` moves `report_failed` to `provisional` or `final` and `provisional` to `final` (a notice over anything, a provisional over a provisional or a final and anything over a final are `settled`; the replaced body is not retained); every other type has none, so a different body is a conflict.
+
+- **Digest and film references.** `gen` is the SHA-256 of the normalised admission body (id, type, time, phase, details and every reference as written). The resolved canonical `film_id` is stored apart from it, only when the owning domain verified it (a foreign key refuses an unknown id) or filled once later; it never changes `gen`. An unverified film keeps its source reference only. The publisher is **not** a resolver and does not depend on the future Film admission ADR.
+- **Witness.** A same-D1 witness (the carrier row of the domain) is acknowledged by passing its prepared statements in `witness`: they join the event batch. For an external witness (an R2 object, a run record) the publication is an idempotent call that returns `visible` only after the row is read back; the external acknowledgement and retry stay the producer's, and no cross-store atomicity is claimed. The absence of an Event never defines "owed".
+- **No new product cap.** `FILM_CAP`, `fitPayload`, the legacy uncapped EPG watchlist and every payload are unchanged; the stored child list equals the written list.
+
+### Inline bound and the deferred exceptional path
+
+Measured offline on the real migrations (`tests/migration-0059-event-record.mjs`, `tests/event-record-publisher.mjs`) against the D1 limits recorded in ADR 0240 decision 7 (documentation read 5 Dec 2026; re-verify before activation): a child row binds 13 parameters, so a statement carries 7 rows (91 of 100 parameters); `INLINE_MAX_REFS = 1000` is at most 144 statements in one batch (one query for the 1,000 per invocation) and five times the largest capped legacy Event (2 × `FILM_CAP`); a worst-case child under the `eventFilmOf` caps with four-byte characters stays far below the row limit; `INLINE_MAX_DETAILS_BYTES = 90000` is deliberately below the 100,000-byte statement limit until a D1 proof of a larger bound parameter exists. These are **transport bounds, not caps**: an Event above them is refused whole with `event_inline_bound_exceeded` before any write. Nothing is truncated or staged, and the producer keeps its own durable witness.
+
+**The sealed generation staging protocol of decision 7 is deferred.** No real Event shape is proven to exceed the bound (the capped legacy Events are far below it; the legacy EPG `watchlist` has no cap and its real size is unknown, and the prediction outbox event may be up to 65,536 characters, about 131 KB of Cyrillic UTF-8). **Blocking delivery gate:** before any producer adapter, import or activation admits an uncapped EPG `watchlist` or a prediction outbox Event, its real size distribution must be measured (the inventory brief of ADR 0240 decision 8) and either shown inside the bound by a D1 proof or the staging protocol (open set, append-only chunks, sealed finalization, bounded reaper) must be delivered with its negative fixtures from the ADR 0240 probe. No universal staging infrastructure is built for every type.
+
+Other named gates that remain: the live `seq` continuity (the new table starts at 1, so before activation the counter must be seeded above every `head.seq` ever served, read live); the Film-page order measurement at production size; the reader, adapters, reference and mutation compatibility and the import (follow-ups 2 to 7 of ADR 0240).
+
 ## Accepted target boundary (not current behavior)
 
 [ADR 0237](../../adr/0237-d1-native-target-architecture.md) is **Accepted** as the target. It states that structured Events and their relationships (identity, chronology, uniqueness, references, delivery or owed state) are owned by D1 by default, with R2 payloads only for a concretely justified exception, and that historical content, legitimate per-type lifecycle updates and stable logical references stay product invariants. The publication contract described on this page, including the current D1 index and R2 payload split, stays binding until an owner-approved amendment; the independent Events stream owns that design.
