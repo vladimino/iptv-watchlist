@@ -1,11 +1,11 @@
 # ADR 0241: One Film admission commits a Film only with verified identity, typed external-id state and evidence, and every Film-creating path goes through it
 
-**Status:** Proposed  
-**Original decision date:** not decided  
-**Recorded at:** 2026-12-05, from `main` `2c5a063` (code read at that head; no production readback); revised the same day after the independent architecture review of PR head `b159d3b`  
-**Approval source:** not documented (the ADR merge gate applies: this record must stay `Proposed` and unmerged until the Product Owner's ADR-specific decision is recorded by the Delivery Controller; the independent review is not that decision)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `d4db46a`)  
+**Recorded at:** 2026-12-05, from `main` `2c5a063` (code read at that head; no production readback); revised the same day after the independent architecture reviews of PR heads `b159d3b` and `bc51e61`, and accepted at design HEAD `d4db46a`  
+**Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981), recorded by the Delivery Controller after the [final independent design review PASS](https://github.com/vladimino/iptv-watchlist/pull/1248#pullrequestreview-6203646126); the approval is for the reviewed design and not an unrestricted approval of later changes  
 **Related work:** [AIR-775](https://trello.com/c/JrqUlFXd) (this record); inputs [AIR-749](https://trello.com/c/CUd1OuQ0) (accepted audit, finding "identity at admission") and [AIR-771](https://trello.com/c/JfHNRgxJ) / [ADR 0237](0237-d1-native-target-architecture.md) (INV-1 to INV-4, INV-12, INV-15, decisions 3, 8 and 10). Cards whose disposition this record only proposes: [AIR-624](https://trello.com/c/g3Ka7qFa), [AIR-697](https://trello.com/c/hgcBWBXg), [AIR-711](https://trello.com/c/f4Q3DTBX), [AIR-710](https://trello.com/c/EUgZ2PX0), [AIR-743](https://trello.com/c/4WmOiVM0). Independent of: [AIR-768](https://trello.com/c/rYrPyzwa), [AIR-769](https://trello.com/c/z96Skw6c), [AIR-772](https://trello.com/c/zUDQ3UiI), Canonical Person and Events.  
-**Supersedes:** None. As accepted it **amends** the clauses listed in "Amendments to Accepted records" and takes effect only through that explicit list.  
+**Supersedes:** None. It **amends** the clauses listed in "Amendments to Accepted records" and takes effect only through that explicit list; the **only** Accepted records it supersedes are the trusted-claim and pre-canonical link effects of ADR 0104 and 0105 named there.  
 **Superseded by:** None
 
 ## Context
@@ -232,7 +232,7 @@ Existing cards, with a concrete recommendation each (no status change is made he
 - [AIR-743](https://trello.com/c/4WmOiVM0): currently held, and ADR 0232's handoff and acknowledgement schema is **not active**. The retained contract therefore has real outstanding work: **S13** is the proposed card for it. Recommended disposition: keep AIR-743 suspended until S2, S3 and S5 provide the foundation, then re-scope it into S13 against the admission state (the held `0058`/`0059` files are not reused as written); S8 and the retirement of the handoff depend on it. No card or SQL changes are made here.
 - [AIR-710](https://trello.com/c/EUgZ2PX0): the held `0060` file rebuilds the producer outcome table for ADR 0228 decision 17 repair counters. It is not the vehicle for decision 9's owed unit; keep suspended, and design any durable owed state in S8 from the actual need.
 
-## Amendments to Accepted records (take effect on acceptance)
+## Amendments to Accepted records (in effect since the 2026-12-05 acceptance, through this list only)
 
 | Record | Clause | Disposition |
 | --- | --- | --- |
@@ -281,9 +281,9 @@ This record is documentation only; reverting it is an ordinary reviewed document
 
 ## Evidence
 
-- **Original decision:** not decided. Provenance on [AIR-775](https://trello.com/c/JrqUlFXd), kept distinct: the Coordinator's Concept Review (direction level PASS); the owner's feedback, relayed by the Coordinator, that rejected a redundant research brief and pointed at existing code and audits; the Coordinator's instruction to advance to this ADR; and the independent architecture review of this PR at head `b159d3b` (HOLD, with blocking findings now addressed here). None of these is an owner decision on this ADR.
-- **Implementation:** none.
-- **Dated verification:** offline code reading at `main` `2c5a063`; [AIR-678 real-markup evidence](../evidence/letterboxd/air-678-h1-real-markup-2026-11-27.md); the AIR-627 and AIR-659 results quoted from their Trello comments; the two Letterboxd documentation pages as cited by the review and **not fetched** here. No production readback, no upstream call. GitHub Mermaid rendering QA and exact-HEAD CI of the revised head are not claimed by this record.
+- **Original decision:** Accepted 2026-12-05 by the Product Owner, option A, recorded by the Delivery Controller ([comment](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981)). Review provenance on [AIR-775](https://trello.com/c/JrqUlFXd), kept distinct: the Coordinator's Concept Review (direction level PASS); the owner's feedback, relayed by the Coordinator, that rejected a redundant research brief and pointed at existing code and audits; the Coordinator's instruction to advance to this ADR; and the independent architecture review of this PR at head `b159d3b` (HOLD, with blocking findings now addressed here). The owner's decision on this ADR is the linked comment, and it authorizes implementation of the approved design only, not any production activation, migration, backfill, upstream resolve-or-import, data apply or other named operational gate (each slice keeps its own gate).
+- **Implementation:** none yet. Acceptance authorizes implementation, tests and delivery of the approved S1 to S13 graph through the ordinary routine delivery path, with the activation gates of the delivery graph unchanged.
+- **Dated verification:** offline code reading at `main` `2c5a063`; [AIR-678 real-markup evidence](../evidence/letterboxd/air-678-h1-real-markup-2026-11-27.md); the AIR-627 and AIR-659 results quoted from their Trello comments; the two Letterboxd documentation pages as cited by the review and **not fetched** here. No production readback, no upstream call. GitHub Mermaid rendering QA passed on the reviewed head `d4db46a` and the post-merge head, and exact-HEAD CI is recorded on the PR; neither is a runtime conformance claim.
 - **Uncertainty:** the activation of the inferred import and of every admission marker (live facts, not read); how Letterboxd answers a refused or pending import (no recorded evidence); whether a real eligible movie exists that Letterboxd cannot resolve; the rate of new TMDB-first admissions; whether the durable handoff needs the typed `awaiting_admission` state; the planned fixtures have not been run.
 
 ## Follow-ups
