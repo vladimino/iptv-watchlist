@@ -186,7 +186,7 @@ Code rollback does not remove written claims. A claim written by mistake is corr
 **Preconditions before the GO is requested (read-only):**
 
 1. The A2 interval, the drain state and the family (a) import state read back from a named read-only source. At the time of writing no read-only MCP tool exposes them (see the evidence, "Not done and why"), so this is an open blocker, not an assumption that they hold.
-2. The rows per `same_work(letterboxd_lid, tmdb_movie)` proposition and per TMDB movie in production, from the same source, to confirm the measured linear cost applies at real size.
+2. The rows per `same_work(letterboxd_lid, tmdb_movie)` proposition and per TMDB movie in production, from the same source, to confirm the measured fast-path cost (linear VM steps, superlinear byte work) applies at real size and that no production proposition needs the cubic closure fallback.
 3. A green exact-head CI of the activation PR.
 
 **Minimal activation diff (one reviewed PR):**

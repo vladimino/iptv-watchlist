@@ -11,7 +11,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 const SRC=path.resolve('src');
 const load=name=>import(pathToFileURL(path.join(SRC,name)).href);
 const {planLetterboxdClaim,applyLetterboxdClaim}=await load('canonical-letterboxd-claim.js');
-const {claimLedgerGuard,claimLedgerReasonSql,classifyClaimLedger,readClaimLedgerVeto}=await load('claim-ledger-veto.js');
+const {claimLedgerGuard,claimLedgerReasonSql,classifyClaimLedger,claimLedgerEligibleProofSql,readClaimLedgerEligibleProof,readClaimLedgerVeto}=await load('claim-ledger-veto.js');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-claim-ledger-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -201,8 +201,8 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
 }
 
 { // readiness: the cost of one reduction grows linearly with the rows of the proposition, whatever the shape of the withdrawals
- const stepsOf=(file)=>{
-  const result=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+bound(claimLedgerReasonSql())+';\n',encoding:'utf8',maxBuffer:1<<26});
+ const stepsOf=(file,sql=claimLedgerReasonSql())=>{
+  const result=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+bound(sql)+';\n',encoding:'utf8',maxBuffer:1<<26});
   assert.equal(result.status,0,result.stderr);
   return Number(/VM-steps:\s+(\d+)/.exec(result.stdout+result.stderr)[1]);
  };
@@ -230,6 +230,13 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
   const small=stepsOf(shape(name,64)),large=stepsOf(shape(name,256));
   assert.ok(large/small<4.6,name+': four times the rows costs about four times the steps, not the square or the cube ('+small+' to '+large+')');
   assert.ok(large<200000,name+': 256 rows of one proposition stay far below the quadratic and cubic cost of the earlier walk ('+large+')');
+ }
+ // the eligible proof of S2 reuses the same prefix, so the shared fast path has the same bound
+ {
+  const proofSql='SELECT '+claimLedgerEligibleProofSql();
+  const small=stepsOf(shape('chain',64),proofSql),large=stepsOf(shape('chain',256),proofSql);
+  assert.ok(large/small<4.6,'eligible proof, chain: four times the rows costs about four times the steps ('+small+' to '+large+')');
+  assert.ok(large<200000,'eligible proof, chain of 256: far below the cubic cost ('+large+')');
  }
  // and the answer at that size is still the right one: the 256-link chain is even, so the owner assert is back and lifts restricts
  const long=shape('chain',256);
@@ -312,6 +319,11 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
  await agree(build([100,50,20]),null);
  await agree(build([20,50,100]),null);
  await agree(build([50,100,20]),null);
+ // AIR-807 S2 eligible proof shares the same reduction: the fast walk and the closure answer it alike, whatever the seq order
+ const proof=file=>readClaimLedgerEligibleProof(envOf(file).DB,{lid:'AAA1',tmdb:'1'});
+ assert.equal(await proof(backwards),false,'a withdrawn owner assert is not an eligible proof, below its target in seq');
+ assert.equal(await proof(build([null,null])),false);
+ for(const seqs of [[100,50,20],[20,50,100],[50,100,20]])assert.equal(await proof(build(seqs)),true,'a withdrawn withdrawal restores the proof: '+seqs);
  // a row inserted after those gets a seq above every explicit one (the restricts row took 101) and the natural order resumes
  evidence(backwards,{key:key('fwd-later'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('fwd-later')});
  assert.equal(Number(one(backwards,"SELECT seq FROM film_identity_evidence WHERE evidence_key='"+key('fwd-later')+"'")),102);
