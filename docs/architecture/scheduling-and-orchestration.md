@@ -625,3 +625,7 @@ flowchart TD
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class derive,priority future
 ```
+
+## Predictions selection and queue writers (proposed change, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), Proposed)
+
+Current: the hourly `reconcilePredictionOrdering` writer, the EPG commit tail, `epg_scan`, profile publication and the resolver checkpoint write the stored prediction queue document. Proposed target: none of them writes Predictions state; selection is computed at batch start from indexed facts, so the hourly ordering writer and the queue writes of the EPG commit and the profile publication retire after a fenced cutover. The four standing hourly Tasks, their labels and the runner lease are unchanged. This is a proposal; the current schedule contract above is binding until the ADR is Accepted and delivered, and no Scheduled Task is created or changed by it.
