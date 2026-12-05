@@ -478,7 +478,12 @@ async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{}){
 }
 
 // Options for tests only (production passes none): `limitCalls` narrows the instance limit to exercise the budget boundaries, `observe(op, detail, spent)` sees every admitted operation.
-export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVERY_HOLD,limitCalls,observe}={}){
+// ADR 0238 decision 2.1 (AIR-772 stage 2): one absolute attempt deadline for the Workflow `work` step. STEP_TIMEOUT_MS is the Workflow step timeout (600 s); a phase starts only
+// while at least ATTEMPT_PHASE_FLOOR_MS remain after the safety margin. The rule is a pre-admission ceiling, not a guarantee (a running D1 call is not cancellable).
+export const PRODUCER_STEP_TIMEOUT_MS=600000;
+export const PRODUCER_ATTEMPT_SAFETY_MS=30000;
+export const PRODUCER_ATTEMPT_PHASE_FLOOR_MS=60000;
+export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVERY_HOLD,limitCalls,observe,clock=Date.now}={}){
  if(hold!==false)return {state:HELD_BY_DELIVERY};
  const P=payload?.programmeRunId,epoch=Number(payload?.epoch);
  if(typeof P!=='string'||!P||!Number.isInteger(epoch)||epoch<1)return {state:'invalid'};
@@ -519,6 +524,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   return {state:'stopped',code:'producer_outcome_schema_invalid'};
  }
  let rebases=0;
+ let attemptDeadline=Infinity;
  // Replay safety (ADR 0141 D5, AIR-572). The meter lives in this execution only, so a `work` step that runs a SECOND time for the same epoch (a step retry, or an instance
  // replayed with the cached nonce and claim and fresh memory) cannot know what the failed attempt spent or which revision it reached. Such a re-entry never runs the expensive
  // work: it re-reads the chain, refreshes the fence ONLY under the exact owner proof (epoch, nonce, active, same programme run) and stops the chain `producer_work_replayed`
@@ -538,6 +544,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const row=await readChain(scoped,P);
   if(row&&row.owner_epoch===epoch&&row.claim_nonce===nonce&&Number(row.revision)!==claimRevision)return replayed(scoped);
   instance.calls+=operationCost('entry');instance.statements+=operationCost('entry');
+  attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;
   await markWorkEntered(scoped,{fence,at:new Date().toISOString()});
   return null;
  };
@@ -548,7 +555,15 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const handOver=async(scoped,reason)=>{
   const hand=await handoffChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),nowMs:Date.now()});
   if(hand.state==='handed_off'){
-   await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
+   // ADR 0238 2.5: success is reported only for a verified create or attach. An unverified create retries the SAME deterministic id (never a new epoch) while the chain is still
+   // `pending` at the successor epoch with that owner instance; otherwise the chain is left to the lease and the hourly takeover (no false `handoff`).
+   let created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
+   for(let retry=0;!created.ok&&retry<CHAIN_CREATE_ATTEMPTS;retry++){
+    const row=await readChain(scoped,P).catch(()=>null);
+    if(!row||row.owner_state!=='pending'||row.owner_epoch!==hand.epoch||row.owner_instance!==hand.instanceId)break;
+    created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch});
+   }
+   if(!created.ok){producerEventLog({event:'canonical_producer_handoff_unverified',epoch:hand.epoch,reason:String(created.reason||'').slice(0,40)});return {state:'handoff_unverified',epoch:hand.epoch,...(reason?{reason}:{})};}
    return {state:'handoff',epoch:hand.epoch,...(reason?{reason}:{})};
   }
   if(hand.state==='stopped'){
@@ -564,9 +579,20 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   }
   return handOver(scoped,'budget');
  };
+ // ADR 0238 2.1: the time boundary behaves like the budget boundary. With acknowledged progress the successor resumes at the cursor; without it the stop is the transient
+ // `producer_timeout` (never `producer_budget_infeasible`, which is reserved for a budget that provably cannot fit).
+ const yieldTime=async scoped=>{
+  if(!totals.progressed){
+   await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy:'producer_timeout'});
+   return {state:'stopped',code:'producer_timeout'};
+  }
+  return handOver(scoped,'deadline');
+ };
+ const timeLeft=()=>attemptDeadline-clock();
  const work=async()=>{
   const meter={calls:0,statements:0,batches:0};
   const scoped=meteredEnv({...ienv,producerFence:fence},meter);
+  if(timeLeft()<PRODUCER_ATTEMPT_PHASE_FLOOR_MS)return yieldTime(scoped);
   if(!admit('invocation'))return yieldBudget(scoped);
   const stored=await readChain(scoped,P);
   const pinned=parseReleasePin(stored?.release_pin);
@@ -594,7 +620,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const passParams={
    runId:snap.label,sourceGeneration:snap.label,at,films:snap.films,departed:snap.departed,
    persons:snap.persons,credits:snap.credits,personRows:snap.personRows,
-   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,
+   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:Math.max(1000,Math.min(CHAIN_SLICE_DEADLINE_MS,timeLeft()-PRODUCER_ATTEMPT_PHASE_FLOOR_MS)),
    prerequisites:async()=>({}),generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
   };
   const plan=await buildEpgPlan(scoped,passParams);
@@ -645,7 +671,14 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(!decision.continue)return handOver(scoped);
   return work();
  };
- const result=await doStep('work',async()=>(await enter())||work());
+ // ADR 0238 2.7: one bounded first-cause line at the failure site (error name, D1 category, instance, epoch); the error then propagates unchanged so `stopped_by` mapping is untouched.
+ const result=await doStep('work',async()=>{
+  try{return (await enter())||await work();}
+  catch(error){
+   producerEventLog({event:'canonical_producer_work_failed',name:String(error?.name||'Error').slice(0,40),code:String(error?.code||'').slice(0,60),d1:/D1_/.test(String(error?.message||''))?String(error.message).match(/D1_[A-Z_]+/)?.[0]:undefined,instance:producerInstanceId(P,epoch),epoch});
+   throw error;
+  }
+ });
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
  return result;
 }
