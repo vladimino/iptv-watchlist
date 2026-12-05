@@ -1,200 +1,312 @@
 // AIR-754 / ADR 0236 (Accepted) card S3, ADR 0242: the PURE, OFFLINE reconciliation plan of the Canonical Person (decision 11, steps 3 and 4).
 // No I/O, no D1, no clock, no provider call. Nothing in the Worker imports this module; it is the proof and the plan that the production operation O2 later executes with the dormant writers of card S2
-// (`mergePersons`, `splitPerson`) under its own owner-approved contract. It is NOT a second resolver: every identity decision is the single `canonicalPersons` of src/domain/canonical-person.js, run over the stored
-// evidence; this module only turns its answer into bounded, resumable, replay-safe work units and into the validation that proves them. It never writes, merges or deletes a row: a unit only names which
-// Persons a writer will join and what that writer is expected to leave behind.
+// (`mergePersons`, `splitPerson`) under its own owner-approved contract. It is NOT a second resolver: every identity decision is the single `canonicalPersons` of src/domain/canonical-person.js (and the pure
+// `planMerge` / `planSplit` of src/domain/canonical-person-membership.js); this module only turns their answers into bounded, resumable, replay-safe work units and into the validation that proves them.
+// It never writes, merges or deletes a row.
 //
-// What a unit is. At the baseline every legacy row is its own record and its own Person (decision 11 step 1). A resolved human of two or more records is ONE unit: one `mergePersons` command over the Persons that
-// hold its records. A human is never cut to fit a number: a human that one writer batch cannot carry is a unit of status `continuation_required`, reported with the exact bound it exceeds, counted, never
-// excluded and never reported as unresolved identity or as reconciled. Only an owner `same` that no authenticated writer can execute yet (card S5) is legitimately `pending_owner_same`.
-// An owner `different` and every computed candidate (conflicting native ids, ambiguous co-credit, namesakes) are constraints and findings, never units: the resolver already refused the join.
+// THE PLANNER'S PROOF IS THE WRITER'S PROOF. A unit is `ready` only if the writer, reading the stored evidence exactly as it does (`readIdentity`, `neighborEvidence`: the decided records, the other holders of
+// their keys, native ids and, for a co_credit decision, credit slots, with every cap of the writer), reaches the same conclusion. `proveMerge` and `proveSplit` mirror those reads over the plan input and
+// run the same resolver; the offline test runs the REAL writers on a scratch sqlite for realistic and random shapes and requires that every `ready` unit commits and every other unit is refused.
+// The basis of a merge is the first of same_key, external_bridge, co_credit that proves the COMPLETE group through that view (a human joined by a native pair and by one co_credit link needs co_credit: only that basis
+// loads credits). A unit the writer cannot execute is never `ready`: it is `continuation_required` (a cap, with the exact bound), `pending_owner_same` (needs a decision the decision-less writer cannot prove),
+// `blocked_by_split` (waits for a correction) or `unproven`; none is excluded, none is "unresolved identity", and none makes `complete` true.
 //
-// Baseline and causal delta. `planReconciliation` is a function of the evidence snapshot (digested) and of the current membership; `planDelta` recomputes only the CLOSURE of the changed records
-// (everything that shares a key, a credit slot or an owner pair with them, transitively) and is proven equal to the full recomputation restricted to that closure (tests). A rerun at a later watermark yields
-// only the units that are still needed (already-merged humans are `applied`, a Person that now spans two humans is a `split` unit), so the plan is idempotent and interruption at any unit is resumed by the same call.
+// Owner decisions. An owner `same` that is already realized (every record of the human held by one Person) is `applied`, never undone; one that no writer can execute yet (card S5) is `pending_owner_same`;
+// an owner `different` is a constraint the resolver honours. A Person is split only when it spans several humans of the FULL model (owner decisions included): a genuine wrong link or a `different`.
+//
+// Baseline and causal delta. `planReconciliation` is a function of the evidence snapshot (digested) and the current membership. `planDelta` recomputes the CLOSURE of the changed records over BOTH the
+// dependencies the baseline plan recorded (the humans and refused groups it saw) and the current evidence and membership, so the old and the new side of a key, credit, owner, Film-verification or
+// membership change are both in it, and a removed record is a seed. The delta is never a completion claim: the final validation against the live state is.
 import {canonicalPersons, nativeKey} from './canonical-person.js';
-import {MERGE_PERSON_CAP, MERGE_RECORD_CAP, KEY_ROWS_CAP, SPLIT_GROUP_CAP, chooseSurvivor, evidenceDigest, stableJson} from './canonical-person-membership.js';
+import {MERGE_PERSON_CAP, MERGE_RECORD_CAP, KEY_ROWS_CAP, SPLIT_GROUP_CAP, evidenceDigest, planMerge, planSplit, stableJson} from './canonical-person-membership.js';
 
-export const RECONCILIATION_VERSION = 1;
+export const RECONCILIATION_VERSION = 2;
 export const UNIT_KINDS = Object.freeze(['merge', 'split']);
-export const UNIT_STATUSES = Object.freeze(['ready', 'applied', 'pending_owner_same', 'continuation_required', 'blocked_by_split']);
-// The caps of ONE writer command (src/canonical-person-membership.js, the arithmetic of one D1 batch of 60 statements). They classify a unit; they never shrink a human.
-// `credits` is the co_credit read of the writer (CREDIT_ROWS_CAP there); it only applies to a unit whose strongest provable basis is co_credit.
-export const WRITER_BOUNDS = Object.freeze({persons: MERGE_PERSON_CAP, movingRecords: MERGE_RECORD_CAP, keyRows: KEY_ROWS_CAP, credits: 400, splitGroups: SPLIT_GROUP_CAP});
-// The unit of WORK an operation executes in one pass: a number of writer commands, never a number of humans or records of the model. A cursor (the last unit id) resumes it.
+export const UNIT_STATUSES = Object.freeze(['ready', 'applied', 'pending_owner_same', 'continuation_required', 'blocked_by_split', 'unproven']);
+// The caps of ONE writer command, as the writer applies them (src/canonical-person-membership.js). `neighborRecords` and `neighborPersons` are NEIGHBOR_RECORDS_CAP and NEIGHBOR_PERSONS_CAP (the other
+// holders of the keys, native ids and credit slots a decision is judged against); `credits` is CREDIT_ROWS_CAP (raw credit rows read for a co_credit decision or a split); `slots` is PAIR_ROWS_CAP.
+// A test keeps every value equal to the writer's source. They classify a unit; they never shrink a human.
+export const WRITER_BOUNDS = Object.freeze({persons: MERGE_PERSON_CAP, movingRecords: MERGE_RECORD_CAP, keyRows: KEY_ROWS_CAP, credits: 400, slots: 400, neighborRecords: 24, neighborPersons: 12, splitGroups: SPLIT_GROUP_CAP, splitRecords: MERGE_RECORD_CAP});
 export const DEFAULT_BATCH_UNITS = 20;
 const BASIS_ORDER = ['same_key', 'external_bridge', 'co_credit'];
 
 const text = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 const sorted = values => [...new Set(values)].sort(text);
 const records = value => (Array.isArray(value) ? value : []);
-// The position of a unit in the execution order (corrections first, then joins, each by unit id). A cursor is such a position, so it stays valid when finished units have left a recomputed plan.
+// The position of a unit in the execution order (corrections first, then joins, each by unit id).
 export const unitOrder = unit => (unit.kind === 'split' ? '0:' : '1:') + unit.unitId;
 
-// The caller's current membership: recordId -> personId. Absent means the baseline (every record is its own Person, decision 11 step 1).
 function personOf(membership, recordId) {
   if (!membership) return recordId;
   const value = membership instanceof Map ? membership.get(recordId) : membership[recordId];
   return typeof value === 'string' && value ? value : recordId;
 }
+const hasMember = (membership, recordId) => (!membership ? true : membership instanceof Map ? membership.has(recordId) : typeof membership[recordId] === 'string');
+const membershipEntries = (membership, ids) => ids.map(id => id + '\n' + personOf(membership, id)).sort(text);
 
-// A digest of the evidence snapshot a plan was computed from: the proof that O2 executes the plan on the data it was proven for, and the identity of a plan at a watermark.
+// The input as the writer sees it: a record's name is an alias of kind `name` (the original credit text is one), no localization.
+function normalize(input) {
+  const persons = records(input.persons).filter(person => person && typeof person.id === 'string').map(person => {
+    const aliases = records(person.aliases).filter(alias => alias?.kind === 'name' && typeof alias.value === 'string').map(alias => ({kind: 'name', value: alias.value}));
+    if (typeof person.original === 'string' && person.original.trim() && !aliases.some(alias => alias.value === person.original)) aliases.push({kind: 'name', value: person.original});
+    return {id: person.id, original: null, aliases, localization: null};
+  });
+  return {persons, externalIds: records(input.externalIds), credits: records(input.credits), films: records(input.films), decisions: records(input.decisions)};
+}
+
 export async function snapshotDigest({persons, externalIds, credits, films, decisions} = {}) {
   const byId = list => records(list).map(item => stableJson(item)).sort(text);
   return evidenceDigest({v: RECONCILIATION_VERSION, persons: byId(persons), externalIds: byId(externalIds), credits: byId(credits), films: byId(films), decisions: byId(decisions)});
 }
+export const membershipDigest = (input, membership) => evidenceDigest({membership: membershipEntries(membership, records(input.persons).map(person => person?.id).filter(id => typeof id === 'string'))});
 
-// The links of a human that a writer can PROVE: the owner basis is not among them (mergePersons refuses `decisions` until the owner authority of card S5 exists).
-function provableBasis(human) {
-  const present = new Set(human.links.map(link => link.basis));
-  return BASIS_ORDER.find(basis => present.has(basis)) ?? null;
-}
-
-function boundsOf(memberIds, personIds, input, basis) {
-  const set = new Set(memberIds);
-  const held = new Set(personIds);
-  const survivor = chooseSurvivor(personIds.map(id => ({id, keys: []})));
-  const keyRows = records(input.externalIds).filter(row => set.has(row.recordId)).length;
-  const movingRecords = memberIds.filter(recordId => input.personOf(recordId) !== survivor).length;
-  const credits = basis === 'co_credit' ? new Set(records(input.credits).filter(credit => set.has(credit.personId)).map(credit => credit.filmId + '\n' + credit.personId + '\n' + credit.role)).size : 0;
-  return {persons: held.size, movingRecords, keyRows, credits};
-}
-
-function exceeded(bounds, kind = 'merge') {
-  const over = [];
-  if (kind === 'split') {
-    if (bounds.groups > WRITER_BOUNDS.splitGroups) over.push({bound: 'splitGroups', value: bounds.groups, cap: WRITER_BOUNDS.splitGroups});
-    return over;
+// ---- the writer's view of the stored evidence ----
+function buildView(norm, membership) {
+  const personById = id => personOf(membership, id);
+  const rowsOf = new Map(), creditsOf = new Map(), byKey = new Map(), bySlot = new Map(), recordsOfPerson = new Map(), filmVerified = new Map();
+  const add = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
+  for (const person of norm.persons) add(recordsOfPerson, personById(person.id), person.id);
+  for (const row of norm.externalIds) { add(rowsOf, row.recordId, row); add(byKey, row.scheme + '\n' + row.value, row.recordId); }
+  const seenCredit = new Set();
+  for (const credit of norm.credits) {
+    add(creditsOf, credit.personId, credit);
+    const token = credit.filmId + '\n' + credit.personId + '\n' + credit.role;
+    if (!seenCredit.has(token)) { seenCredit.add(token); add(bySlot, credit.filmId + '\n' + credit.role, credit.personId); }
   }
-  if (bounds.persons > WRITER_BOUNDS.persons) over.push({bound: 'persons', value: bounds.persons, cap: WRITER_BOUNDS.persons});
-  if (bounds.movingRecords > WRITER_BOUNDS.movingRecords) over.push({bound: 'movingRecords', value: bounds.movingRecords, cap: WRITER_BOUNDS.movingRecords});
-  if (bounds.keyRows > WRITER_BOUNDS.keyRows) over.push({bound: 'keyRows', value: bounds.keyRows, cap: WRITER_BOUNDS.keyRows});
-  if (bounds.credits > WRITER_BOUNDS.credits) over.push({bound: 'credits', value: bounds.credits, cap: WRITER_BOUNDS.credits});
-  return over;
+  for (const film of norm.films) filmVerified.set(film.id, film.verified === true);
+  const personsById = new Map(norm.persons.map(person => [person.id, person]));
+  const rawCredits = id => records(creditsOf.get(id)).reduce((sum, credit) => sum + (Number.isInteger(credit.rows) && credit.rows > 0 ? credit.rows : 1), 0);
+  return {norm, personById, rowsOf, creditsOf, byKey, bySlot, recordsOfPerson, filmVerified, personsById, rawCredits};
 }
 
-// THE PLAN. input: {persons, externalIds, credits, films, decisions} exactly as canonicalPersons takes them (externalIds selects the evidence mode and is required here: a plan is made from stored evidence),
-// membership: current recordId -> personId (default the baseline), watermark: caller data copied into the plan (the canonical_revision watermark and time the snapshot was read at), batchUnits: units per pass.
-export async function planReconciliation(input = {}, {membership = null, watermark = null, batchUnits = DEFAULT_BATCH_UNITS} = {}) {
+// The neighbourhood the writer reads (`neighborEvidence`): the other holders of every candidate key (the explicit rows of the decided records and their native keys), of every candidate native record id,
+// and, when the decision reads credits, of every (film, role) slot a decided record is credited in. Outside means: not a decided record's Person.
+function neighborhood(view, decidedRecords, outside, {withSlots}) {
+  const decided = new Set(decidedRecords);
+  const keys = new Map();
+  for (const id of decidedRecords) {
+    for (const row of records(view.rowsOf.get(id))) keys.set(row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value});
+    const native = nativeKey(id);
+    if (native) keys.set(native.scheme + '\n' + native.value, native);
+  }
+  const slots = new Map();
+  if (withSlots) for (const id of decidedRecords) for (const credit of records(view.creditsOf.get(id))) slots.set(credit.filmId + '\n' + credit.role, {filmId: credit.filmId, role: credit.role});
+  const exceeds = [];
+  if (keys.size > WRITER_BOUNDS.keyRows) exceeds.push({bound: 'keys', value: keys.size, cap: WRITER_BOUNDS.keyRows});
+  if (slots.size > WRITER_BOUNDS.slots) exceeds.push({bound: 'slots', value: slots.size, cap: WRITER_BOUNDS.slots});
+  const holders = new Set();
+  for (const [token, key] of keys) {
+    for (const id of records(view.byKey.get(token))) if (!decided.has(id) && outside(id)) holders.add(id);
+    const natives = key.scheme === 'tmdb_person' ? ['person:tmdb_actor/' + key.value, 'person:tmdb_director/' + key.value] : key.scheme === 'letterboxd_person' ? ['person:actor/' + key.value, 'person:director/' + key.value] : [];
+    for (const id of natives) if (view.personsById.has(id) && !decided.has(id) && outside(id)) holders.add(id);
+  }
+  const slotHolders = new Set();
+  for (const [token] of slots) for (const id of records(view.bySlot.get(token))) if (!decided.has(id) && outside(id)) { holders.add(id); slotHolders.add(id); }
+  const persons = sorted([...holders].map(view.personById));
+  if (holders.size > WRITER_BOUNDS.neighborRecords) exceeds.push({bound: 'neighborRecords', value: holders.size, cap: WRITER_BOUNDS.neighborRecords});
+  if (persons.length > WRITER_BOUNDS.neighborPersons) exceeds.push({bound: 'neighborPersons', value: persons.length, cap: WRITER_BOUNDS.neighborPersons});
+  return {exceeds, neighborIds: [...holders].sort(text), slotHolders: [...slotHolders].sort(text)};
+}
+
+const filmsOfCredits = (view, credits) => sorted(credits.map(credit => credit.filmId)).map(id => ({id, verified: view.filmVerified.get(id) === true}));
+const distinctCredits = credits => credits.filter((credit, index, all) => all.findIndex(other => other.filmId === credit.filmId && other.personId === credit.personId && other.role === credit.role) === index);
+
+// The writer's decision for a MERGE of the Persons `personIds` by `basis`: ok, or why not (`bounded` with every exceeded cap, `unproven` when the stored evidence does not make exactly these records one human by that basis).
+export function proveMerge(view, personIds, basis) {
+  const ids = sorted(personIds);
+  const personRecords = id => sorted(records(view.recordsOfPerson.get(id)));
+  const facts = ids.map(id => ({id, recordIds: personRecords(id), keys: sorted(personRecords(id).flatMap(record => records(view.rowsOf.get(record)).filter(row => row.trusted && !row.conflicting).map(row => row.scheme + '\n' + row.value))).map(token => { const [scheme, value] = token.split('\n'); return {scheme, value}; })}));
+  const exceeds = [];
+  const merge = planMerge({persons: facts});
+  if (!merge.ok) {
+    if (merge.reason !== 'bounded') return {ok: false, reason: 'invalid', exceeds};
+    if (merge.persons) exceeds.push({bound: 'persons', value: merge.persons, cap: WRITER_BOUNDS.persons});
+    if (merge.moving) exceeds.push({bound: 'movingRecords', value: merge.moving, cap: WRITER_BOUNDS.movingRecords});
+  }
+  const decidedRecords = facts.flatMap(item => item.recordIds);
+  const keyRows = decidedRecords.reduce((sum, id) => sum + records(view.rowsOf.get(id)).length, 0);
+  if (keyRows > WRITER_BOUNDS.keyRows) exceeds.push({bound: 'keyRows', value: keyRows, cap: WRITER_BOUNDS.keyRows});
+  const withCredits = basis === 'co_credit';
+  if (withCredits) {
+    const raw = decidedRecords.reduce((sum, id) => sum + view.rawCredits(id), 0);
+    if (raw > WRITER_BOUNDS.credits) exceeds.push({bound: 'credits', value: raw, cap: WRITER_BOUNDS.credits});
+  }
+  const idSet = new Set(ids);
+  const outside = id => !idSet.has(view.personById(id));
+  const near = neighborhood(view, decidedRecords, outside, {withSlots: withCredits});
+  exceeds.push(...near.exceeds);
+  if (exceeds.length) return {ok: false, reason: 'bounded', exceeds};
+  const decidedSet = new Set(decidedRecords);
+  const everyone = [...decidedRecords, ...near.neighborIds];
+  const credits = withCredits ? distinctCredits([...decidedRecords.flatMap(id => records(view.creditsOf.get(id))), ...near.slotHolders.flatMap(id => records(view.creditsOf.get(id)))]) : [];
+  const model = canonicalPersons({
+    persons: everyone.map(id => view.personsById.get(id)).filter(Boolean),
+    externalIds: everyone.flatMap(id => records(view.rowsOf.get(id))),
+    credits,
+    films: withCredits ? filmsOfCredits(view, decidedRecords.flatMap(id => records(view.creditsOf.get(id)))) : [],
+    decisions: []
+  });
+  const humans = new Set(decidedRecords.map(id => model.humanOf[id] ?? null));
+  const human = humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
+  if (!human || human.memberIds.some(id => !decidedSet.has(id)) || !human.links.some(link => link.basis === basis)) return {ok: false, reason: 'unproven', exceeds};
+  return {ok: true, reason: null, exceeds, survivor: merge.survivor, links: human.links};
+}
+
+// The writer's decision for a SPLIT: the Person `personId` loses the records `separate` (`splitPerson`: the whole Person is read with its caps, then the neighbourhood of the separated records).
+export function proveSplit(view, personId, separate) {
+  const all = sorted(records(view.recordsOfPerson.get(personId)));
+  const exceeds = [];
+  if (all.length > WRITER_BOUNDS.splitRecords) exceeds.push({bound: 'splitRecords', value: all.length, cap: WRITER_BOUNDS.splitRecords});
+  const keyRows = all.reduce((sum, id) => sum + records(view.rowsOf.get(id)).length, 0);
+  if (keyRows > WRITER_BOUNDS.keyRows) exceeds.push({bound: 'keyRows', value: keyRows, cap: WRITER_BOUNDS.keyRows});
+  const raw = all.reduce((sum, id) => sum + view.rawCredits(id), 0);
+  if (raw > WRITER_BOUNDS.credits) exceeds.push({bound: 'credits', value: raw, cap: WRITER_BOUNDS.credits});
+  const outside = id => view.personById(id) !== personId;
+  const near = neighborhood(view, separate, outside, {withSlots: true});
+  exceeds.push(...near.exceeds);
+  if (exceeds.length) return {ok: false, reason: 'bounded', exceeds};
+  const own = all.flatMap(id => records(view.creditsOf.get(id)));
+  const plan = planSplit({
+    personId, recordIds: all, separate,
+    persons: all.map(id => view.personsById.get(id)).filter(Boolean),
+    externalIds: all.flatMap(id => records(view.rowsOf.get(id))),
+    credits: distinctCredits(own),
+    films: filmsOfCredits(view, own),
+    neighborPersons: near.neighborIds.map(id => view.personsById.get(id)).filter(Boolean),
+    neighborExternalIds: near.neighborIds.flatMap(id => records(view.rowsOf.get(id))),
+    neighborCredits: distinctCredits(near.slotHolders.flatMap(id => records(view.creditsOf.get(id))))
+  });
+  if (!plan.ok) return {ok: false, reason: 'unproven', exceeds, why: plan.reason};
+  if (plan.groups.length > WRITER_BOUNDS.splitGroups) return {ok: false, reason: 'bounded', exceeds: [{bound: 'splitGroups', value: plan.groups.length, cap: WRITER_BOUNDS.splitGroups}]};
+  return {ok: true, reason: null, exceeds, groups: plan.groups};
+}
+
+// THE PLAN. input: {persons, externalIds, credits, films, decisions} as canonicalPersons takes them (externalIds required: a plan is made from stored evidence). Credits may carry `rows` (the raw stored rows of
+// that credit, default 1: the writer's credit cap counts rows). membership: current recordId -> personId (default the baseline). watermark: caller data copied into the plan. revisions: the live person revisions
+// (id -> revision) read at the same snapshot, kept in the plan as the manifest a later delta compares against exactly.
+export async function planReconciliation(input = {}, {membership = null, watermark = null, batchUnits = DEFAULT_BATCH_UNITS, revisions = null} = {}) {
   if (!Array.isArray(input.externalIds)) throw new Error('reconciliation_needs_evidence_mode');
   if (!Number.isInteger(batchUnits) || batchUnits < 1) throw new Error('reconciliation_invalid_batch');
-  const view = {...input, personOf: id => personOf(membership, id)};
-  const decisions = records(input.decisions);
-  // The full model (every owner decision) and the model a writer can prove (owner `same` removed; `different` kept: it is a constraint any writer must respect, and the resolver refuses the join).
-  const full = canonicalPersons({persons: input.persons, externalIds: input.externalIds, credits: input.credits, films: input.films, decisions});
-  const writerDecisions = decisions.filter(decision => decision?.verdict !== 'same');
-  const proven = writerDecisions.length === decisions.length ? full : canonicalPersons({persons: input.persons, externalIds: input.externalIds, credits: input.credits, films: input.films, decisions: writerDecisions});
-  const roleLinks = records(input.persons).some(person => records(person?.roleLinks).length);
-  if (roleLinks) throw new Error('reconciliation_role_links_are_owner_same_decisions: pass them as decisions');
-  const digest = await snapshotDigest(input);
-
-  const units = [];
+  if (records(input.persons).some(person => records(person?.roleLinks).length)) throw new Error('reconciliation_role_links_are_owner_same_decisions: pass them as decisions');
+  const norm = normalize(input);
+  const view = buildView(norm, membership);
+  const ownerSame = norm.decisions.filter(decision => decision?.verdict === 'same');
+  const run = decisions => canonicalPersons({persons: norm.persons, externalIds: norm.externalIds, credits: norm.credits, films: norm.films, decisions});
+  const full = run(norm.decisions);
+  const proven = ownerSame.length ? run(norm.decisions.filter(decision => decision?.verdict !== 'same')) : full;
+  const snapshot = await snapshotDigest(input);
+  const unitsOf = {merge: [], split: []};
   const settled = [];
-  // A Person that holds records of SEVERAL resolved humans (a wrong link merged earlier, or evidence that arrived or was rejected since) is corrected by a native-closed split, never left merged (ADR 0242 decision 3).
+
+  // 1. Corrections: a Person that holds records of several humans of the FULL model (a wrong link, a rejected bridge, an owner `different`). An owner `same` already realized is not one of them.
   const byPerson = new Map();
-  for (const recordId of records(input.persons).map(person => person?.id).filter(id => typeof id === 'string')) {
-    const person = view.personOf(recordId);
-    if (!byPerson.has(person)) byPerson.set(person, []);
-    byPerson.get(person).push(recordId);
-  }
+  for (const person of norm.persons) { const id = view.personById(person.id); if (!byPerson.has(id)) byPerson.set(id, []); byPerson.get(id).push(person.id); }
+  const splitting = new Map();
   for (const [personId, recordIds] of [...byPerson.entries()].sort((a, b) => text(a[0], b[0]))) {
     if (recordIds.length < 2) continue;
     const groups = new Map();
-    for (const recordId of recordIds) {
-      const human = proven.humanOf[recordId];
-      if (!groups.has(human)) groups.set(human, []);
-      groups.get(human).push(recordId);
-    }
+    for (const recordId of recordIds) { const human = full.humanOf[recordId]; if (!groups.has(human)) groups.set(human, []); groups.get(human).push(recordId); }
     if (groups.size < 2) continue;
-    const parts = [...groups.entries()].map(([humanId, ids]) => ({humanId, recordIds: ids.sort(text)})).sort((a, b) => text(a.recordIds[0], b.recordIds[0]));
-    // The Person keeps the part that holds its own id (or the first part); the others are separated, so the number of NEW Persons is parts - 1 and a group above the writer cap is a continuation.
-    const bounds = {groups: parts.length - 1, records: recordIds.length};
-    const over = exceeded(bounds, 'split');
-    const fingerprint = await evidenceDigest({kind: 'split', personId, parts});
-    units.push({unitId: 'recon:split:' + fingerprint.slice(0, 24), splitId: 'recon:split:' + fingerprint.slice(0, 24), kind: 'split', personId, parts, recordIds: sorted(recordIds), bounds, status: over.length ? 'continuation_required' : 'ready', exceeds: over});
+    const parts = [...groups.entries()].map(([humanId, ids]) => ({humanId, recordIds: sorted(ids)}));
+    // The part that keeps the Person: the one holding the record whose id is the Person's own id, else the largest, then the smallest first record. The others leave, at most SPLIT_GROUP_CAP of them per command.
+    const keep = parts.find(part => part.recordIds.includes(personId)) ?? [...parts].sort((a, b) => b.recordIds.length - a.recordIds.length || text(a.recordIds[0], b.recordIds[0]))[0];
+    const leaving = parts.filter(part => part !== keep).sort((a, b) => text(a.recordIds[0], b.recordIds[0]));
+    const batch = leaving.slice(0, WRITER_BOUNDS.splitGroups);
+    const separate = sorted(batch.flatMap(part => part.recordIds));
+    const proof = proveSplit(view, personId, separate);
+    const fingerprint = (await evidenceDigest({kind: 'split', personId, separate})).slice(0, 24);
+    splitting.set(personId, 'recon:split:' + fingerprint);
+    unitsOf.split.push({
+      unitId: 'recon:split:' + fingerprint, splitId: 'recon:split:' + fingerprint, kind: 'split', personId,
+      keepRecordIds: keep.recordIds, separate, parts: parts.map(part => part.recordIds), remainingAfter: leaving.length - batch.length,
+      recordIds: sorted(recordIds), bounds: {groups: batch.length, records: recordIds.length},
+      status: proof.ok ? 'ready' : proof.reason === 'bounded' ? 'continuation_required' : 'unproven', exceeds: proof.exceeds ?? [], ...(proof.why ? {reason: proof.why} : {})
+    });
   }
-  // A merge over a Person that still spans two humans cannot be proven by the writer (its set would pull a foreign record): it waits for the split of that Person (stage order: corrections first).
-  const splitting = new Map(units.filter(unit => unit.kind === 'split').map(unit => [unit.personId, unit.unitId]));
+
+  // 2. Joins: one unit per human of the writer-provable model that is held by several Persons.
+  const decisionsOf = memberIds => ownerSame.filter(decision => records(decision.personIds).some(id => memberIds.includes(id))).map(decision => ({personIds: decision.personIds, at: decision.at ?? null}));
   for (const human of proven.humans) {
     const memberIds = human.memberIds;
-    const holders = sorted(memberIds.map(view.personOf));
-    if (holders.length === 1 && memberIds.length === 1) continue; // a human of one record: nothing to reconcile
+    const holders = sorted(memberIds.map(view.personById));
+    if (memberIds.length === 1) continue;
     if (holders.length === 1) { settled.push({humanId: human.id, personId: holders[0], recordIds: memberIds}); continue; }
-    const basis = provableBasis(human);
-    const bounds = boundsOf(memberIds, holders, view, basis);
-    const over = exceeded(bounds);
-    const fingerprint = await evidenceDigest({kind: 'merge', humanId: human.id, members: memberIds, holders, basis});
-    const unit = {
-      unitId: 'recon:merge:' + fingerprint.slice(0, 24),
-      mergeId: 'recon:merge:' + fingerprint.slice(0, 24),
-      kind: 'merge',
-      humanId: human.id,
-      personIds: holders,
-      recordIds: memberIds,
-      basis,
-      links: human.links.map(link => ({basis: link.basis, key: link.key ?? null, personIds: link.personIds})),
-      bounds,
-      status: over.length ? 'continuation_required' : 'ready',
-      exceeds: over
-    };
     const waiting = sorted(holders.filter(id => splitting.has(id)).map(id => splitting.get(id)));
-    if (waiting.length) { unit.status = 'blocked_by_split'; unit.after = waiting; }
-    if (!basis) { unit.status = 'continuation_required'; unit.exceeds = [{bound: 'basis', value: 0, cap: 1}]; }
-    units.push(unit);
+    const base = {kind: 'merge', humanId: human.id, personIds: holders, recordIds: memberIds, links: human.links.map(link => ({basis: link.basis, key: link.key ?? null, personIds: link.personIds}))};
+    const idOf = async basis => 'recon:merge:' + (await evidenceDigest({kind: 'merge', humanId: human.id, members: memberIds, holders, basis})).slice(0, 24);
+    // A holder that also holds records of ANOTHER proven human of the same full human is an owner-joined Person: a decision-less writer cannot prove a set that pulls those records along.
+    const foreign = holders.some(id => records(view.recordsOfPerson.get(id)).some(record => !memberIds.includes(record) && full.humanOf[record] === full.humanOf[memberIds[0]]));
+    if (waiting.length) {
+      const unitId = await idOf('blocked');
+      unitsOf.merge.push({...base, unitId, mergeId: unitId, basis: null, status: 'blocked_by_split', after: waiting, bounds: null, exceeds: []});
+      continue;
+    }
+    if (foreign) {
+      const unitId = await idOf('owner');
+      unitsOf.merge.push({...base, unitId, mergeId: unitId, basis: null, status: 'pending_owner_same', reason: 'holder_spans_owner_joined_records', decisions: decisionsOf(memberIds), bounds: null, exceeds: []});
+      continue;
+    }
+    const present = new Set(human.links.map(link => link.basis));
+    const attempts = [];
+    let chosen = null;
+    for (const basis of BASIS_ORDER) {
+      if (!present.has(basis)) continue;
+      const proof = proveMerge(view, holders, basis);
+      attempts.push({basis, ...proof});
+      if (proof.ok) { chosen = {basis, proof}; break; }
+    }
+    const unitId = await idOf(chosen ? chosen.basis : 'none');
+    const bounded = attempts.filter(attempt => attempt.reason === 'bounded');
+    const unit = {...base, unitId, mergeId: unitId, exceeds: []};
+    const reasons = attempts.map(attempt => ({basis: attempt.basis, reason: attempt.reason}));
+    if (chosen) Object.assign(unit, {basis: chosen.basis, status: 'ready', bounds: {persons: holders.length, movingRecords: memberIds.length - records(view.recordsOfPerson.get(chosen.proof.survivor)).length}});
+    else if (bounded.length) Object.assign(unit, {basis: bounded[bounded.length - 1].basis, status: 'continuation_required', bounds: null, exceeds: bounded[bounded.length - 1].exceeds, attempts: reasons});
+    else Object.assign(unit, {basis: null, status: 'unproven', bounds: null, attempts: reasons});
+    unitsOf.merge.push(unit);
   }
-  // The pending owner `same` decisions: humans of the FULL model that the writer-provable model keeps apart. Reported with the decisions they wait for; never applied, never an error.
+  // 3. Owner `same` joins no writer can execute yet: full humans that the writer-provable model keeps apart. Realized ones are applied.
   const pending = [];
   for (const human of full.humans) {
     const parts = sorted(human.memberIds.map(id => proven.humanOf[id]));
     if (parts.length < 2) continue;
-    const owners = human.links.filter(link => link.basis === 'owner').map(link => ({personIds: link.personIds, at: link.at ?? null}));
-    const holders = sorted(human.memberIds.map(view.personOf));
-    pending.push({unitId: 'recon:owner:' + (await evidenceDigest({humanId: human.id, members: human.memberIds})).slice(0, 24), kind: 'merge', status: holders.length === 1 ? 'applied' : 'pending_owner_same', humanId: human.id, personIds: holders, recordIds: human.memberIds, provableParts: parts, decisions: owners});
+    const holders = sorted(human.memberIds.map(view.personById));
+    const digest = (await evidenceDigest({humanId: human.id, members: human.memberIds})).slice(0, 24);
+    pending.push({unitId: 'recon:owner:' + digest, kind: 'merge', humanId: human.id, personIds: holders, recordIds: human.memberIds, provableParts: parts, decisions: human.links.filter(link => link.basis === 'owner').map(link => ({personIds: link.personIds, at: link.at ?? null})), status: holders.length === 1 ? 'applied' : 'pending_owner_same'});
   }
-  // Stage order: corrections (splits) before joins; within a stage by unit id. A pass never mixes a join with the split it waits for.
-  units.sort((a, b) => UNIT_KINDS.indexOf(b.kind) - UNIT_KINDS.indexOf(a.kind) || text(a.unitId, b.unitId));
+  const rank = unit => UNIT_KINDS.indexOf(unit.kind);
+  const units = [...unitsOf.split, ...unitsOf.merge].sort((a, b) => rank(b) - rank(a) || text(a.unitId, b.unitId));
   const ready = units.filter(unit => unit.status === 'ready');
   const batches = [];
   for (let index = 0; index < ready.length; index += batchUnits) {
     const slice = ready.slice(index, index + batchUnits);
     batches.push({index: batches.length, unitIds: slice.map(unit => unit.unitId), cursor: unitOrder(slice[slice.length - 1])});
   }
+  const count = status => units.filter(unit => unit.status === status).length;
   const totals = {
-    records: proven.totals.persons,
-    humans: proven.totals.humans,
-    ready: ready.length,
+    records: norm.persons.length, humans: proven.humans.length, ready: ready.length,
     applied: settled.length + pending.filter(item => item.status === 'applied').length,
     pendingOwnerSame: pending.filter(item => item.status === 'pending_owner_same').length,
-    continuationRequired: units.filter(unit => unit.status === 'continuation_required').length,
-    blockedBySplit: units.filter(unit => unit.status === 'blocked_by_split').length,
-    merges: units.filter(unit => unit.kind === 'merge').length,
-    splits: units.filter(unit => unit.kind === 'split').length,
-    candidates: proven.candidates.length,
-    issues: proven.issues.length
+    continuationRequired: count('continuation_required'), blockedBySplit: count('blocked_by_split'), unproven: count('unproven'),
+    merges: units.filter(unit => unit.kind === 'merge').length, splits: units.filter(unit => unit.kind === 'split').length,
+    candidates: proven.candidates.length, issues: proven.issues.length
   };
-  // `complete` is the only statement of success: nothing left to execute AND nothing that a bound or a missing owner writer kept out. A fail-closed refusal is never completion.
-  const complete = totals.ready === 0 && totals.pendingOwnerSame === 0 && totals.continuationRequired === 0 && totals.blockedBySplit === 0;
+  const complete = totals.ready === 0 && totals.pendingOwnerSame === 0 && totals.continuationRequired === 0 && totals.blockedBySplit === 0 && totals.unproven === 0;
+  // What a later delta needs from this plan, compactly: the groups of records whose decisions depended on each other (the humans and the refused candidate groups) and the Film verification it judged by.
+  const dependencies = [...full.humans.filter(human => human.memberIds.length > 1).map(human => human.memberIds), ...full.candidates.map(item => item.personIds || []).filter(ids => ids.length > 1)].map(sorted);
   return {
-    version: RECONCILIATION_VERSION,
-    watermark: watermark ?? null,
-    snapshot: digest,
-    bounds: WRITER_BOUNDS,
-    batchUnits,
-    totals,
-    complete,
-    units,
-    pendingOwner: pending.filter(item => item.status === 'pending_owner_same'),
-    settled,
-    batches,
-    candidates: proven.candidates,
-    issues: proven.issues
+    version: RECONCILIATION_VERSION, watermark: watermark ?? null, snapshot, membership: await membershipDigest(input, membership), bounds: WRITER_BOUNDS, batchUnits, totals, complete,
+    units, pendingOwner: pending.filter(item => item.status === 'pending_owner_same'), settled, batches,
+    candidates: proven.candidates, issues: proven.issues,
+    manifest: {revisions: revisions ? {...revisions} : null, films: Object.fromEntries(norm.films.map(film => [film.id, film.verified === true]).sort((a, b) => text(a[0], b[0]))), dependencies}
   };
 }
 
-// The next pass after an interruption: the ready units that follow the cursor (the `unitOrder` of the last unit the previous pass finished), at most `batchUnits`. With no cursor, the first pass. A cursor names a position, so a plan
-// recomputed from the live membership resumes at the same place even though finished units have left it.
+// The cursor of a pass is valid for the IMMUTABLE plan it came from: it names a position in that plan and the snapshot and membership it stands on. A plan recomputed after any change (finished units, new evidence,
+// a correction) restarts at its first ready unit; finished units have left it, so a restart is idempotent and a newly eligible unit that sorts before the old position is never skipped.
+export const cursorOf = (plan, unit) => ({snapshot: plan.snapshot, membership: plan.membership, position: unitOrder(unit)});
 export function nextBatch(plan, cursor = null) {
-  const ready = plan.units.filter(unit => unit.status === 'ready' && (cursor === null || text(unitOrder(unit), cursor) > 0));
+  const valid = Boolean(cursor) && typeof cursor === 'object' && cursor.snapshot === plan.snapshot && cursor.membership === plan.membership;
+  const ready = plan.units.filter(unit => unit.status === 'ready' && (!valid || text(unitOrder(unit), cursor.position) > 0));
   return ready.slice(0, plan.batchUnits);
 }
 
@@ -206,46 +318,47 @@ export function mergeInput(unit, {revisions, at, guards} = {}) {
   return {mergeId: unit.mergeId, personIds: unit.personIds, expectedRevisions: Object.fromEntries(unit.personIds.map(id => [id, revisions[id]])), basis: unit.basis, at, ...(guards ? {guards} : {})};
 }
 
-// The exact input of splitPerson for a split unit: the smallest part stays; each other part leaves as one native-closed group per call.
-export function splitInputs(unit, {revision, at, guards} = {}) {
+// ONE splitPerson command per unit: the kept part stays with the Person (the one holding the Person's own record, else the largest), up to SPLIT_GROUP_CAP other parts leave together and each becomes a new Person.
+// `remainingAfter` more parts leave in later commands: the operation recomputes the plan after this command (the Person revision moved), so every command reads a live revision and the next one is planned from the
+// state the previous one left. The split id is derived from the Person and the separated records, so a replay of the same command is the writer's proven no-op.
+export function splitInput(unit, {revision, at, guards} = {}) {
   if (unit?.kind !== 'split' || unit.status !== 'ready') throw new Error('reconciliation_unit_not_splittable');
-  const [stay, ...leave] = [...unit.parts].sort((a, b) => b.recordIds.length - a.recordIds.length || text(a.recordIds[0], b.recordIds[0]));
-  void stay;
-  return leave.map(part => ({splitId: unit.splitId + ':' + part.recordIds[0], personId: unit.personId, expectedRevision: revision, separate: part.recordIds, at, ...(guards ? {guards} : {})}));
+  if (!Number.isInteger(revision)) throw new Error('reconciliation_revisions_missing');
+  return {splitId: unit.splitId, personId: unit.personId, expectedRevision: revision, separate: unit.separate, at, ...(guards ? {guards} : {})};
 }
 
 // ---- the causal delta ----
 
-// The closure of a set of records: every record that shares a key (native keys included, from the record id), a credit slot (film and role) or an owner pair with a member, transitively. The resolver's decision about
-// a record depends only on the records in its closure, so recomputing the closure alone answers exactly as recomputing everything (proven in the tests against the full run).
-export function affectedClosure(input = {}, seedRecordIds = []) {
+// The closure of a set of seed records over every dependency the decisions can have had: the CURRENT key, credit slot and owner edges, the dependencies the BASELINE plan recorded (so the old side of a
+// removed bridge, credit or decision is reached), and the membership (a Person holding one closure record belongs to the closure with all its records). Seeds missing from the input are tombstones: they
+// are not returned, but their recorded dependencies are.
+export function affectedClosure(input = {}, seedRecordIds = [], {baseline = null, membership = null} = {}) {
   const ids = new Set(records(input.persons).map(person => person?.id).filter(id => typeof id === 'string'));
   const links = new Map();
   const touch = (token, id) => { if (!links.has(token)) links.set(token, new Set()); links.get(token).add(id); };
-  for (const id of ids) {
-    const native = nativeKey(id);
-    if (native) touch('key\n' + native.scheme + '\n' + native.value, id);
-  }
+  for (const id of ids) { const native = nativeKey(id); if (native) touch('key\n' + native.scheme + '\n' + native.value, id); touch('person\n' + personOf(membership, id), id); }
   for (const row of records(input.externalIds)) if (ids.has(row.recordId)) touch('key\n' + row.scheme + '\n' + row.value, row.recordId);
   for (const credit of records(input.credits)) if (ids.has(credit.personId)) touch('slot\n' + credit.filmId + '\n' + credit.role, credit.personId);
   for (const decision of records(input.decisions)) {
     const pair = records(decision?.personIds).filter(id => ids.has(id));
     if (pair.length === 2) { touch('owner\n' + pair.join('\n'), pair[0]); touch('owner\n' + pair.join('\n'), pair[1]); }
   }
+  // The dependencies of the baseline plan: a group of records that were decided together stays together while any member is affected.
+  const groups = records(baseline?.manifest?.dependencies);
+  groups.forEach((group, index) => { for (const id of group) touch('before\n' + index, id); });
   const byRecord = new Map();
   for (const [token, members] of links) for (const id of members) { if (!byRecord.has(id)) byRecord.set(id, []); byRecord.get(id).push(token); }
   const seen = new Set();
-  const queue = sorted(seedRecordIds).filter(id => ids.has(id));
+  const queue = sorted(seedRecordIds);
   while (queue.length) {
     const id = queue.pop();
     if (seen.has(id)) continue;
     seen.add(id);
-    for (const token of byRecord.get(id) || []) for (const other of links.get(token)) if (!seen.has(other)) queue.push(other);
+    for (const token of byRecord.get(id) || []) for (const other of links.get(token) || []) if (!seen.has(other)) queue.push(other);
   }
-  return sorted([...seen]);
+  return sorted([...seen].filter(id => ids.has(id)));
 }
 
-// The part of an input that concerns a set of records.
 export function restrictInput(input = {}, recordIds = []) {
   const keep = new Set(recordIds);
   return {
@@ -257,21 +370,40 @@ export function restrictInput(input = {}, recordIds = []) {
   };
 }
 
-// THE DELTA at a later watermark: the rows committed after the baseline are `changedRecordIds` (the operation reads them from the canonical revision of the records). Only their closure is recomputed.
-// The result is a plan of the same shape restricted to the closure plus `retired`: unit ids of the baseline plan that no longer describe any human (their evidence changed), so a caller never executes a stale unit.
-export async function planDelta(baseline, input, changedRecordIds, options = {}) {
-  const closure = affectedClosure(input, changedRecordIds);
-  const plan = await planReconciliation(restrictInput(input, closure), options);
+// The seeds a delta stands on, derived exactly (equality, not an assumed order): every record of a Person whose revision differs from the baseline manifest or that did not exist then, every record of a
+// Film whose verification differs, every record of the baseline's dependency groups that is gone, plus the caller's explicit ids (changed or removed).
+export function deltaSeeds(baseline, input, {membership = null, revisions = null, changedRecordIds = [], removedRecordIds = []} = {}) {
+  const ids = records(input.persons).map(person => person?.id).filter(id => typeof id === 'string');
+  const present = new Set(ids);
+  const seeds = new Set([...changedRecordIds, ...removedRecordIds]);
+  const before = baseline?.manifest?.revisions;
+  if (before && revisions) for (const id of ids) { const person = personOf(membership, id); if (before[person] !== revisions[person]) seeds.add(id); }
+  const films = baseline?.manifest?.films || {};
+  const verified = new Map(records(input.films).map(film => [film.id, film.verified === true]));
+  const changedFilms = new Set([...Object.keys(films), ...verified.keys()].filter(id => (films[id] ?? null) !== (verified.has(id) ? verified.get(id) : null)));
+  for (const credit of records(input.credits)) if (changedFilms.has(credit.filmId)) seeds.add(credit.personId);
+  for (const group of records(baseline?.manifest?.dependencies)) for (const id of group) if (!present.has(id)) seeds.add(id);
+  return sorted([...seeds]);
+}
+
+// THE DELTA at a later watermark. Returns a plan of the same shape for the closure only, `retired` (baseline unit ids that touch the closure and no longer describe any unit), and `scope: 'closure'`:
+// it is never a statement that the whole state is reconciled. A removed or replaced record retires its old unit; the final validation against the live state is the only proof of completion.
+export async function planDelta(baseline, input, options = {}) {
+  const seeds = deltaSeeds(baseline, input, options);
+  const closure = affectedClosure(input, seeds, {baseline, membership: options.membership});
+  const plan = await planReconciliation(restrictInput(input, closure), {membership: options.membership, batchUnits: options.batchUnits, watermark: options.watermark, revisions: options.revisions});
   const live = new Set(plan.units.map(unit => unit.unitId));
-  const touched = new Set(closure);
+  const touched = new Set([...closure, ...seeds]);
   const retired = (baseline?.units || []).filter(unit => !live.has(unit.unitId) && (unit.recordIds || []).some(id => touched.has(id))).map(unit => unit.unitId).sort(text);
-  return {...plan, closure: {records: closure.length, recordIds: closure}, retired, baselineSnapshot: baseline?.snapshot ?? null};
+  const {complete, ...rest} = plan;
+  void complete;
+  return {...rest, scope: 'closure', finalValidationRequired: true, seeds, closure: {records: closure.length, recordIds: closure}, retired, baselineSnapshot: baseline?.snapshot ?? null};
 }
 
 // ---- the validation ----
 
-// The claim of every key, derived from the membership exactly as the store does (ADR 0242): a NATIVE key belongs to the Person that holds the records carrying it; a bridge-only key to the Person of the one resolved
-// human whose members hold it as a trusted, non-rejected row. Returns the keys with competing effective owners (should be none) and the derived claims.
+// The claim of every key, derived from the membership exactly as the store does (`holderSql`, ADR 0242): a key some record NATIVELY carries belongs to the one Person holding those records (none if they are
+// several: a native key is never decided by a bridge row); any other key to the one Person holding it as a trusted, non-rejected row (none if several). `competing` lists the keys with no claim for that reason.
 export function deriveClaims(input, membership) {
   const personById = id => personOf(membership, id);
   const native = new Map();
@@ -283,12 +415,13 @@ export function deriveClaims(input, membership) {
     native.get(token).add(personById(person.id));
   }
   const bridge = new Map();
+  const present = new Set(records(input.persons).map(person => person.id));
   for (const row of records(input.externalIds)) {
-    if (!row.trusted || row.conflicting) continue;
+    if (!present.has(row.recordId)) continue;
     const token = row.scheme + ':' + row.value;
     if (native.has(token)) continue;
     if (!bridge.has(token)) bridge.set(token, new Set());
-    bridge.get(token).add(personById(row.recordId));
+    if (row.trusted && !row.conflicting) bridge.get(token).add(personById(row.recordId));
   }
   const claims = {};
   const competing = [];
@@ -296,55 +429,93 @@ export function deriveClaims(input, membership) {
     if (holders.size === 1) claims[token] = [...holders][0]; else competing.push({key: token, kind: 'native', personIds: sorted([...holders])});
   }
   for (const [token, holders] of [...bridge.entries()].sort((a, b) => text(a[0], b[0]))) {
-    if (holders.size === 1) claims[token] = [...holders][0]; else competing.push({key: token, kind: 'bridge', personIds: sorted([...holders])});
+    if (holders.size === 1) claims[token] = [...holders][0]; else if (holders.size > 1) competing.push({key: token, kind: 'bridge', personIds: sorted([...holders])});
   }
   return {claims, competing};
 }
 
-// The facts of a record WITHOUT their Person: what must be byte-identical before and after a reconciliation (membership moves, data never does).
-export function factsDigest(facts = {}) {
-  const strip = list => records(list).map(item => { const {personId, person_id, ...rest } = item; void personId; void person_id; return stableJson(rest); }).sort(text);
-  return evidenceDigest({records: strip(facts.records), externalIds: strip(facts.externalIds), aliases: strip(facts.aliases), credits: strip(facts.credits)});
+// Exact bidirectional parity of the stored claim map and the derived one: missing, extra and wrong-owner claims.
+export function compareClaims(stored, expected) {
+  const missing = [], extra = [], wrong = [];
+  for (const [key, person] of Object.entries(expected)) { if (!(key in stored)) missing.push({key, expected: person}); else if (stored[key] !== person) wrong.push({key, expected: person, stored: stored[key]}); }
+  for (const [key, person] of Object.entries(stored)) if (!(key in expected)) extra.push({key, stored: person});
+  return {ok: !missing.length && !extra.length && !wrong.length, missing, extra, wrong};
 }
 
-// The VALIDATION of a reconciled state against its evidence snapshot, a pure function. `facts` is {before, after} (the lossless record-keyed rows); omit it to skip the lossless check.
-// ok means: every writer-provable human is one Person, no Person spans two humans, no key has competing effective owners except the computed candidates the resolver reports, nothing was lost.
-export async function validateReconciliation(input, membership, {facts = null, plan = null} = {}) {
-  const current = plan || await planReconciliation(input, {membership});
+const FACT_KEYS = {records: ['record_id'], externalIds: ['record_id', 'scheme', 'value'], aliases: ['record_id', 'kind', 'value', 'source'], credits: ['film_id', 'record_id', 'role', 'source', 'source_ordinal']};
+// What may change in a stored row without losing it: a rejected assertion (`trusted`, `conflicting`, its provenance events) and nothing else. Membership (`person_id`) is not part of a fact.
+const MUTABLE = {externalIds: ['trusted', 'conflicting', 'provenance_json']};
+const without = (item, drop) => stableJson(Object.fromEntries(Object.entries(item).filter(([key]) => !drop.includes(key))));
+
+// The lossless comparison of the record-keyed facts between two watermarks: nothing may be lost or altered; rows that ARRIVED in between are reported, not counted against it, and a rejection (a conflicting
+// bridge row) is the only permitted change of a stored row. `person_id` is membership, not fact.
+export function compareFacts(before = {}, after = {}) {
+  const lost = [], altered = [], added = [], rejected = [];
+  const member = ['person_id', 'personId'];
+  for (const table of Object.keys(FACT_KEYS)) {
+    const key = row => FACT_KEYS[table].map(name => row[name]).join('\u0000');
+    const now = new Map(records(after[table]).map(row => [key(row), row]));
+    const seen = new Set();
+    for (const row of records(before[table])) {
+      const id = key(row);
+      seen.add(id);
+      const other = now.get(id);
+      if (!other) { lost.push({table, key: id}); continue; }
+      if (without(row, member) === without(other, member)) continue;
+      const mutable = MUTABLE[table] || [];
+      if (without(row, [...member, ...mutable]) !== without(other, [...member, ...mutable])) altered.push({table, key: id});
+      else if (row.conflicting === 0 && other.conflicting === 1 && other.trusted === 0) rejected.push({table, key: id});
+      else altered.push({table, key: id});
+    }
+    for (const [id] of now) if (!seen.has(id)) added.push({table, key: id});
+  }
+  return {ok: !lost.length && !altered.length, lost, altered, added, rejected};
+}
+
+// The VALIDATION of a reconciled state against its evidence snapshot, a pure function over ONE consistent snapshot: `input`, `membership` and `storedClaims` (the persisted claim map) must be read together.
+// A caller-supplied plan is used only to be CHECKED against this snapshot and membership. ok means: every writer-provable human is one Person, no Person spans two humans, nothing unbounded or
+// owner-pending remains, the stored claims equal the derived claims exactly, every record is mapped, and (with `facts`) nothing was lost or altered between the two watermarks.
+export async function validateReconciliation(input, membership, {storedClaims, facts = null, plan = null} = {}) {
+  const current = await planReconciliation(input, {membership});
   const checks = [];
   const add = (name, ok, detail = null) => checks.push({name, ok, detail});
-  add('no_unexecuted_merge', current.totals.ready === 0 && !current.units.some(unit => unit.kind === 'merge' && unit.status === 'ready'), current.units.filter(unit => unit.kind === 'merge' && unit.status === 'ready').map(unit => unit.humanId));
-  add('no_person_spans_two_humans', !current.units.some(unit => unit.kind === 'split'), current.units.filter(unit => unit.kind === 'split').map(unit => unit.personId));
-  add('no_unbounded_remainder', current.totals.continuationRequired === 0, current.units.filter(unit => unit.status === 'continuation_required').map(unit => unit.humanId ?? unit.personId));
-  add('no_pending_owner_same', current.totals.pendingOwnerSame === 0, current.pendingOwner.map(item => item.humanId));
-  const claims = deriveClaims(input, membership);
-  // A key with competing owners is acceptable only where the resolver itself reports it as a computed candidate (a bridge key that the evidence does not make one human); a native key never.
+  if (plan) add('plan_is_current', plan.snapshot === current.snapshot && plan.membership === current.membership, {plan: plan.snapshot, current: current.snapshot});
+  const open = current.units.filter(unit => unit.kind === 'merge' && ['ready', 'blocked_by_split', 'unproven'].includes(unit.status));
+  add('no_unexecuted_merge', open.length === 0, open.map(unit => unit.humanId));
+  const splits = current.units.filter(unit => unit.kind === 'split');
+  add('no_person_spans_two_humans', splits.length === 0, splits.map(unit => unit.personId));
+  const bounded = current.units.filter(unit => unit.status === 'continuation_required');
+  add('no_unbounded_remainder', bounded.length === 0, bounded.map(unit => unit.humanId ?? unit.personId));
+  const waiting = [...current.pendingOwner, ...current.units.filter(unit => unit.status === 'pending_owner_same')];
+  add('no_pending_owner_same', current.totals.pendingOwnerSame === 0 && waiting.length === 0, waiting.map(item => item.humanId));
+  const derived = deriveClaims(input, membership);
+  if (storedClaims === undefined) add('claims_parity', false, 'the stored claim map was not supplied');
+  else { const parity = compareClaims(storedClaims, derived.claims); add('claims_parity', parity.ok, parity); }
   const candidateKeys = new Set(current.candidates.flatMap(item => item.keys || []));
-  const unexplained = claims.competing.filter(item => item.kind === 'native' || !candidateKeys.has(item.key));
+  const unexplained = derived.competing.filter(item => item.kind === 'native' || !candidateKeys.has(item.key));
   add('zero_competing_effective_owners', unexplained.length === 0, unexplained);
-  // With an explicit membership every record must be mapped: a record without a Person is a lost record, never silently its own Person.
-  const unmapped = membership ? records(input.persons).map(person => person?.id).filter(id => (membership instanceof Map ? !membership.has(id) : typeof membership[id] !== 'string')) : [];
+  const unmapped = membership ? records(input.persons).map(person => person?.id).filter(id => typeof id === 'string' && !hasMember(membership, id)) : [];
   add('every_record_has_one_person', unmapped.length === 0, unmapped);
-  if (facts) {
-    const [before, after] = await Promise.all([factsDigest(facts.before), factsDigest(facts.after)]);
-    add('lossless_facts_identical', before === after, {before, after});
-  }
-  return {ok: checks.every(check => check.ok), complete: current.complete, checks, plan: current.totals, claims: claims.claims, snapshot: current.snapshot};
+  if (facts) { const lossless = compareFacts(facts.before, facts.after); add('lossless_facts', lossless.ok, lossless); }
+  return {ok: checks.every(check => check.ok), complete: current.complete, checks, plan: current.totals, claims: derived.claims, snapshot: current.snapshot};
 }
 
 // ---- the validation query (read-only SQL over the 0058 schema) ----
-// Each query returns ONE row `{n}` and is expected to return 0 at a reconciled, validated state; none writes. They are a cheap, indexed second check that does not replace the resolver's answer
-// (validateReconciliation): they prove the structural invariants the schema can express (a native key is held by one Person, every claim is held by the Person that holds its evidence, no record is lost).
+// Each query returns ONE row `{n}` and is expected to return 0 at a reconciled, validated state; none writes. They are a cheap, indexed second check of the structural invariants the schema can express; the exact
+// claim parity is `compareClaims` over `RECONCILIATION_CLAIMS_SQL`, and the identity decision is the resolver's (`validateReconciliation`).
 export const RECONCILIATION_VALIDATION_SQL = Object.freeze({
   nativeKeyOnTwoPersons: "SELECT COUNT(*) AS n FROM (SELECT scheme, value FROM (SELECT 'tmdb_person' AS scheme, substr(record_id, CASE WHEN record_id GLOB 'person:tmdb_actor/*' THEN 19 ELSE 22 END) AS value, person_id FROM person_record WHERE record_id GLOB 'person:tmdb_actor/*' OR record_id GLOB 'person:tmdb_director/*' UNION ALL SELECT 'letterboxd_person', substr(record_id, CASE WHEN record_id GLOB 'person:actor/*' THEN 14 ELSE 17 END), person_id FROM person_record WHERE record_id GLOB 'person:actor/*' OR record_id GLOB 'person:director/*') GROUP BY scheme, value HAVING COUNT(DISTINCT person_id) > 1)",
-  claimHeldElsewhere: "SELECT COUNT(*) AS n FROM person_key_claim c WHERE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id)",
+  claimNotEvidencedByItsPerson: "SELECT COUNT(*) AS n FROM person_key_claim c WHERE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id = c.person_id AND ((c.scheme = 'tmdb_person' AND r.record_id IN ('person:tmdb_actor/' || c.value, 'person:tmdb_director/' || c.value)) OR (c.scheme = 'letterboxd_person' AND r.record_id IN ('person:actor/' || c.value, 'person:director/' || c.value)) OR EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.record_id = r.record_id AND e.scheme = c.scheme AND e.value = c.value)))",
   redirectCycle: "SELECT COUNT(*) AS n FROM person_redirect a JOIN person_redirect b ON b.from_id = a.to_person_id",
   retiredPersonWithRecords: "SELECT COUNT(*) AS n FROM person_redirect d JOIN person_record r ON r.person_id = d.from_id",
   evidenceOwnedByOtherPerson: "SELECT COUNT(*) AS n FROM person_record_external_id e JOIN person_record r ON r.record_id = e.record_id WHERE e.person_id <> r.person_id",
   aliasOwnedByOtherPerson: "SELECT COUNT(*) AS n FROM person_record_alias a JOIN person_record r ON r.record_id = a.record_id WHERE a.person_id <> r.person_id",
   creditOwnedByOtherPerson: "SELECT COUNT(*) AS n FROM film_person_credit_record c JOIN person_record r ON r.record_id = c.record_id WHERE c.person_id <> r.person_id"
 });
-// The lossless counts that must be EQUAL before and after (membership moves, no row is created, copied or deleted): the operation reads them at the watermark and again after the last unit.
+// The persisted claim map, read at the same snapshot as the membership and the evidence; `compareClaims` makes the exact two-way comparison.
+export const RECONCILIATION_CLAIMS_SQL = 'SELECT scheme, value, person_id FROM person_key_claim ORDER BY scheme, value';
+export const claimMapOf = rows => Object.fromEntries(records(rows).map(row => [row.scheme + ':' + row.value, row.person_id]));
+// Row counts, informational at a single watermark: the lossless proof between two watermarks is `compareFacts` over the record-keyed rows (counts legitimately grow by arrivals).
 export const RECONCILIATION_COUNT_SQL = Object.freeze({
   records: 'SELECT COUNT(*) AS n FROM person_record',
   evidence: 'SELECT COUNT(*) AS n FROM person_record_external_id',

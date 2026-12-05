@@ -89,9 +89,9 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
   assert.deepEqual(small.batches.map(batch => batch.unitIds.length), [2, 1]);
   const first = R.nextBatch(small);
   assert.deepEqual(first.map(unit => unit.unitId), small.batches[0].unitIds);
-  const rest = R.nextBatch(small, R.unitOrder(first[first.length - 1]));
+  const rest = R.nextBatch(small, R.cursorOf(small, first[first.length - 1]));
   assert.deepEqual(rest.map(unit => unit.unitId), small.batches[1].unitIds);
-  assert.deepEqual(R.nextBatch(small, R.unitOrder(rest[rest.length - 1])), []);
+  assert.deepEqual(R.nextBatch(small, R.cursorOf(small, rest[rest.length - 1])), []);
   // No unit is ever lost by batching.
   assert.deepEqual(small.batches.flatMap(batch => batch.unitIds).sort(), small.units.map(unit => unit.unitId).sort());
   // The exact writer input.
@@ -158,10 +158,10 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
   const membership = {};
   for (const unit of baseline.units) for (const id of unit.recordIds) membership[id] = unit.personIds[0];
   const changed = [LA('d'), TA(3), TA(2)];
-  const closure = R.affectedClosure(later, changed);
+  const closure = R.affectedClosure(later, changed, {baseline, membership});
   assert.ok(closure.includes(TA(1)) && closure.includes(TD(1)) && closure.includes(LA('c')), 'the closure follows the shared keys transitively');
   assert.ok(!closure.includes(RL('r1')), 'records that share nothing are outside the closure');
-  const delta = await R.planDelta(baseline, later, changed, {membership});
+  const delta = await R.planDelta(baseline, later, {membership, changedRecordIds: changed});
   const full = await R.planReconciliation(later, {membership});
   const within = new Set(closure);
   const restrict = list => list.filter(unit => unit.recordIds.every(id => within.has(id))).map(unit => unit.unitId).sort();
@@ -184,11 +184,10 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
   const split = plan.units.find(unit => unit.kind === 'split');
   assert.ok(split, 'a Person holding two humans is a split unit');
   assert.equal(split.personId, TA(190));
-  assert.deepEqual(plain(split.parts.map(part => part.recordIds)), [[TA(190), TD(190)], [TA(191), TD(191)]], 'native-closed: an actor/director pair is never torn apart');
-  const calls = R.splitInputs(split, {revision: 3, at: AT});
-  assert.equal(calls.length, 1);
-  assert.deepEqual(plain(calls[0].separate), [TA(191), TD(191)]);
-  assert.equal(calls[0].expectedRevision, 3);
+  assert.deepEqual(plain(split.parts), [[TA(190), TD(190)], [TA(191), TD(191)]], 'native-closed: an actor/director pair is never torn apart');
+  const call = R.splitInput(split, {revision: 3, at: AT});
+  assert.deepEqual(plain(call.separate), [TA(191), TD(191)]);
+  assert.equal(call.expectedRevision, 3);
   const validation = await R.validateReconciliation(input, membership);
   assert.equal(validation.ok, false);
   assert.equal(validation.checks.find(check => check.name === 'no_person_spans_two_humans').ok, false);
@@ -201,16 +200,18 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
   const result = await R.validateReconciliation(input, split);
   assert.equal(result.checks.find(check => check.name === 'zero_competing_effective_owners').ok, false, 'one native key on two Persons is a competing owner');
   assert.equal(result.checks.find(check => check.name === 'no_unexecuted_merge').ok, false);
-  const healed = await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)});
+  const healed = await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {storedClaims: {'tmdb_person:5': TA(5)}});
+  assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {storedClaims: {}})).checks.find(check => check.name === 'claims_parity').ok, false, 'a missing stored claim fails parity');
+  assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {storedClaims: {'tmdb_person:5': TA(5), 'wikidata:Q1': TA(5)}})).checks.find(check => check.name === 'claims_parity').ok, false, 'an extra stored claim fails parity');
   assert.equal(healed.ok, true);
   assert.deepEqual(plain(healed.claims), {'tmdb_person:5': TA(5)});
   const lost = await R.validateReconciliation(input, {[TA(5)]: TA(5)});
   assert.equal(lost.checks.find(check => check.name === 'every_record_has_one_person').ok, false, 'a record with no Person is a lost record');
   const a = {records: [{recordId: 'r', personId: 'p1'}], externalIds: [], aliases: [{recordId: 'r', value: 'x'}], credits: []};
   const moved = {...a, records: [{recordId: 'r', personId: 'p2'}]};
-  assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {facts: {before: a, after: moved}})).checks.at(-1).ok, true, 'membership may move, data may not');
+  assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {storedClaims: {'tmdb_person:5': TA(5)}, facts: {before: a, after: moved}})).checks.at(-1).ok, true, 'membership may move, data may not');
   const lostAlias = {...a, aliases: []};
-  assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {facts: {before: a, after: lostAlias}})).checks.at(-1).ok, false, 'a lost alias fails the lossless check');
+  assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {storedClaims: {'tmdb_person:5': TA(5)}, facts: {before: a, after: lostAlias}})).checks.at(-1).ok, false, 'a lost alias fails the lossless check');
 }
 
 // ---- 7. the derived models are the SAME resolver: a plan never decides identity itself ----
@@ -239,7 +240,7 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
     const full = await R.planReconciliation(input);
     const changed = unique.filter(() => rnd(4) === 0);
     const closure = new Set(R.affectedClosure(input, changed));
-    const delta = await R.planDelta(null, input, changed);
+    const delta = await R.planDelta(null, input, {changedRecordIds: changed});
     assert.deepEqual(delta.units.map(unit => unit.unitId).sort(), full.units.filter(unit => unit.recordIds.every(id => closure.has(id))).map(unit => unit.unitId).sort(), 'round ' + round);
     // The structural bound (no census needed): two distinct native values of one scheme are never one human, so a human holds at most one TMDB native value and one Letterboxd native value, i.e. at most four native
     // records (actor and director of each), whatever the evidence. Only keyless `person:role/` records can add members, and they join only by an explicit bridge row.
@@ -305,12 +306,13 @@ const readFacts = file => ({
   aliases: sql(file, 'SELECT record_id,kind,value,source FROM person_record_alias ORDER BY record_id,kind,value,source'),
   credits: sql(file, 'SELECT film_id,record_id,role,source,source_ordinal FROM film_person_credit_record ORDER BY film_id,record_id,role,source,source_ordinal')
 });
+const storedClaims = file => R.claimMapOf(sql(file, R.RECONCILIATION_CLAIMS_SQL));
 const counts = file => Object.fromEntries(Object.entries(R.RECONCILIATION_COUNT_SQL).map(([name, query]) => [name, Number(sql(file, query)[0].n)]));
 const violations = file => Object.fromEntries(Object.entries(R.RECONCILIATION_VALIDATION_SQL).map(([name, query]) => [name, Number(sql(file, query)[0].n)]));
 const code = promise => promise.then(() => null, error => error.code || error.message);
 const applyUnit = (file, unit, at = AT) => {
   if (unit.kind === 'merge') return Members.mergePersons(envOf(file), R.mergeInput(unit, {revisions: Object.fromEntries(unit.personIds.map(id => [id, rev(file, id)])), at}));
-  return Promise.all(R.splitInputs(unit, {revision: rev(file, unit.personId), at}).map(call => Members.splitPerson(envOf(file), call)));
+  return Members.splitPerson(envOf(file), R.splitInput(unit, {revision: rev(file, unit.personId), at}));
 };
 
 const file = newWorld();
@@ -339,7 +341,7 @@ assert.equal(plan0.units.length, 5, 'Clint (4), the 500 pair, b-actor/700, c-act
 assert.equal(plan0.totals.continuationRequired, 0);
 assert.equal(unitOf(plan0, LA('c-actor')).basis, 'co_credit', 'a keyless-bridge pair joined only by a shared accepted name on a verified film');
 assert.ok(!unitOf(plan0, TA(600)), 'namesakes stay apart');
-assert.equal((await R.validateReconciliation(input0, membership0)).ok, false, 'before the baseline the validation says what is left');
+assert.equal((await R.validateReconciliation(input0, membership0, {storedClaims: storedClaims(file)})).ok, false, 'before the baseline the validation says what is left');
 
 // INTERRUPTION: the first pass is applied, then the process dies before the second. No unit is half-applied (each writer command is one atomic batch), the plan recomputed from the database offers only what is left,
 // and a cursor resumes at the same place.
@@ -349,7 +351,7 @@ for (const unit of pass1) { const result = await applyUnit(file, unit); assert.e
 const resumed = await R.planReconciliation(readInput(file), {membership: readMembership(file), batchUnits: 2});
 assert.equal(resumed.units.length, 3, 'only the unexecuted units remain');
 assert.deepEqual(resumed.units.map(unit => unit.unitId), plan0.units.filter(unit => !pass1.some(done => done.unitId === unit.unitId)).map(unit => unit.unitId));
-assert.deepEqual(R.nextBatch(plan0, R.unitOrder(pass1[pass1.length - 1])).map(unit => unit.unitId), plan0.units.slice(plan0.units.indexOf(pass1[pass1.length - 1]) + 1, plan0.units.indexOf(pass1[pass1.length - 1]) + 3).map(unit => unit.unitId), 'a cursor resumes after the last finished unit');
+assert.deepEqual(R.nextBatch(plan0, R.cursorOf(plan0, pass1[pass1.length - 1])).map(unit => unit.unitId), plan0.units.slice(plan0.units.indexOf(pass1[pass1.length - 1]) + 1, plan0.units.indexOf(pass1[pass1.length - 1]) + 3).map(unit => unit.unitId), 'a cursor resumes after the last finished unit');
 // REPLAY: the same unit sent again (a crashed operation that did not see its answer) is a proven no-op that cites the stored decision; a stale plan never double-applies.
 for (const unit of pass1) {
   const replay = await Members.mergePersons(envOf(file), {mergeId: unit.mergeId, personIds: unit.personIds, expectedRevisions: {}, basis: unit.basis, at: '2027-01-01T00:00:00.000Z'});
@@ -363,7 +365,7 @@ const input1 = readInput(file), membership1 = readMembership(file);
 const done = await R.planReconciliation(input1, {membership: membership1});
 assert.equal(done.totals.ready, 0);
 assert.equal(done.complete, true);
-const validation = await R.validateReconciliation(input1, membership1, {facts: {before: facts0, after: readFacts(file)}, plan: done});
+const validation = await R.validateReconciliation(input1, membership1, {storedClaims: storedClaims(file), facts: {before: facts0, after: readFacts(file)}, plan: done});
 assert.deepEqual(validation.checks.filter(check => !check.ok), [], 'every check of the validation passes');
 assert.equal(validation.ok, true);
 assert.deepEqual(counts(file), counts0, 'LOSSLESS: no record, evidence row, alias or credit was created, copied or deleted');
@@ -389,35 +391,40 @@ await addRecord(file, TA(720), {rows: [{scheme: 'imdb_nm', value: 'nm0000999'}]}
 await addRecord(file, TA(721), {rows: [{scheme: 'tmdb_person', value: '500', obtained: 'bridge'}]});
 const input2 = readInput(file), membership2 = readMembership(file);
 const changed = [LD('b-actor'), TA(720), TA(721)];
-const delta = await R.planDelta(done, input2, changed, {membership: membership2});
+const delta = await R.planDelta(done, input2, {membership: membership2, changedRecordIds: changed});
 const fullLater = await R.planReconciliation(input2, {membership: membership2});
 assert.deepEqual(delta.units.map(unit => unit.unitId), fullLater.units.map(unit => unit.unitId), 'the delta is exactly what the full plan still needs');
-assert.deepEqual(delta.units.map(unit => [unit.kind, unit.status]), [['split', 'ready'], ['merge', 'blocked_by_split']], 'corrections first; the join waits for its split');
-assert.deepEqual(plain(delta.units[0].parts.map(part => part.recordIds)), [[LA('b-actor')], [TA(700)]], 'native-closed parts');
+// The Person of b-actor/700 now holds records of two humans of the FULL model, but the writer judges a split by what it can READ: the neighbour 720 shares the imdb key with b-actor and 700 is not in the
+// separated set, so the writer sees b-actor joined to a neighbour and refuses. The planner mirrors that read: the split is `unproven`, never `ready`, and the join waits behind it.
+assert.deepEqual(delta.units.map(unit => [unit.kind, unit.status]), [['split', 'unproven'], ['merge', 'blocked_by_split']], 'corrections first; the join waits for its split');
+assert.deepEqual(plain(delta.units[0].parts), [[LA('b-actor')], [TA(700)]], 'native-closed parts');
+assert.equal(delta.units[0].reason, 'neighbor_joined');
 assert.deepEqual(delta.units[1].after, [delta.units[0].unitId]);
 assert.ok(delta.closure.records < input2.persons.length, 'bounded by the closure, not by the whole set');
 assert.ok(!delta.units.some(unit => unit.recordIds.includes(TA(721))), 'the wrong bridge asserts 500 on a record whose native id is 721: refused, a computed candidate, never a join');
 assert.ok(delta.candidates.some(item => item.reason === 'conflicting_keys' && item.keys?.includes('tmdb_person:500')));
 assert.ok(delta.candidates.some(item => item.reason === 'conflicting_keys' && item.keys?.includes('imdb_nm:nm0000999')));
-assert.equal(delta.totals.ready, 1);
-assert.equal(delta.complete, false);
-assert.equal(R.nextBatch(delta).length, 1, 'a pass offers the correction only');
-await applyUnit(file, delta.units[0]);
-const stage2 = await R.planDelta(delta, readInput(file), changed, {membership: readMembership(file)});
-assert.deepEqual(stage2.units.map(unit => [unit.kind, unit.status]), [['merge', 'ready']], 'after the correction the join is executable');
-assert.deepEqual(plain(stage2.units[0].recordIds), [LA('b-actor'), LD('b-actor')].sort());
-await applyUnit(file, stage2.units[0]);
-const after2 = await R.validateReconciliation(readInput(file), readMembership(file));
-assert.deepEqual(after2.checks.filter(check => !check.ok), [], JSON.stringify(after2.checks.filter(check => !check.ok)));
-assert.equal((await R.planReconciliation(readInput(file), {membership: readMembership(file)})).totals.ready, 0, 'the delta is empty after its passes: the loop terminates');
-// Rejecting the two wrong rows (per row: no native claim is touched) makes the union of b-actor and 700 supported again, and the next delta joins it.
+assert.equal(delta.totals.ready, 0);
+assert.equal(delta.totals.unproven, 1);
+assert.equal(delta.scope, 'closure');
+assert.equal('complete' in delta, false, 'a delta never claims completion');
+assert.deepEqual(R.nextBatch(delta), [], 'an unproven correction is never offered as work');
+// The REAL writer agrees with the planner: forced, the split is refused and nothing moves.
+const before = JSON.stringify(readMembership(file));
+const refusal = await code(applyUnit(file, {...delta.units[0], status: 'ready'}));
+assert.ok(refusal, 'the writer refuses what the planner called unproven: ' + refusal);
+assert.equal(JSON.stringify(readMembership(file)), before, 'a refused command changed nothing');
+// The owner rejects the two wrong rows (per row: no native claim is touched). The union of b-actor and 700 is supported again; the join of the new director record continues from the current Persons.
 await Members.rejectKeyRow(envOf(file), {scheme: 'tmdb_person', value: '500', recordId: TA(721), source: 'owner', observedAt: AT, expectedRevisions: {[TA(721)]: rev(file, TA(721))}, at: AT});
 await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: 'nm0000999', recordId: TA(720), source: 'owner', observedAt: AT, expectedRevisions: {[TA(720)]: rev(file, TA(720))}, at: AT});
-const rejoin = await R.planDelta(stage2, readInput(file), [TA(720), TA(721)], {membership: readMembership(file)});
-assert.deepEqual(rejoin.units.map(unit => [unit.kind, unit.status]), [['merge', 'ready']]);
-assert.deepEqual(plain(rejoin.units[0].recordIds), [LA('b-actor'), LD('b-actor'), TA(700)].sort());
-assert.equal(rejoin.units[0].personIds.length, 2, 'a partially merged human continues from its current Persons, it is not redone');
-await applyUnit(file, rejoin.units[0]);
+const stage2 = await R.planDelta(delta, readInput(file), {membership: readMembership(file), changedRecordIds: changed, revisions: undefined});
+assert.deepEqual(stage2.units.map(unit => [unit.kind, unit.status]), [['merge', 'ready']], 'after the rejection the join is executable');
+assert.deepEqual(plain(stage2.units[0].recordIds), [LA('b-actor'), LD('b-actor'), TA(700)].sort());
+assert.equal(stage2.units[0].personIds.length, 2, 'a partially merged human continues from its current Persons, it is not redone');
+await applyUnit(file, stage2.units[0]);
+const after2 = await R.validateReconciliation(readInput(file), readMembership(file), {storedClaims: storedClaims(file)});
+assert.deepEqual(after2.checks.filter(check => !check.ok), [], JSON.stringify(after2.checks.filter(check => !check.ok)));
+assert.equal((await R.planReconciliation(readInput(file), {membership: readMembership(file)})).totals.ready, 0, 'the delta is empty after its passes: the loop terminates');
 assert.equal(R.deriveClaims(readInput(file), readMembership(file)).competing.length, 0);
 
 // CORRECTION: the bridge that justified a merge is rejected afterwards; the Person now holds two humans, and the plan says so with a native-closed split that the writer executes.
@@ -425,14 +432,133 @@ await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: 'nm0000810', 
 const broken = await R.planReconciliation(readInput(file), {membership: readMembership(file)});
 const fix = broken.units.find(unit => unit.kind === 'split');
 assert.ok(fix, 'a Person that spans two humans after a rejection is a split unit');
-assert.ok((await R.validateReconciliation(readInput(file), readMembership(file))).checks.find(check => check.name === 'no_person_spans_two_humans').ok === false);
+assert.ok((await R.validateReconciliation(readInput(file), readMembership(file), {storedClaims: storedClaims(file)})).checks.find(check => check.name === 'no_person_spans_two_humans').ok === false);
 await applyUnit(file, fix);
-const fixed = await R.validateReconciliation(readInput(file), readMembership(file));
+const fixed = await R.validateReconciliation(readInput(file), readMembership(file), {storedClaims: storedClaims(file)});
 assert.equal(fixed.ok, true, JSON.stringify(fixed.checks.filter(check => !check.ok)));
 assert.notEqual(readMembership(file)[LA('w-actor')], readMembership(file)[TA(810)]);
 assert.equal(counts(file).records, counts0.records + 3, 'still lossless after delta and correction: only the three new records were added');
 assert.equal(counts(file).aliases, counts0.aliases + 3);
 assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
+
+// ---- 9b. P1 #1: the planner's `ready` is the writer's accept; a cap is a continuation the writer also refuses ----
+{
+  const world2 = ids => {
+    const f = copyOf(chain);
+    exec(f, `
+    UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+    UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+    INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+    return f;
+  };
+  // The ensemble: one human of two records, whose key is also held (untrusted rows) by 25 other records. The writer reads those holders as the neighbourhood and refuses above NEIGHBOR_RECORDS_CAP.
+  const crowd = Array.from({length: 25}, (_, i) => RL('crowd-' + String(i).padStart(2, '0')));
+  const ids = [TA(2000), LA('ens'), ...crowd];
+  const f = world2(ids);
+  await addRecord(f, TA(2000), {rows: [{scheme: 'wikidata', value: 'Q2000'}]});
+  await addRecord(f, LA('ens'), {rows: [{scheme: 'wikidata', value: 'Q2000', obtained: 'bridge'}]});
+  for (const id of crowd) await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q2000', trusted: false}]});
+  const input = readInput(f), membership = readMembership(f);
+  const plan = await R.planReconciliation(input, {membership});
+  const unit = plan.units.find(item => item.recordIds.includes(TA(2000)) && item.recordIds.includes(LA('ens')));
+  assert.ok(unit, 'the human is a unit');
+  assert.equal(unit.status, 'continuation_required');
+  assert.ok(unit.exceeds.some(item => item.bound === 'neighborRecords' && item.cap === R.WRITER_BOUNDS.neighborRecords), JSON.stringify(unit.exceeds));
+  const refused = await code(Members.mergePersons(envOf(f), {mergeId: 'force-ens', personIds: unit.personIds, expectedRevisions: Object.fromEntries(unit.personIds.map(id => [id, rev(f, id)])), basis: 'external_bridge', at: AT}));
+  assert.ok(refused, 'the real writer refuses the same shape: ' + refused);
+  assert.equal(plan.complete, false);
+}
+{
+  // A mixed native + co_credit human: the planner picks the basis the writer can prove (only co_credit loads credits) and the real writer commits it.
+  const ids = [LA('mix'), TA(3000), TD(3000), LA('mix-other')];
+  const f = copyOf(chain);
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}');
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  NAMES[LA('mix')] = 'Mixed Name'; NAMES[TA(3000)] = 'Mixed Name';
+  await addRecord(f, LA('mix'), {credits: [{filmId: 'film:tmdb:1', role: 'actor'}]});
+  await addRecord(f, TA(3000), {credits: [{filmId: 'film:tmdb:1', role: 'actor'}]});
+  await addRecord(f, TD(3000), {credits: [{filmId: 'film:tmdb:1', role: 'director'}]});
+  const plan = await R.planReconciliation(readInput(f), {membership: readMembership(f)});
+  const unit = plan.units.find(item => item.recordIds.includes(LA('mix')));
+  assert.ok(unit && unit.status === 'ready', JSON.stringify(plan.units.map(item => [item.recordIds, item.status, item.attempts])));
+  assert.equal(unit.basis, 'co_credit');
+  assert.equal((await applyUnit(f, unit)).already, false, 'the writer commits what the planner called ready');
+}
+{
+  // A split of three parts through the real writer: one command, one revision bump, every part becomes its own Person; a restart is a proven no-op and a stale revision is refused.
+  const ids = [RL('s0'), RL('s1'), RL('s2'), RL('s3')];
+  const f = copyOf(chain);
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  // Four keyless records joined by one corroborated bridge key through the real merge writer, then the owner rejects three of the rows: the Person holds four humans.
+  for (const id of ids) await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q4000'}]});
+  const join = (await R.planReconciliation(readInput(f), {membership: readMembership(f)})).units.find(unit => unit.kind === 'merge');
+  assert.ok(join && join.status === 'ready', JSON.stringify(join));
+  await applyUnit(f, join);
+  for (const id of ids.filter(id => readMembership(f)[id] !== id || true).slice(1)) await Members.rejectKeyRow(envOf(f), {scheme: 'wikidata', value: 'Q4000', recordId: id, source: 'owner', observedAt: AT, expectedRevisions: {[readMembership(f)[id]]: rev(f, readMembership(f)[id])}, at: AT});
+  const input = readInput(f), membership = readMembership(f);
+  const plan = await R.planReconciliation(input, {membership});
+  const split = plan.units.find(unit => unit.kind === 'split');
+  assert.ok(split && split.status === 'ready', JSON.stringify(plan.units));
+  assert.equal(split.parts.length, 4);
+  assert.equal(split.separate.length, 3);
+  assert.equal(split.remainingAfter, 0);
+  const stale = await code(Members.splitPerson(envOf(f), R.splitInput(split, {revision: rev(f, split.personId) + 7, at: AT})));
+  assert.ok(stale, 'a stale revision is refused: ' + stale);
+  const revisionBefore = rev(f, split.personId);
+  assert.equal((await applyUnit(f, split)).already, false);
+  assert.equal(rev(f, split.personId), revisionBefore + 1, 'one command, one revision bump');
+  const replay = await Members.splitPerson(envOf(f), R.splitInput(split, {revision: revisionBefore, at: '2027-01-01T00:00:00.000Z'}));
+  assert.equal(replay.already, true, 'a restart of the same command is a proven no-op');
+  const m2 = readMembership(f);
+  assert.equal(new Set(ids.map(id => m2[id])).size, 4, 'four parts, four Persons');
+  const v = await R.validateReconciliation(readInput(f), m2, {storedClaims: storedClaims(f)});
+  assert.equal(v.ok, true, JSON.stringify(v.checks.filter(check => !check.ok)));
+}
+
+// ---- 9c. cursor, stale plan, claims parity, compareFacts (pure) ----
+{
+  const ids = [TA(1), TD(1), TA(2), TD(2), TA(3), TD(3)];
+  const input = world(ids, []);
+  const plan = await R.planReconciliation(input, {batchUnits: 1});
+  const first = R.nextBatch(plan);
+  assert.equal(first.length, 1);
+  const cursor = R.cursorOf(plan, first[0]);
+  assert.equal(R.nextBatch(plan, cursor).length, 1);
+  assert.notDeepEqual(R.nextBatch(plan, cursor)[0].unitId, first[0].unitId);
+  // A cursor of another snapshot or membership is never trusted: the pass restarts at the first ready unit.
+  assert.deepEqual(R.nextBatch(plan, {...cursor, snapshot: 'x'}).map(unit => unit.unitId), first.map(unit => unit.unitId));
+  assert.deepEqual(R.nextBatch(plan, {...cursor, membership: 'x'}).map(unit => unit.unitId), first.map(unit => unit.unitId));
+  assert.deepEqual(R.nextBatch(plan, 'person:foo').map(unit => unit.unitId), first.map(unit => unit.unitId), 'a bare position is not a cursor');
+  // A plan supplied to the validation is checked, never trusted.
+  const membership = {[TA(1)]: TA(1), [TD(1)]: TA(1), [TA(2)]: TA(2), [TD(2)]: TA(2), [TA(3)]: TA(3), [TD(3)]: TA(3)};
+  const claims = {'tmdb_person:1': TA(1), 'tmdb_person:2': TA(2), 'tmdb_person:3': TA(3)};
+  const stalePlan = await R.planReconciliation(input, {});
+  const ok = await R.validateReconciliation(input, membership, {storedClaims: claims, plan: await R.planReconciliation(input, {membership})});
+  assert.equal(ok.ok, true, JSON.stringify(ok.checks.filter(check => !check.ok)));
+  const bad = await R.validateReconciliation(input, membership, {storedClaims: claims, plan: stalePlan});
+  assert.equal(bad.checks.find(check => check.name === 'plan_is_current').ok, false);
+  assert.equal(bad.ok, false);
+  const wrongOwner = await R.validateReconciliation(input, membership, {storedClaims: {...claims, 'tmdb_person:1': TA(2)}});
+  assert.equal(wrongOwner.checks.find(check => check.name === 'claims_parity').ok, false);
+  const none = await R.validateReconciliation(input, membership);
+  assert.equal(none.checks.find(check => check.name === 'claims_parity').ok, false, 'no stored claims supplied: the parity is not proven');
+  // compareFacts: arrivals are reported not counted against the proof; a loss and an alteration fail; a rejection is the one permitted change.
+  const row = {record_id: 'r', scheme: 'imdb_nm', value: 'nm1', trusted: 1, conflicting: 0, provenance_json: '[]'};
+  const base = {records: [], externalIds: [row], aliases: [], credits: []};
+  assert.equal(R.compareFacts(base, {...base, aliases: [{record_id: 'r', kind: 'name', value: 'n', source: 's'}]}).ok, true);
+  assert.equal(R.compareFacts(base, {...base, aliases: [{record_id: 'r', kind: 'name', value: 'n', source: 's'}]}).added.length, 1);
+  assert.equal(R.compareFacts(base, {...base, externalIds: []}).ok, false);
+  assert.equal(R.compareFacts(base, {...base, externalIds: [{...row, value: 'nm1', trusted: 1, conflicting: 0, provenance_json: '[]', extra: 1}]}).ok, false);
+  const rejected = R.compareFacts(base, {...base, externalIds: [{...row, trusted: 0, conflicting: 1, provenance_json: '[{"e":1}]'}]});
+  assert.equal(rejected.ok, true);
+  assert.equal(rejected.rejected.length, 1);
+}
 
 // ---- 10. dormancy and bound drift ----
 {
