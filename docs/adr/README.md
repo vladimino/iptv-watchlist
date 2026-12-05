@@ -4,7 +4,7 @@ ADRs document durable accepted choices, not live feature flags, operational perm
 
 ## Proposed records
 
-No ADR is currently Proposed.
+Proposed ADRs, until the Product Owner records Accepted or Rejected: ADR 0244 (AIR-769, below in the Proposed register row).
 
 ## Accepted records
 
