@@ -625,3 +625,7 @@ flowchart TD
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class derive,priority future
 ```
+
+## Proposed: wake and catch-up for universal Film enrichment ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Proposed; not current behavior)
+
+The post-commit wake classifier would gain a Film-insert token and a Watchlist-membership token; the 15-minute reconcile cron stays a safety net and is not the AIR-697 proof. A one-row catch-up control state (cursor, residual, closed_at) seeds existing Films and is retired at its exit. No new scheduler, inbox or Scheduled Task is introduced.
