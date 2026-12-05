@@ -58,17 +58,17 @@ One admission commit is **one fenced batch** that writes, together: the Film row
 | State | Meaning | Where it lives |
 | --- | --- | --- |
 | `verified` | proof rule satisfied | a trusted claim in `film_external_id` plus its evidence |
-| `proven_absent` | positive proof of absence under a recorded proof rule and an **authoritative classification** of the upstream answer (decision 6) | an evidence row of the ADR 0213 ledger keyed by the deterministic proposition (scheme, source id), carrying the proof digest and the observation time; read only through a new reader amendment (ADR 0215 decision 8) |
-| `unresolved` | timeout, rate limit, challenge, import not completed, unreadable or truncated answer, an unclassified refusal, unproven absence | **never persisted on a Film**; it is the receipt's retry state at the source and, if no Film exists, the pending work state |
+| `proven_absent` | positive proof of absence under INV-2. **No proof rule is enabled by this record** (decision 6): the state exists in the model, is fail-closed, and can be written only after a concrete affirmative proof is independently justified and its exact semantics are approved under INV-2 | when enabled, an evidence row of the ADR 0213 ledger keyed by the deterministic proposition (scheme, source id), with the proof digest and observation time; read only through an ADR 0215 decision 8 reader amendment |
+| `unresolved` | timeout, rate limit, challenge, import not completed, unreadable or truncated answer, a policy refusal (which is typed evidence, not absence), unproven absence | **never persisted on a Film**; it is the receipt's retry state at the source and, if no Film exists, the pending work state |
 | `conflict` | two owners, a disagreement, a ledger veto, a second trusted value | typed refusal with evidence retained (ADR 0213, 0215 decision 6, 0228, INV-12); never resolved by guess |
 
-`unresolved` and `conflict` never create a Film and never a second one.
+`unresolved` and `conflict` never create a Film and never a second one. A typed refusal is evidence of what upstream answered; it never by itself permits a mint.
 
 ### 3. Owner resolution before any mint
 
 The commit resolves **every** verified claim to its owner set and follows `film_redirect`, then applies these rules in order:
 
-1. owners are the Films holding a trusted, non-conflicting claim of **any** verified scheme of the input (the TMDB claim and the lid claim), after redirects, excluding retired ids and ids under a ledger veto;
+1. owners are the Films holding a trusted, non-conflicting claim of **any** verified scheme of the input (the TMDB claim and the lid claim), after redirects. A holder that is retired, under a ledger veto, untrusted or conflicting is **not an absent owner**: it is a refusal (`conflict`, nothing written), never an empty owner set that would allow a mint;
 2. **no owner** and a valid proof: mint `film:tmdb:<n>` (ADR 0217 decision 4, a stable entity key, not a current external identity). This is the only case that creates a Film;
 3. **exactly one distinct owner**: reuse it irrespective of how its id is spelled (`film:<lid>`, a slug or a non-literal id) and add only the claims the proof verified;
 4. **two distinct owners** (the TMDB claim on one Film, the lid on another): `conflict`, nothing written, evidence retained, owner review;
@@ -83,7 +83,7 @@ The owner sets, the single-valued guard, retirement and veto are **re-asserted i
 
 **TMDB-first** (Discovery, and the durable handoff of decision 9) receives a verified movie id and needs the Letterboxd state. The operation is the documented shortcut `/tmdb/<movie id>`, which is a **resolve-or-import**: it can make Letterboxd import the film and then redirect. It is therefore modelled as a third-party operation with a side effect, not as a read-only lookup:
 
-- it is **per TMDB id, once**: the result (a verified relation, or a classified refusal) is reused; a replay after success returns the same relation; it is never repeated on a hunch;
+- **"once" means reuse of a valid settled result**: a verified relation is reused and never re-requested. A temporary or uncertain result (transport failure, pending or incomplete import, unreadable answer, a lost response to the import request) is **not** settled: it is retried under the normal bounded backoff and the shared cooldown, and a lost response is reconciled by **reading** the landing page and the current state first, never by blind replay of the import request. No permanent absence cache is created;
 - it runs only through an **authorized transport** under a scoped activation. The shortcut being documented for a browser is not permission or capacity proof for unattended bulk calls; the authorization, the rate and the owner of that upstream side effect are an explicit gate of slice S4, and no call is made by this record or before that gate;
 - it honours the existing shared `letterboxd` cooldown (a 429, 403 or challenge pauses the scope), the transport/not-now/gone/definite classes (ADR 0207 decision 4b) and yields to Watchlist checks.
 
@@ -94,9 +94,11 @@ A relation is **verified** only when, together: the answer lands on `/film/<slug
 | verified relation as above | `letterboxd` verified | commit under decision 3 |
 | challenge, 403, 429, timeout, 5xx, network error, import not completed or still pending | `unresolved` (temporary) | no Film, no attempt spent, cooldown and backoff |
 | several candidates, slug/lid/TMDB disagree, TV/movie mismatch | `conflict` (ambiguity) | no Film; evidence retained; owner review class |
-| an **explicit policy refusal** that Letterboxd documents and that is classified (Video, Adult, TV, a refused import) | `unresolved` until classified authoritative; then evidence of decision 6 | never silently treated as an error and never as "not found" |
+| an **explicit policy refusal** that Letterboxd documents (Video, Adult, TV, a refused import) | typed `refused` evidence, state stays `unresolved` | recorded with its class and time; **not** permission to mint and **not** proof that no lid exists: the support article allows a manual import of eligible missing movies and of Video entries with theatrical release dates, and a policy or temporary import failure does not establish absence of a pre-existing lid |
 | a generic 404 or refusal, an unclassified answer | `unresolved` | **never** `proven_absent` |
-| an authoritative, classified refusal (decision 6) | `proven_absent` with evidence and validity | commit with the typed absence evidence |
+| (no row enables `proven_absent`) | disabled, fail-closed | enabling needs decision 6's conditions |
+
+The normal admission is the **two-verified-id path** (TMDB and lid both verified). A TMDB-first input whose lid is not verified creates no Film and stays pending as visible work state.
 
 **Inferred pairs** (ADR 0104/0105) are not verification and are not allowed to attribute anything before verification. For an export item with its own code `A` and a title/year candidate `n`:
 
@@ -110,11 +112,11 @@ A relation is **verified** only when, together: the answer lands on `/film/<slug
 
 The batch asserts, inside the fenced commit: the marker generation; the per-Film revision CAS of every touched Film; no `film_redirect` source; the owner sets of decision 3 for each claimed scheme; the single-valued guard; the unique owner of every claim (`film_external_id_one_trusted` already enforces one trusted owner per scheme and value); the ledger veto and revocation predicates of ADR 0184 / [AIR-624](https://trello.com/c/g3Ka7qFa); retirement of a claimed TMDB movie id; the exact proof digest recorded for each claim; and **every owned attempt** of decision 7. A failed assertion fails the whole batch, rereads, re-plans (a Film that now exists becomes an existing-Film outcome) and never partially writes.
 
-### 6. Typed absence, refusal, validity and revalidation
+### 6. Typed absence and refusal: fail-closed, no rule enabled
 
-`proven_absent` is evidence, not a permanent truth, and a stable proof-rule version or a repeated generic 404 cannot prove permanence. A record carries the observed answer class, the observation time, the proof-rule version and digest. It is valid only while the **upstream coverage** it observed is unchanged: it is revalidated when the proof rule changes, when upstream coverage is reported or observed to change (for example an import-policy change, or the TMDB classification of the entry changing between movie and TV), when an owner asks, or when a later verified relation arrives (which attaches to the same Film; it is not a second Film). A withdrawal is the ledger's scoped withdrawal (ADR 0213 decision 6). Absence is per deterministic key and never "not checked" (ADR 0215 decision 8). The ADR does not choose a fixed re-check period; a period is a tuning value set at implementation from evidence.
+An explicit upstream refusal is **typed evidence** (answer class, observation time, proof-rule version and digest) and is read by humans and later rules; it is never by itself permission to mint and never proof of absence. `proven_absent` is part of the INV-2 model, but **this record enables no proof predicate**. A rule is enabled only when a concrete affirmative proof exists, is independently justified, and its specific semantics are approved under INV-2; until then the negative branch stays fail-closed and a TMDB-first input without a verified lid remains pending. Whenever a rule is later enabled it is valid only while the upstream coverage it observed is unchanged (rule change, an upstream coverage or import-policy change, a TMDB movie/TV reclassification, an owner request, or a later verified relation, which attaches to the same Film), and a withdrawal is the ledger's scoped withdrawal (ADR 0213 decision 6). Absence is per deterministic key and never "not checked" (ADR 0215 decision 8).
 
-**No hypothetical negative control is a global prerequisite.** The route and parser are verified on the normal path with fixtures. The only isolated exception is a **real eligible movie** (a TMDB movie that passes the existing eligibility policy) for which Letterboxd cannot produce a lid. If a real case occurs, only that concrete problem is raised to the owner as a material choice, with the minimal way to settle it; until then it stays `unresolved`, visible with a typed reason, the existing attempt cap and the existing owner-review class. It is not silently indefinite and it is not a product decision to leave Films pending. Current production behaviour is unchanged until the gate's cutover.
+No hypothetical negative control is a prerequisite of anything, no research is commissioned, no new eligibility exclusion is created (decision 4 reuses `policyExcludedPresentedFilm` and the existing movie/TV separation) and no extra owner decision is requested now. If a real eligible movie that Letterboxd cannot resolve occurs, only that concrete case is raised to the owner. It stays pending, visible with a typed reason, under the existing attempt cap and the existing owner-review class. Current production behaviour is unchanged until the gate's cutover.
 
 ### 7. Cross-scheme concurrency: ordered reservation, no hold-and-wait
 
@@ -136,12 +138,13 @@ The focused offline cases (LID-first then TMDB known, TMDB-first then lid known,
 
 ### 9. Producers, the `film_facts` bypass and the durable handoff
 
-Every producer that writes facts about a Film uses `requireExisting: true`. Today a producer that never creates a Film refuses a missing one **before any receipt exists** (`src/canonical-producer-adapters.js:75`), so a plain refusal is not durable work and "picked up by admission" would not be a guarantee. The end-to-end contract is:
+Every producer that writes facts about a Film uses `requireExisting: true`. The selection must match the **actual writer**, not widen it. Facts at `main` (`src/canonical-producer-workflow.js`, `planFromSealed`, `acquireSealedSnapshot`): the Producer's film targets are the **listed Watchlist ids** (`idsOf(watchlist, members, resolved)`); a programme-only EPG film "never becomes a target" (comment at the snapshot); source identity is resolved for the listed raw ids by `resolveSourceIdentities`, and a refused raw id fails the whole snapshot closed (`producer_identity_*`) **before any `film_facts` unit or receipt exists**, while `resolveSourceIdentitiesEach` (ADR 0203) answers each raw id on its own. Today a producer that never creates a Film refuses a missing one before any receipt exists (`src/canonical-producer-adapters.js:75`), so a plain refusal is not durable work. The contract:
 
-- **Source fact and selection.** An unknown EPG Film is a published-generation member whose TMDB movie id has no trusted owner. That is a computed, indexed selection (an anti-join of the published members against the `tmdb` claims), the same kind as the Discovery sweep of current admissions without a canonical Film. It does not depend on Discovery membership and does not need another EPG cycle to be rediscovered.
-- **Retry owner.** The admission coordinator, with its keyed receipts, attempt windows and next-due times; the unit is refused per unit (`film_person_precondition`, counted and visible, per-Film isolation preserved).
-- **Resumption.** After a successful commit the original EPG film-side facts are applied by the Producer's own due selection (the owner now exists), using the existing run and receipt machinery and the fast recovery tick of [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), with no new scheduler. Availability is read by TMDB id from the published generation and is not lost while the Film is absent. If the run record cannot carry the owed unit durably, the one justified addition is a typed `awaiting_admission` state on the unit's receipt, because the alternative is recovery that depends on another EPG cycle.
-- **Acceptance is no-loss and recovery, not a delay measurement.** Slice S8 is accepted only when a test shows that an unknown-Film unit is neither dropped nor stuck after a failed admission, a restart and a lost reply, and that it resumes after admission.
+- **Source eligibility is unchanged.** The existing sources decide what is eligible: Watchlist membership and the Discovery verified-movie admission. The Producer's owed targets and children are exactly the units its plan already derives for listed Watchlist ids; this record adds no population, no priority and no new target class. A programme member that is not listed stays outside the Producer, and no raw id or arbitrary programme member is proof of anything.
+- **Selection of owed admission work** is a bounded indexed read of **eligible verified source facts**, not an anti-join of the published generation: (a) a listed Watchlist id that the identity resolution answers as verified movie or lid but with **no trusted owner** (existing-owner and missing-child cases are the Producer's ordinary units and are not admission work); (b) a Discovery verified movie key without an owner (the existing sweep). A raw Watchlist key whose identity is **unresolved or refused before planning** is not selected by the Producer at all: it stays the Watchlist's own LID-first admission work (`watchlist_admission_pending`, ADR 0232), with ADR 0228's per-raw-source isolation preserved; the whole-snapshot fail-closed on a refused id is an existing behaviour that this record neither widens nor relaxes.
+- **Retry owner** is the admission coordinator (keyed receipts, attempt windows, next-due times); the unit is refused per unit (`film_person_precondition`, counted and visible).
+- **Resumption.** After a successful commit the owner exists and the original film-side facts are applied by the Producer's own due selection of that generation, with the current generation and rollover witness unchanged and no false completion: a snapshot or run is not reported complete while an owed unit is outstanding. No new scheduler and no new queue are introduced. The required stage of the [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) fast recovery and the no-loss mechanism are **activation prerequisites of S8** (graph below); if the run record cannot carry an owed unit durably, the one justified addition is a typed `awaiting_admission` state on the unit's receipt, decided from the S8 design, not assumed.
+- **Acceptance is no-loss and recovery, not a delay measurement:** an owed unit is neither dropped nor stuck after a failed admission, a restart and a lost reply, and it resumes after admission.
 
 ### 10. Retirement
 
@@ -155,7 +158,7 @@ Every producer that writes facts about a Film uses `requireExisting: true`. Toda
 
 ### 11. Watchlist freshness and the handoff
 
-[AIR-697](https://trello.com/c/hgcBWBXg) and [ADR 0232](0232-watchlist-admission-wakes-discovery.md) are retained as written. The occurrence (the `watchlist_change` row), the acknowledgement that settles only when every relevant slot of the pinned generation is assigned or positively absent, the preserved SLA clock (`letterboxd_slot.closed_at`) and the absence of intentional waits are requirements on admission, not mechanisms it replaces. Unified admission does not replace the specialised handoff; a future simplification must prove an equivalent settle rule and the same clock before it can retire it. The LID-first path has no dependency on the reverse lookup. The remaining coupling is indirect, through the shared `letterboxd` scope, and is handled by priority and cooldown (decision 4), not by a cap fixed here.
+[AIR-697](https://trello.com/c/hgcBWBXg) and [ADR 0232](0232-watchlist-admission-wakes-discovery.md) are retained as written. The occurrence (the `watchlist_change` row), the acknowledgement that settles only when every relevant slot of the pinned generation is assigned or positively absent, the preserved SLA clock (`letterboxd_slot.closed_at`) and the absence of intentional waits are requirements on admission, not mechanisms it replaces. Unified admission does not replace the specialised handoff; a future simplification must prove an equivalent settle rule and the same clock before it can retire it. Because the retained schema is not active, S13 delivers it before an end-to-end SLA is claimed or the handoff is retired. The LID-first path has no dependency on the reverse lookup. The remaining coupling is indirect, through the shared `letterboxd` scope, and is handled by priority and cooldown (decision 4), not by a cap fixed here.
 
 ### 12. What is not decided here
 
@@ -171,14 +174,14 @@ No schema, migration, flag, Scheduled Task, backfill or cutover; no activation o
 | TMDB claim on one Film, lid on another | `conflict`, nothing written |
 | A second trusted value of a single-valued scheme | `conflict` by the explicit assertion |
 | Lid verified, TMDB proven absent | dormant lid-only branch only; not activated here |
-| TMDB verified, lid proven absent | only with an authoritative classified refusal and its evidence |
-| Temporary failure, import not completed, ambiguity, unclassified refusal, generic 404 | no Film, no second Film; `unresolved` or `conflict`; retry or owner review |
-| Real eligible movie Letterboxd cannot resolve | isolated; raised as a concrete owner choice only when it occurs |
+| TMDB verified, lid not verified | no Film; pending as visible work state; no proof rule enabled (decision 6) |
+| Temporary failure, import not completed, lost import response, ambiguity, policy refusal, generic 404 | no Film, no second Film; `unresolved` or `conflict`; bounded backoff and read-first reconcile, or owner review; a refusal is typed evidence only |
+| Real eligible movie Letterboxd cannot resolve | stays pending and visible; raised as a concrete owner choice only when it occurs |
 | Parallel attempts, replay, lost reply, late writer, crash mid-upgrade | keyed receipts, ordered reservation, in-batch assertions of every owned attempt, expiry and reconcile |
 | Existing Film gets a verified second key | verified evidence and owner assertions only; a key held elsewhere is a conflict |
 | Redirect, revocation, correction | ledger withdrawal and `film_redirect`; no arbitrary merge |
 | Ordinary lookup | indexed, no write, no external call |
-| Producer meets an unknown key | refused per unit, durable handoff, never mints |
+| Producer meets an unknown key | refused per unit; owed work selected from eligible verified source facts; never mints; unresolved raw Watchlist ids stay Watchlist admission work |
 | One failed Film | other Films proceed; systemic stop preserved |
 | Watchlist freshness | LID-first path unchanged; ADR 0232 occurrence, pin and clock preserved |
 | Downstream facts | personal, prediction and availability facts are related to the returned `film.id`; admission neither manages nor waits for them |
@@ -188,7 +191,7 @@ These rows are **planned fixtures**, not proof performed; no runtime conformance
 
 ## Alternatives considered
 
-- **Admit on a verified TMDB id with `lid=unresolved` as a typed state.** Rejected here: it weakens INV-2 and decision 3 of ADR 0237 for a hypothetical outage, and an owner-gated merge does not replace preventive convergence. It returns only as an explicit decision if a real case proves the strict gate cannot be satisfied.
+- **Admit on a verified TMDB id with `lid=unresolved` as a typed state.** Rejected here: it weakens INV-2 and decision 3 of ADR 0237 for a hypothetical outage, and an owner-gated merge does not replace preventive convergence. It returns only as an explicit decision if a real case proves the strict gate cannot be satisfied, and any proof predicate needs its own approval under INV-2.
 - **One shared admission-work table keyed by (scheme, value).** Rejected unless the slices find a convergence gap that indexes, receipts and ordered reservation do not close.
 - **A new resolver service over the historical holders.** Rejected: contradicts reuse.
 - **A mandatory `boxd.it` hop after every reverse lookup.** Not adopted without a necessity argument.
@@ -209,23 +212,24 @@ Design dependencies are the decisions above. **Code** slices are offline and ine
 | --- | --- | --- | --- |
 | S1 | parser: `pageEvidence` reads `url-field-film-N` and `og:url`; regression fixtures from the AIR-678 markup; existing outputs unchanged | none | code, inert; rollback = revert |
 | S2 | owner resolution and commit of decisions 3 and 5; ordered reservation and the N-receipt applied tail of decision 7; the planned fixtures | this ADR Accepted | code, dormant; no data change |
-| S3 | typed evidence family and reader (ADR 0215 amendment): `verified`, `proven_absent`, validity and revalidation | S2 | code, dormant |
-| S4 | reverse-route adapter: resolve-or-import model, response classification, authorized transport, cooldown, replay safety; fixtures only | S1, S2, S3 | code, dormant; its **activation** needs the explicit authorization of the upstream side effect |
+| S3 | typed evidence family and reader (ADR 0215 amendment): `verified`, typed refusal evidence, the `proven_absent` state **modelled but with no enabled rule**, validity fields for a future rule | S2 | code, dormant |
+| S4 | reverse-route adapter: resolve-or-import model, response classification (refusal is typed evidence), authorized transport, cooldown, bounded backoff and read-first reconcile of a lost response; fixtures only | S1, S2, S3 | code, dormant; its **activation** needs the explicit authorization of the upstream side effect |
 | S5 | **LID-first adoption** (Watchlist, Diary, rated archive) writing both claims in one batch | S2, S3 | activation per source; old writer fence; not blocked by S4 |
 | S6 | inferred route: candidates, original-code verification, retirement of the pre-canonical link effect | S2, S5, coordination with the personal-facts ADR | activation; Admin action contract preserved |
-| S7 | **TMDB-first adoption** (Discovery through the commit) | S2, S3, S4 activated, S5 | activation; the real-case exception of decision 6 handled when it occurs |
-| S8 | `film_facts` with `requireExisting` and the durable handoff of decision 9 | S7 (or the published-member sweep it names), the no-loss acceptance test | activation; old writer fence on the Film-creating branch |
+| S7 | **TMDB-first adoption** (Discovery through the commit; requires both ids verified, otherwise pending) | S2, S3, S4 activated, S5 | activation; the real-case exception of decision 6 handled when it occurs; no negative-proof rule |
+| S8 | `film_facts` with `requireExisting` and the durable handoff of decision 9 (selection from eligible verified source facts) | S7 and S5, the required stage of ADR 0238 fast recovery activated, the no-loss mechanism and its acceptance test, and the **actual handoff and acknowledgement schema of ADR 0232 delivered and active** (S13) | activation; old writer fence on the Film-creating branch; no false completion |
 | S9 | historical reconciliation dry run: collisions (historical `film:<lid>` Films, non-literal owners), Films with a TMDB claim and no lid claim (reverse proof for missing lids needs S4; ADR 0184 repair where a Ratings link exists), inferred-trusted claims; lossless, redirect and preserve | S2, S3, S4 | read-only first |
 | S10 | data apply from the S9 dry run | S9 | owner-gated L2 or L3 plan with rollback |
 | S11 | retirement of decision 10 items, with readers and writers proven absent | S5 to S8, S10 | per item exit condition |
-| S12 | final acceptance on natural events, no manufactured faults | S11 | closes the admission defect, not this ADR |
+| S12 | final acceptance on natural events, no manufactured faults | S11, S13 | closes the admission defect, not this ADR |
+| S13 | **ADR 0232 handoff and acknowledgement schema** (the retained contract: occurrence, acknowledgement that settles when every relevant slot of the pinned generation is assigned or positively absent, the `closed_at` clock): its real outstanding schema and activation work, delivered after the foundation (S2, S3, S5) and before any end-to-end SLA claim or retirement of the handoff. It is a new delivery card designed against the admission state, not the held files | S2, S3, S5 | code then activation; owner-gated schema apply; no claim of SLA before it |
 
 Existing cards, with a concrete recommendation each (no status change is made here):
 
 - [AIR-624](https://trello.com/c/g3Ka7qFa): keep; its ledger veto, revocation and scope are required by S2 and S3, and the Ratings bridge stops being a permanent prerequisite of admission (decision 10).
-- [AIR-697](https://trello.com/c/hgcBWBXg): keep as a requirement of S5 (SLA clock, no intentional waits).
-- [AIR-711](https://trello.com/c/f4Q3DTBX): keep as a requirement of S2 and S8 (per-unit refusal, systemic fail-closed).
-- [AIR-743](https://trello.com/c/4WmOiVM0): ADR 0232's occurrence, acknowledgement and clock are retained and the held `0058`/`0059` files are not a live capability; keep suspended and do not use those files for admission. Revisit only if S5 proves a gap, and design any new schema then against the admission state, not against the held files.
+- [AIR-697](https://trello.com/c/hgcBWBXg): keep as an **outstanding obligation** (SLA clock, no intentional waits, Watchlist occurrence and pin). S5 does not deliver it; it is delivered only with S13, and no end-to-end SLA is claimed before that.
+- [AIR-711](https://trello.com/c/f4Q3DTBX): keep as an **outstanding obligation** (per-unit refusal, systemic fail-closed, per-raw-source isolation). S2 and S8 must not regress it and do not by themselves deliver it.
+- [AIR-743](https://trello.com/c/4WmOiVM0): currently held, and ADR 0232's handoff and acknowledgement schema is **not active**. The retained contract therefore has real outstanding work: **S13** is the proposed card for it. Recommended disposition: keep AIR-743 suspended until S2, S3 and S5 provide the foundation, then re-scope it into S13 against the admission state (the held `0058`/`0059` files are not reused as written); S8 and the retirement of the handoff depend on it. No card or SQL changes are made here.
 - [AIR-710](https://trello.com/c/EUgZ2PX0): the held `0060` file rebuilds the producer outcome table for ADR 0228 decision 17 repair counters. It is not the vehicle for decision 9's owed unit; keep suspended, and design any durable owed state in S8 from the actual need.
 
 ## Amendments to Accepted records (take effect on acceptance)
@@ -239,7 +243,7 @@ Existing cards, with a concrete recommendation each (no status change is made he
 | [ADR 0166](0166-diary-rated-only-identity-bridge.md) | the alias-only decision | **Amend** (the deferred claim is written at admission) |
 | [ADR 0213](0213-film-identity-evidence-ledger.md), [ADR 0215](0215-identity-evidence-full-model.md) | decisions 3 and 8 | **Retain**; **amend** with the typed-absence and refusal evidence family, its validity and its reader |
 | [ADR 0104](0104-inferred-letterboxd-identity.md), [ADR 0105](0105-live-catalog-input-and-tmdb-search-admission.md) | the trusted-claim effect and the pre-canonical link effect | **Supersede those effects only**; inferred marks and evidence are preserved |
-| [ADR 0232](0232-watchlist-admission-wakes-discovery.md) | all | **Retain** (not replaced; decision 11) |
+| [ADR 0232](0232-watchlist-admission-wakes-discovery.md) | all | **Retain** (not replaced; decision 11); its handoff and acknowledgement schema is not yet active and is delivered by S13 |
 | [ADR 0216](0216-canonical-film-lifecycle-and-unified-read-contract.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0222](0222-letterboxd-import-coordination-documents-in-d1.md), [ADR 0227](0227-commit-time-compatibility-fence-for-identity-evidence-writers.md), [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) | all | **Retain** |
 
 ## Current and target
@@ -258,13 +262,13 @@ flowchart TD
     lid["LID-first: Watchlist, Diary, rated archive"] --> adm["Admission coordinator, ordered keys"]
     tmdb["TMDB-first: Discovery"] --> adm
     inf["Inferred pair: candidate only"] -->|"original code verified first"| adm
-    unk["Producer unit for an unknown Film"] -->|"refused per unit, owed"| sel["Computed selection: members without an owner"]
+    unk["Producer unit for an unknown Film"] -->|"refused per unit, owed"| sel["Selection from eligible verified source facts"]
     sel --> adm
     adm --> own{"owner sets of all verified claims"}
     own -->|"one owner, any id spelling"| attach["same film.id: add verified claims"]
     own -->|"no owner and valid proof"| mint["mint film tmdb n"]
     own -->|"two owners or second trusted value"| conf["conflict, nothing written"]
-    own -->|"unresolved"| work["source work state, no Film"]
+    own -->|"unresolved, refusal evidence, or lid not verified"| work["pending work state, no Film"]
     attach --> batch["one fenced batch: claims, evidence, typed state, receipts"]
     mint --> batch
     batch --> film2[("Film: one film.id")]

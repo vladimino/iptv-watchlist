@@ -353,13 +353,14 @@ flowchart TD
     lid["LID-first sources"] --> adm["Admission coordinator, ordered keys"]
     tmdb["TMDB-first: Discovery"] --> adm
     inf["Inferred pair: candidate only"] -->|"original code verified"| adm
-    unk["Producer unit, unknown Film"] -->|"refused per unit, owed"| sel["Computed selection of members without owner"]
+    unk["Producer unit, unknown Film"] -->|"refused per unit, owed"| sel["Selection from eligible verified source facts"]
     sel --> adm
     adm --> own{"owner sets of all verified claims"}
     own -->|"one owner"| film[("same film.id: add verified claims")]
     own -->|"no owner, valid proof"| mint["mint film tmdb n"] --> film
-    own -->|"two owners or second trusted value"| conf["conflict, nothing written"]
+    own -->|"two owners, retired or vetoed holder, second trusted value"| conf["conflict, nothing written"]
+    own -->|"lid not verified, refusal evidence"| pend["pending, no Film"]
     film --> prod["Producers: requireExisting, resume owed units"]
 ```
 
-The proposal also adds owner resolution across schemes (an existing owner is reused irrespective of its id spelling) and a durable handoff for producer units of an unknown Film; neither is current behaviour.
+The proposal keeps the Producer's actual targets (listed Watchlist ids); unresolved raw Watchlist keys stay Watchlist admission work. It also adds owner resolution across schemes (an existing owner is reused irrespective of its id spelling) and a durable handoff for producer units of an unknown Film; neither is current behaviour.
