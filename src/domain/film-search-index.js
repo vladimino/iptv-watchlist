@@ -7,13 +7,20 @@
 // buildFilmSearchRows({filmId, displayTitle, originalTitle, aliases}) -> {filmId, names, terms, sort}
 //   The authoritative name set is the title projection (`displayTitle`: the OUTPUT of the canonical title resolution, passed by the caller, never read back from
 //   the index), `film.original_title` and every alias. Names are normalized with the S1 fold and coalesced: the same normalized name from several sources is ONE name
-//   (one name_id) whose src_mask is the union of SRC_TITLE (1), SRC_ORIGINAL (2) and SRC_ALIAS (4). name_id is the first-seen ordinal (title, original, aliases).
+//   (one name_id) whose src_mask is the union of SRC_TITLE (1), SRC_ORIGINAL (2) and SRC_ALIAS (4). name_id is a DETERMINISTIC ordinal of the name set, not of the
+//   caller's enumeration order: the display title is 0, the original title next when it is a distinct name, then every other alias name in ascending code point
+//   order of its normalized text. So the same authoritative name set gives byte-identical rows whatever order a writer or the reconciler lists the aliases in
+//   (no caller convention to remember). This ordinal is an index key, not a relevance rank: relevance and traversal order belong to S5; the S1 first-seen helper
+//   `normalizeFilmSearchNames` is unchanged.
 //   terms: a `name` row per name, a `gram` row per distinct trigram (code points) of each name, a `token` row per distinct word of each name; each carries the
 //   name's name_id and src_mask. sort: the normalized display title, else the normalized original title, else an unnamed Film (sorts last by film_id).
 //   The result is a pure function of the name set: the same input always gives the same rows in the same order, so a rebuild from authority is reproducible.
 // planFilmSearchReplace(rows) -> [{sql, params}]
 //   The unit replacement of one Film (the maintenance primitive of every writer): delete its term rows, delete its sort row, insert the new sort row, insert the
-//   term rows in chunks. Chunks respect the two hard D1 limits (100 bound parameters, 100 000 bytes of statement text plus bound text); they are not product caps.
+//   term rows in chunks. The statements are fixed SQL with `?` placeholders, so the bound text never lengthens the SQL (D1_MAX_STATEMENT_BYTES is checked for every
+//   returned statement and is never the binding limit). Chunks respect the one provider limit that does bind, 100 bound parameters. A single bound string above
+//   D1_MAX_ROW_BYTES (the documented D1 string and row size, to be re-verified live before S3) is refused with a typed RangeError for every statement of the plan
+//   (the sort row included); nothing is truncated and no other cap is imposed, so a representable title is never rejected by an invented bound.
 import {normalizeFilmSearchText} from './film-search.js';
 
 export const FILM_SEARCH_SRC_TITLE = 1;
@@ -21,9 +28,22 @@ export const FILM_SEARCH_SRC_ORIGINAL = 2;
 export const FILM_SEARCH_SRC_ALIAS = 4;
 export const D1_MAX_BOUND_PARAMETERS = 100;
 export const D1_MAX_STATEMENT_BYTES = 100000;
+// The documented D1 limit on one string, BLOB or row. Verify against the live provider limits before S3 relies on it; an offline test cannot measure it.
+export const D1_MAX_ROW_BYTES = 2000000;
 
 const TERM_COLUMNS = 5;
 const encoder = new TextEncoder();
+
+// Code point order (the order of UTF-8 bytes and of SQLite BINARY), not the UTF-16 code unit order of `<` on strings: they differ for astral characters.
+function compareCodePoints(a, b) {
+  const left = Array.from(a);
+  const right = Array.from(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+    const diff = left[i].codePointAt(0) - right[i].codePointAt(0);
+    if (diff) return diff;
+  }
+  return left.length - right.length;
+}
 
 function codePoints(text) {
   return Array.from(text);
@@ -34,21 +54,32 @@ export function buildFilmSearchRows({filmId, displayTitle = null, originalTitle 
   const names = [];
   const byText = new Map();
   const add = (value, bit) => {
-    if (typeof value !== 'string') return;
+    if (typeof value !== 'string') return null;
     const text = normalizeFilmSearchText(value);
-    if (!text) return;
+    if (!text) return null;
     const known = byText.get(text);
     if (known) {
       known.srcMask |= bit;
-      return;
+      return known;
     }
     const name = {nameId: names.length, text, srcMask: bit};
     byText.set(text, name);
     names.push(name);
+    return name;
   };
   add(displayTitle, FILM_SEARCH_SRC_TITLE);
   add(originalTitle, FILM_SEARCH_SRC_ORIGINAL);
-  for (const alias of Array.isArray(aliases) ? aliases : []) add(alias, FILM_SEARCH_SRC_ALIAS);
+  // Aliases are a set: normalize, then merge duplicates (also into the title or original name) before any ordinal is assigned, and order the rest canonically.
+  const aliasTexts = new Set();
+  for (const alias of Array.isArray(aliases) ? aliases : []) {
+    if (typeof alias !== 'string') continue;
+    const text = normalizeFilmSearchText(alias);
+    if (text) aliasTexts.add(text);
+  }
+  for (const text of [...aliasTexts].sort(compareCodePoints)) {
+    if (byText.has(text)) byText.get(text).srcMask |= FILM_SEARCH_SRC_ALIAS;
+    else add(text, FILM_SEARCH_SRC_ALIAS);
+  }
 
   const terms = [];
   for (const name of names) {
@@ -67,34 +98,30 @@ export function buildFilmSearchRows({filmId, displayTitle = null, originalTitle 
   return {filmId, names, terms, sort: {filmId, sortKey: titleKey, unnamed: titleKey ? 0 : 1}};
 }
 
-function statementBytes(sql, params) {
-  return encoder.encode(sql).length + params.reduce((sum, value) => sum + (typeof value === 'string' ? encoder.encode(value).length : 8), 0);
+function utf8Bytes(text) {
+  return encoder.encode(text).length;
+}
+
+function checked(sql, params) {
+  if (params.length > D1_MAX_BOUND_PARAMETERS) throw new RangeError('film_search_index_too_many_parameters');
+  if (utf8Bytes(sql) > D1_MAX_STATEMENT_BYTES) throw new RangeError('film_search_index_statement_too_large');
+  for (const value of params) if (typeof value === 'string' && utf8Bytes(value) > D1_MAX_ROW_BYTES) throw new RangeError('film_search_index_row_too_large');
+  return {sql, params};
 }
 
 export function planFilmSearchReplace(rows) {
   const {filmId, terms, sort} = rows;
   const plan = [
-    {sql: 'DELETE FROM film_search_term WHERE film_id = ?', params: [filmId]},
-    {sql: 'DELETE FROM film_search_sort WHERE film_id = ?', params: [filmId]},
-    {sql: 'INSERT INTO film_search_sort (film_id, sort_key, unnamed) VALUES (?, ?, ?)', params: [filmId, sort.sortKey, sort.unnamed]},
+    checked('DELETE FROM film_search_term WHERE film_id = ?', [filmId]),
+    checked('DELETE FROM film_search_sort WHERE film_id = ?', [filmId]),
+    checked('INSERT INTO film_search_sort (film_id, sort_key, unnamed) VALUES (?, ?, ?)', [filmId, sort.sortKey, sort.unnamed]),
   ];
   const head = 'INSERT INTO film_search_term (kind, term, film_id, name_id, src_mask) VALUES ';
   const group = '(?, ?, ?, ?, ?)';
-  let current = [];
-  const flush = () => {
-    if (!current.length) return;
-    plan.push({sql: head + current.map(() => group).join(', '), params: current.flatMap(row => [row.kind, row.term, row.filmId, row.nameId, row.srcMask])});
-    current = [];
-  };
-  for (const row of terms) {
-    const params = [row.kind, row.term, row.filmId, row.nameId, row.srcMask];
-    const next = current.length + 1;
-    const sql = head + Array(next).fill(group).join(', ');
-    const bytes = statementBytes(sql, [...current.flatMap(r => [r.kind, r.term, r.filmId, r.nameId, r.srcMask]), ...params]);
-    if (current.length && (next * TERM_COLUMNS > D1_MAX_BOUND_PARAMETERS || bytes > D1_MAX_STATEMENT_BYTES)) flush();
-    current.push(row);
-    if (statementBytes(head + group, params) > D1_MAX_STATEMENT_BYTES) throw new RangeError('film_search_index_row_too_large');
+  const perStatement = Math.floor(D1_MAX_BOUND_PARAMETERS / TERM_COLUMNS);
+  for (let start = 0; start < terms.length; start += perStatement) {
+    const chunk = terms.slice(start, start + perStatement);
+    plan.push(checked(head + chunk.map(() => group).join(', '), chunk.flatMap(row => [row.kind, row.term, row.filmId, row.nameId, row.srcMask])));
   }
-  flush();
   return plan;
 }

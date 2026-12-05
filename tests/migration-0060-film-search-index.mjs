@@ -47,8 +47,15 @@ assert.deepEqual(sql(full, 'SELECT * FROM film'), filmRows, 'existing rows are u
 assert.equal(count(full, 'film_search_term') + count(full, 'film_search_sort'), 0, 'no row is written');
 assert.notEqual(run(full, 'UPDATE schema_contract SET version=59 WHERE id=1;').status, 0, 'no downgrade');
 refuse(copyOf(full), 'second apply');
-assert.equal(migrated().length > 0, true);
-assert.equal(version(migrated()), 60, 'the full chain ends at 60');
+// The pinned proof uses migrated(60); the full discovered chain is checked against its own terminal version, so the next migration does not break this test.
+assert.equal(version(migrated(60)), 60, 'the chain through 0060 ends at 60');
+{
+  const terminal = Math.max(...fs.readdirSync('migrations').filter(n => /^\d{4}_.*\.sql$/.test(n)).map(n => Number(n.slice(0, 4))));
+  assert.ok(terminal >= 60);
+  const chain = migrated();
+  assert.equal(version(chain), terminal, 'the full discovered chain ends at the discovered terminal version');
+  assert.ok(['film_search_term', 'film_search_term_by_film', 'film_search_sort', 'film_search_sort_order'].every(n => names(chain).includes(n)), 'the objects of 0060 are in every later chain');
+}
 
 // ---- Constraints: one Film relation, shapes of the three kinds, a closed mask, one sort row per Film ----------------------
 const bad = (statement, label) => { const file = copyOf(full); assert.notEqual(run(file, 'PRAGMA foreign_keys=ON;\n' + statement).status, 0, label); };
@@ -92,6 +99,33 @@ bad("INSERT INTO film_search_sort VALUES ('film:404','x',0)", 'sort row of an un
   assert.throws(() => Index.buildFilmSearchRows({filmId: 'x'}), /film_search_index_film_id/);
 }
 
+// ---- Determinism: the rows are a function of the authoritative name SET, never of the order a writer lists the aliases in ----------------------
+{
+  const aliases = ['Beta', 'Alpha', 'Ёлки-палки', 'ёлки палки', 'Ya', 'Zebra', 'ALPHA', 'Ёжик в тумане', 'Hedgehog', '𝒜𝒷cd', 'Ｂeta', 'été', 'ete', '', null, 7];
+  const reference = Index.buildFilmSearchRows({filmId: 'film:p', displayTitle: 'Ёжик в тумане', originalTitle: 'Hedgehog', aliases});
+  assert.deepEqual(reference.names.slice(0, 2).map(n => [n.nameId, n.text, n.srcMask]), [[0, 'ежик в тумане', 5], [1, 'hedgehog', 2 | 4]], 'title first (also an alias: mask union), original second (also an alias)');
+  const aliasTail = reference.names.slice(2).map(n => n.text);
+  assert.deepEqual(aliasTail, [...aliasTail].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))), 'the other alias names are in ascending code point order (the order of UTF-8 bytes)');
+  assert.ok(aliasTail.includes('елки палки') && aliasTail.includes('ete') && aliasTail.includes('𝒜𝒷cd'));
+  assert.equal(aliasTail.filter(t => t === 'beta').length, 1, 'duplicates from several spellings are one name');
+  const same = (a, b, label) => { assert.deepEqual(a, b, label); assert.deepEqual(Index.planFilmSearchReplace(a), Index.planFilmSearchReplace(b), label + ' (replacement statements)'); };
+  // Every permutation of a small alias set, and shuffles of the large one, give identical names, terms, sort and replacement rows.
+  const permute = list => list.length < 2 ? [list] : list.flatMap((item, i) => permute([...list.slice(0, i), ...list.slice(i + 1)]).map(rest => [item, ...rest]));
+  for (const order of permute(['Beta', 'alpha', 'Ёлки', 'ALPHA', '𝒜𝒷cd', 'été'])) same(Index.buildFilmSearchRows({filmId: 'film:q', displayTitle: 'Beta', aliases: order}), Index.buildFilmSearchRows({filmId: 'film:q', displayTitle: 'Beta', aliases: ['Beta', 'alpha', 'Ёлки', 'ALPHA', '𝒜𝒷cd', 'été']}), 'permutation ' + JSON.stringify(order));
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  for (let round = 0; round < 50; round += 1) {
+    const shuffled = [...aliases].sort(() => (next() % 3) - 1);
+    same(Index.buildFilmSearchRows({filmId: 'film:p', displayTitle: 'Ёжик в тумане', originalTitle: 'Hedgehog', aliases: shuffled}), reference, 'shuffle ' + round);
+  }
+  // Code point order differs from UTF-16 order for astral characters: U+1D49C sorts after U+FF21 by code point, before it by code unit.
+  const astral = Index.buildFilmSearchRows({filmId: 'film:r', aliases: ['\u{1D49C}x', '\uFF21x'.toLowerCase(), '\uFF5Ax']}).names.map(n => n.text);
+  assert.deepEqual(astral, [...astral].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))), 'order is UTF-8 byte order');
+  // The same name from several sources is one name whichever source lists it; precedence of title and original is fixed.
+  assert.deepEqual(Index.buildFilmSearchRows({filmId: 'film:s', displayTitle: 'A B', originalTitle: 'a-b', aliases: ['A  B']}).names, [{nameId: 0, text: 'a b', srcMask: 7}]);
+  assert.deepEqual(Index.buildFilmSearchRows({filmId: 'film:s', displayTitle: null, originalTitle: 'Z', aliases: ['A']}).names.map(n => [n.nameId, n.text, n.srcMask]), [[0, 'z', 2], [1, 'a', 4]], 'no title: the original is ordinal 0, aliases follow');
+}
+
 // ---- Fixture corpus: the S1 conformance Films plus a production-shaped spread -------------------------------------------------
 const films = new Map();
 for (const group of fixture.sameName) for (const [id, titles] of Object.entries(group.films)) films.set('film:' + id, {displayTitle: titles[0], originalTitle: titles[1] ?? null, aliases: titles.slice(2)});
@@ -120,18 +154,25 @@ for (const [id, film] of films) {
 }
 const termRows = count(full, 'film_search_term');
 assert.equal(count(full, 'film_search_sort'), films.size, 'exactly one sort row per Film');
+for (const row of sql(full, 'SELECT film_id, COUNT(*) AS n FROM film_search_term GROUP BY film_id')) assert.equal(row.n, Index.buildFilmSearchRows({filmId: row.film_id, ...films.get(row.film_id)}).terms.length, row.film_id + ': stored rows equal the builder rows');
+assert.equal(sql(full, 'SELECT COUNT(DISTINCT film_id) AS n FROM film_search_term')[0].n, [...films.values()].filter(f => Index.buildFilmSearchRows({filmId: 'film:z', ...f}).terms.length).length, 'every Film with a name has rows');
 console.log(`film-search-index fixture: ${films.size} Films, ${termRows} term rows (${(termRows / films.size).toFixed(1)} rows/Film; a measurement of this synthetic corpus, not a quota)`);
 // Every term row carries the name_id of an existing name row of its Film, and every name row's mask is the union of its sources.
 assert.equal(Number(sql(full, "SELECT COUNT(*) AS n FROM film_search_term t WHERE kind<>'name' AND NOT EXISTS (SELECT 1 FROM film_search_term n WHERE n.kind='name' AND n.film_id=t.film_id AND n.name_id=t.name_id AND n.src_mask=t.src_mask)")[0].n), 0, 'every gram and token row names a name row of the same Film and mask');
 
-// ---- Oracle: the SQL candidate drivers + full-name verification equal the S1 semantics on every query ---------------------------
-const nameText = new Map(); // film -> [{text}] read back from the stored `name` rows (the verification step reads the full name from the row)
-for (const row of sql(full, "SELECT film_id,name_id,term,src_mask FROM film_search_term WHERE kind='name' ORDER BY film_id,name_id")) {
-  if (!nameText.has(row.film_id)) nameText.set(row.film_id, []);
-  nameText.get(row.film_id)[row.name_id] = {text: row.term, mask: row.src_mask};
-}
+// ---- Oracle: the SQL candidate drivers + full-name verification equal the S1 semantics (the SET of matching Films and each best tier). It defines no result order: ordering, cursors and the default driver are S5. ----
+// The verification step reads the CURRENT full name from the stored `name` row, so every call reads the rows again (never a map built before a write).
+const loadNames = () => {
+  const map = new Map();
+  for (const row of sql(full, "SELECT film_id,name_id,term,src_mask FROM film_search_term WHERE kind='name' ORDER BY film_id,name_id")) {
+    if (!map.has(row.film_id)) map.set(row.film_id, []);
+    map.get(row.film_id)[row.name_id] = {text: row.term, mask: row.src_mask};
+  }
+  return map;
+};
 const upper = prefix => prefix + '\u{10FFFF}';
 function driverResults(query) {
+  const nameText = loadNames();
   const parsed = Search.parseFilmSearchQuery(query);
   if (!parsed.tokens.length) return new Map();
   const best = new Map();
@@ -172,7 +213,7 @@ console.log(`film-search-index oracle: ${checked} queries, driver results equal 
 {
   const hit = driverResults('hedgehog in the fog').get('film:f1');
   assert.deepEqual(hit, {tier: 1, nameId: 1});
-  assert.equal(nameText.get('film:f1')[1].mask, Index.FILM_SEARCH_SRC_ORIGINAL, 'the exact name positions a result and its mask says: original title');
+  assert.equal(loadNames().get('film:f1')[1].mask, Index.FILM_SEARCH_SRC_ORIGINAL, 'the exact name positions a result and its mask says: original title');
 }
 
 // ---- Query plans on the real schema (every driver is a keyset range of one index; no temp B-tree) ---------------------------------
@@ -208,50 +249,98 @@ for (const [label, text] of Object.entries(plans2)) assert.doesNotMatch(text, /T
 for (const [label, text] of Object.entries(plans2)) if (label !== 'sortBrowse') assert.doesNotMatch(text, /SCAN film_search/, `${label}: no scan`);
 assert.match(plans2.sortBrowse, /SCAN film_search_sort USING COVERING INDEX film_search_sort_order/, 'browse walks the sort index in order and stops at the LIMIT');
 
-// ---- Unit replace, merge and rebuild feasibility -----------------------------------------------------------------------------
+// ---- Unit replace, merge and rebuild feasibility (S2 feasibility only: the production merge writers, owner fencing and alias preservation are S3) --
 const snapshot = () => sql(full, 'SELECT * FROM film_search_term ORDER BY kind,term,film_id,name_id');
-const filmRowsOf = id => sql(full, `SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=${lit(id)} ORDER BY kind,term,name_id`);
+const apply = plan => db.batch(plan.map(s => db.prepare(s.sql).bind(...s.params)));
+const storedTerms = id => sql(full, `SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=${lit(id)} ORDER BY kind,term,name_id`);
+const storedSort = id => sql(full, `SELECT film_id,sort_key,unnamed FROM film_search_sort WHERE film_id=${lit(id)}`);
+const expectedTerms = id => Index.buildFilmSearchRows({filmId: id, ...films.get(id)}).terms.map(t => ({kind: t.kind, term: t.term, name_id: t.nameId, src_mask: t.srcMask})).sort((a, b) => (a.kind + '\u0000' + a.term + '\u0000' + String(a.name_id).padStart(9, '0')).localeCompare(b.kind + '\u0000' + b.term + '\u0000' + String(b.name_id).padStart(9, '0'), 'en'));
+const sameAsAuthority = id => {
+  const built = Index.buildFilmSearchRows({filmId: id, ...films.get(id)});
+  const key = r => [r.kind, r.term, r.name_id].join('\u0000');
+  assert.deepEqual(storedTerms(id).map(key).sort(), expectedTerms(id).map(key).sort(), id + ': stored terms equal a rebuild from the authoritative inputs');
+  assert.deepEqual(storedTerms(id).map(r => [key(r), r.src_mask]).sort(), expectedTerms(id).map(r => [key(r), r.src_mask]).sort(), id + ': stored masks equal a rebuild');
+  assert.deepEqual(storedSort(id), [{film_id: id, sort_key: built.sort.sortKey, unnamed: built.sort.unnamed}], id + ': stored sort row equals a rebuild');
+};
+const sameAsOracle = list => { for (const q of list) assert.deepEqual([...driverResults(q)].sort(), [...oracle(q)].sort(), `driver equals the oracle on current rows for ${JSON.stringify(q)}`); };
+const addFilm = async (id, film) => { films.set(id, film); exec(full, `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${lit(id)},1,NULL,'2026-12-05T00:00:00.000Z')`); await apply(Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: id, ...film}))); sameAsAuthority(id); };
 {
-  // Idempotent rebuild from authority: replacing a Film's rows with the same builder output changes nothing.
+  // Idempotent rebuild: replacing a Film's rows with the same builder output changes nothing.
   const base = snapshot();
-  for (const id of ['film:f1', 'film:x1', 'film:x7']) await db.batch(plans.get(id).map(s => db.prepare(s.sql).bind(...s.params)));
+  for (const id of ['film:f1', 'film:x1', 'film:x7']) await apply(plans.get(id));
   assert.deepEqual(snapshot(), base, 'rebuild from authority reproduces the same rows');
-  // A changed name set replaces exactly that Film's rows: a stale alias is gone, a new alias is found, other Films are untouched.
+  // An edited name set: the stale alias is gone, the new alias is found, the other Films are untouched, and the rows equal a rebuild of the new authority.
+  films.get('film:f1').aliases = ['Stale Alias Qwerty'];
+  await apply(Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:f1', ...films.get('film:f1')})));
+  assert.deepEqual([...driverResults('qwerty').keys()], ['film:f1']);
   const others = sql(full, "SELECT * FROM film_search_term WHERE film_id<>'film:f1' ORDER BY kind,term,film_id,name_id");
-  const edited = Index.buildFilmSearchRows({filmId: 'film:f1', displayTitle: 'Ёжик в тумане', originalTitle: 'Hedgehog in the Fog', aliases: ['Zzyzx Road']});
-  await db.batch(Index.planFilmSearchReplace(edited).map(s => db.prepare(s.sql).bind(...s.params)));
+  films.get('film:f1').aliases = ['Zzyzx Road'];
+  await apply(Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:f1', ...films.get('film:f1')})));
   assert.deepEqual(sql(full, "SELECT * FROM film_search_term WHERE film_id<>'film:f1' ORDER BY kind,term,film_id,name_id"), others, 'other Films are untouched');
-  assert.equal(filmRowsOf('film:f1').some(r => r.term === 'zzyzx road'), true);
-  // Merge: the survivor takes the source's names as aliases and is rebuilt; the source's rows are removed; old names find the survivor only.
-  const source = films.get('film:x1'), survivor = films.get('film:x0');
-  const merged = Index.buildFilmSearchRows({filmId: 'film:x0', ...survivor, aliases: [...survivor.aliases, source.displayTitle, source.originalTitle, ...source.aliases]});
-  await db.batch([...Index.planFilmSearchReplace(merged).map(s => db.prepare(s.sql).bind(...s.params)), db.prepare('DELETE FROM film_search_term WHERE film_id = ?').bind('film:x1'), db.prepare('DELETE FROM film_search_sort WHERE film_id = ?').bind('film:x1')]);
-  assert.equal(filmRowsOf('film:x1').length, 0);
-  assert.equal(count(full, 'film_search_sort'), films.size - 1, 'the merge batch removed the source sort row and kept one row for every other Film');
+  assert.equal(driverResults('qwerty').size, 0, 'the stale alias no longer finds the Film');
+  assert.deepEqual([...driverResults('zzyzx road').keys()], ['film:f1'], 'the new alias finds it');
+  sameAsAuthority('film:f1');
+  sameAsOracle(['qwerty', 'zzyzx', 'zzyzx road', 'hedgehog in the fog', 'ежик туман']);
+
+  // Merge. A source with a unique display title, original title and alias is found before the merge; after it only the survivor is found by every old name.
+  await addFilm('film:ms', {displayTitle: 'Уникальный Исходник', originalTitle: 'Unique Source Original', aliases: ['Source Only Alias']});
+  await addFilm('film:mv', {displayTitle: 'Выживший', originalTitle: 'Survivor Film', aliases: []});
+  const oldNames = ['исходник', 'уникальный исходник', 'unique source', 'source only alias', 'rce only alias'];
+  for (const q of oldNames) assert.deepEqual([...driverResults(q).keys()], ['film:ms'], 'before the merge the source is found by ' + q);
+  assert.equal(driverResults('survivor').has('film:mv'), true);
+  sameAsOracle([...oldNames, 'survivor', 'выживший']);
+  const beforeAll = snapshot();
+  const beforeSort = sql(full, 'SELECT * FROM film_search_sort ORDER BY film_id');
+  const survivorAfter = {...films.get('film:mv'), aliases: ['Уникальный Исходник', 'Unique Source Original', 'Source Only Alias']};
+  const mergeBatch = (extra) => [...Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:mv', ...survivorAfter})), ...extra];
+  const prep = (sqlText, ...params) => ({sql: sqlText, params});
+  // Foreign keys are enforced: deleting the source Film while its term or sort rows remain fails and rolls the WHOLE batch back (the survivor rebuild too).
+  await assert.rejects(apply(mergeBatch([prep('DELETE FROM film WHERE id = ?', 'film:ms')])), /FOREIGN KEY|constraint/i, 'a Film with remaining index rows cannot be deleted');
+  assert.deepEqual(snapshot(), beforeAll, 'the failed merge rolled back the survivor rebuild');
+  assert.deepEqual(sql(full, 'SELECT * FROM film_search_sort ORDER BY film_id'), beforeSort, 'and the sort rows');
+  assert.equal(count(full, "film WHERE id='film:ms'"), 1);
+  // Deleting only the term rows still leaves the sort row: also refused, and nothing changes.
+  await assert.rejects(apply(mergeBatch([prep('DELETE FROM film_search_term WHERE film_id = ?', 'film:ms'), prep('DELETE FROM film WHERE id = ?', 'film:ms')])), /FOREIGN KEY|constraint/i, 'the sort row also blocks the Film delete');
+  assert.deepEqual(snapshot(), beforeAll);
+  // The complete merge batch, in the same transaction: survivor rebuilt, source term and sort rows removed, source Film deleted.
+  await apply(mergeBatch([prep('DELETE FROM film_search_term WHERE film_id = ?', 'film:ms'), prep('DELETE FROM film_search_sort WHERE film_id = ?', 'film:ms'), prep('DELETE FROM film WHERE id = ?', 'film:ms')]));
+  films.set('film:mv', survivorAfter);
+  films.delete('film:ms');
+  assert.equal(count(full, "film WHERE id='film:ms'"), 0, 'the source Film is deleted');
+  assert.equal(storedTerms('film:ms').length + storedSort('film:ms').length, 0, 'no term or sort row of the source remains');
+  for (const q of oldNames) assert.deepEqual([...driverResults(q).keys()], ['film:mv'], 'after the merge the survivor alone is found by ' + q);
+  assert.deepEqual(driverResults('survivor').get('film:mv') && 'ok', 'ok', 'the survivor keeps its own names');
+  sameAsAuthority('film:mv');
+  sameAsOracle([...oldNames, 'survivor', 'выживший']);
+  // A rebuild from the resulting authority reproduces the same rows (terms and sort), and the sort row count is one per remaining Film.
+  const settled = snapshot();
+  await apply(Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:mv', ...films.get('film:mv')})));
+  assert.deepEqual(snapshot(), settled, 'rebuilding the survivor changes nothing');
+  assert.equal(count(full, 'film_search_sort'), films.size, 'one sort row per remaining Film');
 }
-assert.equal(Number(sql(full, "SELECT COUNT(*) AS n FROM film_search_sort WHERE film_id='film:x1'")[0].n), 0, 'the merged-away Film has no sort row');
-assert.equal(Number(sql(full, "SELECT COUNT(*) AS n FROM film_search_term WHERE film_id='film:x1'")[0].n), 0, 'the merged-away Film has no term row');
-assert.equal(driverResults('елки 2010').has('film:x0'), true, 'an old alias of the source finds the survivor');
-assert.equal(driverResults('elki').has('film:x1'), false);
 // Dropping the derived projection is possible without touching any other table (retirement of the index).
 { const file = copyOf(full); exec(file, 'DROP TABLE film_search_term; DROP TABLE film_search_sort;'); assert.equal(count(file, 'film'), films.size); }
 
-// ---- D1 statement limits on fixtures: chunks respect 100 bound parameters and 100 000 bytes; an unusually long name set still plans ---
+// ---- Statement limits on fixtures. The SQL text is fixed with `?` placeholders; the binding limit is 100 bound parameters; a string above the documented ------
+// ---- D1 string/row size is a typed refusal (to be re-verified live before S3), never a truncation and never a product cap. ------------------------------------
 {
   const long = 'длинное название '.repeat(11).trim();
   const heavy = Index.buildFilmSearchRows({filmId: 'film:heavy', displayTitle: long, originalTitle: long.slice(0, 190), aliases: Array.from({length: 120}, (_, i) => `псевдоним номер ${i} ${'слово '.repeat(8)}`)});
   const statements = Index.planFilmSearchReplace(heavy);
   assert.ok(heavy.terms.length > 2000, 'a heavy Film has thousands of rows');
-  assert.ok(statements.every(s => s.params.length <= 100 && s.sql.split('?').length - 1 === s.params.length));
+  assert.ok(statements.every(s => s.params.length <= Index.D1_MAX_BOUND_PARAMETERS && s.sql.split('?').length - 1 === s.params.length));
+  assert.ok(statements.every(s => new TextEncoder().encode(s.sql).length <= Index.D1_MAX_STATEMENT_BYTES), 'every returned statement is far below the SQL text limit');
   assert.equal(statements.slice(3).reduce((n, s) => n + s.params.length / 5, 0), heavy.terms.length, 'every row is inserted exactly once');
   assert.equal(statements.slice(0, 3).map(s => s.sql.split(' ')[0] + ' ' + s.sql.split(' ')[2]).join(','), 'DELETE film_search_term,DELETE film_search_sort,INSERT film_search_sort');
-  // A single statement never exceeds the byte limit even when names are very long (only a hard provider limit, not a product cap).
-  const wide = Index.buildFilmSearchRows({filmId: 'film:wide', displayTitle: 'я'.repeat(45000), aliases: ['ю'.repeat(45000)]});
-  const wideStatements = Index.planFilmSearchReplace(wide);
-  assert.ok(wideStatements.every(s => new TextEncoder().encode(s.sql).length + s.params.reduce((n, p) => n + (typeof p === 'string' ? new TextEncoder().encode(p).length : 8), 0) <= Index.D1_MAX_STATEMENT_BYTES));
-  assert.throws(() => Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:huge', displayTitle: 'я'.repeat(60000)})), /film_search_index_row_too_large/, 'a row beyond the statement limit is a typed failure, never truncated');
-  const rowsPerFilm = termRows / films.size;
-  assert.ok(rowsPerFilm > 5 && rowsPerFilm < 200, 'sanity of the measured rows/Film (a measurement, not a quota)');
+  // A very long but representable title is NOT rejected: 45 000 characters (90 000 bytes) per name plans and splits only by bound parameters.
+  const wide = Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:wide', displayTitle: 'я'.repeat(45000), aliases: ['ю'.repeat(45000)]}));
+  assert.ok(wide.every(s => s.params.length <= 100), 'a long representable name is planned');
+  // Above the documented string/row size: a typed refusal for the sort statement, for a term statement, and nothing is truncated.
+  const huge = 'я'.repeat(1100000);
+  assert.throws(() => Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:huge', displayTitle: huge})), /film_search_index_row_too_large/, 'the sort row is checked too');
+  assert.throws(() => Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId: 'film:huge', displayTitle: 'ok', aliases: [huge]})), /film_search_index_row_too_large/, 'an oversized alias is refused in its term statement');
+  assert.throws(() => Index.planFilmSearchReplace({filmId: 'film:' + 'x'.repeat(2000001), terms: [], sort: {sortKey: 'a', unnamed: 0}}), /film_search_index_row_too_large/, 'the delete statements are checked as well');
+  assert.equal(Index.D1_MAX_ROW_BYTES, 2000000);
 }
 
 // ---- Inert delivery: no runtime path imports the builder, the build does not serve it, old paths are unchanged -----------------------
