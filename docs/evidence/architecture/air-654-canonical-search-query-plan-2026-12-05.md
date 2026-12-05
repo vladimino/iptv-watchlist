@@ -77,3 +77,32 @@ During one traversal, 937 Films had their names changed between pages. Result: F
 ## 9. Limits of sections 6 to 8
 
 Local SQLite, synthetic names, no D1 runtime, no real title skew, no measurement of D1 rows read or latency. `W` is therefore not fixed; S5 sets it from a D1 measurement. The results table rows without counts were verified equal to the oracle but their counts were not recorded in this note.
+
+## 10. Selected contract fixture: substring, same-name, alphabetical, browse (offline)
+
+The owner selected true normalized substring matching, all tokens within one name, relevance by default with optional alphabetical order, and browse of the whole catalog. Sections 6 to 8 proved the earlier prefix design and remain historical feasibility evidence; they do not prove this contract. A second scratch fixture (SQLite 3.53.1, in memory, not committed) checks it against a brute-force oracle.
+
+Fixture: 20,000 Films with two to five names each (canonical, original, aliases, some duplicate-spelling and cross-tier names), a skewed vocabulary, a 1 percent member filter. Derived rows: `name` rows, one `gram` (trigram) row per distinct trigram per name, `token` rows, and one `sort` row per Film, 837,662 rows in total, **41.9 rows per Film** (about four times the prefix-only fixture of 10.5). Term key `(kind, term, film_id, name_id)`, by-film covering index `(film_id, kind, name_id)`.
+
+Queries (each at raw candidate budget W=100 and W=1000, page size 25, results compared with the oracle in order across all pages):
+
+| Mode | Query | Filter | Results | Pages at W=100 | Empty intermediate pages at W=100 | Equal to oracle |
+| --- | --- | --- | --- | --- | --- | --- |
+| relevance, substring | `арол` (mid-word) | none | 249 | 60 | 1 | yes |
+| relevance, substring | `арол` | member | 0 | 60 | 59 | yes |
+| relevance, same-name | `кара те` | none | 40 | 278 | 275 | yes |
+| relevance, short tokens | `ми ка` | none | 4,710 | 200 | 0 | yes |
+| relevance, short tokens | `ми ка` | member | 35 | 182 | 148 | yes |
+| relevance | `мило` | member | 69 | 159 | 106 | yes |
+| relevance, same-name | `кара ро` | none | 828 | 276 | 12 | yes |
+| alphabetical | `арол` | none | 249 | 201 | 62 | yes |
+| alphabetical | `арол` | member | 0 | 201 | 200 | yes |
+| alphabetical | `кара те` | none | 40 | 201 | 164 | yes |
+| browse, alphabetical | none | none | 20,000 | 801 | 0 | yes |
+| browse, alphabetical | none | member | 200 | 201 | 68 | yes |
+
+All 24 runs (12 queries at two budgets) matched the oracle with no duplicate Film. The driver rows read per request never exceeded W. The first run of `ми ка` differed only because the oracle ordered tier 3 by `film_id`; the token driver orders by `(term, film_id)`, and the contract was corrected to "driver position" (ADR decision 4).
+
+What it shows: the substring candidate (trigram) with verification against the full name, same-name token matching, the sort-row traversal for alphabetical and browse, and filters as probes all return the complete result set in a deterministic order with a resumable cursor. What it also shows: a selective alphabetical query costs many requests at a small W (for example 201 pages for a 40-result query at W=100), which is why the budget is per request and the page count is the price, not lost results.
+
+Limits: local SQLite and synthetic syllable names, no D1 runtime, no real title skew, no measurement of D1 rows read or latency; the row count per Film depends on real name lengths; the trigram driver chosen was the first trigram of the first long token, not a selectivity-optimized one. Probes (per-candidate reads) were counted in the statement text but not folded into the budget, and are not claimed bounded here: S5 proves a proportional bound for the real query classes on D1.

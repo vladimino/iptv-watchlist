@@ -2,8 +2,8 @@
 
 **Status:** Proposed  
 **Original decision date:** not decided  
-**Recorded at:** 2026-12-05, from `main` `2c5a063`; revised 2026-12-05 after the design review of PR 1250 (HEAD `c81656a`) and narrowed again after the re-review (HEAD `0efcdbf`)  
-**Approval source:** not documented  
+**Recorded at:** 2026-12-05, from `main` `2c5a063`; revised 2026-12-05 after the design review of PR 1250 (HEAD `c81656a`) and narrowed again after the re-review (HEAD `0efcdbf`) and revised to embody the owner's product selections (HEAD `21eb3b4`)  
+**Approval source:** not documented (the owner's product selections C1.1 to C1.5 and C2 of 5 December 2026 are recorded in the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365); they are not an Accepted disposition)  
 **Related work:** [AIR-654](https://trello.com/c/ikRazN31); realizes decision 7 and INV-1, INV-3, INV-4, INV-5, INV-10, INV-12, INV-14 of [ADR 0237](0237-d1-native-target-architecture.md) (Accepted); inputs: the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (sections 4.4, 5, F3 to F9) and the [traversal and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md); parallel design, interface only and not an activation condition: [AIR-775](https://trello.com/c/JrqUlFXd) (Proposed ADR 0241, one Film admission); held consumer migrations that this record neither revives nor waits for: [AIR-649](https://trello.com/c/AmxRHJOS), [AIR-651](https://trello.com/c/qOmC8529); independent: [AIR-623](https://trello.com/c/ogwMreGD), AIR-774 and AIR-721 (Event consumers)  
 **Supersedes:** None. It amends no Accepted record (decision 11).  
 **Superseded by:** None
@@ -33,6 +33,8 @@ The review held the first version on five contract defects. They are corrected h
 
 The re-review accepted those designs and left one residual defect, closed in this revision: **the title and index lifecycle**. The first revision relied on the existing localization reconciler to bring owner-only title changes into the index, but that reconciler is a bounded, explicitly authorized operation, not a recurring pass, and its planner returns `noop` when the localization projection already matches, so it can neither guarantee a pass after a new owner change nor repair a missing term of an otherwise healthy Film. Decision 3 now puts the term maintenance in the actual owner and title mutation paths and makes an index-only mismatch a valid, fenced reconcile outcome. The re-review's contract cleanups (raw budget versus probes, browse driver, verified substring, slug lookup, per-item status versus envelope, wording) are applied in decisions 2 to 5, 9 and the owner choices.
 
+The owner then selected the product contract (comment of 5 December 2026): **true normalized substring** matching (prefix below three characters), **browse of the whole catalog** without text or filter, **relevance by default with optional alphabetical order** by canonical display title, an **extensible domain sort contract**, **all query tokens within one name**, and the **permanent `film.id` canonical link with mandatory compatibility of every existing TMDB and Letterboxd link**. This revision makes those the contract (decisions 3 to 5, 8, 10) and keeps every earlier title, writer-coverage, fence, repair and activation invariant.
+
 ### Concept Review outcome
 
 | Candidate fork | Disposition |
@@ -40,8 +42,8 @@ The re-review accepted those designs and left one residual defect, closed in thi
 | Search all admitted Films, one result per `film.id`; canonical Russian-first title; indexed bounded contract | Decided (ADR 0237 decision 7; owner direction 2 and 5 December 2026). Not asked again |
 | Projection versus direct indexes | Not a free choice: a stored normalized key is necessary whatever structure holds it (fixture section 2). Engineering decision, justified in decision 3 |
 | Canonical identity authority for status | Decided by ADR 0237; the programme-document status order is a transitional path to retire, not an option |
-| Matching semantics, ordering, browse scope | Product-visible: **Owner choice C1** |
-| Permalink shape | Product-visible: **Owner choice C2** |
+| Matching semantics, ordering, browse scope | Product-visible: **owner selections C1** (recorded, decisions 3 and 4) |
+| Permalink shape | Product-visible: **owner selection C2** (recorded, decision 5) |
 
 Everything else (term table shape, work-bound value, cursor encoding, module layout) is delegated to the executor and reviewer.
 
@@ -80,10 +82,12 @@ The collection is **every canonical `film` row that is not a redirect source**, 
 
 **Why a stored key.** A normalized key cannot be derived in SQL (`lower()` is ASCII-only) and an FTS5 table does not reproduce the product fold by itself (fixture section 2). Computing it on read means scanning every title, which INV-14 forbids. That is the necessity proof required by compute-first.
 
-**Shape (conceptual).** One derived table keyed by `(kind, term, film_id)`, clustered by that key, with a `src_mask` (title projection, original title, alias) and a second index by `(film_id, kind, term)`:
+**Shape (conceptual).** One derived term table keyed by `(kind, term, film_id, name_id)`, clustered by that key, with a `src_mask` (title projection, original title, alias) and a second covering index by `(film_id, kind, name_id)`, plus one **sort row** per Film `(sort_key, film_id)`. `name_id` is the ordinal of a distinct normalized name inside its Film: it keeps the **name-level association** that same-name matching needs. The rows of one Film are always replaced as a unit.
 
-- a `name` row per distinct normalized full name of the Film (effective title, `original_title`, every alias);
-- a `token` row per distinct normalized token of those names.
+- a `name` row per distinct normalized full name of the Film (authoritative display title, `original_title`, every alias), the text the verification step reads;
+- a `gram` row per distinct normalized trigram of each name, carrying that name's `name_id` (the candidate index for substring matching; a trigram index alone yields false positives, so a candidate is always verified against the full normalized name);
+- a `token` row per distinct normalized word of each name (the candidate index for queries whose every token is shorter than three characters, which are matched as word prefixes);
+- one sort row per Film: the normalized authoritative display title (the key of the alphabetical order; a Film without any title sorts last under a fixed rule and ties break by `film_id`).
 
 `src_mask` is how **match provenance** is recovered: the row that positions a result tells which of title, original or alias produced it. The index decides no identity and holds no external identity claim (it holds `film_id` only as a pointer to the canonical Film): supported ids resolve through `film_external_id` and `film_redirect` (decision 4).
 
@@ -105,7 +109,7 @@ The collection is **every canonical `film` row that is not a redirect source**, 
 
 **Merge is lossless in both merge writers and keeps the authoritative source title.** `mergeFilms` and `retireFilm` (the `applyLink` path) each gain, before the source rows are deleted, statements that preserve as **authoritative `film_alias` facts of the survivor** (kind `merged_title`, with provenance: source film id, merge time, which name): the source's `original_title`, and the source's **authoritative display title resolved at merge time** from owner evidence and sources, not the possibly stale projection row, so a merge during projection lag loses nothing. If the source has an unresolved owner conflict, the conflicting owner candidates are preserved as aliases of kind `merged_owner_candidate`; none is elected as a display title and the conflict semantics are preserved. The terms are then derived from alias facts like any other name; **a rebuild from authority reproduces the same results**, and an old title, an old alias and an old id (through `film_redirect`) find the survivor. If the owner prefers not to keep merged titles searchable, the product contract is narrowed with owner approval instead; absent that, this is the contract.
 
-**Retirement of the index.** It is derived, droppable and rebuildable from `film`, `film_alias` and the title resolution; no second authority and no R2 copy. Cost: order of 10 rows per Film in the fixture, about 150 000 rows at the historical 13 600 to 14 000 Films; index writes count in `rows_written`, a recorded measurement and not a GO/NO-GO threshold under the Workers Paid baseline (AGENTS.md); re-measure with real titles in S2.
+**Retirement of the index.** It is derived, droppable and rebuildable from `film`, `film_alias` and the title resolution; no second authority and no R2 copy. Cost: about 42 rows per Film in the substring fixture (evidence section 10), so roughly 600 000 rows at the historical 13 600 to 14 000 Films, about four times the previous prefix-only design; index writes count in `rows_written`, a recorded measurement and not a GO/NO-GO threshold under the Workers Paid baseline (AGENTS.md); re-measure with real titles in S2. The same-Film unit replacement (delete the Film's rows, insert the new set) is the maintenance primitive of every writer.
 
 ### 4. Queries, ranking, complete traversal and pagination
 
@@ -124,51 +128,82 @@ The collection is **every canonical `film` row that is not a redirect source**, 
 
 Id candidates go through the existing typed identity read (`resolveFilmIdentity`): no new alias resolution and no anti-join over legacy keys. A verified hit has tier 0.
 
-**Title traversal.** A Film's *best match* is the earliest of three tiers: **1** a normalized name equal to the query; **2** a normalized name that starts with the query (name rows in term range); **3** every query token is a prefix of some token of the same Film (tokens may match different names of that Film, as the grid does today). Results are ordered by **(tier, matched term ascending, `film_id`)**: exact matches first, then the alphabetically ordered matched name, then, for tier 3, the alphabetically ordered first matching token of the first query token. This ordering is deterministic and meaningful for a reader, and it is **index order**: every page is a keyset range of one index, so the traversal is **exhaustive and resumable**.
+**Query modes and orders.** The owner selected the modes below. One result per `film.id` holds in every mode.
 
-**One result per Film, exactly the best match.** A candidate index row is emitted only if it is its Film's best row. Three probes on the by-film index decide it (no earlier tier row, no earlier row of the same tier for that Film, tier 3 conditions for the other tokens). Every probe is a covering-index range read restricted to that Film's few rows. The SQL must pin that index (`INDEXED BY`): the fixture showed the planner otherwise picks a scan of the whole term range for the "no earlier row" probe (fixture section 4), so S5 asserts the plan.
+| Request | Default order | Optional orders |
+| --- | --- | --- |
+| Title query `q` | **Relevance** (below) | alphabetical by canonical display title; a domain sort |
+| No `q`, no filter (browse the whole catalog) | **Alphabetical** by canonical display title (relevance is meaningless without text) | a domain sort |
+| No `q`, filters | alphabetical, as above | a domain sort |
+
+A filter narrows the selected collection; it never defines what may be browsed. There is **no mandatory filter, no minimum query length and no hard total-result cap**. Ties are always broken by `film_id`, so every order is total and deterministic.
+
+**Matching: true normalized substring, all tokens within one name.** The query is normalized and split into at most eight tokens. A **name matches** when **every token** matches **that one name** (the canonical title, the original title or one alias; tokens never combine across names): a token of three or more characters must occur in the normalized name as a substring; a token shorter than three characters must be the prefix of a word of that name. Matching is **always verified against the full normalized name** read from the `name` row (never trusted from trigram candidates).
+
+**Relevance order (title query).** A Film's *best match* is the earliest of: **1** a name equal to the whole normalized query; **2** a name that starts with it; **3** a name that matches (substring or word-prefix tokens). Results are ordered by `(tier, matched name, film_id)` for tiers 1 and 2 (exact name rows, then name prefix rows in term order) and `(driver position, film_id)` for tier 3, where the driver is the candidate index below. Tier 3 order is deterministic, not alphabetical; the alphabetical option is how the owner sorts matches by title. Each tier is read as a keyset range of one index, in order, so the traversal is **exhaustive and resumable**.
+
+**Candidate drivers.**
+
+| Mode and tier | Driver (keyset range of one index) | Per-candidate work |
+| --- | --- | --- |
+| Relevance, tiers 1 and 2 | `name` rows: exact term, then term prefix | probes on the by-film index: no earlier tier for that Film, no earlier name of the same Film |
+| Relevance, tier 3, a token of three or more characters | `gram` rows of one trigram of the query (chosen at the first request, recorded in the cursor so every page uses the same driver) in `(film_id, name_id)` order | verify every token against that name's text; not tier 1 or 2 for that Film; no earlier verified name of the same Film for that trigram |
+| Relevance, tier 3, every token shorter than three characters | `token` rows by prefix of the first token in `(term, film_id, name_id)` order | verify every token as a word prefix; not tier 1 or 2; no earlier verified row of the Film |
+| Alphabetical, with or without `q` | the **sort rows** in `(sort_key, film_id)` order, which is already the requested global order | with `q`: the Film has a name matching all tokens (probe over its `name` rows); with filters: each filter as a per-row probe |
+| Domain sort | the owning domain's index on the sorted value (decision 4, domain sorts) | as above |
+
+The probes are covering-index range reads restricted to one Film's few rows; the SQL pins the by-film index (`INDEXED BY`) where the planner would otherwise scan a term range, and S5 asserts the plans.
+
+**Alphabetical and domain orders are complete, not capped.** They are traversals of a driver that is already in the requested order, so every page is the next keyset range of the **complete selected result set**; no candidate subset is sorted in memory. With a selective text query or filter an alphabetical page may visit many driver rows to find 25 matches. The raw candidate budget `W` then bounds each request and the response is an honest resumable page, possibly empty, with a cursor (the continuation contract below); the cost of a very selective alphabetical query is more requests, never a lost result. An implementation may choose a more selective driver per query (for example the trigram postings when they are small) only if it returns exactly the same pages in the same order, proved against the oracle.
+
+**Domain sorts: an extensible contract.** A sort over a domain value (predicted rating, own rating, year, availability) is declared by its **owning domain** with: the value and its direction; an index of the domain keyed by value and `film_id` (the driver); the rule for Films without a value (they follow all valued Films, in `film_id` order, behind an explicit phase marker in the cursor, so every Film appears once and no Film is hidden by missing ratings coverage); and the capability state. Until the domain relates its facts to `film.id` and provides that index, the sort reports `unavailable` (typed, never approximated). **Basic search never waits for any domain**: relevance and alphabetical need only the Film tables. Delivery of each domain sort is its own card with its domain's prerequisites.
+
+**One result per Film in every mode.** Relevance emits a candidate only if it is its Film's best row (probes as above); alphabetical and domain sorts have exactly one sort row per Film (plus the missing-value phase), so a Film cannot repeat.
 
 **Continuation and exhaustion contract.**
 
-- A request visits candidate index rows in index order until it has `limit` results or a **raw candidate budget** `W` of index rows is spent (a provisional engineering default, set from a D1 measurement in S5). `W` bounds only the candidate rows read from the driving index. The **per-candidate probes** (a constant number per query token on the by-film index) and the **hydration reads** (chunked by id, as `readFilms`) are counted separately and are not folded into `W`: the synthetic fixture showed about three to four times `W` raw rows including probes, which is an observation for that fixture and **not a general bound** for up to eight query tokens, alias fan-out or hydration. S5 proves a proportional bound for the real selected query classes instead.
-- The response carries `next`, the position of the **last row visited**, not the last row emitted. **`next` is absent if and only if the traversal is exhausted.** A request that hit the bound returns `workBound: true` with whatever it found, possibly **no items**, and a `next`; a client continues. A filtered empty intermediate page is therefore an honest, resumable page, never an undiscoverable tail and never an empty result.
-- The bound limits cost per request and never completeness: concatenating all pages returns exactly the Films the oracle returns, in the same order (fixture section 3).
+- A request visits candidate driver rows in driver order until it has `limit` results or a **raw candidate budget** `W` of driver rows is spent (a provisional engineering default, set from a D1 measurement in S5). `W` bounds only the candidate rows read from the driver. The **per-candidate probes** and the **hydration reads** (chunked by id, as `readFilms`) are counted separately and are not folded into `W`; S5 proves a proportional bound for the real selected query classes. The fixture observation (evidence section 10) is not a general bound for up to eight tokens, alias fan-out or hydration.
+- The response carries `next`, the position of the **last row visited**, not the last row emitted. **`next` is absent if and only if the traversal is exhausted.** A request that hit the bound returns `workBound: true` with whatever it found, possibly **no items**, and a `next`; a client continues. A filtered or selective empty intermediate page is therefore an honest, resumable page, never an undiscoverable tail and never an empty result.
+- The bound limits cost per request and never completeness: concatenating all pages returns exactly the Films the oracle returns, in the same order (evidence sections 6 and 10).
 - No total count is returned (`total: unknown`), and a title query never claims "no such Film"; only an exact-id verdict can say `absent`.
 - **Per-item status is separate from the HTTP envelope.** A search that ran returns HTTP 200 with typed items (an id verdict item may be `absent`, `retired`, `conflict`, `unverified` or `unavailable`); the envelope itself is `400` for an invalid request, `409 stale_cursor`, or `503` only when the search as a whole cannot run (authority held or closed, budget). A mixed result is never turned into an envelope error by one item. The status table in decision 5 applies to the single-Film detail routes and to the per-item verdict, not to the search envelope.
 
-**Filters, sorts, empty query.**
+**Filters.**
 
-| Facet or mode | Contract |
+| Facet | Contract |
 | --- | --- |
-| Watchlist membership | `watchlist_film` by `film_id` (primary key) as a per-row probe |
-| Availability, rated or watched, has prediction | Typed capability `unavailable` until the domain relates its facts to `film.id` at write (ADR 0237 decisions 2 and 4); never approximated through a title match or an alias bridge |
-| Year, runtime, genre | Per-row probe of `film_metadata` by id; reported with the same continuation contract |
-| Sort | A title query has one order: the match order above. No alphabetical-by-effective-title sort over the whole catalog is offered (it would need the title in the index key and is not in this contract). Optional domain sorts are not part of this contract |
-| Empty `q` (filter-only browse) | Rejected (400) unless at least one filter is given. The **driver is the canonical `film` primary key**: a keyset over `film.id` (excluding redirect sources), with each filter, including several and negative ones, as a per-row probe by `film_id` in its owning table, under the same raw candidate budget, `next` and exhaustion contract. No title index is needed and none is added for browse |
+| Watchlist membership | `watchlist_film` by `film_id` (primary key) as a per-row probe, with negation |
+| Availability, rated or watched, has prediction | Typed capability `unavailable` until the domain relates its facts to `film.id` at write (ADR 0237 decisions 2 and 4); never approximated through a title match or an alias bridge. Filters combine, including negations, as per-row probes under the same budget and exhaustion contract |
+| Year, runtime, genre | Per-row probe of `film_metadata` by id |
+| Browse with no `q` and no filter | A traversal of the sort rows, the whole canonical catalog (excluding redirect sources); an unfiltered browse is always valid |
 
 **Pagination semantics (live keyset, no snapshot).**
 
 - **Data unchanged between requests:** every Film that matches appears exactly once, in order, and none is skipped.
-- **Data changing between requests:** the position is a key, not a snapshot. A Film whose own best match (its tier or matched term, or a filter fact) moves from after the cursor to before it is **missed**; one that moves from before to after is **repeated**; **a Film whose terms and facet values did not change is never missed or repeated** (tested: fixture section 5, 937 concurrent mutations, zero deviations among unchanged Films). Clients de-duplicate by `film.id`. No snapshot infrastructure is built to promise more than a live system can keep. If the owner wants a stronger guarantee for a given surface, that is a separate trade-off (a pinned snapshot has a storage and invalidation cost this record does not take on).
+- **Data changing between requests:** the position is a key, not a snapshot. A Film whose own best match (its tier or matched name), sort key (title or domain value) or a filter fact moves from after the cursor to before it is **missed**; one that moves from before to after is **repeated**; **a Film whose terms and facet values did not change is never missed or repeated** (tested: fixture section 5, 937 concurrent mutations, zero deviations among unchanged Films). Clients de-duplicate by `film.id`. No snapshot infrastructure is built to promise more than a live system can keep. If the owner wants a stronger guarantee for a given surface, that is a separate trade-off (a pinned snapshot has a storage and invalidation cost this record does not take on).
 - The cursor encodes the position, the query digest, the filter set and the authority generation. A different digest is `400`; an authority that moved is `409 stale_cursor`; a held or closed authority is `503`. These are authority transitions, not a data-stability claim.
 
 ```mermaid
 flowchart TD
-    q["q after pure translation"]
-    cls{"query class"}
-    idq["id candidate: tmdb, film, lid, slug alias"]
+    q["request after pure translation"]
+    cls{"request class"}
+    idq["id candidate: tmdb, film, lid"]
+    slug["letterboxd slug: indexed lookup of the untrusted claim, typed unverified"]
     ident["typed identity read: found, redirected, absent, retired, conflict, unverified, unavailable"]
-    tq["title query: tier 1 exact name, tier 2 name prefix, tier 3 token prefixes"]
-    scan["index-order scan of at most W rows, best-row probes on the by-film index"]
+    rel["title query, relevance: exact name, name prefix, substring with all tokens in one name"]
+    alpha["alphabetical or domain order: keyset over the sort rows or the domain index, per-row probes"]
+    brw["browse the whole catalog: keyset over the sort rows, filters as probes"]
+    scan["traversal of at most W driver rows, probes on the by-film index, verify against the full name"]
     hyd["hydrate page: displayTitles via resolved(), metadata, membership; stale matched term becomes matchedStale"]
     out["page: 200 envelope, typed items, next cursor, workBound, indexLag counter"]
-    brw["filter-only browse: keyset over film.id, filters as probes"]
     q --> cls
     cls -->|"typed id"| idq --> ident
-    cls -->|"empty q with filter"| brw --> hyd
-    cls -->|"free text"| tq --> scan
+    cls -->|"letterboxd slug"| slug --> out
+    cls -->|"free text, relevance"| rel --> scan
+    cls -->|"free text or browse, alphabetical or domain sort"| alpha --> scan
+    cls -->|"empty q"| brw --> scan
     cls -->|"bare integer: both"| idq
-    cls -->|"bare integer: both"| tq
+    cls -->|"bare integer: both"| rel
     ident -->|"found or redirected: one Film"| hyd
     ident -->|"absent, retired, conflict, unavailable: typed verdict item"| out
     scan --> hyd
@@ -178,7 +213,7 @@ flowchart TD
 ### 5. Detail, permalink and status
 
 - **Detail** is a typed identity read; sections (display, metadata, credits; optional watchlist, availability, personal, predictions, history) are the optional composition of ADR 0216 with its typed vocabulary and budgets. The aggregate stays optional; AIR-649 and AIR-651 keep their held scopes.
-- **The canonical link of a Film is its permanent `film.id`** (**Owner choice C2**); this is the invariant. `tmdb_<n>` and a Letterboxd id are **backward-compatible external-id routes**: they are accepted forever, resolve to the same page, and every existing bookmark and `return` parameter keeps working. A route handler accepts the `film:<id>` grammar (colon literal or percent-encoded) in addition to its current shapes. **No consumer emits a `/film/<film.id>` link before the compatible route is deployed** (decision 8, S6 before S7 to S9).
+- **The canonical link of a Film is its permanent `film.id`** (**owner selection C2**); this is the invariant. `tmdb_<n>` and a Letterboxd id are **backward-compatible external-id routes**: they are accepted forever, resolve to the same page, and every existing bookmark and `return` parameter keeps working. A route handler accepts the `film:<id>` grammar (colon literal or percent-encoded) in addition to its current shapes. **No consumer emits a `/film/<film.id>` link before the compatible route is deployed** (decision 8, S6 before S7 to S9).
 - **Status** is decided by the canonical identity verdict, not by membership of a published document. HTML shell and API twin are different surfaces:
 
 | Verdict | API twin (`/api/catalog/film`, search item) | HTML document `/film/<id>` |
@@ -235,17 +270,18 @@ Schema apply, backfill apply, route activation and each cutover are separate own
 ```mermaid
 flowchart TD
     s1["S1 shared normalization module and conformance fixture"]
-    s2["S2 inert term schema, own migration, offline proof"]
+    s2["S2 inert term schema with name, gram, token and sort rows, own migration, offline proof"]
     s3["S3 builder in every inventory writer incl. owner-write path, merge keeps authoritative source names, writer-inventory test"]
     s3b["S3b extend the existing reconciler: index-only repair outcome and full parity report"]
     s4["S4 backfill apply (L2 or L3 gated) until parity report is zero"]
-    s5["S5 search route and displayTitles, dark, D1 measurement of W"]
+    s5["S5 search route: relevance, alphabetical, browse; displayTitles; dark; D1 measurement of W"]
     gate{"activation gate: inventory test green, parity zero, legacy writers covered"}
-    s6["S6 compatible film.id route and verdict-based status with parity table"]
+    s6["S6 film.id route with TMDB, LID, redirect and return compatibility tests, verdict status and parity table"]
     s7["S7 Main all-Films search UI"]
     s8["S8 Admin search and detail by film.id"]
     s9["S9 title consumers: programme, Events, Started, Ratings bridge (own cards)"]
     rf["Russian-first title card (resolveLocalization automatic tier)"]
+    dom["domain sort drivers: one card per domain, on that domain readiness"]
     s10["S10 retirement of private normalizers, snapshot search, document-based status"]
     adm["AIR-775 admission commit (parallel; calls the builder when delivered)"]
     s1 --> s2 --> s3 --> s3b --> s4 --> gate
@@ -259,6 +295,7 @@ flowchart TD
     s6 --> s9
     s5 --> s9
     rf -.->|"product acceptance of S7"| s7
+    dom -.->|"each domain sort enables on its own delivery, never blocks S5 to S8"| s7
     s7 --> s10
     s8 --> s10
     s9 --> s10
@@ -293,7 +330,11 @@ Each row is proved by tests on the real schema in the slice named; production cl
 | Plan: every probe uses the by-film covering index; the candidate read is a keyset range of the term index | `EXPLAIN QUERY PLAN` assertion (S5) |
 | Raw candidate rows per request do not exceed `W`, independent of the collection size; probes and hydration reads are counted separately and are proportional to the page and the query class | Counter assertion per selected query class, not a mandatory multiple of `W` (S5) |
 | Live pagination: unchanged data gives exactly-once complete order; concurrent mutation deviates only for mutated Films | Both tests (S5) |
-| AND across names: a query whose tokens fall in a title and an alias matches; a query whose tokens fall in different Films does not | Semantic test (S5) |
+| **Same-name matching:** all tokens within one name (canonical, original or one alias); a query whose tokens fall in two different names of one Film does not match; a query whose tokens fall in different Films does not match | Semantic test against the oracle (S5) |
+| **Substring:** a mid-word query of three or more characters matches and is verified against the full normalized name (a trigram candidate that does not contain the query is rejected: no false positive); a query token shorter than three characters matches only as a word prefix | Candidate-versus-verified test with false-positive fixtures (S5) |
+| **Alphabetical and browse:** the complete selected set in canonical-display-title order with deterministic `film_id` ties; browse with no text and no filter covers the whole catalog; a selective filter or query yields empty intermediate pages that carry a cursor; no candidate subset is sorted in memory | Oracle fixture with a selective filter and text (S5) |
+| **Domain sorts:** a sort over a domain value covers Films without a value after the valued Films, once each; an unready domain reports `unavailable`; basic search does not depend on any domain | Capability and phase-marker fixture per domain (domain cards) |
+| One result per `film.id` in relevance, alphabetical, browse and domain orders | Duplicate-alias and cross-tier fixture per mode (S5) |
 | Title: owner apply, revoke and conflict **with no later source observation and no reconciler pass**; the terms follow in the owner write batch; reviewed and automatic; `title_conflict` is not `title_missing` and never falls back; displayed title is current while the projection is stale | Resolver and owner-write fixture (S3, S5) |
 | **Index-only repair:** a Film with a healthy localization projection and missing or stale terms is planned and repaired as its own fenced outcome with intent, receipt, readback and recovery; `noop` only when projection and terms both match | Reconciler fixture (S3b) |
 | **Stale hit:** a stale term row returns `matchedStale: true` with a counted `indexLag`, never dropped, never a normal match | Hydration fixture (S5) |
@@ -311,7 +352,7 @@ Each row is proved by tests on the real schema in the slice named; production cl
 | Typed input translation: each accepted spelling, a slug never treated as a Letterboxd id, a bare word never guessed as an id | Pure translation test (S5) |
 | Id verdicts and statuses: API and HTML tables, malformed ids, `unavailable` 503 versus HTML 200; conflict returns a reason code and no competing ids | Verdict table (S5, S6) |
 | Pending admission and Discovery observation are not results and have no permalink | Negative test (S5, S6) |
-| Existing bookmarks and `return` links to `tmdb_<n>` and Letterboxd ids keep working; no consumer emits `film:` links before S6 | Route and link tests (S6) |
+| **Link compatibility (mandatory):** every existing URL form keeps working: `tmdb_<n>`, `tmdb_tv:<n>`, bare Letterboxd id, `film:<id>` in colon and percent-encoded form, old redirect ids through `film_redirect` (depth and cycle typed), and the `return` parameter flows; **no consumer emits a `/film/<film.id>` link before these compatibility tests are green on the deployed route** | Route, redirect and return-flow compatibility tests (S6) |
 | Main, Admin and the permalink agree on title, aliases and conflict state for one fixture | Parity fixture (S7 to S9) |
 | No external call, no GET write, route registered in the audit with no baseline entry | `tests/get-write-audit.mjs` (S5) |
 | Facets keyed by a domain not yet on `film.id` report `unavailable` | Capability test (S5) |
@@ -338,40 +379,41 @@ No Accepted ADR is amended or superseded. The changes to `mergeFilms` and `retir
 ### 12. What is not decided here
 
 - No schema, migration number, flag, Scheduled Task, backfill, apply, cutover or production read.
-- No UI design (S7, S8 own it with Visual QA); no alphabetical whole-catalog sort.
+- No UI design (S7, S8 own it with Visual QA); no mid-word or sort UX beyond the contract.
 - Facet contracts for availability, personal and prediction fields (they follow their domain ADRs).
-- The work-bound value `W` and the term table's physical names (measured and fixed in S2 and S5).
+- The work-bound value `W`, the term table's physical names, the trigram chosen as driver and any more selective driver (measured and fixed in S2 and S5; correctness is the oracle).
 - Whether competing ids are ever exposed in a conflict item (owner-only Admin detail, separate typed extension).
 - The people and plot search scopes of the Main grid: they stay client-side over the programme grid until Person search and a plot index have their own decision.
 
-## Owner choices (one at a time)
+## Owner selections
 
-**C1. Matching, ordering, browse and token semantics (product-visible limits, asked one at a time; engineering follows the scope).**
+**Owner selections (recorded 5 December 2026; provenance: the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365); not an Accepted disposition).**
 
-| Sub-choice | Recommended | Alternatives and consequence |
+| Choice | Selected | Where it lands |
 | --- | --- | --- |
-| **C1.1 Matching** | **A: token prefix.** Exact name, name prefix, every token a prefix of a token of that Film. `кар` finds `Каратэ-пацан`; `рат` does not find `Каратэ` | **B: true normalized substring.** Needs candidate rows from a trigram term index **and a verification step against the full normalized name** (a trigram intersection alone can return false positives, so the verified name is read and checked), explicit semantics for queries shorter than three characters (they fall back to token prefix), and the same completeness contract, cursor and exhaustion rule. It costs more index rows (an estimate of four to five times A, **not measured**; the owner does not need it measured to choose). **C: A plus B.** The alternative is not implemented or measured before the choice |
-| **C1.2 Filter-only browse** | **A: allowed**, ordered by canonical `film.id`, with filters (including several and negative ones) as probes; empty `q` without a filter is rejected | **B: not offered.** Browse needs no title index in either case |
-| **C1.3 Alphabetical order** | **A: not offered**; a title query has the single match order | **B:** an alphabetical-by-title order over all Films, which needs the title in the index key (rewriting every term row on a title change) |
-| **C1.4 Optional domain sorts** | **A: none in this contract**; they follow their domain ADRs | **B:** a named sort per domain, each needing its own keyed driver |
-| **C1.5 Token semantics** | **A: AND across the names of one Film** (as the grid does today) | **B:** all tokens within one name (stricter; needs a name id on token rows) |
-| **C1.6 Cost bound** | **`W` is a raw candidate budget per request only; it never limits depth or completeness**; no minimum token length; no total count | A minimum token length or a hard result cap would be a product compromise and is not assumed |
+| C1.1 matching | B: true normalized substring, prefix below three characters, verified against the full name | decision 4 matching and drivers |
+| C1.2 browse | C: the whole canonical catalog can be browsed with no text and no filter; filters only narrow | decision 4 modes |
+| C1.3 order | B: relevance by default for a title query; optional alphabetical order by canonical display title, also for browsing | decision 4 orders |
+| C1.4 domain sorts | B: an extensible sort contract delivered as owning domains become ready | decision 4 domain sorts |
+| C1.5 token semantics | B: all tokens within one name; no cross-name mixing | decision 4 matching |
+| C1.6 cost bound | delegated engineering: `W` is a raw candidate budget per request, no minimum length, no result cap | decision 4 continuation |
+| C2 canonical link | A: the permanent `film.id`; existing TMDB and Letterboxd links keep working (mandatory) | decision 5 and S6 |
 
-**C2. Which link is canonical.** **C2-A (recommended):** the canonical link of every Film is its permanent `film.id`; `tmdb_<n>` and Letterboxd ids remain backward-compatible routes, all existing bookmarks and `return` links keep working, and consumers switch to the canonical link after the route exists. **C2-B:** keep emitting `tmdb_<n>` where a trusted TMDB claim exists and use `film.id` only otherwise; no emitted-link change, but the preferred link then depends on an external claim that can be revoked or newly acquired, while the invariant is the permanent `film.id`.
+C3 stays settled by ADR 0237. These are product selections; the final ADR disposition under the merge gate is still pending.
 
 ## Alternatives considered
 
 - **A. Derived normalized term index in D1 with an index-order resumable traversal (selected).** Indexed, complete, rebuildable, no second authority; costs about 10 rows per Film, a builder in every inventory writer and an extension of one existing reconciler.
-- **B. FTS5 virtual table.** Rejected as the default: it needs the same pre-normalization (the fixture showed `ёжик` not matching `ежик`), adds shadow tables and a tokenizer contract whose D1 limits are not verified here, and offers ranking this record does not need. Reopened only if S1 or S2 conformance shows a measured benefit; the query classes, cursor and acceptance matrix do not change.
+- **B. FTS5 virtual table.** Rejected as the default: it needs the same pre-normalization (the fixture showed `ёжик` not matching `ежик`), adds shadow tables and a tokenizer contract whose D1 limits are not verified here, and does not itself give verified same-name substring matching. Reopened only if S1 or S2 conformance shows a measured benefit; the query classes, cursor and acceptance matrix do not change.
 - **C. A capped term-range read, de-duplicated and ordered in the Worker.** Rejected by the design review and by the fixture: a limit on raw term rows before the distinct-Film and best-rank step can omit or starve results; the resumable index-order traversal replaces it.
-- **D. Globally ordered by effective title across all matches.** Rejected as the default: the order cannot be an index order for a term range, so it needs either a scan or a title key rewritten in every term row (C1.2-B).
+- **D. Sorting a capped candidate set by title in the Worker.** Rejected: it omits results. The selected alphabetical order is a traversal of the sort rows with verification instead (decision 4).
 - **E. Snapshot-pinned pagination.** Not built by default: a snapshot of a live index has a storage and invalidation cost; honest live keyset semantics are stated instead.
 - **F. Another projection over the aggregate or the programme document, or a shared aggregate as the search source.** Rejected: it repeats the cause and keeps the whole-document reads (ADR 0237 makes the aggregate optional).
 - **G. Do nothing.** Rejected: the product requirement and ADR 0237 decision 7 are not met.
 
 ## Consequences
 
-One contract makes Main and Admin agree by construction, makes every Film reachable, and retires three search normalizers, six private title computations and the document-based status. Cost: a derived table of about 10 rows per Film; a builder in every inventory writer with a writer-inventory test; two merge writers that now preserve source names; the owner write path gaining a term step; one existing reconciler extended with an index-only repair outcome and a parity report; a deliberate loss of mid-word matching and of an alphabetical whole-catalog sort in the first version (C1); a status behavior change for a document-era `409`; and a new canonical link (C2). Risks: titles are skewed, so the work bound `W` and the per-request statement counts must be measured on D1; facets stay `unavailable` until their domains are keyed by `film.id`, so the first Main experience is title and id search plus membership; the Russian-first outcome depends on the localization card; the index must never become a second identity authority, which is why it holds no external identity claim and decides nothing.
+One contract makes Main and Admin agree by construction, makes every Film reachable, and retires three search normalizers, six private title computations and the document-based status. Cost: a derived table of about 10 rows per Film; a builder in every inventory writer with a writer-inventory test; two merge writers that now preserve source names; the owner write path gaining a term step; one existing reconciler extended with an index-only repair outcome and a parity report; the substring candidate index (about four times the prefix-only rows) and the sort rows; a status behavior change for a document-era `409`; and a new canonical link (C2). Risks: titles are skewed, so the work bound `W` and the per-request statement counts must be measured on D1; facets and domain sorts stay `unavailable` until their domains are keyed by `film.id`, so the first Main experience is title and id search, alphabetical browse and membership; a very selective alphabetical query costs more requests; the Russian-first outcome depends on the localization card; the index must never become a second identity authority, which is why it holds no external identity claim and decides nothing.
 
 ## Recovery and migration boundary
 
@@ -382,7 +424,7 @@ This record is documentation only; reverting it changes no data. The derived tab
 - **Original decision:** [AIR-654](https://trello.com/c/ikRazN31) owner disposition of 5 December 2026 (restart, Freeze lifted, new scope); owner design review of PR 1250 (HOLD at `c81656a`).
 - **Implementation:** none.
 - **Dated verification:** [traversal, oracle and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md) (offline, synthetic, 5 December 2026, 20 000 Films; sections 6 to 8 are the evidence for the traversal, sections 3 and 4 are historical and not a bound), and the accepted audit (code inspection at `e91c8b8`; consumers and writers re-read at `2c5a063`).
-- **Uncertainty:** no D1 measurement; the SQLite `lower()` and FTS5 facts and the plans are from a local SQLite build and are to be re-proved on the D1 runtime in S1 and S5; real title skew and Film count are not read; the trigram row estimate is an estimate; availability, personal and prediction facets depend on undelivered domain contracts; whether a Russian automatic title source exists today is not established; the exact interface between the owner write and the projection is to be agreed with their owners; the owner's C1 and C2 answers are open.
+- **Uncertainty:** no D1 measurement; the SQLite `lower()` and FTS5 facts and the plans are from a local SQLite build and are to be re-proved on the D1 runtime in S1 and S5; real title skew and Film count are not read; the trigram row estimate is an estimate; availability, personal and prediction facets depend on undelivered domain contracts; whether a Russian automatic title source exists today is not established; the exact interface between the owner write and the projection is to be agreed with their owners; the owner's selections are recorded but the final ADR disposition is open.
 
 ## Follow-ups
 
