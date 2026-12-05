@@ -1,6 +1,6 @@
 # Canonical Person — identities, aliases and roles
 
-> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run.
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run. Card S1 ([AIR-752](https://trello.com/c/zYq1m9RY)) added the inert stored schema (`migrations/0058_canonical_person.sql`, not applied) and the dormant repositories `src/canonical-person-store.js`; the derived-only resolver described below stays the runtime ([schema](../data/d1-schema.md#canonical-person-inert-schema-schema-v58-not-applied)).
 
 **Role:** active technical reference for the pure canonical Person contract, `src/domain/canonical-person.js`. Decision: [ADR 0058](../../adr/0058-canonical-person-grouping.md) (Accepted). Verified against the source on **2026-10-30**.
 
