@@ -15,6 +15,19 @@ export const LOCALIZATION_READ_CHUNK=80;
 // Within the automatic tier, a fixed source order breaks a disagreement; then the newer observation; then the source name.
 export const AUTOMATIC_SOURCE_ORDER=['letterboxd','tmdb','wikidata','epg','discovery'];
 const RESERVED=new Set(['owner','dictionary','reviewed']);
+// AIR-781 / ADR 0243 decision 2: the Russian-first policy of the AUTOMATIC tier. A candidate is Russian only when its source declared it in its provenance
+// (`language: 'ru'`, `languageBasis: 'explicit'`, the vocabulary of film_metadata_field, ADR 0224) AND the value really contains a Cyrillic letter. A source that
+// recorded no language (letterboxd, tmdb, epg, discovery today) is never promoted or demoted by assumption: language is unknown, not English. Without a declared Russian
+// candidate the order is exactly the fixed source order below, so a Film with no proven Russian source keeps its existing fallback title and nothing is invented.
+const CYRILLIC=/[\u0400-\u04FF]/;
+export function declaredLanguage(candidate){
+ const provenance=candidate?.provenance;
+ if(!provenance||typeof provenance!=='object'||Array.isArray(provenance))return null;
+ const {language,languageBasis}=provenance;
+ if(languageBasis!=='explicit'||typeof language!=='string'||!/^[a-z]{2}$/.test(language))return null;
+ if(language==='ru'&&!(typeof candidate.value==='string'&&CYRILLIC.test(candidate.value)))return null;
+ return language;
+}
 const SOURCE=/^[a-z][a-z0-9_]{0,39}$/;
 // ADR 0218 D1 (AIR-662): the marker of an OWNER PROJECTION, the row the projection-aware Film writer materializes from a verified owner_review_entry. Such a row is a PROJECTION of
 // the current owner decision, not an independent owner authority: once that decision is revoked or changed the row is stale. The ONE definition every consumer shares (the writer, the
@@ -56,14 +69,17 @@ export function resolveLocalization({owner=null,reviewed=null,automatic=[]}={}){
  for(const item of automatic||[]){
   const reason=checkAutomatic(item);
   if(reason){rejected.push({source:item?.source??null,value:item?.value??null,reason});continue;}
-  candidates.push({source:item.source,value:item.value.trim(),sourceVersion:item.sourceVersion??null,provenance:parse(item.provenance),observedAt:item.observedAt??null});
+  const candidate={source:item.source,value:item.value.trim(),sourceVersion:item.sourceVersion??null,provenance:parse(item.provenance),observedAt:item.observedAt??null};
+  candidate.language=declaredLanguage(candidate);
+  candidates.push(candidate);
  }
  const rank=source=>{const index=AUTOMATIC_SOURCE_ORDER.indexOf(source);return index<0?AUTOMATIC_SOURCE_ORDER.length:index;};
- candidates.sort((a,b)=>rank(a.source)-rank(b.source)||(clock(b.observedAt)||0)-(clock(a.observedAt)||0)||(a.source<b.source?-1:a.source>b.source?1:0));
+ const russian=item=>item.language==='ru'?0:1;
+ candidates.sort((a,b)=>russian(a)-russian(b)||rank(a.source)-rank(b.source)||(clock(b.observedAt)||0)-(clock(a.observedAt)||0)||(a.source<b.source?-1:a.source>b.source?1:0));
  let effective=null;
  if(owner&&present(owner.value))effective={value:owner.value.trim(),tier:'owner',source:'owner',at:owner.at??null};
  else if(reviewed&&present(reviewed.value))effective={value:reviewed.value.trim(),tier:'reviewed',source:reviewed.source||'dictionary',at:reviewed.at??null};
- else if(candidates.length){const best=candidates[0];effective={value:best.value,tier:'automatic',source:best.source,sourceVersion:best.sourceVersion,provenance:best.provenance,at:best.observedAt};}
+ else if(candidates.length){const best=candidates[0];effective={value:best.value,tier:'automatic',source:best.source,sourceVersion:best.sourceVersion,provenance:best.provenance,language:best.language,at:best.observedAt};}
  if(!effective)return {value:null,tier:'none',source:null,held,rejected};
  if(effective.tier==='automatic'){
   for(const item of candidates.slice(1))if(item.value!==effective.value)held.push({value:item.value,source:item.source,tier:'automatic',reason:'automatic_lower_priority'});
