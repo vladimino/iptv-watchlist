@@ -10,14 +10,20 @@
 //    - a holder that is untrusted, conflicting, retired, redirected into nothing or under a ledger veto is NOT an empty owner set: it is a refusal, never a mint;
 //    - an owner that already holds a DIFFERENT trusted value of a single-valued scheme (`tmdb`, `letterboxd`): `conflict` (the partial unique index does not stop it, the batch asserts it).
 //    An existing Film with only one of the two claims is not blocked in its lifecycle; the missing claim is added here only because THIS proof verified it, and is never manufactured otherwise.
-// 2. ONE FENCED BATCH: the Film, every verified claim, the proof digest on each claim, the admission row, the evidence row and the receipt tail of EVERY owned attempt (one or two receipts) commit together or not at all.
-//    Re-asserted INSIDE the batch (not only read before it): marker generation, admission marker `d1` generation, the revision of the target, redirect source / retirement, the holder and count of each claim, the single-valued guards,
-//    the ledger veto, the lid-only table, the admission-row keep-first predicates, the exact proof digest of each claim just written, and each owned receipt (pending, this request, this attempt, inside its window).
+// 2. ONE FENCED BATCH: the Film, every verified claim, the proof digest on each claim, the admission row, the evidence row of the pair's page check and the receipt tail of BOTH owned receipts (the lid key and the tmdb key) commit
+//    together or not at all. The proof envelope is validated at the write boundary, whoever built the plan: the acquired pair must name the requested movie and lid (a contradictory field is refused, never replaced), the evidence is
+//    the positive `same_work` page check of THIS pair rooted in THIS digest with a recomputed key (a new check without it is refused, an owed one is handed back), and the plan, the two marks (exactly the two required keys, the
+//    pair's content digest, the Film's target and planned revision) are bound to the proof.
+//    Re-asserted INSIDE the batch (not only read before it): marker generation, admission marker `d1` generation, absence of the target for a mint and existence for an attach, the revision, the redirect chain and that the target is
+//    no redirect source, the holder and count of each claim, the single-valued guards, retirement, the ledger veto (through the ledger's own guard), the lid-only table, the admission-row keep-first predicates, the exact provenance
+//    of each claim just written (read as JSON), the exact evidence proposition, and each owned receipt (pending, this request, this attempt, inside its window).
 //    A failed assertion fails the whole batch; the coordinator re-reads and re-plans in a new reservation (a Film that now exists becomes an attach or present outcome).
+//    A single applied receipt is history, not completion: a key settles only when the CURRENT full-pair read is already complete (both claims, admission row, no veto); otherwise a new attempt attaches the missing facts.
 // 3. ORDERED RESERVATION, NO HOLD-AND-WAIT. `admission:lid:<lid>` and `admission:tmdb:<n>` live under the ONE existing admission origin. Keys are acquired in ascending string order (`lid` before `tmdb`), nesting the higher key
-//    inside the run of the lower one; an attempt never waits on a lower key while holding a higher one. A TMDB-first attempt (only the movie id known) holds the TMDB key while its bounded `acquire` learns the lid; the lid key sorts
-//    BEFORE the held key, so it RELEASES the held key (abandons its own receipt), keeps the acquired proof in the attempt (`pendingEvidence`) and reserves lid then tmdb. A live reservation of either key is `wait` for another source
-//    (nonblocking: it never sleeps, steals or polls). Expiry and crash use the receipt's attempt window and the existing reconcile.
+//    inside the run of the lower one; an attempt never waits on a lower key while holding a higher one. LID-first and TMDB-first are symmetric: the attempt holds the key of what it knows while the caller's bounded `acquire` learns the
+//    other identity and its evidence, then RELEASES the hold (a receipt's target is immutable and the pair's Film is known only now), keeps the acquired pair in the attempt (`pendingPair`/`pendingEvidence`, returned on every outcome
+//    that did not commit; nothing is queued) and reserves lid then tmdb. It is never acquired twice by one call, a replan reuses it, and a live reservation of the held key is `wait` (nonblocking: it never sleeps, steals or polls, and
+//    `acquire` is not called). A release that cannot be confirmed is `unknown`, never proceeded past. A moved admission marker is systemic (`film_person_generation_moved`): the attempt's pin is never refreshed.
 // WHAT IT DOES NOT DO: no Discovery, Watchlist, Diary, rated, inferred or Producer wiring; no identity reader change; no `proven_absent`, lid-only or absence rule; no reverse lookup (S4), typed evidence reader (S3) or source adoption
 // (S5 to S8); no inferred pair or raw source id is ever admitted (the proof must be a `page_check` with a digest).
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
@@ -28,7 +34,7 @@ import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
 import {hasLidAdmissionTable} from './film-admission.js';
-import {evidenceInsertStatement,identityEvidenceStatus} from './identity-evidence.js';
+import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,identityEvidenceStatus,initialSliceShape,readEvidence} from './identity-evidence.js';
 import {claimLedgerGuard,readClaimLedgerVeto} from './claim-ledger-veto.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
@@ -74,10 +80,29 @@ export function verifiedPair(input){
  if(typeof input.lid!=='string'||!LID.test(input.lid)||input.lid.startsWith('tmdb_'))return refuse('invalid_lid');
  if(!PROOF_KINDS.includes(input.kind))return refuse('proof_kind_not_allowed');
  if(typeof input.proofDigest!=='string'||!HEX64.test(input.proofDigest))return refuse('proof_digest_missing');
+ // S2 cannot establish that a short code names the same page as the lid (that is the adapter's page check, S1/S4): the source code is the lid, anything else is refused, never replaced.
  const code=input.sourceCode===undefined?input.lid:input.sourceCode;
  if(typeof code!=='string'||!SHORT.test(code))return refuse('invalid_source_code');
+ if(code!==input.lid)return refuse('source_code_mismatch');
  return {ok:true,proof:{tmdb,lid:input.lid,kind:input.kind,proofDigest:input.proofDigest,sourceCode:code,
   title:typeof input.title==='string'&&input.title.trim()?input.title.trim():null,year:Number.isInteger(input.year)?input.year:null}};
+}
+
+const invalidBecause=reason=>{const error=failed('film_person_invalid');error.reason=reason;return error;};
+
+// Pure (async only for the key). The evidence of a NEWLY ACQUIRED verified pair (decision 2): exactly the positive `same_work(letterboxd_lid, tmdb_movie)` page check of THIS proof, rooted in THIS proof's digest, with its key
+// recomputed from the row by the ledger's own helper. Anything else (another lid or movie, a restriction or refutation, another method, a forged key) is refused, never inserted. -> null | reason
+export async function evidenceFault(proof,evidence){
+ if(!evidence||typeof evidence!=='object'||!evidence.row||typeof evidence.evidenceKey!=='string')return 'evidence_missing';
+ const r=evidence.row;
+ let key;
+ try{key=await evidenceKeyOf(r);}catch{return 'evidence_invalid';}
+ if(key!==evidence.evidenceKey)return 'evidence_key_mismatch';
+ if(!initialSliceShape(r))return 'evidence_out_of_slice';
+ if(r.relation!=='same_work'||r.polarity!=='asserts'||r.method!=='page_check'||r.origin!=='live'||!PAGE_CHECK_ROUTES.includes(r.route))return 'evidence_not_a_page_check';
+ if(r.subjectKind!=='letterboxd_lid'||r.subjectValue!==proof.lid||r.objectKind!=='tmdb_movie'||r.objectValue!==proof.tmdb)return 'evidence_names_another_pair';
+ if(r.sourceRoot!==proof.proofDigest)return 'evidence_not_linked_to_proof';
+ return null;
 }
 
 async function redirectChain(db,id){
@@ -138,12 +163,17 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null}={}){
  if(resolved.size>1)return outcomeOf('conflict',base,{reason:'split_owners',owners:[...resolved].sort()});
  if(await one(db,RETIRED_SQL,[t]))return outcomeOf('conflict',base,{reason:'tmdb_retired'});
  // The ledger veto of AIR-624 (ADR 0184): only for a full pair, only while the ledger exists. An absent row is not a refusal; an unresolved or restricted proposition is not proof.
- const ledger=(await identityEvidenceStatus(env))==='ready';
- if(l&&ledger){
+ const ledger=l?(await identityEvidenceStatus(env))==='ready':false;
+ // A pair is admitted with its evidence row (decision 2): without the ledger there is nowhere to record it and nothing is admitted.
+ if(l&&!ledger)return outcomeOf('refused',base,{reason:'evidence_ledger_absent'});
+ if(l){
   const veto=await readClaimLedgerVeto(db,{lid:l,tmdb:t});
   if(veto)return veto.verdict==='conflict'?outcomeOf('conflict',base,{reason:'ledger_refuted',detail:veto.reason}):outcomeOf('refused',base,{reason:'not_proved',detail:veto.reason});
  }
  const owner=[...resolved][0]??null;
+ // A redirect chain must end in a Film that exists; the minting spelling is not an identity claim, so an id that already exists WITHOUT a verified owner is never attached or upserted by spelling.
+ if(owner&&!await one(db,'SELECT 1 AS hit FROM film WHERE id=?',[owner]))return outcomeOf('conflict',base,{reason:'redirect_survivor_missing',id:owner});
+ if(!owner&&await one(db,'SELECT 1 AS hit FROM film WHERE id=?',[mintId(t)]))return outcomeOf('conflict',base,{reason:'mint_id_occupied',id:mintId(t)});
  const id=owner||mintId(t);
  const holders={tmdb:owners.schemes.tmdb.holder,letterboxd:l?owners.schemes.letterboxd.holder:null};
  const chains=[...owners.schemes.tmdb.chain,...(l?owners.schemes.letterboxd.chain:[])];
@@ -175,18 +205,50 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null}={}){
  return outcomeOf(complete?'present':owner?'attach':'mint',base,{id,exists,revision,holders,chains,add,heldLid,ledger,lidTable,admission:!!admission});
 }
 
-// Pure. The statements of ONE admission batch after the head. `plan` is a mint/attach plan with a full pair; `proof` is the verifiedPair().proof; `marks` are the owned receipts: [{requestId,attempt,now,target,operationKey}].
+// Pure. The plan must be the one this proof produces: the write boundary does not trust a caller-built plan. A mint names the minting spelling and no holder; an attach names an existing owner that every holder resolves to through the stated chain.
+function bindPlan(plan,proof){
+ const bad=reason=>{throw invalidBecause(reason);};
+ if(!plan||(plan.outcome!=='mint'&&plan.outcome!=='attach')||!plan.lid||!plan.holders||!Array.isArray(plan.chains)||!Array.isArray(plan.add)||!Number.isInteger(plan.revision))bad('plan_shape');
+ if(plan.tmdb!==proof.tmdb||plan.lid!==proof.lid)bad('plan_proof_mismatch');
+ const held=SINGLE_VALUED_SCHEMES.filter(scheme=>plan.holders[scheme]);
+ const expected=SINGLE_VALUED_SCHEMES.filter(scheme=>!plan.holders[scheme]);
+ if(plan.add.length!==expected.length||!expected.every(scheme=>plan.add.includes(scheme)))bad('plan_add_mismatch');
+ if(plan.outcome==='mint'){
+  if(plan.id!==mintId(proof.tmdb)||held.length||plan.exists||plan.chains.length)bad('plan_mint_mismatch');
+ }else{
+  if(!plan.exists||!held.length||typeof plan.id!=='string')bad('plan_attach_mismatch');
+  const next=new Map(plan.chains.map(([from,to])=>[from,to]));
+  for(const scheme of held){
+   let current=plan.holders[scheme];
+   for(let hop=0;current!==plan.id&&next.has(current)&&hop<=REDIRECT_HOPS;hop++)current=next.get(current);
+   if(current!==plan.id)bad('plan_holder_not_the_owner');
+  }
+ }
+}
+
+// Pure. The statements of ONE admission batch after the head. `plan` is a mint/attach plan with a full pair; `proof` is the verifiedPair().proof; `evidence` is the planIdentityEvidence plan of the pair's page check (REQUIRED); `digest` is the content
+// digest both reservations were made under; `marks` are EXACTLY the two owned receipts of the two verified identities: [{requestId,attempt,now,operationKey}] for `admission:lid:<lid>` and `admission:tmdb:<n>`.
 // Every assertion is a statement of the fenced batch: a false condition sets film_person_cas.ok to 0, the CHECK fails and the batch rolls back whole.
-export function unifiedStatements({plan,proof,at,requestId,admissionCondition,marks,evidence=null,boundDeadline=false}){
- if(!plan||(plan.outcome!=='mint'&&plan.outcome!=='attach')||!plan.lid)throw failed('film_person_invalid');
- if(!Array.isArray(marks)||marks.length<1||marks.length>2)throw failed('film_person_invalid');
+export function unifiedStatements({plan,proof,at,requestId,admissionCondition,marks,evidence,digest,boundDeadline=false}){
+ bindPlan(plan,proof);
+ if(typeof digest!=='string'||!HEX64.test(digest)||!evidence)throw invalidBecause('digest_or_evidence_missing');
+ {
+  const r=evidence.row||{};
+  if(r.relation!=='same_work'||r.polarity!=='asserts'||r.method!=='page_check'||r.subjectKind!=='letterboxd_lid'||r.subjectValue!==proof.lid||r.objectKind!=='tmdb_movie'||r.objectValue!==proof.tmdb||r.sourceRoot!==proof.proofDigest)throw invalidBecause('evidence_names_another_pair');
+ }
+ const required=admissionKeysOf({lid:proof.lid,tmdb:proof.tmdb});
+ if(!Array.isArray(marks)||marks.length!==required.length||new Set(marks.map(mark=>mark?.operationKey)).size!==required.length||!required.every(key=>marks.some(mark=>mark.operationKey===key)))throw invalidBecause('marks_are_not_the_required_pair');
+ for(const mark of marks)if(!mark||typeof mark.requestId!=='string'||!mark.requestId||!Number.isInteger(mark.attempt)||mark.attempt<1||typeof mark.now!=='string'||!mark.now)throw invalidBecause('mark_shape');
  const A=fenced.assertSql;
  const id=plan.id,t=plan.tmdb,l=plan.lid;
  const values={tmdb:t,letterboxd:l};
+ const target={kind:'film',id};
  const statements=[];
  statements.push(authorityAssertion(A,admissionCondition));
- // the target is not a redirect source; a holder that is one resolves through exactly the chain that was read
+ // the target: absent for a mint, present for an attach (the minting spelling is not an identity claim and is never upserted over an existing Film), and never a redirect source
+ statements.push([A(plan.outcome==='mint'?'NOT EXISTS (SELECT 1 FROM film WHERE id=?)':'EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id]]);
+ // a holder that is a redirect source resolves to the owner through exactly the chain that was read, every hop of it still present
  for(const [from,to] of plan.chains)statements.push([A('EXISTS (SELECT 1 FROM film_redirect WHERE from_id=? AND to_film_id=?)'),[from,to]]);
  // owner sets: no row of either claimed value except the holder's own trusted one, and exactly that one when a holder was found
  for(const scheme of SINGLE_VALUED_SCHEMES){
@@ -199,47 +261,51 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
  }
  statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,'tmdb:'+t,'tmdb:'+t]]);
  statements.push([A(RETIRED_GUARD),[t]]);
- // the ledger veto (AIR-624): the same reduction the claim planner will wire, or the proof that the ledger table still does not exist
- if(plan.ledger){const guard=claimLedgerGuard(l,t);statements.push([A(guard.sql),guard.params]);}
- else statements.push([A("NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='film_identity_evidence')"),[]]);
+ // the ledger veto (AIR-624), through the ledger's own guard: a pair is admitted only with the ledger present
+ const guard=claimLedgerGuard(l,t);
+ statements.push([A(guard.sql),guard.params]);
  // the dormant lid-only Film: never beside a TMDB-proved admission
  statements.push(plan.lidTable?[A('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=?)'),[l]]:[A("NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='film_lid_admission')"),[]]);
  // keep-first of the admission row (the existing d1 writer's predicates)
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE source_code=? AND film_id<>?)'),[proof.sourceCode,id]]);
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND NOT (tmdb=? AND source_code=?))'),[id,t,proof.sourceCode]]);
- // every owned attempt is still this request's pending attempt inside its window (the deadline is compared with the database clock unless a test binds an instant)
+ // each owned attempt is still this request's pending attempt inside its window (the database clock unless a test binds an instant) AND is the reservation of THIS pair: its key, operation, target, planned revision and content digest
  for(const mark of marks){
   const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:mark.operationKey,requestId:mark.requestId,attempt:mark.attempt,...(boundDeadline?{now:mark.now}:{})});
   statements.push([A(owned.sql),owned.params]);
+  statements.push([A("EXISTS (SELECT 1 FROM canonical_write_receipt WHERE request_id=? AND origin=? AND operation_key=? AND operation=? AND content_digest=? AND target_kind='film' AND target_id=? AND planned_revision=?)"),[mark.requestId,UNIFIED_ADMISSION_ORIGIN,mark.operationKey,FILM_ADMISSION_OPERATION,digest,id,plan.revision]]);
  }
  const provenance=scheme=>stable({source:UNIFIED_ADMISSION_SOURCE,adr:'0241',proofKind:proof.kind,proofDigest:proof.proofDigest,scheme,receiptKey:UNIFIED_RECEIPT_KEY});
  statements.push(["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=COALESCE(film.canonical_identity,excluded.canonical_identity),original_title=COALESCE(film.original_title,excluded.original_title),updated_at=excluded.updated_at",[id,'tmdb:'+t,proof.title,at]]);
  for(const scheme of plan.add)statements.push(["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,1,0,?) ON CONFLICT(film_id,scheme,value) DO NOTHING",[id,scheme,values[scheme],provenance(scheme)]]);
  statements.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,'letterboxd_short_code',?,?) ON CONFLICT(film_id,kind,value) DO NOTHING",[id,proof.sourceCode,stable({source:UNIFIED_ADMISSION_SOURCE,receiptKey:UNIFIED_RECEIPT_KEY})]]);
  statements.push(["INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO NOTHING",[id,t,proof.sourceCode,proof.proofDigest,proof.title,proof.year,UNIFIED_RECEIPT_KEY,'tmdb_'+t,at,requestId,at]]);
- // post-conditions: both claims are the target's trusted rows; each claim written HERE carries this proof's exact digest; the admission row names the pair
+ // post-conditions: both claims are the target's trusted rows; each claim written HERE carries this proof's exact provenance (read as JSON, not as a substring); the admission row names the pair
  for(const scheme of SINGLE_VALUED_SCHEMES)statements.push([A('EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0)'),[id,scheme,values[scheme]]]);
- for(const scheme of plan.add)statements.push([A('EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND instr(provenance_json,?)>0)'),[id,scheme,values[scheme],proof.proofDigest]]);
+ for(const scheme of plan.add)statements.push([A("EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND json_extract(provenance_json,'$.source')=? AND json_extract(provenance_json,'$.proofDigest')=? AND json_extract(provenance_json,'$.scheme')=?)"),[id,scheme,values[scheme],UNIFIED_ADMISSION_SOURCE,proof.proofDigest,scheme]]);
  statements.push([A('EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb=? AND source_code=?)'),[id,t,proof.sourceCode]]);
- if(evidence){
-  statements.push(evidenceInsertStatement(evidence,{filmId:id,requestId,at}));
-  // an evidence row of ANOTHER request under the same key is the existing no-op; this batch only requires that the row exists for this Film
-  statements.push([A('EXISTS (SELECT 1 FROM film_identity_evidence WHERE evidence_key=? AND film_id=?)'),[evidence.evidenceKey,id]]);
- }
+ // the evidence of the verified pair: inserted here, then asserted as the exact proposition (this batch's row, or an identical earlier row the keyed insert left untouched)
+ statements.push(evidenceInsertStatement(evidence,{filmId:id,requestId,at}));
+ const proposition=evidencePropositionCondition(evidence);
+ statements.push([A(proposition.sql),proposition.params]);
  statements.push([fenced.BUMP,['film',id,at]]);
- // the N-receipt applied tail (decision 7): AFTER the bump, each mark updates ITS stored pending row, matched on request id, attempt, target, planned revision and marker generation
- for(const mark of marks)statements.push(...fenced.appliedTail({requestId:mark.requestId,attempt:mark.attempt,target:mark.target,now:mark.now}));
+ // the two-receipt applied tail (decision 7): AFTER the bump, each mark updates ITS stored pending row of the Film this batch bumps, matched on request id, attempt, target, planned revision and marker generation
+ for(const mark of marks)statements.push(...fenced.appliedTail({requestId:mark.requestId,attempt:mark.attempt,target,now:mark.now}));
  return statements;
 }
 
-// The fenced commit of one planned admission. `marks` are the owned receipts (one per reserved key). Throws the typed errors of the fenced writer; a lost fence, revision or assertion is retryable and rolled back whole.
-export async function commitUnifiedAdmission(env,{plan,proof,at,requestId,marks,evidence=null,authority=null,boundDeadline=false}={}){
+// The fenced commit of one planned admission. `marks` are the two owned receipts (one per verified identity). Throws the typed errors of the fenced writer; a lost fence, revision or assertion is retryable and rolled back whole.
+// The proof envelope is validated HERE, at the write boundary, whoever built the plan.
+export async function commitUnifiedAdmission(env,{plan,proof,at,requestId,marks,evidence,authority=null,boundDeadline=false}={}){
+ const fault=await evidenceFault(proof,evidence);
+ if(fault)throw invalidBecause(fault);
+ const digest=await unifiedDigest({plan,proof});
  const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
  const admission=authority||await readAdmissionAuthority(env);
  if(admissionRoute(admission)!=='d1')throw admissionClosedError(admission.mode);
  const condition=d1BatchCondition(admission);
  const entities=[{kind:'film',id:plan.id,expected:plan.revision}];
- const statements=[...fenced.head(gate,entities),...unifiedStatements({plan,proof,at,requestId,admissionCondition:condition,marks,evidence,boundDeadline})];
+ const statements=[...fenced.head(gate,entities),...unifiedStatements({plan,proof,at,requestId,admissionCondition:condition,marks,evidence,digest,boundDeadline})];
  await fenced.commit(env,gate,statements,entities,[]);
  return {id:plan.id,revision:plan.revision+1,minted:plan.outcome==='mint',added:[...plan.add]};
 }
@@ -275,65 +341,70 @@ async function underKey(env,{operationKey,clock,policy,validate,build}){
  });
 }
 
-// An applied receipt of a key is settled only while CURRENT state still shows what it admitted: the key's identity is held by a trusted claim and the admission row names it.
-const settledValidator=(env,{scheme,value})=>async(applied,{currentTarget})=>{
- const db=database(env);
- const claim=await one(db,"SELECT film_id FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0",[scheme,value]);
- if(!claim)return 'historical';
- const followed=await redirectChain(db,claim.film_id);
- if(followed.id!==currentTarget.id)return 'historical';
- const row=scheme==='tmdb'
-  ?await one(db,'SELECT 1 AS hit FROM film_rated_admission WHERE film_id=? AND tmdb=?',[claim.film_id,value])
-  :await one(db,'SELECT 1 AS hit FROM film_rated_admission WHERE film_id=? AND source_code=?',[claim.film_id,value]);
- return row?'settled':'historical';
+// An applied receipt of ONE key is history, not completion of the pair. It settles the key only while the CURRENT full-pair read says the requested pair is already complete: both claims trusted on one owner, the admission row, no
+// veto and no refusal (the same plan the commit would make). A legacy alias or admission without the trusted LID, a verified LID with the second claim missing, or a counterpart that changed leaves it `historical`, and the key
+// protocol then reserves a NEW attempt to attach the missing facts. `pair` is `{tmdb,lid}`, or `{tmdb}` for a hold that does not know the lid (it never settles: only a full pair does).
+const settledValidator=(env,pair)=>async(applied,{currentTarget})=>{
+ if(!pair.lid)return 'historical';
+ const plan=await planUnifiedAdmission(env,pair);
+ return plan.outcome==='present'&&plan.id===currentTarget.id?'settled':'historical';
 };
 
-const digestOfPair=({plan,proof})=>digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,content:{tmdb:proof.tmdb,lid:proof.lid,kind:proof.kind,proof:proof.proofDigest,sourceCode:proof.sourceCode,title:proof.title,year:proof.year,target:plan.id}});
+export const unifiedDigest=({plan,proof})=>digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,content:{tmdb:proof.tmdb,lid:proof.lid,kind:proof.kind,proof:proof.proofDigest,sourceCode:proof.sourceCode,title:proof.title,year:proof.year,target:plan.id}});
+const INTENTIONAL_RELEASE='admission_released';
 
 // The admission of a VERIFIED PAIR: reserve `admission:lid:<lid>`, nest `admission:tmdb:<n>` (ascending order, no hold-and-wait), commit once with both receipts in the tail. -> a typed result; never throws a per-Film refusal.
-//   input: {pair (verifiedPair input), evidence?: planIdentityEvidence plan, now?, policy?, boundDeadline?}
+//   input: {pair (verifiedPair input), evidence (the page check's planIdentityEvidence plan, REQUIRED), now?, policy?, boundDeadline?}
 async function admitPair(env,input,state){
  const checked=verifiedPair(input.pair);
  if(!checked.ok){const error=failed('admission_not_verified');error.reason=checked.reason;throw error;}
  const proof=checked.proof;
+ // the evidence is validated against THIS proof before any read of a Film or any reservation: a mismatching or forged envelope is a refusal, never converted
+ const fault=await evidenceFault(proof,input.evidence);
+ if(fault){const error=failed('admission_not_verified');error.reason=fault;throw error;}
  const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
  const [lidKey,tmdbKey]=[keyOfScheme('lid',proof.lid),keyOfScheme('tmdb',proof.tmdb)];
  // ascending acquisition: the lower key is the outer reservation, the higher the inner one
  const [lowKey,highKey]=[lidKey,tmdbKey].sort();
- const identityOf=key=>key===lidKey?{scheme:'letterboxd',value:proof.lid}:{scheme:'tmdb',value:proof.tmdb};
  const authority=state.authority;
+ const pairOf={tmdb:proof.tmdb,lid:proof.lid};
  let outcome=null;
- const plan=await planUnifiedAdmission(env,{tmdb:proof.tmdb,lid:proof.lid});
+ const plan=await planUnifiedAdmission(env,pairOf);
  if(NON_COMMIT.has(plan.outcome))return result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null});
- if(plan.outcome==='present')return result('present',{id:plan.id});
- const digest=await digestOfPair({plan,proof});
+ if(plan.outcome==='present'){
+  // a settled relation is reused; a fresh check whose evidence is not in the ledger is OWED, handed back, never dropped
+  const recorded=await readEvidence(env,input.evidence.evidenceKey);
+  return result('present',{id:plan.id,...(recorded?{}:{evidenceOwed:true})});
+ }
+ const digest=await unifiedDigest({plan,proof});
  const target={kind:'film',id:plan.id};
  const inner=ctx1=>async ctx2=>{
   // both receipts are owned and pending: re-plan against current state (a Film that now exists becomes an attach), then ONE batch with both tails
-  const fresh=await planUnifiedAdmission(env,{tmdb:proof.tmdb,lid:proof.lid});
+  const fresh=await planUnifiedAdmission(env,pairOf);
   if(NON_COMMIT.has(fresh.outcome)||fresh.outcome==='present'||fresh.id!==plan.id||fresh.revision!==ctx2.currentRevision){
    outcome=fresh.id!==plan.id&&!NON_COMMIT.has(fresh.outcome)&&fresh.outcome!=='present'?result('deferred',{reason:'target_moved',id:fresh.id}):NON_COMMIT.has(fresh.outcome)?result(fresh.outcome,{reason:fresh.reason??null,id:fresh.id??null}):fresh.outcome==='present'?result('present',{id:fresh.id}):result('deferred',{reason:'revision_moved',id:plan.id});
-   await releaseReceipt(env,{requestId:ctx2.requestId,attempt:ctx2.attempt,now:clock()});
-   await releaseReceipt(env,{requestId:ctx1.requestId,attempt:ctx1.attempt,now:clock()});
+   const freed=[await releaseReceipt(env,{requestId:ctx2.requestId,attempt:ctx2.attempt,now:clock()}),await releaseReceipt(env,{requestId:ctx1.requestId,attempt:ctx1.attempt,now:clock()})];
+   // an uncertain release is never a clean wait: the attempts are reconciled by the key protocol, not proceeded past
+   if(freed.includes(false))outcome=result('unknown',{reason:'release_uncertain'});
    return {released:true};
   }
   const now=clock();
-  const marks=[{requestId:ctx1.requestId,attempt:ctx1.attempt,now,target:ctx1.target,operationKey:lowKey},{requestId:ctx2.requestId,attempt:ctx2.attempt,now,target:ctx2.target,operationKey:highKey}];
-  const committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence||null,authority,boundDeadline:input.boundDeadline===true});
+  const marks=[{requestId:ctx1.requestId,attempt:ctx1.attempt,now,operationKey:lowKey},{requestId:ctx2.requestId,attempt:ctx2.attempt,now,operationKey:highKey}];
+  const committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence,authority,boundDeadline:input.boundDeadline===true});
   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx1.requestId,ctx2.requestId]});
   return {revision:committed.revision};
  };
  // the outer key
- const ran=await underKey(env,{operationKey:lowKey,clock,policy,validate:settledValidator(env,identityOf(lowKey)),build:async()=>({
+ const ran=await underKey(env,{operationKey:lowKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
   target,expectedRevision:plan.revision,digest,
   run:async ctx1=>{
    // the inner key, nested while the outer attempt is live
-   const nested=await underKey(env,{operationKey:highKey,clock,policy,validate:settledValidator(env,identityOf(highKey)),build:async()=>({
+   const nested=await underKey(env,{operationKey:highKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
     target,expectedRevision:plan.revision,digest,run:inner(ctx1)})});
    if(!outcome){
     // the inner key was live elsewhere, settled, exhausted or contended: this attempt writes nothing and RELEASES the lower key (nonblocking)
     outcome=nested.status==='wait'?result('wait',{reason:nested.reason??'in_flight',dueAt:nested.dueAt??null,key:highKey}):nested.status==='settled'?result('present',{id:nested.currentTarget?.id??null}):nested.status==='exhausted'?result('history_exhausted',{}):result('deferred',{reason:'contended'});
-    await releaseReceipt(env,{requestId:ctx1.requestId,attempt:ctx1.attempt,now:clock()});
+    if(!await releaseReceipt(env,{requestId:ctx1.requestId,attempt:ctx1.attempt,now:clock()}))outcome=result('unknown',{reason:'release_uncertain'});
    }
    return {released:!outcome||outcome.outcome!=='admitted'&&outcome.outcome!=='attached'};
   },
@@ -345,36 +416,59 @@ async function admitPair(env,input,state){
  if(ran.status==='reserved'){
   const o=ran.outcome||{};
   if(o.state==='unknown')return result('unknown',{requestId:ran.requestId,errorClass:o.errorClass??null});
-  if(o.state==='failed'||o.state==='abandoned')return result('failed',{requestId:ran.requestId,errorClass:o.errorClass??o.receipt?.errorClass??null});
+  if(o.state==='failed'||(o.state==='abandoned'&&(o.errorClass??o.receipt?.errorClass)!==INTENTIONAL_RELEASE))return result('failed',{requestId:ran.requestId,errorClass:o.errorClass??o.receipt?.errorClass??null});
  }
  return result('deferred',{reason:'contended'});
 }
 
-// TMDB-first: only the verified movie id is known. The attempt holds `admission:tmdb:<n>` while its bounded `acquire` learns the Letterboxd side; the lid key sorts BEFORE the held key, so the held key is released and the
-// pair is admitted through the ordered path with the acquired proof kept in the attempt. `acquire` is the caller's BOUNDED source check (an authorized transport arrives with S4); it makes no call here and none is made by
-// this module. `async () => {ok:true, pair:{lid,kind,proofDigest,...}, evidence?} | {ok:false, reason}`. No lid is invented: a failed or temporary acquire is `source_unavailable` and nothing is written.
-async function admitTmdbFirst(env,input,state){
- const t=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
- if(typeof t!=='string'||!TMDB.test(t))throw failed('film_person_invalid');
- if(typeof input.acquire!=='function')throw failed('film_person_invalid');
+// The hold of a first-known identity. LID-first (only the lid is known) and TMDB-first (only the movie id is known) are symmetric: the attempt reserves the key of what it knows, runs the caller's BOUNDED `acquire` to learn the other
+// identity and its evidence, then RELEASES the hold (a receipt's target is immutable and the pair's Film is known only now) and admits the pair through the ordered path with the acquired proof kept in the attempt (`state.acquired`: it
+// is never acquired twice, and a wait or a replan reuses it). A live reservation of the held key is `wait`: `acquire` is not called. A release that cannot be confirmed is `unknown`, never a clean wait.
+// `acquire` is `async () => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (an authorized transport arrives with S4). No identity is invented.
+async function admitHeldFirst(env,input,state){
+ const hasLid=input.lid!==undefined&&input.lid!==null,hasTmdb=input.tmdb!==undefined&&input.tmdb!==null;
+ if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
  const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
- const plan0=await planUnifiedAdmission(env,{tmdb:t});
- if(NON_COMMIT.has(plan0.outcome))return result(plan0.outcome,{reason:plan0.reason??null,id:plan0.id??null});
- // An owner that already holds the lid answers from D1: no external work is needed once the pair is known (decision 7: no avoidable duplicate upstream work).
- if(plan0.heldLid)return result('present',{id:plan0.id,fromD1:true});
- const key=keyOfScheme('tmdb',t);
- const digest=await digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,phase:'hold',tmdb:t,target:plan0.id});
- let acquired=null,outcome=null;
- const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{scheme:'tmdb',value:t}),build:async()=>({
-  target:{kind:'film',id:plan0.id},expectedRevision:plan0.revision,digest,
+ let key,target,revision,pairOf,holdOf;
+ if(hasTmdb){
+  const t=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
+  if(typeof t!=='string'||!TMDB.test(t))throw failed('film_person_invalid');
+  const plan0=await planUnifiedAdmission(env,{tmdb:t});
+  if(NON_COMMIT.has(plan0.outcome))return result(plan0.outcome,{reason:plan0.reason??null,id:plan0.id??null});
+  // An owner that already holds the lid answers from D1 ONLY when the full pair is complete and clear (no avoidable upstream work, decision 7); a missing admission or claim needs a verified proof
+  if(plan0.heldLid){
+   const full=await planUnifiedAdmission(env,{tmdb:t,lid:plan0.heldLid});
+   if(full.outcome==='present')return result('present',{id:full.id,fromD1:true});
+   if(NON_COMMIT.has(full.outcome))return result(full.outcome,{reason:full.reason??null,id:full.id??null});
+  }
+  key=keyOfScheme('tmdb',t);target={kind:'film',id:plan0.id};revision=plan0.revision;pairOf={tmdb:t};
+  holdOf=got=>{const p=got.pair;const named=typeof p?.tmdb==='number'?String(p.tmdb):p?.tmdb;return named===t?null:'acquired_proof_tmdb_mismatch';};
+ }else{
+  const l=input.lid;
+  if(typeof l!=='string'||!LID.test(l))throw failed('film_person_invalid');
+  const hold=await planLidHold(env,l);
+  if(hold.result)return hold.result;
+  key=keyOfScheme('lid',l);target={kind:'film',id:hold.id};revision=hold.revision;pairOf={lid:l};
+  holdOf=got=>got.pair?.lid===l?null:'acquired_proof_lid_mismatch';
+ }
+ const digest=await digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,phase:'hold',key,target:target.id});
+ let outcome=null;
+ const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
+  target,expectedRevision:revision,digest,
   run:async ctx=>{
    let got;
    try{got=await input.acquire();}
    catch(error){await releaseReceipt(env,{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()});throw error;}
-   // the hold ends here whatever the answer: the held (higher) key is released before any lower key is reserved
-   await releaseReceipt(env,{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()});
-   if(!got||got.ok!==true){outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});return {released:true};}
-   acquired=got;
+   // the hold ends here whatever the answer; an unconfirmed release is never proceeded past
+   const freed=await releaseReceipt(env,{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()});
+   if(!got||got.ok!==true)outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});
+   else{
+    // the acquired answer must name what was asked: a contradictory proof field is refused, never replaced
+    const mismatch=holdOf(got);
+    if(mismatch)outcome=result('refused',{reason:mismatch});
+    else state.acquired={pair:got.pair,evidence:got.evidence??input.evidence??null};
+   }
+   if(!freed){outcome=result('unknown',{reason:'release_uncertain'});}
    return {released:true};
   },
  })});
@@ -382,39 +476,68 @@ async function admitTmdbFirst(env,input,state){
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
  if(ran.status==='exhausted')return result('history_exhausted',{});
- if(!acquired){
+ if(!state.acquired){
   if(ran.status==='reserved'){const o=ran.outcome||{};return result(o.state==='unknown'?'unknown':'failed',{requestId:ran.requestId,errorClass:o.errorClass??null});}
   return result('deferred',{reason:'contended'});
  }
- const pair={...acquired.pair,tmdb:t};
- const verified=verifiedPair(pair);
- if(!verified.ok)return result('conflict',{reason:'acquired_proof_'+verified.reason});
- return {...(await admitPair(env,{...input,pair,evidence:acquired.evidence??input.evidence??null},state)),upgraded:true,pendingEvidence:acquired.evidence??null};
+ return {...(await admitPair(env,{...input,pair:state.acquired.pair,evidence:state.acquired.evidence},state)),upgraded:true};
 }
 
-// The coordinator entry. input: EITHER {pair, evidence?} (both identities verified: the LID-first page check, or a later upgrade) OR {tmdb, acquire} (TMDB-first). `now`, `policy` as for the receipts.
+// Read-only. The hold target of a LID-first attempt: the Film that already owns the lid (through redirects), else the lid-only spelling that is reserved but never written. A lid whose owner already holds a movie id plans the full pair.
+async function planLidHold(env,lid){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ if(await hasLidAdmissionTable(db)&&await one(db,'SELECT film_id FROM film_lid_admission WHERE lid=?',[lid]))return {result:result('conflict',{reason:'lid_only_present'})};
+ const rows=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[lid]);
+ if(!rows.length)return {id:'film:lb:'+lid,revision:0};
+ const trusted=rows.filter(own);
+ if(trusted.length!==1||rows.length!==1)return {result:result('conflict',{reason:'claim_held_untrusted_or_conflicting',scheme:'letterboxd'})};
+ let followed;
+ try{followed=await redirectChain(db,trusted[0].film_id);}catch(error){if(error?.code==='film_person_redirect')return {result:result('redirect',{})};throw error;}
+ if(!await one(db,'SELECT 1 AS hit FROM film WHERE id=?',[followed.id]))return {result:result('conflict',{reason:'redirect_survivor_missing',id:followed.id})};
+ const heldTmdb=(await many(db,"SELECT value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme='tmdb'",[followed.id])).filter(own)[0]?.value??null;
+ if(heldTmdb){
+  const full=await planUnifiedAdmission(env,{tmdb:heldTmdb,lid});
+  if(full.outcome==='present')return {result:result('present',{id:full.id,fromD1:true})};
+  if(NON_COMMIT.has(full.outcome))return {result:result(full.outcome,{reason:full.reason??null,id:full.id??null})};
+ }
+ return {id:followed.id,revision:Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[followed.id]))?.revision??0)};
+}
+
+// The coordinator entry. input: EITHER {pair, evidence} (both identities verified, with the page check's evidence: a caller's reusable envelope, or an upgrade), OR {tmdb, acquire} (TMDB-first), OR {lid, acquire} (LID-first). `now`, `policy` as for the receipts.
 // -> {outcome:'admitted'|'attached'|'present'|'conflict'|'refused'|'wait'|'redirect'|'source_unavailable'|'deferred'|'unknown'|'failed'|'history_exhausted', terminal, ...}. A per-Film refusal is an outcome; the
-// marker, the fence and the database are thrown (SYSTEMIC) and stop a pass. A lost race re-reads and re-plans in a NEW reservation, at most ROUNDS times.
+// marker, the fence and the database are thrown (SYSTEMIC) and stop a pass. A lost race re-reads and re-plans in a NEW reservation, at most ROUNDS times, WITHOUT acquiring again. Any outcome that did not commit hands the acquired
+// pair back as `pendingPair` and its evidence as `pendingEvidence`, the caller-owned envelope to resubmit as {pair, evidence}: nothing is queued here.
 export async function admitUnified(env,input={}){
  const authority=await readAdmissionAuthority(env);
  if(admissionRoute(authority)!=='d1')throw admissionClosedError(authority.mode);
- const state={authority};
+ const state={authority,acquired:null};
  let last=null;
+ const handoff=value=>{
+  const envelope=state.acquired||(input.pair?{pair:input.pair,evidence:input.evidence??null}:null);
+  return envelope&&value.outcome!=='admitted'&&value.outcome!=='attached'?{...value,pendingPair:envelope.pair,pendingEvidence:envelope.evidence}:value;
+ };
  for(let round=0;round<ROUNDS;round++){
+  const work=state.acquired?{...input,pair:state.acquired.pair,evidence:state.acquired.evidence}:input;
   try{
-   last=input.pair?await admitPair(env,input,state):await admitTmdbFirst(env,input,state);
+   last=work.pair?await admitPair(env,work,state):await admitHeldFirst(env,work,state);
   }catch(error){
-   if(error?.code==='film_person_precondition'||error?.code==='film_person_revision_conflict'){last=result('deferred',{reason:error.code});state.authority=await readAdmissionAuthority(env);continue;}
-   if(error?.code==='admission_not_verified')return result('refused',{reason:error.reason??'not_verified'});
-   if(error?.code==='identity_collision')return result('conflict',{reason:'identity_collision'});
-   if(error?.code==='film_person_redirect')return result('redirect',{});
+   if(error?.code==='film_person_precondition'||error?.code==='film_person_revision_conflict'){
+    // a moved admission marker or generation is systemic: the attempt's pin is never refreshed under it
+    const now=await readAdmissionAuthority(env);
+    if(now.mode!==state.authority.mode||now.generation!==state.authority.generation)throw failed('film_person_generation_moved');
+    last=result('deferred',{reason:error.code});continue;
+   }
+   if(error?.code==='admission_not_verified')return handoff(result('refused',{reason:error.reason??'not_verified'}));
+   if(error?.code==='identity_collision')return handoff(result('conflict',{reason:'identity_collision'}));
+   if(error?.code==='film_person_redirect')return handoff(result('redirect',{}));
    throw error;
   }
   // a Film or revision that moved between the plan and the reservation is re-read and re-planned in a NEW reservation
-  if(last.outcome==='deferred'&&(last.reason==='target_moved'||last.reason==='revision_moved')){state.authority=await readAdmissionAuthority(env);continue;}
-  return last;
+  if(last.outcome==='deferred'&&(last.reason==='target_moved'||last.reason==='revision_moved'))continue;
+  return handoff(last);
  }
- return last||result('deferred',{reason:'contended'});
+ return handoff(last||result('deferred',{reason:'contended'}));
 }
 
 // A bounded pass over independent items (at most BATCH_ITEM_CAP): one Film's typed refusal never blocks the others (ADR 0228, AIR-711); a systemic failure (the marker, the fence, the database) stops the pass and is
