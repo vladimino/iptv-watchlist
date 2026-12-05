@@ -34,7 +34,7 @@ import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
 import {hasLidAdmissionTable} from './film-admission.js';
-import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,identityEvidenceStatus,initialSliceShape,readEvidence} from './identity-evidence.js';
+import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape,pairHasEligibleProof} from './identity-evidence.js';
 import {claimLedgerGuard,readClaimLedgerVeto} from './claim-ledger-veto.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
@@ -46,7 +46,6 @@ export const SINGLE_VALUED_SCHEMES=Object.freeze(['tmdb','letterboxd']);
 export const PROOF_KINDS=Object.freeze(['page_check']);
 export const ROUNDS=3;
 export const REDIRECT_HOPS=8;
-export const BATCH_ITEM_CAP=10;
 // Failures that stop a whole pass (the marker, the fence, the database), as opposed to one Film's typed refusal (ADR 0228, AIR-711).
 export const SYSTEMIC=Object.freeze(new Set(['letterboxd_admission_closed','letterboxd_admission_unavailable','film_person_not_open','film_person_held','film_person_fence','film_person_unavailable','film_person_generation_moved','letterboxd_epoch_fence','receipt_schema_missing','receipt_baseline_missing','receipt_operation_key_missing','receipt_operation_key_invalid']));
 
@@ -144,7 +143,7 @@ const outcomeOf=(outcome,base,extra={})=>({outcome,tmdb:base.tmdb,lid:base.lid??
 //   conflict                  nothing is written; `reason` names why (split_owners, second_trusted_value, claim_held_untrusted_or_conflicting, film_has_untrusted_claim, tmdb_retired, lid_only_present, code_on_other_film, other_code_on_film, ledger_refuted)
 //   refused                   the ledger does not prove the pair (not_proved): never a mint, never a conflict of owners
 //   redirect                  a redirect that does not resolve: non-terminal, repeated later
-export async function planUnifiedAdmission(env,{tmdb,lid=null}={}){
+export async function planUnifiedAdmission(env,{tmdb,lid=null,evidence=null}={}){
  const t=typeof tmdb==='number'?String(tmdb):tmdb;
  if(typeof t!=='string'||!TMDB.test(t))throw failed('film_person_invalid');
  if(lid!==null&&lid!==undefined&&(typeof lid!=='string'||!LID.test(lid)))throw failed('film_person_invalid');
@@ -201,8 +200,12 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null}={}){
  const add=claimed.filter(scheme=>!holders[scheme]);
  // The lid a TMDB-first attempt may read from D1 itself: no external call is needed once the owner holds it.
  const heldLid=owner?(heldRows.find(row=>row.scheme==='letterboxd'&&own(row))?.value??null):null;
- const complete=!add.length&&!!owner&&(!l||!!admission);
- return outcomeOf(complete?'present':owner?'attach':'mint',base,{id,exists,revision,holders,chains,add,heldLid,ledger,lidTable,admission:!!admission});
+ // COMPLETE is claims, admission row AND the evidence of the relation: an eligible in-force proof stands for the pair and, when a fresh check is being admitted, that check's exact proposition is recorded. An owned Film with the
+ // claims but without that evidence is an evidence-only attach, never present (the ledger veto returning null is the absence of a refusal, not proof).
+ const proved=l?await pairHasEligibleProof(env,{lid:l,tmdb:t}):true;
+ const recorded=l&&evidence?await evidencePropositionRecorded(env,evidence):true;
+ const complete=!add.length&&!!owner&&(!l||(!!admission&&proved&&recorded));
+ return outcomeOf(complete?'present':owner?'attach':'mint',base,{id,exists,revision,holders,chains,add,heldLid,ledger,lidTable,admission:!!admission,proved,evidenceRecorded:recorded});
 }
 
 // Pure. The plan must be the one this proof produces: the write boundary does not trust a caller-built plan. A mint names the minting spelling and no holder; an attach names an existing owner that every holder resolves to through the stated chain.
@@ -229,7 +232,7 @@ function bindPlan(plan,proof){
 // Pure. The statements of ONE admission batch after the head. `plan` is a mint/attach plan with a full pair; `proof` is the verifiedPair().proof; `evidence` is the planIdentityEvidence plan of the pair's page check (REQUIRED); `digest` is the content
 // digest both reservations were made under; `marks` are EXACTLY the two owned receipts of the two verified identities: [{requestId,attempt,now,operationKey}] for `admission:lid:<lid>` and `admission:tmdb:<n>`.
 // Every assertion is a statement of the fenced batch: a false condition sets film_person_cas.ok to 0, the CHECK fails and the batch rolls back whole.
-export function unifiedStatements({plan,proof,at,requestId,admissionCondition,marks,evidence,digest,boundDeadline=false}){
+export function unifiedStatements({plan,proof,at,requestId,admissionCondition,marks,evidence,digest}){
  bindPlan(plan,proof);
  if(typeof digest!=='string'||!HEX64.test(digest)||!evidence)throw invalidBecause('digest_or_evidence_missing');
  {
@@ -239,6 +242,8 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
  const required=admissionKeysOf({lid:proof.lid,tmdb:proof.tmdb});
  if(!Array.isArray(marks)||marks.length!==required.length||new Set(marks.map(mark=>mark?.operationKey)).size!==required.length||!required.every(key=>marks.some(mark=>mark.operationKey===key)))throw invalidBecause('marks_are_not_the_required_pair');
  for(const mark of marks)if(!mark||typeof mark.requestId!=='string'||!mark.requestId||!Number.isInteger(mark.attempt)||mark.attempt<1||typeof mark.now!=='string'||!mark.now)throw invalidBecause('mark_shape');
+ // the request id of the batch's own rows (the admission row and the evidence) is one of the two owned marks, never a free string
+ if(!marks.some(mark=>mark.requestId===requestId))throw invalidBecause('request_id_is_not_an_owned_mark');
  const A=fenced.assertSql;
  const id=plan.id,t=plan.tmdb,l=plan.lid;
  const values={tmdb:t,letterboxd:l};
@@ -269,9 +274,9 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
  // keep-first of the admission row (the existing d1 writer's predicates)
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE source_code=? AND film_id<>?)'),[proof.sourceCode,id]]);
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND NOT (tmdb=? AND source_code=?))'),[id,t,proof.sourceCode]]);
- // each owned attempt is still this request's pending attempt inside its window (the database clock unless a test binds an instant) AND is the reservation of THIS pair: its key, operation, target, planned revision and content digest
+ // each owned attempt is still this request's pending attempt inside its window (compared with the clock of the database) AND is the reservation of THIS pair: its key, operation, target, planned revision and content digest
  for(const mark of marks){
-  const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:mark.operationKey,requestId:mark.requestId,attempt:mark.attempt,...(boundDeadline?{now:mark.now}:{})});
+  const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:mark.operationKey,requestId:mark.requestId,attempt:mark.attempt});
   statements.push([A(owned.sql),owned.params]);
   statements.push([A("EXISTS (SELECT 1 FROM canonical_write_receipt WHERE request_id=? AND origin=? AND operation_key=? AND operation=? AND content_digest=? AND target_kind='film' AND target_id=? AND planned_revision=?)"),[mark.requestId,UNIFIED_ADMISSION_ORIGIN,mark.operationKey,FILM_ADMISSION_OPERATION,digest,id,plan.revision]]);
  }
@@ -295,37 +300,30 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
 }
 
 // The fenced commit of one planned admission. `marks` are the two owned receipts (one per verified identity). Throws the typed errors of the fenced writer; a lost fence, revision or assertion is retryable and rolled back whole.
-// The proof envelope is validated HERE, at the write boundary, whoever built the plan.
-export async function commitUnifiedAdmission(env,{plan,proof,at,requestId,marks,evidence,authority=null,boundDeadline=false}={}){
- const fault=await evidenceFault(proof,evidence);
+// The WHOLE proof is validated HERE, at the write boundary, whoever built the plan: it is normalized through `verifiedPair` (kind, digest, ids, source code) and only the normalized proof is used for the digest and every statement.
+export async function commitUnifiedAdmission(env,{plan,proof,at,requestId,marks,evidence,authority=null}={}){
+ const checked=verifiedPair(proof);
+ if(!checked.ok)throw invalidBecause(checked.reason);
+ const normalized=checked.proof;
+ const fault=await evidenceFault(normalized,evidence);
  if(fault)throw invalidBecause(fault);
- const digest=await unifiedDigest({plan,proof});
+ const digest=await unifiedDigest({plan,proof:normalized});
  const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
  const admission=authority||await readAdmissionAuthority(env);
  if(admissionRoute(admission)!=='d1')throw admissionClosedError(admission.mode);
  const condition=d1BatchCondition(admission);
  const entities=[{kind:'film',id:plan.id,expected:plan.revision}];
- const statements=[...fenced.head(gate,entities),...unifiedStatements({plan,proof,at,requestId,admissionCondition:condition,marks,evidence,digest,boundDeadline})];
+ const statements=[...fenced.head(gate,entities),...unifiedStatements({plan,proof:normalized,at,requestId,admissionCondition:condition,marks,evidence,digest})];
  await fenced.commit(env,gate,statements,entities,[]);
  return {id:plan.id,revision:plan.revision+1,minted:plan.outcome==='mint',added:[...plan.add]};
 }
 
-// An attempt's own receipt, released: pending to abandoned in a batch fenced by the marker generation and matched on its request id and attempt. The upgrade rule: the held key is released, never waited on.
-async function releaseReceipt(env,{requestId,attempt,now}){
- const db=database(env);
- const gate=assertWritable(await readAuthority(env));
- const statements=[...fenced.head(gate,[]),
-  ["UPDATE canonical_write_receipt SET state='abandoned',error_class='admission_released',next_attempt_at=NULL,updated_at=?,settled_at=? WHERE request_id=? AND state='pending' AND attempts=?",[now,now,requestId,attempt]],
-  [fenced.assertSql('changes()>=1'),[]]];
- try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return true;}
- catch(error){
-  if(!/CHECK constraint failed/i.test(String(error?.message||error)))throw failed('film_person_unavailable',error);
-  return false;
- }
-}
-
 const result=(outcome,extra={})=>({outcome,terminal:!(outcome==='wait'||outcome==='redirect'||outcome==='source_unavailable'||outcome==='deferred'||outcome==='unknown'||outcome==='failed'),...extra});
 const NON_COMMIT=new Set(['conflict','refused','redirect']);
+const INTENTIONAL_RELEASE='admission_released';
+// What a run returns to give its receipt up on purpose: the receipt protocol abandons it by a fenced transition and verifies it by readback (canonical-receipts finishAttempt); the coordinator never writes a receipt itself.
+const RELEASE=Object.freeze({released:true,errorClass:INTENTIONAL_RELEASE});
+const releasedOk=outcome=>outcome?.state==='abandoned'&&(outcome.errorClass??outcome.receipt?.errorClass)===INTENTIONAL_RELEASE;
 
 // ONE reservation under a key, with the whole operation-key protocol (reconcile, validate, reserve against the observed history). `validate` settles an applied receipt of the key against CURRENT state.
 // `build` runs after the history is clear and returns {target, expectedRevision, digest, run(ctx)} to reserve, or {result} to answer without a write.
@@ -341,9 +339,9 @@ async function underKey(env,{operationKey,clock,policy,validate,build}){
  });
 }
 
-// An applied receipt of ONE key is history, not completion of the pair. It settles the key only while the CURRENT full-pair read says the requested pair is already complete: both claims trusted on one owner, the admission row, no
-// veto and no refusal (the same plan the commit would make). A legacy alias or admission without the trusted LID, a verified LID with the second claim missing, or a counterpart that changed leaves it `historical`, and the key
-// protocol then reserves a NEW attempt to attach the missing facts. `pair` is `{tmdb,lid}`, or `{tmdb}` for a hold that does not know the lid (it never settles: only a full pair does).
+// An applied receipt of ONE key is history, not completion of the pair. It settles the key only while the CURRENT full-pair read says the requested pair is COMPLETE: both claims trusted on one owner, the admission row, an eligible
+// proof in the ledger (and, for a fresh check, its exact proposition recorded), no veto and no refusal: the same authoritative plan the commit would make. Anything less leaves it `historical`, and the key protocol then
+// reserves a NEW attempt to attach the missing facts. `pair` is `{tmdb,lid,evidence?}`, or `{}` for a hold that does not know the pair (it never settles: only a full pair does).
 const settledValidator=(env,pair)=>async(applied,{currentTarget})=>{
  if(!pair.lid)return 'historical';
  const plan=await planUnifiedAdmission(env,pair);
@@ -351,10 +349,9 @@ const settledValidator=(env,pair)=>async(applied,{currentTarget})=>{
 };
 
 export const unifiedDigest=({plan,proof})=>digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,content:{tmdb:proof.tmdb,lid:proof.lid,kind:proof.kind,proof:proof.proofDigest,sourceCode:proof.sourceCode,title:proof.title,year:proof.year,target:plan.id}});
-const INTENTIONAL_RELEASE='admission_released';
 
 // The admission of a VERIFIED PAIR: reserve `admission:lid:<lid>`, nest `admission:tmdb:<n>` (ascending order, no hold-and-wait), commit once with both receipts in the tail. -> a typed result; never throws a per-Film refusal.
-//   input: {pair (verifiedPair input), evidence (the page check's planIdentityEvidence plan, REQUIRED), now?, policy?, boundDeadline?}
+//   input: {pair (verifiedPair input), evidence (the page check's planIdentityEvidence plan, REQUIRED), now?, policy?}
 async function admitPair(env,input,state){
  const checked=verifiedPair(input.pair);
  if(!checked.ok){const error=failed('admission_not_verified');error.reason=checked.reason;throw error;}
@@ -367,15 +364,12 @@ async function admitPair(env,input,state){
  // ascending acquisition: the lower key is the outer reservation, the higher the inner one
  const [lowKey,highKey]=[lidKey,tmdbKey].sort();
  const authority=state.authority;
- const pairOf={tmdb:proof.tmdb,lid:proof.lid};
+ // ONE completion check everywhere: claims, admission row, an eligible proof, and this check's exact proposition recorded (a fresh check on an owned Film is an evidence-only attach, never present)
+ const pairOf={tmdb:proof.tmdb,lid:proof.lid,evidence:input.evidence};
  let outcome=null;
  const plan=await planUnifiedAdmission(env,pairOf);
  if(NON_COMMIT.has(plan.outcome))return result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null});
- if(plan.outcome==='present'){
-  // a settled relation is reused; a fresh check whose evidence is not in the ledger is OWED, handed back, never dropped
-  const recorded=await readEvidence(env,input.evidence.evidenceKey);
-  return result('present',{id:plan.id,...(recorded?{}:{evidenceOwed:true})});
- }
+ if(plan.outcome==='present')return result('present',{id:plan.id});
  const digest=await unifiedDigest({plan,proof});
  const target={kind:'film',id:plan.id};
  const inner=ctx1=>async ctx2=>{
@@ -383,95 +377,98 @@ async function admitPair(env,input,state){
   const fresh=await planUnifiedAdmission(env,pairOf);
   if(NON_COMMIT.has(fresh.outcome)||fresh.outcome==='present'||fresh.id!==plan.id||fresh.revision!==ctx2.currentRevision){
    outcome=fresh.id!==plan.id&&!NON_COMMIT.has(fresh.outcome)&&fresh.outcome!=='present'?result('deferred',{reason:'target_moved',id:fresh.id}):NON_COMMIT.has(fresh.outcome)?result(fresh.outcome,{reason:fresh.reason??null,id:fresh.id??null}):fresh.outcome==='present'?result('present',{id:fresh.id}):result('deferred',{reason:'revision_moved',id:plan.id});
-   const freed=[await releaseReceipt(env,{requestId:ctx2.requestId,attempt:ctx2.attempt,now:clock()}),await releaseReceipt(env,{requestId:ctx1.requestId,attempt:ctx1.attempt,now:clock()})];
-   // an uncertain release is never a clean wait: the attempts are reconciled by the key protocol, not proceeded past
-   if(freed.includes(false))outcome=result('unknown',{reason:'release_uncertain'});
-   return {released:true};
+   return RELEASE;
   }
   const now=clock();
   const marks=[{requestId:ctx1.requestId,attempt:ctx1.attempt,now,operationKey:lowKey},{requestId:ctx2.requestId,attempt:ctx2.attempt,now,operationKey:highKey}];
-  const committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence,authority,boundDeadline:input.boundDeadline===true});
+  const committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence,authority});
   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx1.requestId,ctx2.requestId]});
   return {revision:committed.revision};
  };
+ let nested=null;
  // the outer key
  const ran=await underKey(env,{operationKey:lowKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
   target,expectedRevision:plan.revision,digest,
   run:async ctx1=>{
    // the inner key, nested while the outer attempt is live
-   const nested=await underKey(env,{operationKey:highKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
+   nested=await underKey(env,{operationKey:highKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
     target,expectedRevision:plan.revision,digest,run:inner(ctx1)})});
    if(!outcome){
     // the inner key was live elsewhere, settled, exhausted or contended: this attempt writes nothing and RELEASES the lower key (nonblocking)
     outcome=nested.status==='wait'?result('wait',{reason:nested.reason??'in_flight',dueAt:nested.dueAt??null,key:highKey}):nested.status==='settled'?result('present',{id:nested.currentTarget?.id??null}):nested.status==='exhausted'?result('history_exhausted',{}):result('deferred',{reason:'contended'});
-    if(!await releaseReceipt(env,{requestId:ctx1.requestId,attempt:ctx1.attempt,now:clock()}))outcome=result('unknown',{reason:'release_uncertain'});
+    return RELEASE;
    }
-   return {released:!outcome||outcome.outcome!=='admitted'&&outcome.outcome!=='attached'};
+   return outcome.outcome==='admitted'||outcome.outcome==='attached'?{released:false}:RELEASE;
   },
  })});
- if(outcome)return outcome;
+ if(outcome){
+  // an outcome that gave its reservations up is clean only when both releases were verified by readback; otherwise it is `unknown` and the caller keeps the pair
+  const gaveUp=outcome.outcome!=='admitted'&&outcome.outcome!=='attached';
+  if(gaveUp&&((nested?.status==='reserved'&&!releasedOk(nested.outcome))||(ran.status==='reserved'&&!releasedOk(ran.outcome))))return result('unknown',{reason:'release_uncertain'});
+  return outcome;
+ }
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key:lowKey});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
  if(ran.status==='exhausted')return result('history_exhausted',{});
  if(ran.status==='reserved'){
   const o=ran.outcome||{};
   if(o.state==='unknown')return result('unknown',{requestId:ran.requestId,errorClass:o.errorClass??null});
-  if(o.state==='failed'||(o.state==='abandoned'&&(o.errorClass??o.receipt?.errorClass)!==INTENTIONAL_RELEASE))return result('failed',{requestId:ran.requestId,errorClass:o.errorClass??o.receipt?.errorClass??null});
+  if(o.state==='failed'||(o.state==='abandoned'&&!releasedOk(o)))return result('failed',{requestId:ran.requestId,errorClass:o.errorClass??o.receipt?.errorClass??null});
  }
  return result('deferred',{reason:'contended'});
 }
 
 // The hold of a first-known identity. LID-first (only the lid is known) and TMDB-first (only the movie id is known) are symmetric: the attempt reserves the key of what it knows, runs the caller's BOUNDED `acquire` to learn the other
-// identity and its evidence, then RELEASES the hold (a receipt's target is immutable and the pair's Film is known only now) and admits the pair through the ordered path with the acquired proof kept in the attempt (`state.acquired`: it
-// is never acquired twice, and a wait or a replan reuses it). A live reservation of the held key is `wait`: `acquire` is not called. A release that cannot be confirmed is `unknown`, never a clean wait.
+// identity and its evidence, keeps the acquired answer (`state.acquired`, BEFORE any release) and gives the hold up. ADR 0241 decision 7 keeps the held lower key when the same target and digest can be reused; here they cannot: a receipt's
+// target and content digest are immutable and the pair's Film and digest exist only after `acquire`, so the hold is RELEASED and the pair is reserved anew (lid then tmdb). That is a concrete exception with a gap in protection: between the
+// release and the re-reservation another source can reserve the key and run its own `acquire`; the commit stays safe (every assertion runs in SQL) but that duplicate upstream work is not prevented. The acquired pair is never acquired twice
+// by one call: a wait or a replan reuses it, and it is handed back (`pendingPair`/`pendingEvidence`) on every outcome and failure that did not commit. A release that readback cannot confirm is `unknown`, never a clean wait.
 // `acquire` is `async () => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (an authorized transport arrives with S4). No identity is invented.
 async function admitHeldFirst(env,input,state){
  const hasLid=input.lid!==undefined&&input.lid!==null,hasTmdb=input.tmdb!==undefined&&input.tmdb!==null;
  if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
  const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
- let key,target,revision,pairOf,holdOf;
+ let key,target,revision,holdOf;
  if(hasTmdb){
   const t=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
   if(typeof t!=='string'||!TMDB.test(t))throw failed('film_person_invalid');
   const plan0=await planUnifiedAdmission(env,{tmdb:t});
   if(NON_COMMIT.has(plan0.outcome))return result(plan0.outcome,{reason:plan0.reason??null,id:plan0.id??null});
-  // An owner that already holds the lid answers from D1 ONLY when the full pair is complete and clear (no avoidable upstream work, decision 7); a missing admission or claim needs a verified proof
+  // An owner that already holds the lid answers from D1 ONLY when the full pair is COMPLETE (claims, admission row, eligible proof, no veto): no avoidable upstream work (decision 7), but never present on claims alone
   if(plan0.heldLid){
    const full=await planUnifiedAdmission(env,{tmdb:t,lid:plan0.heldLid});
    if(full.outcome==='present')return result('present',{id:full.id,fromD1:true});
    if(NON_COMMIT.has(full.outcome))return result(full.outcome,{reason:full.reason??null,id:full.id??null});
   }
-  key=keyOfScheme('tmdb',t);target={kind:'film',id:plan0.id};revision=plan0.revision;pairOf={tmdb:t};
+  key=keyOfScheme('tmdb',t);target={kind:'film',id:plan0.id};revision=plan0.revision;
   holdOf=got=>{const p=got.pair;const named=typeof p?.tmdb==='number'?String(p.tmdb):p?.tmdb;return named===t?null:'acquired_proof_tmdb_mismatch';};
  }else{
   const l=input.lid;
   if(typeof l!=='string'||!LID.test(l))throw failed('film_person_invalid');
   const hold=await planLidHold(env,l);
   if(hold.result)return hold.result;
-  key=keyOfScheme('lid',l);target={kind:'film',id:hold.id};revision=hold.revision;pairOf={lid:l};
+  key=keyOfScheme('lid',l);target={kind:'film',id:hold.id};revision=hold.revision;
   holdOf=got=>got.pair?.lid===l?null:'acquired_proof_lid_mismatch';
  }
  const digest=await digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,phase:'hold',key,target:target.id});
  let outcome=null;
  const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
   target,expectedRevision:revision,digest,
-  run:async ctx=>{
-   let got;
-   try{got=await input.acquire();}
-   catch(error){await releaseReceipt(env,{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()});throw error;}
-   // the hold ends here whatever the answer; an unconfirmed release is never proceeded past
-   const freed=await releaseReceipt(env,{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()});
+  run:async()=>{
+   // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired
+   const got=await input.acquire();
    if(!got||got.ok!==true)outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});
    else{
-    // the acquired answer must name what was asked: a contradictory proof field is refused, never replaced
+    // the acquired answer must name what was asked: a contradictory proof field is refused, never replaced. A valid answer is RETAINED before the release is attempted
     const mismatch=holdOf(got);
     if(mismatch)outcome=result('refused',{reason:mismatch});
     else state.acquired={pair:got.pair,evidence:got.evidence??input.evidence??null};
    }
-   if(!freed){outcome=result('unknown',{reason:'release_uncertain'});}
-   return {released:true};
+   return RELEASE;
   },
  })});
+ // the hold ends here whatever the answer; a release that readback did not confirm is never proceeded past, and the retained pair is handed back by the caller
+ if(ran.status==='reserved'&&!releasedOk(ran.outcome)&&(outcome||state.acquired))return result('unknown',{reason:'release_uncertain'});
  if(outcome)return outcome;
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
@@ -506,16 +503,19 @@ async function planLidHold(env,lid){
 
 // The coordinator entry. input: EITHER {pair, evidence} (both identities verified, with the page check's evidence: a caller's reusable envelope, or an upgrade), OR {tmdb, acquire} (TMDB-first), OR {lid, acquire} (LID-first). `now`, `policy` as for the receipts.
 // -> {outcome:'admitted'|'attached'|'present'|'conflict'|'refused'|'wait'|'redirect'|'source_unavailable'|'deferred'|'unknown'|'failed'|'history_exhausted', terminal, ...}. A per-Film refusal is an outcome; the
-// marker, the fence and the database are thrown (SYSTEMIC) and stop a pass. A lost race re-reads and re-plans in a NEW reservation, at most ROUNDS times, WITHOUT acquiring again. Any outcome that did not commit hands the acquired
-// pair back as `pendingPair` and its evidence as `pendingEvidence`, the caller-owned envelope to resubmit as {pair, evidence}: nothing is queued here.
+// marker, the fence and the database are thrown (SYSTEMIC) and stop a pass. A lost race re-reads and re-plans in a NEW reservation, at most ROUNDS times, WITHOUT acquiring again. Any outcome (and any thrown failure) that did not
+// commit hands the acquired pair back as `pendingPair` and its evidence as `pendingEvidence`, the caller-owned envelope to resubmit as {pair, evidence}: nothing is queued here. `present` means COMPLETE (claims, admission row,
+// an eligible proof and this check's evidence recorded); an owned Film with the claims but no such proof is an evidence-only attach.
 export async function admitUnified(env,input={}){
  const authority=await readAdmissionAuthority(env);
  if(admissionRoute(authority)!=='d1')throw admissionClosedError(authority.mode);
  const state={authority,acquired:null};
  let last=null;
+ const envelope=()=>state.acquired||(input.pair?{pair:input.pair,evidence:input.evidence??null}:null);
  const handoff=value=>{
-  const envelope=state.acquired||(input.pair?{pair:input.pair,evidence:input.evidence??null}:null);
-  return envelope&&value.outcome!=='admitted'&&value.outcome!=='attached'?{...value,pendingPair:envelope.pair,pendingEvidence:envelope.evidence}:value;
+  const kept=envelope();
+  // nothing is owed after a commit or a COMPLETE relation (`present`): the envelope is handed back only when the work did not finish
+  return kept&&value.outcome!=='admitted'&&value.outcome!=='attached'&&value.outcome!=='present'?{...value,pendingPair:kept.pair,pendingEvidence:kept.evidence}:value;
  };
  for(let round=0;round<ROUNDS;round++){
   const work=state.acquired?{...input,pair:state.acquired.pair,evidence:state.acquired.evidence}:input;
@@ -525,13 +525,13 @@ export async function admitUnified(env,input={}){
    if(error?.code==='film_person_precondition'||error?.code==='film_person_revision_conflict'){
     // a moved admission marker or generation is systemic: the attempt's pin is never refreshed under it
     const now=await readAdmissionAuthority(env);
-    if(now.mode!==state.authority.mode||now.generation!==state.authority.generation)throw failed('film_person_generation_moved');
+    if(now.mode!==state.authority.mode||now.generation!==state.authority.generation)throw withPending(failed('film_person_generation_moved'),envelope());
     last=result('deferred',{reason:error.code});continue;
    }
    if(error?.code==='admission_not_verified')return handoff(result('refused',{reason:error.reason??'not_verified'}));
    if(error?.code==='identity_collision')return handoff(result('conflict',{reason:'identity_collision'}));
    if(error?.code==='film_person_redirect')return handoff(result('redirect',{}));
-   throw error;
+   throw withPending(error,envelope());
   }
   // a Film or revision that moved between the plan and the reservation is re-read and re-planned in a NEW reservation
   if(last.outcome==='deferred'&&(last.reason==='target_moved'||last.reason==='revision_moved'))continue;
@@ -539,18 +539,24 @@ export async function admitUnified(env,input={}){
  }
  return handoff(last||result('deferred',{reason:'contended'}));
 }
+// A thrown failure keeps the caller's envelope: the acquired pair of the current failed item is not lost with the exception.
+function withPending(error,kept){
+ if(error&&typeof error==='object'&&kept){error.pendingPair=kept.pair;error.pendingEvidence=kept.evidence;}
+ return error;
+}
 
-// A bounded pass over independent items (at most BATCH_ITEM_CAP): one Film's typed refusal never blocks the others (ADR 0228, AIR-711); a systemic failure (the marker, the fence, the database) stops the pass and is
-// reported, with every later item untouched. -> {results:[{index, ...outcome}], stopped:null|{index, code}}
+// A pass over independent items, in order: one Film's typed refusal never blocks the others (ADR 0228, AIR-711); a systemic failure (the marker, the fence, the database) stops the pass and is reported with the current item's
+// retained pair, every later item untouched. There is no fixed item count: the number of items per call belongs to the caller's own execution budget (a demonstrated platform limit is a product decision for the adopting slice),
+// not to this helper. -> {results:[{index, ...outcome}], stopped:null|{index, code, pendingPair?, pendingEvidence?}}
 export async function admitUnifiedEach(env,items,options={}){
- if(!Array.isArray(items)||items.length>BATCH_ITEM_CAP)throw failed('film_person_bounded');
+ if(!Array.isArray(items))throw failed('film_person_invalid');
  const results=[];
  for(let index=0;index<items.length;index++){
   try{results.push({index,...await admitUnified(env,{...options,...items[index]})});}
   catch(error){
    const code=String(error?.code||'unclassified');
-   if(SYSTEMIC.has(code))return {results,stopped:{index,code}};
-   results.push({index,...result('failed',{errorClass:code})});
+   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})}};
+   results.push({index,...result('failed',{errorClass:code}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})});
   }
  }
  return {results,stopped:null};

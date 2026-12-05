@@ -362,7 +362,7 @@ for(const mode of ['r2','closed']){
   const f=fresh();setup(f);
   const marks=await reserve(f,forged);
   const before=snapshot(f.file);
-  await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:forged,proof,at:T,requestId:'forged-tmdb',marks,evidence,boundDeadline:true}),error=>{assert.ok(['film_person_precondition','film_person_revision_conflict','identity_collision','film_person_reference'].includes(error.code),name+': '+error.code);return true;},name);
+  await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:forged,proof,at:T,requestId:'forged-tmdb',marks,evidence}),error=>{assert.ok(['film_person_precondition','film_person_revision_conflict','identity_collision','film_person_reference'].includes(error.code),name+': '+error.code);return true;},name);
   unchanged(f,before,name+': the batch failed whole');
  }
  // an owned attempt that is no longer this request's pending attempt fails the batch (one of the two receipts abandoned)
@@ -370,7 +370,7 @@ for(const mode of ['r2','closed']){
   const f=fresh();const marks=await reserve(f,plan());
   sqlite(f.file,"UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,updated_at='"+STAMP+"',settled_at='"+STAMP+"' WHERE request_id='"+dead+"'");
   const before=snapshot(f.file);
-  await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:plan(),proof,at:T,requestId:'forged-tmdb',marks,evidence,boundDeadline:true}),code('film_person_precondition'),dead);
+  await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:plan(),proof,at:T,requestId:'forged-tmdb',marks,evidence}),code('film_person_precondition'),dead);
   unchanged(f,before,dead+' abandoned: nothing landed');
  }
  // an attempt past its window fails against the DATABASE clock
@@ -384,22 +384,22 @@ for(const mode of ['r2','closed']){
  {
   const f=fresh();const marks=[{requestId:'nobody',attempt:1,now:T,operationKey:'admission:lid:Ab1'},{requestId:'nobody2',attempt:1,now:T,operationKey:'admission:tmdb:603'}];
   const before=snapshot(f.file);
-  await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:plan(),proof,at:T,requestId:'nobody',marks,evidence,boundDeadline:true}),code('film_person_precondition'));
+  await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:plan(),proof,at:T,requestId:'nobody',marks,evidence}),code('film_person_precondition'));
   unchanged(f,before,'an unowned attempt cannot land');
  }
  // control: the same forged plan against clean state commits, so every refusal above came from its own assertion
  {
   const f=fresh();const marks=await reserve(f,plan());
-  const out=await commitUnifiedAdmission(f.env,{plan:plan(),proof,at:T,requestId:'forged-tmdb',marks,evidence,boundDeadline:true});
+  const out=await commitUnifiedAdmission(f.env,{plan:plan(),proof,at:T,requestId:'forged-tmdb',marks,evidence});
   assert.deepEqual([out.id,out.minted,out.revision],[FID,true,1]);
   assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='applied'")[0].n,2,'both owned receipts applied by the one batch');
  }
  // the write boundary does not trust a caller-built commit: wrong marks, a plan that is not this proof's, evidence of another pair (review AIR-807 P1-2): film_person_invalid before the database, or a failed SQL assertion
  {
-  const boundary=async(name,{forgedPlan=plan(),forgedProof=proof,forgedEvidence=evidence,tweak=marks=>marks,reserved={},expect})=>{
+  const boundary=async(name,{forgedPlan=plan(),forgedProof=proof,forgedEvidence=evidence,tweak=marks=>marks,reserved={},requestId='forged-tmdb',expect})=>{
    const f=fresh();const marks=tweak(await reserve(f,reserved.plan||plan(),reserved));
    const before=snapshot(f.file);
-   await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:forgedPlan,proof:forgedProof,at:T,requestId:'forged-tmdb',marks,evidence:forgedEvidence,boundDeadline:true}),error=>{assert.equal(error.code,expect,name+' '+String(error?.stack||error));return true;});
+   await assert.rejects(()=>commitUnifiedAdmission(f.env,{plan:forgedPlan,proof:forgedProof,at:T,requestId,marks,evidence:forgedEvidence}),error=>{assert.equal(error.code,expect,name+' '+String(error?.stack||error));return true;});
    unchanged(f,before,name+': nothing landed');
   };
   await boundary('one mark only',{tweak:marks=>[marks[0]],expect:'film_person_invalid'});
@@ -414,6 +414,11 @@ for(const mode of ['r2','closed']){
   await boundary('no evidence',{forgedEvidence:null,expect:'film_person_invalid'});
   await boundary('receipts sealed under another digest',{reserved:{digest:sha('c')},expect:'film_person_precondition'});
   await boundary('receipts of another target',{reserved:{plan:plan({id:'film:other'})},expect:'film_person_precondition'});
+  // a malformed proof whose receipts were sealed with the MATCHING digest still cannot land: the whole proof is validated at the boundary (review AIR-807 P1-B)
+  for(const [name,bad] of [['an inferred proof kind',{...proof,kind:'inferred_import'}],['another source code',{...proof,sourceCode:'Other'}],['a proof with no digest shape',{...proof,proofDigest:'abc'}]]){
+   await boundary(name+' with matching receipt digests',{forgedProof:bad,reserved:{digest:await unifiedDigest({plan:plan(),proof:bad})},expect:'film_person_invalid'});
+  }
+  await boundary('a batch request id that is not an owned mark',{requestId:'some-free-string',expect:'film_person_invalid'});
   await boundary('receipts planned at another revision',{reserved:{plan:plan({revision:2})},expect:'film_person_precondition'});
  }
  // a plan that is not a mint or attach never reaches the database
@@ -433,7 +438,13 @@ for(const mode of ['r2','closed']){
  const stopped=await admitUnifiedEach(g.env,items,{now});
  assert.deepEqual([stopped.results.length,stopped.stopped?.index,stopped.stopped?.code],[0,0,'letterboxd_admission_closed']);
  unchanged(g,before,'the systemic stop wrote nothing');
- await assert.rejects(()=>admitUnifiedEach(fresh().env,new Array(11).fill({pair:pairOf()}),{now}),code('film_person_bounded'));
+ // no fixed item count: eleven items are all processed, in order (the first admits, the rest are the complete owner)
+ {
+  const many=fresh();
+  const eleven=await Promise.all(new Array(11).fill(0).map(()=>withEvidence({pair:pairOf()})));
+  const all=await admitUnifiedEach(many.env,eleven,{now});
+  assert.deepEqual([all.stopped,all.results.length,all.results[0].outcome,all.results[10].outcome],[null,11,'admitted','present'],'there is no hard item cap: '+JSON.stringify(all.results.map(item=>item.outcome)));
+ }
  // resolveOwners is read-only
  const h=fresh();seedFilm(h.file,'film:x',[['tmdb','603']]);const beforeH=snapshot(h.file);
  const owners=await resolveOwners(h.env,{tmdb:'603',lid:'Ab1'});
@@ -544,6 +555,73 @@ for(const mode of ['r2','closed']){
   g.env.DB=d1Standin(g.file,{onBatch:async statements=>{if(!late&&commitStatement(statements)){late=true;seedFilm(g.file,FID,[['tmdb','603']],{identity:'tmdb:603'});sqlite(g.file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','"+FID+"',1,'"+STAMP+"')");}}});
   const replanned=await go(g.env,{tmdb:'603',now,acquire:async()=>{count++;return {ok:true,pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'x',year:1999}};}});
   assert.deepEqual([late,replanned.outcome,count],[true,'attached',1],'the replan did not acquire again: '+JSON.stringify(replanned));
+ }
+ // (P1-A) "present" is a COMPLETE relation: claims, admission row AND an eligible proof in the ledger, and a fresh check's exact proposition recorded
+ {
+  const seedComplete=f=>{seedFilm(f.file,'film:o',[['tmdb','603'],['letterboxd','Ab1']],{identity:'tmdb:603'});sqlite(f.file,"INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('film:o','603','Ab1','"+sha('e')+"','x',1999,'d1','tmdb_603','"+STAMP+"','q','"+STAMP+"')");};
+  // both claims and the admission row but zero proof: an evidence-only attach, never present
+  const f=fresh();seedComplete(f);
+  const plan0=await planUnifiedAdmission(f.env,{tmdb:'603',lid:'Ab1'});
+  assert.deepEqual([plan0.outcome,plan0.proved,plan0.add],['attach',false,[]],'claims plus admission row without any proof are not complete: '+JSON.stringify(plan0));
+  const out=await go(f.env,{pair:pairOf(),now});
+  assert.deepEqual([out.outcome,out.id,out.added],['attached','film:o',[]],JSON.stringify(out));
+  assert.equal(rows(f.file,'SELECT COUNT(*) AS n FROM film_identity_evidence')[0].n,1,'the evidence the check owed is recorded by the same fenced batch');
+  assert.equal(revision(f.file,'film:o'),1);
+  // now complete: a replay is present with nothing owed and writes nothing
+  const before=snapshot(f.file);
+  const replay=await go(f.env,{pair:pairOf(),now});
+  assert.deepEqual([replay.outcome,replay.evidenceOwed,replay.pendingEvidence],['present',undefined,undefined],'an already recorded check has no owed work: '+JSON.stringify(replay));
+  unchanged(f,before,'already-recorded replay writes nothing');
+  // a fresh check with ANOTHER valid root on the complete owner records its own row; it is not "present" and not dropped
+  const second=await go(f.env,{pair:pairOf({digest:sha('f')}),now});
+  assert.deepEqual([second.outcome,second.added],['attached',[]],JSON.stringify(second));
+  assert.equal(rows(f.file,'SELECT COUNT(*) AS n FROM film_identity_evidence')[0].n,2);
+  // (the ledger is append-only in production; the test removes the trigger of ITS OWN copy to simulate a proof that is absent or withdrawn)
+  // a missing proof does not silently settle: with the proof gone the owner is incomplete again, with or without a retained check
+  sqlite(f.file,'DROP TRIGGER IF EXISTS film_identity_evidence_no_delete;DELETE FROM film_identity_evidence');
+  assert.equal((await planUnifiedAdmission(f.env,{tmdb:'603',lid:'Ab1'})).outcome,'attach');
+  let asked=0;
+  const noProof=await go(f.env,{tmdb:'603',now,acquire:async()=>{asked++;return {ok:true,pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'x',year:1999}};}});
+  assert.deepEqual([noProof.outcome,asked],['attached',1],'TMDB-first from D1 with claims and no proof acquires and records: '+JSON.stringify(noProof));
+  // LID-first, same
+  const g=fresh();seedComplete(g);let asked2=0;
+  const lidFirst=await go(g.env,{lid:'Ab1',now,acquire:async()=>{asked2++;return {ok:true,pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'x',year:1999}};}});
+  assert.deepEqual([lidFirst.outcome,asked2],['attached',1],JSON.stringify(lidFirst));
+  // both key-settled shortcuts: an applied receipt of a key never settles an owner whose proof was deleted
+  const h=fresh();assert.equal((await go(h.env,{pair:pairOf(),now})).outcome,'admitted');
+  sqlite(h.file,'DROP TRIGGER IF EXISTS film_identity_evidence_no_delete;DELETE FROM film_identity_evidence');
+  const again=await go(h.env,{pair:pairOf(),now});
+  assert.deepEqual([again.outcome,again.added],['attached',[]],'applied receipts of both keys did not settle the pair without its proof: '+JSON.stringify(again));
+ }
+ // (P1-C) a release that fails or whose reply is lost after a successful acquire keeps the pair; a real expiry and the retry acquire once
+ {
+  const f=fresh();let breakRelease=true;
+  const real=f.db.batch.bind(f.db);
+  f.db.batch=async statements=>{if(breakRelease&&statements.some(item=>/state='abandoned'/.test(item.text||item.sql||String(item)))&&statements.some(item=>JSON.stringify(item.params||item.args||item).includes('admission_released'))){breakRelease=false;throw new Error('release reply lost');}return real(statements);};
+  let asked=0;
+  const first=await go(f.env,{lid:'Ab1',now,acquire:async()=>{asked++;return {ok:true,pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'The Matrix',year:1999}};}});
+  assert.deepEqual([first.outcome,first.reason,first.terminal],['unknown','release_uncertain',false],JSON.stringify(first));
+  assert.equal(first.pendingPair.tmdb,'603','the acquired pair survives the failed release');
+  assert.equal(typeof first.pendingEvidence.evidenceKey,'string');
+  assert.deepEqual(films(f.file),[],'nothing was committed');
+  assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='pending'")[0].n,1,'the unconfirmed hold is still pending (its window decides)');
+  // after the hold's real expiry the retry (same envelope, no acquire) supersedes it and commits
+  const later=()=>new Date(Date.now()+10*60*1000).toISOString();
+  const retried=await admitUnified(f.env,{pair:first.pendingPair,evidence:first.pendingEvidence,now:later});
+  assert.deepEqual([retried.outcome,asked],['admitted',1],'retry after expiry reuses the pair: '+JSON.stringify(retried));
+  // the release goes through the receipt protocol: confirmed by readback as an ABANDONED row of the intentional class
+  const g=fresh();
+  await go(g.env,{tmdb:'603',now,acquire:async()=>({ok:false,reason:'timeout'})});
+  assert.deepEqual(receipts(g.file).map(row=>[row.state,row.error_class]),[['abandoned','admission_released']],'an explicit release is abandoned and confirmed, not an atomic_mark_missing');
+ }
+ // (P1-C) a systemic failure keeps the current item's envelope
+ {
+  const f=fresh();const real=f.db.batch.bind(f.db);
+  f.db.batch=async()=>{throw new Error('database unavailable');};
+  const items=await Promise.all([{pair:pairOf()}].map(withEvidence));
+  const out=await admitUnifiedEach(f.env,items,{now});
+  assert.deepEqual([out.stopped.index,out.stopped.code,out.stopped.pendingPair?.lid],[0,'film_person_unavailable','Ab1'],JSON.stringify(out.stopped));
+  void real;
  }
  // (P1-4) a release that cannot be confirmed (a competitor already superseded the hold) is never a clean wait and never proceeds to the commit
  {

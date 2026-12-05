@@ -225,6 +225,24 @@ export function evidencePropositionCondition(plan){
   params:[plan.evidenceKey,r.subjectKind,r.subjectValue,r.relation,r.objectKind,r.objectValue,r.polarity,r.route,r.method,r.sourceRoot]};
 }
 
+// AIR-807: the two completion probes of ONE proposition `same_work(letterboxd_lid, tmdb_movie)`, owned by the ledger so no other module names its table (ADR 0213 decision 8). They are not a generic reader: each answers one boolean for the
+// unified admission's completion check. `evidencePropositionRecorded` is true when the EXACT proposition of a planned row (key, polarity, route, method, root) is stored. `pairHasEligibleProof` is true when an in-force positive proof
+// stands for the pair: a live `asserts` row with a root by `page_check` or `owner_statement`, not superseded and not withdrawn by a scoped refutation. The AIR-624 veto stays the only judge of refusal; absence of a veto is never proof.
+export async function evidencePropositionRecorded(env,plan){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const condition=evidencePropositionCondition(plan);
+ try{return !!await one(db,'SELECT 1 AS hit WHERE '+condition.sql,condition.params);}
+ catch(error){throw failed('film_person_unavailable',error);}
+}
+export async function pairHasEligibleProof(env,{lid,tmdb}={}){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ try{
+  return !!await one(db,"SELECT 1 AS hit FROM film_identity_evidence e WHERE e.relation='same_work' AND e.subject_kind='letterboxd_lid' AND e.subject_value=? AND e.object_kind='tmdb_movie' AND e.object_value=? AND e.polarity='asserts' AND e.origin='live' AND e.source_root IS NOT NULL AND e.method IN ('page_check','owner_statement') AND NOT EXISTS (SELECT 1 FROM film_identity_evidence s WHERE s.supersedes_key=e.evidence_key) AND NOT EXISTS (SELECT 1 FROM film_identity_evidence w WHERE w.polarity='refutes' AND w.scope_evidence_key=e.evidence_key) LIMIT 1",[String(lid),String(tmdb)]);
+ }catch(error){throw failed('film_person_unavailable',error);}
+}
+
 // `absent` (schema below 41 and no table: the legitimate pre-migration state), `ready`, or `film_person_unavailable` thrown for anything else (an unreadable database,
 // a version at or above 41 without the table): the writer fails closed and never treats a damaged schema as "no ledger".
 export async function identityEvidenceStatus(env){
