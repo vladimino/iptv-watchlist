@@ -208,19 +208,33 @@ export async function planReconciliation(input = {}, {membership = null, waterma
     for (const recordId of recordIds) { const human = full.humanOf[recordId]; if (!groups.has(human)) groups.set(human, []); groups.get(human).push(recordId); }
     if (groups.size < 2) continue;
     const parts = [...groups.entries()].map(([humanId, ids]) => ({humanId, recordIds: sorted(ids)}));
-    // The part that keeps the Person: the one holding the record whose id is the Person's own id, else the largest, then the smallest first record. The others leave, at most SPLIT_GROUP_CAP of them per command.
-    const keep = parts.find(part => part.recordIds.includes(personId)) ?? [...parts].sort((a, b) => b.recordIds.length - a.recordIds.length || text(a.recordIds[0], b.recordIds[0]))[0];
-    const leaving = parts.filter(part => part !== keep).sort((a, b) => text(a.recordIds[0], b.recordIds[0]));
-    const batch = leaving.slice(0, WRITER_BOUNDS.splitGroups);
-    const separate = sorted(batch.flatMap(part => part.recordIds));
-    const proof = proveSplit(view, personId, separate);
+    // The part that keeps the Person: the one holding the Person's own record, else the largest, then the smallest first record. The others leave, at most SPLIT_GROUP_CAP of them per command.
+    // The command is judged by what the WRITER would do with it (its pure `planSplit` has no owner decisions): the groups it would produce must be EXACTLY the intended parts, or the command would undo an
+    // association the full model keeps (an owner `same`). Other kept parts are tried in turn (the owner-joined part may stay where it is); if none is exact the unit is not ready.
+    const preferred = parts.find(part => part.recordIds.includes(personId)) ?? [...parts].sort((a, b) => b.recordIds.length - a.recordIds.length || text(a.recordIds[0], b.recordIds[0]))[0];
+    const attempts = [preferred, ...parts.filter(part => part !== preferred).sort((a, b) => text(a.recordIds[0], b.recordIds[0]))];
+    let chosen = null;
+    for (const keep of attempts) {
+      const leaving = parts.filter(part => part !== keep).sort((a, b) => text(a.recordIds[0], b.recordIds[0]));
+      const batch = leaving.slice(0, WRITER_BOUNDS.splitGroups);
+      const separate = sorted(batch.flatMap(part => part.recordIds));
+      const proof = proveSplit(view, personId, separate);
+      const intended = batch.map(part => part.recordIds.join('\n')).sort(text);
+      const writer = proof.ok ? proof.groups.map(group => group.join('\n')).sort(text) : null;
+      const exact = Boolean(writer) && stableJson(writer) === stableJson(intended);
+      const candidate = {keep, leaving, batch, separate, proof, exact};
+      if (!chosen || (exact && !chosen.exact)) chosen = candidate;
+      if (exact) break;
+    }
+    const {keep, leaving, batch, separate, proof, exact} = chosen;
+    const ownerJoined = Boolean(proof.ok) && !exact && ownerSame.length > 0;
     const fingerprint = (await evidenceDigest({kind: 'split', personId, separate})).slice(0, 24);
     splitting.set(personId, 'recon:split:' + fingerprint);
     unitsOf.split.push({
       unitId: 'recon:split:' + fingerprint, splitId: 'recon:split:' + fingerprint, kind: 'split', personId,
       keepRecordIds: keep.recordIds, separate, parts: parts.map(part => part.recordIds), remainingAfter: leaving.length - batch.length,
       recordIds: sorted(recordIds), bounds: {groups: batch.length, records: recordIds.length},
-      status: proof.ok ? 'ready' : proof.reason === 'bounded' ? 'continuation_required' : 'unproven', exceeds: proof.exceeds ?? [], ...(proof.why ? {reason: proof.why} : {})
+      status: proof.ok ? (exact ? 'ready' : ownerJoined ? 'pending_owner_same' : 'unproven') : proof.reason === 'bounded' ? 'continuation_required' : 'unproven', exceeds: proof.exceeds ?? [], ...(proof.ok && !exact ? {reason: 'writer_partition_differs'} : proof.why ? {reason: proof.why} : {})
     });
   }
 
@@ -285,7 +299,7 @@ export async function planReconciliation(input = {}, {membership = null, waterma
   const totals = {
     records: norm.persons.length, humans: proven.humans.length, ready: ready.length,
     applied: settled.length + pending.filter(item => item.status === 'applied').length,
-    pendingOwnerSame: pending.filter(item => item.status === 'pending_owner_same').length,
+    pendingOwnerSame: pending.filter(item => item.status === 'pending_owner_same').length + units.filter(unit => unit.kind === 'split' && unit.status === 'pending_owner_same').length,
     continuationRequired: count('continuation_required'), blockedBySplit: count('blocked_by_split'), unproven: count('unproven'),
     merges: units.filter(unit => unit.kind === 'merge').length, splits: units.filter(unit => unit.kind === 'split').length,
     candidates: proven.candidates.length, issues: proven.issues.length

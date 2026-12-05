@@ -394,33 +394,33 @@ const changed = [LD('b-actor'), TA(720), TA(721)];
 const delta = await R.planDelta(done, input2, {membership: membership2, changedRecordIds: changed});
 const fullLater = await R.planReconciliation(input2, {membership: membership2});
 assert.deepEqual(delta.units.map(unit => unit.unitId), fullLater.units.map(unit => unit.unitId), 'the delta is exactly what the full plan still needs');
-// The Person of b-actor/700 now holds records of two humans of the FULL model, but the writer judges a split by what it can READ: the neighbour 720 shares the imdb key with b-actor and 700 is not in the
-// separated set, so the writer sees b-actor joined to a neighbour and refuses. The planner mirrors that read: the split is `unproven`, never `ready`, and the join waits behind it.
-assert.deepEqual(delta.units.map(unit => [unit.kind, unit.status]), [['split', 'unproven'], ['merge', 'blocked_by_split']], 'corrections first; the join waits for its split');
-assert.deepEqual(plain(delta.units[0].parts), [[LA('b-actor')], [TA(700)]], 'native-closed parts');
-assert.equal(delta.units[0].reason, 'neighbor_joined');
+// The Person of b-actor/700 now holds records of two humans of the FULL model. The writer judges a split by what it can READ: separating b-actor would leave it joined to the neighbour 720 (shared imdb key), which
+// the writer refuses; separating 700 instead (two distinct native TMDB ids never join) is exact and accepted, so the planner keeps b-actor and moves 700. The join of the new record waits behind it.
+assert.deepEqual(delta.units.map(unit => [unit.kind, unit.status]), [['split', 'ready'], ['merge', 'blocked_by_split']], 'corrections first; the join waits for its split');
+assert.deepEqual(plain(delta.units[0].separate), [TA(700)], 'the planner chose the part the writer can prove');
 assert.deepEqual(delta.units[1].after, [delta.units[0].unitId]);
 assert.ok(delta.closure.records < input2.persons.length, 'bounded by the closure, not by the whole set');
 assert.ok(!delta.units.some(unit => unit.recordIds.includes(TA(721))), 'the wrong bridge asserts 500 on a record whose native id is 721: refused, a computed candidate, never a join');
 assert.ok(delta.candidates.some(item => item.reason === 'conflicting_keys' && item.keys?.includes('tmdb_person:500')));
 assert.ok(delta.candidates.some(item => item.reason === 'conflicting_keys' && item.keys?.includes('imdb_nm:nm0000999')));
-assert.equal(delta.totals.ready, 0);
-assert.equal(delta.totals.unproven, 1);
+assert.equal(delta.totals.ready, 1);
 assert.equal(delta.scope, 'closure');
 assert.equal('complete' in delta, false, 'a delta never claims completion');
-assert.deepEqual(R.nextBatch(delta), [], 'an unproven correction is never offered as work');
-// The REAL writer agrees with the planner: forced, the split is refused and nothing moves.
+assert.equal(R.nextBatch(delta).length, 1, 'a pass offers the correction only');
+// The REAL writer agrees: the forced alternative (separating b-actor) is refused and nothing moves; the planned command commits.
 const before = JSON.stringify(readMembership(file));
-const refusal = await code(applyUnit(file, {...delta.units[0], status: 'ready'}));
-assert.ok(refusal, 'the writer refuses what the planner called unproven: ' + refusal);
+const refusal = await code(Members.splitPerson(envOf(file), R.splitInput({...delta.units[0], separate: [LA('b-actor')]}, {revision: rev(file, delta.units[0].personId), at: AT})));
+assert.ok(refusal, 'the writer refuses the split the planner did not choose: ' + refusal);
 assert.equal(JSON.stringify(readMembership(file)), before, 'a refused command changed nothing');
-// The owner rejects the two wrong rows (per row: no native claim is touched). The union of b-actor and 700 is supported again; the join of the new director record continues from the current Persons.
+await applyUnit(file, delta.units[0]);
+assert.notEqual(readMembership(file)[TA(700)], readMembership(file)[LA('b-actor')]);
+// The owner rejects the two wrong rows; the union of b-actor and 700 is supported again and the next delta joins the Persons from their current state (not redone).
 await Members.rejectKeyRow(envOf(file), {scheme: 'tmdb_person', value: '500', recordId: TA(721), source: 'owner', observedAt: AT, expectedRevisions: {[TA(721)]: rev(file, TA(721))}, at: AT});
 await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: 'nm0000999', recordId: TA(720), source: 'owner', observedAt: AT, expectedRevisions: {[TA(720)]: rev(file, TA(720))}, at: AT});
-const stage2 = await R.planDelta(delta, readInput(file), {membership: readMembership(file), changedRecordIds: changed, revisions: undefined});
+const stage2 = await R.planDelta(delta, readInput(file), {membership: readMembership(file), changedRecordIds: changed});
 assert.deepEqual(stage2.units.map(unit => [unit.kind, unit.status]), [['merge', 'ready']], 'after the rejection the join is executable');
 assert.deepEqual(plain(stage2.units[0].recordIds), [LA('b-actor'), LD('b-actor'), TA(700)].sort());
-assert.equal(stage2.units[0].personIds.length, 2, 'a partially merged human continues from its current Persons, it is not redone');
+assert.equal(stage2.units[0].personIds.length, 3, 'three Persons: nothing is redone, every holder is listed');
 await applyUnit(file, stage2.units[0]);
 const after2 = await R.validateReconciliation(readInput(file), readMembership(file), {storedClaims: storedClaims(file)});
 assert.deepEqual(after2.checks.filter(check => !check.ok), [], JSON.stringify(after2.checks.filter(check => !check.ok)));
@@ -519,6 +519,46 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
   assert.equal(new Set(ids.map(id => m2[id])).size, 4, 'four parts, four Persons');
   const v = await R.validateReconciliation(readInput(f), m2, {storedClaims: storedClaims(f)});
   assert.equal(v.ok, true, JSON.stringify(v.checks.filter(check => !check.ok)));
+}
+
+// ---- 9b'. P1.2: a split command is judged by the groups the WRITER would produce; an owner-joined association is never undone ----
+{
+  // pure: one Person holds A, L and K; the owner joined L+K; no bridge rows. The writer (no owner decisions) would split [L,K] into two groups, so the planner keeps [L,K] and separates A.
+  const A = TA(5000), L = LA('ow-l'), K = RL('ow-k');
+  const input = world([A, L, K], [], {decisions: [{personIds: [L, K], verdict: 'same', at: AT, basis: 'owner_review'}]});
+  const membership = {[A]: A, [L]: A, [K]: A};
+  const plan = await R.planReconciliation(input, {membership});
+  const split = plan.units.find(unit => unit.kind === 'split');
+  assert.ok(split && split.status === 'ready', JSON.stringify(plan.units));
+  assert.deepEqual(plain(split.separate), [A], 'the owner-joined part stays together; the other part leaves');
+  assert.deepEqual(plain(split.keepRecordIds), [K, L].sort());
+  // no exact command exists: owner joins L+K and M+N inside one Person with A: any single command would undo one of them
+  const [M, N] = [TA(5001), RL('ow-n')];
+  const stuck = await R.planReconciliation(world([A, L, K, M, N], [], {decisions: [{personIds: [L, K], verdict: 'same', at: AT, basis: 'owner_review'}, {personIds: [M, N], verdict: 'same', at: AT, basis: 'owner_review'}]}), {membership: {[A]: A, [L]: A, [K]: A, [M]: A, [N]: A}});
+  const hard = stuck.units.find(unit => unit.kind === 'split');
+  assert.notEqual(hard.status, 'ready', 'a command that would undo a valid owner decision is never ready');
+  assert.equal(hard.status, 'pending_owner_same');
+  assert.equal(hard.reason, 'writer_partition_differs');
+  assert.deepEqual(R.nextBatch(stuck), []);
+  assert.equal(stuck.complete, false);
+  // real writer: the planned command commits; L and K stay one association
+  const f = copyOf(chain);
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${[A, L, K].map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  for (const id of [A, L, K]) await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q5000', obtained: 'bridge'}]});
+  const join = (await R.planReconciliation(readInput(f), {membership: readMembership(f)})).units.find(unit => unit.kind === 'merge');
+  await applyUnit(f, join);
+  for (const id of [L, K]) await Members.rejectKeyRow(envOf(f), {scheme: 'wikidata', value: 'Q5000', recordId: id, source: 'owner', observedAt: AT, expectedRevisions: {[readMembership(f)[id]]: rev(f, readMembership(f)[id])}, at: AT});
+  const live = {...readInput(f), decisions: [{personIds: [L, K], verdict: 'same', at: AT, basis: 'owner_review'}]};
+  const real = await R.planReconciliation(live, {membership: readMembership(f)});
+  const command = real.units.find(unit => unit.kind === 'split');
+  assert.ok(command && command.status === 'ready', JSON.stringify(real.units));
+  assert.equal((await applyUnit(f, command)).already, false, 'the writer commits the exact command');
+  const after = readMembership(f);
+  assert.equal(after[L], after[K], 'the owner association L+K survives the correction');
+  assert.notEqual(after[A], after[L]);
 }
 
 // ---- 9c. cursor, stale plan, claims parity, compareFacts (pure) ----
