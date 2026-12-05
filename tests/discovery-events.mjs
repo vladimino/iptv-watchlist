@@ -24,7 +24,7 @@ const binding={
 };
 const env={BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0,LETTERBOXD_USERNAME:'tester',DISCOVERY_WORKFLOW:binding};
 const warnings=[];
-// ADR 0239: the clock of an episode start (and of its fence move) is one steerable function; a scheduled firing of the harness (`cron(n)`) moves it to that hour, so a chunk or an
+// ADR 0239: the clock of an episode start is one steerable function; a scheduled firing of the harness (`cron(n)`) moves it to that hour, so a chunk or an
 // admission after the firing is stamped in the same simulated hour, as in production. Leases and gates keep real time.
 let clockOverride=null;
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,setTimeout,console:{log(){},error(){},warn(line){try{warnings.push(JSON.parse(line));}catch{warnings.push({unparsed:true});}}},ASSETS:{},fetch:async()=>new Response('unexpected',{status:599})});
@@ -1404,8 +1404,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
   context.DiscoveryAuthority.writeWorkflow=realWrite;
   assert.equal((await closed(stoppedOf(GENERATION),5)).reason,'idle_unchanged','the next firing handles it');assert.equal(workflowRecord().report.lastClosedHour,stampOf(5));assert.equal(reports().length,1);
  }
- // the replay hole: a quiet hour H whose write never committed, work that commits after H, then a delayed or duplicate firing of H before H+1. The checkpoint swap that opened the episode
- // moved the committed fence to its own hour, so the delayed H is `already_closed` and the open deltas stay for the next report. (Before this change every hour was published, so H had its report.)
+ // primary admission + a failed quiet close + delayed delivery: the quiet hour 1 fails (typed notice, nothing lost), work is attributed through checkpoints, and the following normal
+ // hourly close reports the accumulated deltas exactly once; the notice of hour 1 is replaced by its report. Legacy semantics of a failed close, no extra fence.
  fresh();
  {
   await closed(stoppedOf(GENERATION),0);
@@ -1414,13 +1414,23 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
   await call('closeHourlyDiscoveryReport')(env,stoppedOf(GENERATION),{...cron(1),wait:async()=>{}});
   context.DiscoveryAuthority.writeWorkflow=realWrite;
   assert.equal(workflowRecord().report.lastClosedHour,stampOf(0),'hour 1 was not committed');
+  assert.equal(notices().filter(event=>event.at===hourIso(1)).length,1,'the failed quiet close is a typed notice');
   assert.equal(await checkpoint('late',{checked:6,added:2,remaining:0},{at:BASE+HOUR+60000}),true);
-  assert.equal(workflowRecord().report.lastClosedHour,stampOf(1),'the checkpoint moved the committed fence to its hour');
-  const before=JSON.stringify(workflowRecord().report);
-  for(const duplicate of [1,1]){const late=await closed(stoppedOf(GENERATION),duplicate);assert.equal(late.closed,false);assert.match(late.reason,/^(already_closed|stale_hour)$/);}
-  assert.equal(JSON.stringify(workflowRecord().report),before,'the delayed firing did not consume the new deltas under its hour');
+  assert.equal(workflowRecord().report.lastClosedHour,stampOf(0),'a checkpoint never marks an unclosed hour closed');
+  await closed(stoppedOf(GENERATION),1);
+  assert.equal(reports().find(event=>event.at===hourIso(1)).added,2,'the deltas are reported once, by the delayed close of the hour');
+  assert.equal(notices().filter(event=>event.at===hourIso(1)).length,0,'the report replaced the notice');
   await closed(stoppedOf(GENERATION),2);
-  assert.equal(reports().find(event=>event.at===hourIso(2)).added,2,'the deltas are reported by the next hour, once');
+  assert.equal(reports().reduce((sum,event)=>sum+(event.added||0),0),2,'no loss, no duplication');
+ }
+ // fallback start + normal hourly close: the hour of the first useful chunk is still reported with its deltas.
+ fresh();
+ {
+  await closed(stoppedOf(GENERATION),0);
+  assert.equal(await checkpoint('fb',{checked:4,added:1,remaining:0},{at:BASE+HOUR+60000}),true);
+  assert.equal(workflowRecord().report.lastClosedHour,stampOf(0),'the checkpoint does not move the close fence');
+  await closed(stoppedOf(GENERATION),1);
+  assert.equal(reports().find(event=>event.at===hourIso(1)).added,1,'the hour of the chunk is reported');
  }
  // the same refusals on an hour that must be reported stay what they were: the truthful notice, never a report that was not committed
  fresh();

@@ -203,7 +203,7 @@ async function deliverPendingDiscoveryReports(env,record){
 // `true` and ONE `kind:'resumed'` event joins the durable outbox in that same swap, so the start is attributed exactly once and survives a crash. Neither a started chain, a new
 // generation nor a chunk without movement opens an episode. The start uses a reserved slot above the outbox limit, so a full outbox never loses it; nothing is dropped to make room. The deltas stay in
 // the hourly accumulator; this event carries none.
-// The clock of a work-episode start and of its fence move: one function so a test can steer it without moving the clock of leases and gates.
+// The clock of a work-episode start: one function so a test can steer it without moving the clock of leases and gates.
 function discoveryNowMs(){return Date.now();}
 function discoveryStartEvent(pinned,remaining,now){
  const at=new Date(now).toISOString(),compact=String(pinned||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||'none';
@@ -211,19 +211,15 @@ function discoveryStartEvent(pinned,remaining,now){
 }
 // The record patch that opens a work episode: `episodeOpen` and the start event in the outbox (reserved slot above the limit), or the record unchanged when an episode is open
 // already or the outbox has no room even for the reserved slot.
-function openDiscoveryEpisode(record,pinned,remaining,now,fence=false){
+function openDiscoveryEpisode(record,pinned,remaining,now){
  const report=normalizeDiscoveryReport(record?.report),outbox=Array.isArray(record?.outbox)?record.outbox:[];
  if(report.episodeOpen===true||outbox.length>=DISCOVERY_REPORT_OUTBOX_LIMIT+DISCOVERY_REPORT_START_RESERVE)return null;
- // The checkpoint swap that opens an episode also moves `lastClosedHour` to the hour of this commit: a committed boundary, so a delayed or duplicate firing of that hour (or an older one whose
- // quiet decision never landed) finds it closed and can never consume the deltas of this work under its label. It never moves backwards.
- // The admission path does not move it: its own hourly close runs in the same firing, right after, and must still be able to close its hour.
- const hour=discoveryHourStamp(now),moved=fence&&!(typeof report.lastClosedHour==='string'&&report.lastClosedHour>=hour);
- return {report:{...report,episodeOpen:true,...(moved?{lastClosedHour:hour}:{})},outbox:[...outbox,discoveryStartEvent(pinned,remaining,now)]};
+ return {report:{...report,episodeOpen:true},outbox:[...outbox,discoveryStartEvent(pinned,remaining,now)]};
 }
 function discoveryEpisodePatch(record,patch,outcome,pinned,now=discoveryNowMs()){
  const before=normalizeDiscoveryReport(record?.report),after=patch.report;
  if(!(after.chunks>before.chunks)||outcome?.summary?.usefulProgress!==true)return {patch,started:false};
- const opened=openDiscoveryEpisode({...record,report:{...after,episodeOpen:before.episodeOpen}},pinned,outcome.summary?.remaining,now,true);
+ const opened=openDiscoveryEpisode({...record,report:{...after,episodeOpen:before.episodeOpen}},pinned,outcome.summary?.remaining,now);
  return opened?{patch:{...patch,...opened},started:true}:{patch,started:false};
 }
 // AIR-598 proof of NEW owed work, reused from the Discovery queue classification (`readDiscoveryQueue`, bounded small records, no ledger or catalog scan): the admission of this
@@ -267,10 +263,9 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
     const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;
     const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
     // ADR 0239 (AIR-773): a proven-empty hour that repeats a published proven-empty report, with no work episode open and no chunk or counter to attribute, has nothing to say:
-    // it publishes no event. It is still HANDLED: the same compare-and-swap that would have published advances `lastClosedHour` (and nothing else), so a delayed or replayed
-    // firing of this hour finds it closed and can never close a newer accumulator under this hour's identity, and a checkpoint that lands first makes this swap lose, the next
-    // read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so the next published report reaches back to the last published one. A
-    // refusal of this write (a held window, the EPG pause, lost swaps) says nothing: the hour is simply not handled and the next firing decides again, never a notice for a quiet hour.
+    // it publishes no event. It is still HANDLED: the same compare-and-swap that would have published advances `lastClosedHour` (and nothing else), so a replay of this hour finds it
+    // closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so
+    // the next published report reaches back to the last published one. A close that does not commit takes the typed `report_failed` path below, as any hourly close does.
     const quiet=status==='empty'&&queue.empty===true&&queue.incomplete!==true&&report.episodeOpen!==true&&report.lastStatus==='empty'&&discoveryReportIsZero(report);
     const event=quiet?null:discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
     const {tick,...rest}=record;
