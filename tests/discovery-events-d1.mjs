@@ -63,7 +63,7 @@ context.PublishedEpg={currentGeneration:async()=>({authority:'d1',programmeRunId
 // the queue proof is the one thing this test does not exercise: a proven-empty queue, unless a case says otherwise
 let queueProof={remaining:0,cheapRemaining:0,error:null,empty:true,incomplete:false,unconfirmed:false,reason:null};
 context.discoveryReportQueue=async()=>({...queueProof});
-const eventKeys=()=>[...records.keys()].filter(key=>key.startsWith('events/items/'));
+const eventKeys=()=>[...records.keys()].filter(key=>key.startsWith('events/items/')||key.startsWith('events/pub/'));
 const events=()=>eventKeys().map(key=>records.get(key)).filter(event=>event?.type==='discovery');
 const reports=()=>events().filter(event=>event.kind==='hour').sort((a,b)=>a.at<b.at?-1:1);
 const starts=()=>events().filter(event=>event.kind==='resumed');
@@ -117,16 +117,14 @@ for(const mode of ['legacy','pub2']){
  assert.equal((await closed(environment,10)).reason,'idle_unchanged');
  const record=await readRecord(environment);assert.deepEqual([record.report.episodeOpen,record.report.lastStatus],[false,'empty']);
 
- // a held projector window refuses the quiet write inside the SAME statement: no notice, no wait, nothing handled, and the next firing handles the hour
+ // a held projector window refuses the quiet write inside the SAME statement: it is the typed notice (the existing failure contract), nothing is handled, and the next firing handles the hour
  const lastClosed=async()=>(await readRecord(environment)).report.lastClosedHour;
  const handled=await lastClosed();
  db.sql("INSERT OR REPLACE INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','test',"+Date.now()+","+(Date.now()+60000)+")");
- const noticesBefore=notices().length;
- const refused=await call('closeHourlyDiscoveryReport')(environment,stoppedOf,{...cron(11),wait:async()=>{throw new Error('a quiet hour must not wait');}});
- assert.equal(refused.reason,'idle_unhandled',mode+': a held window');assert.equal(notices().length,noticesBefore,'no notice for a quiet hour');assert.equal(await lastClosed(),handled,'nothing handled while refused');
+ const refused=await call('closeHourlyDiscoveryReport')(environment,stoppedOf,{...cron(11),wait:async()=>{}});
+ assert.equal(refused.closed,false,mode+': a held window');assert.deepEqual(notices().filter(event=>event.at===new Date(BASE+11*HOUR).toISOString()).map(event=>event.reason),['projector_window'],'the typed notice');assert.equal(await lastClosed(),handled,'nothing handled while refused');
  db.sql("UPDATE projector_window SET state='idle',owner=NULL,requested_at=NULL,expires_at=0 WHERE id=1");
  assert.equal((await closed(environment,12)).reason,'idle_unchanged');assert.equal(await lastClosed(),call('discoveryHourStamp')(BASE+12*HOUR),'handled on the next firing');
- assert.equal(reports().length>=3||mode==='pub2',true);
 }
 
-console.log('Discovery events on D1 authority: quiet-hour fence, episode start and window refusal in legacy and pub:2 modes passed');
+console.log('Discovery events on D1 authority: quiet-hour fence, episode start and typed window refusal in legacy and pub:2 modes passed');

@@ -389,13 +389,12 @@ const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{s
  assert.deepEqual(rowOf(3),first);assert.equal(rowCount(),1);
 }
 {
- // A quiet proven-empty hour (the empty state already published) refused by the held window says nothing in either mode.
+ // A quiet proven-empty hour (the empty state already published) refused by the held window is the typed notice like any refused close, in either mode (the report of the hour replaces it later).
  reset(OPEN);settle(hourKey(2));
  assert.equal((await close(env,3)).closed,true);
- const rowsAfterFirst=rowCount();
  armWindowStub(true);
  const quiet=await closeHeld(env,4);
- assert.equal(quiet.reason,'idle_unhandled');assert.equal(has(pubKey(4)),false);assert.equal(has(legacyKey(4)),false);assert.equal(rowCount(),rowsAfterFirst,'no notice, no row for a quiet hour');
+ assert.equal(quiet.closed,false);assert.equal(quiet.notice,'delivered');assert.equal(objects.get(pubKey(4)).body.kind,'report_failed');assert.equal(objects.get(pubKey(4)).body.reason,'projector_window');
  delete ctx.DiscoveryAuthority;
 }
 {
