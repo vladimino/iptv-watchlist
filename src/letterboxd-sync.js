@@ -236,9 +236,36 @@ export function continuationGate(initial, facts, effects) {
   const recovery = facts?.drained === false && effects?.drained === true;
   return durable || recovery ? {go: true} : {go: false, reason: 'no_progress'};
 }
+// AIR-783 / ADR 0240 decision 5 (class (a)): the D1 Event form of the two frozen slot payloads. The Event is built from the SAME fitted payload the
+// carrier freezes (FILM_CAP, fitPayload and their markers are unchanged, nothing is re-capped or re-fitted here): the film lists become typed references
+// (`added`/`removed`, in the frozen order), every other key stays in the bounded `details`, and the slot (and the run when the pipeline named it)
+// are typed sources. `type`, the identity and the time are columns, not details. The legacy `pub` marker belongs to the retired R2 index mode and is not an Event fact.
+const D1_DETAILS_OMIT = new Set(['type', 'added', 'removed', 'pub']);
+export function slotEventOfD1(slotKey, type, {at, payload}) {
+  const details = Object.fromEntries(Object.entries(payload).filter(([key]) => !D1_DETAILS_OMIT.has(key)));
+  const refs = [];
+  if (type === 'watchlist') {
+    for (const role of ['added', 'removed']) (Array.isArray(payload[role]) ? payload[role] : []).forEach((film, ord) => {
+      const ref = {role, ord, sourceKind: 'letterboxd', sourceRef: film.id, title: film.title, year: film.year};
+      for (const key of ['tmdb', 'rating', 'ratingObservedAt', 'explainedBy']) if (film[key] !== undefined) ref[key] = film[key];
+      refs.push(ref);
+    });
+  }
+  const sources = [{kind: 'slot', ord: 0, ref: slotKey}];
+  if (type === 'ratings' && typeof payload.runId === 'string' && payload.runId) sources.push({kind: 'run', ord: 0, ref: payload.runId});
+  return {id: slotEventKey(slotKey, type), type, occurredAt: at, details, refs, sources};
+}
+// The carrier row of the D1 form: the frozen payload is kept, and the row is born `delivered` in the same batch (the Event row IS the visibility, so the legacy drainer, which
+// reads only `pending` rows, never puts a second copy under `events/items/`; the legacy key is registered as an alias by the publisher). `attempts` stays 0: no put was tried.
+const D1_CARRIER_SQL = "INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'delivered', 0, NULL, ? WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)";
+const WITNESS = "INSERT INTO event_assert (ok, code) SELECT changes() = 1, 'witness'";
+
 // Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). A closed slot has both Events
 // pending until delivered; no other write can close it again (the trigger and the CAS refuse). `skipped` slots use this path from `ensure`.
-async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now}) {
+// `d1Events` is INERT: no runtime caller passes it. It is the shared D1 publisher port ({planEventInsert}, src/event-record-store.js) and, when given, the two Events and
+// their delivered carrier rows join this SAME batch, so the frozen outcome, both Events and their acknowledgement commit together or not at all. A lost compare-and-swap
+// (another writer closed the slot) aborts the whole batch, Events included, and reports `closed: false` exactly as the legacy path does.
+export async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now, d1Events = null}) {
   if (!TERMINAL.includes(status)) throw new Error('not terminal');
   const closedAt = iso(now);
   const slotPub = await readSlotPub(env, slot.key);
@@ -249,11 +276,32 @@ async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation 
   if (guarded) statements.push(fenceGuard(env, epoch));
   statements.push(db.prepare("UPDATE letterboxd_slot SET status = ?, phase = 'done', ratings_outcome = ?, ratings_at = ?, watchlist_outcome = ?, watchlist_at = ?, watchlist_summary = ?, reconciliation_outcome = ?, failure_code = ?, closed_at = ?, updated_at = ?, revision = revision + 1, write_id = ? WHERE slot_key = ? AND revision = ? AND closed_at IS NULL")
     .bind(status, ratings?.outcome || 'error', payloads.ratings.at, watchlist?.outcome || 'error', payloads.watchlist.at, JSON.stringify(bounded({snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, addedCount: payloads.watchlist.payload.addedCount, removedCount: payloads.watchlist.payload.removedCount, total: watchlist?.total ?? null, admission: admissionSummary(watchlist?.admission), facts: watchlist?.facts && typeof watchlist.facts === 'object' ? {drained: watchlist.facts.drained === true, ...(watchlist.facts.code ? {code: String(watchlist.facts.code).slice(0, 60)} : {})} : null})), reconciliation, failureCode, closedAt, closedAt, writeId, slot.key, slot.revision));
-  for (const type of ['ratings', 'watchlist']) {
-    statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
-      .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
+  if (!d1Events) {
+    for (const type of ['ratings', 'watchlist']) {
+      statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
+        .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
+    }
+    await batch(env, statements);
+  } else {
+    // The slot compare-and-swap must change exactly one row, else nothing of this batch may commit (an Event for a slot this call did not close would be a lie).
+    statements.push(db.prepare(WITNESS).bind());
+    const plans = [];
+    for (const type of ['ratings', 'watchlist']) plans.push(await d1Events.planEventInsert(env, slotEventOfD1(slot.key, type, payloads[type])));
+    for (const plan of plans) statements.push(...plan.statements);
+    for (const type of ['ratings', 'watchlist']) {
+      statements.push(db.prepare(D1_CARRIER_SQL).bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), closedAt, slot.key, writeId), db.prepare(WITNESS).bind());
+    }
+    try { await db.batch(statements); }
+    catch (error) {
+      const text = String(error?.message || '');
+      if (!/event_witness_unmatched/.test(text)) {
+        const storage = classifyStorage(error);
+        // A publisher refusal (identity conflict, incomplete generation) is reported under its own code, never as a generic storage outage.
+        const refusal = text.match(/event_[a-z_]+/);
+        throw storage.code === 'd1_unavailable' && refusal ? Object.assign(new Error(refusal[0]), {code: refusal[0]}) : storage;
+      }
+    }
   }
-  await batch(env, statements);
   const after = await readSlot(env, slot.key);
   return {closed: after?.writeId === writeId, slot: after};
 }

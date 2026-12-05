@@ -745,6 +745,8 @@ Offline proof: `tests/migration-0058-canonical-person.mjs` (refusals, the legacy
 
 Read side ([AIR-782](https://trello.com/c/zh4VyWFT), inert): `src/event-record-reader.js` serves the feed by the immutable `sort_key` (index `event_record_type_feed` for a type, the unique index otherwise), live `head.seq` and `after` by the partial index `event_record_live_seq`, the bounded child reads by the primary key `(event_id, gen, role, ord)` and "Events of this Film" by the covering index `event_ref_by_film`; it adds no table, column or index and writes nothing. Proof: `tests/event-record-reader.mjs` (query plans without a temp B-tree for the feed, type, head and after; a film page that never scans the feed table).
 
+Slot close adapter ([AIR-783](https://trello.com/c/UIEQOevS), inert, no schema change): `closeSlot` can add both slot Events to the batch that freezes the slot outcome through `planEventInsert`, with the `letterboxd_slot_event` carrier rows inserted `delivered` in the same batch. It runs only when a caller passes the publisher port and no runtime caller does; see [Events](../domain/events.md#delivered-inert-d1-visibility-adapter-of-the-letterboxd-slot-close-air-783-adr-0240-decision-5-class-a).
+
 Offline proof: `tests/migration-0059-event-record.mjs` (refusals, untouched 0057, empty result, query plans on the real schema, parameter and UTF-8 bounds, no field cap) and `tests/event-record-publisher.mjs` (the publisher on the real migrations, including forced interleavings).
 
 ## Ratings projection fact-key index (schema v55, applied 28 Nov 2026)

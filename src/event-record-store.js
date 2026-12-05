@@ -329,6 +329,25 @@ export async function publishEvent(env,event,{witness=[],registerLegacyKey=true}
  }
 }
 
+// AIR-783: the FIRST-VISIBILITY statements of one Event, for a producer whose own durable write must share the batch (class (a): the Letterboxd
+// slot close). Nothing is executed here: the caller puts these statements in ITS batch, together with its own transition and the witness
+// postconditions it asserts itself. The statements are the same ones publishEvent() uses for a first publication (parent, sources, children,
+// derived legacy-key alias, then the transaction-time completeness assertion). Because the caller's transition and this Event are one
+// transaction, a lost compare-and-swap of the caller rolls the Event back with it, and the guard triggers of migration 0059 make a repeat of
+// the same body a no-op (RAISE(IGNORE)) and any other body under the same id a whole-batch abort (`event_identity_conflict`). The schema is
+// probed here and a missing or partial one is refused before anything is planned (fail-closed). No lifecycle mutation is planned: an
+// existing Event of another revision is the publisher's concern (publishEvent), never a slot close's.
+export async function planEventInsert(env,event,{registerLegacyKey=true}={}){
+ const input=validate(event);
+ const verdict=await readEventRecordSchema(env);
+ if(verdict!=='active')throw fault('event_record_schema_absent');
+ const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
+ const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
+ const statements=[...insertStatements(env,input,gen,legacyKey),
+  assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete')];
+ return {id:input.id,gen,statements};
+}
+
 async function runBatch(env,statements){
  let results;
  try{results=await env.DB.batch(statements);}
