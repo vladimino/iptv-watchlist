@@ -138,10 +138,9 @@ for (const name of ['tv-zero-empty-body-id', 'tv-empty-body-id']) assert.match(f
   // rel tags alone are a cross-check, not real markup: no real element -> absent, with the legacy fields as before
   const relOnly = ev(code(ogOf(html, ''), '').replace('</head>', shortlink('https://boxd.it/1Vuo') + canonical('https://letterboxd.com/film/toy-soldiers/') + '</head>'));
   assert.deepEqual([...pick(relOnly), relOnly.shortCode, relOnly.canonicalPath], [null, 'absent', null, 'absent', '1Vuo', '/film/toy-soldiers/'], 'rel tags alone never become a real-markup value');
-  // the scan stays linear on a page of real size
-  const big = html.replace('</body>', ('<p class="x" data-a="<b>" ' + 'data-k="v" '.repeat(5) + '>text &amp; more</p>\n').repeat(4000) + '<!-- ' + 'x'.repeat(100000) + ' --></body>'), t0 = Date.now();
+  // a page of real size with many tags, quoted '>' and a long comment still reads correctly (no wall-clock assertion: the core suite forbids them)
+  const big = html.replace('</body>', ('<p class="x" data-a="<b>" ' + 'data-k="v" '.repeat(5) + '>text &amp; more</p>\n').repeat(4000) + '<!-- ' + 'x'.repeat(100000) + ' --></body>');
   assert.deepEqual(pick(ev(big)), ['1Vuo', 'ok', '/film/toy-soldiers/', 'ok'], 'large page');
-  assert.ok(Date.now() - t0 < 2000, 'extraction of a ~400 KB page stays fast: ' + (Date.now() - t0) + ' ms');
   // no TV/movie reinterpretation: the type observation is untouched by the new fields
   for (const n of ['tv-zero-empty-body-id', 'tv-empty-body-id']) { const e = LI.pageEvidence(fs.readFileSync(dir + n + '.html', 'utf8'), new URL('https://letterboxd.com/film/x/'), tools); assert.equal(e.boxdCodeState, 'ok'); assert.equal(JSON.stringify(e.tmdbIds), '[]'); }
 }
