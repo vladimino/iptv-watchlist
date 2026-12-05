@@ -9,6 +9,7 @@
 //   the reads so a result that straddles a marker move is refused (film_person_generation_moved).
 // - Person grouping stays derived (ADR 0058/0059/0062): a Person is the role-specific record person:<role>/<key>; nothing here merges people.
 import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
+import {FILM_TITLE_POLICY,filmTitlePolicyId} from './film-title-policy.js';
 import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {catalogReaderGate} from './canonical-catalog-reader.js';
 
@@ -205,6 +206,20 @@ export async function readFilms(env,requested){
   items.set(id,view?{...view,requested:id,redirect:redirect.state==='redirected'?{chain:redirect.chain,to:redirect.id}:null}:null);
  }
  return {generation:gate.generation,items};
+}
+
+// AIR-809 (ADR 0243 decision 2, slice S5a): the current display title of up to CANONICAL_READ_MAX_IDS Films, by the SAME `resolved()` responsibility readFilms uses
+// (owner evidence with its authority proof, `owner_conflict` as a typed outcome with no lower tier chosen, then resolveLocalization). It reads the CURRENT title even when the
+// stored localization projection or the search index is stale. No caller uses it yet (the dark search reader injects it); it writes nothing and makes no external call.
+// -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
+// `resolverVersion` is the wire identity of the shared display-title policy (`filmTitlePolicyId(FILM_TITLE_POLICY)` of src/film-title-policy.js, `fixed_order/v1`), the descriptor AIR-808 owns and shares.
+export async function displayTitles(env,requested){
+ const gate=await gateD1(env);
+ const db=database(env);
+ const list=ids(requested,FILM);
+ const titles=await resolved(env,db,'film',list);
+ await confirm(env,gate);
+ return {generation:gate.generation,resolverVersion:filmTitlePolicyId(FILM_TITLE_POLICY),titles};
 }
 
 const personRole=id=>id.slice('person:'.length,id.indexOf('/'));

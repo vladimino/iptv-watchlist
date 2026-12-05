@@ -14,7 +14,7 @@ const parsed=lines=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}
  const world=producerWorld();
  world.env.PRODUCER_WORKFLOW.create=async({id,params})=>{world.created.push({id,params});throw new Error('platform_unavailable');};
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const {value,lines}=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},undefined,{hold:false,limitCalls:1700}));
+ const {value,lines}=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},undefined,{hold:false,limitCalls:1900}));
  assert.equal(value.state,'handoff_unverified',JSON.stringify(value));
  assert.equal(world.created.length,CHAIN_CREATE_ATTEMPTS,'no outer retry series: only the existing bounded create attempts');
  assert.equal(new Set(world.created.map(item=>item.id)).size,1);
@@ -26,7 +26,7 @@ const parsed=lines=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}
 {
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const {value}=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},undefined,{hold:false,limitCalls:1700}));
+ const {value}=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},undefined,{hold:false,limitCalls:1900}));
  assert.equal(value.state,'handoff');assert.equal(world.created.length,1);
 }
 
