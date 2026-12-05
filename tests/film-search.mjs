@@ -99,7 +99,7 @@ for (const dir of ['src', 'public']) {
   });
   walk(dir);
 }
-assert.deepEqual(importers, [], 'S1 does not switch any consumer; the only importers are the inert S2 builder (src/domain/film-search-index.js) and the dark, unrouted S5a reader (src/film-search-reader.js, AIR-809; imported by no runtime path: tests/film-search-reader.mjs)');
+assert.deepEqual(importers, [], 'S1 does not switch any consumer; the only importers are the inert S2 builder (src/domain/film-search-index.js, itself imported only by the inert seam src/film-search-index-writer.js, which nothing imports: tests/film-search-index-writer.mjs) and the dark, unrouted S5a reader (src/film-search-reader.js, AIR-809; imported by no runtime path: tests/film-search-reader.mjs)');
 assert.equal(/film-search\.js/.test(read('build.mjs')), false, 'S1 adds no served asset and no Worker bundle entry');
 assert.equal(/^\s*import\s/m.test(read('src/domain/film-search.js')), false, 'the module stays import-free so it can be scoped');
 
