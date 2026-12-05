@@ -7,7 +7,7 @@ import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,
- snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,recoveryClassOf,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,
+ snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,recoveryClassOf,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,
@@ -17,6 +17,8 @@ import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-st
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
+// Failures of a stop write that prove nothing was written and that a retry cannot cure (see PROVEN_NO_WRITE in canonical-producer-chain.js; a lost CAS is NOT here: it is read back and retried).
+const DEFINITE_REFUSAL=new Set(['film_person_held','film_person_not_open','film_person_unavailable','film_person_fence','producer_store_missing','producer_marker_unreadable']);
 // AIR-572 delivery hold: a static guard in code. While true, neither Producer entrypoint performs any I/O: the hourly
 // `reconcileProducerChain` reads nothing, writes nothing and creates no Workflow instance, and an already existing instance entering
 // `runProducerWorkflow` returns before its nonce, claim or any D1 access. It depends on no secret, env, D1 state or Cloudflare setting.
@@ -526,9 +528,12 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(row.owner_state==='active'&&row.claim_nonce===nonce)return null;
   return {state:'not_owner'};
  };
- const stopWithReadback=async(scoped,stoppedBy,{verify=false}={})=>{
+ const stopWithReadback=async(scoped,stoppedBy,{verify=false,finalizer=false}={})=>{
   markEnd();
-  const tries=entered?STOP_TRIES:REPLAY_TRIES,maxReads=entered?READBACK_MAX:REPLAY_READS;
+  // The full table only for the callback invocation that wrote its OWN entry marker (`entered` is reset at every callback invocation and set only by a successful marker write). The body
+  // finalizer, which may run after a callback that already spent its terminal allowance, always uses the reduced table (one write) with its verifying read and one readback.
+  const full=entered&&!finalizer;
+  const tries=full?STOP_TRIES:REPLAY_TRIES,maxReads=full?READBACK_MAX:finalizer?FINALIZER_READS:REPLAY_READS;
   let reads=0;
   const read=async()=>{if(reads>=maxReads)return undefined;reads++;try{return await readChain(scoped,P);}catch{return undefined;}};
   const observeRow=async known=>{let row=known;if(row===undefined)row=await read();while(row===undefined&&reads<maxReads)row=await read();return row;};
@@ -543,7 +548,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   }
   for(let attempt=0;attempt<tries;attempt++){
    let wrote=null;
-   try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}catch{}
+   try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}
+   // A definite pre-write refusal (the route or the authority refused before any batch, or the store is missing) proves nothing was written and retrying cannot help: no retry, no readback.
+   // An uncertain answer (a transport error, which may follow a committed batch) and a lost revision CAS are always read back.
+   catch(error){if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
    if(wrote?.state==='skipped')return unverified;
    // A write that answered `stopped` already returns the chain read after its commit: that IS the readback. Any other answer (a thrown error with a possibly lost reply) is read back here.
    const row=await observeRow(wrote?.state==='stopped'?(wrote.chain??null):undefined);
@@ -604,7 +612,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   // ADR 0238 2.1: the entry read may have consumed the allowance; the entry write is a new operation (a replay above is an end path and is not gated).
   if(!timeOk())return yieldTime(scoped);
   instance.calls+=operationCost('entry');instance.statements+=operationCost('entry');
-  await markWorkEntered(scoped,{fence,at:new Date().toISOString()});
+  const marked=await markWorkEntered(scoped,{fence,at:new Date().toISOString()});
+  // A refused marker (the route is not open) wrote nothing: this is no entry, no work runs and the lease falls to the takeover.
+  if(marked?.state!=='entered')return {state:'dormant',code:'producer_stop_unverified'};
   entered=true;
   return null;
  };
@@ -742,15 +752,16 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // ADR 0238 2.4: an error thrown inside the work callback returns a typed, serialisable failure (so the platform does not retry a step that already knows its cause) and the stop runs HERE,
 // in the instance body, outside the timed step. A rejection of the awaited step itself (a platform timeout, exhausted retries, any failure outside the callback) takes the same path.
 // The failure path first reads the chain (`verify`): it refreshes the revision after durable progress and writes nothing when this epoch, nonce or authority is gone.
-// The recorded cause is the classified code of the error when it is a known, recoverable-class code; anything unclassified, and any fail_closed code, keeps today's outcome (a transient stop).
+// The recorded cause is the classified code of the error, whatever its recovery class (fail_closed, terminal, authority and transient codes keep their own class); only a genuinely
+// unclassified error takes the existing `film_person_unavailable` fallback (a transient stop).
  const failureCause=error=>{
   const code=classifyProducerError(error).code;
-  return code!=='unclassified'&&recoveryClassOf(code)!=='fail_closed'?code:'film_person_unavailable';
+  return code!=='unclassified'?code:'film_person_unavailable';
  };
- const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true});
+ const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
  let outcome;
  try{
-  outcome=await doStep('work',async()=>{attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
  }catch(error){outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
  const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});

@@ -121,9 +121,8 @@ export const CHAIN_COST={
  invocation:150,
  entry:20,
  // ADR 0238 2.3: the end path of an epoch is reserved UP FRONT over every attempt, not per execution. Per-operation ceilings are derived from the measured cost with margin
- // (tests/canonical-producer-budget.mjs, canonical-producer-epoch-budget.mjs and canonical-producer-stop-readback.mjs assert the real cost below each one): the worst re-entry (its single stop write fails and its one
- // readback runs, the reduced table) measured 18 calls / 18 statements, the full terminal path of an entered attempt (hand-off or stop failing, both stop writes failing, readbacks) 34 / 31, a chain read 1. A Workflow `create` is a platform call (not D1): up to `CREATE_PLATFORM_CALLS` per try.
- replay:30,
+ // (tests/canonical-producer-budget.mjs, canonical-producer-epoch-budget.mjs and canonical-producer-stop-readback.mjs assert the real cost below each one): the worst fresh-memory re-entry execution (its callback with the reduced table AND the body finalizer, the stop failing by a lost revision CAS) measured 38 calls / 36 statements, the full terminal path of an entered attempt (hand-off or stop failing, both stop writes failing, readbacks) 34 / 31, a chain read 1. A Workflow `create` is a platform call (not D1): up to `CREATE_PLATFORM_CALLS` per try.
+ replay:50,
  stop:30,
  read:10,
  createPlatformCalls:3,
@@ -139,11 +138,14 @@ export const READBACK_MAX=4;
 // The REDUCED table of an execution that did not write its own entry marker (a re-entry, or a failure before the entry): one stop write and one explicit readback.
 export const REPLAY_TRIES=1;
 export const REPLAY_READS=1;
+// The body finalizer of a failed or rejected work step: its verifying read plus one readback after its single stop write. It is booked once per epoch at the replay ceiling.
+export const FINALIZER_READS=2;
+export const FINALIZERS=1;
 export const CREATE_TRIES=CHAIN_CREATE_ATTEMPTS;
-// R_end = entry + REPLAY_MAX x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
+// R_end = entry + (REPLAY_MAX + FINALIZERS) x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
 export function endReserve(){
  const c=CHAIN_COST;
- const d1=c.entry+REPLAY_MAX*c.replay+STOP_TRIES*c.stop+READBACK_MAX*c.read;
+ const d1=c.entry+(REPLAY_MAX+FINALIZERS)*c.replay+STOP_TRIES*c.stop+READBACK_MAX*c.read;
  return Object.freeze({calls:d1+CREATE_TRIES*c.createPlatformCalls,statements:d1});
 }
 export const CHAIN_END_RESERVE=endReserve();

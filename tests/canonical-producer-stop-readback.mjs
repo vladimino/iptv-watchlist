@@ -11,7 +11,7 @@ const STOPPED=/SET owner_state='stopped'/;
 const chainRow=world=>rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,recovery_class,revision FROM canonical_producer_chain')[0];
 
 // A world whose run stops at its first budget check (no durable progress): the ordinary stop path of the table. `hooks` observe every statement that reaches the database.
-async function stopRun({limitCalls=1000,stopBatch=()=>{},readFail=()=>false,onInvocation=()=>{}}={}){
+async function stopRun({limitCalls=1300,stopBatch=()=>{},readFail=()=>false,onInvocation=()=>{}}={}){
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const log={stopWrites:0,reads:0};
@@ -30,7 +30,7 @@ async function stopRun({limitCalls=1000,stopBatch=()=>{},readFail=()=>false,onIn
    if(list.some(item=>STOPPED.test(item?.text||''))){log.stopWrites++;log.afterStop=true;const verdict=stopBatch(log,d,world);if(verdict==='fail')throw new Error('Network connection lost.');if(verdict==='commit-lose'){await d.batch(list);throw new Error('Network connection lost.');}if(typeof verdict==='function'){await verdict();throw new Error('Network connection lost.');}}
    return d.batch(list);};
   const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
- const observe=op=>{if(op==='invocation')onInvocation(world);if(op==='end_path'&&!log.endAt)log.endAt={calls:world.meter.calls,statements:world.meter.statements};};
+ const observe=op=>{if(op==='invocation')onInvocation(world,log);if(op==='end_path'&&log.armEnd)log.afterStop=true;if(op==='end_path'&&!log.endAt)log.endAt={calls:world.meter.calls,statements:world.meter.statements};};
  const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},steps(),{hold:false,limitCalls,observe}));
  if(log.endAt)log.spent={calls:world.meter.calls-log.endAt.calls,statements:world.meter.statements-log.endAt.statements};
  return {world,result,log,launched};
@@ -93,7 +93,7 @@ async function thrown(code){
  const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},steps(),{hold:false,observe}));
  return {world,result};
 }
-for(const [code,expected,klass] of [['producer_storage','producer_storage','transient'],[undefined,'film_person_unavailable','transient'],['film_person_held','film_person_held','authority'],['producer_outcome_schema_invalid','film_person_unavailable','transient']]){
+for(const [code,expected,klass] of [['receipt_operation_key_missing','receipt_operation_key_missing','fail_closed'],['owner_review_check_failed','owner_review_check_failed','fail_closed'],['receipt_schema_missing','receipt_schema_missing','terminal'],['producer_storage','producer_storage','transient'],[undefined,'film_person_unavailable','transient'],['film_person_held','film_person_held','authority'],['producer_outcome_schema_invalid','film_person_unavailable','transient']]){
  const out=await thrown(code);
  assert.deepEqual(out.result,{state:'stopped',code:expected},String(code)+' '+JSON.stringify(out.result));
  assert.equal(chainRow(out.world).stopped_by,expected);assert.equal(chainRow(out.world).recovery_class,klass);
@@ -131,9 +131,11 @@ async function racedStop(setSql){
 }
 // authority held after the claim: the route refuses the write; it is not retried, not read back and never reported as a stop
 {
- const out=await stopRun({stopBatch:()=>'ok',limitCalls:1000,onInvocation:world=>{const r=sqlite(world.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");assert.equal(r.status,0,String(r.stderr));}});
+ const out=await stopRun({stopBatch:()=>'ok',limitCalls:1300,onInvocation:(world,log)=>{log.armEnd=true;const r=sqlite(world.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");assert.equal(r.status,0,String(r.stderr));}});
  assert.ok(['dormant'].includes(out.result.state),JSON.stringify(out.result));
  assert.equal(out.log.stopWrites,0,'no stop write reaches the database through a closed route');
+ assert.equal(out.log.reads,1,'only the finalizer\'s verifying read: the refused write is neither read back nor retried (either would add a second read)');
+ assert.deepEqual(out.result,{state:'dormant',code:'producer_stop_unverified'});
 }
 // a snapshot refusal that is not an identity refusal writes nothing, so it is `dormant` (never a reported stop); the lease and the takeover apply
 {
@@ -199,7 +201,7 @@ const abortedStep=(world,{heal=false}={})=>({log:[],do:async function(name,fn){
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const step=abortedStep(world);
- const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},step,{hold:false,limitCalls:1000}));
+ const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},step,{hold:false,limitCalls:1300}));
  assert.equal(step.log[0].state,'stopped');
  assert.equal(result.state,'dormant',JSON.stringify(result));
  assert.deepEqual(result.observed,{stoppedBy:'producer_budget_infeasible'});
