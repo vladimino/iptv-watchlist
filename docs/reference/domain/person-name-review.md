@@ -112,4 +112,4 @@ Identity, external ids, the role id and other records are not part of it: a link
 
 ## Automatic name sources (AIR-756, inert)
 
-The automatic Person name path of [Catalog Enrichment](catalog-enrichment.md#person-enrichment-air-756-inert) ranks sources owner > credible external > validated provisional AI > historical bridge (the static dictionary, no longer an authority) > missing. An owner decision made here is never replaced by an automatic value; an AI name is provisional, carries its model and prompt version, and is replaced by any credible external name.
+The automatic Person name path of [Catalog Enrichment](catalog-enrichment.md#person-enrichment-air-756-inert) ranks sources owner > Wikidata ru label > TMDB ru translation > TMDB Cyrillic AKA > validated provisional AI > historical bridge (the static dictionary, no longer an authority) > missing, through one shared contract. An owner decision made here is never replaced by an automatic value; an AI name is provisional, carries its model and prompt version, and is replaced by any credible external name.

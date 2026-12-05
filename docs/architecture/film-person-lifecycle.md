@@ -405,4 +405,4 @@ Current: predictions are keyed by a legacy storage key and read through Ratings 
 
 ## Person name enrichment (AIR-756, inert)
 
-Person name enrichment is a lane of the existing Catalog Enrichment drain: typed Person signals, a partial-index due selection per cohort and guarded outcomes. With the `person` scope off the runtime topology is unchanged, so no diagram changes in this slice; the lane is described in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).
+Person name enrichment is designed to run inside the existing Catalog Enrichment orchestrator: typed Person signals, a partial-index due selection per cohort and guarded outcomes. In this slice only the pure planner, stores and a producer with an injected atomic writer port exist; they are not in the Worker bundle and the drain is not wired. With the `person` scope off the runtime topology is unchanged, so no diagram changes; the contract and its deferred scope are in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).

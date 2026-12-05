@@ -113,7 +113,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  assert.equal(q(file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted'")[0].n,5,'idempotent');
  // a stale generation writes nothing, not even the cursor
  const other=world({persons:3});exec(other,'DELETE FROM enrichment_signal;');
- await Store.bootstrapPage(envOf(other),ctx({generation:5}));
+ assert.deepEqual(await Store.bootstrapPage(envOf(other),ctx({generation:5})),{advanced:false,reason:'guarded_out'},'a zero-effect guarded page does not report progress');
  assert.equal(q(other,'SELECT COUNT(*) n FROM enrichment_signal')[0].n,0);
  assert.equal(q(other,"SELECT bootstrap_state FROM catalog_enrichment_scope WHERE scope='person'")[0].bootstrap_state,'none');
 }
@@ -127,5 +127,47 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  const page2=await Store.dueWork(envOf(file),{now:AT,cohort:'history',after:page1.at(-1).cursor,limit:2});
  assert.equal(page1.length,2);assert.equal(page2.length,2);
  assert.equal(new Set([...page1,...page2].map(w=>w.personId+w.source)).size,4,'no row twice across pages');
+}
+// P1 re-arm fencing: an ordinary IN-FLIGHT due row is fenced by a causal change, before and after the signal is consumed
+{
+ const file=world({persons:1});
+ for(const signal of await Store.runnableSignals(envOf(file),{now:AT}))await Store.consumeSignal(envOf(file),{signal,...ctx()});
+ const planned=(await Store.dueWork(envOf(file),{now:AT,cohort:'history'})).find(w=>w.source==='wikidata');
+ assert.equal(planned.parentEpoch,0);assert.equal(planned.status,'due');
+ // 1. a change that is armed but not consumed yet already makes the plan stale
+ exec(file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_changed','person:tmdb_actor/1','','',1,'pending','"+AT+"');");
+ assert.deepEqual(await Store.recordOutcome(envOf(file),{work:planned,outcome:{status:'complete'},...ctx()}),{recorded:false,reason:'guarded_out'},'pending causal signal');
+ // 2. once consumed the due row has a new refresh epoch and the parent a new plan epoch: the old plan still fails
+ const changed=(await Store.runnableSignals(envOf(file),{now:AT})).find(s=>s.kind==='person_changed');
+ assert.deepEqual(await Store.consumeSignal(envOf(file),{signal:changed,...ctx()}),{consumed:true});
+ const after=q(file,"SELECT status,refresh_epoch,reason FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND part='name' AND source='wikidata'")[0];
+ assert.deepEqual(after,{status:'due',refresh_epoch:1,reason:'causal_rearm'},'an already-due row is reopened and its refresh epoch moves');
+ assert.deepEqual(await Store.recordOutcome(envOf(file),{work:planned,outcome:{status:'complete'},...ctx()}),{recorded:false,reason:'guarded_out'},'stale refresh epoch');
+ assert.deepEqual(await Store.recordOutcome(envOf(file),{work:{...planned,refreshEpoch:1,revision:planned.revision+1},outcome:{status:'complete'},...ctx()}),{recorded:false,reason:'guarded_out'},'a plan that guessed the new row epochs but kept the old parent epoch is fenced by the parent epoch');
+ const replanned=(await Store.dueWork(envOf(file),{now:AT,cohort:'history'})).find(w=>w.source==='wikidata');
+ assert.equal(replanned.parentEpoch,1);
+ assert.deepEqual(await Store.recordOutcome(envOf(file),{work:replanned,outcome:{status:'complete'},...ctx()}),{recorded:true},'the re-plan against the current facts commits');
+ // 3. not_applicable (no proven key) is reopened by a later causal change, so a newly acquired key can apply
+ exec(file,"UPDATE person_enrichment_state SET status='not_applicable',reason='no_proven_key' WHERE person_id='person:tmdb_actor/1' AND part='name' AND source='tmdb';INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_changed','person:tmdb_actor/1','','',2,'pending','"+AT+"') ON CONFLICT(kind,subject,source,part) DO UPDATE SET version=excluded.version,state='pending';");
+ const again=(await Store.runnableSignals(envOf(file),{now:AT})).find(s=>s.kind==='person_changed');
+ await Store.consumeSignal(envOf(file),{signal:again,...ctx()});
+ assert.equal(q(file,"SELECT status FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND part='name' AND source='tmdb'")[0].status,'due','not_applicable is reopened');
+ // 4. a retired holder: its outcome is refused
+ exec(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/9','tmdb_actor/9',1,'"+AT+"');INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/1','person:tmdb_actor/9','"+AT+"');");
+ assert.equal((await Store.recordOutcome(envOf(file),{work:replanned,outcome:{status:'complete'},...ctx()})).recorded,false);
+}
+// the AI outcome statement: created on first use, guarded, never moved by an older plan epoch
+{
+ const file=world({persons:1});
+ for(const signal of await Store.runnableSignals(envOf(file),{now:AT}))await Store.consumeSignal(envOf(file),{signal,...ctx()});
+ const stmt=(over={})=>Store.aiOutcomeStatement({personId:'person:tmdb_actor/1',parentEpoch:0,planEpoch:0,outcome:{status:'complete',reason:'written',sourceVersion:'d'.repeat(64),codeVersion:'pn-ai-1'},generation:7,leaseId:LEASE,now:AT,...over});
+ assert.equal(await Store.runStatement(envOf(file),stmt()),true);
+ assert.deepEqual(q(file,"SELECT status,source_version,code_version FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND part='name' AND source='ai'")[0],{status:'complete',source_version:'d'.repeat(64),code_version:'pn-ai-1'});
+ assert.equal(await Store.runStatement(envOf(file),stmt({generation:6})),false,'stale control generation');
+ assert.equal(await Store.runStatement(envOf(file),stmt({parentEpoch:3})),false,'stale parent epoch');
+ assert.equal(await Store.runStatement(envOf(file),stmt({outcome:{status:'due',reason:'unanswered',failureClass:'repairable',failureSignature:'unanswered'}})),true);
+ assert.equal(q(file,"SELECT failures FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND source='ai'")[0].failures,1);
+ exec(file,"UPDATE person_enrichment_state SET plan_epoch=5 WHERE person_id='person:tmdb_actor/1' AND source='ai';");
+ assert.equal(await Store.runStatement(envOf(file),stmt({planEpoch:2})),false,'an older plan epoch never moves a newer row');
 }
 console.log('person enrichment store: ok');

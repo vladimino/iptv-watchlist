@@ -1,4 +1,5 @@
-// AIR-756: one Person unit end to end against the scratch schema with injected providers. No network, no model.
+// AIR-756: one Person unit end to end against the scratch schema, with injected providers and a REFERENCE atomic writer port. No network, no model. The reference port is the executable proof of the port contract
+// (effect and guarded outcome in ONE batch, idempotent request id); it is NOT the production writer, which stays deferred (shared with AIR-755).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
@@ -6,6 +7,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Store from '../src/person-enrichment-store.js';
 import {stepWork,stepAi} from '../src/person-enrichment-producer.js';
+import {inputDigest,scriptOf,PROMPT_VERSION,DEFAULT_MODEL} from '../src/person-enrichment-ai.js';
 
 const AT='2026-12-05T10:00:00.000Z',LEASE='lease-1';
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout);};
@@ -15,79 +17,189 @@ const world=(scope=true)=>{
  exec(file,`UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;`);
  if(scope)exec(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${AT}');`);
  exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',7,3,'${AT}','owner');INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${LEASE}','2026-12-05T12:00:00.000Z','${AT}');INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/62','tmdb_actor/62',1,'${AT}');`);
+ exec(file,"CREATE TABLE test_name_effect (request_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, display TEXT, variants_json TEXT NOT NULL, unit_key TEXT NOT NULL);");
  return file;
 };
 const envOf=file=>({DB:d1Standin(file)});
-const run=async(file,deps,source='tmdb')=>{
- const env=envOf(file);
- for(const signal of await Store.runnableSignals(env,{now:AT}))await Store.consumeSignal(env,{signal,generation:7,leaseId:LEASE,now:AT});
- const work=(await Store.dueWork(env,{now:AT,cohort:'history'})).find(w=>w.source===source);
- return {env,work,result:await stepWork(env,{work,deps,generation:7,leaseId:LEASE,now:AT})};
+const effects=file=>sql(file,'SELECT request_id,person_id,display,variants_json,unit_key FROM test_name_effect ORDER BY request_id');
+// The reference atomic port: the outcome statement first, then the effect only while that outcome changed a row (`changes()`), one batch; an already committed request id answers noop without repeating anything.
+const portOf=(file,{afterCommit=null,beforeCommit=null}={})=>async(env,input)=>{
+ if(sql(file,`SELECT COUNT(*) n FROM test_name_effect WHERE request_id='${input.requestId}'`)[0].n>0)return {status:'noop'};
+ if(beforeCommit)beforeCommit(input);
+ const handle=env.DB;
+ const [outcomeSql,outcomeParams]=input.outcomeStatement;
+ await handle.batch([
+  handle.prepare(outcomeSql).bind(...outcomeParams),
+  handle.prepare("INSERT INTO test_name_effect (request_id,person_id,display,variants_json,unit_key) SELECT ?,?,?,?,? WHERE changes()>0").bind(input.requestId,input.personId,input.effect.display?.value??null,JSON.stringify([...new Set(input.effect.variants.map(v=>v.value).concat(input.effect.original?[input.effect.original]:[]))]),input.unitKey),
+ ]);
+ const written=sql(file,`SELECT COUNT(*) n FROM test_name_effect WHERE request_id='${input.requestId}'`)[0].n>0;
+ if(afterCommit)afterCommit(input);
+ return {status:written?'applied':'guarded_out'};
 };
 const respond=body=>async()=>({status:200,ok:true,json:async()=>body});
-const writes=[];
-const deps=(over={})=>({readPerson:async()=>({keys:{tmdb_person:'62',wikidata:'Q2680'},original:'Bruce Willis',stored:null}),writeName:async(env,input)=>{writes.push(input);return {written:true};},fetchImpl:respond({name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Уиллис'}}]},also_known_as:['Брюс Вилис']}),...over});
-
-// off: nothing at all, no fetch, no write
-{
- const file=world(false);let fetched=0;
+const TMDB={id:62,name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Вилис'}}]},also_known_as:['Брюс Уиллис (AKA)'],external_ids:{wikidata_id:'Q2680'}};
+const WD={entities:{Q2680:{id:'Q2680',labels:{ru:{value:'Брюс Уиллис'},en:{value:'Bruce Willis'}},aliases:{ru:[{value:'Брюс Вилис'}]}}}};
+const person=(over={})=>({keys:{tmdb_person:'62',wikidata:'Q2680'},original:'Bruce Willis',effective:null,revision:1,...over});
+const depsOf=(file,over={})=>({readPerson:async()=>person(),commit:portOf(file),fetchImpl:respond(TMDB),...over});
+const prime=async file=>{
  const env=envOf(file);
- const result=await stepWork(env,{work:{personId:'person:tmdb_actor/62',part:'name',source:'tmdb',planEpoch:0,refreshEpoch:0,revision:1,failures:0},deps:deps({fetchImpl:async()=>{fetched++;}}),generation:7,leaseId:LEASE,now:AT});
- assert.deepEqual(result,{ran:false,reason:'scope_off'});assert.equal(fetched,0);assert.equal(writes.length,0);
- assert.deepEqual(await stepAi(env,{persons:[{personId:'p',cohort:'history',original:'X',lookups:{}}],deps:{aiRunner:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT}),{ran:false,reason:'scope_off'});
-}
-// success: external ru name written with provenance of the unit, alias kept, outcome complete with a recheck
+ for(const signal of await Store.runnableSignals(env,{now:AT}))await Store.consumeSignal(env,{signal,generation:7,leaseId:LEASE,now:AT});
+ return env;
+};
+const next=async(env,source)=>(await Store.dueWork(env,{now:AT,cohort:'history'})).find(w=>w.source===source);
+const state=(file,source,part='name')=>sql(file,`SELECT status,reason,failures,transport_streak,failure_class,retry_at,length(source_version) l FROM person_enrichment_state WHERE person_id='person:tmdb_actor/62' AND part='${part}' AND source='${source}'`)[0];
+
+// off: nothing at all, no fetch, no commit
 {
- const file=world();const {result,work}=await run(file,deps());
- assert.equal(result.recorded,true);assert.equal(result.outcome.status,'complete');
- assert.equal(writes.length,1);assert.equal(writes[0].decision.display.value,'Брюс Уиллис');assert.equal(writes[0].unitKey,'enrich:pn:person:tmdb_actor/62:name:tmdb');
- assert.deepEqual(writes[0].guards,{generation:7,leaseId:LEASE,planEpoch:0,refreshEpoch:0});
- assert.ok(writes[0].decision.aliases.some(a=>a.value==='Брюс Вилис'));
- const row=sql(file,"SELECT status,recheck_at,code_version,length(source_version) l FROM person_enrichment_state WHERE person_id='person:tmdb_actor/62' AND part='name' AND source='tmdb'")[0];
- assert.equal(row.status,'complete');assert.ok(row.recheck_at>AT);assert.equal(row.code_version,'pn-1');assert.equal(row.l,64);
- // replay of the same planned work: guarded out, no second write
- const again=await stepWork(envOf(file),{work,deps:deps(),generation:7,leaseId:LEASE,now:AT});
- assert.equal(again.recorded,false);
+ const file=world(false);let fetched=0,committed=0;const env=envOf(file);
+ const work={personId:'person:tmdb_actor/62',part:'name',source:'tmdb',planEpoch:0,refreshEpoch:0,revision:1,failures:0};
+ assert.deepEqual(await stepWork(env,{work,deps:depsOf(file,{fetchImpl:async()=>{fetched++;},commit:async()=>{committed++;}}),generation:7,leaseId:LEASE,now:AT}),{ran:false,reason:'scope_off'});
+ assert.deepEqual([fetched,committed],[0,0]);
+ assert.deepEqual(await stepAi(env,{persons:[{personId:'p',cohort:'history',original:'X',keys:{},lookups:{}}],deps:{aiRunner:async()=>{throw new Error('no');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT}),{ran:false,reason:'scope_off'});
 }
-// owner precedence: an owner name is never replaced
+// success: effect and outcome commit together, replay is a noop, state shows the verified response digest
 {
- writes.length=0;const file=world();
- const {result}=await run(file,deps({readPerson:async()=>({keys:{tmdb_person:'62'},original:'Bruce Willis',stored:{display:'Мое имя',class:'owner'}})}));
- assert.equal(writes.length,0);assert.equal(result.outcome.reason,'kept');
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ const result=await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.status,'applied');assert.equal(result.recorded,true);
+ assert.equal(state(file,'tmdb').status,'complete');assert.equal(state(file,'tmdb').l,64);
+ const [effect]=effects(file);
+ assert.equal(effect.display,'Брюс Вилис');assert.equal(effect.unit_key,'enrich:pn:person:tmdb_actor/62:name:tmdb');
+ assert.deepEqual(JSON.parse(effect.variants_json).sort(),['Bruce Willis','Брюс Уиллис (AKA)'].sort(),'AKA and original are persisted as variants with the display');
+ // replay of the identical plan: noop, nothing repeated
+ const again=await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(again.status,'noop');assert.equal(again.recorded,false);assert.equal(effects(file).length,1);
 }
-// Hangul: no Russian name from the source -> complete_with_gaps and eligible for AI later; originals only
+// lost acknowledgment: the port committed and the caller never heard (it threw after the commit); the retry is a noop and the state is already complete
 {
- writes.length=0;const file=world();
- const {result}=await run(file,deps({fetchImpl:respond({name:'송강호',translations:{translations:[]},also_known_as:['Song Kang-ho']})}));
- assert.equal(writes.length,0);assert.equal(result.outcome.status,'complete_with_gaps');assert.deepEqual(result.outcome.gaps,['no_russian_name']);
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ await assert.rejects(()=>stepWork(env,{work,deps:depsOf(file,{commit:portOf(file,{afterCommit:()=>{throw new Error('lost response');}})}),generation:7,leaseId:LEASE,now:AT}),/lost response/);
+ assert.equal(state(file,'tmdb').status,'complete');assert.equal(effects(file).length,1);
+ const retry=await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(retry.status,'noop');assert.equal(effects(file).length,1);
 }
-// failures: transport and 5xx retry with backoff, never absence; 404 is a proven absence; no key is not applicable
+// guarded-out: a causal change armed between plan and commit writes NEITHER the effect NOR the outcome; a stale generation likewise
 {
- const file=world();
- let {result}=await run(file,deps({fetchImpl:async()=>{throw new TypeError('net');}}));
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ const result=await stepWork(env,{work,deps:depsOf(file,{commit:portOf(file,{beforeCommit:()=>exec(file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_changed','person:tmdb_actor/62','','',1,'pending','"+AT+"');")})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.status,'guarded_out');assert.equal(result.recorded,false);assert.equal(effects(file).length,0);assert.equal(state(file,'tmdb').status,'due');
+ const file2=world();const env2=await prime(file2);const work2=await next(env2,'tmdb');
+ const stale=await stepWork(env2,{work:work2,deps:depsOf(file2),generation:6,leaseId:LEASE,now:AT});
+ assert.equal(stale.status,'guarded_out');assert.equal(effects(file2).length,0);assert.equal(state(file2,'tmdb').status,'due');
+}
+// the port contract is enforced: a port that answers anything else, or only {written:true}, is refused
+{
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ for(const answer of [{written:true},{status:'ok'},null,undefined])await assert.rejects(()=>stepWork(env,{work,deps:depsOf(file,{commit:async()=>answer}),generation:7,leaseId:LEASE,now:AT}),{code:'person_commit_contract'});
+ assert.equal(state(file,'tmdb').status,'due','a refused answer never marks the work complete');
+}
+// identity: a 200 for ANOTHER entity, an empty object, a mismatched Wikidata id are repairable data problems, not absences and not commits
+for(const [source,body] of [['tmdb',{id:999,name:'Sandra Bullock',also_known_as:['Сандра Буллок']}],['tmdb',{}],['wikidata',{entities:{Q2680:{id:'Q1',labels:{ru:{value:'Икс'}}}}}],['wikidata',{}]]){
+ const file=world();const env=await prime(file);const work=await next(env,source);let committed=0;
+ const result=await stepWork(env,{work,deps:depsOf(file,{fetchImpl:respond(body),commit:async()=>{committed++;return {status:'applied'};}}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.outcome.status,'deferred_repair',source+JSON.stringify(body));assert.equal(committed,0);
+ assert.equal(state(file,source).status,'deferred_repair');assert.equal(state(file,source).failure_class,'repairable');
+}
+// provider ordering against the persisted display: a TMDB value never replaces a stored Wikidata label, but it still adds its variants
+{
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ const result=await stepWork(env,{work,deps:depsOf(file,{readPerson:async()=>person({effective:{value:'Брюс Уиллис',source:'wikidata',kind:'ru_label'}})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.status,'applied');assert.equal(result.outcome.reason,'display_kept');
+ const [effect]=effects(file);assert.equal(effect.display,null,'the lower tier does not replace');assert.ok(JSON.parse(effect.variants_json).includes('Брюс Вилис'),'its variants are kept');
+ // the reverse order: Wikidata arrives over a stored TMDB translation and replaces it
+ const file2=world();const env2=await prime(file2);const wd=await next(env2,'wikidata');
+ const r2=await stepWork(env2,{work:wd,deps:depsOf(file2,{readPerson:async()=>person({effective:{value:'Брюс Вилис',source:'tmdb',kind:'ru_translation'}}),fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(r2.outcome.reason,'written');assert.equal(effects(file2)[0].display,'Брюс Уиллис');assert.ok(JSON.parse(effects(file2)[0].variants_json).includes('Брюс Вилис'));
+}
+// owner precedence with alias-only addition
+{
+ const file=world();const env=await prime(file);const work=await next(env,'wikidata');
+ const result=await stepWork(env,{work,deps:depsOf(file,{readPerson:async()=>person({effective:{value:'Мое имя',source:'owner',kind:'owner'}}),fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.outcome.reason,'display_kept');const [effect]=effects(file);
+ assert.equal(effect.display,null);assert.deepEqual(JSON.parse(effect.variants_json).sort(),['Bruce Willis','Брюс Вилис','Брюс Уиллис'].sort(),'the owner-protected display still receives the credible alias and original');
+}
+// Hangul: no Russian name from a verified entity -> originals and aliases are still persisted as variants and the outcome records the gap
+{
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ const result=await stepWork(env,{work,deps:depsOf(file,{fetchImpl:respond({id:62,name:'송강호',translations:{translations:[]},also_known_as:['송강호 (배우)']})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.outcome.status,'complete_with_gaps');assert.deepEqual(result.outcome.gaps,['no_russian_name']);
+ assert.deepEqual(JSON.parse(effects(file)[0].variants_json).sort(),['송강호','송강호 (배우)'].sort(),'Latin-only and non-Latin originals and aliases are persisted');assert.equal(effects(file)[0].display,null);
+}
+// failures: transport and 5xx retry with backoff; 404 is a proven absence; no key is non-applicable (not absence); same-source recovery
+{
+ const file=world();const env=await prime(file);let work=await next(env,'tmdb');
+ let result=await stepWork(env,{work,deps:depsOf(file,{fetchImpl:async()=>{throw new TypeError('net');}}),generation:7,leaseId:LEASE,now:AT});
  assert.equal(result.outcome.status,'due');assert.equal(result.outcome.failureClass,'transport');assert.ok(result.outcome.retryAt>AT);
- const row=sql(file,"SELECT status,failures,transport_streak FROM person_enrichment_state WHERE person_id='person:tmdb_actor/62' AND source='tmdb'")[0];
- assert.deepEqual(row,{status:'due',failures:1,transport_streak:1});
- ({result}=await run(world(),deps({fetchImpl:async()=>({status:404,ok:false,json:async()=>({})})})));assert.equal(result.outcome.reason,'absent');assert.equal(result.outcome.status,'complete');
- ({result}=await run(world(),deps({readPerson:async()=>({keys:{},original:'X'})})));assert.equal(result.outcome.reason,'no_proven_key');
- ({result}=await run(world(),deps({readPerson:async()=>null})));assert.equal(result.outcome.reason,'person_gone');
+ assert.deepEqual([state(file,'tmdb').status,state(file,'tmdb').failures,state(file,'tmdb').transport_streak],['due',1,1]);
+ assert.equal(await next(env,'tmdb'),undefined,'backed off');
+ const later='2026-12-05T10:02:00.000Z';
+ work=(await Store.dueWork(env,{now:later,cohort:'history'})).find(w=>w.source==='tmdb');
+ result=await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:later});
+ assert.equal(result.status,'applied');assert.equal(state(file,'tmdb').status,'complete','the same source recovers on the next window');
 }
-// AI fallback: only eligible historical Persons are sent; partial batch is written per item; cost reported
 {
- writes.length=0;const file=world();const env=envOf(file);
- exec(file,"UPDATE catalog_enrichment_scope SET bootstrap_state='running' WHERE scope='person';");
- let sent;
- const aiRunner=async(model,body)=>{sent=body.messages[1].content;return {response:JSON.stringify([{id:'p:1',ru:'Сон Кан Хо',confidence:'high'},{id:'p:2',ru:'Song'}]),usage:{prompt_tokens:200,completion_tokens:60}};};
- const persons=[
-  {personId:'p:1',cohort:'history',original:'송강호',hasSufficientName:false,lookups:{tmdb:'done',wikidata:'absent'}},
-  {personId:'p:2',cohort:'history',original:'周润发',hasSufficientName:false,lookups:{tmdb:'done',wikidata:'absent'}},
-  {personId:'p:3',cohort:'history',original:'Bruce Willis',hasSufficientName:true,lookups:{tmdb:'done',wikidata:'done'}},
-  {personId:'p:4',cohort:'live',original:'Live Person',hasSufficientName:false,lookups:{tmdb:'done',wikidata:'absent'}},
-  {personId:'p:5',cohort:'history',original:'Pending Lookup',hasSufficientName:false,lookups:{tmdb:'pending',wikidata:'done'}}];
- const result=await stepAi(env,{persons,deps:{aiRunner,writeName:async(e,input)=>{writes.push(input);return {written:true};}},generation:7,leaseId:LEASE,now:AT});
- assert.deepEqual(result.written,['p:1']);assert.deepEqual(result.retry,['p:2']);assert.ok(result.cost.usd>0);
- assert.ok(sent.includes('p:1')&&sent.includes('p:2'));assert.ok(!/p:3|p:4|p:5/.test(sent),'sufficient, live and unanswered Persons are never sent');
- assert.equal(writes[0].decision.class,'ai');assert.equal(writes[0].provenance.promptVersion,'pn-ai-1');assert.equal(writes[0].unitKey,'enrich:pn:p:1:name:ai:pn-ai-1');
- assert.deepEqual(await stepAi(env,{persons:persons.slice(2),deps:{aiRunner:async()=>{throw new Error('must not run');}},generation:7,leaseId:LEASE,now:AT}),{ran:false,reason:'none_eligible',skipped:3});
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ const result=await stepWork(env,{work,deps:depsOf(file,{fetchImpl:async()=>({status:404,ok:false,json:async()=>({})})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.outcome.reason,'absent');assert.equal(state(file,'tmdb').status,'complete');
+ const f2=world();const e2=await prime(f2);const w2=await next(e2,'tmdb');
+ const r2=await stepWork(e2,{work:w2,deps:depsOf(f2,{readPerson:async()=>person({keys:{}})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(r2.outcome.status,'not_applicable');assert.equal(r2.outcome.reason,'no_proven_key');assert.equal(r2.outcome.recheckAt,undefined,'a missing key is not a proven absence and has no long recheck');
+ const f3=world();const e3=await prime(f3);const w3=await next(e3,'tmdb');
+ assert.equal((await stepWork(e3,{work:w3,deps:depsOf(f3,{readPerson:async()=>null}),generation:7,leaseId:LEASE,now:AT})).outcome.reason,'person_gone');
+}
+
+// ---- the AI fallback ----
+const aiFacts=async(over={})=>{
+ const p={personId:'person:tmdb_actor/62',cohort:'history',effective:null,keys:{tmdb:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:['Song Kang-ho'],revision:1,parentEpoch:0,planEpoch:0,answeredDigest:null,...over};
+ return p;
+};
+{
+ const file=world();const env=await prime(file);
+ let sent=0,sentBody='';
+ const aiRunner=async(model,body)=>{sent++;sentBody=body.messages[1].content;const ids=[...sentBody.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:id==='person:tmdb_actor/62'?'Сон Кан Хо':null,confidence:'high'}))),usage:{prompt_tokens:200,completion_tokens:60}};};
+ const personsIn=[
+  await aiFacts(),
+  await aiFacts({personId:'p:sufficient',effective:{value:'Имя',source:'wikidata',kind:'ru_label'}}),
+  await aiFacts({personId:'p:live',cohort:'live'}),
+  await aiFacts({personId:'p:pending',lookups:{tmdb:'pending',wikidata:'done'}}),
+  await aiFacts({personId:'p:nolookups',lookups:{}}),
+ ];
+ const result=await stepAi(env,{persons:personsIn,deps:{aiRunner,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
+ assert.equal(sent,1);assert.ok(!/p:sufficient|p:live|p:pending|p:nolookups/.test(sentBody),'only the eligible input is sent');
+ assert.deepEqual(result.written,['person:tmdb_actor/62']);assert.equal(result.cost.known,true);
+ assert.equal(result.inputDigest.length,64);
+ assert.equal(effects(file).length,1);assert.equal(effects(file)[0].display,'Сон Кан Хо');assert.equal(effects(file)[0].unit_key,'enrich:pn:person:tmdb_actor/62:name:ai:'+PROMPT_VERSION);
+ assert.deepEqual(state(file,'ai'),{status:'complete',reason:'written',failures:0,transport_streak:0,failure_class:null,retry_at:null,l:64});
+ // replay with the recorded answered digest: nothing is sent, nothing repeated
+ const digest=await inputDigest({model:DEFAULT_MODEL,items:[{id:'person:tmdb_actor/62',original:'송강호',aliases:['Song Kang-ho'],script:scriptOf('송강호')}]});
+ const replay=await stepAi(env,{persons:[await aiFacts({answeredDigest:digest})],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(replay,{ran:false,reason:'none_eligible',skipped:1});
+}
+// a validated AI answer replaces only a bridge/missing display (an owner or credible name is never sent to AI) and carries model, prompt version, digest and the shape-only quality label
+{
+ const file=world();const env=await prime(file);let seen;
+ const aiRunner=async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:10,completion_tokens:5}});
+ const result=await stepAi(env,{persons:[await aiFacts({effective:{value:'Старое',source:'bridge',kind:'bridge'}})],deps:{aiRunner,commit:async(e,input)=>{seen=input;return portOf(file)(e,input);}},generation:7,leaseId:LEASE,now:AT});
+ assert.equal(seen.effect.display.value,'Сон Кан Хо');assert.equal(seen.effect.display.source,'ai');assert.equal(seen.effect.proof.model,DEFAULT_MODEL);assert.equal(seen.effect.proof.promptVersion,PROMPT_VERSION);assert.equal(seen.effect.proof.quality,'shape_only');assert.equal(seen.effect.proof.inputDigest.length,64);
+ assert.equal(seen.guards.personRevision,1);assert.equal(seen.guards.parentEpoch,0);
+ assert.deepEqual(result.written,['person:tmdb_actor/62']);
+}
+// partial batch: null is a final durable outcome, an unanswered item gets a retry outcome, a stale parent epoch writes nothing
+{
+ const file=world();const env=await prime(file);
+ exec(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/63','tmdb_actor/63',1,'"+AT+"'),('person:tmdb_actor/64','tmdb_actor/64',1,'"+AT+"');");
+ await prime(file);
+ const ids=['person:tmdb_actor/62','person:tmdb_actor/63','person:tmdb_actor/64'];
+ const aiRunner=async()=>({response:JSON.stringify([{id:ids[0],ru:'Сон Кан Хо',confidence:'high'},{id:ids[1],ru:null,confidence:'high'}])});
+ const persons=await Promise.all(ids.map((personId,i)=>aiFacts({personId,original:['송강호','周润发','渡辺謙'][i],aliases:[]})));
+ const result=await stepAi(env,{persons,deps:{aiRunner,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(result.written,[ids[0]]);assert.equal(result.cost.known,false,'a response without usage reports unknown cost, not zero');
+ const rows=sql(file,"SELECT person_id,status,reason FROM person_enrichment_state WHERE part='name' AND source='ai' ORDER BY person_id");
+ assert.deepEqual(rows,[{person_id:ids[0],status:'complete',reason:'written'},{person_id:ids[1],status:'complete_with_gaps',reason:'model_null'},{person_id:ids[2],status:'due',reason:'unanswered'}]);
+ assert.ok(sql(file,"SELECT retry_at FROM person_enrichment_state WHERE person_id='"+ids[2]+"' AND source='ai'")[0].retry_at>AT);
+ // stale parent epoch (a membership change moved the Person since the facts were read): neither the effect nor a state outcome is written
+ const file2=world();const env2=await prime(file2);
+ const stale=await stepAi(env2,{persons:[await aiFacts({parentEpoch:9})],deps:{aiRunner:async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}])}),commit:portOf(file2)},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(stale.written,[]);assert.equal(effects(file2).length,0);assert.equal(sql(file2,"SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai'")[0].n,0);
 }
 console.log('person enrichment producer: ok');

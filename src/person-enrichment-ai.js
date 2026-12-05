@@ -1,6 +1,6 @@
 // AIR-756 (ADR 0236 section 7). The Workers AI fallback for a Russian display name of a HISTORICAL Person with no sufficient owner/external name. DORMANT: nothing in the Worker imports this module and no `AI` binding is
 // declared. The model call is an INJECTED runner (`env.AI.run` inside a durable `step.do` in the Workflow); this module only builds the compact prompt, validates the answer item by item and accounts tokens and cost.
-import {clean,hasCyrillic} from './person-enrichment-plan.js';
+import {clean,hasCyrillic,causeDigest} from './person-enrichment-plan.js';
 
 export const PROMPT_VERSION='pn-ai-1';
 // Model lifecycle (dated evidence: docs/evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md). Qwen3 30B stopped answering on 2026-11-20 (HTTP 410, code 5028) and must never be configured.
@@ -18,68 +18,85 @@ export function assertModel(model){
  if(!PRICING[model])throw Object.assign(new Error('person_ai_model_unpriced'),{code:'person_ai_model_unpriced',model});
  return model;
 }
-// items: [{id, original, aliases?, hint?}] with stable ids (the Person id). Compact and structured: no free prose, one line per Person.
+// items: [{id, original, aliases?, script?, hint?}] with stable ids (the Person id). Compact and structured: one JSON line per Person. The script of the original (hangul, thai, han, kana, latin, other) and an optional language hint are
+// facts of the INPUT, so the model is told what alphabet it is transliterating; no model decides identity.
+export function scriptOf(text){
+ const value=String(text||'');
+ if(/[\uAC00-\uD7AF]/.test(value))return 'hangul';
+ if(/[\u0E00-\u0E7F]/.test(value))return 'thai';
+ if(/[\u3040-\u30FF]/.test(value))return 'kana';
+ if(/[\u3400-\u9FFF]/.test(value))return 'han';
+ if(/[A-Za-z]/.test(value))return 'latin';
+ return 'other';
+}
 export function buildPrompt(items,{promptVersion=PROMPT_VERSION}={}){
  if(!items.length||items.length>MAX_BATCH)throw Object.assign(new Error('person_ai_batch_size'),{code:'person_ai_batch_size'});
- const lines=items.map(item=>JSON.stringify({id:item.id,name:clean(item.original),alt:(item.aliases||[]).map(clean).filter(Boolean).slice(0,3)}));
+ const lines=items.map(item=>JSON.stringify({id:item.id,name:clean(item.original),script:item.script||scriptOf(item.original),alt:(item.aliases||[]).map(clean).filter(Boolean).slice(0,3),...(item.hint?{hint:clean(item.hint)}:{})}));
  return {
   version:promptVersion,
-  system:'You transliterate or translate personal names of film people into their standard Russian spelling. Answer with a JSON array only, one object per input in the same order: {"id":string,"ru":string|null,"confidence":"high"|"low"}. Use null when you do not know a standard Russian spelling. Never invent a name, never return Latin or other scripts in "ru".',
+  system:'You transliterate or translate personal names of film people into their standard Russian spelling. Answer with a JSON array only, one object per input IN THE SAME ORDER: {"id":string,"ru":string|null,"confidence":"high"|"low"}. Use null when you do not know a standard Russian spelling. Never invent a name, never return Latin or other scripts in "ru".',
   user:lines.join('\n'),
-  inputDigestSource:lines,
+  inputLines:lines,
  };
 }
-// Strict per-item validation. A batch is never accepted or rejected as a whole: every item is classified, a malformed or unknown item leaves the other items usable.
+// The exact input digest: the model, the prompt version and the ordered input lines. A stored answer is current only for the same digest, not for the prompt version alone.
+export async function inputDigest({model,promptVersion=PROMPT_VERSION,items}){
+ return causeDigest({model,promptVersion,lines:buildPrompt(items,{promptVersion}).inputLines});
+}
+// Strict per-item validation, POSITIONAL: the answer for item i must be the i-th array entry and carry that item's id. An entry that is not in its position (reordered), has an unknown id, repeats an id, is malformed, null or low
+// confidence leaves every OTHER item usable. Ids that are not both answered and valid are retried, except a null answer which is final. NOTE: this checks shape and script only; it says nothing about the semantic quality of a name.
 export function validateBatch(items,raw){
- const expected=new Map(items.map(item=>[item.id,item]));
- const results=[];
- const rejected=[];
- const duplicated=new Set();
  let parsed;
  try{const text=typeof raw==='string'?raw.trim().replace(/^```(?:json)?\s*|\s*```$/g,''):raw;parsed=typeof text==='string'?JSON.parse(text):text;}catch{return {accepted:[],retry:items.map(item=>item.id),rejected:[{id:null,reason:'malformed_json'}],complete:false};}
  if(!Array.isArray(parsed))return {accepted:[],retry:items.map(item=>item.id),rejected:[{id:null,reason:'not_array'}],complete:false};
- const seen=new Set();
- for(const entry of parsed){
+ const known=new Set(items.map(item=>item.id));
+ const counts={};
+ for(const entry of parsed){const id=entry&&typeof entry.id==='string'?entry.id:null;if(id)counts[id]=(counts[id]||0)+1;}
+ const rejected=[],accepted=[],finalNull=[];
+ const answeredPositions=new Set();
+ parsed.forEach((entry,index)=>{
   const id=entry&&typeof entry.id==='string'?entry.id:null;
-  if(!id||!expected.has(id)){rejected.push({id,reason:'unknown_id'});continue;}
-  if(seen.has(id)){rejected.push({id,reason:'duplicate_id'});duplicated.add(id);continue;}
-  seen.add(id);
-  const item=expected.get(id);
-  const verdict=checkName(item,entry);
-  if(verdict.ok)results.push({id,value:verdict.value,confidence:entry.confidence==='high'?'high':'low'});
-  else rejected.push({id,reason:verdict.reason});
- }
- // an id answered twice is ambiguous: neither answer is accepted
- const accepted=results.filter(entry=>!duplicated.has(entry.id));
- const done=new Set([...accepted.map(entry=>entry.id),...rejected.filter(item=>item.reason==='null_name').map(item=>item.id)]);
- const retry=items.map(item=>item.id).filter(id=>!done.has(id));
+  if(!id||!known.has(id)){rejected.push({id,reason:'unknown_id'});return;}
+  if(counts[id]>1){if(!rejected.some(item=>item.id===id&&item.reason==='duplicate_id'))rejected.push({id,reason:'duplicate_id'});return;}
+  if(items[index]?.id!==id){rejected.push({id,reason:'reordered'});return;}
+  answeredPositions.add(index);
+  if(entry.ru===null){finalNull.push(id);rejected.push({id,reason:'null_name'});return;}
+  const verdict=checkName(entry);
+  if(!verdict.ok){rejected.push({id,reason:verdict.reason});return;}
+  if(entry.confidence!=='high'){rejected.push({id,reason:'low_confidence'});return;}
+  accepted.push({id,value:verdict.value,confidence:'high',quality:'shape_only'});
+ });
+ const settled=new Set([...accepted.map(entry=>entry.id),...finalNull]);
+ const retry=items.map(item=>item.id).filter(id=>!settled.has(id));
  return {accepted,retry,rejected,complete:retry.length===0};
 }
-function checkName(item,entry){
- if(entry.ru===null)return {ok:false,reason:'null_name'};
+function checkName(entry){
  if(typeof entry.ru!=='string')return {ok:false,reason:'not_string'};
  const value=clean(entry.ru);
  if(!value)return {ok:false,reason:'empty'};
  if(value.length>120)return {ok:false,reason:'too_long'};
  if(!hasCyrillic(value))return {ok:false,reason:'not_cyrillic'};
- if(/[A-Za-z฀-๿぀-ヿ㐀-鿿가-힯0-9<>{}\[\]"]/.test(value))return {ok:false,reason:'mixed_script'};
- if(!/^[Ѐ-ӿ][Ѐ-ӿ .'’\-]*$/.test(value))return {ok:false,reason:'bad_characters'};
+ if(/[A-Za-z\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF0-9<>{}\[\]"]/.test(value))return {ok:false,reason:'mixed_script'};
+ if(!/^[\u0400-\u04FF][\u0400-\u04FF .'’\-]*$/.test(value))return {ok:false,reason:'bad_characters'};
  if(value.split(' ').length>6)return {ok:false,reason:'too_many_words'};
  return {ok:true,value};
 }
+// Unknown usage is UNKNOWN, never a measured zero. Provided usage (including billable tokens when the provider reports them) is kept as it came.
 export function costOf(model,usage){
  const price=PRICING[assertModel(model)];
- const input=Number(usage?.prompt_tokens??usage?.inputTokens??0),output=Number(usage?.completion_tokens??usage?.outputTokens??0);
- return {inputTokens:input,outputTokens:output,usd:(input*price.input+output*price.output)/1e6,neurons:(input*price.neuronsInput+output*price.neuronsOutput)/1e6};
+ const input=usage?.prompt_tokens??usage?.inputTokens,output=usage?.completion_tokens??usage?.outputTokens;
+ if(!Number.isFinite(Number(input))||!Number.isFinite(Number(output))||input===undefined||output===undefined||input===null||output===null)return {known:false,inputTokens:null,outputTokens:null,usd:null,neurons:null,usage:usage??null};
+ return {known:true,inputTokens:Number(input),outputTokens:Number(output),usd:(input*price.input+output*price.output)/1e6,neurons:(input*price.neuronsInput+output*price.neuronsOutput)/1e6,usage};
 }
 // One batch through an injected runner: runner(model,{messages}) -> {response|result, usage}. Nothing is retried here (the durable step owns retry); the outcome says which ids to retry.
 export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION}){
  assertModel(model);
  const prompt=buildPrompt(items,{promptVersion});
+ const digest=await inputDigest({model,promptVersion,items});
  const output=await runner(model,{messages:[{role:'system',content:prompt.system},{role:'user',content:prompt.user}],max_tokens:Math.min(2048,60+items.length*60),temperature:0});
  const raw=output?.response??output?.result?.response??output?.result??null;
  const verdict=validateBatch(items,raw);
- return {...verdict,model,promptVersion:prompt.version,cost:costOf(model,output?.usage)};
+ return {...verdict,model,promptVersion:prompt.version,inputDigest:digest,cost:costOf(model,output?.usage)};
 }
 // Offline evaluation over a fixture set: expected is Map id -> acceptable Russian spellings. Quality = accepted-and-correct / items; cost is the billable token cost, not the free allowance.
 export function evaluate(items,expected,verdict){
@@ -90,5 +107,5 @@ export function evaluate(items,expected,verdict){
   if(got===undefined){missing++;continue;}
   if((expected[item.id]||[]).includes(got))correct++;else wrong++;
  }
- return {items:items.length,correct,wrong,missing,quality:items.length?correct/items.length:0,usd:verdict.cost?.usd??0,perItemUsd:items.length?(verdict.cost?.usd??0)/items.length:0};
+ return {items:items.length,correct,wrong,missing,quality:items.length?correct/items.length:0,usd:verdict.cost?.usd??null,perItemUsd:items.length&&verdict.cost?.usd!=null?verdict.cost.usd/items.length:null};
 }

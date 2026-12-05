@@ -7,7 +7,7 @@
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {acquireLease,consumeSignal,readControl,releaseLease,renewLease,runnableSignals} from './catalog-enrichment-store.js';
-import {nextClass,pickInLane,priorityClass} from './catalog-enrichment-plan.js';
+import {nextClass,priorityClass} from './catalog-enrichment-plan.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
@@ -188,7 +188,7 @@ export async function earliestWake(env,{now}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,persons=null}){
+export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
@@ -245,29 +245,16 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock()});
     if(outcome.consumed){consumed++;counts.signals++;}
    }
-   // AIR-756 (ADR 0236 S5): the OPTIONAL Person seam. Absent (the default) none of this runs and the counts keep their shape. Person signals are consumed like Film signals; Person live/new work shares the live lane and history work
-   // the background lane, so the same one-in-eight accounting governs both, and inside a lane a Film is preferred (`pickInLane`).
-   if(persons){try{const personConsumed=await persons.consume({generation,leaseId,now:clock()});consumed+=personConsumed;counts.personSignals=(counts.personSignals||0)+personConsumed;}catch{counts.errors++;}}
-   const personDue=persons?await persons.due(clock()).catch(()=>({live:false,background:false})):{live:false,background:false};
    const due=await dueFilms(env,{now:clock(),skip,cursors});
    let cleared=0;
    if(due.blocked.length){try{cleared=await deferBlocked(env,{blocked:due.blocked,leaseId,generation,now:clock()});counts.deferred+=cleared;}catch{/* the in-run pass still excludes them: they are not picked */}}
-   const klass=nextClass({hasLive:due.live.length>0||personDue.live,hasBackground:due.background.length>0||personDue.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+   const klass=nextClass({hasLive:due.live.length>0,hasBackground:due.background.length>0,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
     if(consumed)continue; // new work may have become due by the signals just consumed
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete)continue;
     const wakeAt=await earliestWake(env,{now:clock()});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
-   }
-   if(personDue[klass]&&pickInLane({filmDue:due[klass].length>0,personDue:true,committedFilm:counts.films,committedPerson:counts.personUnits||0})==='person'){
-    let personStep;
-    try{personStep=await persons.step({klass,generation,leaseId,now:clock()});}catch(error){counts.errors++;counts.lastError=String(error?.code||'error').slice(0,80);if(counts.errors>=3)return finish('error_backoff');continue;}
-    counts.steps++;counts.personUnits=(counts.personUnits||0)+personStep.units;counts.units+=personStep.units;
-    if(klass==='live')counts.committedLive+=personStep.units;else counts.committedBackground+=personStep.units;
-    // a Person step that did nothing must not spin: Film work in the lane proceeds, otherwise the run is idle
-    if(personStep.units||personStep.progress)continue;
-    if(!due[klass].length)return finish('idle');
    }
    if(counts.films>=maxFilms)return finish('handover');
    const pick=due[klass][0];

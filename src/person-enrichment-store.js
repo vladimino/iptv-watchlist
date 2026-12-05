@@ -46,7 +46,8 @@ export function effectStatements({signal,guard,at,cohort}){
  for(const source of WORK_SOURCES)out.push([`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) SELECT ?,'name',?,'due','new_person',?,?,? WHERE ${G}`,[id,source,cohort,at,at,...P()]]);
  if(signal.kind==='person_changed'){
   out.push([`UPDATE person_enrichment_state SET plan_epoch=plan_epoch+1,status='active',reason='check_membership',updated_at=? WHERE person_id=? AND part='person' AND ${G}`,[at,id,...P()]]);
-  out.push([`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE person_id=? AND part<>'person' AND status IN ('complete','complete_with_gaps','deferred_repair','needs_attention') AND ${G}`,[at,at,id,...P()]]);
+  // EVERY work row is reopened and its refresh epoch moves, including a row that is already due (an in-flight plan must fail its outcome) and a not_applicable row (a new key may now apply)
+  out.push([`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',reason='causal_rearm',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE person_id=? AND part<>'person' AND status IN ('due','complete','complete_with_gaps','deferred_repair','needs_attention','not_applicable') AND ${G}`,[at,at,id,...P()]]);
  }
  return out;
 }
@@ -78,29 +79,57 @@ export async function bootstrapPage(env,{generation,leaseId,now,limit=200}){
  const done=ids.length<limit;
  statements.push([`UPDATE catalog_enrichment_scope SET bootstrap_cursor=?,bootstrap_state=? WHERE scope='person' AND ${G}`,[ids.length?ids[ids.length-1]:scope.cursor,done?'done':'running',...gp]]);
  await batch(env,statements);
- return {advanced:true,count:ids.length,done};
+ // advanced means the cursor or the state really moved; a zero-effect guarded batch (stale generation, lost lease) reports it did not
+ const after=await readScope(env);
+ const moved=after.cursor!==scope.cursor||after.bootstrapState!==scope.bootstrapState;
+ return moved?{advanced:true,count:ids.length,done}:{advanced:false,reason:'guarded_out'};
 }
 
 // ---- the indexed due selection of one cohort, keyset paged ----
 export async function dueWork(env,{now,cohort,after=null,limit=50}){
  instant(now);
  const k=after||['','','','',''];
- const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
- return rows.map(row=>({personId:row.person_id,part:row.part,source:row.source,status:row.status,cohort:row.cohort,planEpoch:Number(row.plan_epoch),refreshEpoch:Number(row.refresh_epoch),revision:Number(row.revision),failures:Number(row.failures),retryAt:row.retry_at??null,dueSince:row.due_since,cursor:[row.retry_at??'',row.due_since,row.person_id,row.part,row.source]}));
+ const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
+ return rows.map(row=>({personId:row.person_id,part:row.part,source:row.source,status:row.status,cohort:row.cohort,planEpoch:Number(row.plan_epoch),parentEpoch:row.parent_epoch===null||row.parent_epoch===undefined?null:Number(row.parent_epoch),sourceVersion:row.source_version??null,refreshEpoch:Number(row.refresh_epoch),revision:Number(row.revision),failures:Number(row.failures),retryAt:row.retry_at??null,dueSince:row.due_since,cursor:[row.retry_at??'',row.due_since,row.person_id,row.part,row.source]}));
 }
-// ---- the guarded outcome of one work row: the row still has the epochs and the revision that were planned, the lease and control still hold, the Person is not retired ----
-// outcome: {status:'complete'|'complete_with_gaps'|'not_applicable'|'needs_attention'|'deferred_repair'|'due', failureClass?, failureSignature?, retryAt?, recheckAt?, sourceVersion?, digest?, codeVersion?, gaps?}
-export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
+// ---- the guarded outcome of one work row ----
+// The row still has the epochs and the revision that were planned, the PARENT Person epoch is the one the plan saw, no causal signal for the Person is pending (a change that was armed but not yet consumed already makes
+// the plan stale), the lease and control still hold and the Person is not retired. `outcomeStatement` is a builder: an atomic writer port includes this exact statement in the SAME batch as its effect.
+// outcome: {status, reason?, failureClass?, failureSignature?, retryAt?, recheckAt?, sourceVersion?, digest?, codeVersion?, gaps?}
+const PENDING_CAUSE="NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind IN ('person_admitted','person_changed') AND g.subject=? AND g.state='pending' AND g.acked_version<g.version)";
+const PARENT_EPOCH="COALESCE((SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=? AND p.part='person'),-1)=?";
+export function outcomeStatement({work,outcome,generation,leaseId,now}){
  instant(now);
  const control=controlGuard(generation),lease=leaseGuard(leaseId,now),live=PERSON_LIVE(work.personId);
  const failed_=outcome.status==='deferred_repair'||outcome.status==='needs_attention'||outcome.status==='due';
  const transport=outcome.failureClass==='transport';
- const sql=`UPDATE person_enrichment_state SET status=?,reason=?,failure_class=?,failure_signature=?,failures=?,transport_streak=?,retry_at=?,recheck_at=?,source_version=?,response_digest=?,code_version=?,gaps_json=?,revision=revision+1,updated_at=? WHERE person_id=? AND part=? AND source=? AND plan_epoch=? AND refresh_epoch=? AND revision=? AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}`;
- const params=[outcome.status,outcome.reason??null,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,failed_?work.failures+1:0,transport?work.failures+1:0,outcome.retryAt??null,outcome.recheckAt??null,outcome.sourceVersion??null,outcome.digest??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,work.personId,work.part,work.source,work.planEpoch,work.refreshEpoch,work.revision,...control.params,...lease.params,...live.params];
+ const sql=`UPDATE person_enrichment_state SET status=?,reason=?,failure_class=?,failure_signature=?,failures=?,transport_streak=?,retry_at=?,recheck_at=?,source_version=?,response_digest=?,code_version=?,gaps_json=?,revision=revision+1,updated_at=? WHERE person_id=? AND part=? AND source=? AND plan_epoch=? AND refresh_epoch=? AND revision=? AND ${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}`;
+ const params=[outcome.status,outcome.reason??null,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,failed_?work.failures+1:0,transport?work.failures+1:0,outcome.retryAt??null,outcome.recheckAt??null,outcome.sourceVersion??null,outcome.digest??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,work.personId,work.part,work.source,work.planEpoch,work.refreshEpoch,work.revision,work.personId,work.parentEpoch??-1,work.personId,...control.params,...lease.params,...live.params];
+ return [sql,params];
+}
+export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
+ const [sql,params]=outcomeStatement({work,outcome,generation,leaseId,now});
  // RETURNING says whether THIS call moved the row: a replay at the old revision matches nothing and must not read as recorded.
  let moved;
  try{moved=await db(env).prepare(sql+' RETURNING revision').bind(...params).first();}catch(error){throw failed('film_person_unavailable',error);}
  return moved?{recorded:true}:{recorded:false,reason:'guarded_out'};
+}
+// The durable outcome of ONE Workers AI item (the `name`/`ai` row is created on first use). `work` carries the parent epoch the plan saw; the same guards as every other outcome.
+export function aiOutcomeStatement({personId,parentEpoch,planEpoch,outcome,generation,leaseId,now,cohort='history'}){
+ instant(now);
+ const control=controlGuard(generation),lease=leaseGuard(leaseId,now),live=PERSON_LIVE(personId);
+ const guard=`${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}`;
+ const gp=[personId,parentEpoch??-1,personId,...control.params,...lease.params,...live.params];
+ const failed_=outcome.status==='due'||outcome.status==='deferred_repair';
+ return [`INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,plan_epoch,failures,failure_class,failure_signature,retry_at,source_version,code_version,gaps_json,due_since,updated_at) SELECT ?,'name','ai',?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT (person_id,part,source) DO UPDATE SET status=excluded.status,reason=excluded.reason,plan_epoch=excluded.plan_epoch,failures=CASE WHEN excluded.status IN ('due','deferred_repair') THEN person_enrichment_state.failures+1 ELSE 0 END,failure_class=excluded.failure_class,failure_signature=excluded.failure_signature,retry_at=excluded.retry_at,source_version=excluded.source_version,code_version=excluded.code_version,gaps_json=excluded.gaps_json,revision=person_enrichment_state.revision+1,updated_at=excluded.updated_at WHERE person_enrichment_state.plan_epoch<=excluded.plan_epoch`,
+  [personId,outcome.status,outcome.reason??null,cohort,planEpoch??0,failed_?1:0,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,outcome.retryAt??null,outcome.sourceVersion??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,now,...gp]];
+}
+// Runs ONE builder statement and says whether it changed a row (the guards matched).
+export async function runStatement(env,[sql,params]){
+ // RETURNING makes "a row changed" observable on every D1 implementation (a statement whose guards fail returns no row)
+ let row;
+ try{row=await db(env).prepare(sql+' RETURNING person_id').bind(...params).first();}catch(error){throw failed('film_person_unavailable',error);}
+ return Boolean(row);
 }
 // ---- metrics: coverage, retries, backlog per cohort and status ----
 export async function metrics(env){

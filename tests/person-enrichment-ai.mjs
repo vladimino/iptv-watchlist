@@ -1,7 +1,7 @@
 // AIR-756: Workers AI fallback contract, offline. No model is called; the runner is a stub.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {assertModel,buildPrompt,validateBatch,costOf,runBatch,evaluate,DEFAULT_MODEL,RETIRED_MODELS,PRICING,MAX_BATCH} from '../src/person-enrichment-ai.js';
+import {assertModel,buildPrompt,validateBatch,costOf,runBatch,evaluate,inputDigest,scriptOf,DEFAULT_MODEL,RETIRED_MODELS,PRICING,MAX_BATCH} from '../src/person-enrichment-ai.js';
 
 const fixture=JSON.parse(fs.readFileSync('tests/fixtures/person-name-eval.json','utf8'));
 const items=fixture.items.map(({id,original,aliases})=>({id,original,aliases}));
@@ -21,43 +21,69 @@ assert.ok(prompt.user.includes('person:eval/3'));
 assert.throws(()=>buildPrompt([]),{code:'person_ai_batch_size'});
 assert.throws(()=>buildPrompt(Array.from({length:MAX_BATCH+1},(_,i)=>({id:'p'+i,original:'X'}))),{code:'person_ai_batch_size'});
 
-// validation: per item, never per batch
+// validation: per item, POSITIONAL, never per batch
 const good=fixture.items.map(item=>({id:item.id,ru:item.expected[0],confidence:'high'}));
 assert.equal(validateBatch(items,JSON.stringify(good)).complete,true);
 assert.equal(validateBatch(items,'```json\n'+JSON.stringify(good)+'\n```').accepted.length,6,'fenced json is tolerated');
 assert.equal(validateBatch(items,'not json').accepted.length,0);assert.equal(validateBatch(items,'not json').retry.length,6);
 assert.equal(validateBatch(items,'{"a":1}').rejected[0].reason,'not_array');
-const mixed=[good[0],{id:good[1].id,ru:'Sandra Bullock'},{id:good[2].id,ru:null},{id:'person:eval/zzz',ru:'Икс'},{id:good[3].id,ru:'周润发'},{id:good[4].id,ru:'Кэн Ватанабэ',confidence:'low'},{id:good[4].id,ru:'Другое'}];
+// reordered: the answers of two known ids swapped are NOT accepted, every in-position item stays usable
+const swapped=[...good];[swapped[1],swapped[2]]=[swapped[2],swapped[1]];
+const sw=validateBatch(items,swapped);
+assert.deepEqual(sw.accepted.map(a=>a.id),[good[0].id,good[3].id,good[4].id,good[5].id]);
+assert.deepEqual(sw.rejected.map(r=>r.reason),['reordered','reordered']);assert.deepEqual(sw.retry.sort(),[good[1].id,good[2].id].sort());
+const reversed=validateBatch(items,[...good].reverse());
+assert.equal(reversed.accepted.length,0);assert.equal(reversed.retry.length,6);assert.ok(reversed.rejected.every(r=>r.reason==='reordered'));
+// a missing item is retried, the others are usable
+const missing=validateBatch(items,good.slice(0,5));assert.equal(missing.accepted.length,5);assert.deepEqual(missing.retry,[good[5].id]);
+// unknown id in the middle, wrong script, null, low confidence: independent
+const mixed=[good[0],{id:good[1].id,ru:'Sandra Bullock',confidence:'high'},{id:good[2].id,ru:null},{id:'person:eval/zzz',ru:'Икс',confidence:'high'},{id:good[4].id,ru:'Кэн Ватанабэ',confidence:'low'},good[5]];
 const partial=validateBatch(items,mixed);
-assert.deepEqual(partial.accepted.map(a=>a.id),[good[0].id],'duplicate drops BOTH answers of that id');
-assert.deepEqual(new Set(partial.rejected.map(r=>r.reason)),new Set(['not_cyrillic','unknown_id','null_name','duplicate_id']));
-assert.ok(partial.retry.includes(good[1].id)&&partial.retry.includes(good[3].id)&&partial.retry.includes(good[4].id)&&partial.retry.includes(good[5].id));
-assert.ok(!partial.retry.includes(good[2].id),'a null answer is final, not retried');
+assert.deepEqual(partial.accepted.map(a=>a.id),[good[0].id,good[5].id]);
+assert.deepEqual(new Set(partial.rejected.map(r=>r.reason)),new Set(['not_cyrillic','null_name','unknown_id','low_confidence']));
+assert.deepEqual(partial.retry.sort(),[good[1].id,good[3].id,good[4].id].sort(),'the null answer is final; wrong, unanswered and low-confidence items are retried');
 assert.equal(partial.complete,false);
-assert.equal(validateBatch(items,[{id:good[0].id,ru:'Bruce Уиллис'}]).rejected[0].reason,'mixed_script');
-assert.equal(validateBatch(items,[{id:good[0].id,ru:'Брюс <b>'}]).rejected[0].reason,'mixed_script');
-assert.equal(validateBatch(items,[{id:good[0].id,ru:'Б'.repeat(121)}]).rejected[0].reason,'too_long');
-assert.equal(validateBatch(items,[{id:good[0].id,ru:7}]).rejected[0].reason,'not_string');
-assert.equal(validateBatch(items,[{id:good[0].id,ru:'  '}]).rejected[0].reason,'empty');
+// a duplicated id is ambiguous whatever the first answer was: neither is accepted and the id is retried (even when the first was null)
+const dupNull=validateBatch(items,[good[0],{id:good[1].id,ru:null},{id:good[1].id,ru:'Сандра Буллок',confidence:'high'},...good.slice(2)]);
+assert.ok(dupNull.retry.includes(good[1].id),'a duplicate whose first answer is null is retried');assert.equal(dupNull.complete,false);
+assert.ok(!dupNull.accepted.some(a=>a.id===good[1].id));assert.deepEqual(dupNull.rejected.filter(r=>r.reason==='duplicate_id').map(r=>r.id),[good[1].id]);
+const dupGood=validateBatch(items,[good[0],good[0],...good.slice(1)]);assert.ok(dupGood.retry.includes(good[0].id));assert.ok(!dupGood.accepted.some(a=>a.id===good[0].id));
+// shape checks
+for(const [ru,reason] of [['Bruce Уиллис','mixed_script'],['Брюс <b>','mixed_script'],['Б'.repeat(121),'too_long'],[7,'not_string'],['  ','empty'],['Брюс  Уиллис Один Два Три Четыре Пять','too_many_words']]){
+ const verdict=validateBatch(items,[{id:good[0].id,ru,confidence:'high'},...good.slice(1)]);
+ assert.equal(verdict.rejected.find(r=>r.id===good[0].id)?.reason,reason,String(reason));
+}
 assert.equal(validateBatch(items,[null,{}]).rejected.length,2);
-// reordered answers are fine because ids are stable
-assert.equal(validateBatch(items,[...good].reverse()).accepted.length,6);
+// the check is shape and script only: an accepted name says nothing about semantic quality, and is labelled so
+assert.equal(validateBatch(items,JSON.stringify(good)).accepted[0].quality,'shape_only');
+// the prompt carries the script of the original and a hint when supplied
+assert.equal(scriptOf('송강호'),'hangul');assert.equal(scriptOf('ทอนี่'),'thai');assert.equal(scriptOf('渡辺謙'),'han');assert.equal(scriptOf('ケン'),'kana');assert.equal(scriptOf('Bruce'),'latin');
+assert.ok(buildPrompt(items).user.includes('"script":"hangul"'));assert.ok(buildPrompt([{id:'p',original:'X',hint:'korean actor'}]).user.includes('"hint":"korean actor"'));
+// the input digest binds model, prompt version and the exact input lines
+const d1=await inputDigest({model:DEFAULT_MODEL,items}),d2=await inputDigest({model:DEFAULT_MODEL,items});
+assert.equal(d1,d2);assert.equal(d1.length,64);
+assert.notEqual(d1,await inputDigest({model:'@cf/qwen/qwen3.8-27b',items}));assert.notEqual(d1,await inputDigest({model:DEFAULT_MODEL,promptVersion:'pn-ai-2',items}));assert.notEqual(d1,await inputDigest({model:DEFAULT_MODEL,items:items.slice(1)}));
 
-// cost
+// cost: provided usage is kept as it came, missing usage is UNKNOWN, never a measured zero
 const usage={prompt_tokens:1000,completion_tokens:500};
 const cost=costOf(DEFAULT_MODEL,usage);
-assert.ok(Math.abs(cost.usd-(1000*0.1+500*0.3)/1e6)<1e-12);
+assert.equal(cost.known,true);assert.ok(Math.abs(cost.usd-(1000*0.1+500*0.3)/1e6)<1e-12);assert.deepEqual(cost.usage,usage);
 assert.ok(Math.abs(cost.neurons-(1000*9091+500*27273)/1e6)<1e-9);
+for(const missing of [undefined,null,{},{prompt_tokens:10},{prompt_tokens:'x',completion_tokens:1}]){const unknown=costOf(DEFAULT_MODEL,missing);assert.equal(unknown.known,false);assert.equal(unknown.usd,null);assert.equal(unknown.inputTokens,null);}
+assert.equal(costOf(DEFAULT_MODEL,{prompt_tokens:0,completion_tokens:0}).known,true,'a reported zero is a measurement');
 assert.throws(()=>costOf('@cf/qwen/qwen3-30b-a3b-fp8',usage));
 
 // a batch through an injected runner, and the evaluation
 let calls=0;
 const runner=async(model,body)=>{calls++;assert.equal(model,DEFAULT_MODEL);assert.equal(body.temperature,0);assert.equal(body.messages.length,2);return {response:JSON.stringify(good),usage:{prompt_tokens:420,completion_tokens:180}};};
 const batch=await runBatch({runner,items});
-assert.equal(calls,1);assert.equal(batch.complete,true);assert.equal(batch.promptVersion,'pn-ai-1');
+assert.equal(calls,1);assert.equal(batch.complete,true);assert.equal(batch.promptVersion,'pn-ai-1');assert.equal(batch.inputDigest,d1);
 const report=evaluate(items,expected,batch);
 assert.equal(report.quality,1);assert.ok(report.perItemUsd>0&&report.perItemUsd<0.0001,'per item cost: '+report.perItemUsd);
 await assert.rejects(()=>runBatch({runner:async()=>{throw new Error('must not run');},model:'@cf/qwen/qwen3-30b-a3b-fp8',items}),{code:'person_ai_model_retired'});
-const bad=evaluate(items,expected,validateBatch(items,[{id:good[0].id,ru:'Вилли Брюс'}]));
+const bad=evaluate(items,expected,validateBatch(items,[{id:good[0].id,ru:'Вилли Брюс',confidence:'high'}]));
 assert.equal(bad.wrong,1);assert.equal(bad.missing,5);
+// evaluation of a run without usage reports unknown cost, not zero
+const noUsage=await runBatch({runner:async()=>({response:JSON.stringify(good)}),items});
+assert.equal(evaluate(items,expected,noUsage).usd,null);assert.equal(noUsage.cost.known,false);
 console.log('person enrichment ai: ok');

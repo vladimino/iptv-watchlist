@@ -1,15 +1,20 @@
 // AIR-756 (ADR 0236 section 5). Person-scoped lookup by PROVEN keys only: TMDB person translations / also_known_as (key tmdb_person) and Wikidata ru label and aliases (key wikidata). A name search never identifies a Person.
 // DORMANT: nothing in the Worker imports this module. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
-import {clean,hasCyrillic} from './person-enrichment-plan.js';
+import {clean,causeDigest} from './person-enrichment-plan.js';
 
 export const TMDB_BASE='https://api.themoviedb.org/3/person/';
 export const WIKIDATA_BASE='https://www.wikidata.org/wiki/Special:EntityData/';
 const QID=/^Q[1-9][0-9]{0,12}$/;
 const TMDB_ID=/^[1-9][0-9]{0,11}$/;
 
-// Parse -> {status:'found'|'absent', candidates:[{value,source,kind}], externalIds:{wikidata?,imdb_nm?}, original}. Malformed input is `malformed`, never `absent`.
-export function parseTmdbPerson(body){
- if(!body||typeof body!=='object'||Array.isArray(body))return {status:'malformed',candidates:[],externalIds:{},original:null};
+// Parse -> {status:'found'|'absent'|'unverified', candidates, externalIds, original, proof}. A response is accepted ONLY when it proves the entity that was asked for (TMDB: body.id equals the requested key; Wikidata: the
+// entity keyed by the requested Q id, and its own id when present). A 200 with another id, an empty object or any other shape is `unverified` (a data problem, never an absence); `absent` needs a verified entity with nothing to offer.
+// Candidates are typed by what they are: the TMDB original `name` (kind original), the ru translation (ru_translation), the also_known_as entries (aka), the Wikidata ru label (ru_label), its ru aliases (alias) and en label (original).
+export function parseTmdbPerson(body,expectedId){
+ const none=reason=>({status:'unverified',reason,candidates:[],externalIds:{},original:null,proof:null});
+ if(!body||typeof body!=='object'||Array.isArray(body))return none('not_object');
+ if(!TMDB_ID.test(String(expectedId)))return none('bad_key');
+ if(String(body.id)!==String(expectedId))return none('id_mismatch');
  const candidates=[];
  const original=clean(body.name)||null;
  if(original)candidates.push({value:original,source:'tmdb',kind:'original'});
@@ -20,18 +25,21 @@ export function parseTmdbPerson(body){
   if(value)candidates.push({value,source:'tmdb',kind:'ru_translation'});
  }
  const aka=Array.isArray(body.also_known_as)?body.also_known_as:[];
- for(const name of aka){const value=clean(name);if(value)candidates.push({value,source:'tmdb',kind:hasCyrillic(value)?'alias':'alias'});}
+ for(const name of aka){const value=clean(name);if(value)candidates.push({value,source:'tmdb',kind:'aka'});}
  const externalIds={};
  const wikidata=clean(body.external_ids?.wikidata_id);
  if(QID.test(wikidata))externalIds.wikidata=wikidata;
  const imdb=clean(body.external_ids?.imdb_id);
  if(/^nm[0-9]{5,12}$/.test(imdb))externalIds.imdb_nm=imdb;
- return {status:candidates.length?'found':'absent',candidates,externalIds,original};
+ const offers=candidates.some(candidate=>candidate.kind!=='original');
+ return {status:offers?'found':'absent',reason:null,candidates,externalIds,original,proof:{source:'tmdb',key:String(expectedId),entityId:String(body.id),language:'ru',type:'person'}};
 }
 export function parseWikidataEntity(body,qid){
- if(!QID.test(String(qid)))return {status:'malformed',candidates:[],original:null};
+ const none=reason=>({status:'unverified',reason,candidates:[],original:null,proof:null});
+ if(!QID.test(String(qid)))return none('bad_key');
  const entity=body?.entities?.[qid];
- if(!entity||typeof entity!=='object')return {status:'malformed',candidates:[],original:null};
+ if(!entity||typeof entity!=='object')return none('entity_missing');
+ if(entity.id!==undefined&&entity.id!==qid)return none('id_mismatch');
  const candidates=[];
  const ru=clean(entity.labels?.ru?.value);
  if(ru)candidates.push({value:ru,source:'wikidata',kind:'ru_label'});
@@ -39,12 +47,13 @@ export function parseWikidataEntity(body,qid){
  for(const alias of aliases){const value=clean(alias?.value);if(value&&value!==ru)candidates.push({value,source:'wikidata',kind:'alias'});}
  const en=clean(entity.labels?.en?.value);
  if(en)candidates.push({value:en,source:'wikidata',kind:'original'});
- return {status:candidates.some(c=>c.kind!=='original')?'found':'absent',candidates,original:en||null};
+ const offers=candidates.some(candidate=>candidate.kind!=='original');
+ return {status:offers?'found':'absent',reason:null,candidates,original:en||null,proof:{source:'wikidata',key:qid,entityId:qid,language:'ru',type:'entity'}};
 }
 // A failed transport or an HTTP error is `failed` (retry), a 404 on a proven key is `absent` (a proven absence is not a failure).
 export async function lookup({source,key,fetchImpl,signal}){
  const url=source==='tmdb'?(TMDB_ID.test(String(key))?TMDB_BASE+key+'?append_to_response=translations,external_ids&language=ru-RU':null):source==='wikidata'?(QID.test(String(key))?WIKIDATA_BASE+key+'.json':null):null;
- if(!url)return {status:'malformed',reason:'bad_key',candidates:[]};
+ if(!url)return {status:'unverified',reason:'bad_key',candidates:[]};
  let response;
  try{response=await fetchImpl(url,{signal,headers:{accept:'application/json'}});}catch(error){return {status:'failed',reason:'transport',candidates:[],detail:String(error?.name||'error')};}
  if(response.status===404)return {status:'absent',reason:'not_found',candidates:[]};
@@ -52,5 +61,8 @@ export async function lookup({source,key,fetchImpl,signal}){
  if(!response.ok)return {status:'failed',reason:'http_'+response.status,candidates:[]};
  let body;
  try{body=await response.json();}catch{return {status:'failed',reason:'bad_json',candidates:[]};}
- return source==='tmdb'?{...parseTmdbPerson(body),reason:null}:{...parseWikidataEntity(body,key),reason:null};
+ const parsed=source==='tmdb'?parseTmdbPerson(body,key):parseWikidataEntity(body,key);
+ if(parsed.status==='unverified')return parsed;
+ // the response-bound proof carries the digest of what was read, so a writer can prove the exact input
+ return {...parsed,proof:{...parsed.proof,responseDigest:await causeDigest(body)}};
 }
