@@ -64,8 +64,8 @@ refuse(copyOf(seeded),'second apply');
 // The existing schema still has no unique owner of a trusted Person key: nothing new constrains the legacy table.
 assert.equal(sql(seeded,"SELECT COUNT(*) n FROM sqlite_master WHERE tbl_name='person_external_id' AND type='index' AND sql LIKE '%UNIQUE%'")[0].n,0);
 
-// ---- the whole chain ----
-const chain=migrated();
+// ---- the chain up to 0058 (the validation queries pin schema 58; a later migration moves the version, not the Person schema) ----
+const chain=migrated(58);
 assert.ok(Number(sql(chain,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=58);
 const validation=file=>Object.fromEntries(Object.entries(Store.VALIDATION_QUERIES).map(([key,query])=>[key,sql(file,query)[0].value]));
 const clean=validation(copyOf(chain));
