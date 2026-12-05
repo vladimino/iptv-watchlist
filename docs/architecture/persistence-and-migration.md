@@ -257,7 +257,7 @@ The Film/Person authority and fences above are unchanged. ADR 0241 specifies tha
 
 ## Personal facts: actual storage versus the Proposed target (not current behavior)
 
-[ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) is **Proposed** (not accepted); nothing below is delivered runtime or an authorization. Today all mutable Personal JSON is rows of `ratings_document` (60,000-byte parts, whole-document read and CAS), facts are keyed by `tmdb-<n>` or `lb-<lid>` through the `links.json` alias map, `ratings_view` is a per-alias projection, and every fenced write bumps one shared generation. The Proposed target keys current facts by `film.id` at write, keeps append-only history, and replaces the document store in stages derived from today's transaction boundaries. Evidence: [AIR-829 inventory](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md).
+[ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) is **Proposed** (not accepted); nothing below is delivered runtime or an authorization. Today all mutable Personal JSON is rows of `ratings_document` (60,000-byte parts, whole-document read and CAS), facts are keyed by `tmdb-<n>` or `lb-<lid>` through the `links.json` alias map, `ratings_view` is a per-alias projection, and every fenced write bumps one shared generation. The Proposed target keys current facts by `film.id` at write, keeps scan floors and append-only rating history, and replaces the document store in stages derived from today's transaction boundaries. Evidence: [AIR-829 inventory](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md).
 
 ```mermaid
 flowchart LR
@@ -273,7 +273,7 @@ flowchart LR
     docs -->|"actual: same batch"| view
     docs --> readers
     view -->|"actual: overlay, 300-row pages, 20,000 ceiling"| readers
-    writers -.->|"target: film.id at write, SQL comparator, one batch"| facts
+    writers -.->|"target: film.id at write, retained comparator against the effective state, one guarded batch"| facts
     facts -.-> hist
     writers -.->|"target: Diary page upsert by stable key"| viewings
     facts -.-> reads
