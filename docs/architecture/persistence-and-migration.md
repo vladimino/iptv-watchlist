@@ -246,3 +246,7 @@ flowchart LR
     classDef target fill:#fff3de,stroke:#a56c2b,color:#42300e
     class ev,imp,feedNext target
 ```
+
+## Accepted target (not implemented): one Film admission commit ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
+
+The Film/Person authority and fences above are unchanged. ADR 0241 specifies that Film creation and verified claims be written by one fenced admission batch (marker generation, per-Film revision, owner-set and single-valued-scheme assertions, receipts of every owned attempt), that typed absence evidence use the existing evidence ledger, and that no new table or scheduler be added. No negative-proof rule is enabled; the retained ADR 0232 handoff schema is not active and is delivered by a separate slice. It is a target: no schema, marker or cutover changes until a slice is delivered and activated through its own gate.
