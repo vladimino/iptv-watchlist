@@ -963,6 +963,9 @@ export const FILES={
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-coverage.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-handoff.mjs": {
   "suite": "core"
  },
