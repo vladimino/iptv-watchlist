@@ -154,6 +154,14 @@ export const CHAIN_END_RESERVE=endReserve();
 // ADR 0238 2.6: the lease left at `nowMs` for an operation that must finish BEFORE the takeover boundary. The lease was set to `renewedAtMs + CHAIN_LEASE_MS` by the last acknowledged renewing write
 // and a takeover may start once `CHAIN_BOUNDARY_MARGIN_MS` more have passed, so the usable time is `renewedAtMs + CHAIN_LEASE_MS - CHAIN_BOUNDARY_MARGIN_MS - nowMs`; the margin is never widened. A fence that has
 // no acknowledged renewal yet (before the entry marker) imposes no lease bound. `renewedAtMs` is the build time of the renewing statement, so the value is a conservative lower bound of the stored lease.
+// Aggregates only (no identifiers): the acknowledged renewal sets the anchor and keeps the exact count and the largest gap between consecutive renewal build times of this epoch's instance.
+export function recordLeaseRenewal(f,renewedAtMs){
+ if(!f||!Number.isFinite(renewedAtMs))return;
+ const prev=f.leaseRenewedAtMs;
+ if(Number.isFinite(prev)){const gap=renewedAtMs-prev;if(!(f.leaseGapMaxMs>=gap))f.leaseGapMaxMs=gap;}
+ f.leaseRenewals=(f.leaseRenewals||0)+1;
+ f.leaseRenewedAtMs=renewedAtMs;
+}
 export function leaseRemainingMs(renewedAtMs,nowMs){
  return Number.isFinite(renewedAtMs)?renewedAtMs+CHAIN_LEASE_MS-CHAIN_BOUNDARY_MARGIN_MS-nowMs:Infinity;
 }

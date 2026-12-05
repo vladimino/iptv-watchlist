@@ -286,6 +286,8 @@ async function runSlices(env,ctx){
  const {params,entries}=ctx,clock=clockOf(params),now=nowOf(params);
  const t0=clock();
  // ADR 0238 2.6: `params.leaseGate()` (optional) answers false when the lease left no longer covers one more unit plus its flush; the slice then ends at a durable boundary (its commit renews the lease).
+// ADR 0238 2.6 observation: `params.onTiming(kind, ms)` (optional) receives the elapsed time of one unit evaluation and of one slice flush; the caller keeps only aggregates.
+ const timing=(kind,ms)=>{if(typeof params.onTiming==='function'){try{params.onTiming(kind,ms);}catch{/* an observer never changes the pass */}}};
  const leaseShort=()=>typeof params.leaseGate==='function'&&params.leaseGate()===false;
  const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt)||leaseShort();
  // Optional instance budget (ADR 0141 D5, AIR-572): `params.admit(op, detail)` answers false when the caller's metered spend has no room for the next operation at its a-priori
@@ -305,8 +307,10 @@ async function runSlices(env,ctx){
  const flush=async()=>{
   if(!pending.last)return;
   let answer;
+  const flushStart=typeof params.onTiming==='function'?clock():0;
   try{answer=await commitSlice(env,{run,next:{cursor_kind:pending.last.kind,cursor_id:pending.last.id,...strikeColumns(folded)},writes:pending.writes,counts:pending.counts,at:now()});}
   catch(error){commitFailed=true;throw error;}
+  finally{if(typeof params.onTiming==='function')timing('flush',clock()-flushStart);}
   if(answer.state==='skipped'){commitFailed=true;throw fail('film_person_not_open');}
   run=answer.run;
   for(const key of Object.keys(total))total[key]+=pending.counts[key];
@@ -354,7 +358,9 @@ async function runSlices(env,ctx){
     if(expired()){deadlineHit=true;break;}
     if(!admitted('unit',unitCostInput(ctx,entry))){budgetHit=true;break;}
     const unit={kind:entry.kind,id:entry.id};
+    const unitStart=typeof params.onTiming==='function'?clock():0;
     const verdict=await evaluate(env,ctx,entry);
+    if(typeof params.onTiming==='function')timing('unit',clock()-unitStart);
     if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
     if(verdict.type==='done'){
      folded={...folded,...strikeStep(folded,{type:'unit_done',unit}).run};
@@ -439,7 +445,8 @@ export async function runEpgProducerPass(env,params={}){
   if(typeof params.runId!=='string'||!params.runId||typeof params.sourceGeneration!=='string'||!params.sourceGeneration||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
   // ADR 0238 2.1: the SAME absolute gate at every actual phase entry of the pass, after the awaits before it: the second plan, the fingerprint, the run open and the setup of the slices.
-  const late=()=>(Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt)||(typeof params.leaseGate==='function'&&params.leaseGate()===false);
+  // The PASS phases (second plan, fingerprint, run open, slice setup) are gated by the PHASE bound (`params.leasePhaseGate`), never by the unit bound of `runSlices` (`params.leaseGate`).
+  const late=()=>(Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt)||(typeof params.leasePhaseGate==='function'&&params.leasePhaseGate()===false);
   if(late())return {state:'partial',reason:'deadline'};
   const plan=await buildEpgPlan(env,params);
   if(late())return {state:'partial',reason:'deadline'};

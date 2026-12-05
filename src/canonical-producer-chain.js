@@ -8,7 +8,7 @@ import {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery} from './canonical
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,
  CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,
- fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,PROOF_GATED_OPEN_SQL,proofGatedRecoverable,
+ fenceStatements,recordLeaseRenewal,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,PROOF_GATED_OPEN_SQL,proofGatedRecoverable,
 } from './canonical-producer-fence.js';
 
 const {assertSql,FENCE}=fenced;
@@ -256,7 +256,7 @@ export async function markWorkEntered(env,{fence:f,at,nowMs}={}){
  if(!gate.open)return SKIPPED;
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),...leaseRenewStatements(f,at,nowMs,f.revision)]);
  f.revision+=1;
- f.leaseRenewedAtMs=nowMs??Date.parse(at);
+ recordLeaseRenewal(f,nowMs??Date.parse(at));
  return {state:'entered'};
 }
 
@@ -268,7 +268,7 @@ export async function renewChainLease(env,{fence:f,at,nowMs}={}){
  if(!gate.open)return SKIPPED;
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),...leaseRenewStatements(f,at,nowMs,f.revision)]);
  f.revision+=1;
- f.leaseRenewedAtMs=nowMs??Date.parse(at);
+ recordLeaseRenewal(f,nowMs??Date.parse(at));
  return {state:'renewed'};
 }
 

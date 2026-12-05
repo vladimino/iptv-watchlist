@@ -1199,4 +1199,22 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.equal(migrated.unannounced,1,'one of them has no outcome id');
  assert.equal(migrated.unannouncedOlder,1,'the older generation rolls over as unannounced');
 }
+// 13. ADR 0238 2.6: the two lease gates are distinct. The PASS phases (second plan, fingerprint, run open, slice setup) ask the PHASE gate; only the units ask the UNIT gate. 45-59 s of lease left fits a
+// unit (45 s bound) but not a phase (60 s bound), so the phase gate is what keeps a new phase from being admitted; the unit gate alone never blocks the setup, and an observer never changes the pass.
+{
+ const gatedPhase=database('open');
+ const phaseOut=await runEpgProducerPass(envOf(gatedPhase),params({film:scripted(),films:films(3),leasePhaseGate:()=>false,leaseGate:()=>true}));
+ assert.deepEqual([phaseOut.state,phaseOut.reason],['partial','deadline'],'a short phase gate ends the pass before any phase');
+ assert.equal(runRow(gatedPhase),null,'the run was not opened');assert.equal(count(gatedPhase,'canonical_producer_unit_result'),0);
+ const gatedUnit=database('open');
+ const unitOut=await runEpgProducerPass(envOf(gatedUnit),params({film:scripted(),films:films(3),leasePhaseGate:()=>true,leaseGate:()=>false}));
+ assert.deepEqual([unitOut.state,unitOut.reason],['partial','deadline'],'a short unit gate ends the slice at a durable boundary');
+ assert.ok(runRow(gatedUnit),'the phases ran (the run is open): the unit gate does not stop the pass phases');
+ assert.equal(count(gatedUnit,'canonical_producer_unit_result'),0,'no unit was admitted');
+ const open=database('open');
+ const timings=[];
+ const okOut=await runEpgProducerPass(envOf(open),params({film:scripted(),films:films(3),leasePhaseGate:()=>true,leaseGate:()=>true,onTiming:(kind,ms)=>{timings.push(kind);if(kind==='unit')throw new Error('an observer must not change the pass');}}));
+ assert.equal(okOut.state,'complete','gates that fit change nothing; a throwing observer is ignored');
+ assert.ok(timings.includes('unit')&&timings.includes('flush'),'unit evaluations and slice flushes are reported: '+timings);
+}
 console.log('canonical-producer-driver: ok');

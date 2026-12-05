@@ -17,7 +17,7 @@ import {database,failed,many,one,readAuthority} from './film-person-authority.js
 import {fenced} from './canonical-mutations.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canTransition,keyOfRow,mintDictionaryVersion,resumeDecision} from './canonical-producer-run.js';
-import {fenceStatements} from './canonical-producer-fence.js';
+import {fenceStatements,recordLeaseRenewal} from './canonical-producer-fence.js';
 import {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain} from './canonical-producer-chain.js';
 
 export const SLICE_STATEMENT_CAP=48;
@@ -53,7 +53,7 @@ function confirmFence(env){
  const n=Number(f?._pendingBump||0);
  if(f&&n&&Number.isInteger(f.revision))f.revision+=n;
  // ADR 0238 2.6: the acknowledged renewal's build time is the lease anchor (the stored lease is that time plus CHAIN_LEASE_MS).
- if(f&&n&&Number(f._pendingRenewAtMs)>0)f.leaseRenewedAtMs=f._pendingRenewAtMs;
+ if(f&&n&&Number(f._pendingRenewAtMs)>0)recordLeaseRenewal(f,f._pendingRenewAtMs);
  if(f){f._pendingBump=0;f._pendingRenewAtMs=0;}
 }
 async function restoreFence(env){

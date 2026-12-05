@@ -31,16 +31,18 @@ const startWorld=async()=>{
 const chainRow=world=>rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,claim_nonce,revision,lease_expires_at FROM canonical_producer_chain')[0];
 const leaseWrites=world=>{let n=0;const inner=world.env.DB;world.env.DB=new Proxy(inner,{get(d,p){if(p==='batch')return async list=>{if(list.some(item=>/SET lease_expires_at=/.test(item?.text||'')))n++;return d.batch(list);};const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});return ()=>n;};
 // Runs ONE instance. `jumps`: [{op,nth,ms,run}] - when the nth admission of `op` is observed the clock advances by `ms` (time spent in the phase that follows) and `run` may change the world.
-async function runOne(world,epoch,jumps=[],limitCalls,writes=()=>0){
- let now=Date.parse(AT);const seen=[];const counts=new Map();const clockAt=[];const writesAt=[];
- const observe=op=>{
+async function runOne(world,epoch,jumps=[],limitCalls,writes=()=>0,ack=null){
+ let now=Date.parse(AT);const seen=[];const counts=new Map();const clockAt=[];const writesAt=[];const spentAt=[];
+ // `ack`: {armed,ms} - the acknowledgement of the next lease-renewing batch reaches the caller `ms` later (the statement's build time is already fixed), as a slow D1 answer would.
+ if(ack){const inner=world.env.DB;world.env.DB=new Proxy(inner,{get(d,p){if(p==='batch')return async list=>{const out=await d.batch(list);if(ack.armed&&list.some(item=>/SET lease_expires_at=/.test(item?.text||''))){ack.armed=false;ack.fired=(ack.fired||0)+1;now+=ack.ms;}return out;};const v=d[p];return typeof v==='function'?v.bind(d):v;}});}
+ const observe=(op,detail,spent)=>{
   if(op==='end')return;
-  seen.push(op);counts.set(op,(counts.get(op)||0)+1);
+  seen.push(op);spentAt.push(spent||null);counts.set(op,(counts.get(op)||0)+1);
   clockAt.push(now);writesAt.push(writes());
   for(const j of jumps)if(j.op===op&&counts.get(op)===j.nth&&!j.done){j.done=true;now+=j.ms;j.run?.();}
  };
  const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch},steps,{hold:false,observe,clock:()=>now,...(limitCalls?{limitCalls}:{})}));
- return {result,seen,clockAt,writesAt,now:()=>now};
+ return {result,seen,clockAt,writesAt,spentAt,now:()=>now};
 }
 
 // 1. Healthy run: every phase fits the lease, so NO boundary renewal is admitted or written beyond the existing ones (throughput unchanged by this slice).
@@ -80,7 +82,6 @@ for(const limit of [1900,2400]){
  assert.ok(['complete','handoff','stopped'].includes(out.result.state),JSON.stringify(out.result));
  // both dimensions: nothing is admitted past the cap minus the end reserve (a stop or hand-off is booked inside that reserve)
  assert.ok(spent.calls<=cap*limit/Fence.CHAIN_SUBREQUEST_LIMIT/Fence.CHAIN_HEADROOM*Fence.CHAIN_HEADROOM&&spent.statements<=limit*Fence.CHAIN_HEADROOM,'near the edge '+limit+' '+JSON.stringify(spent));
- assert.ok(spent.calls+Fence.CHAIN_COST.stop*0<=limit*Fence.CHAIN_HEADROOM&&spent.statements<=limit*Fence.CHAIN_HEADROOM);
  if(baseOut.result.code!=='producer_budget_infeasible')assert.notEqual(out.result.code,'producer_budget_infeasible','a renewal that fits never makes the budget infeasible');
 }
 // 4. Expired lease and a takeover DURING an outstanding await: the clock passes lease + margin while a call is outstanding and a takeover advances the epoch. The late instance finds the owner fence
@@ -128,4 +129,100 @@ for(const limit of [1900,2400]){
  assert.ok(units.length>=4,'the run continued with more units');
  assert.ok(out.writesAt[units[3]]>out.writesAt[units[2]],'a renewal (the slice flush) was committed before the next unit started: '+JSON.stringify(units.slice(0,5).map(i=>out.writesAt[i])));
 }
+
+const logsOf=event=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event===event);
+const opsAfter=(out,op)=>out.seen.slice(out.seen.indexOf(op)+1);
+const EXPENSIVE=['receipt','snapshot_read','unit','claim','page'];
+
+// 7. The acknowledgement of the renewal is SLOW (fault injection on the renewing batch). The renewal's timestamp is its build time, so the latency eats lease and attempt time; BOTH bounds are asked again
+// before the next operation is admitted. (a) lease exhaustion: lease left 35 s, ack 230 s later leaves 55 s < the 60 s phase bound; (b) attempt-deadline exhaustion: 500 s in, 70 s of attempt time left,
+// a 20 s ack leaves 50 s < the 60 s phase floor while the fresh lease is ample. In both the epoch is a TIME stop (never budget, never a receipt conflict), exactly one renewal was written, and no further phase ran.
+for(const [label,first,latency] of [['lease',250000,230000],['deadline',500000,20000]]){
+ const {world,launched}=await startWorld();
+ const writes=leaseWrites(world);const ack={armed:false,ms:latency};
+ const before=lines.length;
+ const out=await runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:first},{op:'renew',nth:1,ms:0,run:()=>{ack.armed=true;}}],undefined,writes,ack);
+ assert.equal(ack.fired,1,label+': the slow acknowledgement was injected on the renewal batch');
+ assert.equal(out.seen.filter(op=>op==='renew').length,1,label+': exactly one renewal');
+ assert.deepEqual([out.result.state,out.result.code],['stopped','producer_timeout'],label+': a time stop, not a budget one: '+JSON.stringify(out.result));
+ assert.deepEqual(opsAfter(out,'renew').filter(op=>EXPENSIVE.includes(op)),[],label+': no phase was admitted after the renewal that did not fit: '+out.seen.join(','));
+ assert.equal(chainRow(world).stopped_by,'producer_timeout');
+ assert.equal(Number(one(world.file,'SELECT COUNT(*) FROM canonical_producer_run')),0,label+': nothing written for the run');
+}
+
+// 8. The RECEIPT gates (the receipt drain is the producer's longest read loop). The gate after a page asks the lease before the next page: 250 s spent inside the first page leaves 35 s < the phase bound, so
+// one renewal is admitted AFTER that page and before any further page, and the epoch then continues.
+{
+ const {world,launched}=await startWorld();
+ const out=await runOne(world,launched.epoch,[{op:'receipt',nth:1,ms:250000}]);
+ assert.ok(['complete','handoff'].includes(out.result.state),'no false stop: '+JSON.stringify(out.result));
+ assert.equal(out.seen.filter(op=>op==='renew').length,1,'one renewal at the page gate: '+out.seen.slice(0,12).join(','));
+ const r=out.seen.indexOf('renew');
+ assert.equal(out.seen[r-1],'receipt','the renewal follows the page that consumed the time');
+ assert.equal(logsOf('canonical_producer_lease_renewed').length>=1,true);
+}
+// 9. A renewal REFUSED by the budget. Ceilings are upper bounds, so a renewal (the cheapest operation) is refused only when the call before it spent nearly its whole ceiling; to force exactly that, the
+// instance limit is lowered for the renewal's admission ONLY (a test option), to one call below its admission edge computed from the calibrated spend. The pure rule first: each dimension refuses alone.
+{
+ const cost=Fence.operationCost('renew');
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:0,cost,limitCalls:Math.ceil((cost+R.calls)/Fence.CHAIN_HEADROOM)}),true);
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:0,cost,limitCalls:Math.ceil((cost+R.calls)/Fence.CHAIN_HEADROOM)-2}),false,'calls dimension refuses');
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-cost-R.statements+1,cost}),false,'statements dimension refuses alone');
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-cost-R.statements,cost}),true);
+ for(const [name,gate] of [['receipt page gate',[{op:'receipt',nth:1,ms:250000}]],['phase boundary',[{op:'invocation',nth:1,ms:250000}]]]){
+  const cal=await startWorld();
+  const calOut=await runOne(cal.world,cal.launched.epoch,gate.map(j=>({...j})));
+  const k=calOut.seen.indexOf('renew');assert.ok(k>0,name);
+  const spent=calOut.spentAt[k];
+  const edge=Math.floor((spent.calls+cost+R.calls-1)/Fence.CHAIN_HEADROOM);
+  assert.equal(Fence.admitOperation({spentCalls:spent.calls,spentStatements:spent.statements,cost,limitCalls:edge}),false,name+': one call below the admission edge');
+  assert.equal(Fence.admitOperation({spentCalls:spent.calls,spentStatements:spent.statements,cost,limitCalls:edge+2}),true,name+': at the edge');
+  const {world,launched}=await startWorld();
+  const before={calls:world.meter.calls,statements:world.meter.statements};
+  const out=await runOne(world,launched.epoch,gate.map(j=>({...j})),op=>op==='renew'?edge:undefined);
+  assert.deepEqual(out.seen.filter(op=>op!=='end_path'),calOut.seen.slice(0,k),name+': the same operations up to the refused renewal, none after (end_path is the stop marker, not an operation)');
+  assert.ok(!out.seen.includes('renew'),'the renewal was not admitted');
+  const code=out.result.state==='stopped'?out.result.code:out.result.reason;
+  assert.equal(code,out.result.state==='stopped'?'producer_budget_infeasible':'budget',name+': the BUDGET disposition: '+JSON.stringify(out.result));
+  assert.notEqual(out.result.code,'producer_timeout');assert.notEqual(out.result.reason,'deadline');
+  const used={calls:world.meter.calls-before.calls,statements:world.meter.statements-before.statements};
+  assert.ok(used.calls<=cap&&used.statements<=cap,name+': inside the cap in both dimensions '+JSON.stringify(used));
+  const row=chainRow(world);
+  assert.ok(row.stopped_by==='producer_budget_infeasible'||row.owner_state==='pending'||row.owner_epoch>launched.epoch,name+': an honest durable disposition '+JSON.stringify(row));
+ }
+}
+
+// 11. Aggregate observation: ONE `canonical_producer_lease_summary` per execution, on every path, with bounded keys and no identifier. A quiet run reports zero boundary renewals; a slow phase shows up in
+// `phaseMaxMs`, the renewal count and its latency; it flags `phaseOverBound` against the ASSUMED bound, so a natural run reveals an assumption that does not hold.
+{
+ const KEYS='boundaryRenewals,epoch,event,flushMaxMs,gapOverBound,phaseMaxMs,phaseOverBound,renewalGapMaxMs,renewalLatencyMaxMs,renewals,result,unitMaxMs,unitOverBound';
+ const summaries=fn=>{const b=lines.length;return fn().then(out=>({out,summary:lines.slice(b).map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='canonical_producer_lease_summary')}));};
+ {
+  const {world,launched}=await startWorld();
+  const {out,summary}=await summaries(()=>runOne(world,launched.epoch));
+  assert.equal(summary.length,1,'one summary per execution');
+  assert.equal(Object.keys(summary[0]).sort().join(),KEYS,'bounded keys, no identifiers: '+JSON.stringify(summary[0]));
+  assert.equal(summary[0].boundaryRenewals,0);assert.equal(summary[0].phaseOverBound,0);assert.equal(summary[0].epoch,launched.epoch);
+  assert.equal(summary[0].result,out.result.state);
+ }
+ {
+  const {world,launched}=await startWorld();
+  const {summary}=await summaries(()=>runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:250000}]));
+  assert.equal(summary.length,1);
+  assert.equal(summary[0].boundaryRenewals,1);
+  assert.equal(Math.max(...Object.values(summary[0].phaseMaxMs)),250000,'the slow phase is reported by name: '+JSON.stringify(summary[0].phaseMaxMs));
+  assert.equal(summary[0].renewalGapMaxMs,250000,'the longest gap between acknowledged renewals');
+  assert.equal(summary[0].gapOverBound,1);
+  assert.ok(summary[0].phaseOverBound>=1,'it exceeds the assumed phase bound');
+ }
+ {
+  const {world,launched}=await startWorld();
+  const takeover=()=>{sqlite(world.file,"UPDATE canonical_producer_chain SET owner_epoch=owner_epoch+1,owner_instance='"+Fence.producerInstanceId(P,launched.epoch+1)+"',owner_state='active',claim_nonce='"+crypto.randomUUID()+"',handoff_count=handoff_count+1,revision=revision+1");};
+  const {out,summary}=await summaries(()=>runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:LEASE+MARGIN+1000,run:takeover}]));
+  assert.equal(out.result.state,'not_owner');
+  assert.equal(summary.length,1,'also on a fenced/failed path');
+  assert.equal(Object.keys(summary[0]).sort().join(),KEYS);
+ }
+}
+
 console.log('canonical-producer-lease-boundary: the lease is renewed at phase boundaries only, a phase or unit is admitted only while its assumed bound fits the lease left minus the margin, a late instance is fenced, healthy runs are unchanged');
