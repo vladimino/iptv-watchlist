@@ -104,7 +104,44 @@ export function pageEvidence(html,landing,{parseFilm,attr,extractYear}){
   ldYear=yearOf(String(events[0]?.startDate??'').slice(0,4));
  }catch{}
  const years=[...new Set([ogYear,ldYear].filter(Boolean))];
- return {kind:'page',path:landing.pathname,shortCode,shortlinkPresent:!!shortlink,canonicalPath,tmdbIds,tmdbTypes,title:film.original?String(film.original):null,aliases:Array.from(film.aliases||[],String).filter(alias=>alias!==film.original),years};
+ const real=realMarkupIdentity(html,landing,{attr,shortCode,canonicalPath});
+ return {kind:'page',path:landing.pathname,shortCode,shortlinkPresent:!!shortlink,canonicalPath,...real,tmdbIds,tmdbTypes,title:film.original?String(film.original):null,aliases:Array.from(film.aliases||[],String).filter(alias=>alias!==film.original),years};
+}
+
+// AIR-806 (ADR 0217 / AIR-678 finding 2): a real Letterboxd film page carries no `<link rel="shortlink|canonical">`. Its boxd.it code is the value of
+// `<input id="url-field-film-N">` and its canonical path is `<meta property="og:url">`. These two fields are ADDITIVE: `shortCode`, `shortlinkPresent` and
+// `canonicalPath` keep their legacy meaning (link rel tags only), so no existing consumer verdict changes. Nothing here is a proof; a state other than 'ok'
+// carries no value, and a disagreement between two sources of the same fact is 'conflict', never a pick of one of them.
+//   boxdCode / boxdCodeState: 'ok' | 'absent' | 'invalid' | 'conflict'      ogPath / ogPathState: 'ok' | 'absent' | 'foreign' | 'invalid' | 'conflict'
+function realMarkupIdentity(html,landing,{attr,shortCode,canonicalPath}){
+ const tags=re=>[...html.matchAll(re)].map(m=>m[0]);
+ const inputs=tags(/<input\b[^>]*>/gi).filter(tag=>/^url-field-film-\d+$/.test(attr(tag,'id')));
+ const codes=inputs.map(tag=>parseBoxdCode(attr(tag,'value'),landing));
+ let boxdCode=null,boxdCodeState='absent';
+ if(inputs.length){
+  const distinct=[...new Set(codes)];
+  if(distinct.length>1)boxdCodeState='conflict';
+  else if(distinct[0]===null)boxdCodeState='invalid';
+  else{boxdCode=distinct[0];boxdCodeState='ok';}
+ }
+ // A legacy shortlink tag that is also present must name the same code.
+ if(boxdCodeState==='ok'&&shortCode&&shortCode!==boxdCode){boxdCode=null;boxdCodeState='conflict';}
+ const ogUrls=tags(/<meta\b[^>]*>/gi).filter(tag=>attr(tag,'property')==='og:url').map(tag=>attr(tag,'content'));
+ const paths=ogUrls.map(content=>{
+  let url;try{url=new URL(content);}catch{return 'invalid';}// absolute only: an empty or relative og:url must not resolve to the landing URL and agree with it by construction
+  if(url.protocol!=='https:'||url.hostname!=='letterboxd.com'||url.username||url.password||url.port)return 'foreign';
+  return FILM_PATH.test(url.pathname)&&!url.search&&!url.hash?url.pathname:'invalid';
+ });
+ let ogPath=null,ogPathState='absent';
+ if(ogUrls.length){
+  const distinct=[...new Set(paths)];
+  if(distinct.length>1)ogPathState='conflict';
+  else if(distinct[0]==='foreign'||distinct[0]==='invalid')ogPathState=distinct[0];
+  else{ogPath=distinct[0];ogPathState='ok';}
+ }
+ // A legacy canonical tag that is also present must name the same path.
+ if(ogPathState==='ok'&&canonicalPath&&canonicalPath!==ogPath){ogPath=null;ogPathState='conflict';}
+ return {boxdCode,boxdCodeState,ogPath,ogPathState};
 }
 
 // The checks of one film against its own page observation, without looking at other films.
