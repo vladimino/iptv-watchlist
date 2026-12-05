@@ -1,0 +1,552 @@
+// AIR-832 (ADR 0245 node P1): migration 0061, the inert relational Predictions model keyed by film.id. Offline scratch sqlite only: refusals (wrong predecessor, partial schema),
+// additive and inert apply, FK / unique / immutability constraints, content-vs-generation, exact binding, pointer / lineage / basis semantics, the P0 identity and ledger
+// fixtures loaded into the real tables (parity by version and generation), real query plans of ADR 0245 section 3, and the measured profile body bound (decision 11).
+// No oracle result is runtime conformance: nothing in src/ reads or writes these tables (asserted below); P2 delivers the repository.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as P0 from './prediction-p0/index.mjs';
+
+const M61 = fs.readFileSync('migrations/0061_film_predictions_relational.sql', 'utf8');
+const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
+const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
+const dump = file => { const r = sqliteSync([file, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 30}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
+const version = file => Number(sql(file, 'SELECT version FROM schema_contract WHERE id=1')[0].version);
+const names = file => sql(file, "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").map(r => r.name);
+const count = (file, table) => Number(sql(file, `SELECT COUNT(*) AS n FROM ${table}`)[0].n);
+let copies = 0;
+const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
+const plan = (file, query) => { const r = run(file, 'EXPLAIN QUERY PLAN ' + query + ';'); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout).split('\n').map(l => l.replace(/^[|`\\\-\s]+/, '')).filter(l => l && l !== 'QUERY PLAN'); };
+
+const NEW_OBJECTS = [
+  'film_prediction_fingerprint', 'film_prediction_fingerprint_generation', 'film_prediction_generation_replay', 'film_prediction_generation_by_content', 'film_prediction_version',
+  'film_prediction_assessment', 'film_prediction_basis', 'film_prediction_basis_by_version', 'film_prediction_basis_by_generation', 'film_prediction_pointer', 'film_prediction_pointer_conflict',
+  'film_prediction_lineage', 'film_prediction_lineage_by_time', 'film_prediction_reconciliation', 'film_prediction_retry', 'film_prediction_retry_by_attempts', 'film_prediction_retry_by_time',
+  'prediction_profile_chunk',
+];
+const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_generation', 'film_prediction_version', 'film_prediction_assessment', 'film_prediction_basis', 'film_prediction_pointer', 'film_prediction_lineage', 'film_prediction_reconciliation', 'film_prediction_retry', 'prediction_profile_chunk'];
+
+// ---- No runtime reader or writer: the schema is inert whether or not the tables exist --------------------------------------------------------------------------
+{
+  const walk = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+  const hits = [...walk('src'), ...walk('scripts')].filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => /film_prediction_|prediction_profile_chunk/.test(fs.readFileSync(f, 'utf8')));
+  assert.deepEqual(hits, [], 'no runtime source or script references the new tables (P2 delivers the dormant repository)');
+}
+
+// ---- Refusals and an additive, inert apply -------------------------------------------------------------------------------------------------------------------
+const v60 = migrated(60);
+assert.equal(version(v60), 60);
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M61).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+refuse(copyOf(migrated(59)), 'version 59');
+for (const [label, statement] of [
+  ['missing contract', 'DELETE FROM schema_contract;'],
+  ['missing film_search_term', 'DROP TABLE film_search_term;'],
+  ['missing prediction_profile', 'DROP TABLE prediction_profile;'],
+  ['missing film_metadata_field', 'DROP TABLE film_metadata_field;'],
+  ['version 61 already', 'UPDATE schema_contract SET version=61 WHERE id=1;'],
+  ['no downgrade guard', 'DROP TRIGGER schema_contract_no_downgrade;'],
+  ...NEW_OBJECTS.filter(n => TABLES.includes(n)).map(n => ['partial schema: table ' + n, `CREATE TABLE ${n} (x INTEGER);`]),
+  ['partial schema: index name taken', 'CREATE INDEX film_prediction_retry_by_time ON film (updated_at);'],
+  ['partial schema: foreign name pattern', 'CREATE TABLE film_prediction_extra (x INTEGER);'],
+  ['partial schema: trigger name pattern', 'CREATE TRIGGER film_prediction_stray BEFORE DELETE ON film BEGIN SELECT 1; END;'],
+]) { const file = copyOf(v60); exec(file, statement); refuse(file, label); }
+
+// Seed legacy rows of every authority the new model must not touch, then apply.
+const SEED = `
+INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:1',1,'Amélie','2026-12-05T00:00:00.000Z'),('film:2',1,'Léon','2026-12-05T00:00:00.000Z');
+INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json)
+ VALUES ('tmdb_1',1,'${P0.hashOf('legacy-profile')}','${P0.hashOf('legacy-fp')}',1,1,3.5,'predictions/tmdb_1.json','${P0.hashOf('legacy-body')}','2026-12-05T00:00:00.000Z','{"predictedRating":3.5}');
+INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,'${P0.hashOf('legacy-profile')}',1,'2026-12-05T00:00:00.000Z','enrichment/profile/versions/1.json','${P0.hashOf('legacy-record')}',NULL);`;
+const before = names(v60);
+const legacyObjects = sql(v60, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
+const full = copyOf(v60);
+exec(full, 'PRAGMA foreign_keys=ON;\n' + SEED);
+const legacyRows = Object.fromEntries(['film', 'prediction_pointer', 'prediction_profile', 'prediction_fingerprint', 'prediction_lineage', 'prediction_queue', 'prediction_domain_authority'].map(t => [t, sql(full, `SELECT * FROM ${t}`)]));
+exec(full, M61);
+assert.equal(version(full), 61);
+const added = names(full).filter(n => !before.includes(n));
+assert.deepEqual(added.filter(n => !/_no_(update|delete)$|_invalidate_only$|_baseline_never|_lineage_not_current$|_owner_fixed$/.test(n)).sort(), [...NEW_OBJECTS].sort(), 'exactly the tables and indexes of the card, plus guard triggers');
+assert.deepEqual(before.filter(n => !names(full).includes(n)), [], 'nothing removed');
+assert.deepEqual(sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name IN (" + legacyObjects.map(o => "'" + o.name + "'").join(',') + ') ORDER BY name'), legacyObjects, 'no existing object definition changed');
+for (const [table, rows] of Object.entries(legacyRows)) assert.deepEqual(sql(full, `SELECT * FROM ${table}`), rows, `${table}: legacy rows are byte-identical after the apply`);
+for (const table of TABLES) assert.equal(count(full, table), 0, `${table} is empty: no backfill, no writer`);
+assert.notEqual(run(full, 'UPDATE schema_contract SET version=60 WHERE id=1;').status, 0, 'no downgrade');
+refuse(copyOf(full), 'second apply');
+{
+  const terminal = Math.max(...fs.readdirSync('migrations').filter(n => /^\d{4}_.*\.sql$/.test(n)).map(n => Number(n.slice(0, 4))));
+  assert.ok(terminal >= 61);
+  assert.equal(version(migrated(61)), 61, 'the chain through 0061 ends at 61');
+  const chain = migrated();
+  assert.equal(version(chain), terminal, 'the full discovered chain ends at the discovered terminal version');
+  assert.ok(NEW_OBJECTS.every(n => names(chain).includes(n)), 'the objects of 0061 are in every later chain');
+}
+
+// ---- Constraints ---------------------------------------------------------------------------------------------------------------------------------------------
+const T = '2026-12-05T12:00:00.000Z', T2 = '2026-12-06T12:00:00.000Z';
+const H = label => P0.hashOf(label);
+const q = v => v === null ? 'NULL' : typeof v === 'number' ? String(v) : "'" + String(v).replace(/'/g, "''") + "'";
+const insert = (table, row) => `INSERT INTO ${table} (${Object.keys(row).join(',')}) VALUES (${Object.values(row).map(q).join(',')});`;
+const fp = (film, label, extra = {}) => insert('film_prediction_fingerprint', {film_id: film, fingerprint_hash: H(label), features_json: '{"f":"' + label + '"}', content_sha256: H('body:' + label), created_at: T, ...extra});
+const gen = (film, id, label, extra = {}) => insert('film_prediction_fingerprint_generation', {film_id: film, generation_event_id: id, fingerprint_hash: H(label), schema_version: 1, prompt_version: 1, origin: 'generated', run_id: 'run-' + id, input_digest: 'digest-' + id, discriminator: 0, produced: 'generated', generated_at: T, created_at: T, ...extra});
+const ver = (film, id, genId, label, extra = {}) => insert('film_prediction_version', {film_id: film, version_id: H('version:' + id), predicted_rating: 3.5, probability_4plus: 0.45, confidence: 'medium', profile_version: 1, profile_hash: H('profile-a'), prediction_prompt_version: 1, run_id: 'run-' + id, generated_at: T,
+  bound_fingerprint_generation_id: genId, bound_fingerprint_hash: H(label), bound_fingerprint_schema_version: 1, payload_json: '{"predictedRating":3.5}', payload_sha256: H('payload:' + id), created_at: T, ...extra});
+const ptr = (film, id, genId, extra = {}) => insert('film_prediction_pointer', {film_id: film, state: 'present', version_id: H('version:' + id), current_fingerprint_generation_id: genId, reason: null, updated_at: T, ...extra});
+const BASE = fp('film:1', 'c1') + gen('film:1', 'g1', 'c1') + ver('film:1', 'v1', 'g1', 'c1') + fp('film:2', 'c2') + gen('film:2', 'g2', 'c2') + ver('film:2', 'v2', 'g2', 'c2');
+const base = copyOf(full);
+exec(base, 'PRAGMA foreign_keys=ON;\n' + BASE);
+const bad = (statement, label, message) => { const file = copyOf(base); const r = run(file, 'PRAGMA foreign_keys=ON;\n' + statement); assert.notEqual(r.status, 0, label + ' is refused'); if (message) assert.match(String(r.stderr), message, label + ': the refusal names its reason'); };
+const ok = (statement, label) => { const file = copyOf(base); const r = run(file, 'PRAGMA foreign_keys=ON;\n' + statement); assert.equal(r.status, 0, (label || statement) + ': ' + r.stderr); return file; };
+
+// fingerprint content
+ok(fp('film:1', 'c9'), 'a new content row');
+bad(fp('film:404', 'c9'), 'content of an unknown Film', /FOREIGN KEY/);
+bad(fp('film:1', 'c1'), 'a second row of one content', /UNIQUE|PRIMARY/);
+bad(fp('film:1', 'c9', {fingerprint_hash: 'xyz'}), 'a malformed hash');
+bad(fp('film:1', 'c9', {fingerprint_hash: 'A'.repeat(64)}), 'an upper-case hash');
+bad(fp('film:1', 'c9', {features_json: 'not json'}), 'a body that is not JSON');
+bad(fp('film:1', 'c9', {features_json: '"' + 'x'.repeat(12000) + '"'}), 'a body beyond 12,000 characters (the existing validator bound)');
+ok(fp('film:1', 'c9', {features_json: '"' + 'x'.repeat(11998) + '"'}), 'a body of exactly 12,000 characters');
+ok(fp('film:1', 'c1').replace("'film:1'", "'film:2'"), 'equal content under another Film is its own row (ownership by film.id)');
+
+// generation: content identity is not generation identity
+ok(gen('film:1', 'g1b', 'c1'), 'a second occurrence of identical content is a NEW generation row, never a collapse into the first');
+ok(gen('film:1', 'g1b', 'c1', {run_id: 'run-g1', input_digest: 'digest-g1', discriminator: 1}), 'the same submit identity with another discriminator is an independent regeneration');
+bad(gen('film:1', 'g1b', 'c1', {run_id: 'run-g1', input_digest: 'digest-g1'}), 'an exact replay under a different event id', /UNIQUE/);
+bad(gen('film:1', 'g1', 'c1', {run_id: 'other', input_digest: 'digest-other'}), 'a duplicate event id', /UNIQUE|PRIMARY/);
+bad(gen('film:1', 'g1c', 'nope'), 'a generation of content that does not exist', /FOREIGN KEY/);
+bad(gen('film:2', 'g1c', 'c1'), 'a generation that cites another Film’s content', /FOREIGN KEY/);
+bad(gen('film:1', 'g1c', 'c1', {schema_version: 0}), 'schema 0');
+bad(gen('film:1', 'g1c', 'c1', {run_id: null}), 'a generated occurrence without its run');
+bad(gen('film:1', 'g1c', 'c1', {input_digest: null}), 'a generated occurrence without its input digest');
+bad(gen('film:1', 'g1c', 'c1', {generated_at: null}), 'a generated occurrence without generatedAt (the ADR 0165 token)');
+bad(gen('film:1', 'g1c', 'c1', {produced: 'unknown'}), 'a generated occurrence that claims produced=unknown');
+bad(gen('film:1', 'g1c', 'c1', {produced: 'partial'}), 'partial without its regenerated fields');
+ok(gen('film:1', 'g1c', 'c1', {produced: 'partial', produced_fields_json: '["genres"]'}), 'partial with its regenerated fields');
+bad(gen('film:1', 'g1c', 'c1', {produced_fields_json: '["genres"]'}), 'regenerated fields on a non-partial occurrence');
+const legacy = {origin: 'legacy_import', run_id: null, input_digest: null, produced: 'unknown', generated_at: null};
+ok(gen('film:1', 'gl', 'c1', legacy), 'a legacy import: produced=unknown, prompt version 1, no run, never a fabricated generation');
+bad(gen('film:1', 'gl', 'c1', {...legacy, produced: 'generated'}), 'a legacy import that claims how it was produced');
+bad(gen('film:1', 'gl', 'c1', {...legacy, prompt_version: 2}), 'a legacy import with an invented prompt version');
+bad(gen('film:1', 'gl', 'c1', {...legacy, run_id: 'r'}), 'a legacy import with an invented run');
+ok(gen('film:1', 'gi', 'c1', {invalidated_at: T2}), 'an occurrence may be recorded as already invalidated (an imported fact)');
+bad(gen('film:1', 'gx', 'c1', {evidence_json: '{broken'}), 'evidence that is not JSON');
+
+// generation: invalidated_at is the one legitimate mutation, once, for the occurrence it names
+{
+  const file = ok(gen('film:1', 'g1b', 'c1') + ptr('film:1', 'v1', 'g1'), 'setup');
+  exec(file, `UPDATE film_prediction_fingerprint_generation SET invalidated_at='${T2}' WHERE film_id='film:1' AND generation_event_id='g1';`);
+  assert.equal(sql(file, "SELECT invalidated_at FROM film_prediction_fingerprint_generation WHERE generation_event_id='g1'")[0].invalidated_at, T2, 'the invalidation is recorded');
+  assert.equal(sql(file, "SELECT invalidated_at FROM film_prediction_fingerprint_generation WHERE generation_event_id='g1b'")[0].invalidated_at, null, 'it names the occurrence, not the shared content row nor a sibling occurrence of identical content');
+  for (const statement of [
+    `UPDATE film_prediction_fingerprint_generation SET invalidated_at='2026-12-07T12:00:00.000Z' WHERE generation_event_id='g1'`,
+    `UPDATE film_prediction_fingerprint_generation SET invalidated_at=NULL WHERE generation_event_id='g1'`,
+    `UPDATE film_prediction_fingerprint_generation SET prompt_version=2 WHERE generation_event_id='g1b'`,
+    `UPDATE film_prediction_fingerprint_generation SET invalidated_at='${T2}', generated_at='${T2}' WHERE generation_event_id='g1b'`,
+    `UPDATE film_prediction_fingerprint_generation SET evidence_json='{}' WHERE generation_event_id='g1b'`,
+    `DELETE FROM film_prediction_fingerprint_generation WHERE generation_event_id='g1b'`,
+  ]) assert.notEqual(run(file, statement).status, 0, statement + ' is refused');
+}
+
+// version: exact binding to one generation (id, hash and schema version together)
+ok(ver('film:1', 'v1b', 'g1', 'c1'), 'a second version bound to the same generation');
+bad(ver('film:1', 'v1b', 'g1', 'c2'), 'a binding with another content hash than the generation holds', /FOREIGN KEY/);
+bad(ver('film:1', 'v1b', 'g1', 'c1', {bound_fingerprint_schema_version: 2}), 'a binding with another schema version', /FOREIGN KEY/);
+bad(ver('film:1', 'v1b', 'g2', 'c2'), 'a binding to another Film’s generation', /FOREIGN KEY/);
+bad(ver('film:1', 'v1b', 'nope', 'c1'), 'a binding to a generation that does not exist', /FOREIGN KEY/);
+bad(ver('film:404', 'v1b', 'g1', 'c1'), 'a version of an unknown Film', /FOREIGN KEY/);
+bad(ver('film:1', 'v1', 'g1', 'c1'), 'a duplicate (film_id, version_id)', /UNIQUE|PRIMARY/);
+bad(ver('film:1', 'v1b', 'g1', 'c1', {predicted_rating: 0}), 'a rating below 0.5');
+bad(ver('film:1', 'v1b', 'g1', 'c1', {predicted_rating: 5.5}), 'a rating above 5');
+bad(ver('film:1', 'v1b', 'g1', 'c1', {predicted_rating: 3.3}), 'a rating off the half-star step');
+bad(ver('film:1', 'v1b', 'g1', 'c1', {probability_4plus: 1.1}), 'a probability above 1');
+bad(ver('film:1', 'v1b', 'g1', 'c1', {confidence: 'certain'}), 'an unknown confidence');
+bad(ver('film:1', 'v1b', 'g1', 'c1', {payload_json: '[1]'}), 'a payload that is not an object');
+bad(ver('film:1', 'v1b', 'g1', 'c1', {version_id: 'not-a-hash'}), 'a version id that is not a content hash');
+ok(ver('film:1', 'v1b', 'g1', 'c1', {run_id: null, generated_at: null}), 'a legacy version without run or generatedAt');
+for (const statement of [
+  `UPDATE film_prediction_version SET predicted_rating=4 WHERE film_id='film:1'`,
+  `UPDATE film_prediction_version SET bound_fingerprint_generation_id='g2' WHERE film_id='film:1'`,
+  `DELETE FROM film_prediction_version WHERE film_id='film:1'`,
+  `UPDATE film_prediction_fingerprint SET features_json='{}' WHERE film_id='film:1'`,
+  `DELETE FROM film_prediction_fingerprint WHERE film_id='film:1'`,
+]) assert.notEqual(run(base, statement).status, 0, statement + ' is refused (immutable)');
+{
+  // A generation or content row that a version references can never be removed: the binding is evidence.
+  assert.notEqual(run(base, "DELETE FROM film_prediction_fingerprint_generation WHERE generation_event_id='g1'").status, 0);
+}
+
+// assessment: child of one version, at most 3,000 bytes
+ok(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{"a":1}', created_at: T}), 'an assessment');
+bad(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{"a":"' + 'x'.repeat(2995) + '"}', created_at: T}), 'an assessment beyond 3,000 bytes');
+ok(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{"a":"' + 'x'.repeat(2992) + '"}', created_at: T}), 'an assessment of exactly 3,000 bytes');
+bad(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{"a":"' + 'я'.repeat(1500) + '"}', created_at: T}), 'the bound counts bytes, not characters');
+bad(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:none'), assessment_json: '{}', created_at: T}), 'an assessment of an unknown version', /FOREIGN KEY/);
+bad(insert('film_prediction_assessment', {film_id: 'film:2', version_id: H('version:v1'), assessment_json: '{}', created_at: T}), 'an assessment of another Film’s version', /FOREIGN KEY/);
+bad(insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{}', created_at: T}) + insert('film_prediction_assessment', {film_id: 'film:1', version_id: H('version:v1'), assessment_json: '{}', created_at: T}), 'two assessments of one version', /UNIQUE|PRIMARY/);
+
+// basis: exactly one owner, a closed role, generated_with is never accompanied by an observed baseline
+const basis = (extra = {}) => insert('film_prediction_basis', {film_id: 'film:1', version_id: H('version:v1'), generation_event_id: null, role: 'generated_with', basis_status: null, observed_at: null, year_digest: H('y'), runtime_digest: H('r'), synopsis_digest: H('s'), genres_digest: H('g'), original_title: 'Amélie', credits_version: 3, recorded_at: T, ...extra});
+ok(basis(), 'a generated_with basis of a version');
+ok(basis({version_id: null, generation_event_id: 'g1'}), 'a generated_with basis of a generation (its own basis, independent of the version)');
+ok(basis({year_digest: null, runtime_digest: null, synopsis_digest: null, genres_digest: null, original_title: null, credits_version: null}), 'unknown field facts stay NULL, never fabricated');
+bad(basis({version_id: null}), 'a basis with no owner');
+bad(basis({generation_event_id: 'g1'}), 'a basis with two owners');
+bad(basis({role: 'guess'}), 'an unknown role');
+bad(basis({basis_status: 'observed_unproven_interval'}), 'generated_with with a baseline status');
+bad(basis({observed_at: T}), 'generated_with with an observation time');
+bad(basis({role: 'observed_baseline'}), 'a baseline without status and time');
+bad(basis({role: 'observed_baseline', basis_status: 'made_up', observed_at: T}), 'a baseline with a status outside the contract');
+bad(basis({year_digest: 'zz'}), 'a malformed digest');
+bad(basis({film_id: 'film:2'}), 'a basis of another Film’s version', /FOREIGN KEY/);
+bad(basis() + basis(), 'two generated_with bases of one version', /UNIQUE/);
+bad(basis({version_id: H('version:none')}), 'a basis of an unknown version', /FOREIGN KEY/);
+const baseline = {role: 'observed_baseline', basis_status: 'observed_unproven_interval', observed_at: T2};
+ok(basis(baseline), 'an observed baseline of a legacy version');
+ok(basis({version_id: null, generation_event_id: 'g1', ...baseline}), 'an observed baseline of a legacy generation');
+bad(basis() + basis(baseline), 'an observed baseline over a real generated_with basis of the same version', /baseline_over_generated/);
+bad(basis({version_id: null, generation_event_id: 'g1'}) + basis({version_id: null, generation_event_id: 'g1', ...baseline}), 'an observed baseline over a real generated_with basis of the same generation', /baseline_over_generated/);
+ok(basis({version_id: null, generation_event_id: 'g1'}) + basis(baseline), 'a baseline of a version beside a generated_with of the generation: owners differ, nothing is overwritten');
+bad(basis(baseline) + basis(baseline), 'two baselines of one version', /UNIQUE/);
+{
+  const file = ok(basis(), 'setup');
+  for (const statement of ['UPDATE film_prediction_basis SET credits_version=9', 'DELETE FROM film_prediction_basis']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (immutable)');
+}
+
+// pointer: two independent references, present or conflict
+ok(ptr('film:1', 'v1', 'g1'), 'a present pointer');
+ok(ptr('film:1', 'v1', null), 'a present pointer whose current fingerprint generation is missing (a selection fact, not an error)');
+bad(ptr('film:1', 'v1', 'g1') + ptr('film:1', 'v1', 'g1'), 'a second pointer of one Film', /UNIQUE|PRIMARY/);
+bad(ptr('film:1', 'v1', 'g2'), 'a current generation of another Film', /FOREIGN KEY/);
+bad(ptr('film:2', 'v1', 'g2'), 'a pointer to another Film’s version', /FOREIGN KEY/);
+bad(ptr('film:1', 'none', 'g1'), 'a pointer to a version that does not exist', /FOREIGN KEY/);
+bad(ptr('film:404', 'v1', 'g1'), 'a pointer of an unknown Film', /FOREIGN KEY/);
+bad(ptr('film:1', 'v1', 'g1', {state: 'stale'}), 'a state outside present / conflict');
+bad(ptr('film:1', 'v1', 'g1', {version_id: null}), 'present without a version');
+ok(ptr('film:1', 'v1', null, {state: 'conflict', version_id: null, reason: 'unresolvable_c3a'}), 'a conflict marker: current unknown, with the reason');
+bad(ptr('film:1', 'v1', null, {state: 'conflict', reason: 'x'}), 'a conflict that still names a version');
+bad(ptr('film:1', 'v1', null, {state: 'conflict', version_id: null}), 'a conflict without its reason');
+{
+  // An identical-content regeneration: the pointer keeps the prediction bound to the ORIGINAL generation and moves only the current fingerprint generation.
+  const file = ok(gen('film:1', 'g1b', 'c1', {run_id: 'run-g1', input_digest: 'digest-g1', discriminator: 1, generated_at: T2}) + ptr('film:1', 'v1', 'g1'), 'setup');
+  exec(file, `UPDATE film_prediction_fingerprint_generation SET invalidated_at='${T2}' WHERE generation_event_id='g1'; UPDATE film_prediction_pointer SET current_fingerprint_generation_id='g1b', updated_at='${T2}' WHERE film_id='film:1';`);
+  const row = sql(file, `SELECT p.version_id, p.current_fingerprint_generation_id AS current_gen, v.bound_fingerprint_generation_id AS bound_gen, g.invalidated_at AS bound_invalidated, c.invalidated_at AS current_invalidated
+    FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id
+    JOIN film_prediction_fingerprint_generation g ON g.film_id=v.film_id AND g.generation_event_id=v.bound_fingerprint_generation_id
+    JOIN film_prediction_fingerprint_generation c ON c.film_id=p.film_id AND c.generation_event_id=p.current_fingerprint_generation_id`)[0];
+  assert.equal(row.bound_gen, 'g1', 'the prediction keeps its exact immutable binding');
+  assert.equal(row.current_gen, 'g1b', 'the current usable fingerprint generation is the later occurrence');
+  assert.equal(row.bound_invalidated, T2, 'the older occurrence stays as invalidated evidence');
+  assert.equal(row.current_invalidated, null);
+  assert.equal(count(file, 'film_prediction_fingerprint'), 2, 'identical content stays one content row (film:1 c1 plus film:2 c2)');
+  assert.equal(sql(file, "SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE film_id='film:1'")[0].n, 2, 'but two generation occurrences');
+  assert.notEqual(run(file, "UPDATE film_prediction_pointer SET film_id='film:2' WHERE film_id='film:1'").status, 0, 'the owner of a pointer never changes (a merge moves ownership by redirect)');
+}
+
+// lineage: append only, closed reasons, never the current version
+const lineage = (extra = {}) => insert('film_prediction_lineage', {film_id: 'film:1', version_id: H('version:v1b'), replaced_at: T2, reason: 'superseded', detail_json: null, ...extra});
+const WITH_V1B = ver('film:1', 'v1b', 'g1', 'c1');
+{
+  const file = ok(WITH_V1B + ptr('film:1', 'v1', 'g1') + lineage(), 'a lineage row of a version that is not current');
+  assert.notEqual(run(file, insert('film_prediction_lineage', {film_id: 'film:1', version_id: H('version:v1'), replaced_at: T2, reason: 'superseded', detail_json: null})).status, 0, 'the current version cannot be lineage');
+  // The pointer moves, and only then the replaced version is recorded, in the same batch.
+  exec(file, `UPDATE film_prediction_pointer SET version_id='${H('version:v1b')}', updated_at='${T2}' WHERE film_id='film:1'; DELETE FROM film_prediction_pointer WHERE 0;`);
+  assert.equal(run(file, insert('film_prediction_lineage', {film_id: 'film:1', version_id: H('version:v1'), replaced_at: T2, reason: 'superseded', detail_json: '{"step":"supersede"}'})).status, 0, 'the replaced version becomes lineage after the pointer moved');
+}
+for (const reason of ['superseded', 'reconciled_equivalent', 'reconciled_dominated', 'stale_vs_compatible', 'conflict_evidence', 'unproven']) ok(WITH_V1B + lineage({reason}), 'lineage reason ' + reason);
+bad(WITH_V1B + lineage({reason: 'whim'}), 'an unknown lineage reason');
+bad(WITH_V1B + lineage({film_id: 'film:2'}), 'lineage of another Film’s version', /FOREIGN KEY/);
+bad(WITH_V1B + lineage() + lineage(), 'a version recorded twice as lineage', /UNIQUE|PRIMARY/);
+bad(WITH_V1B + lineage({detail_json: 'x'}), 'a detail that is not JSON');
+{
+  const file = ok(WITH_V1B + lineage(), 'setup');
+  for (const statement of ['UPDATE film_prediction_lineage SET reason=\'unproven\'', 'DELETE FROM film_prediction_lineage']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (append only)');
+}
+
+// reconciliation: one row per attributed historical holder version, append only
+const rec = (extra = {}) => insert('film_prediction_reconciliation', {film_id: 'film:1', historical_key: 'tmdb_1', version_ref: 'ref-1', kind: 'prediction', content_hash: H('version:v1'), source_object_key: 'predictions/versions/tmdb_1/x.json', classification: 'chosen_current', reason: 'sole_holder', version_id: H('version:v1'), generation_event_id: null, comparator_version: 1, explanation_json: '{"step":6}', recorded_at: T, ...extra});
+ok(rec(), 'a chosen prediction version');
+ok(rec({kind: 'fingerprint', version_id: null, generation_event_id: 'g1', version_ref: 'ref-g1'}), 'a bound fingerprint generation');
+ok(rec({classification: 'lineage', reason: 'reconciled_equivalent', version_id: null, historical_key: '21io'}), 'a lineage holder version with no new-domain row yet');
+ok(rec({classification: 'unproven', reason: 'body_hash_mismatch', version_id: null, content_hash: null, source_object_key: null}), 'an unproven holder version kept as evidence');
+bad(rec({classification: 'chosen_current', version_id: null}), 'a chosen row that names nothing');
+bad(rec({generation_event_id: 'g1'}), 'a prediction row that names a generation');
+bad(rec({kind: 'fingerprint', version_id: H('version:v1'), generation_event_id: null}), 'a fingerprint row that names a version');
+bad(rec({classification: 'fenced'}), 'a fenced holder is a report, not a Film row');
+bad(rec({explanation_json: 'x'}), 'an explanation that is not JSON');
+bad(rec({comparator_version: 0}), 'comparator version 0');
+bad(rec({film_id: 'film:404'}), 'a holder of an unknown Film', /FOREIGN KEY/);
+bad(rec({film_id: 'film:2'}), 'a row that names another Film’s version', /FOREIGN KEY/);
+bad(rec() + rec({classification: 'lineage', version_id: null}), 'one version of one holder recorded twice', /UNIQUE|PRIMARY/);
+{
+  const file = ok(rec(), 'setup');
+  for (const statement of ["UPDATE film_prediction_reconciliation SET reason='x'", 'DELETE FROM film_prediction_reconciliation']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (append only)');
+}
+
+// retry or hold: the only mutable per-Film control state; a success deletes it
+const retry = (extra = {}) => insert('film_prediction_retry', {film_id: 'film:1', attempts: 1, retry_at: T2, failed_at: T, kind: 'parse_error', last_run_id: 'run-x', validation_summary_json: '{"codes":["too_long"]}', updated_at: T, ...extra});
+ok(retry(), 'a retry record');
+ok(retry({retry_at: null, last_run_id: null, validation_summary_json: null}), 'a record without backoff or summary');
+bad(retry({attempts: 0}), 'attempts 0 (a record exists only after a saved failure)');
+bad(retry({film_id: 'film:404'}), 'a retry of an unknown Film', /FOREIGN KEY/);
+bad(retry() + retry(), 'two retry records of one Film', /UNIQUE|PRIMARY/);
+bad(retry({kind: ''}), 'an empty kind');
+{
+  const file = ok(retry(), 'setup');
+  exec(file, "UPDATE film_prediction_retry SET attempts=2 WHERE film_id='film:1'");
+  assert.equal(sql(file, 'SELECT attempts FROM film_prediction_retry')[0].attempts, 2, 'the counter is mutable control state');
+  exec(file, "DELETE FROM film_prediction_retry WHERE film_id='film:1'");
+  assert.equal(count(file, 'film_prediction_retry'), 0, 'a success deletes the record (ADR 0152)');
+}
+
+// profile chunks hang off the existing prediction_profile header
+const chunk = (extra = {}) => insert('prediction_profile_chunk', {version: 1, ordinal: 0, chunk_text: '{"version":1}', ...extra});
+ok(chunk(), 'a chunk of an existing profile version');
+bad(chunk({version: 7}), 'a chunk of a profile version that does not exist', /FOREIGN KEY/);
+bad(chunk() + chunk(), 'a second chunk with one ordinal', /UNIQUE|PRIMARY/);
+bad(chunk({chunk_text: ''}), 'an empty chunk');
+bad(chunk({ordinal: -1}), 'a negative ordinal');
+ok(chunk({chunk_text: 'x'.repeat(65536)}), 'a chunk of exactly 65,536 bytes');
+bad(chunk({chunk_text: 'x'.repeat(65537)}), 'a chunk above 65,536 bytes, the hard bound under the 100 KB statement limit');
+bad(chunk({chunk_text: 'я'.repeat(32769)}), 'the chunk bound counts UTF-8 bytes');
+{
+  const file = ok(chunk(), 'setup');
+  for (const statement of ["UPDATE prediction_profile_chunk SET chunk_text='x'", 'DELETE FROM prediction_profile_chunk']) assert.notEqual(run(file, statement).status, 0, statement + ' is refused (immutable)');
+}
+// The existing prediction_profile header is still not deletable while a body hangs off it.
+{
+  const file = ok(chunk(), 'setup');
+  assert.notEqual(run(file, 'PRAGMA foreign_keys=ON;\nDELETE FROM prediction_profile WHERE version=1;').status, 0, 'the header cannot be removed from under its body');
+}
+
+// ---- The P0 identity and ledger fixtures loaded into the real tables: parity by version and by generation ------------------------------------------------------
+// A test-local loader (not a repository): it writes what the oracle decided, so the schema is proven able to hold, bind and account every historical version.
+function loadScenario(file, scenario) {
+  const expected = P0.expectedBinding(scenario), recorded = P0.recordsOf(scenario), statements = [];
+  if (!expected.filmId) return {statements: [], expected, recorded};
+  const film = expected.filmId, contents = new Set(), generationsById = new Map(), versionsSeen = new Set();
+  statements.push(`INSERT OR IGNORE INTO film (id,contract_version,original_title,updated_at) VALUES (${q(film)},1,'t','${T}');`);
+  const live = scenario.holders.filter(h => !P0.resolveKey(h.key).fence && P0.resolveKey(h.key).filmId === film);
+  for (const h of live) {
+    for (const g of h.generations) {
+      if (!contents.has(g.contentHash)) { contents.add(g.contentHash); statements.push(insert('film_prediction_fingerprint', {film_id: film, fingerprint_hash: g.contentHash, features_json: '{"c":"' + g.contentHash.slice(0, 8) + '"}', content_sha256: P0.hashOf('b:' + g.contentHash), created_at: T})); }
+      const legacyGen = g.produced === 'unknown';
+      generationsById.set(g.eventId, g);
+      statements.push(insert('film_prediction_fingerprint_generation', {film_id: film, generation_event_id: g.eventId, fingerprint_hash: g.contentHash, schema_version: g.schema, prompt_version: g.prompt, origin: legacyGen ? 'legacy_import' : 'generated',
+        run_id: legacyGen ? null : 'run-' + g.eventId, input_digest: legacyGen ? null : 'digest-' + g.eventId, discriminator: 0, produced: legacyGen ? 'unknown' : g.produced, generated_at: g.generatedAt, invalidated_at: g.invalidatedAt, created_at: T}));
+    }
+  }
+  for (const h of live) for (const v of h.versions) {
+    if (versionsSeen.has(v.versionId)) continue;
+    versionsSeen.add(v.versionId);
+    const g = generationsById.get(v.boundGeneration);
+    statements.push(insert('film_prediction_version', {film_id: film, version_id: v.versionId, predicted_rating: v.outcome.predictedRating, probability_4plus: v.outcome.probability4Plus, confidence: v.outcome.confidence, profile_version: 1, profile_hash: P0.hashOf('profile-a'),
+      prediction_prompt_version: 1, run_id: null, generated_at: g.generatedAt, bound_fingerprint_generation_id: g.eventId, bound_fingerprint_hash: g.contentHash, bound_fingerprint_schema_version: g.schema, payload_json: JSON.stringify({text: v.text, ...v.outcome}), payload_sha256: P0.hashOf('p:' + v.versionId), created_at: T}));
+  }
+  statements.push(insert('film_prediction_pointer', {film_id: film, state: 'present', version_id: expected.versionId, current_fingerprint_generation_id: expected.boundGeneration, reason: null, updated_at: T}));
+  for (const r of recorded.records) {
+    if (r.classification.startsWith('fenced')) continue;
+    const isPrediction = r.kind === 'prediction', chosen = isPrediction ? r.classification === 'chosen' : r.classification === 'bound';
+    statements.push(insert('film_prediction_reconciliation', {film_id: film, historical_key: r.holder, version_ref: r.ref, kind: isPrediction ? 'prediction' : 'fingerprint', content_hash: isPrediction ? r.ref : r.contentHash, source_object_key: null,
+      classification: chosen ? 'chosen_current' : 'lineage', reason: isPrediction ? (chosen ? 'chosen' : r.classification) : (chosen ? 'bound' : 'lineage'), version_id: isPrediction ? r.ref : null, generation_event_id: isPrediction ? null : r.ref, comparator_version: 1, explanation_json: '{"source":"p0 oracle"}', recorded_at: T}));
+    if (isPrediction && !chosen) statements.push(insert('film_prediction_lineage', {film_id: film, version_id: r.ref, replaced_at: T, reason: r.classification, detail_json: null}));
+  }
+  return {statements, expected, recorded};
+}
+{
+  let loaded = 0, fenced = 0;
+  for (const scenario of P0.identityScenarios) {
+    const file = copyOf(full);
+    const {statements, expected, recorded} = loadScenario(file, scenario);
+    if (!expected.filmId) {
+      fenced += 1;
+      assert.equal(statements.length, 0, scenario.id + ': a fenced holder writes nothing');
+      for (const table of TABLES) assert.equal(count(file, table), 0, `${scenario.id}: ${table} stays empty (nothing adopted, nothing generated)`);
+      continue;
+    }
+    const r = run(file, 'PRAGMA foreign_keys=ON;\nBEGIN;\n' + statements.join('\n') + '\nCOMMIT;');
+    assert.equal(r.status, 0, scenario.id + ': ' + r.stderr);
+    loaded += 1;
+    const parity = P0.parityOf(scenario, recorded.records);
+    assert.ok(parity.accounted, scenario.id + ': the oracle accounts every historical entry');
+    const one = sql => Number(sql(file, sql)[0].n);
+    const n = text => Number(sql(file, text)[0].n);
+    assert.equal(n('SELECT COUNT(*) AS n FROM film_prediction_version'), recorded.accounting.predictionVersions, scenario.id + ': prediction versions of the table equal the inventory');
+    assert.equal(n('SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation'), recorded.accounting.fingerprintGenerations, scenario.id + ': generation occurrences of the table equal the inventory');
+    assert.equal(n('SELECT COUNT(*) AS n FROM film_prediction_fingerprint'), recorded.accounting.contentRows, scenario.id + ': content rows are counted apart from occurrences');
+    assert.equal(n("SELECT COUNT(*) AS n FROM film_prediction_reconciliation WHERE kind='prediction'"), recorded.accounting.predictionVersions, scenario.id + ': one reconciliation row per version');
+    assert.equal(n("SELECT COUNT(*) AS n FROM film_prediction_reconciliation WHERE kind='fingerprint'"), recorded.accounting.fingerprintGenerations, scenario.id + ': one reconciliation row per generation occurrence');
+    assert.equal(n("SELECT COUNT(*) AS n FROM film_prediction_reconciliation WHERE kind='prediction' AND classification='chosen_current'") + n('SELECT COUNT(*) AS n FROM film_prediction_lineage'), recorded.accounting.predictionVersions, scenario.id + ': chosen current plus lineage accounts every version, zero unaccounted');
+    const pointer = sql(file, 'SELECT p.film_id, p.version_id, v.bound_fingerprint_generation_id AS bound FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id')[0];
+    assert.deepEqual([pointer.film_id, pointer.version_id, pointer.bound], [expected.filmId, expected.versionId, expected.boundGeneration], scenario.id + ': one pointer, owned by the one film.id, bound to the generation the chosen version was made from');
+    assert.equal(n('SELECT COUNT(*) AS n FROM film_prediction_pointer'), 1, scenario.id + ': one current per Film');
+    void one;
+    if (scenario.expected.legacyGeneration) {
+      const g = sql(file, 'SELECT origin, produced, prompt_version, run_id, generated_at FROM film_prediction_fingerprint_generation')[0];
+      assert.deepEqual(g, {origin: 'legacy_import', produced: 'unknown', prompt_version: 1, run_id: null, generated_at: null}, scenario.id + ': a legacy generation is imported as unknown, never fabricated');
+    }
+    if (scenario.id === 'multiple_generation_occurrences') {
+      assert.equal(n("SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE schema_version=2 AND invalidated_at IS NOT NULL"), 1, 'the invalidated schema-2 occurrence keeps both facts');
+      assert.equal(n('SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation g JOIN film_prediction_fingerprint c ON c.film_id=g.film_id AND c.fingerprint_hash=g.fingerprint_hash GROUP BY c.fingerprint_hash HAVING COUNT(*) = 2'), 2, 'two occurrences share one content row');
+    }
+  }
+  assert.ok(loaded >= 5 && fenced >= 4, 'the P0 scenarios were loaded (' + loaded + ') and fenced (' + fenced + ')');
+}
+// The P0 fingerprint ledger cases against the real constraints: submit replay, independent regeneration with identical content, the current generation, invalidation.
+{
+  for (const testCase of P0.fingerprintIdentityCases) {
+    const oracle = P0.runLedgerCase(testCase), expected = oracle.events, file = copyOf(full);
+    const seen = new Map(), events = [];
+    for (const step of testCase.steps) {
+      if (step.op === 'invalidate') { exec(file, `UPDATE film_prediction_fingerprint_generation SET invalidated_at='${step.when}' WHERE generation_event_id='${events[step.at]}'`); continue; }
+      const a = step.args, hash = P0.hashOf('content:' + a.content), id = [a.runId, 'film:1', a.inputDigest, a.discriminator || 'g1'].join('|');
+      exec(file, `INSERT OR IGNORE INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES ('film:1','${hash}','{}','${hash}','${T}');`);
+      if (seen.has(id)) {
+        // An exact replay: the same identity under the same event id is refused by the key, under another event id by the replay index; the writer reuses the event.
+        assert.notEqual(run(file, 'PRAGMA foreign_keys=ON;\n' + gen('film:1', id + '#again', 'c1').replace(/'run-[^']*'/, q(a.runId)).replace(/'digest-[^']*'/, q(a.inputDigest))).status, 0, testCase.id + ': replay refused');
+        continue;
+      }
+      seen.set(id, true); events.push(id);
+      exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_fingerprint_generation', {film_id: 'film:1', generation_event_id: id, fingerprint_hash: hash, schema_version: a.schema || 1, prompt_version: a.prompt || 1, origin: 'generated', run_id: a.runId, input_digest: a.inputDigest,
+        discriminator: a.discriminator ? Number(String(a.discriminator).replace(/\D/g, '')) : 1, produced: 'generated', generated_at: a.generatedAt, created_at: T}));
+    }
+    assert.equal(count(file, 'film_prediction_fingerprint_generation'), expected, testCase.id + ': generation occurrences');
+    assert.equal(count(file, 'film_prediction_fingerprint'), oracle.contentRows, testCase.id + ': content rows counted apart from occurrences');
+    const current = sql(file, "SELECT generation_event_id FROM film_prediction_fingerprint_generation WHERE invalidated_at IS NULL ORDER BY generated_at DESC LIMIT 1")[0];
+    assert.equal(current ? events.indexOf(current.generation_event_id) : null, oracle.currentEvent, testCase.id + ': the current usable generation equals the P0 ledger oracle');
+    assert.equal(Number(sql(file, 'SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE invalidated_at IS NOT NULL')[0].n), oracle.invalidatedKept, testCase.id + ': invalidated occurrences kept');
+  }
+}
+
+// ---- Material input basis: an indexed comparison with the Film domain's existing per-field digests, no hashing in SQL, no projection ----------------------------
+{
+  const file = copyOf(base);
+  const digest = {year: H('year:1999'), runtime: H('runtime:100'), synopsis: H('synopsis:a'), genres: H('genres:a'), poster: H('poster:a'), url: H('url:a')};
+  const field = (name, extra = {}) => insert('film_metadata_field', {film_id: 'film:1', field: name, tier: 'automatic', source: 'tmdb', origin: 'catalog_enrichment', anchor_scheme: 'tmdb', anchor_value: '1', anchor_digest: H('anchor'), agreement: 'confirmed', language: null, language_basis: null,
+    observed_at: T, checked_at: T, value_digest: digest[name], write_key: 'k-' + name, written_revision: 1, updated_at: T, ...extra});
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_metadata', {film_id: 'film:1', schema_version: 1, year: 1999, genres_json: '[]', people_version: 3, payload_json: '{}', updated_at: T}) + ['year', 'runtime', 'synopsis', 'genres', 'poster', 'url'].map(n => field(n)).join('\n'));
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_prediction_basis', {film_id: 'film:1', version_id: H('version:v1'), role: 'generated_with', year_digest: digest.year, runtime_digest: digest.runtime, synopsis_digest: digest.synopsis, genres_digest: digest.genres, original_title: 'Amélie', credits_version: 3, recorded_at: T}));
+  const differs = `SELECT b.id FROM film_prediction_basis b
+    JOIN film f ON f.id = b.film_id
+    LEFT JOIN film_metadata m ON m.film_id = b.film_id
+    LEFT JOIN film_metadata_field fy ON fy.film_id = b.film_id AND fy.field = 'year'
+    LEFT JOIN film_metadata_field fr ON fr.film_id = b.film_id AND fr.field = 'runtime'
+    LEFT JOIN film_metadata_field fs ON fs.film_id = b.film_id AND fs.field = 'synopsis'
+    LEFT JOIN film_metadata_field fg ON fg.film_id = b.film_id AND fg.field = 'genres'
+    WHERE b.film_id = 'film:1' AND b.role = 'generated_with' AND b.version_id = '${H('version:v1')}'
+      AND (b.year_digest IS NOT fy.value_digest OR b.runtime_digest IS NOT fr.value_digest OR b.synopsis_digest IS NOT fs.value_digest OR b.genres_digest IS NOT fg.value_digest
+        OR b.original_title IS NOT f.original_title OR b.credits_version IS NOT m.people_version)`;
+  const differing = () => sql(file, differs).length;
+  assert.equal(differing(), 0, 'unchanged material input: no work');
+  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('poster:b') + "' WHERE field='poster'; UPDATE film_metadata_field SET value_digest='" + H('url:b') + "' WHERE field='url';");
+  assert.equal(differing(), 0, 'a display-only change (poster, source URL) creates no work');
+  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('synopsis:b') + "' WHERE field='synopsis'");
+  assert.equal(differing(), 1, 'a material field change is detected');
+  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('synopsis:a') + "' WHERE field='synopsis'");
+  assert.equal(differing(), 0);
+  exec(file, "UPDATE film_metadata SET people_version=4 WHERE film_id='film:1'");
+  assert.equal(differing(), 1, 'a credits change (people_version) is detected');
+  exec(file, "UPDATE film_metadata SET people_version=3 WHERE film_id='film:1'; UPDATE film SET original_title='Le fabuleux destin' WHERE id='film:1'");
+  assert.equal(differing(), 1, 'an original-title change is detected from the stored value, with no hashing');
+  const lines = plan(file, differs);
+  assert.ok(lines.length >= 6 && lines.every(l => /^SEARCH /.test(l)), 'every table of the comparison is reached by key, none is scanned: ' + lines.join(' ; '));
+}
+
+// ---- Real query plans of ADR 0245 section 3: read by Film, N Films, the no-false-negative predicate, lineage, retry, conflict, replay, profile body ---------------
+{
+  const file = copyOf(base);
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + ptr('film:1', 'v1', 'g1'));
+  const searches = (lines, table) => lines.filter(l => new RegExp('^(SEARCH|SCAN) ' + table + '\\b').test(l));
+  const only = (label, query, expectations) => {
+    const lines = plan(file, query), text = lines.join(' ; ');
+    for (const [table, rule] of Object.entries(expectations)) {
+      const hit = searches(lines, table);
+      assert.ok(hit.length >= 1, `${label}: ${table} appears in the plan: ${text}`);
+      assert.ok(hit.every(l => rule.test(l)), `${label}: ${table} is reached through ${rule}: ${hit.join(' | ')}`);
+    }
+    assert.ok(!lines.some(l => /^SCAN /.test(l) && !/USING (COVERING )?INDEX|USING (INTEGER )?PRIMARY KEY/.test(l) && !/^SCAN (CONSTANT ROW)/.test(l)), `${label}: no full table scan: ${text}`);
+    return text;
+  };
+  const PK = /USING (COVERING )?(INDEX sqlite_autoindex_\w+|PRIMARY KEY)/;
+  only('read by Film', "SELECT * FROM film_prediction_pointer WHERE film_id='film:1'", {film_prediction_pointer: /PRIMARY KEY \(film_id=\?\)/});
+  only('N Films', "SELECT * FROM film_prediction_pointer WHERE film_id IN ('film:1','film:2','film:3')", {film_prediction_pointer: /PRIMARY KEY \(film_id=\?\)/});
+  only('payload by current pointer', "SELECT v.payload_json FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id='film:1'", {p: PK, v: PK});
+  // The no-false-negative necessary condition of section 3, as one keyed read per candidate Film in keyset order. film is the driving table; every Predictions table is a keyed probe.
+  const necessary = `SELECT f.id FROM film f
+    LEFT JOIN film_prediction_pointer p ON p.film_id = f.id
+    LEFT JOIN film_prediction_version v ON v.film_id = p.film_id AND v.version_id = p.version_id
+    LEFT JOIN film_prediction_fingerprint_generation cg ON cg.film_id = p.film_id AND cg.generation_event_id = p.current_fingerprint_generation_id
+    LEFT JOIN film_prediction_retry r ON r.film_id = f.id
+    WHERE f.id > 'film:0' AND (r.film_id IS NULL OR r.retry_at IS NULL OR r.retry_at <= '${T}')
+      AND (p.film_id IS NULL OR p.state = 'conflict' OR cg.generation_event_id IS NULL OR cg.invalidated_at IS NOT NULL OR v.bound_fingerprint_hash <> cg.fingerprint_hash
+        OR v.profile_hash <> '${H('profile-b')}' OR cg.schema_version <> 1 OR cg.prompt_version <> 2 OR v.prediction_prompt_version <> 1)
+    ORDER BY f.id LIMIT 50`;
+  const text = only('necessary condition', necessary, {p: /PRIMARY KEY \(film_id=\?\)/, v: /PRIMARY KEY \(film_id=\? AND version_id=\?\)/, cg: /PRIMARY KEY \(film_id=\? AND generation_event_id=\?\)/, r: /PRIMARY KEY \(film_id=\?\)/});
+  assert.ok(/^(SEARCH|SCAN) f /.test(plan(file, necessary)[0]) && /id>\?|USING (COVERING )?INDEX|PRIMARY KEY/.test(plan(file, necessary)[0]), 'the keyset walks film in id order: ' + text);
+  assert.ok(!/USE TEMP B-TREE FOR ORDER BY/.test(text), 'no sort of the catalog: the keyset order is the index order: ' + text);
+  const g = (t, e) => only(t, e.query, e.expect);
+  g('lineage history', {query: "SELECT version_id FROM film_prediction_lineage WHERE film_id='film:1' ORDER BY replaced_at DESC, version_id DESC", expect: {film_prediction_lineage: /USING (COVERING )?INDEX film_prediction_lineage_by_time \(film_id=\?\)/}});
+  g('retry exhausted count', {query: "SELECT COUNT(*) FROM film_prediction_retry WHERE attempts >= 10", expect: {film_prediction_retry: /USING COVERING INDEX film_prediction_retry_by_attempts \(attempts>\?\)/}});
+  g('next retry', {query: "SELECT MIN(retry_at) FROM film_prediction_retry WHERE retry_at IS NOT NULL", expect: {film_prediction_retry: /USING COVERING INDEX film_prediction_retry_by_time/}});
+  g('conflict diagnostics', {query: "SELECT COUNT(*) FROM film_prediction_pointer WHERE state='conflict'", expect: {film_prediction_pointer: /USING COVERING INDEX film_prediction_pointer_conflict/}});
+  g('replay lookup', {query: "SELECT generation_event_id FROM film_prediction_fingerprint_generation WHERE film_id='film:1' AND run_id='r' AND input_digest='d' AND discriminator=0", expect: {film_prediction_fingerprint_generation: /USING (COVERING )?INDEX film_prediction_generation_replay \(film_id=\? AND run_id=\? AND input_digest=\? AND discriminator=\?\)/}});
+  g('generations of one content', {query: "SELECT generation_event_id FROM film_prediction_fingerprint_generation WHERE film_id='film:1' AND fingerprint_hash='x' ORDER BY generated_at", expect: {film_prediction_fingerprint_generation: /USING (COVERING )?INDEX film_prediction_generation_by_content \(film_id=\? AND fingerprint_hash=\?\)/}});
+  g('basis of a version', {query: "SELECT * FROM film_prediction_basis WHERE film_id='film:1' AND version_id='x' AND role='generated_with'", expect: {film_prediction_basis: /USING INDEX film_prediction_basis_by_version \(film_id=\? AND version_id=\? AND role=\?\)/}});
+  g('basis of a generation', {query: "SELECT * FROM film_prediction_basis WHERE film_id='film:1' AND generation_event_id='x' AND role='observed_baseline'", expect: {film_prediction_basis: /USING INDEX film_prediction_basis_by_generation \(film_id=\? AND generation_event_id=\? AND role=\?\)/}});
+  g('assessment of a version', {query: "SELECT * FROM film_prediction_assessment WHERE film_id='film:1' AND version_id='x'", expect: {film_prediction_assessment: PK}});
+  g('reconciliation of a Film', {query: "SELECT * FROM film_prediction_reconciliation WHERE film_id='film:1'", expect: {film_prediction_reconciliation: /PRIMARY KEY \(film_id=\?\)/}});
+  g('profile body', {query: "SELECT chunk_text FROM prediction_profile_chunk WHERE version=1 ORDER BY ordinal", expect: {prediction_profile_chunk: /PRIMARY KEY \(version=\?\)/}});
+}
+
+// ---- Profile body: measured bound and bounded chunk storage (decision 11) -------------------------------------------------------------------------------------
+// The accepted text said the validators cap no profile size. They do: validateProfile rejects a profile whose JSON is longer than 60,000 characters. This pins that constant from the source,
+// builds the largest valid profile (ASCII and a 3-byte alphabet), measures the stored record and the chunk count, and proves a lossless round trip through the real table.
+{
+  const src = fs.readFileSync('src/enrichment.js', 'utf8');
+  const cap = /if\(JSON\.stringify\(p\)\.length>(\d+)\)return 'Profile too large'/.exec(src);
+  assert.ok(cap, 'the profile size validator exists in src/enrichment.js');
+  const CAP = Number(cap[1]);
+  assert.equal(CAP, 60000, 'the existing validator bound is 60,000 characters of profile JSON');
+  const fieldMax = {ratingScale: 1000, characterLogic: 2000, pace: 2000, payoffEnding: 2000, calibration: 3000, genrePreferences: 3000, comedyPreferences: 3000, horrorPreferences: 3000, scifiAdventurePreferences: 3000, actionPreferences: 3000};
+  const structuralMax = Object.values(fieldMax).reduce((a, b) => a + b, 0) + 3 * 50 * 500 + 100 * (200 + 1000 + 8);
+  assert.ok(structuralMax > CAP, 'the per-field maxima alone allow more than the total bound, so the 60,000 bound is the binding one (' + structuralMax + ' > ' + CAP + ')');
+  const build = ch => {
+    const p = {positiveSignals: [], negativeSignals: [], hardSkips: [], anchorFilms: []};
+    for (const [k, n] of Object.entries(fieldMax)) p[k] = ch.repeat(n);
+    let size = () => JSON.stringify(p).length, i = 0;
+    while (size() < CAP - 600 && i < 50) { p.positiveSignals.push(ch.repeat(500)); i += 1; }
+    i = 0;
+    while (size() < CAP - 20 && i < 100) { p.anchorFilms.push({title: ch.repeat(10), rating: 3.5, reason: ch.repeat(Math.min(1000, CAP - 20 - size() - 40 > 0 ? CAP - 20 - size() - 40 : 1))}); i += 1; }
+    return p;
+  };
+  const measure = ch => {
+    const profile = build(ch), jsonLength = JSON.stringify(profile).length;
+    assert.ok(jsonLength <= CAP, 'a valid profile is within the bound: ' + jsonLength);
+    const record = JSON.stringify({version: 12, schemaVersion: 1, updatedAt: T, profileHash: H('profile'), profile, changeImpact: null, tasteProfileEventExpected: true, publicationMode: 2});
+    return {profile, record, jsonLength, bytes: Buffer.byteLength(record, 'utf8')};
+  };
+  const ascii = measure('a'), cjk = measure('語');
+  assert.ok(ascii.jsonLength > 55000 && cjk.jsonLength > 55000, 'both fixtures sit at the validator bound (ascii ' + ascii.jsonLength + ', 3-byte ' + cjk.jsonLength + ' characters)');
+  assert.ok(cjk.bytes <= 3 * CAP + 1000, 'the stored record of a bound profile is at most 3 UTF-8 bytes per character plus the envelope: ' + cjk.bytes);
+  const CHUNK = 32768; // an internal engineering parameter below the schema's hard 65,536 bound; it is not a product limit
+  const split = text => { const out = []; let cur = '', size = 0; for (const c of text) { const b = Buffer.byteLength(c); if (size + b > CHUNK) { out.push(cur); cur = ''; size = 0; } cur += c; size += b; } if (cur) out.push(cur); return out; };
+  const file = copyOf(full);
+  let v = 100;
+  const results = {};
+  for (const [label, m] of [['ascii', ascii], ['3-byte', cjk]]) {
+    const chunks = split(m.record);
+    v += 1;
+    const sha = P0.sha256(m.record);
+    exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('prediction_profile', {version: v, profile_hash: H('profile'), active: 0, created_at: T, r2_key: 'enrichment/profile/versions/' + v + '.json', content_sha256: sha, lineage_json: null}) + chunks.map((c, i) => insert('prediction_profile_chunk', {version: v, ordinal: i, chunk_text: c})).join('\n'));
+    const back = sql(file, `SELECT chunk_text FROM prediction_profile_chunk WHERE version=${v} ORDER BY ordinal`).map(r => r.chunk_text).join('');
+    assert.equal(P0.sha256(back), sha, label + ': lossless round trip, verified against the existing header content_sha256');
+    assert.equal(back, m.record);
+    const biggestStatement = Math.max(...chunks.map(c => Buffer.byteLength(insert('prediction_profile_chunk', {version: v, ordinal: 0, chunk_text: c}))));
+    assert.ok(biggestStatement < 100 * 1024, label + ': the largest chunk statement is below the 100 KB D1 statement limit (' + biggestStatement + ' bytes)');
+    results[label] = {characters: m.jsonLength, recordBytes: m.bytes, chunks: chunks.length, largestStatementBytes: biggestStatement};
+  }
+  assert.ok(results['3-byte'].chunks <= 6 && results.ascii.chunks <= 2, 'a profile at the validator bound needs a handful of rows: ' + JSON.stringify(results));
+  console.log('profile body measurement ' + JSON.stringify({validatorBoundCharacters: CAP, chunkBytes: CHUNK, ...results}));
+}
+console.log('migration 0061 film predictions relational ok');
