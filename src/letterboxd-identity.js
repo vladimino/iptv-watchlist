@@ -104,44 +104,68 @@ export function pageEvidence(html,landing,{parseFilm,attr,extractYear}){
   ldYear=yearOf(String(events[0]?.startDate??'').slice(0,4));
  }catch{}
  const years=[...new Set([ogYear,ldYear].filter(Boolean))];
- const real=realMarkupIdentity(html,landing,{attr,shortCode,canonicalPath});
+ const real=realMarkupIdentity(html,landing);
  return {kind:'page',path:landing.pathname,shortCode,shortlinkPresent:!!shortlink,canonicalPath,...real,tmdbIds,tmdbTypes,title:film.original?String(film.original):null,aliases:Array.from(film.aliases||[],String).filter(alias=>alias!==film.original),years};
 }
 
 // AIR-806 (ADR 0217 / AIR-678 finding 2): a real Letterboxd film page carries no `<link rel="shortlink|canonical">`. Its boxd.it code is the value of
-// `<input id="url-field-film-N">` and its canonical path is `<meta property="og:url">`. These two fields are ADDITIVE: `shortCode`, `shortlinkPresent` and
-// `canonicalPath` keep their legacy meaning (link rel tags only), so no existing consumer verdict changes. Nothing here is a proof; a state other than 'ok'
-// carries no value, and a disagreement between two sources of the same fact is 'conflict', never a pick of one of them.
+// `<input id="url-field-film-N">` and its canonical path is `<meta property="og:url">`. These fields are ADDITIVE: `shortCode`, `shortlinkPresent` and
+// `canonicalPath` keep their legacy meaning (first link rel tag only), so no existing consumer verdict changes.
 //   boxdCode / boxdCodeState: 'ok' | 'absent' | 'invalid' | 'conflict'      ogPath / ogPathState: 'ok' | 'absent' | 'foreign' | 'invalid' | 'conflict'
-function realMarkupIdentity(html,landing,{attr,shortCode,canonicalPath}){
- const tags=re=>[...html.matchAll(re)].map(m=>m[0]);
- const inputs=tags(/<input\b[^>]*>/gi).filter(tag=>/^url-field-film-\d+$/.test(attr(tag,'id')));
- const codes=inputs.map(tag=>parseBoxdCode(attr(tag,'value'),landing));
- let boxdCode=null,boxdCodeState='absent';
- if(inputs.length){
-  const distinct=[...new Set(codes)];
-  if(distinct.length>1)boxdCodeState='conflict';
-  else if(distinct[0]===null)boxdCodeState='invalid';
-  else{boxdCode=distinct[0];boxdCodeState='ok';}
+// `ok` is an extraction result, never verified identity: it says the page's own markup names one code/path and no other observation contradicts it.
+// A state other than `ok` carries no value. Every relevant observation is collected independently of the legacy projection, real markup and ALL link rel tags
+// alike: two different valid values are `conflict`; a present observation that cannot be read (malformed, foreign, duplicate attribute, empty) is never absence
+// and never agrees by construction; link rel tags only cross-check, so a page with rel tags and no real markup stays `absent`. Whether the path is the landing
+// path is a separate observation left to the consumer (S4).
+// The scan is bounded to what a tag is: comments, script/style/textarea/title contents and quoted attribute values are never read as markup, element and
+// attribute names must match exactly (no data-* lookalike, no word-boundary hit), and a repeated relevant attribute is unreadable, not "the first one".
+const MARKUP_TOKEN=/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/\1\s*>|$)|<([a-zA-Z][^\s\/>"'=<]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/gi;
+const MARKUP_ATTR=/\s+([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+function markupElements(html){
+ const elements=[];let residual='',last=0;
+ for(const match of html.matchAll(MARKUP_TOKEN)){
+  residual+=html.slice(last,match.index)+' ';last=match.index+match[0].length;
+  if(!match[2])continue;
+  const attrs=new Map();
+  for(const a of (match[3]||'').matchAll(MARKUP_ATTR)){const name=a[1].toLowerCase();(attrs.get(name)||attrs.set(name,[]).get(name)).push(a[2]??a[3]??a[4]??'');}
+  elements.push({name:match[2].toLowerCase(),attrs});
  }
- // A legacy shortlink tag that is also present must name the same code.
- if(boxdCodeState==='ok'&&shortCode&&shortCode!==boxdCode){boxdCode=null;boxdCodeState='conflict';}
- const ogUrls=tags(/<meta\b[^>]*>/gi).filter(tag=>attr(tag,'property')==='og:url').map(tag=>attr(tag,'content'));
- const paths=ogUrls.map(content=>{
-  let url;try{url=new URL(content);}catch{return 'invalid';}// absolute only: an empty or relative og:url must not resolve to the landing URL and agree with it by construction
-  if(url.protocol!=='https:'||url.hostname!=='letterboxd.com'||url.username||url.password||url.port)return 'foreign';
-  return FILM_PATH.test(url.pathname)&&!url.search&&!url.hash?url.pathname:'invalid';
- });
- let ogPath=null,ogPathState='absent';
- if(ogUrls.length){
-  const distinct=[...new Set(paths)];
-  if(distinct.length>1)ogPathState='conflict';
-  else if(distinct[0]==='foreign'||distinct[0]==='invalid')ogPathState=distinct[0];
-  else{ogPath=distinct[0];ogPathState='ok';}
+ return {elements,residual:residual+html.slice(last)};
+}
+// One page value. v: the normalized value or null; bad: why it could not be read.
+const bad=kind=>({v:null,bad:kind});
+const readCode=(values,landing)=>{if(values.length!==1)return bad('invalid');const code=parseBoxdCode(values[0],landing);return code?{v:code}:bad('invalid');};
+function readPath(values,landing){
+ if(values.length!==1||!values[0].trim())return bad('invalid');
+ let url;try{url=new URL(values[0],landing);}catch{return bad('invalid');}
+ if(url.protocol!=='https:'||url.hostname!=='letterboxd.com'||url.username||url.password||url.port)return bad('foreign');
+ return FILM_PATH.test(url.pathname)&&!url.search&&!url.hash?{v:url.pathname}:bad('invalid');
+}
+function settleObservations(observations){
+ if(!observations.length)return {value:null,state:'absent'};
+ const values=[...new Set(observations.filter(o=>o.v!==undefined&&o.v!==null).map(o=>o.v))];
+ if(values.length>1)return {value:null,state:'conflict'};
+ const unreadable=observations.filter(o=>o.v===null||o.v===undefined).map(o=>o.bad);
+ if(unreadable.length)return {value:null,state:unreadable.every(kind=>kind==='foreign')?'foreign':'invalid'};
+ return observations.some(o=>o.real)?{value:values[0],state:'ok'}:{value:null,state:'absent'};
+}
+function realMarkupIdentity(html,landing){
+ const {elements,residual}=markupElements(html),codes=[],paths=[];
+ for(const {name,attrs} of elements){
+  const get=key=>attrs.get(key)||[];
+  if(name==='input'&&get('id').some(id=>/^url-field-film-\d+$/.test(id))){codes.push({real:true,...(get('id').length===1?readCode(get('value'),landing):bad('invalid'))});}
+  if(name==='meta'&&get('property').includes('og:url')){paths.push({real:true,...(get('property').length===1?readPath(get('content'),undefined):bad('invalid'))});}
+  if(name==='link'){
+   const rels=get('rel').flatMap(relTokens);
+   if(rels.includes('shortlink'))codes.push({real:false,...(get('rel').length===1?readCode(get('href'),landing):bad('invalid'))});
+   if(rels.includes('canonical'))paths.push({real:false,...(get('rel').length===1?readPath(get('href'),landing):bad('invalid'))});
+  }
  }
- // A legacy canonical tag that is also present must name the same path.
- if(ogPathState==='ok'&&canonicalPath&&canonicalPath!==ogPath){ogPath=null;ogPathState='conflict';}
- return {boxdCode,boxdCodeState,ogPath,ogPathState};
+ // A relevant element the scan could not read as a tag (no space between attributes, a stray quote) is a present, unreadable observation.
+ if(/<input\b[^>]*url-field-film/i.test(residual))codes.push({real:true,...bad('invalid')});
+ if(/<meta\b[^>]*og:url/i.test(residual))paths.push({real:true,...bad('invalid')});
+ const code=settleObservations(codes),path=settleObservations(paths);
+ return {boxdCode:code.value,boxdCodeState:code.state,ogPath:path.value,ogPathState:path.state};
 }
 
 // The checks of one film against its own page observation, without looking at other films.

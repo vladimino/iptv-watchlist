@@ -91,6 +91,57 @@ for (const name of ['tv-zero-empty-body-id', 'tv-empty-body-id']) assert.match(f
   const badRel = ev(html.replace('</head>', '<link rel="alternate shortlink" href="https://boxd.it/Zzzz"><link rel="canonical" href="https://letterboxd.com/film/other/"></head>'));
   assert.deepEqual(pick(badRel), [null, 'conflict', null, 'conflict'], 'rel tags contradicting the real markup');
   assert.deepEqual([badRel.shortCode, badRel.shortlinkPresent, badRel.canonicalPath], ['Zzzz', true, '/film/other/'], 'legacy extra-rel-token handling is unchanged');
+  // AIR-806 review P1-1: the new fields name only real elements and attributes. Each lookalike either replaces the real element (-> absent / no value) or sits beside it (-> the real value, untouched).
+  const lookalikes = {
+    'data-* attributes': ['<input data-id="url-field-film-0" data-value="https://boxd.it/Wrong">', '<meta data-property="og:url" data-content="https://letterboxd.com/film/other/">'],
+    'word-boundary attribute names': ['<input x-id="url-field-film-0" x-value="https://boxd.it/Wrong">', '<meta x-property="og:url" x-content="https://letterboxd.com/film/other/">'],
+    'html comments': ['<!-- <input id="url-field-film-0" value="https://boxd.it/Wrong"> -->', '<!-- <meta property="og:url" content="https://letterboxd.com/film/other/"> -->'],
+    'script text': ['<script>var a=\'<input id="url-field-film-0" value="https://boxd.it/Wrong">\';</script>', '<script type="text/template"><meta property="og:url" content="https://letterboxd.com/film/other/"></script>'],
+    'textarea and title text': ['<textarea><input id="url-field-film-0" value="https://boxd.it/Wrong"></textarea>', '<title><meta property="og:url" content="https://letterboxd.com/film/other/"></title>'],
+    'quoted tag-like attribute values': ['<div title="<input id=url-field-film-0 value=https://boxd.it/Wrong>"></div>', '<div title=\'<meta property="og:url" content="https://letterboxd.com/film/other/">\'></div>'],
+    'a comment closed late': ['<!-- x --><!-- <input id="url-field-film-0" value="https://boxd.it/Wrong"> -->', '<!-- <meta property="og:url" content="https://letterboxd.com/film/other/"> --><!-- y -->']
+  };
+  for (const [what, [fakeInput, fakeMeta]] of Object.entries(lookalikes)) {
+    assert.deepEqual(pick(ev(code(ogOf(html, fakeMeta), fakeInput))), [null, 'absent', null, 'absent'], what + ': replacing the real elements leaves nothing');
+    assert.deepEqual(pick(ev(html.replace('</head>', fakeInput + fakeMeta + '</head>'))), ['1Vuo', 'ok', '/film/toy-soldiers/', 'ok'], what + ': beside the real elements changes nothing');
+  }
+  // an unterminated comment or script swallows the rest of the page: the real elements after it are not read
+  assert.deepEqual(pick(ev(html.replace('</head>', '<!-- never closed</head>'))).slice(0, 2), [null, 'absent'], 'unterminated comment');
+  // a repeated relevant attribute is unreadable, not the first of them; so is a relevant element the scan cannot read as a tag
+  assert.deepEqual(pick(ev(code(html, input.replace('value="https://boxd.it/1Vuo"', 'value="https://boxd.it/1Vuo" value="https://boxd.it/Other"')))).slice(0, 2), [null, 'invalid'], 'duplicate value attribute, even with the same first code');
+  assert.deepEqual(pick(ev(code(html, input.replace('type="text"', 'id="url-field-film-9"')))).slice(0, 2), [null, 'invalid'], 'duplicate id attribute');
+  assert.deepEqual(pick(ev(ogOf(html, og.replace('content=', 'content="https://letterboxd.com/film/other/" content=')))).slice(2), [null, 'invalid'], 'duplicate content attribute');
+  assert.deepEqual(pick(ev(ogOf(html, og.replace('property="og:url"', 'property="og:url" property="og:title"')))).slice(2), [null, 'invalid'], 'duplicate property attribute');
+  assert.deepEqual(pick(ev(code(html, input.replace('type="text" value', 'type="text"value')))).slice(0, 2), [null, 'invalid'], 'attributes with no separating space are unreadable, not absent');
+  assert.deepEqual(pick(ev(code(html, '<input id="url-field-film-0" value>'))).slice(0, 2), [null, 'invalid'], 'value attribute without a value');
+  assert.deepEqual(pick(ev(code(html, '<INPUT ID="url-field-film-0" VALUE="https://boxd.it/1Vuo">'))).slice(0, 2), ['1Vuo', 'ok'], 'element and attribute names are case-insensitive, as in HTML');
+  assert.deepEqual(pick(ev(code(html, input.replace('value="https://boxd.it/1Vuo"', "value='https://boxd.it/1Vuo/'")))).slice(0, 2), ['1Vuo', 'ok'], 'single quotes and a trailing slash are the same code');
+  // review P1-2: every link rel tag is an observation, not only the first; a present unreadable one is never absence
+  const rels = tags => ev(html.replace('</head>', tags + '</head>')), shortlink = h => '<link rel="shortlink" href="' + h + '">', canonical = h => '<link rel="canonical" href="' + h + '">';
+  assert.deepEqual(pick(rels(shortlink('https://boxd.it/1Vuo') + shortlink('https://boxd.it/Zzzz'))).slice(0, 2), [null, 'conflict'], 'matching first shortlink, contradicting second');
+  assert.deepEqual(pick(rels(shortlink('https://boxd.it/Zzzz') + shortlink('https://boxd.it/1Vuo'))).slice(0, 2), [null, 'conflict'], 'contradicting first shortlink, matching second');
+  assert.deepEqual(pick(rels(shortlink('https://boxd.it/1Vuo') + shortlink('https://evil.example/1Vuo'))).slice(0, 2), [null, 'invalid'], 'matching shortlink then a foreign one');
+  assert.deepEqual(pick(rels(shortlink('https://evil.example/1Vuo') + shortlink('https://boxd.it/1Vuo'))).slice(0, 2), [null, 'invalid'], 'a foreign first shortlink is present, not absent, although the legacy projection ignores it');
+  assert.deepEqual(pick(rels(shortlink('')) ).slice(0, 2), [null, 'invalid'], 'empty shortlink href');
+  assert.deepEqual(pick(rels('<link rel="shortlink">')).slice(0, 2), [null, 'invalid'], 'shortlink without href');
+  assert.deepEqual(pick(rels(shortlink('https://boxd.it/1Vuo') + shortlink('//boxd.it/1Vuo/'))).slice(0, 2), ['1Vuo', 'ok'], 'equivalent shortlinks agree');
+  assert.deepEqual(pick(rels(canonical('https://letterboxd.com/film/toy-soldiers/') + canonical('/film/toy-soldiers/'))).slice(2), ['/film/toy-soldiers/', 'ok'], 'equivalent canonical tags (absolute and relative) agree');
+  assert.deepEqual(pick(rels(canonical('https://letterboxd.com/film/toy-soldiers/') + canonical('https://letterboxd.com/film/other/'))).slice(2), [null, 'conflict'], 'duplicate contradicting canonical');
+  assert.deepEqual(pick(rels(canonical('https://letterboxd.com/film/toy-soldiers/') + canonical('https://example.com/film/toy-soldiers/'))).slice(2), [null, 'foreign'], 'matching canonical then an off-site one');
+  assert.deepEqual(pick(rels(canonical('http://[bad'))).slice(2), [null, 'invalid'], 'malformed canonical URL');
+  assert.deepEqual(pick(rels(canonical(''))).slice(2), [null, 'invalid'], 'an empty canonical must not resolve to the landing URL and agree');
+  assert.deepEqual(pick(rels('<link rel="canonical alternate" href="https://letterboxd.com/film/toy-soldiers/"><link rel="alternate" href="https://example.com/x">')).slice(2), ['/film/toy-soldiers/', 'ok'], 'extra rel tokens agree; unrelated links are ignored');
+  assert.deepEqual(pick(rels('<link rel="canonical" rel="alternate" href="https://letterboxd.com/film/toy-soldiers/">')).slice(2), [null, 'invalid'], 'duplicate rel attribute');
+  // legacy outputs stay exactly the first-tag projection while the new states look at all of them
+  const dup = rels(shortlink('https://boxd.it/1Vuo') + shortlink('https://boxd.it/Zzzz') + canonical('https://letterboxd.com/film/toy-soldiers/') + canonical('https://letterboxd.com/film/other/'));
+  assert.deepEqual([dup.shortCode, dup.shortlinkPresent, dup.canonicalPath], ['1Vuo', true, '/film/toy-soldiers/'], 'legacy fields: first tag only, unchanged');
+  // rel tags alone are a cross-check, not real markup: no real element -> absent, with the legacy fields as before
+  const relOnly = ev(code(ogOf(html, ''), '').replace('</head>', shortlink('https://boxd.it/1Vuo') + canonical('https://letterboxd.com/film/toy-soldiers/') + '</head>'));
+  assert.deepEqual([...pick(relOnly), relOnly.shortCode, relOnly.canonicalPath], [null, 'absent', null, 'absent', '1Vuo', '/film/toy-soldiers/'], 'rel tags alone never become a real-markup value');
+  // the scan stays linear on a page of real size
+  const big = html.replace('</body>', ('<p class="x" data-a="<b>" ' + 'data-k="v" '.repeat(5) + '>text &amp; more</p>\n').repeat(4000) + '<!-- ' + 'x'.repeat(100000) + ' --></body>'), t0 = Date.now();
+  assert.deepEqual(pick(ev(big)), ['1Vuo', 'ok', '/film/toy-soldiers/', 'ok'], 'large page');
+  assert.ok(Date.now() - t0 < 2000, 'extraction of a ~400 KB page stays fast: ' + (Date.now() - t0) + ' ms');
   // no TV/movie reinterpretation: the type observation is untouched by the new fields
   for (const n of ['tv-zero-empty-body-id', 'tv-empty-body-id']) { const e = LI.pageEvidence(fs.readFileSync(dir + n + '.html', 'utf8'), new URL('https://letterboxd.com/film/x/'), tools); assert.equal(e.boxdCodeState, 'ok'); assert.equal(JSON.stringify(e.tmdbIds), '[]'); }
 }
