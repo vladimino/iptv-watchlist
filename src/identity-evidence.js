@@ -216,6 +216,25 @@ export function ownEvidenceRowCondition(plan,{filmId,requestId}={}){
  return {sql:'EXISTS (SELECT 1 FROM film_identity_evidence WHERE evidence_key=? AND request_id=? AND film_id=?)',params:[plan.evidenceKey,requestId,fenced.filmId(filmId)]};
 }
 
+// AIR-807: the assertion a batch makes that the EXACT proposition of a planned row exists in the ledger: this batch's own insert, or an identical earlier row of ANOTHER request that the keyed insert left untouched (the key is the proposition,
+// polarity, route, method and root; the scope, scope-evidence and supersedes fields are asserted next to it, null-safe). {sql, params} for the caller's own assertion statement; it lives here so no other module names the ledger table (ADR 0213 decision 8).
+export function evidencePropositionCondition(plan){
+ if(!plan||!plain(plan.row)||!HEX64.test(plan.evidenceKey||''))throw failed('identity_evidence_out_of_slice');
+ const r=plan.row;
+ return {sql:'EXISTS (SELECT 1 FROM film_identity_evidence WHERE evidence_key=? AND subject_kind=? AND subject_value=? AND relation=? AND object_kind IS ? AND object_value IS ? AND polarity=? AND route=? AND method=? AND source_root IS ? AND source_scope IS ? AND scope_evidence_key IS ? AND supersedes_key IS ?)',
+  params:[plan.evidenceKey,r.subjectKind,r.subjectValue,r.relation,r.objectKind,r.objectValue,r.polarity,r.route,r.method,r.sourceRoot,r.sourceScope,r.scopeEvidenceKey,r.supersedesKey]};
+}
+
+// AIR-807: the completion probe of ONE planned row, owned by the ledger so no other module names its table (ADR 0213 decision 8). `evidencePropositionRecorded` is true when the EXACT row is stored: key, proposition, polarity, route, method, root and the key-bearing
+// scope, scope-evidence and supersedes fields. Whether a proof is IN FORCE is not decided here: that is the AIR-624 reduction in `claim-ledger-veto.js` (`readClaimLedgerEligibleProof`), the one place that settles withdrawal chains.
+export async function evidencePropositionRecorded(env,plan){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const condition=evidencePropositionCondition(plan);
+ try{return !!await one(db,'SELECT 1 AS hit WHERE '+condition.sql,condition.params);}
+ catch(error){throw failed('film_person_unavailable',error);}
+}
+
 // `absent` (schema below 41 and no table: the legitimate pre-migration state), `ready`, or `film_person_unavailable` thrown for anything else (an unreadable database,
 // a version at or above 41 without the table): the writer fails closed and never treats a damaged schema as "no ledger".
 export async function identityEvidenceStatus(env){

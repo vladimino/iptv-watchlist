@@ -1245,6 +1245,9 @@ export const FILES={
  "film-admission.mjs": {
   "suite": "core"
  },
+ "film-admission-unified.mjs": {
+  "suite": "core"
+ },
  "film-availability.mjs": {
   "suite": "core"
  },
