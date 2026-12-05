@@ -339,17 +339,41 @@ const witnessWorld=()=>{const w=world();exec(w.file,"CREATE TABLE witness (id TE
  assert.throws(()=>exec(w2.file,"UPDATE event_record SET rev=rev+1, details='{\"z\":1}'"),/event_record_details/);
 }
 {
- // P1-1: a witness statement that changes no row aborts the whole publication; 'any' is the explicit idempotent marker.
+ // Re-review P1.1: there is no unchecked witness. The default is exactly one changed row; a statement that may change none must carry the
+ // owning domain's transaction-time `settled` postcondition, and 'any' no longer exists.
  const w=witnessWorld();
  const missing=w.env.DB.prepare("UPDATE witness SET state='delivered' WHERE id='nope'").bind();
  assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[missing]})),'event_witness_unmatched');
  assert.equal(count(w.file,'event_record'),0,'the first publication rolled back with the unmatched marker');
  assert.equal(count(w.file,'event_ref'),0);
- const any=await Store.publishEvent(w.env,slot(),{witness:[{statement:missing,expect:'any'}]});
- assert.equal(any.outcome,'published');
- // The same on a replay and on a mutation: the marker is checked every time.
- assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[w.env.DB.prepare("UPDATE witness SET state='x' WHERE id='nope'").bind()]})),'event_witness_unmatched');
- assert.equal((await Store.publishEvent(w.env,slot(),{witness:[w.ack('wa')]})).outcome,'replayed');
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[{statement:missing,expect:'any'}]})),'event_invalid_witness','the escape hatch is gone');
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[{statement:missing,changes:0}]})),'event_invalid_witness');
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[{statement:missing,settled:{sql:''}}]})),'event_invalid_witness');
+ assert.equal(count(w.file,'event_record'),0);
+ // Exactly one: a statement that changes two rows is not the contract either.
+ const both=w.env.DB.prepare("UPDATE witness SET state='delivered'").bind();
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[both]})),'event_witness_unmatched');
+ assert.equal(count(w.file,'event_record'),0);
+ // A zero-change success needs the domain's proof: the already delivered SAME witness passes, a missing, wrong or superseded one does not.
+ const cas=id=>w.env.DB.prepare("UPDATE witness SET state='delivered', acks=acks+1 WHERE id=? AND state='pending'").bind(id);
+ const proof=id=>({sql:"SELECT state='delivered' FROM witness WHERE id=?",binds:[id]});
+ const first=await Store.publishEvent(w.env,slot(),{witness:[{statement:cas('wa'),settled:proof('wa')}]});
+ assert.equal(first.outcome,'published');assert.deepEqual(w.read('wa'),{state:'delivered',acks:1});
+ // Lost reply: the CAS changes nothing now, the settled proof (same witness delivered) accepts the replay; no second acknowledgement.
+ const again=await Store.publishEvent(w.env,slot(),{witness:[{statement:cas('wa'),settled:proof('wa')}]});
+ assert.equal(again.outcome,'replayed');assert.deepEqual(w.read('wa'),{state:'delivered',acks:1});
+ // Wrong or missing evidence: the statement matches nothing and the proof is false (wb still pending / nope absent).
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[{statement:cas('nope'),settled:proof('wb')}]})),'event_witness_unmatched');
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[{statement:cas('nope'),settled:proof('nope')}]})),'event_witness_unmatched');
+ assert.equal(await code(Store.publishEvent(w.env,slot(),{witness:[cas('wa')]})),'event_witness_unmatched','no proof, no zero-change success');
+ assert.deepEqual(w.read('wb'),{state:'pending',acks:0});
+ // The same on a mutation: it rolls back whole when the evidence is missing or wrong.
+ const filled=slot({refs:slot().refs.map(ref=>ref.role==='removed'?{...ref,rating:4,ratingObservedAt:'2026-12-05T12:00:00.000Z'}:ref)});
+ assert.equal(await code(Store.publishEvent(w.env,filled,{witness:[{statement:cas('nope'),settled:proof('wb')}]})),'event_witness_unmatched');
+ assert.equal(sql(w.file,'SELECT rev FROM event_record')[0].rev,0,'the mutation rolled back with the unproven witness');
+ assert.equal(sql(w.file,"SELECT rating FROM event_ref WHERE role='removed'")[0].rating,null);
+ assert.equal((await Store.publishEvent(w.env,filled,{witness:[{statement:cas('wb'),settled:proof('wb')}]})).outcome,'mutated');
+ assert.deepEqual(w.read('wb'),{state:'delivered',acks:1});
  assert.equal(w.read('wa').acks,1);
 }
 {
@@ -431,6 +455,14 @@ const witnessWorld=()=>{const w=world();exec(w.file,"CREATE TABLE witness (id TE
  assert.equal((await Store.publishEvent(spy,heavy)).outcome,'published');
  assert.equal(count(w.file,'event_ref',"event_id='heavy'"),40);
  assert.ok(batches[0].every(length=>length<100000),'every statement text stays below the 100,000-byte statement limit');
+ // One ref can carry several individually valid 80,000-byte values: such a ref is alone in its statement (grouping only splits BETWEEN rows),
+ // so the bytes bound to one statement are at most one ref's, never an aggregate of many; they stay far below the 2 MB row limit.
+ const wide=Array.from({length:3},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'a'.repeat(70000)+i,title:'b'.repeat(70000)}));
+ const sizes=[];
+ const spy2={DB:{prepare:text=>w.env.DB.prepare(text),batch:async list=>{if(list.some(item=>/^\s*INSERT INTO event_record/.test(item.text)))for(const item of list)if(/^\s*INSERT INTO event_ref/.test(item.text))sizes.push(item.text.length);return w.env.DB.batch(list);}}};
+ assert.equal((await Store.publishEvent(spy2,{id:'wide',type:'watchlist',occurredAt:AT,details:{},refs:wide})).outcome,'published');
+ assert.equal(sizes.length,3,'a ref above the statement byte budget is alone in its statement');
+ assert.ok(sizes.every(length=>length<2_000_000),'one statement binds one ref: far below the 2 MB row limit');
 }
 {
  // P1-5: the writer is fail-closed. A partially applied schema (a missing guard) admits and acknowledges nothing.
@@ -448,3 +480,56 @@ const witnessWorld=()=>{const w=world();exec(w.file,"CREATE TABLE witness (id TE
 function witnessWorldOn(file){const env={DB:d1Standin(file)};exec(file,"CREATE TABLE witness (id TEXT PRIMARY KEY, state TEXT NOT NULL, acks INTEGER NOT NULL DEFAULT 0); INSERT INTO witness (id,state) VALUES ('wa','pending')");return {env,ack:id=>env.DB.prepare("UPDATE witness SET state='delivered', acks=acks+1 WHERE id=?").bind(id),read:id=>sql(file,`SELECT state,acks FROM witness WHERE id='${id}'`)[0]};}
 
 console.log('event record publisher ok');
+
+// ---- Re-review P1.2: different admissible bodies racing on first visibility are classified against the visible row ---------------------
+{
+ const hour=(phase,sources=[])=>({id:'discovery-hour-20261205-2026120510',type:'discovery',occurredAt:AT,phase,details:{kind:phase==='report_failed'?'report_failed':'hour',phase},sources});
+ // A read absence for the FINAL report; B publishes the notice first. Sequentially that is a legal mutation, not a conflict.
+ const w=witnessWorld();
+ const a=await Store.publishEvent(interleave(w.env,()=>Store.publishEvent(w.env,hour('report_failed'))),hour('final'),{witness:[w.ack('wa')]});
+ assert.equal(a.outcome,'mutated');assert.equal(a.rev,1);assert.equal(a.seq,1,'one announcement: the notice kept its seq');
+ assert.equal(count(w.file,'event_record'),1);assert.deepEqual(w.read('wa'),{state:'delivered',acks:1});
+ // The converse: A read absence for the NOTICE while B publishes the final. The notice is a stale outcome: settled, acknowledged once.
+ const w2=witnessWorld();
+ const b=await Store.publishEvent(interleave(w2.env,()=>Store.publishEvent(w2.env,hour('final'))),hour('report_failed'),{witness:[w2.ack('wa')]});
+ assert.equal(b.outcome,'settled');assert.equal(sql(w2.file,'SELECT phase FROM event_record')[0].phase,'final');
+ assert.equal(count(w2.file,'event_record'),1);assert.deepEqual(w2.read('wa'),{state:'delivered',acks:1});
+ // A GENUINE conflict stays one, its witness is not flipped, and nothing is announced twice.
+ const w3=witnessWorld();
+ assert.equal(await code(Store.publishEvent(interleave(w3.env,()=>Store.publishEvent(w3.env,{...hour('final'),occurredAt:'2026-12-05T09:00:00.000Z'})),hour('provisional'),{witness:[w3.ack('wa')]})),'event_identity_conflict');
+ assert.equal(count(w3.file,'event_record'),1);assert.deepEqual(w3.read('wa'),{state:'pending',acks:0});
+ // A first watchlist admission racing its legitimate rating fill, both directions.
+ const filled=slot({refs:slot().refs.map(ref=>ref.role==='removed'?{...ref,rating:4,ratingObservedAt:'2026-12-05T12:00:00.000Z'}:ref)});
+ const w4=witnessWorld();
+ const c=await Store.publishEvent(interleave(w4.env,()=>Store.publishEvent(w4.env,slot())),filled,{witness:[w4.ack('wa')]});
+ assert.equal(c.outcome,'mutated');assert.equal(sql(w4.file,"SELECT rating FROM event_ref WHERE role='removed'")[0].rating,4);assert.deepEqual(w4.read('wa'),{state:'delivered',acks:1});
+ const w5=witnessWorld();
+ const d=await Store.publishEvent(interleave(w5.env,()=>Store.publishEvent(w5.env,filled)),slot(),{witness:[w5.ack('wa')]});
+ assert.equal(d.outcome,'settled','an admission without the fill that lost to the filled one is settled');assert.equal(count(w5.file,'event_record'),1);
+}
+
+// ---- Re-review P1.3: typed source relationships coexist with the Discovery mutation ------------------------------------------------------
+{
+ const sources=[{kind:'writer',ord:0,ref:'discovery-workflow'},{kind:'hour',ord:0,ref:'2026120510'}];
+ const hour=(phase,srcs=sources)=>({id:'discovery-hour-20261205-2026120510',type:'discovery',occurredAt:AT,phase,details:{kind:phase==='report_failed'?'report_failed':'hour',phase},sources:srcs});
+ const w=witnessWorld();
+ assert.equal((await Store.publishEvent(w.env,hour('report_failed'))).outcome,'published');
+ assert.equal(count(w.file,'event_source'),2);
+ const up=await Store.publishEvent(w.env,hour('final'),{witness:[w.ack('wa')]});
+ assert.equal(up.outcome,'mutated');assert.equal(up.rev,1);assert.equal(count(w.file,'event_source'),2,'the frozen relationships are kept');
+ const read=await Store.readEvent(w.env,hour('final').id);
+ assert.deepEqual(read.sources.map(row=>row.ref).sort(),['2026120510','discovery-workflow'],'the revision digest preserves the sources');
+ assert.equal((await Store.publishEvent(w.env,hour('final'))).outcome,'replayed','the final replays against its own digest, sources included');
+ assert.equal((await Store.publishEvent(w.env,hour('provisional'))).outcome,'settled','a stale provisional with the same sources is settled');
+ // Changed identity or relationships stay conflicts: other keys, a dropped set, an added one.
+ const other=[{kind:'writer',ord:0,ref:'another-writer'},sources[1]];
+ assert.equal(await code(Store.publishEvent(w.env,hour('final',other))),'event_identity_conflict');
+ assert.equal(await code(Store.publishEvent(w.env,hour('final',[]))),'event_identity_conflict');
+ const w2=world();
+ await Store.publishEvent(w2.env,hour('report_failed',[]));
+ assert.equal(await code(Store.publishEvent(w2.env,hour('final'))),'event_identity_conflict','sources cannot be added by a transition');
+ // The report with no sources still mutates exactly as before; start/resumed (no phase) stay immutable.
+ assert.equal((await Store.publishEvent(w2.env,hour('final',[]))).outcome,'mutated');
+ await Store.publishEvent(w2.env,{id:'discovery-start-1',type:'discovery',occurredAt:AT,details:{kind:'start'},sources});
+ assert.equal(await code(Store.publishEvent(w2.env,{id:'discovery-start-1',type:'discovery',occurredAt:AT,phase:'final',details:{kind:'start'},sources})),'event_identity_conflict');
+}

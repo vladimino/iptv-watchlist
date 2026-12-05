@@ -17,8 +17,9 @@
 //  - Inline path only: parent, child rows, source rows and the alias key are ONE db.batch. An Event above the transport bound is REFUSED
 //    before any write (`event_inline_bound_exceeded`): nothing is truncated, staged or lost. The sealed generation staging protocol of
 //    decision 7 is deferred (docs/reference/domain/events.md, "Inline bound and the deferred exceptional path").
-//  - Witness: `witness` is a list of prepared statements or `{statement, expect}`; `expect` is `1` (default: the statement must change a
-//    row, else the whole publication aborts with `event_witness_unmatched`) or `'any'` (an idempotent marker that may match nothing). A
+//  - Witness: `witness` is a list of prepared statements or `{statement, changes?, settled?}`: the statement must change exactly `changes`
+//    rows (default 1); a statement that may change none (already delivered) names the domain's `settled` {sql, binds} postcondition,
+//    proved at commit, else the whole publication aborts with `event_witness_unmatched`. There is no unchecked escape hatch. A
 //    same-D1 witness joins the batch, so visibility and the marker cannot disagree. An external witness uses the returned `visible`
 //    result and its own idempotent acknowledgement; no cross-store atomicity is claimed.
 //  - No GET path calls this module. It writes only through publishEvent().
@@ -254,14 +255,24 @@ function errorOf(error){
  if(/event_incomplete/.test(message))return {error:fault('event_record_incomplete')};
  return {error:fault('event_record_unavailable')};
 }
-// Witness statements join the batch after the event; each carries its postcondition (default: it must change one row at least).
+// Witness statements join the batch after the event. There is no unchecked escape hatch: every statement carries a transaction-time
+// postcondition. `changes` is the exact number of rows the statement must change (default 1). A statement that may legitimately change
+// no row (an already delivered acknowledgement) must name the owning domain's `settled` condition {sql, binds}: it is evaluated at commit
+// and must prove the intended durable state (the same witness already delivered), else the whole publication aborts with
+// `event_witness_unmatched`. A zero-change success without such a proof is impossible.
 function witnessStatements(env,witness){
  const out=[];
  for(const item of witness){
-  const statement=item&&typeof item==='object'&&'statement' in item?item.statement:item;
-  const expect=item&&typeof item==='object'&&'statement' in item&&item.expect!==undefined?item.expect:1;
+  const wrapped=item&&typeof item==='object'&&'statement' in item;
+  const statement=wrapped?item.statement:item;
+  const changes=wrapped&&item.changes!==undefined?item.changes:1;
+  const settled=wrapped?item.settled:undefined;
+  if(!statement||typeof statement!=='object'||!Number.isInteger(changes)||changes<1)throw fault('event_invalid_witness');
+  if(wrapped&&Object.keys(item).some(key=>!['statement','changes','settled'].includes(key)))throw fault('event_invalid_witness');
+  if(settled!==undefined&&(!settled||typeof settled.sql!=='string'||!settled.sql.trim()||(settled.binds!==undefined&&!Array.isArray(settled.binds))))throw fault('event_invalid_witness');
   out.push(statement);
-  if(expect!=='any')out.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()>0, 'witness'").bind());
+  const condition=settled?'changes()=? OR (changes()=0 AND coalesce(('+settled.sql+'),0))':'changes()=?';
+  out.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT "+condition+", 'witness'").bind(changes,...(settled?.binds??[])));
  }
  return out;
 }
@@ -274,7 +285,8 @@ const sameSources=(a,b)=>sameJSON(a.map(sourceOf).sort(sourceOrder),b.map(source
 // with no phase (a non-hour Discovery event: start, resumed, any other body) has no mutation, and a different body is a conflict.
 function discoveryPlan(state,input){
  const {row}=state,current=rankOf(row.phase),next=rankOf(input.phase);
- if(current===null||next===null||input.occurred!==row.occurred_at||Number(row.child_count)!==0||Number(row.source_count)!==0||input.refs.length||input.sources.length)throw fault('event_identity_conflict');
+ // The typed source relationships are frozen identities: unchanged ones are allowed in every phase, a changed set is a conflict.
+ if(current===null||next===null||input.occurred!==row.occurred_at||Number(row.child_count)!==0||input.refs.length||!sameSources(state.sources.map(storedSource),input.sources))throw fault('event_identity_conflict');
  return next>current?{kind:'mutation'}:{kind:'settled',atLeast:Object.keys(PHASE_RANK).filter(phase=>PHASE_RANK[phase]>=next)};
 }
 function watchlistPlan(state,input){
@@ -333,7 +345,19 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey){
   const statements=[inserts[0],env.DB.prepare('SELECT changes() AS inserted').bind(),...inserts.slice(1),
    assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete'),...acknowledge];
   let results;
-  try{results=await env.DB.batch(statements);}catch(error){const {error:failure}=errorOf(error);throw failure;}
+  try{results=await env.DB.batch(statements);}
+  catch(error){
+   const {error:failure}=errorOf(error);
+   // The absence premise was read before the batch. A conflict here may only mean another admissible body became visible first: whether
+   // that is a legal mutation, a settled outcome or a real conflict is decided by classifying against the visible row, so re-plan. The
+   // whole batch (witness included) rolled back, so nothing was announced twice.
+   if(failure.code==='event_identity_conflict'){
+    let visible=null;
+    try{visible=await snapshot(env,input.id);}catch{}
+    if(visible)throw fault('event_record_contended');
+   }
+   throw failure;
+  }
   const inserted=Number(results?.[1]?.results?.[0]?.inserted)===1;
   return finish(env,input.id,inserted?'published':'replayed');
  }
@@ -365,7 +389,7 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey){
  }
  let next,statements=[guard];
  if(input.type==='discovery'){
-  next=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:[],sources:[]}));
+  next=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:[],sources:input.sources}));
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=?, phase=?, details=? WHERE id=? AND rev=? AND phase=?").bind(next,input.phase,input.detailsText,row.id,row.rev,row.phase));
  }else{
   const body=currentBody(state);
