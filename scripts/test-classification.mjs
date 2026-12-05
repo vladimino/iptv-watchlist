@@ -389,6 +389,9 @@ export const FILES={
  "canonical-producer-ensure-successor.mjs": {
   "suite": "core"
  },
+ "canonical-producer-lease-boundary.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -475,6 +478,9 @@ export const FILES={
   "suite": "core"
  },
  "migration-0059-event-record.mjs": {
+  "suite": "core"
+ },
+ "migration-0061-refusal-ledger.mjs": {
   "suite": "core"
  },
  "event-record-publisher.mjs": {
