@@ -346,6 +346,22 @@ flowchart TD
     class pending,conflict future
 ```
 
+## Target Film enrichment lifecycle and measured provenance ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), **Accepted** target; not current behavior)
+
+Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; a trusted `tmdb` claim and an enabled scope are required; none on `film`). The accepted target gives every Film a scope-independent `present` signal and universal consume and selection predicates, seeds existing Films once with a bounded catch-up that exits, keeps ADR 0232 as the AIR-697 mechanism, and retires scopes, members, cutoffs, `metadata_sync`, the EPG metadata input, admission poster hydration and R2 mirrors after parity and the AIR-697 evidence. Provenance effects are measured in the receipt's applied UPDATE; credits and owner commands are separate writers outside that gate.
+
+```mermaid
+flowchart LR
+  filmIns["film INSERT trigger"] -->|present signal| c1["Catalog Enrichment, universal path"]
+  ack["ADR 0232 handoff and acknowledgement"] -.positive fact and due re-arm.-> c1
+  epgA["EPG: availability only"] -.priority.-> c1
+  c1 --> wff["writeFilmFacts"]
+  wff --> fm[("film_metadata_field and history")]
+  wff -->|final plan counts| rec[("receipt: measured, settled or unmeasured")]
+  c1 --> cred[("film credits via mutateFilm, outside the gate")]
+  owner["owner_route"] --> oc[("film_metadata_owner_command")]
+```
+
 ## Accepted target (not implemented): one Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
 
 This section describes an **Accepted target**, not current behaviour, not delivered runtime and not a live schema. Today the Producer `film_facts` unit can create a `film:tmdb:<n>` Film without `requireExisting`, Discovery creates it from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. Acceptance authorizes implementation of the approved design only; no runtime contract changes until its delivery slices are delivered and activated through their own gates.
