@@ -203,7 +203,7 @@ This section is a proposed target and describes no live cutover. The tables and 
 ```mermaid
 flowchart TD
     film[("Canonical Film: one film.id")]
-    domains[("Domain facts related by film.id at write:<br/>metadata, credits, Watchlist, availability,<br/>personal facts, predictions")]
+    domains[("Domain facts related by film.id at write:<br/>metadata, credits, Watchlist, availability,<br/>personal facts, predictions, Events (D1 by default)")]
     control[("Control state: leases, retries,<br/>cooldowns, receipts, idempotency")]
     r2[("R2: immutable payloads, archives,<br/>backups, binary objects")]
     legacy["Compatibility mirrors, fallbacks,<br/>legacy holders"]

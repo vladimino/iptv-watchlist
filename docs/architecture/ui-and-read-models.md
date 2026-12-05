@@ -156,7 +156,7 @@ flowchart TD
     page["Permanent Film detail page"]
     main["Main page"]
     admin["Admin"]
-    events["Events: current title at read, immutable payload"]
+    events["Events: current title at read, historical content preserved"]
     film --> title
     film --> search
     search --> page

@@ -617,7 +617,7 @@ flowchart TD
     priority["Priority from origin, membership, availability"]
     select["Bounded indexed selection of Films"]
     producer["Producer pass with per-Film isolation"]
-    control[("Control state: lease, retry, cooldown, receipt")]
+    control[("Persisted control state only: lease, retry, cooldown, receipt;<br/>any projection justified and owned")]
     facts --> derive --> select --> producer
     priority --> select
     producer --> control

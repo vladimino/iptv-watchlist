@@ -338,6 +338,8 @@ flowchart TD
     adm -.->|"temporary failure or unresolved"| pending
     adm -.->|"conflict"| conflict
     film --> reads
+    person[("Canonical Person: unchanged, per its accepted ADR")]
+    film --- person
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class pending,conflict future
 ```
