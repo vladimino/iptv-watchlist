@@ -65,7 +65,7 @@ const applyOptionsOf=params=>({...(plain(params.applyOptions)?params.applyOption
 
 // The result of an isolated call that failed outside any unit: a code, never a message.
 // ADR 0238 2.7 (AIR-772): ONE bounded first-cause line at the classification boundary, where the cause is still known. Every field is an allowlisted value, never a copied string:
-// the error name from a fixed set, the code only if it is a short lower-case token, the D1 category from a fixed set found by `includes`, the unit kind from the planner's own kinds.
+// the error name from a fixed set, no raw error code (the `mapped` class from `classifyProducerError` is the only code value), the D1 category from a fixed set found by `includes`, the unit kind from the planner's own kinds.
 // No unit id, SQL, binding or message text. The mapping to `stopped_by` is unchanged.
 const DIAG_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','AbortError','TimeoutError']);
 const DIAG_D1=['D1_ERROR','D1_RESET_DO','D1_DUMP_ERROR','D1_TYPE_ERROR','D1_COLUMN_NOTFOUND'];
@@ -73,10 +73,9 @@ const DIAG_KINDS=new Set(['film_facts',PERSON_MUTATION_OPERATION]);
 export function diagnoseFailure(error,{phase,kind,passNo}={}){
  try{
   const name=DIAG_NAMES.has(error?.name)?error.name:'other';
-  const code=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,59}$/.test(error.code)?error.code:undefined;
   const text=typeof error?.message==='string'?error.message:'';
   const d1=DIAG_D1.find(token=>text.includes(token));
-  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:['plan','slice','receipt','pass'].includes(phase)?phase:'pass',name,...(code?{code}:{}),...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped:codeOf(error)}));
+  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:['plan','slice','receipt','pass'].includes(phase)?phase:'pass',name,...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped:codeOf(error)}));
  }catch{/* a diagnostic is never part of the pass */}
 }
 const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra});

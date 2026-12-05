@@ -40,21 +40,22 @@ const parsed=lines=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}
  assert.equal(value.state,'error');assert.equal(value.code,'film_person_unavailable','the unclassified mapping of main is unchanged');
  const causes=parsed(lines).filter(l=>l.event==='canonical_producer_failure_cause');
  assert.equal(causes.length,1,'one cause line, no duplicate: '+lines.join('|').slice(0,300));
- assert.ok(Object.keys(causes[0]).every(k=>['event','phase','name','code','d1','kind','passNo','mapped'].includes(k)));assert.equal(causes[0].mapped,value.code);assert.equal(causes[0].phase,'plan');
+ assert.ok(Object.keys(causes[0]).every(k=>['event','phase','name','d1','kind','passNo','mapped'].includes(k)));assert.equal(causes[0].mapped,value.code);assert.equal(causes[0].phase,'plan');
  assert.ok(!lines.join('').includes('secret')&&!lines.join('').includes('film:tmdb'));
 }
 
 // 4. The allowlist: adversarial error fields never reach the line.
 {
  const {lines}=await quiet(async()=>{
-  diagnoseFailure({name:'Bearer secret-token\nforged',code:'DROP TABLE film; -- secret',message:'SELECT * FROM film WHERE id=film:tmdb:1 D1_ERROR: boom'},{phase:'bogus',kind:'film:tmdb:1',passNo:'7'});
+  diagnoseFailure({name:'Bearer secret-token\nforged',code:'secret_token_abc123',message:'SELECT * FROM film WHERE id=film:tmdb:1 D1_ERROR: boom'},{phase:'bogus',kind:'film:tmdb:1',passNo:'7'});
   diagnoseFailure({name:'TypeError',code:'producer_transport',message:'x'.repeat(5000)},{phase:'slice',kind:'film_facts',passNo:3});
  });
  const [bad,good]=parsed(lines);
  assert.deepEqual(Object.keys(bad).sort(),['d1','event','mapped','name','phase'].sort());
+ assert.ok(!lines[0].includes('secret_token_abc123'),'a raw lower-case code is never copied');
  assert.equal(bad.name,'other');assert.equal(bad.phase,'pass');assert.equal(bad.d1,'D1_ERROR');
  assert.ok(!lines[0].includes('secret')&&!lines[0].includes('film:tmdb')&&!lines[0].includes('SELECT'));
- assert.deepEqual({name:good.name,code:good.code,kind:good.kind,passNo:good.passNo,phase:good.phase},{name:'TypeError',code:'producer_transport',kind:'film_facts',passNo:3,phase:'slice'});
+ assert.deepEqual({name:good.name,kind:good.kind,passNo:good.passNo,phase:good.phase,code:good.code},{name:'TypeError',kind:'film_facts',passNo:3,phase:'slice',code:undefined});
  assert.ok(lines[1].length<400);
 }
 console.log('canonical-producer-attempt-prevention: verified handoff reporting without a new retry series and the allowlisted first-cause line passed');
