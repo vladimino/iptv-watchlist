@@ -122,18 +122,26 @@ const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,s
 // B0. The schema facts D1 starts from, as TRANSITION assertions (D1 replaces the GAP ones). They name the objects D0 depends on and do not pin the migration number, the trigger count or unrelated columns.
 async function schemaFacts(file){
  const columns=table=>rows(file,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(row=>row.name);
- assert.deepEqual(columns('canonical_revision'),['kind','id','revision','updated_at'],'GAP-W: no request-id witness column on canonical_revision');
- assert.equal(columns('canonical_write_receipt').some(name=>/^measure_/.test(name)),false,'GAP-M: no measurement column on canonical_write_receipt');
- assert.equal(columns('film_metadata_provenance_control').includes('measure_gate'),false,'GAP-G: no measure_gate on the provenance control row');
+ // canonical_revision: the baseline columns are required; independent additive columns are allowed. The ONE transition assertion is the D1 gap itself (no request-id witness yet); D1 replaces it.
+ for(const name of ['kind','id','revision','updated_at'])assert.equal(columns('canonical_revision').includes(name),true,'canonical_revision.'+name);
+ assert.equal(columns('canonical_revision').includes('last_request_id'),false,'GAP-W (D1 transition): no request-id witness column on canonical_revision yet');
+ assert.equal(columns('canonical_write_receipt').some(name=>/^measure_/.test(name)),false,'GAP-M (D1 transition): no measurement column on canonical_write_receipt yet');
+ assert.equal(columns('film_metadata_provenance_control').includes('measure_gate'),false,'GAP-G (D1 transition): no measure_gate on the provenance control row yet');
  for(const name of ['mode','revision'])assert.equal(columns('film_metadata_provenance_control').includes(name),true);
- assert.equal(columns('projection_run').includes('attempt_gen'),false,'F4: attempt_gen is not in the applied chain (it is only in an on-hold migration)');
+ // F4: `attempt_gen` is a CAPABILITY, read from the actual schema. Its absence on the pinned chain is historical evidence (docs), not a current-chain assertion: the independent ADR 0233 episode migration may add it.
+ // Whatever the schema says, the real writer must keep working, so the dependent assertion runs on the real writer for the capability that is actually present.
+ const capability=columns('projection_run').includes('attempt_gen');
+ assert.equal(attemptGenCapability(file),capability);
  assert.equal(one(file,"SELECT mode FROM film_metadata_provenance_control WHERE id=1"),'off');
  const triggers=rows(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='canonical_write_receipt'").map(row=>row.name);
  for(const name of ['canonical_write_receipt_transition','canonical_write_receipt_immutable','canonical_write_receipt_no_delete','canonical_write_receipt_operation_key_immutable'])assert.ok(triggers.includes(name),name+' guards the receipt table');
  // The control mode machine is off -> enforce -> hold -> enforce; `off` can never be re-entered (ADR 0244 decision 15 must not assume a return to `off`).
  assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='enforce',revision=2 WHERE id=1").status,0);
  assert.notEqual(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='off',revision=3 WHERE id=1").status,0,'the provenance mode never returns to off');
+ return capability;
 }
+// The capability check D1 must use (F4): the real `projection_run` schema, never a held filename or a version number.
+function attemptGenCapability(file){return rows(file,"SELECT name FROM pragma_table_info('projection_run') WHERE name='attempt_gen'").length===1;}
 await schemaFacts(database());
 
 // B1. POSITIVE: the real writer through the real receipt, atomic. One writer batch; the applied tail follows the BUMP; applied_revision = planned_revision + 1; the BUMP binds no request id.
@@ -293,21 +301,34 @@ await schemaFacts(database());
  const extra=scanSource('src/unrelated-stream.js',['export async function unrelatedWriter(env){','  statements.push([fenced.BUMP,[1]]);','}',''].join('\n'));
  assert.deepEqual(extra.bumpSites.map(item=>[item.function,item.receiptScoped]),[['unrelatedWriter',false]]);
 
- // C2. Perturbed migration chain: append an unrelated additive migration (a new table and an index) to the real chain and re-run the schema facts and the real writer through the real receipt.
- const perturbedTemplate=path.join(root,'template-perturbed.sqlite');
- assert.equal(sqlite(perturbedTemplate,chainSql+"\nCREATE TABLE d0_unrelated_stream (id TEXT PRIMARY KEY, note TEXT) STRICT;\nCREATE INDEX d0_unrelated_stream_note ON d0_unrelated_stream (note);\n").status,0);
+ // C2. Perturbed migration chains. Each case is an independently delivered change to the real chain; the schema facts and the real writer through the real receipt must still pass:
+ //   - an unrelated additive table and index;
+ //   - an unrelated ADDITIVE COLUMN on an existing table the facts read (`canonical_revision`, `canonical_write_receipt`);
+ //   - the `attempt_gen` capability ADDED to `projection_run` (what the independent ADR 0233 episode migration does), with no dependency on AIR-738 or on that migration file.
+ const cases=[
+  ['unrelated table and index',"CREATE TABLE d0_unrelated_stream (id TEXT PRIMARY KEY, note TEXT) STRICT;\nCREATE INDEX d0_unrelated_stream_note ON d0_unrelated_stream (note);",false],
+  ['unrelated column on canonical_revision and canonical_write_receipt',"ALTER TABLE canonical_revision ADD COLUMN d0_unrelated TEXT;\nALTER TABLE canonical_write_receipt ADD COLUMN d0_unrelated TEXT;",false],
+  ['attempt_gen capability added to projection_run',"ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER;",true],
+ ];
  const original=template;
- template=perturbedTemplate;
- try{
-  await schemaFacts(database());
-  const file=database();
-  const env=envOf(file);
-  const input=FACTS('film:tmdb:901');
-  assert.equal((await applyFilmFacts(env,{origin:'epg',event:'drift',input,now:AT})).state,'applied');
-  assert.equal(revision(file,input.id),1);
- }finally{template=original;}
+ let present=0,absent=0;
+ for(const [name,extra,expectCapability] of cases){
+  const perturbedTemplate=path.join(root,'template-perturbed-'+(n++)+'.sqlite');
+  assert.equal(sqlite(perturbedTemplate,chainSql+'\n'+extra+'\n').status,0,name);
+  template=perturbedTemplate;
+  try{
+   const capability=await schemaFacts(database());
+   assert.equal(capability,expectCapability,name);
+   capability?present++:absent++;
+   const file=database();
+   const input=FACTS('film:tmdb:9'+n);
+   assert.equal((await applyFilmFacts(envOf(file),{origin:'epg',event:'drift-'+n,input,now:AT})).state,'applied',name);
+   assert.equal(revision(file,input.id),1,name);
+  }finally{template=original;}
+ }
+ // Both schema cases were exercised (capability absent and present); nothing here asserts the state of the CURRENT chain.
+ assert.deepEqual([absent,present],[2,1]);
 }
-
 
 void requestIdOf;
 console.log('film enrichment D0 boundary proof: OK');
