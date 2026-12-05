@@ -15,8 +15,7 @@ const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND su
 // appended only when every withdrawal that names it is already known to be out of force. An even chain restores the
 // target; an odd chain withdraws it; one live withdrawal among several is enough. A row that never settles is unresolved.
 // The walk is one subject index plus one step per in-force row of this proposition, not an all-pairs closure.
-export function claimLedgerReasonSql(){
- return `WITH RECURSIVE
+const REDUCTION=`WITH RECURSIVE
 base AS (
  SELECT evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
  FROM film_identity_evidence
@@ -73,7 +72,10 @@ live AS (
  WHERE base.scope_evidence_key IS NULL
  AND instr(settled.keys, '/' || base.evidence_key || '/') > 0
 )
-SELECT CASE
+`;
+
+export function claimLedgerReasonSql(){
+ return REDUCTION+`SELECT CASE
  WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
  WHEN NOT EXISTS (SELECT 1 FROM settled) THEN 'identity_evidence_unresolved'
  WHEN EXISTS (
@@ -95,6 +97,23 @@ SELECT CASE
   AND NOT EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts' AND origin='live' AND source_root IS NOT NULL)
   THEN 'identity_evidence_restricted'
  ELSE NULL END AS reason`;
+}
+
+// AIR-807: the SAME reduction answers one more boolean for the unified admission: an ELIGIBLE in-force positive proof of the pair (a live assert with a known root by page_check or owner_statement, in force after every withdrawal chain is settled). It is the
+// completion fact the commit asserts and the planner reads; there is no second eligibility reader. Absence of a veto is never proof; a withdrawn proof, even one whose withdrawal is itself withdrawn, is judged here exactly as the veto judges it.
+export function claimLedgerEligibleProofSql(){
+ return '('+REDUCTION+"SELECT EXISTS (SELECT 1 FROM live WHERE polarity='asserts' AND origin='live' AND source_root IS NOT NULL AND method IN ('page_check','owner_statement')) AS hit)";
+}
+export function claimLedgerEligibleProofGuard(lid,tmdb){
+ const sql=claimLedgerEligibleProofSql();
+ if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
+ return {sql,params:[lid,tmdb]};
+}
+export async function readClaimLedgerEligibleProof(db,{lid,tmdb}={}){
+ if(!db)throw failed('film_person_unavailable');
+ const guard=claimLedgerEligibleProofGuard(String(lid),String(tmdb));
+ try{return Number((await one(db,'SELECT '+guard.sql+' AS hit',guard.params))?.hit)===1;}
+ catch(error){throw failed('film_person_unavailable',error);}
 }
 
 const VERDICT={identity_evidence_unresolved:'not_proved',identity_evidence_refuted:'conflict',identity_evidence_restricted:'not_proved'};

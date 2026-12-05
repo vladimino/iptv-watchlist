@@ -40,6 +40,7 @@ export const supersedeBound=value=>Number.isInteger(value)&&value>=1?Math.min(va
 export const sameRunPageBound=value=>Number.isInteger(value)&&value>=1?Math.min(value,SAME_RUN_PAGE):SAME_RUN_PAGE;
 export const sameRunBound=value=>Number.isInteger(value)&&value>=1?Math.min(value,SAME_RUN_LIVE_LIMIT):SAME_RUN_LIVE_LIMIT;
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+export {classifyProducerError};
 const codeOf=error=>classifyProducerError(error).code;
 const keyOf=unit=>unit.kind+'\u0000'+unit.id;
 function fail(code){const error=new Error(code);error.code=code;return error;}
