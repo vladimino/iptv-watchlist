@@ -111,7 +111,7 @@ export async function resolveEventRef(env,eventKey){return (await resolveEventRe
 // ---- the stored Event as a publication input ------------------------------------------------------------------------------
 // The publisher classifies by the digest of a whole body, so a mutation is expressed as the CURRENT body with one fill. The references are exactly as
 // stored (frozen evidence); only the rating tuple of the patched removed reference differs.
-function inputOf(state,patch=null){
+function inputOf(state,patches=[]){
  const {row,refs,sources}=state;
  return {
   id:row.id,type:row.type,occurredAt:row.occurred_at,phase:row.phase??null,details:JSON.parse(row.details),
@@ -119,24 +119,72 @@ function inputOf(state,patch=null){
    const out={role:ref.role,ord:Number(ref.ord),sourceKind:ref.source_kind,sourceRef:ref.source_ref,title:ref.title??null,year:ref.year==null?null:ref.year,tmdb:ref.tmdb??null,
     rating:ref.rating==null?null:Number(ref.rating),previousRating:ref.previous_rating==null?null:Number(ref.previous_rating),ratingObservedAt:ref.rating_observed_at??null,explainedBy:ref.explained_by??null};
    if(ref.film_id!=null)out.filmId=String(ref.film_id);
-   const fill=patch&&patch.role===ref.role&&patch.ord===Number(ref.ord)?patch:null;
-   if(fill){out.rating=fill.rating;if(fill.ratingObservedAt)out.ratingObservedAt=fill.ratingObservedAt;}
+   const fill=patches.find(patch=>patch.role===ref.role&&patch.ord===Number(ref.ord));
+   if(fill){
+    if(fill.rating!=null)out.rating=fill.rating;
+    if(fill.ratingObservedAt)out.ratingObservedAt=fill.ratingObservedAt;
+    if(fill.explainedBy)out.explainedBy=fill.explainedBy;
+   }
    return out;
   }),
   sources:sources.map(source=>({kind:source.kind,ord:Number(source.ord),ref:source.ref})),
  };
 }
 const stampOf=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
-// The references of a watchlist Event that a rating may reach: a `removed` film whose rating is still empty.
-const removedUnrated=(state,wanted)=>state.refs.filter(ref=>ref.role==='removed'&&ref.source_kind==='letterboxd'&&ref.rating==null&&wanted(String(ref.source_ref)));
-
 const REFUSAL={event_identity_conflict:'event_identity',event_inline_bound_exceeded:'refused',event_record_contended:'contended'};
+const revOf=state=>state?`${state.row.rev}:${state.row.rev_digest}`:null;
+
+// ---- the shared fill planner ----------------------------------------------------------------------------------------------
+// ONE planner for both entry points. `wanted(sourceRef)` gives the confirmed rating an observation carries for a film (or undefined). For every `removed`
+// Letterboxd copy of such a film, the publisher's fill-once rule is applied attribute by attribute, never beyond it:
+//  - the rating value is filled only while it is empty; a stored value (also a different one) is kept;
+//  - `ratingObservedAt` is filled when absent, and only if the observation evidences the copy's value (the stored or just-filled value equals it) and carries
+//    a valid stamp; a stamp already stored is kept, so the same value under another stamp changes nothing;
+//  - `explainedBy` is filled only when the caller supplies it and the copy has none; nothing is invented.
+// A patch is returned only for a copy that actually gains something, so an already settled Event plans nothing (`kept`).
+function planFills(state,wanted,stamp,explainedBy=null){
+ const patches=[];
+ for(const ref of state.refs){
+  if(ref.role!=='removed'||ref.source_kind!=='letterboxd')continue;
+  const value=wanted(String(ref.source_ref));
+  if(value==null)continue;
+  const patch={role:ref.role,ord:Number(ref.ord)};
+  const effective=ref.rating==null?value:Number(ref.rating);
+  if(ref.rating==null)patch.rating=value;
+  if(ref.rating_observed_at==null&&stamp&&effective===value)patch.ratingObservedAt=stamp;
+  if(ref.explained_by==null&&explainedBy)patch.explainedBy=explainedBy;
+  if(patch.rating!=null||patch.ratingObservedAt||patch.explainedBy)patches.push(patch);
+ }
+ return patches;
+}
+// Reads the Event, plans, publishes the fills as ONE revision and reads the result back. A publisher `event_identity_conflict` is not swallowed: the same
+// Event is re-read and re-planned against its CURRENT ratings (a competing writer may have filled a value or a stamp, which turns this plan into `kept`).
+// The conflict stands only if the Event did not change since the plan (a real identity or content conflict); a bounded number of re-reads then ends in contention.
+async function applyFills(env,id,wanted,stamp,explainedBy=null){
+ let state=await readEvent(env,id);
+ for(let attempt=0;attempt<3;attempt++){
+  if(!state)return {issue:'event_missing'};
+  const patches=planFills(state,wanted,stamp,explainedBy);
+  if(!patches.length)return {outcome:'kept',state};
+  try{
+   const result=await publishEvent(env,inputOf(state,patches),{registerLegacyKey:false});
+   return {outcome:result.outcome,state:await readEvent(env,id)};
+  }catch(error){
+   if(error?.code!=='event_identity_conflict')throw error;
+   const next=await readEvent(env,id);
+   if(!next||revOf(next)===revOf(state))return {issue:'event_identity'};
+   state=next;
+  }
+ }
+ throw fault('event_record_contended');
+}
 
 // ---- one removal reference ------------------------------------------------------------------------------------------------
-// The D1 form of `settleRemovalRefs` for one `(film, eventKey)` pair. `issue` uses the removal queue's own vocabulary (`event_missing`, `film_not_in_event`,
-// `event_unrated`, `event_identity`), so the queue marks the reference resolved only when `issue` is null: the stored Event lists the film as removed with a
-// confirmed rating. An unknown identity is `event_missing` and is never created or repaired here; the writer retries.
-export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=null}){
+// The D1 form of `settleRemovalRefs` for one `(film, eventKey)` obligation. `issue` uses the removal queue's own vocabulary (`event_missing`, `film_not_in_event`,
+// `event_unrated`, `event_identity`), so the queue marks the obligation resolved only when `issue` is null: the stored Event lists the film as removed and
+// EVERY listed copy (duplicates included) carries a confirmed rating, verified by readback after the write. An unknown identity is `event_missing` and is
+// never created or repaired here; the writer retries.
+export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=null,explainedBy=null}){
  const id=String(filmId??''),confirmed=confirmedHalfStar(rating);
  if(!LETTERBOXD_ID.test(id)||confirmed==null)throw fault('removal_ref_invalid');
  const ref=await resolveEventRef(env,eventKey);
@@ -144,23 +192,12 @@ export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=
  if(ref.status!=='resolved'||ref.type!=='watchlist')return {issue:'event_identity',outcome:null,id:ref.id??null};
  const state=await readEvent(env,ref.id);
  if(!state)return {issue:'event_missing',outcome:null,id:ref.id};
- const removed=state.refs.filter(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id);
- if(!removed.length)return {issue:'film_not_in_event',outcome:null,id:ref.id};
- const open=removed.find(item=>item.rating==null);
- // Every listed copy of the film carries a rating: the stored tuple is kept (value filled once), whatever the incoming value.
- if(!open)return {issue:confirmedHalfStar(removed[0].rating)==null?'event_unrated':null,outcome:'kept',id:ref.id};
- const patch={role:open.role,ord:Number(open.ord),rating:confirmed,ratingObservedAt:stampOf(observedAt)};
- const result=await mutate(env,state,patch);
+ if(!state.refs.some(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id))return {issue:'film_not_in_event',outcome:null,id:ref.id};
+ const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explainedBy||null);
  if(result.issue)return {issue:result.issue,outcome:null,id:ref.id};
- return {issue:null,outcome:result.outcome,id:ref.id};
-}
-async function mutate(env,state,patch){
- try{return {outcome:(await publishEvent(env,inputOf(state,patch),{registerLegacyKey:false})).outcome};}
- catch(error){
-  const code=REFUSAL[error?.code];
-  if(code==='event_identity')return {issue:'event_identity'};
-  throw error;
- }
+ const copies=result.state.refs.filter(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id);
+ if(!copies.length)return {issue:'film_not_in_event',outcome:null,id:ref.id};
+ return {issue:copies.every(item=>confirmedHalfStar(item.rating)!=null)?null:'event_unrated',outcome:result.outcome,id:ref.id};
 }
 
 // ---- the recent window ----------------------------------------------------------------------------------------------------
@@ -172,7 +209,7 @@ export async function enrichRecentRemovalRatingsD1(env,ratings,observedAt=null,{
  const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
  const confirmed=new Map();
  for(const [id,value] of Object.entries(source)){const rating=confirmedHalfStar(value);if(rating!=null&&LETTERBOXD_ID.test(id))confirmed.set(id,rating);}
- const summary={scanned:0,enriched:0,mutated:0,replayed:0,settled:0,conflicts:0,refused:0,contended:0,failed:0};
+ const summary={scanned:0,enriched:0,mutated:0,replayed:0,settled:0,kept:0,conflicts:0,refused:0,contended:0,failed:0};
  if(!confirmed.size)return summary;
  const bound=Math.max(1,Math.min(RECENT_WINDOW,Number.isInteger(limit)?limit:RECENT_WINDOW));
  let ids;
@@ -189,14 +226,11 @@ export async function enrichRecentRemovalRatingsD1(env,ratings,observedAt=null,{
   try{
    const state=await readEvent(env,id);
    if(!state)continue;
-   const targets=removedUnrated(state,film=>confirmed.has(film));
-   if(!targets.length)continue;
-   // One mutation per Event: every rateable removed copy is filled in the same revision step (a film listed twice is filled once per copy).
-   const patches=targets.map(item=>({role:item.role,ord:Number(item.ord),rating:confirmed.get(String(item.source_ref)),ratingObservedAt:stamp}));
-   const input=inputOf(state);
-   for(const patch of patches){const ref=input.refs.find(item=>item.role===patch.role&&item.ord===patch.ord);ref.rating=patch.rating;if(patch.ratingObservedAt)ref.ratingObservedAt=patch.ratingObservedAt;}
-   const result=await publishEvent(env,input,{registerLegacyKey:false});
-   summary.enriched++;summary[result.outcome]++;
+   // One revision per Event: every rateable removed copy (a film listed twice is filled once per copy) is filled, and missing stamps with it.
+   const result=await applyFills(env,id,film=>confirmed.get(film),stamp);
+   if(result.issue){if(result.issue==='event_identity')summary.conflicts++;continue;}
+   if(result.outcome==='kept')summary.kept++;
+   else{summary.enriched++;summary[result.outcome]++;}
   }catch(error){
    const kind=REFUSAL[error?.code];
    if(kind==='event_identity')summary.conflicts++;

@@ -166,13 +166,92 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  assert.equal(sql(file,"SELECT gen FROM event_record WHERE id='wl-1'")[0].gen,first.gen);
  // A different value for an already filled film through the PUBLISHER is a conflict (the value is never changed); the adapter never issues one.
  assert.equal(await code(Store.publishEvent(env,watchlist({refs:watchlist().refs.map(ref=>ref.sourceRef==='a1'?{...ref,rating:5}:ref)}))),'event_identity_conflict');
- // The same film listed twice (a real shape of a repeated removal) is filled per copy by one settle of the first open copy and kept for the rest.
+ // The same film listed twice (a real shape of a repeated removal): ONE settle fills EVERY copy in ONE revision, verified by readback, so the
+ // single queue obligation is resolved only when both copies are rated; the next settle changes nothing.
  await Store.publishEvent(env,watchlist({id:'wl-dup',refs:[removedFilm(0,'d1'),removedFilm(1,'d1')]}));
- const dup=await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4});
- assert.equal(dup.issue,null);
- assert.deepEqual((await Store.readEvent(env,'wl-dup')).refs.map(item=>item.rating),[4,null]);
- assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4})).outcome,'mutated','the second copy is filled by the next settle');
- assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4})).outcome,'kept');
+ const dup=await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4,observedAt:'2026-12-06T00:00:00.000Z'});
+ assert.deepEqual([dup.issue,dup.outcome],[null,'mutated']);
+ const dupState=await Store.readEvent(env,'wl-dup');
+ assert.deepEqual(dupState.refs.map(item=>[item.rating,item.rating_observed_at]),[[4,'2026-12-06T00:00:00.000Z'],[4,'2026-12-06T00:00:00.000Z']]);
+ assert.equal(Number(dupState.row.rev),1,'both copies in one revision');
+ assert.deepEqual([(await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/wl-dup.json',filmId:'d1',rating:4})).outcome],['kept']);
+ assert.equal(count(file,'event_record'),3,'no second chronology');
+}
+
+// ---- the shared planner: metadata, evidence and frozen values, through BOTH entry points ------------------------------------------
+{
+ const STAMP='2026-12-06T00:00:00.000Z',OTHER='2026-12-07T00:00:00.000Z';
+ const state=async (env,id)=>(await Store.readEvent(env,id)).refs.filter(item=>item.role==='removed').map(item=>[item.source_ref,item.rating,item.rating_observed_at]);
+ for(const entry of ['settle','recent']){
+  const {env,file}=world();
+  const run=(eventKey,filmId,rating,observedAt)=>entry==='settle'?Ref.settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt}):Ref.enrichRecentRemovalRatingsD1(env,{[filmId]:rating},observedAt);
+  const key=id=>'events/pub/'+id+'.json';
+  // A known value without its stamp (written by the legacy path): the stamp is filled, the value is not touched, also for the SAME confirmed value.
+  await archive(file,{id:'p-'+entry,type:'watchlist',occurredAt:'2025-02-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'k1',{rating:4})],sources:[]});
+  await run(key('p-'+entry),'k1',4,STAMP);
+  assert.deepEqual(await state(env,'p-'+entry),[['k1',4,STAMP]],entry+': stamp filled for an unchanged confirmed value');
+  // The same value under another stamp changes nothing; a different value is kept and gets no stamp it does not evidence.
+  await run(key('p-'+entry),'k1',4,OTHER);
+  await run(key('p-'+entry),'k1',2,OTHER);
+  assert.deepEqual(await state(env,'p-'+entry),[['k1',4,STAMP]],entry+': stored value and stamp are frozen');
+  assert.equal(Number((await Store.readEvent(env,'p-'+entry)).row.rev),1,entry+': one revision in total');
+  // A conflicting stored value without a stamp: kept, and the observation of ANOTHER value is not recorded as its evidence.
+  await archive(file,{id:'c-'+entry,type:'watchlist',occurredAt:'2025-03-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'k2',{rating:3})],sources:[]});
+  await run(key('c-'+entry),'k2',5,STAMP);
+  assert.deepEqual(await state(env,'c-'+entry),[['k2',3,null]],entry+': no invented evidence');
+  // No evidence at all (an invalid stamp): the value is filled, the metadata stays absent; a later valid observation fills the stamp once.
+  await archive(file,{id:'n-'+entry,type:'watchlist',occurredAt:'2025-04-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'k3')],sources:[]});
+  await run(key('n-'+entry),'k3',2,'not a date');
+  assert.deepEqual(await state(env,'n-'+entry),[['k3',2,null]]);
+  await run(key('n-'+entry),'k3',2,STAMP);
+  assert.deepEqual(await state(env,'n-'+entry),[['k3',2,STAMP]]);
+  // Replay: the same observation again writes nothing; the original admission body still replays (frozen references).
+  const before=Number((await Store.readEvent(env,'n-'+entry)).row.rev);
+  await run(key('n-'+entry),'k3',2,STAMP);
+  assert.equal(Number((await Store.readEvent(env,'n-'+entry)).row.rev),before);
+  assert.equal(count(file,'event_record'),3);
+ }
+}
+
+// ---- duplicates across archive and live, disjoint fills, a lost ack, and a competing writer ---------------------------------------
+{
+ const {env,file}=world();
+ const STAMP='2026-12-06T00:00:00.000Z';
+ // An archive Event listing a film twice with one copy already rated by the legacy path: the open copy is filled, the rated one kept and stamped.
+ await archive(file,{id:'a-dup',type:'watchlist',occurredAt:'2025-05-01T00:00:00.000Z',details:{total:2},refs:[removedFilm(0,'x1',{rating:3}),removedFilm(1,'x1')],sources:[]});
+ const settled=await Ref.settleRemovalRefD1(env,{eventKey:itemsKey('2025-05-01T00:00:00.000Z','a-dup'),filmId:'x1',rating:5,observedAt:STAMP});
+ assert.deepEqual([settled.issue,settled.outcome],[null,'mutated']);
+ assert.deepEqual((await Store.readEvent(env,'a-dup')).refs.map(item=>[item.rating,item.rating_observed_at]),[[3,null],[5,STAMP]],'the stored value stays, the open copy is filled; no stamp for a value the observation does not carry');
+ // Disjoint films of one Event in one pass: both are filled in ONE revision.
+ await archive(file,{id:'a-two',type:'watchlist',occurredAt:'2025-06-01T00:00:00.000Z',details:{total:2},refs:[removedFilm(0,'y1'),removedFilm(1,'y2')],sources:[]});
+ const pass=await Ref.enrichRecentRemovalRatingsD1(env,{y1:4,y2:2},STAMP);
+ assert.deepEqual([pass.enriched,pass.mutated],[1,1]);
+ const two=await Store.readEvent(env,'a-two');
+ assert.deepEqual([two.refs.map(item=>item.rating),Number(two.row.rev)],[[4,2],1]);
+ // A lost acknowledgement: the writer applied the batch and the reply was lost; the retry replans against the stored state and settles without a second revision.
+ let lose=true;
+ const flaky={DB:d1Standin(file,{})};
+ const realBatch=flaky.DB.batch.bind(flaky.DB);
+ flaky.DB.batch=async statements=>{const out=await realBatch(statements);if(lose&&statements.some(item=>/UPDATE event_ref/i.test(item.text))){lose=false;throw new Error('network lost');}return out;};
+ await archive(file,{id:'a-lost',type:'watchlist',occurredAt:'2025-07-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'z1')],sources:[]});
+ const lost=await Ref.settleRemovalRefD1(flaky,{eventKey:itemsKey('2025-07-01T00:00:00.000Z','a-lost'),filmId:'z1',rating:4,observedAt:STAMP}).catch(error=>({thrown:error.message}));
+ const again=await Ref.settleRemovalRefD1(flaky,{eventKey:itemsKey('2025-07-01T00:00:00.000Z','a-lost'),filmId:'z1',rating:4,observedAt:STAMP});
+ assert.equal(again.issue,null);
+ assert.deepEqual([Number((await Store.readEvent(env,'a-lost')).row.rev),(await Store.readEvent(env,'a-lost')).refs[0].rating],[1,4],'the lost ack left exactly one applied revision ('+JSON.stringify(lost)+')');
+ // A competing writer fills the same film between the read and the write: the conflict is re-read and replanned (kept), not reported as an identity conflict.
+ await archive(file,{id:'a-race',type:'watchlist',occurredAt:'2025-08-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'r1')],sources:[]});
+ let raced=false;
+ const racing={DB:d1Standin(file,{})};
+ const raceBatch=racing.DB.batch.bind(racing.DB);
+ racing.DB.batch=async statements=>{
+  if(!raced&&statements.some(item=>/UPDATE event_ref/i.test(item.text))){raced=true;await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/a-race.json',filmId:'r1',rating:2,observedAt:'2026-12-08T00:00:00.000Z'});}
+  return raceBatch(statements);
+ };
+ const race=await Ref.settleRemovalRefD1(racing,{eventKey:'events/pub/a-race.json',filmId:'r1',rating:5,observedAt:STAMP});
+ assert.equal(raced,true);
+ assert.deepEqual([race.issue,(await Store.readEvent(env,'a-race')).refs[0].rating],[null,2],'the competing confirmed value wins and is kept');
+ // A real identity conflict is still a refusal: a stored body that differs from what the publisher admits is not swallowed.
+ assert.equal((await Ref.settleRemovalRefD1(env,{eventKey:'events/pub/not-there.json',filmId:'r1',rating:5})).issue,'event_missing');
 }
 
 // ---- concurrent writers converge by the rev compare-and-swap ---------------------------------------------------------------------
@@ -204,7 +283,7 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  await archive(file,{id:'w-big',type:'watchlist',occurredAt:'2024-01-01T00:00:00.000Z',details:{note:'x'.repeat(100000)},refs:[removedFilm(0,'a1')],sources:[]});
  exec(file,"INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count) VALUES (9000,'w-bad','watchlist','archive',0,'2023-01-01T00:00:00.000Z','2023-01-01T00:00:00.000Z','"+reverse13(Date.parse('2023-01-01T00:00:00.000Z'))+"1w-bad','"+'b'.repeat(64)+"',0,'"+'b'.repeat(64)+"',NULL,'{}',0,0);");
  const none=await Ref.enrichRecentRemovalRatingsD1(env,{a1:0,b2:5.5,c3:3.3,q7:'',zz:null},'2026-12-06T00:00:00.000Z');
- assert.deepEqual(none,{scanned:0,enriched:0,mutated:0,replayed:0,settled:0,conflicts:0,refused:0,contended:0,failed:0},'no confirmed rating: no read at all');
+ assert.deepEqual(none,{scanned:0,enriched:0,mutated:0,replayed:0,settled:0,kept:0,conflicts:0,refused:0,contended:0,failed:0},'no confirmed rating: no read at all');
  seen.length=0;
  const summary=await Ref.enrichRecentRemovalRatingsD1(env,new Map([['a1',4],['q7',3.5],['unknown',5],['new1',5]]),'2026-12-06T00:00:00.000Z');
  assert.equal(summary.scanned,5,'five watchlist Events (the ratings Event is not one)');
