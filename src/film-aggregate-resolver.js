@@ -24,7 +24,10 @@ export const IDENTITY_MAX_CLAIM_ROWS=64;
 export const IDENTITY_MAX_REDIRECT_HOPS=8;
 export const IDENTITY_MAX_FILMS=16;
 export const AUTHORIZED_ALIASES_PER_SCHEME=8;
-export const REQUEST_STATEMENT_BUDGET=40;
+// ADR 0216 decision 7 (amended by AIR-651): ONE counted ceiling for each self-contained read request, the aggregate or the history. It is an engineering parameter, not a product limit: 40 was never a proven
+// runtime limit, and the measured standalone history alone costs 37 on a small multi-alias Film. 80 keeps a sequential read and its E1 recheck inside one request with headroom; the reserved final identity
+// fence, every after-read and every source recheck stay inside it, and an exhausted ceiling is `budget_exceeded`, never a shortened read.
+export const REQUEST_STATEMENT_BUDGET=80;
 // Rounds of the identity capture: request keys, owner, chain hops (at most IDENTITY_MAX_REDIRECT_HOPS), survivor claims, competing rows, closure.
 export const IDENTITY_MAX_ROUNDS=IDENTITY_MAX_REDIRECT_HOPS+5;
 // The final fence is one statement.

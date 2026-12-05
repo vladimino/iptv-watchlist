@@ -13,7 +13,7 @@
 //     reads have exact cardinality; every number is a non-negative safe integer; enumerations are closed. Nothing is coerced (no null, false or blank becomes 0 or absent).
 //   - Bounded work, enforced at the read: every statement is reserved against a ledger BEFORE it is sent (a request count and a rows_read ceiling, the ENVELOPE below), is LIMITed in SQL to its
 //     cap + 1, and its reported `rows_read` is settled against its reservation afterwards (over it, the run stops). The ENVELOPE is a ceiling for one run, it is NOT a product cap and NOT the
-//     40-statement runtime request budget of the route.
+//     statement runtime request budget of the route (REQUEST_STATEMENT_BUDGET).
 //   - The size-only G1 measure is ONE statement over a bounded cap + 1 slice of the primary-key range, so the part count, the per-record sizes and the verdict are one snapshot; a range
 //     that does not fit the cap is `over_cap` and is never measured partially. The ratings marker is read before and after it (a fence), and the whole capture is repeated and compared.
 //     Two equal captures are observed equality, not an atomic proof that nothing moved; the report says so.
