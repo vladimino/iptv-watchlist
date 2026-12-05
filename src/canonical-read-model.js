@@ -9,6 +9,7 @@
 //   the reads so a result that straddles a marker move is refused (film_person_generation_moved).
 // - Person grouping stays derived (ADR 0058/0059/0062): a Person is the role-specific record person:<role>/<key>; nothing here merges people.
 import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
+import {filmTitlePolicyId} from './domain/film-title-policy.js';
 import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {catalogReaderGate} from './canonical-catalog-reader.js';
 
@@ -211,16 +212,14 @@ export async function readFilms(env,requested){
 // (owner evidence with its authority proof, `owner_conflict` as a typed outcome with no lower tier chosen, then resolveLocalization). It reads the CURRENT title even when the
 // stored localization projection or the search index is stale. No caller uses it yet (the dark search reader injects it); it writes nothing and makes no external call.
 // -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
-// The version of the ONE display-title policy (owner evidence, `owner_conflict`, then resolveLocalization). Search reads (S5a) report it and the index writer/reconciler (S3, AIR-808)
-// is to stamp or compare the same value; a change of the policy changes this constant in the same commit. Provisional until S3 acknowledges the interface on its card.
-export const FILM_DISPLAY_TITLE_RESOLVER_VERSION='film-display-title/1';
+// `resolverVersion` is the wire identity of the shared display-title policy (src/domain/film-title-policy.js, e.g. `fixed_order/v1`); S3 (AIR-808) derives from the same descriptor.
 export async function displayTitles(env,requested){
  const gate=await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
  const titles=await resolved(env,db,'film',list);
  await confirm(env,gate);
- return {generation:gate.generation,resolverVersion:FILM_DISPLAY_TITLE_RESOLVER_VERSION,titles};
+ return {generation:gate.generation,resolverVersion:filmTitlePolicyId(),titles};
 }
 
 const personRole=id=>id.slice('person:'.length,id.indexOf('/'));
