@@ -106,6 +106,13 @@ function checked(sql, params) {
   if (params.length > D1_MAX_BOUND_PARAMETERS) throw new RangeError('film_search_index_too_many_parameters');
   if (utf8Bytes(sql) > D1_MAX_STATEMENT_BYTES) throw new RangeError('film_search_index_statement_too_large');
   for (const value of params) if (typeof value === 'string' && utf8Bytes(value) > D1_MAX_ROW_BYTES) throw new RangeError('film_search_index_row_too_large');
+  // The row limit is on the WHOLE row (every column), not on one string: a term row binds five columns, a sort row three.
+  const width = /^INSERT INTO film_search_term/.test(sql) ? TERM_COLUMNS : /^INSERT INTO film_search_sort/.test(sql) ? 3 : 0;
+  if (width) for (let start = 0; start < params.length; start += width) {
+    let row = 0;
+    for (const value of params.slice(start, start + width)) row += typeof value === 'string' ? utf8Bytes(value) : 8;
+    if (row > D1_MAX_ROW_BYTES) throw new RangeError('film_search_index_row_too_large');
+  }
   return {sql, params};
 }
 

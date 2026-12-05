@@ -117,7 +117,12 @@ for (const [file, table, verb, , disposition] of ALL) {
   assert.ok(['covered', 'exempt', 'pending'].includes(disposition.disposition), label + ': a disposition');
   if (disposition.disposition === 'exempt') assert.ok(typeof disposition.reason === 'string' && disposition.reason.length > 30, label + ': an exemption needs its reason');
   if (disposition.disposition === 'pending') assert.ok(typeof disposition.slice === 'string' && /^S3\.\d/.test(disposition.slice), label + ': a pending site names its slice');
-  if (disposition.disposition === 'covered') assert.match(fs.readFileSync(file, 'utf8'), /film-search-index-writer|FilmSearchIndexWriter/, label + ': a covered file uses the seam');
+  if (disposition.disposition === 'covered') {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /film-search-index-writer|FilmSearchIndexWriter/, label + ': a covered file uses the seam');
+    // Importing is not participation: the file must CALL a planner of the seam. Each slice that closes a site adds its own per-path fence assertion (same batch, same fence) in its test.
+    assert.match(text, /(planFilmIndexUnit|planFilmIndexRemoval|mergedNameStatements)\(/, label + ': a covered file calls a seam planner, not only imports it');
+  }
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
 assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1]).sort(), [
@@ -132,5 +137,10 @@ for (const file of files.filter(f => f.startsWith('src/') && f !== 'src/film-sea
 const open = ALL.filter(entry => entry[4].disposition === 'pending');
 const closed = open.length === 0;
 const covered = ALL.filter(entry => entry[4].disposition === 'covered').length;
-console.log('film-search-writer-inventory: ' + ALL.length + ' sites, ' + covered + ' covered, ' + (ALL.length - covered - open.length) + ' exempt, ' + open.length + ' pending; inventory closed: ' + closed);
+// Two different numbers, reported apart: ENTRIES (one per file, table and verb) and SQL SITES (the statements each entry counts).
+const sitesOf = list => list.reduce((sum, entry) => sum + entry[3], 0);
+const bySlice = {};
+for (const entry of open) bySlice[entry[4].slice] = (bySlice[entry[4].slice] || 0) + entry[3];
+console.log('film-search-writer-inventory: ' + ALL.length + ' entries / ' + sitesOf(ALL) + ' SQL sites; covered ' + covered + ' entries / ' + sitesOf(ALL.filter(entry => entry[4].disposition === 'covered')) + ' sites, exempt ' + (ALL.length - covered - open.length) + ' entries / '
+  + sitesOf(ALL.filter(entry => entry[4].disposition === 'exempt')) + ' sites, pending ' + open.length + ' entries / ' + sitesOf(open) + ' sites ' + JSON.stringify(bySlice) + '; inventory closed: ' + closed);
 console.log('film-search-writer-inventory: ok');

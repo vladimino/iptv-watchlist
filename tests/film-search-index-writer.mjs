@@ -7,6 +7,8 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {fenced} from '../src/canonical-mutations.js';
 import {PROJECTION_RESOLVER} from '../src/film-localization-projection.js';
+import {AUTOMATIC_SOURCE_ORDER} from '../src/localization-sources.js';
+import * as Policy from '../src/film-title-policy.js';
 import * as Seam from '../src/film-search-index-writer.js';
 import * as Index from '../src/domain/film-search-index.js';
 
@@ -24,8 +26,13 @@ const termRows = (file, id) => sql(file, `SELECT kind,term,name_id,src_mask FROM
 const sortRow = (file, id) => sql(file, `SELECT sort_key,unnamed FROM film_search_sort WHERE film_id='${id}'`);
 
 // ---- One title policy: the seam's identity is the projection writer's resolver identity, byte for byte. ----------------------------------------
-assert.deepEqual(Seam.FILM_TITLE_POLICY, PROJECTION_RESOLVER, 'the index, the projection receipts and the resolver share one policy identity');
-assert.equal(Seam.INDEX_STATEMENTS_OUTSIDE_WRITER_CAP, true);
+// ONE source, not two literals: the seam, the projection receipts and the localization sources all take the same descriptor object (src/film-title-policy.js).
+assert.equal(Seam.FILM_TITLE_POLICY, Policy.FILM_TITLE_POLICY, 'the seam re-exports the shared descriptor');
+assert.equal(PROJECTION_RESOLVER, Policy.FILM_TITLE_POLICY, 'the projection receipt identity IS the shared descriptor');
+assert.deepEqual(AUTOMATIC_SOURCE_ORDER, [...Policy.FILM_TITLE_POLICY.order], 'the localization source order derives from it');
+assert.equal(Policy.filmTitlePolicyId(Policy.FILM_TITLE_POLICY), 'fixed_order/v1', 'any wire version string derives from the descriptor');
+assert.equal(JSON.stringify(Policy.FILM_TITLE_POLICY), '{"version":1,"order":["letterboxd","tmdb","wikidata","epg","discovery"]}', 'the receipt shape and digest input are unchanged');
+assert.equal('INDEX_STATEMENTS_OUTSIDE_WRITER_CAP' in Seam, false, 'no blanket budget bypass is asserted: each wiring slice justifies its complete fenced budget');
 
 // ---- Schema absent keeps the current runtime: the seam reports it and a writer adds nothing. -------------------------------------------------
 {
@@ -35,7 +42,17 @@ assert.equal(Seam.INDEX_STATEMENTS_OUTSIDE_WRITER_CAP, true);
   assert.equal(await Seam.filmSearchIndexPresent(v60.db), true, 'version 60: both derived tables');
   const half = world(60);
   sql(half.file, 'DROP TABLE film_search_sort');
-  assert.equal(await Seam.filmSearchIndexPresent(half.db), false, 'one table is not enough: a partial schema is absent');
+  assert.equal(await Seam.filmSearchIndexSchemaState(half.db), 'inconsistent');
+  await assert.rejects(() => Seam.filmSearchIndexPresent(half.db), /film_search_index_schema_inconsistent/, 'a partial schema fails closed, it is not treated as absent');
+  const none = world(60);
+  sql(none.file, 'DROP TABLE film_search_sort; DROP TABLE film_search_term');
+  assert.equal(await Seam.filmSearchIndexSchemaState(none.db), 'absent');
+  assert.equal(await Seam.filmSearchIndexPresent(none.db), false, 'neither table: genuinely absent');
+  const odd = world(60);
+  sql(odd.file, 'ALTER TABLE film_search_sort ADD COLUMN extra TEXT');
+  assert.equal(await Seam.filmSearchIndexSchemaState(odd.db), 'inconsistent', 'an unexpected column is structural inconsistency');
+  assert.equal(await Seam.filmSearchIndexSchemaState(v59.db), 'absent');
+  assert.equal(await Seam.filmSearchIndexSchemaState(v60.db), 'present');
 }
 
 // ---- Name inputs: stored read and the pending change, with the COALESCE semantics of the Film upsert. -----------------------------------------
@@ -130,10 +147,10 @@ assert.equal(Seam.INDEX_STATEMENTS_OUTSIDE_WRITER_CAP, true);
   film(file, 'film:gone', 'Gone Original');
   const facts = Seam.mergedNameStatements({from: 'film:gone', to: 'film:keep', at: T, originalTitle: 'Gone Original', displayTitle: 'Ушедший', ownerCandidates: [{value: 'Вариант А', sourceKey: 'tmdb_1'}, 'Вариант Б', 'Вариант А', '  ']});
   assert.deepEqual(facts.map(s => s.params.slice(0, 3)), [
-    ['film:keep', 'merged_title', 'Gone Original'], ['film:keep', 'merged_title', 'Ушедший'], ['film:keep', 'merged_owner_candidate', 'Вариант А'], ['film:keep', 'merged_owner_candidate', 'Вариант Б'],
-  ], 'blank and duplicate values give no fact; no candidate is elected');
-  assert.deepEqual(JSON.parse(facts[1].params[3]), {source: 'merge', fromFilmId: 'film:gone', at: T, name: 'display_title'}, 'provenance names the source Film, time and which name');
-  assert.equal(JSON.parse(facts[2].params[3]).sourceKey, 'tmdb_1');
+    ['film:keep', 'merged_title', 'Gone Original'], ['film:keep', 'merged_title', 'Ушедший'], ['film:keep', 'merged_owner_candidate', 'Вариант А'], ['film:keep', 'merged_owner_candidate', 'Вариант Б'], ['film:keep', 'merged_owner_candidate', 'Вариант А'],
+  ], 'blank values give no fact; an equal value from another source key is another contribution; no candidate is elected');
+  assert.deepEqual(JSON.parse(facts[1].params[3]), [{source: 'merge', fromFilmId: 'film:gone', at: T, names: ['display_title']}], 'provenance names the source Film, time and which name');
+  assert.equal(JSON.parse(facts[2].params[3])[0].sourceKey, 'tmdb_1');
   await apply(db, facts);
   await apply(db, facts);
   assert.equal(sql(file, "SELECT COUNT(*) AS n FROM film_alias WHERE film_id='film:keep'")[0].n, 4, 'idempotent');
@@ -151,6 +168,39 @@ assert.equal(Seam.INDEX_STATEMENTS_OUTSIDE_WRITER_CAP, true);
   assert.throws(() => Seam.mergedNameStatements({from: 'film:gone', to: 'film:keep', at: ''}), /film_search_index_merge_at/);
 }
 
+// ---- Merge provenance is lossless on equal values: contributions accumulate, are never discarded, a replay is exact. ------------------------------
+{
+  const {file, db} = world();
+  film(file, 'film:keep', 'Survivor');
+  const prov = () => JSON.parse(sql(file, "SELECT provenance_json AS p FROM film_alias WHERE film_id='film:keep' AND kind='merged_title' AND value='Same'")[0].p);
+  // Same text as original and display title of ONE source Film: one alias, one contribution, both names.
+  const first = Seam.mergedNameStatements({from: 'film:g1', to: 'film:keep', at: T, originalTitle: 'Same', displayTitle: 'Same'});
+  assert.equal(first.length, 1);
+  await apply(db, first);
+  assert.deepEqual(prov(), [{source: 'merge', fromFilmId: 'film:g1', at: T, names: ['original_title', 'display_title']}]);
+  // The same name from a second source Film and time keeps the earlier evidence and adds its own.
+  const second = Seam.mergedNameStatements({from: 'film:g2', to: 'film:keep', at: '2026-12-06T00:00:00.000Z', displayTitle: 'Same'});
+  await apply(db, second);
+  assert.deepEqual(prov().map(c => [c.fromFilmId, c.names]), [['film:g1', ['original_title', 'display_title']], ['film:g2', ['display_title']]].sort());
+  // Exact replay is idempotent; the searchable alias stays ONE row (one search name).
+  await apply(db, first); await apply(db, second);
+  assert.equal(prov().length, 2, 'replay adds nothing');
+  assert.equal(sql(file, "SELECT COUNT(*) AS n FROM film_alias WHERE film_id='film:keep' AND value='Same'")[0].n, 1);
+  // Legacy provenance (an object, plain text, NULL) is kept as the first element, never destroyed.
+  sql(file, "INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('film:keep','merged_title','Obj','{\"old\":1}'),('film:keep','merged_title','Txt','not json'),('film:keep','merged_title','Nul',NULL)");
+  await apply(db, ['Obj', 'Txt', 'Nul'].flatMap(name => Seam.mergedNameStatements({from: 'film:g3', to: 'film:keep', at: T, displayTitle: name})));
+  const read = name => JSON.parse(sql(file, `SELECT provenance_json AS p FROM film_alias WHERE film_id='film:keep' AND value='${name}'`)[0].p);
+  assert.deepEqual(read('Obj').map(c => c.old ?? c.fromFilmId), [1, 'film:g3']);
+  assert.deepEqual(read('Txt').map(c => c.legacy_text ?? c.fromFilmId), ['not json', 'film:g3']);
+  assert.deepEqual(read('Nul').map(c => c.fromFilmId), ['film:g3']);
+  // Equal owner-candidate values with DIFFERENT source keys are distinct contributions; no winner is elected.
+  const cands = Seam.mergedNameStatements({from: 'film:g4', to: 'film:keep', at: T, ownerCandidates: [{value: 'Кандидат', sourceKey: 'a'}, {value: 'Кандидат', sourceKey: 'b'}, {value: 'Кандидат', sourceKey: 'a'}]});
+  assert.equal(cands.length, 2, 'two source keys = two contributions, the repeated key collapses');
+  await apply(db, cands); await apply(db, cands);
+  const owner = JSON.parse(sql(file, "SELECT provenance_json AS p FROM film_alias WHERE film_id='film:keep' AND kind='merged_owner_candidate'")[0].p);
+  assert.deepEqual(owner.map(c => c.sourceKey).sort(), ['a', 'b']);
+}
+
 // ---- Provider limits on real-size fixtures (official D1 limits page): 100 binds, SQL bytes, the ACTUAL encoded row, aggregate batch bytes and statements. ----
 {
   const limits = {binds: Index.D1_MAX_BOUND_PARAMETERS, sql: Index.D1_MAX_STATEMENT_BYTES, row: Index.D1_MAX_ROW_BYTES};
@@ -166,7 +216,6 @@ assert.equal(Seam.INDEX_STATEMENTS_OUTSIDE_WRITER_CAP, true);
   assert.ok(heavy.rows.terms.length > 2000);
   assert.ok(m.maxParams <= 100 && m.maxStatementBytes < limits.sql && m.maxStringBytes < limits.row, JSON.stringify(m));
   assert.equal(m.statements, 3 + Math.ceil(heavy.rows.terms.length / 20), 'statement count follows the rows; it is NOT capped by the writer (the batch is one D1 query)');
-  // The index statements are outside the writer caps, so a writer already at its cap is never made to refuse a supported write.
   const wide = Seam.measureStatements(Seam.planFilmIndexUnit({filmId: 'film:wide', displayTitle: 'я'.repeat(45000), aliases: ['ю'.repeat(45000)]}).statements);
   assert.ok(wide.maxStringBytes >= 90000 && wide.maxStringBytes < limits.row, 'a 90 000 byte name is planned: ' + JSON.stringify(wide));
   // Real-size aggregate: 100 affected Films with typical titles (the owner-write shape), measured in statements and encoded bytes.
@@ -178,6 +227,24 @@ assert.equal(Seam.INDEX_STATEMENTS_OUTSIDE_WRITER_CAP, true);
   // Typed refusal above the documented string size, never a truncation and never a new cap.
   assert.throws(() => Seam.planFilmIndexUnit({filmId: 'film:h', displayTitle: 'я'.repeat(1100000)}), /film_search_index_row_too_large/);
   assert.throws(() => Seam.mergedNameStatements({from: 'film:a', to: 'film:b', at: T, displayTitle: 'я'.repeat(1100000)}), /film_search_index_row_too_large/);
+  // The ROW is what the provider limits: every field fits below 2 000 000 bytes, the combined row does not.
+  const ok = 'a'.repeat(1000000), over = 'a'.repeat(1000100);
+  const aliasRow = Seam.mergedNameStatements({from: 'film:a', to: 'film:b', at: T, originalTitle: ok});
+  assert.equal(Seam.measureStatements(aliasRow).maxRowBytes < limits.row, true, 'alias row below the limit');
+  assert.ok(Seam.measureStatements(aliasRow).maxRowBytes > 1000000);
+  assert.throws(() => Seam.mergedNameStatements({from: 'film:a', to: 'film:b', at: T, originalTitle: 'b'.repeat(1999950), ownerCandidates: []}), /film_search_index_row_too_large/, 'value + provenance + keys exceed the row though value < 2 MB');
+  assert.throws(() => Seam.mergedNameStatements({from: 'film:a', to: 'film:b', at: T, ownerCandidates: [{value: over, sourceKey: over}]}), /film_search_index_row_too_large/, 'each field fits, the combined alias row does not');
+  // Existing provenance counts: a stored 1.5 MB provenance plus a new contribution overflows the row although every parameter is small.
+  assert.throws(() => Seam.mergedNameStatements({from: 'film:a', to: 'film:b', at: T, originalTitle: 'Small', existing: [{kind: 'merged_title', value: 'Small', provenanceBytes: 1999990}]}), /film_search_index_row_too_large/);
+  assert.doesNotThrow(() => Seam.mergedNameStatements({from: 'film:a', to: 'film:b', at: T, originalTitle: 'Small', existing: [{kind: 'merged_title', value: 'Small', provenanceBytes: 1000}]}));
+  // Sort row: sort_key + film_id; a key just below 2 MB plus the other columns overflows.
+  assert.throws(() => Seam.planFilmIndexUnit({filmId: 'film:sortrow', displayTitle: 'x'.repeat(1999990)}), /film_search_index_row_too_large/, 'sort row: key fits alone, the row does not');
+  // Term row: a single token near the limit plus kind, film id and name id.
+  assert.throws(() => Seam.planFilmIndexUnit({filmId: 'film:termrow', displayTitle: 'x'.repeat(1999995)}), /film_search_index_row_too_large/);
+  // SQL text bytes and bound (request) bytes are reported apart.
+  const split = Seam.measureStatements(probe.statements);
+  assert.equal(split.bytes, split.sqlBytes + split.boundBytes);
+  assert.ok(split.maxSqlBytes < limits.sql && split.maxRowBytes < 1000);
 }
 
 // ---- Inert delivery: the only importer of the builder is the seam, and nothing imports the seam or serves it. ---------------------------------

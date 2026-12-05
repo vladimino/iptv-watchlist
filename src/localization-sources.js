@@ -9,11 +9,12 @@
 //   resolved value (compare-only: it changes nothing and has no caller yet). AIR-372 consumes resolveLocalization/readLocalization.
 import {assertWritable,database,failed,many,readAuthority,readSource} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {FILM_TITLE_POLICY} from './film-title-policy.js';
 
 export const LOCALIZATION_SOURCE_CAP=10;
 export const LOCALIZATION_READ_CHUNK=80;
 // Within the automatic tier, a fixed source order breaks a disagreement; then the newer observation; then the source name.
-export const AUTOMATIC_SOURCE_ORDER=['letterboxd','tmdb','wikidata','epg','discovery'];
+export const AUTOMATIC_SOURCE_ORDER=[...FILM_TITLE_POLICY.order];
 const RESERVED=new Set(['owner','dictionary','reviewed']);
 // AIR-781 / ADR 0243 decision 2: an OPT-IN, Film-only, Russian-first policy of the automatic tier. `resolveLocalization(input)` with no option is the fixed-order policy
 // (POLICY_FIXED_ORDER, resolver identity v1) every existing caller uses, Film and Person alike; nothing passes the option today, so deployment changes no winner, read result,
