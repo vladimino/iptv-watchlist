@@ -11,7 +11,7 @@ import * as Search from '../src/domain/film-search.js';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
 import * as ReadModel from '../src/canonical-read-model.js';
-import * as TitlePolicy from '../src/domain/film-title-policy.js';
+import * as TitlePolicy from '../src/film-title-policy.js';
 import * as Projection from '../src/film-localization-projection.js';
 import * as LocalizationSources from '../src/localization-sources.js';
 
@@ -756,11 +756,11 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.equal(answer.body.items.length, 1);
   assert.equal(answer.body.items[0].filmId, 'film:w1');
   assert.equal(direct.resolverVersion, 'fixed_order/v1', 'the real resolver reports the shared policy identity, unchanged');
-  assert.equal(answer.body.titleResolver.version, TitlePolicy.filmTitlePolicyId(), 'the default reader echoes the version derived from the shared descriptor, not a stub');
+  assert.equal(answer.body.titleResolver.version, TitlePolicy.filmTitlePolicyId(TitlePolicy.FILM_TITLE_POLICY), 'the default reader echoes the version derived from the shared descriptor, not a stub');
   assert.deepEqual(TitlePolicy.FILM_TITLE_POLICY, Projection.PROJECTION_RESOLVER, 'the descriptor IS the projection receipt resolver identity (shape and digest unchanged)');
   assert.deepEqual([...TitlePolicy.FILM_TITLE_POLICY.order], LocalizationSources.AUTOMATIC_SOURCE_ORDER);
-  assert.equal(TitlePolicy.FILM_TITLE_POLICY_NAME, LocalizationSources.POLICY_FIXED_ORDER);
-  assert.equal(fs.readFileSync('src/domain/film-title-policy.js', 'utf8').split('\n').some(line => /^\s*import\b/.test(line)), false, 'the descriptor is dependency-free');
+  assert.equal(TitlePolicy.filmTitlePolicyId(TitlePolicy.FILM_TITLE_POLICY), LocalizationSources.POLICY_FIXED_ORDER + '/v1');
+  assert.equal(fs.readFileSync('src/film-title-policy.js', 'utf8').split('\n').some(line => /^\s*import\b/.test(line)), false, 'the descriptor is dependency-free');
   assert.equal(answer.body.items[0].titleState, direct.titles.get('film:w1').value ? 'resolved' : 'title_missing', 'the default reader shows the resolver output');
   const browse = await Reader.searchFilms(wiredEnv, {}, {});
   assert.deepEqual(browse.body.items.map(item => item.filmId), ['film:w1', 'film:w2'].sort((a, b) => cmp(Index.buildFilmSearchRows({filmId: a, displayTitle: a === 'film:w1' ? 'Жара' : null, originalTitle: a === 'film:w1' ? 'Heat' : 'Nameless Original'}).sort.sortKey, Index.buildFilmSearchRows({filmId: b, displayTitle: b === 'film:w1' ? 'Жара' : null, originalTitle: b === 'film:w1' ? 'Heat' : 'Nameless Original'}).sort.sortKey)));

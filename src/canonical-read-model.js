@@ -9,7 +9,7 @@
 //   the reads so a result that straddles a marker move is refused (film_person_generation_moved).
 // - Person grouping stays derived (ADR 0058/0059/0062): a Person is the role-specific record person:<role>/<key>; nothing here merges people.
 import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
-import {filmTitlePolicyId} from './domain/film-title-policy.js';
+import {FILM_TITLE_POLICY,filmTitlePolicyId} from './film-title-policy.js';
 import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {catalogReaderGate} from './canonical-catalog-reader.js';
 
@@ -212,14 +212,14 @@ export async function readFilms(env,requested){
 // (owner evidence with its authority proof, `owner_conflict` as a typed outcome with no lower tier chosen, then resolveLocalization). It reads the CURRENT title even when the
 // stored localization projection or the search index is stale. No caller uses it yet (the dark search reader injects it); it writes nothing and makes no external call.
 // -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
-// `resolverVersion` is the wire identity of the shared display-title policy (src/domain/film-title-policy.js, e.g. `fixed_order/v1`); S3 (AIR-808) derives from the same descriptor.
+// `resolverVersion` is the wire identity of the shared display-title policy (`filmTitlePolicyId(FILM_TITLE_POLICY)` of src/film-title-policy.js, `fixed_order/v1`), the descriptor AIR-808 owns and shares.
 export async function displayTitles(env,requested){
  const gate=await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
  const titles=await resolved(env,db,'film',list);
  await confirm(env,gate);
- return {generation:gate.generation,resolverVersion:filmTitlePolicyId(),titles};
+ return {generation:gate.generation,resolverVersion:filmTitlePolicyId(FILM_TITLE_POLICY),titles};
 }
 
 const personRole=id=>id.slice('person:'.length,id.indexOf('/'));
