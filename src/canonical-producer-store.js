@@ -17,7 +17,7 @@ import {database,failed,many,one,readAuthority} from './film-person-authority.js
 import {fenced} from './canonical-mutations.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canTransition,keyOfRow,mintDictionaryVersion,resumeDecision} from './canonical-producer-run.js';
-import {fenceStatements} from './canonical-producer-fence.js';
+import {fenceStatements,recordLeaseRenewal} from './canonical-producer-fence.js';
 import {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain} from './canonical-producer-chain.js';
 
 export const SLICE_STATEMENT_CAP=48;
@@ -39,7 +39,8 @@ function producerExtras(env,gate,{at,renew=false,complete=false,ownerOnly=false}
  if(renew&&f.kind==='chain'&&Number.isInteger(f.revision)){
   out.push(...leaseRenewStatements(f,at,undefined,f.revision+bump));
   bump+=1;
- }
+  f._pendingRenewAtMs=Date.parse(at);
+ }else f._pendingRenewAtMs=0;
  if(complete&&f.kind==='chain'&&Number.isInteger(f.revision)){
   out.push(...completeChainStatements(f,at,f.revision+bump));
   bump+=1;
@@ -51,7 +52,9 @@ function confirmFence(env){
  const f=env?.producerFence;
  const n=Number(f?._pendingBump||0);
  if(f&&n&&Number.isInteger(f.revision))f.revision+=n;
- if(f)f._pendingBump=0;
+ // ADR 0238 2.6: the acknowledged renewal's build time is the lease anchor (the stored lease is that time plus CHAIN_LEASE_MS).
+ if(f&&n&&Number(f._pendingRenewAtMs)>0)recordLeaseRenewal(f,f._pendingRenewAtMs);
+ if(f){f._pendingBump=0;f._pendingRenewAtMs=0;}
 }
 async function restoreFence(env){
  const f=env?.producerFence;

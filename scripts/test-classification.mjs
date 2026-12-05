@@ -383,6 +383,9 @@ export const FILES={
  "canonical-producer-ensure-successor.mjs": {
   "suite": "core"
  },
+ "canonical-producer-lease-boundary.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -477,7 +480,7 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
- "migration-0061-person-enrichment.mjs": {
+ "migration-0062-person-enrichment.mjs": {
   "suite": "core"
  },
  "migration-0058-canonical-person.mjs": {
@@ -487,6 +490,9 @@ export const FILES={
   "suite": "core"
  },
  "migration-0059-event-record.mjs": {
+  "suite": "core"
+ },
+ "migration-0061-refusal-ledger.mjs": {
   "suite": "core"
  },
  "event-record-publisher.mjs": {

@@ -99,4 +99,4 @@ Written values are valid canonical data under fill-only and add-only and are cor
 
 ## Person Enrichment (AIR-756, inert)
 
-Nothing to operate yet: migration 0061 is not applied, no `person` scope row exists and the Person modules are not wired into the Worker. Activation (apply, scope row, bundle wiring, `AI` binding, model choice) is a separate owner-gated operation. Before it, re-read the live scope, control and flags; the model lifecycle in the [evidence](../evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md) must be re-checked.
+Nothing to operate yet: migration 0062 is not applied, no `person` scope row exists and the Person modules are not wired into the Worker. Activation (apply, scope row, bundle wiring, `AI` binding, model choice) is a separate owner-gated operation. Before it, re-read the live scope, control and flags; the model lifecycle in the [evidence](../evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md) must be re-checked.
