@@ -252,3 +252,24 @@ A film the owner watched leaves the watchlist, so the admitted catalogue holds i
 ### Recovery slots in the batch manifest (ADR 0197, Accepted)
 
 The selection step of the batch start ([ADR 0197](../adr/0197-recovery-slots-in-the-ordinary-batch-manifest.md)) reads the same intent overlay as the freshness rule. Before the ordinary hot-first order it fills at most `max(1, floor(N * 0.4))` of the `N` manifest slots (none for `N = 1`) with films that have an active, owner-confirmed intent and are queued in either lane, oldest confirmed cohort first, each only while its stored version is still the one the intent denies. The ordinary order then fills the remaining slots, with the fingerprint migration share applied to those; the quota is a hard cap, so films with an active intent that did not take a recovery slot stay out of the ordinary fill, and recovery probing has its own read bound. The selection reads the queue and writes nothing: lane, priority, retry records and queue membership are the rebuild's own, and the lease, validation, durable hold, idempotent submit and immutable lineage that follow the manifest are unchanged. Retry backoff and an exhausted budget are never bypassed, a pinned call is not reordered, and an unreadable recovery store ends the start before any manifest. The sequence above shows the preflight; the share is a rule inside its selection step, so no other diagram changes.
+
+## Target prediction ownership (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The pipeline above describes current behavior. The accepted target has one logical current prediction per canonical Film, read and written by `film.id`, independent of a personal rating and of an EPG show. Historical storage holders are used to reconcile into that one prediction and are not a normal planner input. The detailed ownership and transition contract belongs to a separate prediction ownership decision; this section fixes only the boundary.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: film.id")]
+    meta["Film metadata: targeted read by film.id"]
+    current[("One current prediction per Film, with lineage")]
+    select["Selection: derived from indexed facts for the chosen Films"]
+    rating["Personal rating: not required"]
+    epg["EPG show: priority only, not required"]
+    holders["Historical holders: reconciliation and lineage only"]
+    film --> meta --> select --> current
+    holders -.-> current
+    rating -.->|"not a precondition"| select
+    epg -.->|"priority"| select
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class holders future
+```
