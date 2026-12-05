@@ -56,14 +56,17 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
  return {ran:true,outcome,recorded:status==='applied',status,...(status==='guarded_out'?{reason:'guarded_out'}:{})};
 }
 
-// The AI fallback for ONE batch. Each person carries the FACTS the planner read: {personId, cohort, effective, keys:{tmdb,wikidata}, lookups:{tmdb,wikidata}, original, aliases, revision, parentEpoch, planEpoch, answeredDigest}.
-// Eligibility is decided per person from those facts and the exact input digest (model + prompt version + input line); a failed, stale or already answered input is never sent. Every item gets a durable outcome in the same
-// atomic commit as its effect (accepted), and null / retry / rejected items get a state-only outcome, so a repeated invocation repeats nothing that finished.
+// The AI fallback for ONE batch. Each person carries the FACTS the planner read: {personId, cohort, effective, keys:{tmdb_person,wikidata} (typed inventory, null = proven absent), lookups:{tmdb,wikidata}, original, aliases, revision, parentEpoch, planEpoch}.
+// The AI row snapshot (revision, terminal answer) is read HERE, before the model call, and travels in every outcome's guards: a late or replayed response of an older attempt no longer matches and writes nothing.
+// Eligibility is decided per person from those facts and the exact input digest (model + prompt version + input line); a failed, stale or already answered input is never sent. Every item (accepted, null or retry) is ONE conditional
+// outcome through the same fenced port (`effect:null` for state-only), under an idempotent request id.
 export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFAULT_MODEL}){
  const scope=await Store.readScope(env);
  if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
  const eligible=[];
- for(const person of persons){
+ for(const base of persons){
+  const row=await Store.readAiState(env,base.personId);
+  const person={...base,aiRevision:row?row.revision:null,answeredDigest:Store.answeredDigestOf(row),aiFailures:row?.failures||0};
   const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
   const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
   const verdict=aiEligible({cohort:person.cohort,effective:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
@@ -74,10 +77,14 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
  const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
  const results=[];
  const stateOnly=async(entry,outcome)=>{
-  const statement=Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort});
-  let moved;try{moved=await Store.runStatement(env,statement);}catch(error){throw error;}
-  return {id:entry.person.personId,outcome:outcome.reason,recorded:moved};
+  const person=entry.person;
+  const unitKey=`enrich:pn:${person.personId}:name:ai:${PROMPT_VERSION}`;
+  const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:person.planEpoch,aiRevision:person.aiRevision,status:outcome.status,reason:outcome.reason});
+  const result=await deps.commit(env,{personId:person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:person.planEpoch,parentEpoch:person.parentEpoch,personRevision:person.revision,aiRevision:person.aiRevision},effect:null,
+   outcomeStatement:Store.aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision})});
+  return {id:person.personId,outcome:outcome.reason,status:checked(result)};
  };
+ const acceptedIds=new Set(batch.accepted.map(item=>item.id));
  for(const accepted of batch.accepted){
   const entry=byId.get(accepted.id);
   const candidate={value:accepted.value,source:'ai',kind:'ru_translation',validated:true};
@@ -85,10 +92,10 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const replaceDisplay=Boolean(decision.display)&&mayReplace(entry.person.effective,candidate);
   const outcome={status:'complete',reason:replaceDisplay?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION};
   const unitKey=`enrich:pn:${entry.person.personId}:name:ai:${PROMPT_VERSION}`;
-  const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch});
-  const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision},
+  const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch,aiRevision:entry.person.aiRevision,status:'complete'});
+  const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
    effect:{display:replaceDisplay?decision.display:null,variants:keptAsVariant(decision,replaceDisplay,entry.person.effective),original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
-   outcomeStatement:Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort})});
+   outcomeStatement:Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision})});
   results.push({id:accepted.id,status:checked(result)});
  }
  for(const rejected of batch.rejected){
@@ -100,7 +107,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const entry=byId.get(id);
   if(!entry)continue;
   const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||'unanswered';
-  results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION}));
+  results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,entry.person.aiFailures+1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION}));
  }
- return {ran:true,results,written:results.filter(item=>item.status==='applied').map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,model,inputDigest:batch.inputDigest};
+ return {ran:true,results,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,model,inputDigest:batch.inputDigest};
 }

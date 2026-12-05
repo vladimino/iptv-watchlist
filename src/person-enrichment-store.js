@@ -115,13 +115,24 @@ export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
  return moved?{recorded:true}:{recorded:false,reason:'guarded_out'};
 }
 // The durable outcome of ONE Workers AI item (the `name`/`ai` row is created on first use). `work` carries the parent epoch the plan saw; the same guards as every other outcome.
-export function aiOutcomeStatement({personId,parentEpoch,planEpoch,outcome,generation,leaseId,now,cohort='history'}){
+// The AI row of one Person, as the caller read it: {revision, status, sourceVersion, planEpoch, failures} or null.
+export async function readAiState(env,personId){
+ const row=await one(db(env),"SELECT revision,status,source_version,plan_epoch,failures FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai'",[personId]);
+ return row?{revision:Number(row.revision),status:row.status,sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures)}:null;
+}
+// A TERMINAL answer only: a due / deferred_repair row is a failed attempt, never an answer, so it never suppresses a retry.
+export const answeredDigestOf=row=>row&&(row.status==='complete'||row.status==='complete_with_gaps')?row.sourceVersion:null;
+// One per-item conditional outcome (accepted / null / retry). `expectedRevision` is the AI row revision the caller read (null = the row must not exist yet): a late or replayed response of an older attempt no longer
+// matches and writes nothing. A terminal answer for the SAME input is never downgraded to a retry, whatever the revision.
+export function aiOutcomeStatement({personId,parentEpoch,planEpoch,outcome,generation,leaseId,now,cohort='history',expectedRevision}){
  instant(now);
  const control=controlGuard(generation),lease=leaseGuard(leaseId,now),live=PERSON_LIVE(personId);
- const guard=`${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}`;
- const gp=[personId,parentEpoch??-1,personId,...control.params,...lease.params,...live.params];
+ if(expectedRevision!==null&&!Number.isInteger(expectedRevision))throw failed('film_person_invalid');
+ const row=expectedRevision===null?"NOT EXISTS (SELECT 1 FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai')":"EXISTS (SELECT 1 FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai' AND revision=?)";
+ const guard=`${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql} AND ${row}`;
+ const gp=[personId,parentEpoch??-1,personId,...control.params,...lease.params,...live.params,personId,...(expectedRevision===null?[]:[expectedRevision])];
  const failed_=outcome.status==='due'||outcome.status==='deferred_repair';
- return [`INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,plan_epoch,failures,failure_class,failure_signature,retry_at,source_version,code_version,gaps_json,due_since,updated_at) SELECT ?,'name','ai',?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT (person_id,part,source) DO UPDATE SET status=excluded.status,reason=excluded.reason,plan_epoch=excluded.plan_epoch,failures=CASE WHEN excluded.status IN ('due','deferred_repair') THEN person_enrichment_state.failures+1 ELSE 0 END,failure_class=excluded.failure_class,failure_signature=excluded.failure_signature,retry_at=excluded.retry_at,source_version=excluded.source_version,code_version=excluded.code_version,gaps_json=excluded.gaps_json,revision=person_enrichment_state.revision+1,updated_at=excluded.updated_at WHERE person_enrichment_state.plan_epoch<=excluded.plan_epoch`,
+ return [`INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,plan_epoch,failures,failure_class,failure_signature,retry_at,source_version,code_version,gaps_json,due_since,updated_at) SELECT ?,'name','ai',?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT (person_id,part,source) DO UPDATE SET status=excluded.status,reason=excluded.reason,plan_epoch=excluded.plan_epoch,failures=CASE WHEN excluded.status IN ('due','deferred_repair') THEN person_enrichment_state.failures+1 ELSE 0 END,failure_class=excluded.failure_class,failure_signature=excluded.failure_signature,retry_at=excluded.retry_at,source_version=excluded.source_version,code_version=excluded.code_version,gaps_json=excluded.gaps_json,revision=person_enrichment_state.revision+1,updated_at=excluded.updated_at WHERE person_enrichment_state.plan_epoch<=excluded.plan_epoch AND NOT (person_enrichment_state.status IN ('complete','complete_with_gaps') AND person_enrichment_state.source_version IS excluded.source_version AND excluded.status NOT IN ('complete','complete_with_gaps'))`,
   [personId,outcome.status,outcome.reason??null,cohort,planEpoch??0,failed_?1:0,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,outcome.retryAt??null,outcome.sourceVersion??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,now,...gp]];
 }
 // Runs ONE builder statement and says whether it changed a row (the guards matched).

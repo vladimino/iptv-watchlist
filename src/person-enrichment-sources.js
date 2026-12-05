@@ -15,9 +15,10 @@ export function parseTmdbPerson(body,expectedId){
  if(!body||typeof body!=='object'||Array.isArray(body))return none('not_object');
  if(!TMDB_ID.test(String(expectedId)))return none('bad_key');
  if(String(body.id)!==String(expectedId))return none('id_mismatch');
- const candidates=[];
- const original=clean(body.name)||null;
- if(original)candidates.push({value:original,source:'tmdb',kind:'original'});
+ // a TMDB person always carries its original `name`; a body without one proves nothing about the entity (malformed, never an absence)
+ const original=clean(typeof body.name==='string'?body.name:'')||null;
+ if(!original)return none('malformed_entity');
+ const candidates=[{value:original,source:'tmdb',kind:'original'}];
  const translations=Array.isArray(body.translations?.translations)?body.translations.translations:[];
  for(const item of translations){
   if(item?.iso_639_1!=='ru')continue;
@@ -31,8 +32,8 @@ export function parseTmdbPerson(body,expectedId){
  if(QID.test(wikidata))externalIds.wikidata=wikidata;
  const imdb=clean(body.external_ids?.imdb_id);
  if(/^nm[0-9]{5,12}$/.test(imdb))externalIds.imdb_nm=imdb;
- const offers=candidates.some(candidate=>candidate.kind!=='original');
- return {status:offers?'found':'absent',reason:null,candidates,externalIds,original,proof:{source:'tmdb',key:String(expectedId),entityId:String(body.id),language:'ru',type:'person'}};
+ // a verified entity with an original name always offers something to keep (an original-only result is `found` with a gap, not an absence); `absent` comes only from a genuine 404
+ return {status:'found',reason:null,candidates,externalIds,original,proof:{source:'tmdb',key:String(expectedId),entityId:String(body.id),language:'ru',type:'person'}};
 }
 export function parseWikidataEntity(body,qid){
  const none=reason=>({status:'unverified',reason,candidates:[],original:null,proof:null});
@@ -40,6 +41,10 @@ export function parseWikidataEntity(body,qid){
  const entity=body?.entities?.[qid];
  if(!entity||typeof entity!=='object')return none('entity_missing');
  if(entity.id!==undefined&&entity.id!==qid)return none('id_mismatch');
+ // Wikidata marks a nonexistent entity with `missing`: a genuine missing response for a proven key (no entity was parsed, so no entity proof is claimed)
+ if(entity.missing!==undefined)return {status:'absent',reason:'entity_missing',candidates:[],original:null,proof:null};
+ // a real entity carries a `labels` object (possibly empty); anything else is a malformed shape, never an absence
+ if(!entity.labels||typeof entity.labels!=='object'||Array.isArray(entity.labels))return none('malformed_entity');
  const candidates=[];
  const ru=clean(entity.labels?.ru?.value);
  if(ru)candidates.push({value:ru,source:'wikidata',kind:'ru_label'});
@@ -47,8 +52,8 @@ export function parseWikidataEntity(body,qid){
  for(const alias of aliases){const value=clean(alias?.value);if(value&&value!==ru)candidates.push({value,source:'wikidata',kind:'alias'});}
  const en=clean(entity.labels?.en?.value);
  if(en)candidates.push({value:en,source:'wikidata',kind:'original'});
- const offers=candidates.some(candidate=>candidate.kind!=='original');
- return {status:offers?'found':'absent',reason:null,candidates,original:en||null,proof:{source:'wikidata',key:qid,entityId:qid,language:'ru',type:'entity'}};
+ // valid empty entity (labels:{}): verified, nothing to keep. Any label, alias or original is kept even without a Russian name.
+ return {status:candidates.length?'found':'absent',reason:candidates.length?null:'no_names',candidates,original:en||null,proof:{source:'wikidata',key:qid,entityId:qid,language:'ru',type:'entity'}};
 }
 // A failed transport or an HTTP error is `failed` (retry), a 404 on a proven key is `absent` (a proven absence is not a failure).
 export async function lookup({source,key,fetchImpl,signal}){
@@ -62,7 +67,7 @@ export async function lookup({source,key,fetchImpl,signal}){
  let body;
  try{body=await response.json();}catch{return {status:'failed',reason:'bad_json',candidates:[]};}
  const parsed=source==='tmdb'?parseTmdbPerson(body,key):parseWikidataEntity(body,key);
- if(parsed.status==='unverified')return parsed;
+ if(parsed.status==='unverified'||!parsed.proof)return parsed;
  // the response-bound proof carries the digest of what was read, so a writer can prove the exact input
  return {...parsed,proof:{...parsed.proof,responseDigest:await causeDigest(body)}};
 }

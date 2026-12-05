@@ -17,21 +17,20 @@ const world=(scope=true)=>{
  exec(file,`UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;`);
  if(scope)exec(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${AT}');`);
  exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',7,3,'${AT}','owner');INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${LEASE}','2026-12-05T12:00:00.000Z','${AT}');INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/62','tmdb_actor/62',1,'${AT}');`);
- exec(file,"CREATE TABLE test_name_effect (request_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, display TEXT, variants_json TEXT NOT NULL, unit_key TEXT NOT NULL);");
+ exec(file,"CREATE TABLE test_name_effect (request_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, display TEXT, variants_json TEXT NOT NULL, unit_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'effect');");
  return file;
 };
 const envOf=file=>({DB:d1Standin(file)});
-const effects=file=>sql(file,'SELECT request_id,person_id,display,variants_json,unit_key FROM test_name_effect ORDER BY request_id');
+const effects=file=>sql(file,"SELECT request_id,person_id,display,variants_json,unit_key FROM test_name_effect WHERE kind='effect' ORDER BY request_id");
 // The reference atomic port: the outcome statement first, then the effect only while that outcome changed a row (`changes()`), one batch; an already committed request id answers noop without repeating anything.
 const portOf=(file,{afterCommit=null,beforeCommit=null}={})=>async(env,input)=>{
  if(sql(file,`SELECT COUNT(*) n FROM test_name_effect WHERE request_id='${input.requestId}'`)[0].n>0)return {status:'noop'};
  if(beforeCommit)beforeCommit(input);
  const handle=env.DB;
  const [outcomeSql,outcomeParams]=input.outcomeStatement;
- await handle.batch([
-  handle.prepare(outcomeSql).bind(...outcomeParams),
-  handle.prepare("INSERT INTO test_name_effect (request_id,person_id,display,variants_json,unit_key) SELECT ?,?,?,?,? WHERE changes()>0").bind(input.requestId,input.personId,input.effect.display?.value??null,JSON.stringify([...new Set(input.effect.variants.map(v=>v.value).concat(input.effect.original?[input.effect.original]:[]))]),input.unitKey),
- ]);
+ const record=input.effect?handle.prepare("INSERT INTO test_name_effect (request_id,person_id,display,variants_json,unit_key,kind) SELECT ?,?,?,?,?,'effect' WHERE changes()>0").bind(input.requestId,input.personId,input.effect.display?.value??null,JSON.stringify([...new Set(input.effect.variants.map(v=>v.value).concat(input.effect.original?[input.effect.original]:[]))]),input.unitKey)
+  :handle.prepare("INSERT INTO test_name_effect (request_id,person_id,display,variants_json,unit_key,kind) SELECT ?,?,NULL,'[]',?,'state' WHERE changes()>0").bind(input.requestId,input.personId,input.unitKey);
+ await handle.batch([handle.prepare(outcomeSql).bind(...outcomeParams),record]);
  const written=sql(file,`SELECT COUNT(*) n FROM test_name_effect WHERE request_id='${input.requestId}'`)[0].n>0;
  if(afterCommit)afterCommit(input);
  return {status:written?'applied':'guarded_out'};
@@ -150,7 +149,7 @@ for(const [source,body] of [['tmdb',{id:999,name:'Sandra Bullock',also_known_as:
 
 // ---- the AI fallback ----
 const aiFacts=async(over={})=>{
- const p={personId:'person:tmdb_actor/62',cohort:'history',effective:null,keys:{tmdb:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:['Song Kang-ho'],revision:1,parentEpoch:0,planEpoch:0,answeredDigest:null,...over};
+ const p={personId:'person:tmdb_actor/62',cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:['Song Kang-ho'],revision:1,parentEpoch:0,planEpoch:0,...over};
  return p;
 };
 {
@@ -163,17 +162,22 @@ const aiFacts=async(over={})=>{
   await aiFacts({personId:'p:live',cohort:'live'}),
   await aiFacts({personId:'p:pending',lookups:{tmdb:'pending',wikidata:'done'}}),
   await aiFacts({personId:'p:nolookups',lookups:{}}),
+  await aiFacts({personId:'p:noinventory',keys:{}}),
+  await aiFacts({personId:'p:partialinventory',keys:{tmdb_person:'62'}}),
  ];
  const result=await stepAi(env,{persons:personsIn,deps:{aiRunner,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
- assert.equal(sent,1);assert.ok(!/p:sufficient|p:live|p:pending|p:nolookups/.test(sentBody),'only the eligible input is sent');
+ assert.equal(sent,1);assert.ok(!/p:sufficient|p:live|p:pending|p:nolookups|p:noinventory|p:partialinventory/.test(sentBody),'only the eligible input is sent');
  assert.deepEqual(result.written,['person:tmdb_actor/62']);assert.equal(result.cost.known,true);
  assert.equal(result.inputDigest.length,64);
  assert.equal(effects(file).length,1);assert.equal(effects(file)[0].display,'Сон Кан Хо');assert.equal(effects(file)[0].unit_key,'enrich:pn:person:tmdb_actor/62:name:ai:'+PROMPT_VERSION);
  assert.deepEqual(state(file,'ai'),{status:'complete',reason:'written',failures:0,transport_streak:0,failure_class:null,retry_at:null,l:64});
- // replay with the recorded answered digest: nothing is sent, nothing repeated
- const digest=await inputDigest({model:DEFAULT_MODEL,items:[{id:'person:tmdb_actor/62',original:'송강호',aliases:['Song Kang-ho'],script:scriptOf('송강호')}]});
- const replay=await stepAi(env,{persons:[await aiFacts({answeredDigest:digest})],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT});
+ // replay: the terminal answer recorded in the state suppresses the same input (read from the state, not from a caller flag): nothing is sent, nothing repeated
+ const replay=await stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT});
  assert.deepEqual(replay,{ran:false,reason:'none_eligible',skipped:1});
+ // a deliberate new input (the original changed) is a new attempt and writes again
+ const reply=async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Ганг Хо',confidence:'high'}]),usage:{prompt_tokens:1,completion_tokens:1}});
+ const again=await stepAi(env,{persons:[await aiFacts({original:'宋康昊'})],deps:{aiRunner:reply,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(again.written,['person:tmdb_actor/62']);assert.equal(effects(file).length,2);
 }
 // a validated AI answer replaces only a bridge/missing display (an owner or credible name is never sent to AI) and carries model, prompt version, digest and the shape-only quality label
 {
@@ -201,5 +205,56 @@ const aiFacts=async(over={})=>{
  const file2=world();const env2=await prime(file2);
  const stale=await stepAi(env2,{persons:[await aiFacts({parentEpoch:9})],deps:{aiRunner:async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}])}),commit:portOf(file2)},generation:7,leaseId:LEASE,now:AT});
  assert.deepEqual(stale.written,[]);assert.equal(effects(file2).length,0);assert.equal(sql(file2,"SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai'")[0].n,0);
+}
+
+// ---- review residuals: original-only acquisition, malformed vs missing, AI outcome contract ----
+// original-only: a verified entity with just its original name keeps that original (variant) and records a gap; nothing is lost
+{
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ const result=await stepWork(env,{work,deps:depsOf(file,{fetchImpl:respond({id:62,name:'Bruce Willis',also_known_as:[],translations:{translations:[]}})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.status,'applied');assert.equal(result.outcome.status,'complete_with_gaps');assert.deepEqual(result.outcome.gaps,['no_russian_name']);
+ assert.deepEqual(JSON.parse(effects(file)[0].variants_json),['Bruce Willis']);assert.equal(effects(file)[0].display,null);
+ // Wikidata: an English label alone is kept too, a marked-missing entity is a genuine absence, a body without labels is malformed
+ const f2=world();const e2=await prime(f2);const w2=await next(e2,'wikidata');
+ const r2=await stepWork(e2,{work:w2,deps:depsOf(f2,{fetchImpl:respond({entities:{Q2680:{id:'Q2680',labels:{en:{value:'Bruce Willis'}}}}})}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(r2.outcome.status,'complete_with_gaps');assert.deepEqual(JSON.parse(effects(f2)[0].variants_json),['Bruce Willis']);
+ const f3=world();const e3=await prime(f3);const w3=await next(e3,'wikidata');let committed=0;
+ const r3=await stepWork(e3,{work:w3,deps:depsOf(f3,{fetchImpl:respond({entities:{Q2680:{id:'Q2680',missing:''}}}),commit:async()=>{committed++;return {status:'applied'};}}),generation:7,leaseId:LEASE,now:AT});
+ assert.equal(r3.outcome.reason,'absent');assert.equal(committed,0);assert.equal(state(f3,'wikidata').status,'complete');
+ for(const body of [{id:62},{entities:{Q2680:{id:'Q2680'}}}]){
+  const f4=world();const e4=await prime(f4);const source=body.entities?'wikidata':'tmdb';const w4=await next(e4,source);
+  const r4=await stepWork(e4,{work:w4,deps:depsOf(f4,{fetchImpl:respond(body)}),generation:7,leaseId:LEASE,now:AT});
+  assert.equal(r4.outcome.status,'deferred_repair',JSON.stringify(body));assert.equal(effects(f4).length,0);
+ }
+}
+// AI: a LATE null/retry response cannot overwrite an accepted answer (the guards carry the row revision), and every outcome goes through the port
+{
+ const file=world();const env=await prime(file);let seenGuards=[];
+ const accept=()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:1,completion_tokens:1}});
+ const portSpy=(inner)=>async(e,input)=>{seenGuards.push(input.guards);return inner(e,input);};
+ // the accepted answer lands while a slower attempt of the same input is still in flight; that attempt then answers null
+ const slow=stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>{
+  await stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>accept(),commit:portSpy(portOf(file))},generation:7,leaseId:LEASE,now:AT});
+  return {response:JSON.stringify([{id:'person:tmdb_actor/62',ru:null,confidence:'low'}]),usage:{prompt_tokens:1,completion_tokens:1}};
+ },commit:portSpy(portOf(file))},generation:7,leaseId:LEASE,now:AT});
+ const late=await slow;
+ assert.deepEqual(late.results.map(r=>r.status),['guarded_out'],'the late null is guarded out');
+ assert.equal(state(file,'ai').status,'complete');assert.equal(state(file,'ai').reason,'written','the accepted answer stands');
+ assert.equal(effects(file).length,1);
+ assert.ok(seenGuards.every(g=>'aiRevision' in g&&'personRevision' in g&&'parentEpoch' in g),'every outcome carries the guard facts');
+}
+// AI: the same failed attempt delivered twice counts once; a failed item is NOT suppressed (a due row is not an answer) and is retried later; lost acknowledgment recovers
+{
+ const file=world();const env=await prime(file);
+ const unanswered=()=>({response:'[]',usage:{prompt_tokens:1,completion_tokens:0}});
+ const facts=await aiFacts();
+ const two=await Promise.all([stepAi(env,{persons:[facts],deps:{aiRunner:async()=>unanswered(),commit:portOf(file)},generation:7,leaseId:LEASE,now:AT}),stepAi(env,{persons:[facts],deps:{aiRunner:async()=>unanswered(),commit:portOf(file)},generation:7,leaseId:LEASE,now:AT})]);
+ assert.ok(two.every(r=>r.ran));assert.equal(state(file,'ai').failures,1,'two concurrent attempts of the same snapshot count one failure');assert.equal(state(file,'ai').status,'due');
+ const later='2026-12-05T10:30:00.000Z';
+ const retried=await stepAi(env,{persons:[facts],deps:{aiRunner:async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:1,completion_tokens:1}}),commit:portOf(file,{afterCommit:()=>{throw new Error('lost response');}})},generation:7,leaseId:LEASE,now:later}).catch(error=>error);
+ assert.match(String(retried.message),/lost response/);
+ assert.equal(state(file,'ai').status,'complete','the failed item was retried, not suppressed, and the commit landed');
+ const replay=await stepAi(env,{persons:[facts],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:later});
+ assert.equal(replay.reason,'none_eligible','after the lost acknowledgment nothing is repeated');assert.equal(effects(file).length,1);
 }
 console.log('person enrichment producer: ok');

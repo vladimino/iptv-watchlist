@@ -1,6 +1,6 @@
 // AIR-756: the pure Person Enrichment planner (keys, name hierarchy, AI eligibility, fairness, retry). Offline.
 import assert from 'node:assert/strict';
-import {personKeys,PERSON_KEY_PREFIX,decideName,sufficient,mayReplace,aiEligible,rankOf,cohortOf,personClass,nextLane,pickInLane,retryAt,recheckAt,causeDigest,planWork,TRANSPORT_DELAYS_MS} from '../src/person-enrichment-plan.js';
+import {normalizeCandidate,personKeys,PERSON_KEY_PREFIX,decideName,sufficient,mayReplace,aiEligible,rankOf,cohortOf,personClass,nextLane,pickInLane,retryAt,recheckAt,causeDigest,planWork,TRANSPORT_DELAYS_MS} from '../src/person-enrichment-plan.js';
 import {unitKeys} from '../src/catalog-enrichment-units.js';
 
 // disjoint receipt namespace
@@ -53,7 +53,7 @@ for(const original of ['송강호','ทอนี่ จา','周润发','渡辺�
  const result=decideName({original,candidates:[{value:original,source:'tmdb',kind:'original'}]});
  assert.equal(result.display,null,original);assert.equal(result.original,original);assert.equal(result.variants[0].value,original);
  assert.equal(sufficient({value:original,source:'tmdb',kind:'original'}),false);
- assert.equal(aiEligible({cohort:'history',effective:null,keys:{tmdb:'1'},lookups:{tmdb:'done'},original,inputDigest:'d'}).eligible,true,original);
+ assert.equal(aiEligible({cohort:'history',effective:null,keys:{tmdb_person:'1',wikidata:null},lookups:{tmdb:'done'},original,inputDigest:'d'}).eligible,true,original);
 }
 assert.equal(sufficient({value:'Song Kang-ho',source:'wikidata',kind:'ru_label'}),false,'Latin is not a Russian display name');
 assert.equal(sufficient(wdLabel),true);assert.equal(sufficient(tmdbAka),true);assert.equal(sufficient(owner),true);assert.equal(sufficient(ai),false);assert.equal(sufficient(bridge),false);
@@ -66,15 +66,38 @@ assert.equal(mayReplace(wdLabel,{...wdLabel}),false,'an equal display is a no-op
 assert.equal(mayReplace(tmdbTr,wdLabel),true);assert.equal(mayReplace(bridge,ai),true);assert.equal(mayReplace(ai,tmdbAka),true);assert.equal(mayReplace(tmdbAka,ai),false);
 assert.equal(mayReplace(null,bridge),true);assert.equal(mayReplace(null,raw),false);
 
+// the NEWEST same-rank owner decision wins (ADR 0236), whatever the value order or arrival order; older owner values stay as variants with provenance, never as a conflict
+{
+ const a={value:'А старое',source:'owner',kind:'owner',at:'2026-01-01T00:00:00.000Z'},b={value:'Я новое',source:'owner',kind:'owner',at:'2026-12-01T00:00:00.000Z'};
+ for(const order of [[a,b],[b,a]]){const r=decideName({candidates:order});assert.equal(r.display.value,'Я новое');assert.deepEqual(r.conflicts,[]);assert.deepEqual(r.variants.map(v=>v.value),['А старое']);}
+ const c=decideName({candidates:[{value:'Икс',source:'tmdb',kind:'ru_translation'},{value:'Игрек',source:'tmdb',kind:'ru_translation'}]});assert.equal(c.conflicts.length,1,'equal non-owner ranks still conflict');
+}
+// persisted evidence -> candidate: one explicit mapping
+{
+ assert.equal(normalizeCandidate({source:'owner',value:'Имя',authenticated:true,at:'2026-12-01T00:00:00.000Z'}).valid,true);
+ assert.equal(normalizeCandidate({source:'owner',value:'Имя',authenticated:false}).valid,false);
+ assert.equal(decideName({candidates:[normalizeCandidate({source:'owner',value:'Чужое',authenticated:false}),normalizeCandidate({source:'wikidata',field:'label',language:'ru',verified:true,value:'Имя'})]}).display.value,'Имя','an unauthenticated owner row is not an owner decision');
+ assert.equal(normalizeCandidate({source:'wikidata',field:'label',language:'ru',verified:true,value:'Имя'}).kind,'ru_label');
+ assert.equal(normalizeCandidate({source:'wikidata',field:'label',language:'en',verified:true,value:'Name'}).kind,'alias');
+ assert.equal(normalizeCandidate({source:'tmdb',field:'translation',language:'ru',verified:true,value:'Имя'}).kind,'ru_translation');
+ assert.equal(rankOf(normalizeCandidate({source:'ai',value:'Имя',model:'m',promptVersion:'p',validated:true})),60);
+ assert.equal(rankOf(normalizeCandidate({source:'ai',value:'Имя',model:'m'})),0,'an AI value without its prompt version is not validated');
+ assert.equal(normalizeCandidate({source:'mystery',value:'Имя'}).valid,false);
+}
+
 // AI eligibility: explicit answers for every APPLICABLE verified lookup, current sufficiency, exact input digest
-const base={cohort:'history',effective:null,keys:{tmdb:'62',wikidata:'Q1'},lookups:{tmdb:'done',wikidata:'absent'},original:'Foo Bar',inputDigest:'d1'};
+const base={cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q1'},lookups:{tmdb:'done',wikidata:'absent'},original:'Foo Bar',inputDigest:'d1'};
 assert.equal(aiEligible(base).eligible,true);
 assert.equal(aiEligible({...base,lookups:{}}).reason,'lookups_unanswered','keys present, no recorded answer');
 assert.equal(aiEligible({...base,lookups:{tmdb:'done'}}).reason,'lookups_unanswered');
 assert.equal(aiEligible({...base,lookups:{tmdb:'done',wikidata:'mystery'}}).reason,'lookups_unanswered','an arbitrary status never passes');
 assert.equal(aiEligible({...base,lookups:{tmdb:'failed',wikidata:'done'}}).reason,'lookups_unanswered');
-assert.equal(aiEligible({...base,keys:{},lookups:{}}).eligible,true,'no verified key means the lookups are not applicable');
-assert.equal(aiEligible({...base,keys:{tmdb:'62'},lookups:{tmdb:'done'}}).eligible,true,'only the applicable lookup is required');
+assert.equal(aiEligible({...base,keys:{tmdb_person:null,wikidata:null},lookups:{}}).eligible,true,'a PROVEN empty inventory means the lookups are not applicable');
+assert.equal(aiEligible({...base,keys:{},lookups:{}}).reason,'inventory_unknown','a missing inventory is missing facts, not evidence of absence');
+assert.equal(aiEligible({cohort:'history',original:'Bruce Willis',inputDigest:'x'}).reason,'inventory_unknown');
+assert.equal(aiEligible({...base,keys:{tmdb_person:'62'},lookups:{}}).reason,'inventory_unknown','the writer\'s key names are the contract; a half inventory is unknown');
+assert.equal(aiEligible({...base,keys:{tmdb:'62',wikidata:null},lookups:{tmdb:'done'}}).reason,'inventory_unknown','the old untyped key name is not an inventory');
+assert.equal(aiEligible({...base,keys:{tmdb_person:'62',wikidata:null},lookups:{tmdb:'done'}}).eligible,true,'only the applicable lookup is required');
 assert.equal(aiEligible({...base,effective:wdLabel}).reason,'sufficient_name');
 assert.equal(aiEligible({...base,effective:bridge}).eligible,true,'a bridge name does not stop the fallback');
 assert.equal(aiEligible({...base,cohort:'live'}).reason,'not_historical');assert.equal(aiEligible({...base,cohort:'new'}).reason,'not_historical');

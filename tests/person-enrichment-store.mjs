@@ -156,18 +156,43 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  exec(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/9','tmdb_actor/9',1,'"+AT+"');INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/1','person:tmdb_actor/9','"+AT+"');");
  assert.equal((await Store.recordOutcome(envOf(file),{work:replanned,outcome:{status:'complete'},...ctx()})).recorded,false);
 }
-// the AI outcome statement: created on first use, guarded, never moved by an older plan epoch
+// the AI outcome statement: ONE per-item conditional outcome (expected row revision + exact input), guarded, never moved by an older plan epoch, a terminal answer never downgraded
 {
- const file=world({persons:1});
+ const file=world({persons:1});const PID='person:tmdb_actor/1';
  for(const signal of await Store.runnableSignals(envOf(file),{now:AT}))await Store.consumeSignal(envOf(file),{signal,...ctx()});
- const stmt=(over={})=>Store.aiOutcomeStatement({personId:'person:tmdb_actor/1',parentEpoch:0,planEpoch:0,outcome:{status:'complete',reason:'written',sourceVersion:'d'.repeat(64),codeVersion:'pn-ai-1'},generation:7,leaseId:LEASE,now:AT,...over});
+ const D1='d'.repeat(64),D2='e'.repeat(64);
+ const done=(digest=D1,status='complete')=>({status,reason:'written',sourceVersion:digest,codeVersion:'pn-ai-1'});
+ const retry=(digest=D1)=>({status:'due',reason:'unanswered',failureClass:'repairable',failureSignature:'unanswered',sourceVersion:digest,codeVersion:'pn-ai-1'});
+ const stmt=(over={})=>Store.aiOutcomeStatement({personId:PID,parentEpoch:0,planEpoch:0,outcome:done(),generation:7,leaseId:LEASE,now:AT,expectedRevision:null,...over});
+ const row=()=>Store.readAiState(envOf(file),PID);
+ assert.equal(await row(),null);assert.equal(Store.answeredDigestOf(null),null);
+ // first use: the row must not exist yet; the same attempt replayed finds the row and writes nothing
  assert.equal(await Store.runStatement(envOf(file),stmt()),true);
- assert.deepEqual(q(file,"SELECT status,source_version,code_version FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND part='name' AND source='ai'")[0],{status:'complete',source_version:'d'.repeat(64),code_version:'pn-ai-1'});
- assert.equal(await Store.runStatement(envOf(file),stmt({generation:6})),false,'stale control generation');
- assert.equal(await Store.runStatement(envOf(file),stmt({parentEpoch:3})),false,'stale parent epoch');
- assert.equal(await Store.runStatement(envOf(file),stmt({outcome:{status:'due',reason:'unanswered',failureClass:'repairable',failureSignature:'unanswered'}})),true);
- assert.equal(q(file,"SELECT failures FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND source='ai'")[0].failures,1);
+ assert.equal(await Store.runStatement(envOf(file),stmt()),false,'the same attempt replayed (expected: no row) writes nothing');
+ const first=await row();assert.equal(first.status,'complete');assert.equal(first.sourceVersion,D1);assert.equal(Store.answeredDigestOf(first),D1);
+ assert.equal(await Store.runStatement(envOf(file),stmt({generation:6,expectedRevision:first.revision})),false,'stale control generation');
+ assert.equal(await Store.runStatement(envOf(file),stmt({parentEpoch:3,expectedRevision:first.revision})),false,'stale parent epoch');
+ // a LATE null or retry for the same input, even with the current revision, never downgrades the terminal answer; with a stale revision it is a different attempt and writes nothing either
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:first.revision,outcome:retry()})),false,'late retry cannot overwrite an accepted answer for the same input');
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:first.revision,outcome:{status:'due',reason:'model_null',failureClass:'repairable',failureSignature:'x',sourceVersion:D1,codeVersion:'pn-ai-1'}})),false);
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:first.revision-1,outcome:done(D1,'complete_with_gaps')})),false,'a stale revision is a stale attempt');
+ assert.deepEqual(await row(),first,'the accepted answer is intact');
+ // a deliberate NEW input (a different digest) reads the current revision and may replace the answer, even with a retry outcome of the new input
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:first.revision,outcome:retry(D2)})),true,'a new input is a new attempt');
+ const second=await row();assert.equal(second.status,'due');assert.equal(second.failures,1);assert.equal(second.revision,first.revision+1);assert.equal(Store.answeredDigestOf(second),null,'a due row is not an answer, so it never suppresses the retry');
+ // the same failed attempt delivered twice counts once (the second finds a moved revision), the next deliberate retry reads the new revision and counts
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:first.revision,outcome:retry(D2)})),false,'duplicate response of the same attempt');
+ assert.equal((await row()).failures,1);
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:second.revision,outcome:retry(D2)})),true);
+ assert.equal((await row()).failures,2);
+ // success after failures, then the terminal answer holds against a late retry of the same input
+ const third=await row();
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:third.revision,outcome:done(D2)})),true);
+ const fourth=await row();assert.equal(fourth.failures,0);assert.equal(Store.answeredDigestOf(fourth),D2);
+ assert.equal(await Store.runStatement(envOf(file),stmt({expectedRevision:fourth.revision,outcome:retry(D2)})),false);
  exec(file,"UPDATE person_enrichment_state SET plan_epoch=5 WHERE person_id='person:tmdb_actor/1' AND source='ai';");
- assert.equal(await Store.runStatement(envOf(file),stmt({planEpoch:2})),false,'an older plan epoch never moves a newer row');
+ const fifth=await row();
+ assert.equal(await Store.runStatement(envOf(file),stmt({planEpoch:2,expectedRevision:fifth.revision,outcome:done(D1)})),false,'an older plan epoch never moves a newer row');
+ assert.throws(()=>stmt({expectedRevision:'1'}),{code:'film_person_invalid'});
 }
 console.log('person enrichment store: ok');

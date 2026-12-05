@@ -10,7 +10,15 @@ assert.deepEqual(parsed.candidates.filter(c=>c.kind==='ru_translation').map(c=>c
 assert.deepEqual(parsed.candidates.filter(c=>c.kind==='aka').map(c=>c.value),['Брюс Вилис','ブルース・ウィリス']);
 const named=decideName({original:parsed.original,candidates:parsed.candidates});
 assert.equal(named.display.value,'Брюс Уиллис');assert.ok(named.variants.some(a=>a.value==='Брюс Вилис'));assert.equal(named.original,'Bruce Willis');
-assert.equal(parseTmdbPerson({id:7,name:'송강호'},'7').candidates[0].kind,'original');assert.equal(sufficient(parseTmdbPerson({id:7,name:'송강호'},'7').candidates[0]),false);assert.equal(parseTmdbPerson({id:7,name:'송강호'},'7').status,'absent','a verified entity with nothing but an original is a proven absence of a Russian name');
+assert.equal(parseTmdbPerson({id:7,name:'송강호'},'7').candidates[0].kind,'original');assert.equal(sufficient(parseTmdbPerson({id:7,name:'송강호'},'7').candidates[0]),false);assert.equal(parseTmdbPerson({id:7,name:'송강호'},'7').status,'found','a verified entity with only an original is found (the original is kept, the Russian name is a gap), never an absence');
+{
+ const r=parseTmdbPerson({id:62,name:'Bruce Willis',also_known_as:[],translations:{translations:[]}},62);assert.equal(r.status,'found');assert.equal(r.original,'Bruce Willis');assert.deepEqual(r.candidates.map(c=>c.kind),['original']);
+ assert.equal(parseTmdbPerson({id:62},62).status,'unverified','a body with no name is malformed, never an absence');assert.equal(parseTmdbPerson({id:62},62).reason,'malformed_entity');
+ const w=parseWikidataEntity({entities:{Q2680:{id:'Q2680',missing:''}}},'Q2680');assert.equal(w.status,'absent');assert.equal(w.reason,'entity_missing');assert.equal(w.proof,null,'a missing entity claims no entity proof');
+ assert.equal(parseWikidataEntity({entities:{Q2680:{id:'Q2680'}}},'Q2680').status,'unverified','an entity without labels is a malformed shape');
+ const empty=parseWikidataEntity({entities:{Q2680:{id:'Q2680',labels:{}}}},'Q2680');assert.equal(empty.status,'absent');assert.equal(empty.reason,'no_names');assert.equal(empty.proof.entityId,'Q2680','a valid empty entity is verified');
+ const en=parseWikidataEntity({entities:{Q2680:{id:'Q2680',labels:{en:{value:'Bruce Willis'}}}}},'Q2680');assert.equal(en.status,'found');assert.equal(en.original,'Bruce Willis');
+}
 assert.equal(parseTmdbPerson({id:5,external_ids:{wikidata_id:'bogus',imdb_id:'x'}},'5').externalIds.wikidata,undefined);
 // identity: another id, an empty object and any other shape are UNVERIFIED (a data problem), never an absence
 const wrong=parseTmdbPerson({id:999,name:'Sandra Bullock',also_known_as:['Сандра Буллок']},'62');
@@ -21,7 +29,7 @@ assert.equal(parseTmdbPerson({id:62},'bogus').reason,'bad_key');
 const wd={entities:{Q2680:{labels:{ru:{value:'Брюс Уиллис'},en:{value:'Bruce Willis'}},aliases:{ru:[{value:'Брюс Вилис'},{value:'Брюс Уиллис'}]}}}};
 const w=parseWikidataEntity(wd,'Q2680');
 assert.equal(w.status,'found');assert.deepEqual(w.candidates.map(c=>c.kind),['ru_label','alias','original']);
-assert.equal(parseWikidataEntity({entities:{Q1:{labels:{en:{value:'X'}}}}},'Q1').status,'absent','an English-only entity has no Russian name');
+assert.equal(parseWikidataEntity({entities:{Q1:{labels:{en:{value:'X'}}}}},'Q1').status,'found','an English-only entity keeps its original (no Russian name is a gap, not an absence)');
 assert.equal(parseWikidataEntity({},'Q2680').status,'unverified');assert.equal(parseWikidataEntity(wd,'../x').status,'unverified');assert.equal(parseWikidataEntity({entities:{Q2680:{id:'Q1',labels:{ru:{value:'Икс'}}}}},'Q2680').reason,'id_mismatch');assert.equal(parseWikidataEntity(wd,'Q2680').proof.entityId,'Q2680');
 const bullock=parseWikidataEntity({entities:{Q1:{labels:{ru:{value:'Сандра Буллок'}},aliases:{ru:[{value:'Сандра Баллок'}]}}}},'Q1');
 assert.equal(decideName({candidates:bullock.candidates}).variants[0].value,'Сандра Баллок');
