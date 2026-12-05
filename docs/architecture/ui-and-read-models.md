@@ -178,7 +178,9 @@ flowchart TD
     idr["Typed identity read: found, redirected, absent, retired, conflict, unverified"]
     slug["Untrusted letterboxd_slug claim lookup: typed unverified"]
     rel["Title query, relevance: exact name, name prefix, substring in one name"]
-    alpha["Alphabetical or domain order: keyset over sort rows or the domain index"]
+    alpha["Alphabetical or domain order: driver chosen by selectivity, complete global order"]
+    sortrows[("Film sort rows: one per Film")]
+    domidx[("Domain value indexes: owned by each domain")]
     browse["Browse the whole catalog: keyset over sort rows, filters as probes"]
     terms[("Derived rows: name, trigram, token and sort rows per Film")]
     film[("Canonical Film: titles, aliases, claims, redirects")]
@@ -196,6 +198,8 @@ flowchart TD
     cls -->|"empty q"| browse
     rel --> terms
     alpha --> terms
+    alpha --> sortrows
+    alpha -.->|"only when that domain is ready"| domidx
     browse --> terms
     idr --> film
     slug --> film
@@ -209,5 +213,5 @@ flowchart TD
     writers --> film
     rec -.->|"repair missing or stale rows"| terms
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
-    class terms,writers,owner,rec,out,perm,browse,slug,alpha,rel future
+    class terms,writers,owner,rec,out,perm,browse,slug,alpha,rel,sortrows future
 ```
