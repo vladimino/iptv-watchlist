@@ -90,13 +90,14 @@ export function planFilmIndexRemoval(filmId){
 
 // The merged alias upsert. ONE contribution per statement, appended to the stored provenance TEXTUALLY: the stored text is never parsed and re-serialized, so legacy escapes, numbers
 // and booleans survive byte for byte. NULL starts the array; a valid array gets the contribution after its last element; any other valid JSON (object, scalar) becomes the first
-// element verbatim; a text that is not JSON becomes {"legacy_text": json_quote(text)}. A contribution whose exact text is already stored is not appended again (replay is idempotent).
+// element verbatim; a text that is not JSON becomes {"legacy_text": json_quote(text)}. A contribution that is already a TOP-LEVEL element of a valid stored array (or is the stored legacy object itself) is not appended again (replay is idempotent): membership is tested with json_each on a valid array only, never as a substring, and the stored payload is not reserialized.
 const WS=" '||char(9)||char(10)||char(13)||'";
 const OLD='film_alias.provenance_json';
 const NEW='excluded.provenance_json';
 const MERGED_ALIAS_UPSERT="INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(film_id,kind,value) DO UPDATE SET provenance_json=CASE"
  +" WHEN "+OLD+" IS NULL THEN "+NEW
- +" WHEN instr("+OLD+",?)>0 THEN "+OLD
+ +" WHEN CASE WHEN json_valid("+OLD+") AND json_type("+OLD+")='array' THEN EXISTS (SELECT 1 FROM json_each("+OLD+") WHERE type='object' AND value=json(?)) ELSE 0 END THEN "+OLD
+ +" WHEN CASE WHEN json_valid("+OLD+") AND json_type("+OLD+")='object' THEN json("+OLD+")=json(?) ELSE 0 END THEN "+OLD
  +" WHEN json_valid("+OLD+") AND json_type("+OLD+")='array' THEN CASE WHEN json_array_length("+OLD+")=0 THEN "+NEW
  +" ELSE substr(rtrim("+OLD+",'"+WS+"'),1,length(rtrim("+OLD+",'"+WS+"'))-1)||','||substr("+NEW+",2) END"
  +" WHEN json_valid("+OLD+") THEN '['||trim("+OLD+",'"+WS+"')||','||substr("+NEW+",2)"
@@ -141,7 +142,7 @@ export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle
  const statements=[];
  for(const fact of facts.values()){
   const contribution=JSON.stringify({source:'merge',fromFilmId:from,at,names:fact.names,...(fact.sourceKey?{sourceKey:fact.sourceKey}:{})});
-  statements.push(checked(MERGED_ALIAS_UPSERT,[to,fact.kind,fact.text,'['+contribution+']',contribution]));
+  statements.push(checked(MERGED_ALIAS_UPSERT,[to,fact.kind,fact.text,'['+contribution+']',contribution,contribution]));
   aliases.set(fact.kind+'\u0000'+fact.text,{kind:fact.kind,value:fact.text});
  }
  const touched=[...aliases.values()];

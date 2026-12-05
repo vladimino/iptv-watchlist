@@ -234,6 +234,42 @@ assert.equal('INDEX_STATEMENTS_OUTSIDE_WRITER_CAP' in Seam, false, 'no blanket b
   const fits = await attempt('[{"legacy":"' + '\\u0078'.repeat(1000) + '"}]');
   assert.equal(fits.failed, false);
   assert.ok(fits.after > fits.before && fits.after < Index.D1_MAX_ROW_BYTES);
+  // Replay is TOP-LEVEL membership, never a substring: a stored text that merely CONTAINS the contribution is not a replay.
+  {
+    const c = JSON.stringify(JSON.parse(M({from: 'film:source', to: 'film:keep', at: '2026-12-05T00:00:00.000Z', originalTitle: 'Edge'}).statements[0].params[4]));
+    const run = async stored => {
+      const w = world();
+      film(w.file, 'film:keep', 'Survivor');
+      await put(w.db, 'Edge', stored);
+      await apply(w.db, M({from: 'film:source', to: 'film:keep', at: '2026-12-05T00:00:00.000Z', originalTitle: 'Edge'}).statements);
+      return sql(w.file, "SELECT provenance_json AS p FROM film_alias WHERE film_id='film:keep' AND value='Edge'")[0].p;
+    };
+    const invalid = JSON.parse(await run('legacy log: ' + c));
+    assert.deepEqual([invalid[0], invalid[1].fromFilmId], [{legacy_text: 'legacy log: ' + c}, 'film:source'], 'an invalid legacy text containing the contribution is converted and the contribution appended');
+    const nested = JSON.parse(await run('[{"history":' + c + '}]'));
+    assert.deepEqual([nested.length, nested[0].history !== undefined, nested[1].fromFilmId], [2, true, 'film:source'], 'a contribution nested inside another element does not suppress the top-level one');
+    assert.equal(await run('[ ' + c + ' ]'), '[ ' + c + ' ]', 'the exact top-level replay is a no-op and the stored text is untouched');
+    assert.equal(await run(c), c, 'a stored legacy object that is the contribution is the replay');
+    assert.deepEqual(JSON.parse(await run('{"old":1}')).map(item => item.old ?? item.fromFilmId), [1, 'film:source'], 'a different legacy object is kept and the contribution appended');
+  }
+  // Two source keys on the same alias, each alone fitting, together over the row limit: the guarded batch refuses the cumulative row and writes nothing.
+  {
+    const key = letter => letter.repeat(150);
+    const batchOf = keys => M({from: 'film:source', to: 'film:keep', at: '2026-12-05T00:00:00.000Z', ownerCandidates: keys.map(letter => ({value: 'Edge', sourceKey: key(letter)}))}).statements;
+    const c1 = Buffer.byteLength(JSON.parse(JSON.stringify(batchOf(['a'])[0].params[4])));
+    const base = Buffer.byteLength('film:keep') + Buffer.byteLength('merged_owner_candidate') + Buffer.byteLength('Edge');
+    const k = 2000000 - base - c1 - 1 - 10 - Buffer.byteLength('[{"f":""}]');
+    const stored = '[{"f":"' + 'y'.repeat(k) + '"}]';
+    const prepare = async () => { const w = world(); film(w.file, 'film:keep', 'Survivor'); await w.db.prepare('INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?)').bind('film:keep', 'merged_owner_candidate', 'Edge', stored).run(); return w; };
+    const length = file => Number(sql(file, "SELECT LENGTH(CAST(provenance_json AS BLOB)) AS n FROM film_alias WHERE film_id='film:keep' AND value='Edge'")[0].n);
+    const one = await prepare();
+    await apply(one.db, batchOf(['a']));
+    assert.ok(length(one.file) + base <= 2000000, 'one source key fits');
+    const both = await prepare();
+    const start = length(both.file);
+    await assert.rejects(apply(both.db, batchOf(['a', 'b'])), 'together the cumulative row is over the limit');
+    assert.equal(length(both.file), start, 'and nothing is written');
+  }
   // Exact replay of a stored contribution adds no byte even at the boundary; a new contribution there is refused and rolled back.
   const {file, db} = world();
   film(file, 'film:keep', 'Survivor');
