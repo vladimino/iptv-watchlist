@@ -121,8 +121,8 @@ export const CHAIN_COST={
  invocation:150,
  entry:20,
  // ADR 0238 2.3: the end path of an epoch is reserved UP FRONT over every attempt, not per execution. Per-operation ceilings are derived from the measured cost with margin
- // (tests/canonical-producer-budget.mjs asserts the real cost below each one): a replayed re-entry (chain read plus the fenced stop) measured 14, a stop or a hand-off 13 calls
- // and 13 statements, a chain read 1. A Workflow `create` is a platform call (not D1): up to `CREATE_PLATFORM_CALLS` per try.
+ // (tests/canonical-producer-budget.mjs, canonical-producer-epoch-budget.mjs and canonical-producer-stop-readback.mjs assert the real cost below each one): the worst re-entry (its single stop write fails and its one
+ // readback runs, the reduced table) measured 18 calls / 18 statements, the full terminal path of an entered attempt (hand-off or stop failing, both stop writes failing, readbacks) 34 / 31, a chain read 1. A Workflow `create` is a platform call (not D1): up to `CREATE_PLATFORM_CALLS` per try.
  replay:30,
  stop:30,
  read:10,
@@ -130,12 +130,15 @@ export const CHAIN_COST={
 };
 // ADR 0238 2.3 counts. `PRODUCER_STEP_RETRY_LIMIT` is the platform step retry limit of the `work` step and is configured explicitly in the generated entrypoint (build.mjs; a test
 // pins the two together): each re-entry is booked at its own ceiling although its meter is lost. `STOP_TRIES` and `READBACK_MAX` are the bounded counts of the stop-with-readback
-// table (2.4): a stop is at most STOP_TRIES fenced writes (the first and one retry at the read revision) and the whole stop path performs at most READBACK_MAX chain reads (one after
-// each write and the bounded re-reads of an unreadable answer, which never write).
+// table (2.4): a stop is at most STOP_TRIES fenced writes (the first and one retry at the read revision) and the table performs at most READBACK_MAX EXPLICIT chain reads (a verifying read before the first write of a failure path, one after
+// each write and the bounded re-reads of an unreadable answer, which never write); the reads that `stopChain` itself makes around its commit belong to `CHAIN_COST.stop`, not to this count.
 export const PRODUCER_STEP_RETRY_LIMIT=5;
 export const REPLAY_MAX=PRODUCER_STEP_RETRY_LIMIT;
 export const STOP_TRIES=2;
 export const READBACK_MAX=4;
+// The REDUCED table of an execution that did not write its own entry marker (a re-entry, or a failure before the entry): one stop write and one explicit readback.
+export const REPLAY_TRIES=1;
+export const REPLAY_READS=1;
 export const CREATE_TRIES=CHAIN_CREATE_ATTEMPTS;
 // R_end = entry + REPLAY_MAX x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
 export function endReserve(){

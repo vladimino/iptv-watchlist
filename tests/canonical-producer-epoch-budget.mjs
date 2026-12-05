@@ -119,6 +119,14 @@ function commitThenDie(world,pattern){
   const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
  return state;
 }
+// A write that fails EVERY time before it runs (failBatch is one-shot): a persistent transport failure of the matching batch.
+function failAlways(world,test){
+ const inner=world.env.DB,state={hits:0,on:true};
+ world.env.DB=new Proxy(inner,{get(d,p){
+  if(p==='batch')return async list=>{if(state.on&&list.some(item=>test(item?.text||''))){state.hits++;throw new Error('Network connection lost.');}return d.batch(list);};
+  const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
+ return state;
+}
 const revive=(world,steps)=>{world.dead=false;steps.cache.delete('work');};
 const dieOn=(world,pattern)=>{world.dieOn=list=>list.some(item=>pattern.test(item?.text||''));};
 const MARKER=/SET lease_expires_at/,STOPPED=/SET owner_state='stopped'/;
@@ -228,6 +236,62 @@ const R=Fence.CHAIN_END_RESERVE;
  const total=diff(spendOf(world),start);
  assert.ok(total.calls<=cap&&total.statements<=cap,'the epoch, all attempts together: '+JSON.stringify(total)+' within '+cap);
  assert.equal(world.created.length,0);
+}
+
+{
+ // 3f. the WORST re-entry: its single stop write fails and its one readback is the whole table (REPLAY_TRIES, REPLAY_READS). Every re-entry stays under its booked ceiling for calls and
+ // statements although the table of an entered attempt is larger; the epoch of REPLAY_MAX such re-entries stays inside the cap and the chain stays active for the takeover.
+ const world=producerWorld();const launched=await launch(world);
+ const steps=cachedSteps();
+ const start=spendOf(world);
+ commitThenDie(world,MARKER);
+ assert.equal((await execute(world,launched.epoch,{steps})).result.state,'dormant');
+ revive(world,steps);
+ const stopFails=failAlways(world,text=>STOPPED.test(text));
+ for(let i=0;i<Fence.REPLAY_MAX;i++){
+  const out=await execute(world,launched.epoch,{steps});
+  assert.deepEqual(out.result,{state:'dormant',code:'producer_stop_unverified'},'re-entry '+i+' '+JSON.stringify(out.result));
+  assert.ok(out.spent.calls<=C.replay&&out.spent.statements<=C.replay,'worst re-entry '+i+' '+JSON.stringify(out.spent)+' under '+C.replay);
+  steps.cache.delete('work');
+ }
+  void stopFails;
+ const total=diff(spendOf(world),start);
+ assert.ok(total.calls<=cap&&total.statements<=cap,'all re-entries together '+JSON.stringify(total)+' within '+cap);
+ assert.equal(one(world.file,'SELECT owner_state FROM canonical_producer_chain'),'active');
+}
+{
+ // 3g. the ORIGINAL attempt runs to the admission edge; its hand-off fails, the failure path verifies the chain and the full table runs with both stop writes failing. The whole terminal path
+ // (hand-off attempt, verifying read, two stops, their readbacks) stays inside what is booked for it, and the attempt inside cap - (R_end - booked), for calls and statements.
+ const booked=Fence.STOP_TRIES*C.stop+Fence.READBACK_MAX*C.read;
+ const world=producerWorld();const launched=await launch(world);
+ failAlways(world,text=>/handoff_count=handoff_count\+1/.test(text)||STOPPED.test(text));
+ const start=spendOf(world);
+ const run=await execute(world,launched.epoch);
+ assert.deepEqual(run.result,{state:'dormant',code:'producer_stop_unverified'},JSON.stringify(run.result));
+ const end=endPathOf(run,'failed hand-off then the full table');
+ assert.ok(end.calls<=booked&&end.statements<=booked,'the terminal path '+JSON.stringify(end)+' within the booked '+booked);
+ const original=diff(spendOf(world),start);
+ assert.ok(original.calls<=cap-(R.calls-booked)&&original.statements<=cap-(R.statements-booked),'near-cap attempt '+JSON.stringify(original)+' under cap - (R_end - booked)');
+}
+{
+ // 3h. the same terminal path when the readbacks are unreadable after the first failed stop: no second write, the explicit reads are bounded and the spend stays inside the booking
+ const booked=Fence.STOP_TRIES*C.stop+Fence.READBACK_MAX*C.read;
+ const world=producerWorld();const launched=await launch(world);
+ let unreadable=false;
+ const inner=world.env.DB;
+ world.env.DB=new Proxy(inner,{get(d,p){
+  if(p==='prepare')return text=>{
+   const wrap=stmt=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);if(typeof v!=='function')return v;if(prop==='bind')return(...args)=>wrap(v.apply(t,args));if(['first','all','raw'].includes(prop)&&unreadable&&/^SELECT[^;]*FROM canonical_producer_chain/.test(text))return async()=>{throw new Error('read unavailable');};return v.bind(t);}});
+   return wrap(d.prepare(text));
+  };
+  if(p==='batch')return async list=>{if(list.some(item=>STOPPED.test(item?.text||''))){unreadable=true;throw new Error('Network connection lost.');}return d.batch(list);};
+  const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
+ const start=spendOf(world);
+ const run=await execute(world,launched.epoch,{limitCalls:1000});
+ assert.deepEqual(run.result,{state:'dormant',code:'producer_stop_unverified'},JSON.stringify(run.result));
+ const end=endPathOf(run,'unreadable readbacks');
+ assert.ok(end.calls<=booked&&end.statements<=booked,'unreadable terminal path '+JSON.stringify(end)+' within the booked '+booked);
+ void start;
 }
 
 // 4. The chain still completes at the default and at a narrow limit with the larger reserve (the feasibility floor is unchanged in kind): no spurious budget infeasibility.

@@ -75,7 +75,8 @@ for(const memory of ['fresh','same']){
  }else{
   // The runtime replays the step once in the same execution (same closure, same meter).
   let retried=false;
-  const retrying={cache:steps.cache,do:async(name,fn)=>{const value=await steps.do(name,fn);if(name!=='work'||retried||value?.state!=='dormant')return value;retried=true;steps.cache.delete('work');world.dead=false;return steps.do(name,fn);}};
+  // Explicit aborted-step model: the first run of the callback is UNACKNOWLEDGED (the platform lost the instance, its result is discarded), then the runtime retries the callback in the same execution.
+  const retrying={cache:steps.cache,do:async(name,fn)=>{if(name!=='work'||retried)return steps.do(name,fn);retried=true;await fn();world.dead=false;return steps.do(name,fn);}};
   first=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},retrying,{hold:false});
   assert.equal(retried,true);
   assert.deepEqual(first,{state:'stopped',code:'producer_work_replayed'});
