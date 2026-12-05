@@ -301,33 +301,44 @@ await schemaFacts(database());
  const extra=scanSource('src/unrelated-stream.js',['export async function unrelatedWriter(env){','  statements.push([fenced.BUMP,[1]]);','}',''].join('\n'));
  assert.deepEqual(extra.bumpSites.map(item=>[item.function,item.receiptScoped]),[['unrelatedWriter',false]]);
 
- // C2. Perturbed migration chains. Each case is an independently delivered change to the real chain; the schema facts and the real writer through the real receipt must still pass:
- //   - an unrelated additive table and index;
- //   - an unrelated ADDITIVE COLUMN on an existing table the facts read (`canonical_revision`, `canonical_write_receipt`);
- //   - the `attempt_gen` capability ADDED to `projection_run` (what the independent ADR 0233 episode migration does), with no dependency on AIR-738 or on that migration file.
- const cases=[
-  ['unrelated table and index',"CREATE TABLE d0_unrelated_stream (id TEXT PRIMARY KEY, note TEXT) STRICT;\nCREATE INDEX d0_unrelated_stream_note ON d0_unrelated_stream (note);",false],
-  ['unrelated column on canonical_revision and canonical_write_receipt',"ALTER TABLE canonical_revision ADD COLUMN d0_unrelated TEXT;\nALTER TABLE canonical_write_receipt ADD COLUMN d0_unrelated TEXT;",false],
-  ['attempt_gen capability added to projection_run',"ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER;",true],
- ];
+ // C2. Perturbed migration chains. Each case is an independently delivered change to the real chain; the schema facts and the real writer through the real receipt must still pass whether or not the
+ // chain ALREADY contains the `attempt_gen` capability (the independent ADR 0233 / AIR-738 episode migration may add it at any time). The baseline capability is DERIVED from the actual chain, never assumed.
  const original=template;
- let present=0,absent=0;
- for(const [name,extra,expectCapability] of cases){
-  const perturbedTemplate=path.join(root,'template-perturbed-'+(n++)+'.sqlite');
-  assert.equal(sqlite(perturbedTemplate,chainSql+'\n'+extra+'\n').status,0,name);
-  template=perturbedTemplate;
-  try{
-   const capability=await schemaFacts(database());
-   assert.equal(capability,expectCapability,name);
-   capability?present++:absent++;
-   const file=database();
-   const input=FACTS('film:tmdb:9'+n);
-   assert.equal((await applyFilmFacts(envOf(file),{origin:'epg',event:'drift-'+n,input,now:AT})).state,'applied',name);
-   assert.equal(revision(file,input.id),1,name);
-  }finally{template=original;}
+ const baselineCapability=attemptGenCapability(original);
+ const unrelated=[
+  ['unrelated table and index',"CREATE TABLE d0_unrelated_stream (id TEXT PRIMARY KEY, note TEXT) STRICT;\nCREATE INDEX d0_unrelated_stream_note ON d0_unrelated_stream (note);"],
+  ['unrelated column on canonical_revision and canonical_write_receipt',"ALTER TABLE canonical_revision ADD COLUMN d0_unrelated TEXT;\nALTER TABLE canonical_write_receipt ADD COLUMN d0_unrelated TEXT;"],
+ ];
+ // Two bases: the actual chain (capability present or absent, whichever it is today) and the chain with the capability ENSURED (appended only when the column is not already there).
+ const bases=[
+  ['actual chain','',baselineCapability],
+  ['chain with attempt_gen ensured',baselineCapability?'':'ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER;',true],
+ ];
+ const seen=new Set();
+ for(const [baseName,baseSql,expectCapability] of bases){
+  for(const [name,extra] of [['no further change',''],...unrelated]){
+   const label=baseName+' + '+name;
+   const perturbedTemplate=path.join(root,'template-perturbed-'+(n++)+'.sqlite');
+   assert.equal(sqlite(perturbedTemplate,chainSql+'\n'+baseSql+'\n'+extra+'\n').status,0,label);
+   template=perturbedTemplate;
+   try{
+    const capability=await schemaFacts(database());
+    assert.equal(capability,expectCapability,label);
+    seen.add(capability);
+    const file=database();
+    const input=FACTS('film:tmdb:9'+n);
+    assert.equal((await applyFilmFacts(envOf(file),{origin:'epg',event:'drift-'+n,input,now:AT})).state,'applied',label);
+    assert.equal(revision(file,input.id),1,label);
+   }finally{template=original;}
+  }
  }
- // Both schema cases were exercised (capability absent and present); nothing here asserts the state of the CURRENT chain.
- assert.deepEqual([absent,present],[2,1]);
+ assert.equal(seen.has(true),true,'the present-capability schema was exercised');
+ // Detection itself, on minimal fixtures that do not depend on the current chain: the capability is read from the actual `projection_run` schema.
+ for(const [columnsSql,expected] of [['id TEXT',false],['id TEXT, attempt_gen INTEGER',true]]){
+  const file=path.join(root,'capability-'+(n++)+'.sqlite');
+  assert.equal(sqlite(file,'CREATE TABLE projection_run ('+columnsSql+');').status,0);
+  assert.equal(attemptGenCapability(file),expected,columnsSql);
+ }
 }
 
 void requestIdOf;
