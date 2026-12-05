@@ -20,9 +20,29 @@ The dormant repositories are `src/canonical-person-store.js`. The Worker does no
 ## Prerequisites (checked immediately before the GO is used, not remembered)
 
 1. `schema_contract` holds exactly one row with `version` 57, and `0057` is applied. The Film/Person authority marker, the Catalog Enrichment state and every earlier migration of the pending chain are read live.
-2. The GO names the live Git blob and SHA-256 of the file on `main` (`sha256sum migrations/0058_canonical_person.sql` from the merged commit), the production account and the D1 `iptv` database identity, and the execution path. The path is the one used for the earlier single-file applies (one D1 batch of the statements of the unchanged file, `retries:0`, read back before any further step).
+2. The GO names the live Git blob and SHA-256 of the file on `main` (`sha256sum migrations/0058_canonical_person.sql` from the merged commit), the production account and the D1 `iptv` database identity, and the execution path. The path is the delivered operator `scripts/canonical-person-0058-production.mjs` (AIR-760; the `--window v56` operator stops at `--through 57` and cannot apply 0058): one D1 batch of the 66 statements of the unchanged file, `retries:0`, read back before any further step.
 3. A short, quiet window: no other migration, import, cutover or producer chain in flight; no held Film/Person marker. The apply writes three rows and creates empty tables, so no long window is needed.
 4. A before-state read-only capture in the same window: the `schema_contract` row, the Film/Person marker (mode, cutover, generation), the counts of the four legacy Person tables and the feature flags.
+
+## Operator (AIR-760, dormant until the owner's GO)
+
+`scripts/canonical-person-0058-production.mjs` is modeled on the 0036 and 0038 operators and pins the file twice, independently of the caller's pin: SHA-256 `aa56aec3924ac019f589f2883582398f431877a85346198f2498e6407cf5b633` and Git blob `6070502ffbeb57dc1123a835bfbe4b2fa99bb0b5`. A different byte is `migration_not_approved` and nothing is sent. Credentials come from the [credential conventions](../../.claude/skills/iptv-credentials/SKILL.md) (`D1_BACKFILL_*`, behind `NODE_USE_ENV_PROXY=1`).
+
+```bash
+node scripts/canonical-person-0058-production.mjs --target iptv --status
+```
+
+`--status` is strictly read-only and prints the pinned digest, the statement count (66), the object counts by exact name, the Film/Person marker, the four legacy Person counts and the decision. After the owner's separate GO and a fresh status that says `apply`:
+
+```bash
+node scripts/canonical-person-0058-production.mjs --target iptv --apply --confirm apply --migration-sha256 <full SHA-256 from status>
+```
+
+- **Decision** is `apply` only for a complete version 57 with `event_publication` present, no Person object, no Person authority or fence row, a Film/Person marker whose `cutover` is `open` and readable legacy counts. Version 58 with every object is `already_applied`, any other mix is `partial_schema`; none of them sends a statement.
+- **The splitter** is the CASE-aware one of `scripts/published-epg-production.mjs` (66 statements: guard, ten tables, nine indexes, 43 triggers, marker, fence, version update). The `scripts/metadata-cache-production.mjs` splitter cuts a trigger body at its inner `;` and is not used; the operator refuses a file whose statement kinds and counts differ.
+- **Readback** (independent, after the batch): version 58; 10/9/43 objects by exact name; marker `legacy/off/0`; fence row 1; zero rows in the eight data tables; legacy counts and the Film/Person marker equal to the operator's own read immediately before the batch; `PRAGMA foreign_key_check` empty. Any difference is `write_uncertain` with the problem names, never a retry. A proven statement rejection with the state read back as unchanged v57 is `statement_failed`.
+- **Time Travel** bookmarks are read before and best-effort after. Restore is not part of this operator and needs its own owner GO.
+- Offline proof: `tests/canonical-person-0058-production.mjs` (sqlite stand-in over the real chain; no production access).
 
 ## Readback and validation (read-only; all must hold, recorded in a dated evidence page)
 

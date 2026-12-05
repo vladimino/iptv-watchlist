@@ -730,7 +730,7 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 - **`person_redirect`** (a retired Person id resolves to its target, like `film_redirect`), **`person_merge`** (the append-only ledger: kind `merge` or `split`, basis, evidence digest, parent chain; the only update is the one-way write of `reverted_by`) and **`person_merge_member`** (immutable membership change per record).
 - Every shadow table accepts a write only while the Film/Person marker is `d1`/`open`. No Worker code reads or writes these tables: the dormant repositories are `src/canonical-person-store.js`. A minted canonical Person row stores its own id in the legacy `person.role_id`, which stays `UNIQUE NOT NULL` and stops being authority.
 
-Offline proof: `tests/migration-0058-canonical-person.mjs` (refusals, the legacy-duplicate apply, repeated trusted ids, competing owners after enforcement, an unresolved same-key conflict that cannot be re-claimed, lossless credits, foreign keys, query plans, atomicity, replay and the writer race).
+Offline proof: `tests/migration-0058-canonical-person.mjs` (refusals, the legacy-duplicate apply, repeated trusted ids, competing owners after enforcement, an unresolved same-key conflict that cannot be re-claimed, lossless credits, foreign keys, query plans, atomicity, replay and the writer race). The dormant apply operator is `scripts/canonical-person-0058-production.mjs` ([runbook](../../runbooks/canonical-person-0058-apply.md#operator-air-760-dormant-until-the-owners-go), offline proof `tests/canonical-person-0058-production.mjs`); it applies nothing until the owner's GO.
 
 ## Ratings projection fact-key index (schema v55, applied 28 Nov 2026)
 
