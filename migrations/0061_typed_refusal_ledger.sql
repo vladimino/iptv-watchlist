@@ -7,7 +7,7 @@
 --     what upstream answered for an id, not a claim that anything exists and not a second id. The table CHECK `(relation = 'exists') = (object_kind IS NULL)` becomes
 --     `(relation IN ('exists', 'lookup_answer')) = (object_kind IS NULL)`.
 --  2. Two nullable columns, `answer_class` and `rule_version`. The answer digest is `source_root` (64 hex), the observation time `observed_at`, the coverage epoch `source_scope`.
---     `scope_evidence_key` and `supersedes_key` keep their meaning (a scoped withdrawal; a same-`source_scope` supersession).
+--     `scope_evidence_key` and `supersedes_key` keep their meaning (a scoped withdrawal; a same-`source_scope`, same-`rule_version` supersession of an answer, never of a withdrawal).
 --  3. The closed vocabulary, exactly: relation `lookup_answer`; method `upstream_lookup` (only for that relation); answer class `refused` only (an explicit, documented policy refusal;
 --     a timeout, 429, 403, challenge, 5xx, transport, import-pending or unclassified answer is NOT a row, ADR 0241 decision 4). An ANSWER row is `restricts`, live (never
 --     reconstructed), by one of the six admission-source routes, with a rule version, a digest, an observation time and a coverage epoch. Its only other row kind is a scoped
@@ -252,16 +252,21 @@ BEGIN
  SELECT RAISE(ABORT, 'film_identity_evidence_scope');
 END;
 
+-- Narrowed in 0061 for the new relation only: a `lookup_answer` supersedes only a refusal ANSWER (restricts, refused) of the SAME rule version, besides the unchanged proposition, route and
+-- source_scope. A different rule version (or epoch) is an independent observation, never a replacement, and an answer never supersedes a withdrawal. Every other relation is unchanged.
 CREATE TRIGGER film_identity_evidence_supersedes_target
 BEFORE INSERT ON film_identity_evidence
 FOR EACH ROW
-WHEN NEW.supersedes_key IS NOT NULL AND NOT EXISTS (
+WHEN NEW.supersedes_key IS NOT NULL AND (NOT EXISTS (
  SELECT 1 FROM film_identity_evidence AS p
  WHERE p.evidence_key = NEW.supersedes_key
  AND p.subject_kind = NEW.subject_kind AND p.subject_value = NEW.subject_value AND p.relation = NEW.relation
  AND p.object_kind IS NEW.object_kind AND p.object_value IS NEW.object_value
  AND p.route = NEW.route AND p.source_scope IS NEW.source_scope
-)
+) OR (NEW.relation = 'lookup_answer' AND NOT EXISTS (
+ SELECT 1 FROM film_identity_evidence AS p
+ WHERE p.evidence_key = NEW.supersedes_key AND p.polarity = 'restricts' AND p.answer_class = 'refused' AND p.rule_version IS NEW.rule_version
+)))
 BEGIN
  SELECT RAISE(ABORT, 'film_identity_evidence_supersedes');
 END;

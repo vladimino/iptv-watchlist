@@ -120,9 +120,9 @@ const oldMap=byName(objectsOld),newMap=byName(objectsNew);
 assert.deepEqual(Object.keys(oldMap).filter(name=>!(name in newMap)),[],'no object removed');
 assert.deepEqual(Object.keys(newMap).filter(name=>!(name in oldMap)),['trigger:film_identity_evidence_lookup_open'],'exactly one object added');
 const changed=Object.keys(oldMap).filter(name=>oldMap[name].sql!==newMap[name].sql||oldMap[name].tbl_name!==newMap[name].tbl_name).sort();
-assert.deepEqual(changed,['table:film_identity_evidence','trigger:film_identity_evidence_film_bound','trigger:film_identity_evidence_insert_shape','trigger:film_identity_evidence_scope_target'],'only the ledger table and the three widened triggers changed');
+assert.deepEqual(changed,['table:film_identity_evidence','trigger:film_identity_evidence_film_bound','trigger:film_identity_evidence_insert_shape','trigger:film_identity_evidence_scope_target','trigger:film_identity_evidence_supersedes_target'],'only the ledger table and the four widened triggers changed');
 for(const name of ['discovery_decision_history_commit_fence','film_external_id_bridge_claim_commit_fence','discovery_transfer_open_commit_fence','identity_evidence_commit_witness_no_update','identity_evidence_commit_guard_no_insert',
- 'film_identity_evidence_insert_open','film_identity_evidence_insert_conflict','film_identity_evidence_no_update','film_identity_evidence_no_delete','film_identity_evidence_source_order','film_identity_evidence_supersedes_target','film_identity_evidence_scope_arrival']){
+ 'film_identity_evidence_insert_open','film_identity_evidence_insert_conflict','film_identity_evidence_no_update','film_identity_evidence_no_delete','film_identity_evidence_source_order','film_identity_evidence_scope_arrival']){
  assert.equal(newMap['trigger:'+name].sql,oldMap['trigger:'+name].sql,name+' definition is byte-identical');
 }
 for(const name of ['film_identity_evidence_subject','film_identity_evidence_object','film_identity_evidence_scope','film_identity_evidence_superseded_once','film_identity_evidence_scope_ref'])assert.equal(newMap['index:'+name].sql,oldMap['index:'+name].sql,name+' index is identical');
@@ -243,6 +243,16 @@ for(const route of ['epg_programme','discovery_scan','letterboxd_export_import',
  assert.equal(attempt(file,insertAnswer({evidence_key:K(63),source_scope:'epoch:2'})),'ok','another coverage epoch is an independent observation');
  assert.equal(attempt(file,insertAnswer({evidence_key:K(64),source_root:'c'.repeat(64),supersedes_key:K(60)})),'ok','same-scope supersession');
  assert.equal(attempt(file,insertAnswer({evidence_key:K(65),source_root:'d'.repeat(64),supersedes_key:K(60)})),'film_identity_evidence_superseded_once','a row is superseded once');
+ // Rule versions (AIR-830 review P1): another version is an independent answer, never a replacement, and an answer never supersedes a withdrawal.
+ assert.equal(attempt(file,insertAnswer({evidence_key:K(110),rule_version:'refusal-rule-2',source_root:'1'.repeat(64)})),'ok','an answer of another rule version, same scope, is accepted as independent evidence (no supersedes)');
+ assert.equal(attempt(file,insertAnswer({evidence_key:K(111),rule_version:'refusal-rule-2',source_root:'2'.repeat(64),supersedes_key:K(60)})),'film_identity_evidence_supersedes','a supersession never crosses a rule version');
+ assert.equal(attempt(file,insertAnswer({evidence_key:K(112),rule_version:'refusal-rule-1',source_root:'3'.repeat(64),supersedes_key:K(110)})),'film_identity_evidence_supersedes','a supersession never crosses a rule version (the other direction)');
+ assert.equal(attempt(file,insertAnswer({evidence_key:K(113),rule_version:'refusal-rule-2',source_root:'4'.repeat(64),supersedes_key:K(110)})),'ok','a same-rule replacement is accepted');
+ const wd=(key,scope,over={})=>insertAnswer({evidence_key:key,polarity:'refutes',method:'page_check',answer_class:null,rule_version:null,source_root:'5'.repeat(64),source_scope:'epoch:1',observed_at:NOW,scope_evidence_key:scope,route:'watchlist_admission',...over});
+ assert.equal(attempt(file,wd(K(114),K(60))),'ok','a withdrawal carrying the epoch of the answer');
+ assert.equal(attempt(file,insertAnswer({evidence_key:K(115),source_root:'6'.repeat(64),supersedes_key:K(114)})),'film_identity_evidence_supersedes','an answer never supersedes a withdrawal (same proposition, route and epoch)');
+ assert.equal(attempt(file,wd(K(116),K(114),{source_root:'7'.repeat(64)})),'ok','withdrawal of a withdrawal (restoration) is still accepted');
+ assert.equal(attempt(file,wd(K(117),K(116),{source_root:'8'.repeat(64),supersedes_key:K(114)})),'film_identity_evidence_supersedes','a withdrawal row cannot supersede at all');
  assert.equal(attempt(file,insertAnswer({evidence_key:K(66),source_scope:'epoch:9',source_root:'e'.repeat(64),supersedes_key:K(63)})),'film_identity_evidence_supersedes','a supersession never crosses a coverage epoch');
  const withdraw=(key,scope,over={})=>insertAnswer({evidence_key:key,polarity:'refutes',method:'page_check',answer_class:null,rule_version:null,source_root:null,source_scope:null,observed_at:null,scope_evidence_key:scope,route:'watchlist_admission',...over});
  assert.equal(attempt(file,withdraw(K(67),K(63),{observed_at:NOW,source_root:'f'.repeat(64)})),'ok','a verified page check withdraws one refusal');
