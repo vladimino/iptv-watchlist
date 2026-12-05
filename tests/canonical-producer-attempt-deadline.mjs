@@ -205,9 +205,12 @@ const touches=(log,re)=>log.filter(sqlText=>re.test(sqlText)).length;
 {
  const {readFileSync}=await import('node:fs');
  const build=readFileSync(new URL('../build.mjs',import.meta.url),'utf8');
- const m=build.match(/name === \\'work\\' \? step\.do\(name, \{ timeout: (\d+) \}, fn\)/);
- assert.ok(m,'the work step carries an explicit timeout in the generated entrypoint');
- assert.equal(Number(m[1]),PRODUCER_STEP_TIMEOUT_MS);
+ const m=build.match(/name === \\'work\\' \? step\.do\(name, \{ retries: \{ limit: (\d+), delay: \\'10 seconds\\', backoff: \\'exponential\\' \}, timeout: (\d+) \}, fn\)/);
+ assert.ok(m,'the work step carries an explicit retry limit and timeout in the generated entrypoint');
+ assert.equal(Number(m[2]),PRODUCER_STEP_TIMEOUT_MS);
+ const {PRODUCER_STEP_RETRY_LIMIT,REPLAY_MAX}=await import('../src/canonical-producer-fence.js');
+ assert.equal(Number(m[1]),PRODUCER_STEP_RETRY_LIMIT,'the configured retry limit is the replay count the end reserve books');
+ assert.equal(REPLAY_MAX,PRODUCER_STEP_RETRY_LIMIT);
  assert.ok(PRODUCER_ATTEMPT_PHASE_FLOOR_MS<PRODUCER_STEP_TIMEOUT_MS);
 }
 console.log('canonical-producer-attempt-deadline: the absolute attempt deadline gates snapshot, plan, receipt pages, units, completion and the second pass; typed yields keep the acknowledged prefix passed');
