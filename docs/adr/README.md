@@ -4,7 +4,9 @@ ADRs document durable accepted choices, not live feature flags, operational perm
 
 ## Proposed records
 
-No proposed records.
+| ADR | Status | Decision and evidence |
+| --- | --- | --- |
+| [0241 — One Film admission commits a Film only with verified identity, typed external-id state and evidence, and every Film-creating path goes through it](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) | **Proposed** (AIR-775; no owner decision recorded; Approval source: not documented). One admission commit writes the Film, its verified claims, typed absence evidence and receipt in one fenced batch, reusing the existing coordinator; the Producer `film_facts` Film-creating branch and the trusted-claim effect of the inferred import retire; INV-2 of ADR 0237 is unchanged. Proposed amendments to ADR 0166, 0184, 0207, 0213, 0215, 0217, 0104 and 0105 take effect only on acceptance. The authoritative negative response of the reverse TMDB to Letterboxd route is an explicit unverified pre-activation condition of one gate. Docs only; authorizes no migration, flag, Task, upstream call or cutover. |
 
 ## Accepted records
 
