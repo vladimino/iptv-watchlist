@@ -309,12 +309,12 @@ const run=(file,sql)=>sqlite(file,sql);
  assert.equal(e3.DB.calls.batches,0,'a read issues no batch');
 }
 
-// 7. Static: inactive. Not imported by any source file, not bundled, no route names it; the existing readers are unchanged.
+// 7. Static: inactive. Not imported by any source file except the dark Film search reader (AIR-809), not bundled, no route names it; the existing readers are unchanged.
 {
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('canonical-read-model'))importers.push(full);}};
  walk('src');
- assert.deepEqual(importers,[],'no source file imports or names the read model');
+ assert.deepEqual(importers,['src/film-search-reader.js'],'only the dark, unrouted Film search reader (AIR-809) imports the read model, for its default shared display-title resolver');
  for(const file of ['build.mjs','package.json','wrangler.jsonc','wrangler.toml'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-read-model'),file+' does not bundle it');
  const module=fs.readFileSync('src/canonical-read-model.js','utf8');
  assert.ok(!/\b(INSERT|UPDATE|DELETE)\b\s+(INTO|FROM)?\s*\w/.test(module.replace(/\/\/.*$/gm,'')),'the read model contains no write statement');
