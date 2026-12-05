@@ -80,6 +80,21 @@ const LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood',
     assert.equal(mixed.humanOf[TA], mixed.humanOf['person:actor/a'], 'the unique compatible target joins');
     assert.notEqual(mixed.humanOf[TA], mixed.humanOf['person:tmdb_actor/191']);
   }
+  // Third review: three or more competing targets of one native key are all refused, whatever their number, names or order (no parity or lexical survivor).
+  {
+    const run = slugs => canonicalPersons({persons: [TA, ...slugs.map(slug => 'person:actor/' + slug)].map(id => P(id)), externalIds: slugs.map(slug => ev('person:actor/' + slug, 'tmdb_person', '190', {obtained: 'bridge'}))});
+    for (const slugs of [['a', 'b', 'c'], ['c', 'b', 'a'], ['m', 'z', 'a'], ['a', 'b', 'c', 'd'], ['d', 'c', 'b', 'a', 'e']]) {
+      const model = run(slugs);
+      assert.equal(model.humans.length, slugs.length + 1, 'every competing target stays alone: ' + slugs.join());
+      assert.equal(model.candidates.filter(item => item.reason === 'conflicting_keys').length, slugs.length);
+      for (const slug of slugs) assert.notEqual(model.humanOf['person:actor/' + slug], model.humanOf[TA]);
+    }
+    // overlapping conflicts: a and b compete for 190 while c is the only candidate of another native key and joins
+    const overlap = canonicalPersons({persons: [TA, 'person:tmdb_actor/191', 'person:actor/a', 'person:actor/b', 'person:actor/c'].map(id => P(id)), externalIds: [ev('person:actor/a', 'tmdb_person', '190', {obtained: 'bridge'}), ev('person:actor/b', 'tmdb_person', '190', {obtained: 'bridge'}), ev('person:actor/c', 'tmdb_person', '191', {obtained: 'bridge'})]});
+    assert.equal(overlap.humanOf['person:actor/c'], overlap.humanOf['person:tmdb_actor/191']);
+    assert.notEqual(overlap.humanOf['person:actor/a'], overlap.humanOf[TA]);
+    assert.notEqual(overlap.humanOf['person:actor/b'], overlap.humanOf[TA]);
+  }
   // Second review, residual P1 #2/#3: the SAME compatibility and ambiguity rules over the whole candidate set, never a sort order.
   {
     const A = TA, B = 'person:tmdb_actor/191', L = 'person:actor/b', R = 'person:role/credit-x';
@@ -666,6 +681,14 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(await code(merge(rival, [L2, T191b], {basis: 'external_bridge'})), 'person_merge_unproven');
   assert.equal(await code(merge(rival, [L2, TA, T191b], {basis: 'external_bridge'})), 'person_merge_unproven', 'two native identities are never one human');
   assert.equal(count(rival, 'person_merge'), 0);
+  // third review: three plausible targets (Letterboxd slugs), merging the native record with any one of them is refused
+  const triple = world();
+  const SLUGS = ['person:actor/a', 'person:actor/b', 'person:actor/c'];
+  exec(triple, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${SLUGS.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  await bareWrite(triple, TA);
+  for (const slug of SLUGS) await bareWrite(triple, slug, {externalIds: bridgeKeys('190')});
+  for (const other of SLUGS) assert.equal(await code(merge(triple, [TA, other], {basis: 'external_bridge'})), 'person_merge_unproven', 'one of three competing targets is never selected');
+  assert.equal(count(triple, 'person_merge'), 0);
   // the positive writer case: B (native 191) carries a wrong 190 and an independent LB record asserts 191: 191 + LB merge although A (190) is an outside bare holder
   const positive = world();
   await bareWrite(positive, TA); await bareWrite(positive, T191b, {externalIds: bridgeKeys('190')}); await bareWrite(positive, L2, {externalIds: bridgeKeys('191')});

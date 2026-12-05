@@ -410,15 +410,19 @@ export function canonicalPersons({persons = [], credits = [], films = [], decisi
       const verdict = compatible([edge]);
       if (!verdict.ok) edge.state = verdict.owner ? 'owner_different' : 'conflicting_keys';
     }
-    for (let i = 0; i < edges.length; i += 1) for (let j = i + 1; j < edges.length; j += 1) {
-      const left = edges[i], right = edges[j];
-      if (left.state || right.state) continue;
+    // Competition is judged on an IMMUTABLE snapshot of the individually eligible edges: every conflicting pair is collected first and the refusals are applied together afterwards, so the number of rivals,
+    // their order or their names never lets one of them survive by being compared later.
+    const eligible = edges.filter(edge => !edge.state);
+    const competing = new Map();
+    for (let i = 0; i < eligible.length; i += 1) for (let j = i + 1; j < eligible.length; j += 1) {
+      const left = eligible[i], right = eligible[j];
       if (!left.roots.some(root => right.roots.includes(root))) continue;
       const verdict = compatible([left, right]);
       if (verdict.ok) continue;
       const reason = verdict.owner ? 'owner_different' : 'conflicting_keys';
-      for (const edge of [left, right]) if (!edge.state) edge.state = reason;
+      for (const edge of [left, right]) if (!competing.has(edge) || reason === 'owner_different') competing.set(edge, reason);
     }
+    for (const [edge, reason] of competing) edge.state = reason;
     // The survivors form components; a component that is not compatible as a whole is refused entirely (never partly, never by order). Repeated until stable.
     for (let changed = true; changed;) {
       changed = false;
