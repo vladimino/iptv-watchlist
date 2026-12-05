@@ -24,7 +24,7 @@
 
 ## Decision
 
-This record fixes one Predictions domain contract (accepted design; the runtime is unchanged until its cards deliver it). The current and target diagrams are in the [prediction pipeline page](../architecture/prediction-pipeline.md#proposed-d1-native-target-adr-0245-proposed-not-delivered). It is a design. Nothing here is delivered, deployed, applied or activated, and it grants no production operation (see Recovery and migration boundary).
+This record fixes one Predictions domain contract (accepted design; the runtime is unchanged until its cards deliver it). The current and target diagrams are in the [prediction pipeline page](../architecture/prediction-pipeline.md#accepted-d1-native-target-adr-0245-accepted-not-delivered). It is a design. Nothing here is delivered, deployed, applied or activated, and it grants no production operation (see Recovery and migration boundary).
 
 ### 1. Ownership and typed states
 
