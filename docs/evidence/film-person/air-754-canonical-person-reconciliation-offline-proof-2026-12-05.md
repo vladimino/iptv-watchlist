@@ -4,7 +4,7 @@ Dated record of card S3 ([AIR-754](https://trello.com/c/iDNPq83Z)) of [ADR 0236]
 
 ## What was proven, and how
 
-Method: a scratch sqlite database with the unapplied `0058` schema and the **real** dormant writers `mergePersons`, `splitPerson` and `rejectKeyRow`; a plan from `src/domain/canonical-person-reconciliation.js` that calls the one `canonicalPersons`; units executed through the writers; the result checked by `validateReconciliation` and by read-only SQL. Part 1 of the test is pure (the plan on persisted shapes); part 2 is the writer run.
+Method: a scratch sqlite database with a scratch copy of the `0058` schema (the proof never touched production) and the **real** dormant writers `mergePersons`, `splitPerson` and `rejectKeyRow`; a plan from `src/domain/canonical-person-reconciliation.js` that calls the one `canonicalPersons`; units executed through the writers; the result checked by `validateReconciliation` and by read-only SQL. Part 1 of the test is pure (the plan on persisted shapes); part 2 is the writer run.
 
 | Scenario (realistic persisted shape) | Outcome |
 | --- | --- |
