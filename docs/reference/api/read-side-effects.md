@@ -72,6 +72,10 @@ AIR-374 P4b (slice 2) gates `GET /api/programme` and `GET /api/watchlist` by the
 
 `GET /api/programme`, `GET /api/watchlist` and `GET /api/catalog/film/<tmdbId>` may answer from the R2 compatibility mirrors after a typed temporary authoritative failure ([contract](degraded-reads.md)). That path performs R2 GETs (and one bounded `list` of `epg/generations/`) and **no write of any kind**: no R2 PUT or delete, no D1 statement, no reconcile. It is not a new writing read and adds no entry to the baseline below; `tests/mirror-fallback-routes.mjs` asserts the zero writes and `tests/mirror-read-write-fence.mjs` that no write route can reach the mirror reader.
 
+## Event record reader (ADR 0240, dormant)
+
+`src/event-record-reader.js` (AIR-782) reads the D1 Event tables with SELECT statements only: one `first-primary` session, `db.batch` of reads, no R2, no external call, no repair, no retry write. It is **not bundled and not routed**: no GET route or MCP read tool calls it, so the inventory and the baseline above are unchanged. The route that will serve it is added by the Events switch ([AIR-720](https://trello.com/c/yO6f8omz)) and must pass this audit as a read with no effect. Contract and proof: [Events reference](../domain/events.md#delivered-inert-d1-event-reader-air-782-adr-0240-decisions-3-and-6).
+
 ## Changing a read route or a writer
 
 - **A new read route, page or MCP tool:** it is found by the audit. Register a prefix in `PREFIX_ROUTES` (one GET sample per distinct read), a tool in `MCP_READ_TOOLS` or `MCP_WRITE_TOOLS`; it must have no effect.
