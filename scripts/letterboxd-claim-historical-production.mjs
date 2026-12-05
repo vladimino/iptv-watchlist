@@ -78,7 +78,7 @@ export const TABLE_COLUMNS=Object.freeze({
  film_person_cas:['id','ok'],film_person_baseline:['id','state','reference','updated_at'],film_person_authority:['id','mode','cutover','generation'],
  tmdb_retirement_decision:['seq','request_id','film_id','kind','lid','movie_id','tv_id','evidence_json','confirmation_json','origin','input_sha256','supersedes_seq','payload_json','recorded_at'],
  film_redirect:['from_id','to_film_id','at'],film_rated_admission:['film_id','tmdb','source_code','archive_sha256','title','year','receipt_key','receipt_film_key','verified_at','request_id','updated_at'],
- film:['id','contract_version','canonical_identity','original_title','updated_at'],canonical_revision:['kind','id','revision','updated_at'],ratings_view:['alias_id','fact_key','watched','actual_rating','watchlist','rating_known','updated_at'],
+ film:['id','contract_version','canonical_identity','original_title','updated_at'],canonical_revision:['kind','id','revision','updated_at','last_request_id','last_request_revision'],ratings_view:['alias_id','fact_key','watched','actual_rating','watchlist','rating_known','updated_at'],
 });
 const WORST_LIST_READ=(DEFAULT_CAPS.list+1)*Math.max(...Object.values(TABLE_COLUMNS).map(columns=>columns.reduce((sum,name)=>sum+columnBytes(name),2)));
 export const readLimits=pairs=>({statements:1000+250*pairs,rows:20000+1000*pairs,bytes:2*WORST_LIST_READ+pairs*3*(docBytes(LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES)+docBytes(FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES))});

@@ -40,6 +40,7 @@
 // is about the state of an operation (abandon instead of retry), not about deleting rows. Retention and lifecycle are an owner decision that returns later, after growth and cost are measured.
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {isMeasuredScope,settledMeasure} from './canonical-receipt-measure.js';
 
 export const RECEIPT_MIN_VERSION=19;
 export const RECEIPT_STATES=Object.freeze(['pending','applied','failed','unknown','abandoned']);
@@ -482,7 +483,8 @@ export async function recordBaseline(env,{now=()=>new Date().toISOString(),cap=B
 async function transition(env,gate,row,change,now){
  const where=[row.requestId,row.state,row.attempts];
  const statements={
-  applied:()=>[["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.revision,now,now,...where]]],
+  // ADR 0244 (node D1): `settle` writes the exact-proof `settled` measurement with the applied move, for a scoped receipt only. Without it the statement is unchanged (the columns need migration 0061, node D2).
+  applied:()=>{const measure=change.settle===true&&isMeasuredScope(row.origin,row.operation)?settledMeasure():null;return [["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=?"+(measure?','+measure.sets:'')+" "+FROM,[change.revision,now,now,...(measure?measure.values:[]),...where]]];},
   failed:()=>[["UPDATE canonical_write_receipt SET state=?,error_class=?,next_attempt_at=?,updated_at=? "+FROM,[change.state,change.errorClass,change.nextAttemptAt,now,...where]]],
   abandoned:()=>[["UPDATE canonical_write_receipt SET state='abandoned',error_class=?,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.errorClass,now,now,...where]]],
   retry:()=>[["UPDATE canonical_write_receipt SET state='pending',planned_revision=?,marker_generation=?,attempts=attempts+1,next_attempt_at=?,updated_at=? "+FROM,[change.plannedRevision,gate.generation,change.nextAttemptAt,now,...where]]],
@@ -533,9 +535,19 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
 
 // Applies one planned action to a due receipt. A `replay` first reads the CURRENT revision: unchanged since planning, the retry proceeds; moved by an unrelated writer, it proceeds only when the
 // operation's `revalidate` says so (the writer re-checked its preconditions), otherwise the receipt is abandoned for repair or as superseded. Returns {state,...} or {retry:{currentRevision}}.
-async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy}){
+async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy,settle=false}){
  const now=clock();
- if(action.action==='mark_applied'){await transition(env,gate,row,{kind:'applied',revision:action.revision},now);return {state:'applied',settled:'readback'};}
+ if(action.action==='mark_applied'){
+  // ADR 0244 decision 15 and D0 finding F1: a stale `pending` receipt of the measured scope that valid evidence would settle first moves to `unknown` through the existing `atomic_mark_missing` path, so a settle is never a
+  // move from `pending` (the transition table is not widened). Every other receipt, and every receipt without evidence, behaves exactly as before.
+  let current=row;
+  if(row.state==='pending'&&isMeasuredScope(row.origin,row.operation)){
+   await transition(env,gate,row,{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(row.attempts,policy))},now);
+   current={...row,state:'unknown'};
+  }
+  await transition(env,gate,current,{kind:'applied',revision:action.revision,settle},now);
+  return {state:'applied',settled:'readback'};
+ }
  if(action.action==='needs_review'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);return {state:'abandoned',reason:action.reason,needsReview:true};}
  if(action.action==='abandon'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);return {state:'abandoned',reason:action.reason};}
  const currentRevision=await currentRevisionOf(env,row.target);
@@ -621,7 +633,7 @@ export async function receiptedWrite(env,input,hooks){
   const observed=(await hooks.readback(env,row.target,row))??null;
   const declared=abandonOf(observed);
   const action=declared?{action:'abandon',reason:declared}:reconcilePlan({receipts:[row],observed:{[row.requestId]:observed},marker:gate,now,policy}).actions[0];
-  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy});
+  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy,settle:input.settle===true});
   if(!outcome.retry)return {ran:false,...outcome};
   attempt=row.attempts+1;currentRevision=outcome.retry.currentRevision;
  }
@@ -634,7 +646,7 @@ export async function receiptedWrite(env,input,hooks){
 // registered operation, applies the pure plan (mark applied on proof, needs review, abandon, replay with the same request id after the stale-revision check) and returns what it did. `now` is
 // passed in; there is no timer.
 // `origin` (P3-0b) restricts the pass to the receipts of ONE producer (a producer reconciles only what it created, inline, after its own run); without it the pass covers every origin.
-export async function reconcileReceipts(env,{operations,now=()=>new Date().toISOString(),limit=20,policy=RETRY_POLICY,origin=null}={}){
+export async function reconcileReceipts(env,{operations,now=()=>new Date().toISOString(),limit=20,policy=RETRY_POLICY,origin=null,settle=false}={}){
  if(origin!==null&&!IDENT.test(origin||''))throw failed('film_person_invalid');
  await assertReceiptsAvailable(env);
  const clock=typeof now==='function'?now:()=>now;
@@ -671,7 +683,7 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
   const row=byId.get(action.requestId);
   const operation=operations.get(row.operation);
   try{
-   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy});
+   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy,settle:settle===true});
    if(outcome.retry){
     const run=ctx=>operation.replay(env,row,ctx);
     const finished=await finishAttempt(env,{gate,row,attempt:row.attempts+1,run,clock,policy,atomic:operation.atomic,currentRevision:outcome.retry.currentRevision});

@@ -119,15 +119,15 @@ const receipt=(file,requestId)=>rows(file,"SELECT state,attempts,applied_revisio
 const pendingRow=(file,requestId,{operation='film_facts',id,digest,planned=0,nextAt=AT})=>assert.equal(sqlite(file,"INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('"+requestId+"','"+operation+"','epg','film','"+id+"','"+digest+"',"+planned+",2,'pending',1,'"+nextAt+"','"+AT+"','"+AT+"')").status,0);
 const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,source:'tmdb'}});
 
-// B0. The schema facts D1 starts from, as TRANSITION assertions (D1 replaces the GAP ones). They name the objects D0 depends on and do not pin the migration number, the trigger count or unrelated columns.
+// B0. The schema facts D0 depends on. AIR-725 (node D1) has REPLACED the three D1 transition assertions (GAP-W, GAP-M, GAP-G) by their post-state: the witness columns, the measurement columns and the gate now exist and are inert
+// (tests/film-enrichment-d1-measurement.mjs proves the rules). They name the objects D0 depends on and do not pin the migration number, the trigger count or unrelated columns.
 async function schemaFacts(file){
  const columns=table=>rows(file,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(row=>row.name);
- // canonical_revision: the baseline columns are required; independent additive columns are allowed. The ONE transition assertion is the D1 gap itself (no request-id witness yet); D1 replaces it.
- for(const name of ['kind','id','revision','updated_at'])assert.equal(columns('canonical_revision').includes(name),true,'canonical_revision.'+name);
- assert.equal(columns('canonical_revision').includes('last_request_id'),false,'GAP-W (D1 transition): no request-id witness column on canonical_revision yet');
- assert.equal(columns('canonical_write_receipt').some(name=>/^measure_/.test(name)),false,'GAP-M (D1 transition): no measurement column on canonical_write_receipt yet');
- assert.equal(columns('film_metadata_provenance_control').includes('measure_gate'),false,'GAP-G (D1 transition): no measure_gate on the provenance control row yet');
- for(const name of ['mode','revision'])assert.equal(columns('film_metadata_provenance_control').includes(name),true);
+ // canonical_revision: the baseline columns are required; independent additive columns are allowed. D1 post-state: the request-id witness exists (GAP-W closed by migration 0061).
+ for(const name of ['kind','id','revision','updated_at','last_request_id','last_request_revision'])assert.equal(columns('canonical_revision').includes(name),true,'canonical_revision.'+name);
+ assert.equal(columns('canonical_write_receipt').filter(name=>/^measure_/.test(name)).length,23,'GAP-M closed: the 23 measurement columns exist');
+ for(const name of ['mode','revision','measure_gate','measure_gate_revision'])assert.equal(columns('film_metadata_provenance_control').includes(name),true,'GAP-G closed: '+name);
+ assert.equal(one(file,"SELECT measure_gate FROM film_metadata_provenance_control WHERE id=1"),'off','the gate ships off');
  // F4: `attempt_gen` is a CAPABILITY, read from the actual schema. Its absence on the pinned chain is historical evidence (docs), not a current-chain assertion: the independent ADR 0233 episode migration may add it.
  // Whatever the schema says, the real writer must keep working, so the dependent assertion runs on the real writer for the capability that is actually present.
  const capability=columns('projection_run').includes('attempt_gen');
@@ -205,7 +205,7 @@ await schemaFacts(database());
  const statements=fenced.head(gate,entities);
  statements.push([fenced.BUMP,['film',id,AT]]);
  await fenced.commit(env,gate,statements,entities,fenced.receiptTail({requestId,attempt:1,now:AT,target:{kind:'film',id}},{kind:'film',id}));
- assert.deepEqual(receipt(file,requestId),{state:'applied',attempts:1,applied_revision:1,error_class:null,planned_revision:0},'GAP-1: an effect-free batch settles the receipt applied today');
+ assert.deepEqual(receipt(file,requestId),{state:'applied',attempts:1,applied_revision:1,error_class:null,planned_revision:0},'the UNMEASURED tail (gate off, measurement NULL = unknown legacy coverage) still settles an effect-free batch; the measured and settled classifications refuse it (tests/film-enrichment-d1-measurement.mjs)');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='"+id+"'"))+Number(one(file,"SELECT COUNT(*) FROM film WHERE id='"+id+"'")),0,'and nothing was written');
 }
 
@@ -240,7 +240,7 @@ await schemaFacts(database());
   replay:async()=>{throw new Error('not replayed');},revalidate:async()=>'stale'})]]);
  const result=await reconcileReceipts(envOf(file),{operations,now:()=>LATER,limit:5});
  assert.deepEqual(result.applied,[requestId]);
- assert.deepEqual(receipt(file,requestId),{state:'applied',attempts:1,applied_revision:1,error_class:null,planned_revision:0},'GAP-2: pending moved to applied by evidence alone');
+ assert.deepEqual(receipt(file,requestId),{state:'applied',attempts:1,applied_revision:1,error_class:null,planned_revision:0},'synthetic evidence settles an overdue pending receipt (D1: through unknown first, tests/film-enrichment-d1-measurement.mjs)');
  assert.equal(revision(file,id),0,'while the target has no revision at all');
 }
 
