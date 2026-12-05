@@ -477,6 +477,9 @@ export const FILES={
  "event-record-reader.mjs": {
   "suite": "core"
  },
+ "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
  "on-hold-migration-queue.mjs": {
   "suite": "core"
  },
