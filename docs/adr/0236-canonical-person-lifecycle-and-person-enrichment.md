@@ -7,6 +7,7 @@
 **Related work:** [AIR-747](https://trello.com/c/KJoj97xA)
 **Supersedes:** None. Revises the derived-only Person contract of ADR 0058, 0059, 0062 and 0065, and amends the affected parts of ADR 0009, 0037, 0072, 0099, 0126, 0130, 0211, 0214, 0219 and 0224 (see [Affected records](#affected-records)). Those records stay as history and now carry an `Amended by ADR 0236` line
 **Superseded by:** None
+**Amended by ADR 0242:** Amended in part by [ADR 0242](0242-native-person-key-is-role-neutral-identity.md) (Accepted 2026-12-05; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1249#pullrequestreview-6203378154)): decisions 1, 2, 3, 11 and 12 (native identity from the record id, bridge evidence as link assertions, per-row rejection, native-closed detach, the simplified `0058`, revised S3 scope, cards S1b and S2b). The original acceptance and the unaffected scope stand; where the two differ, ADR 0242 governs those decisions
 
 ## Context
 

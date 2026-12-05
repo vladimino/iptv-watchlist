@@ -34,6 +34,8 @@ For decisions read the [ADR register](../adr/README.md); for maintained implemen
 
 The [D1-native target architecture ADR 0237](../adr/0237-d1-native-target-architecture.md) is **Accepted** as the target, not as delivered runtime. Its target sections on the persistence, Film lifecycle, prediction, EPG, UI and read-model, and scheduling pages are labelled as target, not current behavior, and do not change what the current diagrams show.
 
+[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) (Events as D1-owned relational facts, history imported before the new contract) is **Accepted** (Product Owner, 5 December 2026) as a target contract, not current behavior; its target-versus-actual diagram is in [persistence and migration](persistence-and-migration.md#events-actual-storage-versus-the-accepted-target-not-current-behavior).
+
 ## Authoring checklist for future tasks
 
 Each page should identify the authoritative code/ref at review time; label deployed versus planned transitions; explain data ownership, trust boundaries, retry/error paths and rollback implications where relevant; and link the source ADR and maintained reference. When Mermaid is added, check rendering in GitHub and confirm arrows do not imply a non-existent D1 writer, internal credential-forwarding hop or autonomous discovery recursion.

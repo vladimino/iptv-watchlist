@@ -371,6 +371,9 @@ export const FILES={
   "suite": "support",
   "note": "AIR-572 library: the Producer budget fixture and the chain driver. Executing this file runs no check; canonical-producer-budget.mjs and canonical-producer-budget-boundaries.mjs import it."
  },
+ "canonical-producer-attempt-prevention.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-budget.mjs": {
   "suite": "core"
  },
@@ -451,6 +454,12 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-0058-production.mjs": {
+  "suite": "core"
+ },
+ "migration-0059-event-record.mjs": {
+  "suite": "core"
+ },
+ "event-record-publisher.mjs": {
   "suite": "core"
  },
  "on-hold-migration-queue.mjs": {
@@ -838,6 +847,9 @@ export const FILES={
   "note": "The chunk must release inputs and keep the same decisions. That is a resource bound, not a speed target."
  },
  "discovery-decisions-read.mjs": {
+  "suite": "core"
+ },
+ "discovery-events-d1.mjs": {
   "suite": "core"
  },
  "discovery-events.mjs": {
