@@ -186,7 +186,7 @@ const LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood',
   assert.equal(chooseSurvivor([{id: 'person:h/a', keys: [{scheme: 'letterboxd_person', value: 'x'}]}, {id: 'person:h/z', keys: [{scheme: 'tmdb_person', value: '1'}]}]), 'person:h/z', 'a TMDB key beats a Letterboxd key');
   assert.equal(chooseSurvivor([{id: 'person:h/b', keys: []}, {id: 'person:h/a', keys: []}]), 'person:h/a');
   assert.equal(planMerge({persons: [{id: 'a', recordIds: ['r']}]}).ok, false);
-  assert.equal(planMerge({persons: Array.from({length: 13}, (_, index) => ({id: 'p' + index, recordIds: ['r' + index]}))}).reason, 'bounded');
+  assert.equal(planMerge({persons: Array.from({length: Members.MERGE_PERSON_CAP + 1}, (_, index) => ({id: 'p' + index, recordIds: ['r' + index]}))}).reason, 'bounded');
   const scopes = planFactScopes({facts: [
     {factId: 'f1', kind: 'owner_name', scope: ['r1']}, {factId: 'f2', kind: 'owner_name', scope: ['r1', 'r2']}, {factId: 'f3', kind: 'ai_localization', scope: ['r1', 'r3']}, {factId: 'f4', kind: 'owner_name', scope: ['r9']}, {factId: 'f5', kind: 'owner_name', scope: []},
   ], groups: [{personId: 'A', recordIds: ['r1', 'r2']}, {personId: 'B', recordIds: ['r3']}]});
@@ -774,7 +774,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.deepEqual(members(file, LA), [LA]);
   };
   await attempt(inject => ({onQuery: async text => { if (/FROM person_record_alias WHERE record_id IN/.test(text)) await inject(); }}));
-  await attempt(inject => ({onQuery: async text => { if (/SELECT COALESCE\(\(SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:tmdb_actor\/191'/.test(text)) await inject(); }}));
+  await attempt(inject => ({onQuery: async text => { if (/SELECT v\.value AS id, COALESCE\(\(SELECT revision FROM canonical_revision WHERE kind='person'.*person:tmdb_actor\/191/.test(text)) await inject(); }}));
   await attempt(inject => ({onBatch: async statements => { if (statements.some(item => /INSERT INTO person_merge /.test(item.text))) await inject(); }}));
   // (c) split: a separated SINGLETON whose trusted key is also held by an outside Person is joined by the full resolver; no fresh Person is minted
   const single = world();
@@ -841,7 +841,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   await write(holder, {personId: C, expectedRevision: 0, records: [named(C, '191', ['film:tmdb:2'])]});
   await write(holder, {personId: TA, expectedRevision: 0, records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '191', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
   let moved = false;
-  const racing = {DB: d1Standin(holder, {onQuery: async text => { if (!moved && /SELECT COALESCE\(\(SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:tmdb_actor\/191'/.test(text)) { moved = true; await Members.mergePersons(envOf(holder), {mergeId: 'm:tc', personIds: [TA, C], expectedRevisions: revisions(holder, [TA, C]), basis: 'same_key', at: AT}); } }})};
+  const racing = {DB: d1Standin(holder, {onQuery: async text => { if (!moved && /SELECT v\.value AS id, COALESCE\(\(SELECT revision FROM canonical_revision WHERE kind='person'.*person:tmdb_actor\/191/.test(text)) { moved = true; await Members.mergePersons(envOf(holder), {mergeId: 'm:tc', personIds: [TA, C], expectedRevisions: revisions(holder, [TA, C]), basis: 'same_key', at: AT}); } }})};
   const outcome = await code(coCredit(holder, [LD, TD], racing));
   assert.ok(moved && (outcome === 'person_merge_unproven' || outcome === 'film_person_precondition'), 'refused: ' + outcome);
   assert.equal(count(holder, 'person_merge', "merge_id='m:co'"), 0);

@@ -18,15 +18,15 @@
 // dependencies the baseline plan recorded (the humans and refused groups it saw) and the current evidence and membership, so the old and the new side of a key, credit, owner, Film-verification or
 // membership change are both in it, and a removed record is a seed. The delta is never a completion claim: the final validation against the live state is.
 import {canonicalPersons, nativeKey} from './canonical-person.js';
-import {MERGE_PERSON_CAP, MERGE_RECORD_CAP, KEY_ROWS_CAP, SPLIT_GROUP_CAP, evidenceDigest, planMerge, planSplit, stableJson} from './canonical-person-membership.js';
+import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, planMerge, planSplit, stableJson} from './canonical-person-membership.js';
 
 export const RECONCILIATION_VERSION = 2;
 export const UNIT_KINDS = Object.freeze(['merge', 'split']);
 export const UNIT_STATUSES = Object.freeze(['ready', 'applied', 'pending_owner_same', 'continuation_required', 'blocked_by_split', 'unproven']);
-// The caps of ONE writer command, as the writer applies them (src/canonical-person-membership.js). `neighborRecords` and `neighborPersons` are NEIGHBOR_RECORDS_CAP and NEIGHBOR_PERSONS_CAP (the other
-// holders of the keys, native ids and credit slots a decision is judged against); `credits` is CREDIT_ROWS_CAP (raw credit rows read for a co_credit decision or a split); `slots` is PAIR_ROWS_CAP.
+// The caps of ONE writer command, as the writer applies them (src/canonical-person-membership.js). `neighborParamBytes` is NEIGHBOR_PARAM_BYTES_CAP (the size of each bound JSON list of the other
+// holders of the keys, native ids and credit slots a decision is judged and fenced against; there is no count cap); `credits` is CREDIT_ROWS_CAP (raw credit rows read for a co_credit decision or a split); `slots` is PAIR_ROWS_CAP.
 // A test keeps every value equal to the writer's source. They classify a unit; they never shrink a human.
-export const WRITER_BOUNDS = Object.freeze({persons: MERGE_PERSON_CAP, movingRecords: MERGE_RECORD_CAP, keyRows: KEY_ROWS_CAP, credits: 400, slots: 400, neighborRecords: 24, neighborPersons: 12, splitGroups: SPLIT_GROUP_CAP, splitRecords: MERGE_RECORD_CAP});
+export const WRITER_BOUNDS = Object.freeze({persons: MERGE_PERSON_CAP, paramBytes: 512 * 1024, splitGroups: SPLIT_GROUP_CAP});
 export const DEFAULT_BATCH_UNITS = 20;
 const BASIS_ORDER = ['same_key', 'external_bridge', 'co_credit'];
 
@@ -75,8 +75,10 @@ function buildView(norm, membership) {
   }
   for (const film of norm.films) filmVerified.set(film.id, film.verified === true);
   const personsById = new Map(norm.persons.map(person => [person.id, person]));
-  const rawCredits = id => records(creditsOf.get(id)).reduce((sum, credit) => sum + (Number.isInteger(credit.rows) && credit.rows > 0 ? credit.rows : 1), 0);
-  return {norm, personById, rowsOf, creditsOf, byKey, bySlot, recordsOfPerson, filmVerified, personsById, rawCredits};
+  // The stored key rows and distinct credit slots of a set of records, as the writer reads them (`readIdentity`): their JSON size is the bound, not a count of rows.
+  const keyRowsJson = ids => JSON.stringify(ids.flatMap(id => records(rowsOf.get(id)).map(row => ({record_id: id, person_id: personById(id), scheme: row.scheme, value: row.value, trusted: row.trusted ? 1 : 0, conflicting: row.conflicting ? 1 : 0, obtained: row.obtained}))));
+  const creditsJson = ids => JSON.stringify(distinctCredits(ids.flatMap(id => records(creditsOf.get(id)))).map(credit => ({film_id: credit.filmId, record_id: credit.personId, role: credit.role})));
+  return {keyRowsJson, creditsJson, norm, personById, rowsOf, creditsOf, byKey, bySlot, recordsOfPerson, filmVerified, personsById};
 }
 
 // The neighbourhood the writer reads (`neighborEvidence`): the other holders of every candidate key (the explicit rows of the decided records and their native keys), of every candidate native record id,
@@ -92,19 +94,24 @@ function neighborhood(view, decidedRecords, outside, {withSlots}) {
   const slots = new Map();
   if (withSlots) for (const id of decidedRecords) for (const credit of records(view.creditsOf.get(id))) slots.set(credit.filmId + '\n' + credit.role, {filmId: credit.filmId, role: credit.role});
   const exceeds = [];
-  if (keys.size > WRITER_BOUNDS.keyRows) exceeds.push({bound: 'keys', value: keys.size, cap: WRITER_BOUNDS.keyRows});
-  if (slots.size > WRITER_BOUNDS.slots) exceeds.push({bound: 'slots', value: slots.size, cap: WRITER_BOUNDS.slots});
-  const holders = new Set();
+  const keyList = JSON.stringify([...keys.values()].map(key => [key.scheme, key.value])), slotList = JSON.stringify([...slots.values()].map(slot => [slot.filmId, slot.role]));
+  if (keyList.length > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'candidateKeys', value: keyList.length, cap: WRITER_BOUNDS.paramBytes});
+  if (slotList.length > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'candidateSlots', value: slotList.length, cap: WRITER_BOUNDS.paramBytes});
+  // The tuples the writer reads and fences (`neighborEvidence`): one bound JSON value per list; the size of each list is the real bound (NEIGHBOR_PARAM_BYTES_CAP), not a count of holders.
+  const holders = new Set(), keyTuples = new Set(), nativeTuples = new Set(), slotTuples = new Set();
   for (const [token, key] of keys) {
-    for (const id of records(view.byKey.get(token))) if (!decided.has(id) && outside(id)) holders.add(id);
+    for (const id of records(view.byKey.get(token))) if (!decided.has(id) && outside(id)) { holders.add(id); keyTuples.add(JSON.stringify([key.scheme, key.value, id, view.personById(id)])); }
     const natives = key.scheme === 'tmdb_person' ? ['person:tmdb_actor/' + key.value, 'person:tmdb_director/' + key.value] : key.scheme === 'letterboxd_person' ? ['person:actor/' + key.value, 'person:director/' + key.value] : [];
-    for (const id of natives) if (view.personsById.has(id) && !decided.has(id) && outside(id)) holders.add(id);
+    for (const id of natives) if (view.personsById.has(id) && !decided.has(id) && outside(id)) { holders.add(id); nativeTuples.add(JSON.stringify([id, view.personById(id)])); }
   }
   const slotHolders = new Set();
-  for (const [token] of slots) for (const id of records(view.bySlot.get(token))) if (!decided.has(id) && outside(id)) { holders.add(id); slotHolders.add(id); }
+  for (const [token, slot] of slots) for (const id of records(view.bySlot.get(token))) if (!decided.has(id) && outside(id)) { holders.add(id); slotHolders.add(id); slotTuples.add(JSON.stringify([slot.filmId, slot.role, id, view.personById(id)])); }
   const persons = sorted([...holders].map(view.personById));
-  if (holders.size > WRITER_BOUNDS.neighborRecords) exceeds.push({bound: 'neighborRecords', value: holders.size, cap: WRITER_BOUNDS.neighborRecords});
-  if (persons.length > WRITER_BOUNDS.neighborPersons) exceeds.push({bound: 'neighborPersons', value: persons.length, cap: WRITER_BOUNDS.neighborPersons});
+  const lists = {keys: [...keyTuples].sort(text), natives: [...nativeTuples].sort(text), slots: [...slotTuples].sort(text), records: [...holders].sort(text), persons};
+  for (const [list, items] of Object.entries(lists)) {
+    const size = list === 'records' || list === 'persons' ? JSON.stringify(items).length : ('[' + items.join(',') + ']').length;
+    if (size > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list, value: size, cap: WRITER_BOUNDS.paramBytes});
+  }
   // The writer returns, for a slot holder, ONLY the credit rows at the decided slots (`neighborEvidence`: one tuple per (film, role, record)), never the rest of that holder's credits.
   const slotCredits = [];
   for (const id of [...slotHolders].sort(text)) for (const credit of records(view.creditsOf.get(id))) if (slots.has(credit.filmId + '\n' + credit.role)) slotCredits.push(credit);
@@ -115,7 +122,7 @@ const filmsOfCredits = (view, credits) => sorted(credits.map(credit => credit.fi
 const distinctCredits = credits => credits.filter((credit, index, all) => all.findIndex(other => other.filmId === credit.filmId && other.personId === credit.personId && other.role === credit.role) === index);
 
 // The writer's decision for a MERGE of the Persons `personIds` by `basis`: ok, or why not (`bounded` with every exceeded cap, `unproven` when the stored evidence does not make exactly these records one human by that basis).
-export function proveMerge(view, personIds, basis) {
+export function proveMerge(view, personIds, basis, {chained = false} = {}) {
   const ids = sorted(personIds);
   const personRecords = id => sorted(records(view.recordsOfPerson.get(id)));
   const facts = ids.map(id => ({id, recordIds: personRecords(id), keys: sorted(personRecords(id).flatMap(record => records(view.rowsOf.get(record)).filter(row => row.trusted && !row.conflicting).map(row => row.scheme + '\n' + row.value))).map(token => { const [scheme, value] = token.split('\n'); return {scheme, value}; })}));
@@ -124,15 +131,16 @@ export function proveMerge(view, personIds, basis) {
   if (!merge.ok) {
     if (merge.reason !== 'bounded') return {ok: false, reason: 'invalid', exceeds};
     if (merge.persons) exceeds.push({bound: 'persons', value: merge.persons, cap: WRITER_BOUNDS.persons});
-    if (merge.moving) exceeds.push({bound: 'movingRecords', value: merge.moving, cap: WRITER_BOUNDS.movingRecords});
   }
+  const movingBytes = JSON.stringify(facts.flatMap(item => item.recordIds.map(id => [id, item.id]))).length;
+  if (movingBytes > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'movingRecords', value: movingBytes, cap: WRITER_BOUNDS.paramBytes});
   const decidedRecords = facts.flatMap(item => item.recordIds);
-  const keyRows = decidedRecords.reduce((sum, id) => sum + records(view.rowsOf.get(id)).length, 0);
-  if (keyRows > WRITER_BOUNDS.keyRows) exceeds.push({bound: 'keyRows', value: keyRows, cap: WRITER_BOUNDS.keyRows});
+  const keyRows = view.keyRowsJson(decidedRecords).length;
+  if (keyRows > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'keyRows', value: keyRows, cap: WRITER_BOUNDS.paramBytes});
   const withCredits = basis === 'co_credit';
   if (withCredits) {
-    const raw = decidedRecords.reduce((sum, id) => sum + view.rawCredits(id), 0);
-    if (raw > WRITER_BOUNDS.credits) exceeds.push({bound: 'credits', value: raw, cap: WRITER_BOUNDS.credits});
+    const raw = view.creditsJson(decidedRecords).length;
+    if (raw > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'credits', value: raw, cap: WRITER_BOUNDS.paramBytes});
   }
   const idSet = new Set(ids);
   const outside = id => !idSet.has(view.personById(id));
@@ -151,7 +159,9 @@ export function proveMerge(view, personIds, basis) {
   });
   const humans = new Set(decidedRecords.map(id => model.humanOf[id] ?? null));
   const human = humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
-  if (!human || human.memberIds.some(id => !decidedSet.has(id)) || !human.links.some(link => link.basis === basis)) return {ok: false, reason: 'unproven', exceeds};
+  const personOfRecord = Object.fromEntries(decidedRecords.map(id => [id, view.personById(id)]));
+  const proven = human && (chained ? connectedStep({links: human.links, personOfRecord, personIds: ids, basis}) : !human.memberIds.some(id => !decidedSet.has(id)) && human.links.some(link => link.basis === basis));
+  if (!proven) return {ok: false, reason: 'unproven', exceeds};
   return {ok: true, reason: null, exceeds, survivor: merge.survivor, links: human.links};
 }
 
@@ -159,11 +169,12 @@ export function proveMerge(view, personIds, basis) {
 export function proveSplit(view, personId, separate) {
   const all = sorted(records(view.recordsOfPerson.get(personId)));
   const exceeds = [];
-  if (all.length > WRITER_BOUNDS.splitRecords) exceeds.push({bound: 'splitRecords', value: all.length, cap: WRITER_BOUNDS.splitRecords});
-  const keyRows = all.reduce((sum, id) => sum + records(view.rowsOf.get(id)).length, 0);
-  if (keyRows > WRITER_BOUNDS.keyRows) exceeds.push({bound: 'keyRows', value: keyRows, cap: WRITER_BOUNDS.keyRows});
-  const raw = all.reduce((sum, id) => sum + view.rawCredits(id), 0);
-  if (raw > WRITER_BOUNDS.credits) exceeds.push({bound: 'credits', value: raw, cap: WRITER_BOUNDS.credits});
+  const movingBytes = JSON.stringify(separate.map(id => [id, personId])).length;
+  if (movingBytes > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'movingRecords', value: movingBytes, cap: WRITER_BOUNDS.paramBytes});
+  const keyRows = view.keyRowsJson(all).length;
+  if (keyRows > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'keyRows', value: keyRows, cap: WRITER_BOUNDS.paramBytes});
+  const raw = view.creditsJson(all).length;
+  if (raw > WRITER_BOUNDS.paramBytes) exceeds.push({bound: 'paramBytes', list: 'credits', value: raw, cap: WRITER_BOUNDS.paramBytes});
   const outside = id => view.personById(id) !== personId;
   const near = neighborhood(view, separate, outside, {withSlots: true});
   exceeds.push(...near.exceeds);
@@ -272,6 +283,33 @@ export async function planReconciliation(input = {}, {membership = null, waterma
       attempts.push({basis, ...proof});
       if (proof.ok) { chosen = {basis, proof}; break; }
     }
+    // A human of more Persons than one batch fences is joined in CHAINED steps: a connected subset (the largest holder first, then the holders its links reach) that the writer proves as one step; the next plan
+    // (after the step moved the revisions) continues from the survivor. A step is never the whole human, so a chain ends with an ordinary unit or an empty plan.
+    let step = null;
+    if (!chosen) {
+      const wanted = attempts.filter(attempt => attempt.reason === 'bounded' && attempt.exceeds.some(item => item.bound === 'persons'));
+      for (const attempt of wanted) {
+        const holderOf = record => view.personById(record);
+        const chosenIds = [holders.slice().sort((a, b) => records(view.recordsOfPerson.get(b)).length - records(view.recordsOfPerson.get(a)).length || text(a, b))[0]];
+        const taken = new Set(chosenIds);
+        for (let grown = true; grown && taken.size < WRITER_BOUNDS.persons;) {
+          grown = false;
+          for (const link of human.links) {
+            const held = [...new Set(link.personIds.map(holderOf))];
+            if (!held.some(id => taken.has(id))) continue;
+            for (const id of sorted(held)) if (!taken.has(id) && taken.size < WRITER_BOUNDS.persons) { taken.add(id); grown = true; }
+          }
+        }
+        const ids = sorted([...taken]);
+        const proof = proveMerge(view, ids, attempt.basis, {chained: true});
+        if (proof.ok) { step = {basis: attempt.basis, ids, proof}; break; }
+      }
+    }
+    if (step) {
+      const unitId = 'recon:merge:' + (await evidenceDigest({kind: 'merge', humanId: human.id, members: memberIds, holders: step.ids, basis: step.basis, chained: true})).slice(0, 24);
+      unitsOf.merge.push({...base, personIds: step.ids, unitId, mergeId: unitId, basis: step.basis, chained: true, remainingAfter: holders.length - step.ids.length, status: 'ready', bounds: {persons: step.ids.length, movingRecords: null}, exceeds: []});
+      continue;
+    }
     const unitId = await idOf(chosen ? chosen.basis : 'none');
     const bounded = attempts.filter(attempt => attempt.reason === 'bounded');
     const unit = {...base, unitId, mergeId: unitId, exceeds: []};
@@ -332,7 +370,7 @@ export function mergeInput(unit, {revisions, at, guards} = {}) {
   if (unit?.kind !== 'merge' || unit.status !== 'ready') throw new Error('reconciliation_unit_not_mergeable');
   const missing = unit.personIds.filter(id => !Number.isInteger(revisions?.[id]));
   if (missing.length) throw new Error('reconciliation_revisions_missing');
-  return {mergeId: unit.mergeId, personIds: unit.personIds, expectedRevisions: Object.fromEntries(unit.personIds.map(id => [id, revisions[id]])), basis: unit.basis, at, ...(guards ? {guards} : {})};
+  return {mergeId: unit.mergeId, personIds: unit.personIds, expectedRevisions: Object.fromEntries(unit.personIds.map(id => [id, revisions[id]])), basis: unit.basis, at, ...(unit.chained ? {chained: true} : {}), ...(guards ? {guards} : {})};
 }
 
 // ONE splitPerson command per unit: the kept part stays with the Person (the one holding the Person's own record, else the largest), up to SPLIT_GROUP_CAP other parts leave together and each becomes a new Person.

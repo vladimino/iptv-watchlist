@@ -134,18 +134,21 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
   const plan = await R.planReconciliation(input);
   const unit = plan.units.find(item => item.recordIds.length === roles.length);
   assert.ok(unit, 'the human is a unit of the plan, whatever its size');
-  assert.equal(unit.status, 'continuation_required');
-  assert.equal(unit.exceeds[0].bound, 'persons');
-  assert.equal(unit.exceeds[0].cap, MERGE_PERSON_CAP);
-  assert.equal(plan.totals.continuationRequired, 1);
-  assert.equal(plan.complete, false, 'a refusal by a bound is never completion');
-  assert.throws(() => R.mergeInput(unit, {revisions: {}, at: AT}), /not_mergeable/);
-  assert.deepEqual(R.nextBatch(plan), [], 'a continuation unit is never offered as ordinary work');
+  assert.equal(unit.status, 'ready', 'a human of more Persons than one batch fences is joined in chained steps');
+  assert.equal(unit.chained, true);
+  assert.equal(unit.personIds.length, MERGE_PERSON_CAP);
+  assert.equal(unit.remainingAfter, roles.length - MERGE_PERSON_CAP);
+  assert.equal(plan.complete, false, 'a step is never completion');
+  assert.equal(R.mergeInput(unit, {revisions: Object.fromEntries(unit.personIds.map(id => [id, 0])), at: AT}).chained, true);
   // The human that fits the bound but has many key rows or credits is classified by the same writer bounds, from the data.
+  // A human with many key rows is no longer refused by a COUNT (the writer fences them in one JSON assertion); only the size of the bound list is a limit.
   const rows = Array.from({length: 90}, (_, index) => ev(TA(300), 'wikidata', 'Q' + index, {obtained: 'external_ids'}));
   const heavy = await R.planReconciliation(world([TA(300), TD(300)], rows));
-  assert.equal(heavy.units[0].status, 'continuation_required');
-  assert.equal(heavy.units[0].exceeds[0].bound, 'keyRows');
+  assert.equal(heavy.units[0].status, 'ready');
+  const enormous = Array.from({length: 7000}, (_, index) => ev(TA(301), 'wikidata', 'Q' + String(index).padStart(6, '0'), {obtained: 'external_ids'}));
+  const over = await R.planReconciliation(world([TA(301), TD(301)], enormous));
+  assert.equal(over.units[0].status, 'continuation_required');
+  assert.ok(over.units[0].exceeds.some(item => item.bound === 'paramBytes' && item.list === 'keyRows'), JSON.stringify(over.units[0].exceeds));
 }
 
 // ---- 4. the causal delta equals the full recomputation of its closure ----
@@ -454,22 +457,59 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
     INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
     return f;
   };
-  // The ensemble: one human of two records, whose key is also held (untrusted rows) by 25 other records. The writer reads those holders as the neighbourhood and refuses above NEIGHBOR_RECORDS_CAP.
-  const crowd = Array.from({length: 25}, (_, i) => RL('crowd-' + String(i).padStart(2, '0')));
-  const ids = [TA(2000), LA('ens'), ...crowd];
-  const f = world2(ids);
-  await addRecord(f, TA(2000), {rows: [{scheme: 'wikidata', value: 'Q2000'}]});
-  await addRecord(f, LA('ens'), {rows: [{scheme: 'wikidata', value: 'Q2000', obtained: 'bridge'}]});
-  for (const id of crowd) await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q2000', trusted: false}]});
-  const input = readInput(f), membership = readMembership(f);
-  const plan = await R.planReconciliation(input, {membership});
-  const unit = plan.units.find(item => item.recordIds.includes(TA(2000)) && item.recordIds.includes(LA('ens')));
-  assert.ok(unit, 'the human is a unit');
-  assert.equal(unit.status, 'continuation_required');
-  assert.ok(unit.exceeds.some(item => item.bound === 'neighborRecords' && item.cap === R.WRITER_BOUNDS.neighborRecords), JSON.stringify(unit.exceeds));
-  const refused = await code(Members.mergePersons(envOf(f), {mergeId: 'force-ens', personIds: unit.personIds, expectedRevisions: Object.fromEntries(unit.personIds.map(id => [id, rev(f, id)])), basis: 'external_bridge', at: AT}));
-  assert.ok(refused, 'the real writer refuses the same shape: ' + refused);
-  assert.equal(plan.complete, false);
+  // The ensemble: one human of two records whose key is also held (untrusted rows) by N other records. The writer reads those holders in bulk (one bound JSON list each, `json_each`) and fences the exact
+  // tuples and every holder revision; there is no count cap, only the size of a bound list. It commits at 25 and 60 holders (the delivered 24/12 caps refused 25), with read and statement counts that do not
+  // grow with the holders.
+  const costs = [];
+  for (const N of [25, 60]) {
+    const crowd = Array.from({length: N}, (_, i) => RL('crowd-' + N + '-' + String(i).padStart(2, '0')));
+    const ids = [TA(2000), LA('ens'), ...crowd, RL('late')];
+    const f = world2(ids);
+    await addRecord(f, TA(2000), {rows: [{scheme: 'wikidata', value: 'Q2000'}]});
+    await addRecord(f, LA('ens'), {rows: [{scheme: 'wikidata', value: 'Q2000', obtained: 'bridge'}]});
+    for (const id of crowd) await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q2000', trusted: false}]});
+    const input = readInput(f), membership = readMembership(f);
+    const plan = await R.planReconciliation(input, {membership});
+    const unit = plan.units.find(item => item.recordIds.includes(TA(2000)) && item.recordIds.includes(LA('ens')));
+    assert.ok(unit, 'the human is a unit');
+    assert.equal(unit.status, 'ready', JSON.stringify(unit.exceeds));
+    const command = (file, mergeId, hooks = {}) => {
+      const env = {DB: d1Standin(file, {maxBinds: 100, ...hooks})};
+      return {env, run: () => Members.mergePersons(env, R.mergeInput({...unit, mergeId}, {revisions: Object.fromEntries(unit.personIds.map(id => [id, rev(file, id)])), at: AT}))};
+    };
+    // RACE 1: a record that arrives with the key between the holder read and the commit fails the exact holder fence; nothing is merged.
+    const raced = copyOf(f);
+    let arrived = false;
+    const arrival = command(raced, 'race-arrival', {onBatch: async statements => { if (arrived || !statements.some(item => /INSERT INTO person_merge /.test(item.text))) return; arrived = true; await addRecord(raced, RL('late'), {rows: [{scheme: 'wikidata', value: 'Q2000', trusted: false}]}); }});
+    const arrivalError = await code(arrival.run());
+    assert.ok(arrived && arrivalError, 'an arriving holder is refused: ' + arrivalError);
+    assert.equal(Number(sql(raced, "SELECT COUNT(*) n FROM person_merge")[0].n), 0, 'nothing merged');
+    // RACE 2: a revision bump of a holding Person (an owner rejection of a crowd row) between the read and the commit.
+    const bumped = copyOf(f);
+    let moved = false;
+    const bump = command(bumped, 'race-revision', {onBatch: async statements => { if (moved || !statements.some(item => /INSERT INTO person_merge /.test(item.text))) return; moved = true; await Members.rejectKeyRow(envOf(bumped), {scheme: 'wikidata', value: 'Q2000', recordId: crowd[0], source: 'owner', observedAt: AT, expectedRevisions: {[crowd[0]]: rev(bumped, crowd[0])}, at: AT}); }});
+    const bumpError = await code(bump.run());
+    assert.ok(moved && bumpError, 'a moved holder revision is refused: ' + bumpError);
+    assert.equal(Number(sql(bumped, "SELECT COUNT(*) n FROM person_merge")[0].n), 0, 'nothing merged');
+    // COMMIT, then restart: the same command is the writer's proven no-op.
+    const real = command(f, 'ensemble-' + N);
+    const done = await real.run();
+    assert.equal(done.already, false, 'the writer commits what the planner called ready');
+    costs.push({holders: N, queries: real.env.DB.calls.queries, batches: real.env.DB.calls.batches, statements: real.env.DB.calls.statements});
+    const replay = await Members.mergePersons(envOf(f), {mergeId: 'ensemble-' + N, personIds: unit.personIds, expectedRevisions: {}, basis: unit.basis, at: '2027-01-01T00:00:00.000Z'});
+    assert.equal(replay.already, true);
+    const after = await R.validateReconciliation(readInput(f), readMembership(f), {storedClaims: storedClaims(f)});
+    assert.equal(after.checks.find(check => check.name === 'claims_parity').ok, true);
+  }
+  assert.deepEqual({q: costs[0].queries, b: costs[0].batches, s: costs[0].statements}, {q: costs[1].queries, b: costs[1].batches, s: costs[1].statements}, 'bounded cost: the reads and statements do not grow with the number of other holders');
+  // The size bound is the only limit left: a neighbourhood whose bound list would exceed NEIGHBOR_PARAM_BYTES_CAP is `continuation_required` in the plan (pure shape, about nine thousand holders).
+  const wide = Array.from({length: 9000}, (_, i) => RL('wide-' + String(i).padStart(5, '0')));
+  const huge = world([TA(9000), LA('wide-human'), ...wide], [ev(TA(9000), 'wikidata', 'Q9000', {obtained: 'external_ids'}), bridge(LA('wide-human'), 'wikidata', 'Q9000'), ...wide.map(id => ev(id, 'wikidata', 'Q9000', {trusted: false, obtained: 'bridge'}))]);
+  const hugePlan = await R.planReconciliation(huge);
+  const hugeUnit = hugePlan.units.find(item => item.recordIds.includes(TA(9000)));
+  assert.equal(hugeUnit.status, 'continuation_required');
+  assert.ok(hugeUnit.exceeds.some(item => item.bound === 'paramBytes' && item.cap === R.WRITER_BOUNDS.paramBytes), JSON.stringify(hugeUnit.exceeds));
+  assert.equal(hugePlan.complete, false);
 }
 {
   // A mixed native + co_credit human: the planner picks the basis the writer can prove (only co_credit loads credits) and the real writer commits it.
@@ -489,6 +529,26 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
   assert.ok(unit && unit.status === 'ready', JSON.stringify(plan.units.map(item => [item.recordIds, item.status, item.attempts])));
   assert.equal(unit.basis, 'co_credit');
   assert.equal((await applyUnit(f, unit)).already, false, 'the writer commits what the planner called ready');
+}
+{
+  // A prolific person on co_credit only: two records with different native ids, no shared key, credited on 100 verified Films by three sources each (600 raw rows, above the delivered 400-row cap). The writer
+  // reads DISTINCT slots in bulk and commits; the plan says ready.
+  const A = LA('prolific'), B = TA(6000);
+  const f = copyOf(chain);
+  const films = Array.from({length: 100}, (_, i) => 'film:tmdb:' + (7000 + i));
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ${films.map((id, i) => `('${id}',1,'tmdb:${7000 + i}','${AT}')`).join(',')};
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${[A, B].map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  NAMES[A] = 'Prolific Name'; NAMES[B] = 'Prolific Name';
+  const many3 = films.flatMap(filmId => ['x', 'y', 'z'].map((source, k) => ({filmId, role: 'actor', source, ordinal: k})));
+  for (const id of [A, B]) for (let i = 0; i < many3.length; i += 30) await addRecord(f, id, {credits: many3.slice(i, i + 30)});
+  assert.equal(Number(sql(f, 'SELECT COUNT(*) n FROM film_person_credit_record')[0].n), 600);
+  const plan = await R.planReconciliation(readInput(f), {membership: readMembership(f)});
+  const unit = plan.units.find(item => item.recordIds.includes(A));
+  assert.ok(unit && unit.status === 'ready' && unit.basis === 'co_credit', JSON.stringify(unit));
+  assert.equal((await applyUnit(f, unit)).already, false, 'the writer commits a person with 600 raw credit rows');
 }
 {
   // A split of three parts through the real writer: one command, one revision bump, every part becomes its own Person; a restart is a proven no-op and a stale revision is refused.
@@ -564,6 +624,63 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
   assert.notEqual(after[A], after[L]);
 }
 
+// ---- 9d. P1.1: a Person of more than 96 records (the retired record cap) merges and splits through the REAL writers; statements stay constant in the number of records ----
+{
+  const ids = Array.from({length: 130}, (_, index) => RL('many-' + String(index).padStart(3, '0')));
+  const f = copyOf(chain);
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  for (const [index, id] of ids.entries()) { try { await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q9130'}]}); } catch (error) { throw new Error('seed ' + index + ' ' + error.code); } }
+  const statementCounts = [];
+  const d1 = file => ({DB: d1Standin(file, {onBatch: batch => statementCounts.push(batch.length)})});
+  const applyCounted = (unit, revisions) => (unit.kind === 'merge'
+    ? Members.mergePersons(d1(f), R.mergeInput(unit, {revisions: Object.fromEntries(unit.personIds.map(id => [id, rev(f, id)])), at: AT}))
+    : Members.splitPerson(d1(f), R.splitInput(unit, {revision: rev(f, unit.personId), at: AT})));
+  let rounds = 0;
+  for (;;) {
+    const plan = await R.planReconciliation(readInput(f), {membership: readMembership(f)});
+    const unit = plan.units.find(item => item.kind === 'merge' && item.status === 'ready');
+    if (!unit) break;
+    await applyCounted(unit);
+    assert.ok(++rounds < 40);
+  }
+  assert.ok(rounds >= Math.ceil(129 / (Members.MERGE_PERSON_CAP - 1)), 'chained steps of at most the batch bound: ' + rounds);
+  assert.ok(Math.max(...statementCounts) >= 50, 'the steps really fill the batch');
+  const joined = readMembership(f);
+  const holder = joined[ids[0]];
+  assert.equal(new Set(ids.map(id => joined[id])).size, 1, 'all 130 records are one Person');
+  assert.equal(sql(f, `SELECT COUNT(*) n FROM person_record WHERE person_id='${holder}'`)[0].n >= ids.length, true);
+  for (const id of ids.slice(1)) await Members.rejectKeyRow(envOf(f), {scheme: 'wikidata', value: 'Q9130', recordId: id, source: 'owner', observedAt: AT, expectedRevisions: {[readMembership(f)[id]]: rev(f, readMembership(f)[id])}, at: AT});
+  let splits = 0;
+  for (;;) {
+    const plan = await R.planReconciliation(readInput(f), {membership: readMembership(f)});
+    const unit = plan.units.find(item => item.kind === 'split' && item.status === 'ready');
+    if (!unit) break;
+    await applyCounted(unit);
+    assert.ok(++splits < 60);
+  }
+  const done = readMembership(f);
+  assert.equal(new Set(ids.map(id => done[id])).size, 130, 'every record is its own human again');
+  assert.ok(Math.max(...statementCounts) <= 60, 'one batch per command, within the statement cap, whatever the record count: ' + Math.max(...statementCounts));
+  const v = await R.validateReconciliation(readInput(f), done, {storedClaims: storedClaims(f)});
+  assert.equal(v.ok, true, JSON.stringify(v.checks.filter(check => !check.ok)));
+}
+
+{
+  // A chained step must be connected by the human's own links and inside ONE human: two unrelated Persons are refused even with `chained`.
+  const ids = [RL('un-a'), RL('un-b')];
+  const f = copyOf(chain);
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  for (const id of ids) await addRecord(f, id);
+  const refusal = await code(Members.mergePersons(envOf(f), {mergeId: 'chained-unrelated', personIds: ids, expectedRevisions: Object.fromEntries(ids.map(id => [id, rev(f, id)])), basis: 'external_bridge', chained: true, at: AT}));
+  assert.equal(refusal, 'person_merge_unproven');
+}
+
 // ---- 9c. cursor, stale plan, claims parity, compareFacts (pure) ----
 {
   const ids = [TA(1), TD(1), TA(2), TD(2), TA(3), TD(3)];
@@ -607,11 +724,10 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
 {
   // The plan classifies a unit by the caps of the writer; a changed cap of the writer must change them here (the writer file is the authority).
   const writer = fs.readFileSync('src/canonical-person-membership.js', 'utf8');
-  assert.equal(Number(writer.match(/const CREDIT_ROWS_CAP = (\d+);/)[1]), R.WRITER_BOUNDS.credits, 'the co_credit read cap of the writer');
+  assert.equal(/CREDIT_ROWS_CAP|KEY_ROWS_CAP|NEIGHBOR_RECORDS_CAP|NEIGHBOR_PERSONS_CAP|PAIR_ROWS_CAP/.test(writer), false, 'no count caps remain on evidence reads: the size of a bound list is the limit');
   assert.equal(R.WRITER_BOUNDS.persons, Members.MERGE_PERSON_CAP);
-  assert.equal(R.WRITER_BOUNDS.movingRecords, Members.MERGE_RECORD_CAP);
-  assert.equal(R.WRITER_BOUNDS.keyRows, Members.KEY_ROWS_CAP);
   assert.equal(R.WRITER_BOUNDS.splitGroups, Members.SPLIT_GROUP_CAP);
+  assert.equal(R.WRITER_BOUNDS.paramBytes, Members.NEIGHBOR_PARAM_BYTES_CAP, 'the size bound of the bound holder lists');
   // Offline only: no Worker module, no bundle entry and no route imports the plan (it never runs in production; O2 is a separate, owner-approved operation).
   const bundle = fs.readFileSync('build.mjs', 'utf8');
   const worker = fs.readdirSync('src').filter(name => name.endsWith('.js')).map(name => fs.readFileSync('src/' + name, 'utf8')).join('\n');
