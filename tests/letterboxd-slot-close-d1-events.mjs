@@ -6,6 +6,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Sync from '../src/letterboxd-sync.js';
 import * as Store from '../src/event-record-store.js';
+import {makeClock,makeNetwork,makeBucket,loadContext,plain,g} from './ratings-harness.mjs';
 
 const KEY='2026-12-05T1030';
 const NOW=Date.parse('2026-12-05T17:30:00.000Z');
@@ -191,6 +192,64 @@ let legacyPayloads;
  assert.equal(count(file,'event_record'),2);
  assert.equal(JSON.parse((await Store.readEvent(env,EVENT_IDS[1])).row.details).status,'warning');
  assert.equal(count(file,'letterboxd_slot_event',"status='delivered'"),2);
+}
+
+// ---- review P1: the REAL slot-owned Ratings contract (the pipeline's own ratingsEventOf with slotOwned) -----------------------------
+{
+ const {clock,FakeDate,crypto}=makeClock(Date.parse('2026-12-05T17:00:00.000Z'));
+ const R=g(loadContext({net:makeNetwork(),clock,FakeDate,crypto}),'LetterboxdRatings');
+ const run=({pageMore={added:3},incomplete=true,updated=[{id:'lidU',title:'Фильм У',year:1990,tmdb:'222',rating:3,from:4.5},{id:'lidN',title:'Фильм Н',year:2012,rating:2,from:null}]}={})=>({
+  runId:'run-9',state:'finished',trigger:'scheduled',slotKey:KEY,finishedAt:'2026-12-05T17:10:00.000Z',
+  diary:{counts:{pages:1,rows:5,added:2,updated:2},facts:{written:4,unchanged:1,skipped:0,conflicts:0},
+   pageChanges:{'1':{state:'applied',news:2,...(incomplete?{incomplete:true}:{}),added:[{id:'lidA',title:'Фильм А',year:2001,tmdb:'111',rating:4},{id:'lidB',title:'Фильм Б',year:2010}],updated,rated:[],resolved:[],more:pageMore}}},
+  removal:{lookup:{checked:1,rated:1},settled:{resolved:0},changes:{added:[],updated:[],rated:[{id:'lidR',title:'Удалённый',year:1999,rating:3.5}],resolved:[],more:{}}}});
+ const contract=input=>plain(R.ratingsEventOf(input,{slotOwned:true}));
+ const event=contract(run());
+ assert.ok(event.details.added.length===2&&event.details.updated.length===2&&event.details.rated.length===1,'the real builder emits the three film lists');
+ assert.equal(event.details.more.added,3);assert.equal(event.details.incomplete,true);
+ const legacy=world(),d1=world();
+ await close(legacy.env,await slotOf(legacy.env),{ratings:{outcome:'finished',at:event.at,event}});
+ await close(d1.env,await slotOf(d1.env),{d1Events:port,ratings:{outcome:'finished',at:event.at,event}});
+ const pay=(file)=>sql(file,"SELECT payload_json FROM letterboxd_slot_event WHERE type='ratings'")[0].payload_json;
+ assert.equal(pay(d1.file),pay(legacy.file),'the frozen carrier is byte-identical to the legacy one');
+ const stored=await Store.readEvent(d1.env,EVENT_IDS[0]);
+ assert.deepEqual(stored.refs.map(ref=>[ref.role,ref.ord,ref.source_kind,ref.source_ref,ref.title,ref.year,ref.tmdb,ref.rating,ref.previous_rating]),[
+  ['added',0,'letterboxd','lidA','Фильм А',2001,'111',4,null],['added',1,'letterboxd','lidB','Фильм Б',2010,null,null,null],
+  ['rated',0,'letterboxd','lidR','Удалённый',1999,null,3.5,null],
+  ['updated',0,'letterboxd','lidU','Фильм У',1990,'222',3,4.5],['updated',1,'letterboxd','lidN','Фильм Н',2012,null,2,null]],'typed rows in group and original order, `from` as previous_rating, no guessed film_id');
+ assert.ok(stored.refs.every(ref=>ref.film_id===null));
+ const rd=JSON.parse(stored.row.details);
+ assert.deepEqual(Object.keys(rd.details).sort(),['incomplete','more'],'no competing JSON copy of the film lists; the non-list facts stay');
+ assert.deepEqual(rd.details.more,{added:3});assert.equal(rd.diary.rows,5);assert.equal(rd.removal.rated,1);assert.equal(rd.runId,'run-9');
+ assert.equal(count(d1.file,'event_ref',"event_id='"+EVENT_IDS[0]+"'"),5);
+ // empty and unknown cases: no change at all (no `details` key), and an unknown run (null groups, no details): nothing to move, nothing invented
+ for(const [name,input] of [['empty',{...run(),diary:{counts:{pages:1,rows:1},facts:{written:0,unchanged:1,skipped:0,conflicts:0},pageChanges:{}},removal:{lookup:{checked:0,rated:0},settled:{resolved:0}}}],['unknown',{...run(),state:'unknown',interruptedPhase:'diary',diary:null,removal:null}]]){
+  const w=world(),e=contract(input);
+  await close(w.env,await slotOf(w.env),{d1Events:port,ratings:{outcome:'finished',at:e.at,event:e}});
+  const stored=await Store.readEvent(w.env,EVENT_IDS[0]);
+  assert.equal(stored.refs.length,0,name+': no references');
+  assert.equal('details' in JSON.parse(stored.row.details),'details' in e,name+': the presence of `details` is the contract\'s own');
+ }
+ // `from` absent vs a non-stored earlier rating: the column cannot tell them apart (null); a list with no `from` key yields no previous rating
+ // an over-cap list keeps the builder's own cap (25 shown) and its `more` count; nothing is re-capped
+ const many=Array.from({length:40},(_,n)=>({id:'m'+n,title:'М'+n,year:2000,rating:3}));
+ const big=contract({...run({pageMore:{},incomplete:false,updated:[]}),diary:{...run().diary,pageChanges:{'1':{state:'applied',news:2,added:many,updated:[],rated:[],resolved:[],more:{}}}}});
+ const w=world();
+ await close(w.env,await slotOf(w.env),{d1Events:port,ratings:{outcome:'finished',at:big.at,event:big}});
+ const bigStored=await Store.readEvent(w.env,EVENT_IDS[0]);
+ assert.equal(bigStored.refs.filter(ref=>ref.role==='added').length,25);assert.deepEqual(JSON.parse(bigStored.row.details).details.more,{added:15});
+ // a malformed list entry is refused before any write, never silently dropped
+ const bad=world();
+ const broken={...event,details:{...event.details,added:[{title:'без id'}]}};
+ assert.equal(await code(close(bad.env,await slotOf(bad.env),{d1Events:port,ratings:{outcome:'finished',at:event.at,event:broken}})),'event_invalid_ref');
+ assert.equal(count(bad.file,'event_record'),0);assert.equal((await slotOf(bad.env)).closedAt,null);
+}
+{
+ // a PARTIAL 0059 schema (a table without its triggers) is refused, not treated as absent and not written through
+ const w=world({upTo:58});
+ sql(w.file,'CREATE TABLE event_ref (x INTEGER)');
+ assert.equal(await code(close(w.env,await slotOf(w.env),{d1Events:port})),'event_record_schema_invalid');
+ assert.equal(count(w.file,'letterboxd_slot_event'),0);assert.equal((await slotOf(w.env)).closedAt,null);
 }
 
 // ---- the planner alone writes nothing; the Event has no visibility outside the caller's batch ----------------------------------

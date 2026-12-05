@@ -241,15 +241,32 @@ export function continuationGate(initial, facts, effects) {
 // (`added`/`removed`, in the frozen order), every other key stays in the bounded `details`, and the slot (and the run when the pipeline named it)
 // are typed sources. `type`, the identity and the time are columns, not details. The legacy `pub` marker belongs to the retired R2 index mode and is not an Event fact.
 const D1_DETAILS_OMIT = new Set(['type', 'added', 'removed', 'pub']);
+const D1_RATINGS_GROUPS = ['added', 'updated', 'rated', 'resolved'];
+const D1_FILM_KEYS = ['tmdb', 'rating', 'ratingObservedAt', 'explainedBy'];
 export function slotEventOfD1(slotKey, type, {at, payload}) {
   const details = Object.fromEntries(Object.entries(payload).filter(([key]) => !D1_DETAILS_OMIT.has(key)));
   const refs = [];
   if (type === 'watchlist') {
     for (const role of ['added', 'removed']) (Array.isArray(payload[role]) ? payload[role] : []).forEach((film, ord) => {
       const ref = {role, ord, sourceKind: 'letterboxd', sourceRef: film.id, title: film.title, year: film.year};
-      for (const key of ['tmdb', 'rating', 'ratingObservedAt', 'explainedBy']) if (film[key] !== undefined) ref[key] = film[key];
+      for (const key of D1_FILM_KEYS) if (film[key] !== undefined) ref[key] = film[key];
       refs.push(ref);
     });
+  } else if (details.details && typeof details.details === 'object' && !Array.isArray(details.details)) {
+    // The AIR-393 change lists of the AIR-361 contract (`added`, `updated`, `rated`, historically `resolved`) are film relationships: typed references in their group and order,
+    // `from` as `previousRating`, and NO second JSON copy. The non-list facts (`incomplete`, `more`) stay in `details`; a fitted-away or absent `details` (null, `detailsDropped`) has nothing to move.
+    const rest = {...details.details};
+    for (const role of D1_RATINGS_GROUPS) {
+      if (!Array.isArray(rest[role])) continue;
+      rest[role].forEach((film, ord) => {
+        const ref = {role, ord, sourceKind: 'letterboxd', sourceRef: film?.id, title: film?.title, year: film?.year};
+        for (const key of ['tmdb', 'rating']) if (film?.[key] !== undefined) ref[key] = film[key];
+        if (film?.from !== undefined) ref.previousRating = film.from;
+        refs.push(ref);
+      });
+      delete rest[role];
+    }
+    details.details = rest;
   }
   const sources = [{kind: 'slot', ord: 0, ref: slotKey}];
   if (type === 'ratings' && typeof payload.runId === 'string' && payload.runId) sources.push({kind: 'run', ord: 0, ref: payload.runId});
