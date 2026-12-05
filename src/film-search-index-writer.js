@@ -88,35 +88,37 @@ export function planFilmIndexRemoval(filmId){
  ];
 }
 
-// The merged alias upsert. A first merge inserts the contributions as a JSON array; a later merge of the same (kind,value) APPENDS its contributions to the stored provenance (a
-// legacy object becomes the first element, legacy text or an invalid JSON text becomes {legacy_text}, NULL becomes empty), exact duplicates collapse, so a replay is idempotent
-// and no earlier evidence is overwritten.
-const MERGED_ALIAS_UPSERT="INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(film_id,kind,value) DO UPDATE SET provenance_json=(SELECT json_group_array(CASE WHEN t IN ('object','array') THEN json(v) ELSE v END) FROM (SELECT DISTINCT t,v FROM (SELECT type AS t,value AS v FROM json_each(CASE WHEN film_alias.provenance_json IS NULL THEN '[]' WHEN NOT json_valid(film_alias.provenance_json) THEN json_array(json_object('legacy_text',film_alias.provenance_json)) WHEN json_type(film_alias.provenance_json)='array' THEN film_alias.provenance_json ELSE json_array(json(film_alias.provenance_json)) END) UNION ALL SELECT type,value FROM json_each(excluded.provenance_json)) ORDER BY v))";
+// The merged alias upsert. ONE contribution per statement, appended to the stored provenance TEXTUALLY: the stored text is never parsed and re-serialized, so legacy escapes, numbers
+// and booleans survive byte for byte. NULL starts the array; a valid array gets the contribution after its last element; any other valid JSON (object, scalar) becomes the first
+// element verbatim; a text that is not JSON becomes {"legacy_text": json_quote(text)}. A contribution whose exact text is already stored is not appended again (replay is idempotent).
+const WS=" '||char(9)||char(10)||char(13)||'";
+const OLD='film_alias.provenance_json';
+const NEW='excluded.provenance_json';
+const MERGED_ALIAS_UPSERT="INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(film_id,kind,value) DO UPDATE SET provenance_json=CASE"
+ +" WHEN "+OLD+" IS NULL THEN "+NEW
+ +" WHEN instr("+OLD+",?)>0 THEN "+OLD
+ +" WHEN json_valid("+OLD+") AND json_type("+OLD+")='array' THEN CASE WHEN json_array_length("+OLD+")=0 THEN "+NEW
+ +" ELSE substr(rtrim("+OLD+",'"+WS+"'),1,length(rtrim("+OLD+",'"+WS+"'))-1)||','||substr("+NEW+",2) END"
+ +" WHEN json_valid("+OLD+") THEN '['||trim("+OLD+",'"+WS+"')||','||substr("+NEW+",2)"
+ +" ELSE '['||json_object('legacy_text',"+OLD+")||','||substr("+NEW+",2) END";
 
-// Read only. The stored provenance TEXT of the survivor's aliases (null stays null), the input of the whole-row check of mergedNameStatements.
-export async function readAliasProvenance(db,filmId){
- const rows=await many(db,'SELECT kind,value,provenance_json FROM film_alias WHERE film_id=?',[filmId]);
- return rows.map(row=>({kind:row.kind,value:row.value,provenanceJson:row.provenance_json??null}));
-}
-
-// PURE. The provenance elements a stored text becomes under the upsert above (the model of its CASE): NULL is empty, an invalid text is wrapped, an array is itself, any other
-// JSON value becomes the first element.
-function storedElements(text){
- if(text==null)return [];
- let parsed;
- try{parsed=JSON.parse(text);}catch{return [{legacy_text:String(text)}];}
- return Array.isArray(parsed)?parsed:[parsed];
+// PURE. The in-transaction guard of the merged alias rows: after the upserts, in the SAME fenced batch, each touched alias row is measured as the database actually composed it
+// (film_id, kind, value and the stored provenance, in UTF-8 bytes) and the batch is refused when one exceeds the provider row limit, so no authority change survives. `assertSql` is the
+// fence builder of the calling writer (fenced.assertSql); the seam imports no writer. No JS model of the serialization is involved. A caller maps the refused batch to its typed
+// refusal (`film_search_index_row_too_large`).
+export function mergedAliasRowGuard(assertSql,{to,aliases}){
+ if(typeof assertSql!=='function')throw new TypeError('film_search_index_merge_assert_sql');
+ return aliases.map(({kind,value})=>[assertSql('NOT EXISTS (SELECT 1 FROM film_alias WHERE film_id=? AND kind=? AND value=? AND LENGTH(CAST(film_id AS BLOB))+LENGTH(CAST(kind AS BLOB))+LENGTH(CAST(value AS BLOB))+LENGTH(CAST(COALESCE(provenance_json,\'\') AS BLOB))>?)'),[to,kind,value,D1_MAX_ROW_BYTES]])
+  .map(([sql,params])=>({sql,params}));
 }
 
 // PURE. The alias facts a merge preserves on the survivor before the source rows are deleted (ADR 0243 decision 3, both merge writers). Inputs are the source's authoritative names:
 // `originalTitle` (film.original_title), `displayTitle` (the authoritative display title resolved at merge time, never the possibly stale projection row) and `ownerCandidates`
-// (the conflicting owner values of an unresolved owner conflict, kept without electing a winner). The alias VALUE is one searchable name and gets ONE statement; its provenance is a
-// list of CONTRIBUTIONS {source,fromFilmId,at,names,sourceKey?}: the same text in two roles of one source Film is one contribution with both names, and the same text from another
-// source Film or another owner source key is ANOTHER contribution on the same alias, never discarded. `existing` ({kind,value,provenanceJson}, from readAliasProvenance) is the stored
-// state: the COMPLETE final provenance of each alias (stored elements after the legacy conversion plus every new contribution, exact duplicates once) is serialized and the whole
-// row (film_id, kind, value, final provenance) is checked against the provider row limit with a typed RangeError. Nothing is truncated and no other cap exists. An alias missing from
-// `existing` is taken as new, so the caller must read the survivor's aliases under its own fence.
-export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle=null,ownerCandidates=[],existing=[]}){
+// (the conflicting owner values of an unresolved owner conflict, kept without electing a winner). The alias VALUE is one searchable name; its provenance is a list of CONTRIBUTIONS
+// {source,fromFilmId,at,names,sourceKey?}: the same text in two roles of one source Film is one contribution with both names, and the same text from another source Film or another
+// owner source key is ANOTHER contribution (its own statement) on the same alias, never discarded. Returns `{statements, aliases}`: the upserts followed by the whole-row guard of
+// every touched alias (`assertSql` is required, so a writer cannot forget it). The final row size is measured by the database inside the transaction, not modelled here.
+export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle=null,ownerCandidates=[],assertSql}){
  for(const [label,id] of [['from',from],['to',to]])if(typeof id!=='string'||!FILM_ID.test(id))throw new TypeError('film_search_index_merge_'+label);
  if(typeof at!=='string'||!at)throw new TypeError('film_search_index_merge_at');
  const facts=new Map();
@@ -136,23 +138,14 @@ export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle
   add(MERGED_OWNER_CANDIDATE,'owner_candidate',value,item&&typeof item==='object'&&typeof item.sourceKey==='string'?item.sourceKey:null);
  }
  const aliases=new Map();
+ const statements=[];
  for(const fact of facts.values()){
-  const key=fact.kind+'\u0000'+fact.text;
-  const group=aliases.get(key)||{kind:fact.kind,text:fact.text,contributions:[]};
-  group.contributions.push({source:'merge',fromFilmId:from,at,names:fact.names,...(fact.sourceKey?{sourceKey:fact.sourceKey}:{})});
-  aliases.set(key,group);
+  const contribution=JSON.stringify({source:'merge',fromFilmId:from,at,names:fact.names,...(fact.sourceKey?{sourceKey:fact.sourceKey}:{})});
+  statements.push(checked(MERGED_ALIAS_UPSERT,[to,fact.kind,fact.text,'['+contribution+']',contribution]));
+  aliases.set(fact.kind+'\u0000'+fact.text,{kind:fact.kind,value:fact.text});
  }
- const stored=new Map(existing.map(item=>[item.kind+'\u0000'+item.value,item.provenanceJson??null]));
- return [...aliases.entries()].map(([key,group])=>{
-  const statement=checked(MERGED_ALIAS_UPSERT,[to,group.kind,group.text,JSON.stringify(group.contributions)]);
-  // The final provenance the upsert leaves: stored elements, then the new contributions not already present (exact duplicates collapse, so a replay adds nothing).
-  const final=storedElements(stored.get(key)??null);
-  const seen=new Set(final.map(item=>JSON.stringify(item)));
-  for(const contribution of group.contributions)if(!seen.has(JSON.stringify(contribution))){seen.add(JSON.stringify(contribution));final.push(contribution);}
-  const row=bytes(to)+bytes(group.kind)+bytes(group.text)+bytes(JSON.stringify(final));
-  if(row>D1_MAX_ROW_BYTES)throw new RangeError('film_search_index_row_too_large');
-  return statement;
- });
+ const touched=[...aliases.values()];
+ return {statements:[...statements,...mergedAliasRowGuard(assertSql,{to,aliases:touched})],aliases:touched};
 }
 
 // The columns of one row of a statement, from its SQL: a term insert binds five columns per row, a sort insert three, an alias insert four; anything else is one row of all params.
