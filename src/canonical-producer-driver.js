@@ -52,6 +52,7 @@ const intIn=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max;
 export function parameterProblem(params,{retry=false}={}){
  if(!plain(params))return 'params';
  if(!intIn(params.sliceDeadlineMs,1,MAX_DEADLINE_MS))return 'sliceDeadlineMs';
+ if(params.deadlineAt!==undefined&&!Number.isFinite(params.deadlineAt))return 'deadlineAt';
  if(typeof params.prerequisites!=='function')return 'prerequisites';
  if(retry)return intIn(params.limit,1,DUE_LIMIT_MAX)?null:'limit';
  if(!intIn(params.sliceSize,1,EPG_UNIT_HARD_CAP))return 'sliceSize';
@@ -283,7 +284,7 @@ function unitCostInput(ctx,entry){
 async function runSlices(env,ctx){
  const {params,entries}=ctx,clock=clockOf(params),now=nowOf(params);
  const t0=clock();
- const expired=()=>clock()-t0>=params.sliceDeadlineMs;
+ const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt);
  // Optional instance budget (ADR 0141 D5, AIR-572): `params.admit(op, detail)` answers false when the caller's metered spend has no room for the next operation at its a-priori
  // ceiling (a unit by its kind and input size, a sweep read or settle, the completion). Asked BEFORE every unit, every sweep read and write and the completion; a refusal ends the
  // step `partial` with reason `budget` at a durable boundary (the slice prefix is committed first, nothing is claimed), and the next step resumes from the cursor.
@@ -399,7 +400,7 @@ async function runSlices(env,ctx){
     catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no});return await stop(codeOf(error)||'receipt_state_conflict');}
     if(gate&&gate.stop===true)return await stop(gate.code||'receipt_state_conflict');
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
-    if(gate&&gate.yield===true)return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
+    if(gate&&gate.yield===true)return {...base(),state:'partial',reason:gate.deadline===true?'deadline':'budget',supersededEarlier:sweep.superseded};
    }
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
    const answer=await commitPassComplete(env,{run,openAtCompletion:open,at:now()});
@@ -429,6 +430,8 @@ export async function runEpgProducerPass(env,params={}){
   if(typeof params.runId!=='string'||!params.runId||typeof params.sourceGeneration!=='string'||!params.sourceGeneration||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
   const plan=await buildEpgPlan(env,params);
+  // ADR 0238 2.1: the absolute deadline is asked again after the plan was built and before the run is opened; nothing is written past it.
+  if(Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt)return {state:'partial',reason:'deadline'};
   const event=epgEvent(params.runId);
   const fingerprint=await planFingerprint({origin:'epg',event,units:plan.entries});
   const opened=await openEpgRun(env,{runKey:event,sourceGeneration:params.sourceGeneration,fingerprint,units:plan.entries,at:nowOf(params)()});
