@@ -153,7 +153,7 @@ const P='run-p';
  // AIR-572 (production 24 Nov 2026): a large measured invocation hands over; infeasibility is the FLOOR plus the end reserve against the headroom (ADR 0141 D5), never a measured invocation.
  assert.deepEqual(Fence.successorDecision({spentCalls:37000,spentStatements:37000,estimateCalls:37000,estimateStatements:37000}),{continue:false,reason:'handoff'});
  assert.equal(Fence.successorDecision({spentCalls:0,spentStatements:0,estimateCalls:9000,estimateStatements:9000}).reason,'handoff');
- assert.equal(Fence.successorDecision({limitCalls:500}).reason,'producer_budget_infeasible','floor 200 + reserve 80 do not fit half of 500');
+ assert.equal(Fence.successorDecision({limitCalls:500}).reason,'producer_budget_infeasible','floor 200 + reserve 200 do not fit half of 500');
  // A-priori operation ceilings: a unit by kind and credits (two applies plus the slice commit), the end reserve kept on every admission, unknown operations never admitted.
  const C=Fence.CHAIN_COST;
  assert.equal(Fence.operationCost('unit',{kind:'person_mutation'}),2*C.unit.person_mutation+C.flush);
@@ -162,9 +162,11 @@ const P='run-p';
  assert.equal(Fence.operationCost('unit',{kind:'film_facts',refusal:true}),C.unit.refusal+C.flush);
  assert.equal(Fence.operationCost('teleport'),Infinity);
  const cap=Fence.CHAIN_HEADROOM*Fence.CHAIN_SUBREQUEST_LIMIT;
- assert.equal(Fence.admitOperation({spentCalls:cap-C.end-500,spentStatements:0,cost:500}),true,'exactly at the headroom with the end reserve');
- assert.equal(Fence.admitOperation({spentCalls:cap-C.end-499,spentStatements:0,cost:500}),false);
- assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-C.end-499,cost:500}),false,'statements are bounded too');
+ const R=Fence.CHAIN_END_RESERVE;
+ assert.equal(Fence.admitOperation({spentCalls:cap-R.calls-500,spentStatements:0,cost:500}),true,'exactly at the headroom with the end reserve');
+ assert.equal(Fence.admitOperation({spentCalls:cap-R.calls-499,spentStatements:0,cost:500}),false);
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-R.statements-500,cost:500}),true,'statements: exactly at the headroom with the statement reserve');
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-R.statements-499,cost:500}),false,'statements are bounded too');
  assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:0,cost:Infinity}),false);
  assert.equal(Fence.admitOperation({spentCalls:NaN,spentStatements:0,cost:1}),false);
 }

@@ -374,6 +374,9 @@ export const FILES={
  "canonical-producer-attempt-deadline.mjs": {
   "suite": "core"
  },
+ "canonical-producer-epoch-budget.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },

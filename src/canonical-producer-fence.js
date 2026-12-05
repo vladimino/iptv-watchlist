@@ -120,8 +120,29 @@ export const CHAIN_COST={
  receipt:330,
  invocation:150,
  entry:20,
- end:80,
+ // ADR 0238 2.3: the end path of an epoch is reserved UP FRONT over every attempt, not per execution. Per-operation ceilings are derived from the measured cost with margin
+ // (tests/canonical-producer-budget.mjs asserts the real cost below each one): a replayed re-entry (chain read plus the fenced stop) measured 14, a stop or a hand-off 13 calls
+ // and 13 statements, a chain read 1. A Workflow `create` is a platform call (not D1): up to `CREATE_PLATFORM_CALLS` per try.
+ replay:30,
+ stop:30,
+ read:10,
+ createPlatformCalls:3,
 };
+// ADR 0238 2.3 counts. `PRODUCER_STEP_RETRY_LIMIT` is the platform step retry limit of the `work` step and is configured explicitly in the generated entrypoint (build.mjs; a test
+// pins the two together): each re-entry is booked at its own ceiling although its meter is lost. `STOP_TRIES` and `READBACK_MAX` are the bounded counts of the stop-with-readback
+// table (2.4, a later slice): today a stop is one fenced attempt and its result row is the only readback, so READBACK_MAX is 0 until 2.4 raises it; the formula already carries it.
+export const PRODUCER_STEP_RETRY_LIMIT=5;
+export const REPLAY_MAX=PRODUCER_STEP_RETRY_LIMIT;
+export const STOP_TRIES=1;
+export const READBACK_MAX=0;
+export const CREATE_TRIES=CHAIN_CREATE_ATTEMPTS;
+// R_end = entry + REPLAY_MAX x r_replay + STOP_TRIES x r_stop + READBACK_MAX x r_read + CREATE_TRIES x r_create. An operation with a lost reply is booked once at its ceiling.
+export function endReserve(){
+ const c=CHAIN_COST;
+ const d1=c.entry+REPLAY_MAX*c.replay+STOP_TRIES*c.stop+READBACK_MAX*c.read;
+ return Object.freeze({calls:d1+CREATE_TRIES*c.createPlatformCalls,statements:d1});
+}
+export const CHAIN_END_RESERVE=endReserve();
 export function operationCost(op,detail={}){
  const c=CHAIN_COST;
  if(op==='unit'){
@@ -139,10 +160,10 @@ export function operationCost(op,detail={}){
  return Infinity;
 }
 // Room for `cost` plus the end reserve in the instance headroom, for calls AND statements. An unmeasured spend or an unknown operation is never admitted.
-export function admitOperation({spentCalls,spentStatements,cost,reserve=CHAIN_COST.end,limitCalls=CHAIN_SUBREQUEST_LIMIT,headroom=CHAIN_HEADROOM}={}){
- if(![spentCalls,spentStatements,cost,reserve].every(Number.isFinite))return false;
+export function admitOperation({spentCalls,spentStatements,cost,reserve=CHAIN_END_RESERVE.calls,reserveStatements=CHAIN_END_RESERVE.statements,limitCalls=CHAIN_SUBREQUEST_LIMIT,headroom=CHAIN_HEADROOM}={}){
+ if(![spentCalls,spentStatements,cost,reserve,reserveStatements].every(Number.isFinite))return false;
  const cap=headroom*limitCalls;
- return spentCalls+cost+reserve<=cap&&spentStatements+cost+reserve<=cap;
+ return spentCalls+cost+reserve<=cap&&spentStatements+cost+reserveStatements<=cap;
 }
 
 export function recoveryClassOf(code){
@@ -164,12 +185,12 @@ export function recoveryBackoffMs(attempts){
 
 // ADR 0141 D5 at an invocation boundary: continue in this instance only while spent + the largest measured invocation + reserve fits; otherwise hand over. The configuration is
 // infeasible only when the FLOOR plus the reserve exceeds the headroom (the ADR rule); an instance that cannot admit even its first operation is judged by the workflow.
-export function successorDecision({spentCalls=0,spentStatements=0,estimateCalls,estimateStatements,limitCalls=CHAIN_SUBREQUEST_LIMIT,headroom=CHAIN_HEADROOM,floorCalls=CHAIN_FLOOR_D1_CALLS,floorStatements=CHAIN_FLOOR_D1_STATEMENTS,reserveCalls=CHAIN_COST.end}={}){
+export function successorDecision({spentCalls=0,spentStatements=0,estimateCalls,estimateStatements,limitCalls=CHAIN_SUBREQUEST_LIMIT,headroom=CHAIN_HEADROOM,floorCalls=CHAIN_FLOOR_D1_CALLS,floorStatements=CHAIN_FLOOR_D1_STATEMENTS,reserveCalls=CHAIN_END_RESERVE.calls,reserveStatements=CHAIN_END_RESERVE.statements}={}){
  const eCalls=Math.max(Number(estimateCalls)||0,floorCalls);
  const eStmt=Math.max(Number(estimateStatements)||0,floorStatements);
  if(!Number.isFinite(spentCalls)||!Number.isFinite(spentStatements))return {continue:false,reason:'unmeasured'};
  const capCalls=headroom*limitCalls;
- if(floorCalls+reserveCalls>capCalls||floorStatements+reserveCalls>capCalls)return {continue:false,reason:'producer_budget_infeasible'};
- if(spentCalls+eCalls+reserveCalls<=capCalls&&spentStatements+eStmt+reserveCalls<=capCalls)return {continue:true};
+ if(floorCalls+reserveCalls>capCalls||floorStatements+reserveStatements>capCalls)return {continue:false,reason:'producer_budget_infeasible'};
+ if(spentCalls+eCalls+reserveCalls<=capCalls&&spentStatements+eStmt+reserveStatements<=capCalls)return {continue:true};
  return {continue:false,reason:'handoff'};
 }
