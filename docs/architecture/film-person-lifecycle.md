@@ -343,3 +343,18 @@ flowchart TD
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class pending,conflict future
 ```
+
+## Target Film enrichment lifecycle and measured provenance ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), **Proposed**; not current behavior)
+
+Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; none on `film`). The proposed target gives every Film a creation signal, wakes C1 after an admission or Watchlist commit, seeds existing Films once with a bounded catch-up that exits, and retires scopes, members, cutoffs, `metadata_sync`, the EPG metadata input, admission poster hydration and R2 mirrors after parity. Provenance effects are measured in the receipt's applied UPDATE.
+
+```mermaid
+flowchart LR
+  filmIns["film INSERT trigger"] -->|admitted signal| c1["Catalog Enrichment"]
+  wl["Watchlist add"] -->|post-commit wake| c1
+  epgA["EPG: availability and priority only"] -.priority.-> c1
+  c1 --> wff["writeFilmFacts"]
+  owner["owner_route"] --> wff
+  wff --> fm[("film_metadata_field")]
+  wff -->|final plan counts| rec[("canonical_write_receipt applied, measured")]
+```
