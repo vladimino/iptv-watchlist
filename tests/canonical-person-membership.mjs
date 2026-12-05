@@ -281,6 +281,11 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.deepEqual(members(file, TA), [TA, TD].sort(), 'nothing moved');
   // Quarantine the key on the competing record, then the split is lawful.
   await Members.quarantineKey(envOf(file), {scheme: 'tmdb_person', value: '190', recordIds: [TD], source: 'owner', observedAt: AT, provenance: {review: 'different'}, expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
+  // TD's only partner on its (Film, role) slot is the outside record LD: the evidence says TD and LD are one human, so separating TD alone is not proven (the partners rule runs over ALL slots).
+  assert.equal(await code(Members.splitPerson(envOf(file), {splitId: 's:after-quarantine', personId: TA, expectedRevision: rev(file, TA), separate: [TD], at: AT})), 'person_split_unproven');
+  assert.equal(count(file, 'person_merge', "merge_id='s:after-quarantine'"), 0);
+  // A second director credit on the same slot makes the partner ambiguous, and the split is lawful.
+  await write(file, {personId: 'person:tmdb_actor/191', expectedRevision: 0, records: [{recordId: 'person:tmdb_actor/191', source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '191', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}], aliases: [{value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT}], credits: [{filmId: 'film:tmdb:1', role: 'director', source: 'tmdb', sourceOrdinal: 1, observedAt: AT}]}]});
   const done = await Members.splitPerson(envOf(file), {splitId: 's:after-quarantine', personId: TA, expectedRevision: rev(file, TA), separate: [TD], at: AT});
   assert.deepEqual(members(file, done.created[0].personId), [TD]);
 }
@@ -627,6 +632,61 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.match(digest(plain1)[0], /^[0-9a-f]{64}$/);
   assert.notEqual(digest(plain1)[0], digest(richer)[0], 'the digest covers the evidence, not only the command');
   assert.equal(await code(Members.mergePersons(envOf(plain1), {mergeId: 'same-id', personIds: [TA, TD], expectedRevisions: {}, basis: 'same_key', at: AT})), null, 'a replay is still keyed by the stable command');
+}
+
+// 3.13 the neighbourhood proof covers ALL slots, every candidate Film and the exact holder set
+{
+  const C = 'person:tmdb_actor/191', E = 'person:tmdb_actor/192';
+  const named = (id, key, credits) => ({recordId: id, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: key, trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}], aliases: [{value: 'Clint Eastwood', source: 'tmdb', type: 'credit', observedAt: AT}], credits: credits.map((film, index) => ({filmId: film, role: 'director', source: 'tmdb', sourceOrdinal: index, observedAt: AT}))});
+  const verifyFilm2 = file => exec(file, "UPDATE film SET canonical_identity='tmdb:2' WHERE id='film:tmdb:2';");
+  const second = file => write(file, {personId: LD, expectedRevision: rev(file, LD), records: [{recordId: LD, source: 'letterboxd', credits: [{filmId: 'film:tmdb:2', role: 'director', source: 'letterboxd', sourceOrdinal: 1, observedAt: AT}]}]});
+  const ready = async withOutsider => {
+    const file = world();
+    verifyFilm2(file);
+    await seed(file, [LD, TD]);
+    await second(file);
+    if (withOutsider) await write(file, {personId: C, expectedRevision: 0, records: [named(C, '191', ['film:tmdb:2'])]});
+    return file;
+  };
+  const coCredit = (file, ids = [LD, TD], env = envOf(file)) => Members.mergePersons(env, {mergeId: 'm:co', personIds: ids, expectedRevisions: revisions(file, ids), basis: 'co_credit', at: AT});
+  // (a) LD and TD share Film 1; LD also holds a slot in Film 2 where an outside record C competes. The partners rule runs over ALL slots: LD has two partners, nothing is merged. Baseline without C merges.
+  const base = await ready(false);
+  assert.equal(await code(coCredit(base)), null, 'baseline: one partner across every slot');
+  const refused = await ready(true);
+  assert.equal(await code(coCredit(refused)), 'person_merge_unproven');
+  assert.equal(count(refused, 'person_merge'), 0);
+  assert.deepEqual(members(refused, TD), [TD]);
+  // (b) the verified state of a candidate Film (also one no accepted link names) is fenced: a Film that becomes verified between the read and the commit fails the batch.
+  const flip = await ready(false);
+  exec(flip, "UPDATE film SET canonical_identity=NULL WHERE id='film:tmdb:2';");
+  const late = {DB: d1Standin(flip, {onBatch: async statements => { if (!late.done && statements.some(item => /INSERT INTO person_merge /.test(item.text))) { late.done = true; exec(flip, "UPDATE film SET canonical_identity='tmdb:2' WHERE id='film:tmdb:2';"); } }})};
+  assert.equal(await code(coCredit(flip, [LD, TD], late)), 'film_person_precondition');
+  assert.equal(count(flip, 'person_merge'), 0);
+  // (c) a LEGAL membership move of an outside holder between the read and the commit (same cardinality) is refused: the exact holder tuples and revisions are fenced.
+  // C's record is merged into another Person (same cardinality of holder rows, a different holder tuple) after the holders were read.
+  const holder = await ready(false);
+  await write(holder, {personId: C, expectedRevision: 0, records: [named(C, '191', ['film:tmdb:2'])]});
+  await write(holder, {personId: TA, expectedRevision: 0, records: [{recordId: TA, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '191', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
+  let moved = false;
+  const racing = {DB: d1Standin(holder, {onQuery: async text => { if (!moved && /SELECT COALESCE\(\(SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:tmdb_actor\/191'/.test(text)) { moved = true; await Members.mergePersons(envOf(holder), {mergeId: 'm:tc', personIds: [TA, C], expectedRevisions: revisions(holder, [TA, C]), basis: 'same_key', at: AT}); } }})};
+  const outcome = await code(coCredit(holder, [LD, TD], racing));
+  assert.ok(moved && (outcome === 'person_merge_unproven' || outcome === 'film_person_precondition'), 'refused: ' + outcome);
+  assert.equal(count(holder, 'person_merge', "merge_id='m:co'"), 0);
+  // (d) split: a separated singleton's only co-credit neighbour on ANY of its slots joins it, so the split is unproven; with a competing partner it is lawful.
+  const split = world();
+  verifyFilm2(split);
+  await seed(split, [TA, TD, LD]);
+  await merge(split, [TA, TD]);
+  await write(split, {personId: LD, expectedRevision: rev(split, LD), records: [{recordId: LD, source: 'letterboxd', credits: [{filmId: 'film:tmdb:2', role: 'director', source: 'letterboxd', sourceOrdinal: 1, observedAt: AT}]}]});
+  await write(split, {personId: TA, expectedRevision: rev(split, TA), records: [{recordId: TD, source: 'tmdb', credits: [{filmId: 'film:tmdb:2', role: 'director', source: 'tmdb', sourceOrdinal: 1, observedAt: AT}]}]});
+  exec(split, "UPDATE person_record_external_id SET trusted=0 WHERE record_id='" + TD + "';");
+  assert.equal(await code(Members.splitPerson(envOf(split), {splitId: 's:13', personId: TA, expectedRevision: rev(split, TA), separate: [TD], at: AT})), 'person_split_unproven');
+  assert.equal(count(split, 'person_merge', "merge_id='s:13'"), 0);
+  // (e) the holder lookups are index-driven: no scan of the credit or key tables.
+  for (const [table, join] of [['person_record_external_id', "json_each('[[\"tmdb_person\",\"190\"]]') j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')"], ['film_person_credit_record', "json_each('[[\"film:tmdb:1\",\"director\"]]') j JOIN film_person_credit_record c ON c.film_id=json_extract(j.value,'$[0]') AND c.role=json_extract(j.value,'$[1]')"]]) {
+    const plan = sqliteSync([base], {input: 'EXPLAIN QUERY PLAN SELECT 1 FROM ' + join + ';', encoding: 'utf8'}).stdout.replace(/\n/g, ' | ');
+    assert.ok(!new RegExp('SCAN ' + table + '(?! USING)').test(plan) && /USING (COVERING )?INDEX/.test(plan), table + ' is read by index: ' + plan);
+  }
 }
 
 console.log('Canonical Person S2: extended resolver, reversible merge and split, quarantine and causal correction passed');
