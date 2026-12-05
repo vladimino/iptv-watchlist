@@ -71,7 +71,7 @@ export function scanSource(name,text){
   const sql=SQL_WRITE.exec(line);
   if(sql)facts.filmMetadataSql.push({file:name,line:n,function:fn,verb:sql[1].replace(/\s+/g,' ').toUpperCase(),table:sql[2]});
   if(BUMP_USE.test(line)&&!BUMP_DEFINITION.test(line)&&!/^\s*export\s+const\s+fenced\b/.test(line)){
-   facts.bumpSites.push({file:name,line:n,function:fn,receiptScoped:/receiptTail\(/.test(bodyOf(range))});
+   facts.bumpSites.push({file:name,line:n,function:fn,receiptScoped:/(?:receiptTail|appliedTail)\(/.test(bodyOf(range))});
   }
   if(/\breceiptTail\(/.test(line)&&!/^\s*function\s+receiptTail\b/.test(line)&&!/export const fenced\b/.test(line)){
    facts.receiptTailSites.push({file:name,line:n,function:fn});

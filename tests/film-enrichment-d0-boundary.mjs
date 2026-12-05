@@ -61,10 +61,10 @@ const worker=fs.readFileSync('src/worker.js','utf8');
 assert.match(worker,/CanonicalMetadataSync\.applyMetadataSync\(env,/);
 assert.match(worker,/pathname==='\/api\/sync\/metadata'/);
 
-// A7. BUMP sites: 25. Receipt-scoped everywhere except the membership writer and the merge transfer. A witness BUMP function (ADR 0244 decision 15) must cover or explicitly exempt each unscoped one.
-assert.equal(data.bumpSites.length,25);
+// A7. BUMP sites: 26. Receipt-scoped everywhere except the membership writer and the merge transfer. A witness BUMP function (ADR 0244 decision 15) must cover or explicitly exempt each unscoped one.
+assert.equal(data.bumpSites.length,26);
 assert.deepEqual(data.bumpSites.filter(item=>!item.receiptScoped).map(key).sort(),['src/canonical-film-writers.js|setFilmMembership','src/canonical-mutations.js|mergeFilms','src/canonical-mutations.js|mergeFilms']);
-// Receipt-scoped BUMP sites that ARE in the Worker script (the 15 paths a witness BUMP must change first; Person writers included because they share `fenced`), and the seven that are NOT bundled (offline or dormant).
+// Receipt-scoped BUMP sites that ARE in the Worker script (the 15 paths a witness BUMP must change first; Person writers included because they share `fenced`), and the eight that are NOT bundled (offline or dormant; `unifiedStatements` is the dormant AIR-807 admission commit, which closes its batch with `fenced.appliedTail`).
 assert.deepEqual(data.bumpSites.filter(item=>item.receiptScoped&&item.bundled).map(key).sort(),[
  'src/canonical-film-writers.js|writeFilmFacts','src/canonical-mutations.js|mutateFilm','src/canonical-mutations.js|mutatePerson',
  'src/canonical-person-state.js|recordLocalizationConflicts','src/canonical-person-state.js|recordPersonState',
@@ -74,7 +74,7 @@ assert.deepEqual(data.bumpSites.filter(item=>item.receiptScoped&&item.bundled).m
 ]);
 assert.deepEqual(data.bumpSites.filter(item=>!item.bundled).map(key).sort(),[
  'src/canonical-person-membership.js|mergePersons','src/canonical-person-membership.js|rejectKeyRow','src/canonical-person-membership.js|splitPerson','src/canonical-person-store.js|writeRecordEvidence',
- 'src/film-dimension-retirement.js|restoreFilmRows','src/film-dimension-retirement.js|writeFilmRetirement','src/tmdb-retirement-decisions.js|recordRetirementDecision',
+ 'src/film-admission-unified.js|unifiedStatements','src/film-dimension-retirement.js|restoreFilmRows','src/film-dimension-retirement.js|writeFilmRetirement','src/tmdb-retirement-decisions.js|recordRetirementDecision',
 ]);
 
 // A8. THE EXACT-PROOF SETTLE IS UNREACHABLE TODAY: no code outside the receipt module builds the `evidence` object that `mark_applied` requires.

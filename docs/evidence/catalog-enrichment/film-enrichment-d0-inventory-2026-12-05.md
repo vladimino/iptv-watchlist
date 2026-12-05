@@ -2,6 +2,8 @@
 
 **Date:** 2026-12-05 (Europe/Madrid). **Card:** [AIR-723](https://trello.com/c/wsB3NpHW). **Decision record:** [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) (Accepted 2026-12-05, option A: U+T, O-1b, O-2a).
 **Pinned code:** `main` `a299878f3394fb8015ae849245d59148ad21a82f`. Every `path:line` below is at that SHA.
+
+**Drift note (main `c357cc1af4e80b1a40b69d0f2a5f6ce65fb1059a`, AIR-807):** `main` later added one BUMP site, `src/film-admission-unified.js:301` `unifiedStatements`, receipt-scoped (it closes its batch with `fenced.appliedTail`) and not bundled (dormant). The scanner now counts `appliedTail(` as a receipt tail; the boundary test pins 26 sites (15 bundled receipt-scoped, 3 unscoped, 8 unbundled). The F3 count of 15 bundled receipt-scoped sites is unchanged; appendix A below stays at the pinned SHA.
 **Kind:** offline only. Source text, the real migration chain `0001`..`0060` applied to scratch SQLite files, and the real writer and receipt modules on the sqlite3-CLI D1 stand-in. No production read, no Worker, D1, R2 or Cloudflare call, no migration number reserved, no schema applied, no writer run.
 
 ## Verdict
