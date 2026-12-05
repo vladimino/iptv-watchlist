@@ -41,12 +41,14 @@ export function identityProblems(s,out){
   if(s.expected.reconcile.tieRule!==undefined&&out.result.tieRule!==s.expected.reconcile.tieRule)problems.push('tieRule: expected '+s.expected.reconcile.tieRule+', got '+out.result.tieRule);
   if(out.result.chosen!==want.chosen)problems.push('chosen: expected '+want.chosen+', got '+out.result.chosen);
   const pointer=out.result.pointer||{};
+  if(pointer.filmId!==want.filmId)problems.push('the current pointer must be owned by '+want.filmId+', got '+pointer.filmId+' (a retired key is never the owner of a survivor)');
   if(pointer.predictionVersion!==want.versionId)problems.push('pointer version: expected '+want.versionId+', got '+pointer.predictionVersion);
   if(pointer.fingerprintGeneration!==want.boundGeneration)problems.push('pointer must keep the ORIGINAL bound generation '+want.boundGeneration+', got '+pointer.fingerprintGeneration);
   if(out.adopted!==1)problems.push('exactly one version is adopted, got '+out.adopted);
   if(out.generated!==0)problems.push('reconciliation generates no forecast, got '+out.generated);
  }else{
   if(out.result.chosen||out.result.outcome!=='unproven')problems.push('a fenced Film must adopt and generate nothing');
+  if(out.result.pointer)problems.push('a fenced identity has no current pointer, got '+JSON.stringify(out.result.pointer));
   if(out.adopted!==0)problems.push('a fenced identity adopts nothing, got '+out.adopted);
   if(out.generated!==0)problems.push('a fenced identity generates nothing, got '+out.generated);
  }
@@ -61,7 +63,7 @@ export function identityProblems(s,out){
   if(r.ref!==g.eventId)problems.push('the raw historical reference of '+g.eventId+' was rewritten to '+r.ref);
   if(r.contentHash!==g.contentHash)problems.push('the normalized content hash of '+g.eventId+' differs from the fixture');
   if(r.ref===r.contentHash)problems.push('a raw reference and a normalized hash are different things for '+g.eventId);
-  for(const field of ['prompt','produced','basis','generatedAt'])if(r[field]!==g[field])problems.push('provenance '+field+' of '+g.eventId+': expected '+g[field]+', got '+r[field]+' (legacy provenance is never fabricated)');
+  for(const field of ['schema','prompt','produced','basis','generatedAt','invalidatedAt'])if(r[field]!==g[field])problems.push('provenance '+field+' of '+g.eventId+': expected '+g[field]+', got '+r[field]+' (legacy provenance is never fabricated)');
  }
  const a=out.accounting||{};
  for(const [k,v] of Object.entries({predictionVersions:s.expected.predictionVersions,fingerprintGenerations:s.expected.fingerprintGenerations,contentRows:s.expected.contentRows}))if(v!==undefined&&a[k]!==v)problems.push('accounting '+k+': expected '+v+', got '+a[k]);
@@ -69,15 +71,23 @@ export function identityProblems(s,out){
 }
 
 
-// A held-drain adapter must prove it consumed the scenario's own stage and report MEASURED counters (integers, never capped here) next to the actual result.
+// A held-drain adapter reports one result PER STAGE, keyed by the fixture stage digest. Expectations come from the fixture items (never from adapter output): every stage must be found,
+// commit exactly its own Film ids (a numeric count and the ids), report the measured counters as integers, and perform zero forbidden whole-collection or whole-document operations.
+// Ordinary reads, writes, statements, bytes and working set are measured and never capped.
 export function heldProblems(s,out){
- const problems=[],measured=out&&out.measured;
- if(!measured||typeof measured!=='object')return ['no measured counters: the adapter must report what it actually did'];
- for(const key of Object.keys(s.expected.measured||{}))if(!Number.isInteger(measured[key])||measured[key]<0)problems.push('measured.'+key+' must be a non-negative integer, got '+JSON.stringify(measured[key]));
- const stages=s.input.stages||(s.input.stage?[s.input.stage]:[]);
- const digests=stages.map(stage=>stage.digest);
- if(digests.length&&JSON.stringify(out.consumedStageDigests||[out.consumedStageDigest])!==JSON.stringify(digests))problems.push('the adapter did not consume the stage items of the scenario (digest mismatch)');
- if(s.input.stage&&s.input.stage.bytes!==AIR748_STAGE.bytes&&s.id==='held_drain_no_collection_decode')problems.push('the recorded AIR-748 stage must be 38,020 bytes');
+ const problems=[],stages=s.input.stages||[s.input.stage],reported=Array.isArray(out&&out.stages)?out.stages:null;
+ if(!reported)return ['no per-stage results: the adapter must report what it did for each stage'];
+ if(s.id==='held_drain_no_collection_decode'&&s.input.stage.bytes!==AIR748_STAGE.bytes)problems.push('the recorded AIR-748 stage must be 38,020 bytes');
+ for(const stage of stages){
+  const got=reported.filter(r=>r.stageDigest===stage.digest),name='stage of '+stage.items.length+' rows';
+  if(got.length!==1){problems.push(name+': expected exactly one result keyed by its digest, got '+got.length);continue;}
+  const r=got[0],ids=stage.items.map(item=>item.filmId).sort();
+  if(!Number.isInteger(r.committedCount)||r.committedCount!==stage.items.length)problems.push(name+': committedCount must be the number '+stage.items.length+', got '+JSON.stringify(r.committedCount));
+  if(JSON.stringify([...(r.committedFilmIds||[])].sort())!==JSON.stringify(ids))problems.push(name+': the committed Film ids differ from the stage items');
+  for(const key of ['wholeCollectionDecodes','wholeDocumentReadsPerHeldFilm'])if(r[key]!==0)problems.push(name+': '+key+' must be 0, got '+JSON.stringify(r[key]));
+  for(const key of Object.keys(s.expected.measured||{}))if(!Number.isInteger(r.measured&&r.measured[key])||r.measured[key]<0)problems.push(name+': measured.'+key+' must be a non-negative integer, got '+JSON.stringify(r.measured&&r.measured[key]));
+ }
+ if(reported.length!==stages.length)problems.push('results for '+reported.length+' stages, expected '+stages.length);
  return problems;
 }
 
@@ -232,21 +242,26 @@ export function buildCases(){
   return problems;
  }));
 
- // B1 chained into selection: the baseline decision decides the stored basis, selection then reads it, and a later material edit (no EPG involved) selects the Film again.
- // Hand-stated: generated and observed digests that differ from the new model input select; an unknown basis without proof never does; proven staleness survives every baseline.
- cases.push(C('input:baseline_drives_selection','input',['P3','P10'],['baselineDecision','classify','evaluateEdit'],async adapter=>{
-  const problems=[],laterWork={generated:'refresh',observed_unproven_interval:'refresh',proven_stale:'refresh',basis_unknown:null};
+ // B1 chained into selection: the baseline decision decides the stored basis, selection reads it, and a later material edit (no EPG involved) selects the Film again. The digests are the REAL
+ // ones: the current material digest of the Film comes from the adapter's materialInput before and after the edit, and the observed digest is the one the baseline decision returned (a wrong
+ // digest therefore fails). Proven staleness stays an independent fact. Hand-stated: generated and observed digests that differ from the new model input select; an unknown basis without
+ // proof never does; proven staleness survives every baseline.
+ cases.push(C('input:baseline_drives_selection','input',['P3','P10'],['baselineDecision','classify','evaluateEdit','materialInput'],async adapter=>{
+  const problems=[],laterWork={generated:'refresh',observed_unproven_interval:'refresh',proven_stale:'refresh',basis_unknown:null},edit={fields:{synopsis:'A later material edit.'}};
   for(const t of baselineCases){
    const input=t.input(),decision=await adapter.baselineDecision(input);
-   const spec=decision.status==='generated'?{basisRole:'generated_with',basisDigest:'cur-1'}
-    :decision.status==='observed_unproven_interval'?{basisRole:'observed_baseline',basisDigest:'cur-1'}
+   const digestBefore=(await adapter.materialInput(input.film)).basis,edited=applyEdit(input.film,edit),digestAfter=(await adapter.materialInput(edited)).basis;
+   if(digestAfter===digestBefore)problems.push(t.id+': a material edit must change the material digest');
+   // A generated_with version is taken as generated from the current input (the case is about the baseline never touching it, not about its freshness).
+   const spec=decision.status==='generated'?{basisRole:'generated_with',basisDigest:digestBefore}
+    :decision.status==='observed_unproven_interval'?{basisRole:'observed_baseline',basisDigest:decision.baseline&&decision.baseline.digest}
     :{basisRole:'unknown_legacy',provenStale:decision.status==='proven_stale'?decision.proof:null};
-   const at=name=>'film:tmdb:b1:'+name;
-   const before=await adapter.classify(row(at(t.id),{cat:'not_watched',need:null,verdict:input.verdict,basisCurrent:'cur-1',...spec}),CTX);
-   if(before.work!==(decision.selected?'refresh':null))problems.push(t.id+': after the baseline selection says '+before.work+', the decision says selected='+decision.selected);
-   const edit=await adapter.evaluateEdit({before:input.film,edit:{fields:{synopsis:'A later material edit.'}}});
-   if(!edit.createsWork||edit.priorityChanged)problems.push(t.id+': a material edit must create work without any availability change');
-   const later=await adapter.classify(row(at(t.id),{cat:'not_watched',need:null,verdict:input.verdict,basisCurrent:'cur-2',...spec}),CTX);
+   const at='film:tmdb:b1:'+t.id;
+   const before=await adapter.classify(row(at,{cat:'not_watched',need:null,verdict:input.verdict,basisCurrent:digestBefore,...spec}),CTX);
+   if(before.work!==(decision.selected?'refresh':null))problems.push(t.id+': after the baseline selection says '+before.work+', the decision says selected='+decision.selected+' (observed digest '+(spec.basisDigest)+' against the current '+digestBefore+')');
+   const change=await adapter.evaluateEdit({before:input.film,edit});
+   if(!change.createsWork||change.priorityChanged)problems.push(t.id+': a material edit must create work without any availability change');
+   const later=await adapter.classify(row(at,{cat:'not_watched',need:null,verdict:input.verdict,basisCurrent:digestAfter,...spec}),CTX);
    if(later.work!==laterWork[decision.status])problems.push(t.id+': after a later material edit selection says '+later.work+', expected '+laterWork[decision.status]);
   }
   return problems;
@@ -256,7 +271,7 @@ export function buildCases(){
  cases.push(C('cutover:order','cutover',['P11'],'cutoverTrace',async adapter=>validateCutoverOrder((await adapter.cutoverTrace())).problems));
  const declarative=(group,nodes,list)=>{for(const s of list)cases.push(C(group+':'+s.id,group,nodes,'runScenario',async adapter=>{
   const out=(await adapter.runScenario(group,s.id,inputOf(s)));
-  return [...subsetProblems(Object.fromEntries(Object.entries(s.expected).filter(([key])=>key!=='measured')),out),...(group==='held'?heldProblems(s,out):[])];
+  return s.input&&(s.input.stage||s.input.stages)?heldProblems(s,out):subsetProblems(s.expected,out);
  }));};
  declarative('held',['P5','P6'],heldScenarios);
  declarative('late',['P6'],lateSubmitScenarios);

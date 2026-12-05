@@ -54,6 +54,10 @@ export function basisStale(r){
  return p.basisDigest!==r.basisCurrent;
 }
 
+// The necessary predicate (decision 3) may exclude a Film only when every authoritative input is present, equal and clean. An unknown legacy basis with no proof is NOT clean: it stays
+// a candidate (`possibly`), while the exact verdict (`needsWork`) is null for a compatible prediction with no proven change, so nothing is regenerated for it.
+export const basisUnknown=r=>r.pointer.basisRole==='unknown_legacy'&&!r.pointer.provenStale;
+
 // Decision 3: a no-false-negative necessary condition over every authoritative freshness and work input; unknown counts as possibly needing work.
 export function possiblyNeedsWork(r,ctx=CTX){
  const p=r.pointer;
@@ -61,7 +65,7 @@ export function possiblyNeedsWork(r,ctx=CTX){
  if(!r.fingerprint||r.fingerprint.invalidated)return true;
  if(p.boundFingerprintHash!==r.fingerprint.hash)return true;
  if(p.profileHash!==ctx.profileHash||p.schemaVersion!==ctx.schemaVersion||p.promptVersion!==ctx.promptVersion)return true;
- if(basisStale(r))return true;
+ if(basisStale(r)||basisUnknown(r))return true; // an UNKNOWN input counts as possibly needing work: it stays in the residual-check set
  if(recoveryDenied(r))return true;
  return false;
 }
@@ -262,11 +266,11 @@ export const compositionScenarios=[
 export const eligibilityCases=[
  {id:'no_rating_no_show_no_prediction',adr:'§15 no rating, no show, no prediction',spec:{cat:'not_watched',need:'missing'},expected:{eligible:true,ready:true,category:'not_watched',work:'missing'}},
  // B1 (decision 7): the basis roles drive selection; the baseline decision and a later edit are chained in the harness case `input:baseline_drives_selection`.
- {id:'b1_unknown_legacy_compatible_preserved',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'unknown_legacy',verdict:'compatible'},expected:{eligible:true,ready:true,work:null,possibly:false}},
+ {id:'b1_unknown_legacy_compatible_preserved',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'unknown_legacy',verdict:'compatible'},expected:{eligible:true,ready:true,work:null,possibly:true}},
  {id:'b1_proven_stale_survives_equal_baseline',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'observed_baseline',provenStale:'material_change_after_generation:synopsis',verdict:'compatible'},expected:{work:'refresh',possibly:true}},
  {id:'b1_observed_baseline_equal_not_work',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'observed_baseline',verdict:'compatible'},expected:{work:null,possibly:false}},
  {id:'b1_later_edit_after_baseline_selects_without_epg',adr:'§7 B1 / §15 canonical metadata update with no EPG publication',spec:{cat:'not_watched',need:null,basisRole:'observed_baseline',basisDigest:'observed-digest-1',basisCurrent:'digest-after-edit',verdict:'compatible'},expected:{work:'refresh',possibly:true,category:'not_watched'}},
- {id:'b1_later_edit_after_unknown_legacy_is_not_provable',adr:'§7 B1 (an unknown basis has no digest to compare; staleness needs proof)',spec:{cat:'not_watched',need:null,basisRole:'unknown_legacy',basisCurrent:'digest-after-edit',verdict:'compatible'},expected:{work:null,possibly:false}},
+ {id:'b1_later_edit_after_unknown_legacy_is_not_provable',adr:'§7 B1 (an unknown basis has no digest to compare; staleness needs proof)',spec:{cat:'not_watched',need:null,basisRole:'unknown_legacy',basisCurrent:'digest-after-edit',verdict:'compatible'},expected:{work:null,possibly:true}},
  {id:'rated_only_admitted',adr:'§15 rated-only, retained, Diary-only, allowed admissions',spec:{cat:'watched',source:'rated_only',need:'missing'},expected:{eligible:true,ready:true,category:'watched',work:'missing'}},
  {id:'retained_admitted',adr:'§15 rated-only, retained, Diary-only, allowed admissions',spec:{cat:'not_watched',source:'retained',need:'missing'},expected:{eligible:true,ready:true,category:'not_watched',work:'missing'}},
  {id:'diary_only_admitted',adr:'§15 rated-only, retained, Diary-only, allowed admissions',spec:{cat:'watched',source:'diary_only',need:'missing'},expected:{eligible:true,ready:true,category:'watched',work:'missing'}},

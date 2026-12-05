@@ -47,6 +47,8 @@ const RICH=label=>fingerprintFixture({label,supported:10,unknown:1,notApplicable
 const GA=generation({eventId:'ev-a',content:'c1',generatedAt:'2026-10-01T10:00:00.000Z'});
 const GB=generation({eventId:'ev-b',content:'c1',generatedAt:'2026-11-01T10:00:00.000Z'});
 const GC=generation({eventId:'ev-c',content:'c2',generatedAt:'2026-11-20T10:00:00.000Z'});
+// An older occurrence with another schema that was invalidated: its schema and invalidation are generation facts a valid hash must not conceal.
+const GD=generation({eventId:'ev-d',content:'c3',schema:2,generatedAt:'2026-09-01T10:00:00.000Z',invalidatedAt:'2026-09-15T10:00:00.000Z'});
 
 export const identityScenarios=[
  sc('outbreak_inverse_alias','§15 Outbreak-type and inverse alias','`tmdb_6950` and `21io` are two spellings of one proven Film. Each holds one version of equal outcome; reads by either key resolve to the one film.id.',OUTBREAK.filmId,
@@ -76,9 +78,9 @@ export const identityScenarios=[
  sc('retired_with_survivor','§15 redirect, merge, retirement of a Film','A retired Film with a survivor: the holder resolves to the survivor by redirect and its versions are preserved.','film:tmdb:124',
   [holder('tmdb_123',[version({text:'moved',boundGeneration:'ev-a',fingerprint:RICH('m')})],[GA])],
   {resolves:{tmdb_123:'film:tmdb:124'},via:{tmdb_123:'redirect'},oneFilm:true,predictionVersions:1,fingerprintGenerations:1,contentRows:1,reconcile:{outcome:'chosen',tieRule:null}}),
- sc('multiple_generation_occurrences','§15 fingerprint identity: parity counts','One prediction version, three generation occurrences of two contents (two events of identical content): parity counts occurrences and content rows separately.',OUTBREAK.filmId,
-  [holder('tmdb_6950',[version({text:'one',boundGeneration:'ev-b',fingerprint:RICH('a')})],[GA,GB,GC])],
-  {resolves:{tmdb_6950:OUTBREAK.filmId},oneFilm:true,predictionVersions:1,fingerprintGenerations:3,contentRows:2,reconcile:{outcome:'chosen',tieRule:null}}),
+ sc('multiple_generation_occurrences','§15 fingerprint identity: parity counts','One prediction version, four generation occurrences of three contents (two events of identical content, one invalidated occurrence of schema 2): parity counts occurrences and content rows separately and keeps schema and invalidation.',OUTBREAK.filmId,
+  [holder('tmdb_6950',[version({text:'one',boundGeneration:'ev-b',fingerprint:RICH('a')})],[GA,GB,GC,GD])],
+  {resolves:{tmdb_6950:OUTBREAK.filmId},oneFilm:true,predictionVersions:1,fingerprintGenerations:4,contentRows:3,reconcile:{outcome:'chosen',tieRule:null}}),
  sc('legacy_missing_provenance','§2 retention and parity key','A legacy fingerprint pointer without a stored prompt version is imported as one generation with prompt version 1 and produced=unknown, never a claim about how it was produced.',OUTBREAK.filmId,
   [holder('tmdb_6950',[version({text:'legacy',boundGeneration:'ev-legacy'})],[generation({eventId:'ev-legacy',content:'legacy',prompt:1,produced:'unknown',generatedAt:null,basis:'unknown_legacy'})])],
   {resolves:{tmdb_6950:OUTBREAK.filmId},oneFilm:true,predictionVersions:1,fingerprintGenerations:1,contentRows:1,legacyGeneration:{prompt:1,produced:'unknown',basis:'unknown_legacy',fabricated:false},reconcile:{outcome:'chosen',tieRule:null}}),
@@ -114,11 +116,11 @@ export function recordsOf(scenario,index=IDENTITY_INDEX){
  for(const h of scenario.holders){
   const resolved=resolveKey(h.key,index),fenced=!!resolved.fence||resolved.filmId!==scenario.film;
   h.versions.forEach((v,at)=>records.push({kind:'prediction',holder:h.key,ref:v.versionId,classification:fenced?'fenced:'+(resolved.fence||'other_film'):byId.get(h.key+'#'+at)}));
-  for(const g of h.generations)records.push({kind:'generation',holder:h.key,ref:g.eventId,contentHash:g.contentHash,prompt:g.prompt,produced:g.produced,basis:g.basis,generatedAt:g.generatedAt,
+  for(const g of h.generations)records.push({kind:'generation',holder:h.key,ref:g.eventId,contentHash:g.contentHash,schema:g.schema,prompt:g.prompt,produced:g.produced,basis:g.basis,generatedAt:g.generatedAt,invalidatedAt:g.invalidatedAt,
    classification:fenced?'fenced:'+(resolved.fence||'other_film'):(result.pointer&&result.pointer.fingerprintGeneration===g.eventId?'bound':'lineage')});
  }
  const inv=inventoryOf(scenario);
- return {result,records,accounting:{predictionVersions:inv.predictionVersions.length,fingerprintGenerations:inv.fingerprintGenerations.length,contentRows:inv.contentRows},adopted:result.chosen?1:0,generated:0};
+ return {result:{...result,pointer:result.pointer?{...result.pointer,filmId:scenario.film}:null},records,accounting:{predictionVersions:inv.predictionVersions.length,fingerprintGenerations:inv.fingerprintGenerations.length,contentRows:inv.contentRows},adopted:result.chosen?1:0,generated:0};
 }
 
 // The concrete binding a correct reconciliation must produce, derived from the FIXTURE alone (never from an adapter): the chosen version is the lowest canonical version id of the
@@ -129,7 +131,7 @@ export function expectedBinding(scenario,index=IDENTITY_INDEX){
  const dispositions={};
  if(!live.length){
   for(const h of scenario.holders){const r=resolveKey(h.key,index);const tag='fenced:'+(r.fence||'other_film');h.versions.forEach(v=>{dispositions['prediction|'+h.key+'|'+v.versionId]=tag;});h.generations.forEach(g=>{dispositions['generation|'+h.key+'|'+g.eventId]=tag;});}
-  return {chosen:null,versionId:null,boundGeneration:null,dispositions,adopted:0,generated:0};
+  return {chosen:null,filmId:null,versionId:null,boundGeneration:null,dispositions,adopted:0,generated:0};
  }
  const chosen=[...live].sort((a,b)=>a.version.versionId<b.version.versionId?-1:a.version.versionId>b.version.versionId?1:a.holder<b.holder?-1:1)[0];
  const lineage=live.length>1?'reconciled_equivalent':'chosen';
@@ -137,7 +139,7 @@ export function expectedBinding(scenario,index=IDENTITY_INDEX){
   h.versions.forEach((v,at)=>{dispositions['prediction|'+h.key+'|'+v.versionId]=h.key+'#'+at===chosen.id?'chosen':lineage;});
   h.generations.forEach(g=>{dispositions['generation|'+h.key+'|'+g.eventId]=g.eventId===chosen.version.boundGeneration?'bound':'lineage';});
  }
- return {chosen:chosen.id,versionId:chosen.version.versionId,boundGeneration:chosen.version.boundGeneration,dispositions,adopted:1,generated:0};
+ return {chosen:chosen.id,filmId:scenario.film,versionId:chosen.version.versionId,boundGeneration:chosen.version.boundGeneration,dispositions,adopted:1,generated:0};
 }
 
 // Parity by version and by generation occurrence, never by holder or content hash alone: every inventory entry has exactly one record and there is no extra record.

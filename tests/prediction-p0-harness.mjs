@@ -99,6 +99,12 @@ const tableRows=text=>text.split('\n').filter(line=>line.startsWith('|')).slice(
   ['classify that reads an unknown legacy basis as stale (mass regeneration)',{classify:(r,ctx)=>{const out=oracleAdapter.classify(r,ctx);return r.pointer&&r.pointer.basisRole==='unknown_legacy'&&!r.pointer.provenStale?{...out,work:'refresh',possibly:true}:out;}},'selection:','selection:eligibility:b1_unknown_legacy_compatible_preserved'],
   ['classify that lets an equal observed digest hide proven staleness',{classify:(r,ctx)=>{const out=oracleAdapter.classify(r,ctx);return r.pointer&&r.pointer.provenStale?{...out,work:null,possibly:false}:out;}},'selection:','selection:eligibility:b1_proven_stale_survives_equal_baseline'],
   ['baselineDecision that selects an unknown basis as stale',{baselineDecision:input=>{const d=oracleAdapter.baselineDecision(input);return d.status==='observed_unproven_interval'?{...d,selected:true}:d;}},'input:','input:baseline_drives_selection'],
+  ['reconcileFilm that returns the right version under the retired key instead of its survivor',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return o.result.pointer?{...o,result:{...o.result,pointer:{...o.result.pointer,filmId:'film:tmdb:123'}}}:o;}},'identity:','identity:retired_with_survivor'],
+  ['reconcileFilm that leaves a current pointer on a fenced identity',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return o.result.pointer?o:{...o,result:{...o.result,pointer:{predictionVersion:'v-x',fingerprintGeneration:'ev-x',filmId:'film:tmdb:1'}}};}},'identity:','identity:conflicting_identity_holder'],
+  ['reconcileFilm that changes a generation schema under a valid hash',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return {...o,records:o.records.map(r=>r.kind==='generation'&&r.schema===2?{...r,schema:1}:r)};}},'identity:','identity:multiple_generation_occurrences'],
+  ['reconcileFilm that conceals an invalidation under a valid hash',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return {...o,records:o.records.map(r=>r.kind==='generation'?{...r,invalidatedAt:null}:r)};}},'identity:','identity:multiple_generation_occurrences'],
+  ['classify that reports an unknown legacy basis as clean for the predicate',{classify:(r,ctx)=>{const out=oracleAdapter.classify(r,ctx);return r.pointer&&r.pointer.basisRole==='unknown_legacy'&&!r.pointer.provenStale?{...out,possibly:false}:out;}},'selection:','selection:eligibility:b1_unknown_legacy_compatible_preserved'],
+  ['baselineDecision that returns a wrong observed digest',{baselineDecision:input=>{const d=oracleAdapter.baselineDecision(input);return d.status==='observed_unproven_interval'?{...d,baseline:{...d.baseline,digest:'not-the-material-digest'}}:d;}},'input:','input:baseline_drives_selection'],
   ['cutover trace that flips the marker before the exact final parity',{cutoverTrace:()=>['stop_new_work','drain_in_flight','bump_lease_epoch','close_commit_gate','close_old_writers','catch_up','baseline_coverage','flip_marker','final_parity','reopen_writers']},'cutover:','cutover:order'],
  ];
  for(const [name,adapter,group,expectedFailure] of mutants){
@@ -121,7 +127,7 @@ const tableRows=text=>text.split('\n').filter(line=>line.startsWith('|')).slice(
   assert.equal(parity.generationEvents,s.expected.fingerprintGenerations);
  }
  const multi=P0.identityScenarios.find(s=>s.id==='multiple_generation_occurrences');
- assert.equal(P0.inventoryOf(multi).fingerprintGenerations.length,3);assert.equal(P0.inventoryOf(multi).contentRows,2,'occurrences and content rows are counted separately');
+ assert.equal(P0.inventoryOf(multi).fingerprintGenerations.length,4);assert.equal(P0.inventoryOf(multi).contentRows,3,'occurrences and content rows are counted separately');
  assert.equal(P0.OUTBREAK.filmId,'film:tmdb:6950');
  assert.deepEqual(P0.OUTBREAK.spellings,['tmdb_6950','21io']);
  assert.equal(P0.resolveKey('tmdb_6950').filmId,P0.resolveKey('21io').filmId,'inverse alias: reads by either key resolve to one film.id');
@@ -261,19 +267,32 @@ const tableRows=text=>text.split('\n').filter(line=>line.startsWith('|')).slice(
  assert.ok(seen.length>20);for(const input of seen)assert.equal('expected' in input,false,'an adapter input must not carry the expected outcome');
 }
 
-// 14. The held-drain contract: the scenario carries the recorded AIR-748 stage; an adapter must consume it and report measured counters; reads that scale per Film are not a failure by themselves.
+// 14. The held-drain contract: the scenarios carry the recorded AIR-748 stage; an adapter reports one result per stage keyed by the fixture digest, compared with the fixture items.
 {
  const scenario=P0.heldScenarios.find(item=>item.id==='held_drain_no_collection_decode');
  assert.equal(scenario.input.stage.items.length,7);assert.equal(scenario.input.stage.bytes,38020,'the 7-row stage of 38,020 bytes is part of the scenario input');
  assert.equal(JSON.stringify(P0.heldScenarios).includes('readsGrowWithRows'),false,'no constant-read target is imposed on a drain');
- const good=input=>({wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,committedCount:7,consumedStageDigest:input.input.stage&&input.input.stage.digest,measured:{statements:40,indexedPerFilmReads:14,bytesRead:9000,bytesWritten:70000,workingSetBytes:5e7}});
- const run=async scenarioFn=>(await runCases({runScenario:async(group,id,input)=>group==='held'&&id==='held_drain_no_collection_decode'?scenarioFn(input):{}},{only:c=>c.id==='held:held_drain_no_collection_decode'})).results[0];
- assert.equal((await run(async input=>good(input))).status,STATUS.PASS);
- assert.equal((await run(async input=>({...good(input),measured:undefined}))).status,STATUS.FAIL,'no measured counters');
- assert.equal((await run(async input=>({...good(input),consumedStageDigest:'other'}))).status,STATUS.FAIL,'a canned answer that did not consume the stage');
- assert.equal((await run(async input=>({...good(input),wholeCollectionDecodes:3}))).status,STATUS.FAIL,'a whole collection decode is what must not recur');
- const heavy=await run(async input=>({...good(input),measured:{...good(input).measured,indexedPerFilmReads:900}}));
- assert.equal(heavy.status,STATUS.PASS,'indexed per-Film reads are measured, not capped');
+ assert.equal(JSON.stringify(P0.heldScenarios).includes('expectedStageDigest'),false,'no expected answer is handed to the adapter');
+ const stagesOf=input=>input.input.stages||[input.input.stage];
+ const stageResult=(stage,patch={})=>({stageDigest:stage.digest,committedCount:stage.items.length,committedFilmIds:stage.items.map(item=>item.filmId),wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,measured:{statements:40,indexedPerFilmReads:14*stage.items.length,bytesRead:9000,bytesWritten:70000,workingSetBytes:5e7},...patch});
+ const good=(input,patchAt={})=>({stages:stagesOf(input).map((stage,at)=>stageResult(stage,patchAt[at]||{}))});
+ const run=async(id,fn)=>(await runCases({runScenario:async(group,sid,input)=>group==='held'&&sid===id?fn(input):{}},{only:c=>c.id==='held:'+id})).results[0];
+ const single='held_drain_no_collection_decode',scale='held_drain_scale';
+ assert.equal((await run(single,async input=>good(input))).status,STATUS.PASS);
+ assert.equal((await run(scale,async input=>good(input))).status,STATUS.PASS,'2, 7 and 10 rows, each stage fully committed');
+ assert.equal((await run(single,async()=>({}))).status,STATUS.FAIL,'no per-stage results');
+ assert.equal((await run(single,async input=>good(input,{0:{measured:undefined}}))).status,STATUS.FAIL,'no measured counters');
+ assert.equal((await run(single,async input=>good(input,{0:{wholeCollectionDecodes:3}}))).status,STATUS.FAIL,'a whole collection decode is what must not recur');
+ assert.equal((await run(single,async input=>good(input,{0:{wholeDocumentReadsPerHeldFilm:7}}))).status,STATUS.FAIL,'a whole document read per held Film');
+ // The scale case: one incomplete stage among correct ones is rejected, whatever the other stages say.
+ assert.equal((await run(scale,async input=>good(input,{1:{committedCount:5,committedFilmIds:stagesOf(input)[1].items.slice(0,5).map(i=>i.filmId)}}))).status,STATUS.FAIL,'a partially committed stage');
+ assert.equal((await run(scale,async input=>good(input,{2:{committedFilmIds:stagesOf(input)[2].items.map((i,at)=>at?i.filmId:'film:tmdb:other')}}))).status,STATUS.FAIL,'the wrong Film committed');
+ assert.equal((await run(scale,async input=>({stages:good(input).stages.slice(0,2)}))).status,STATUS.FAIL,'a skipped stage');
+ assert.equal((await run(scale,async input=>({stages:[...good(input).stages,good(input).stages[0]]}))).status,STATUS.FAIL,'a duplicated stage result');
+ assert.equal((await run(scale,async input=>good(input,{1:{stageDigest:'copied'}}))).status,STATUS.FAIL,'a result not keyed by the fixture digest');
+ assert.equal((await run(scale,async input=>({committedCount:'all',stages:good(input).stages.map(r=>({...r,committedCount:'all'}))}))).status,STATUS.FAIL,'the literal "all" is not a count');
+ const heavy=await run(scale,async input=>good(input,{0:{measured:{statements:9999,indexedPerFilmReads:9999,bytesRead:1e9,bytesWritten:1e9,workingSetBytes:1e10}}}));
+ assert.equal(heavy.status,STATUS.PASS,'ordinary reads, writes, statements and working set are measured, not capped');
 }
 
 // 15. Query plan evidence must be named and non-empty; an unbounded index scan is distinguished from a bounded keyset traversal.

@@ -37,14 +37,14 @@ export const heldScenarios=[
  // The synthetic stage is part of the scenario INPUT (an adapter drains these exact items). Counters are separated by what they mean:
 //   wholeCollectionDecodes / wholeDocumentReadsPerHeldFilm: what ADR 0245 forbids (a decode of a whole collection or a read of a whole document for each held Film); target zero.
 //   indexedPerFilmReads, statements, bytes, workingSet: MEASURED and reported, never capped here; legitimate indexed per-Film reads and writes may scale with the held work.
-//   committed / consumedStageDigest: the actual stage result, proving the adapter consumed this stage and did the work (not a canned answer).
+//   committedCount / committedFilmIds / stageDigest: the actual result of EACH stage, keyed by the fixture digest and compared with the fixture items (not with a value the adapter is handed).
  sc('held_drain_no_collection_decode','§15 bounded memory and statements','A start that finds the recorded AIR-748 stage (7 rows, 38,020 bytes) drains it without decoding any whole collection and without reading a whole document for each held Film.',
   ['stage:'+AIR748_STAGE.rows+'x'+AIR748_STAGE.bytes,'start','drain'],
-  {wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,committedCount:AIR748_STAGE.rows,measured:{statements:'integer',indexedPerFilmReads:'integer',bytesRead:'integer',bytesWritten:'integer',workingSetBytes:'integer'}},
-  {input:{stage:stageFixture(),expectedStageDigest:stageFixture().digest},existingBaseline:'tests/prediction-held-drain-reads.mjs (a historical measurement of the old runner, not a production OOM proof)'}),
+  {wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,measured:{statements:'integer',indexedPerFilmReads:'integer',bytesRead:'integer',bytesWritten:'integer',workingSetBytes:'integer'}},
+  {input:{stage:stageFixture()},existingBaseline:'tests/prediction-held-drain-reads.mjs (a historical measurement of the old runner, not a production OOM proof)'}),
  sc('held_drain_scale','§15 bounded memory and statements','At 2, 7 and 10 held rows no whole collection is decoded and no whole document is read per held Film; the indexed per-Film work is measured and may scale with the held work.',
   ['stage:2','drain','stage:7','drain','stage:10','drain'],
-  {wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,committedCount:'all',measured:{statements:'integer',indexedPerFilmReads:'integer',bytesRead:'integer',bytesWritten:'integer',workingSetBytes:'integer'}},
+  {wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,measured:{statements:'integer',indexedPerFilmReads:'integer',bytesRead:'integer',bytesWritten:'integer',workingSetBytes:'integer'}},
   {input:{stages:[2,7,10].map(rows=>stageFixture({rows,bytes:rows===7?AIR748_STAGE.bytes:rows*5000})),scaleMayGrow:'indexedPerFilmReads'}}),
  sc('stage_drain_digest_fenced_drop','§8 transferable stage with its digest-fenced drop','A staged row is dropped only by the digest that was committed; a different digest for the same Film is hold_conflict and stays.',
   ['hold:a','commit:a','drop:digest(a)'],{dropped:true,wrongDigestDropped:false,sameFilmDifferentDigest:'hold_conflict'}),
