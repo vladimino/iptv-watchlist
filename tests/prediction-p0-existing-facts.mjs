@@ -13,7 +13,9 @@ import * as P0 from './prediction-p0/index.mjs';
 const now=1_700_000_000_000;
 const proven={pointer:true,bodyVerified:true};
 
-// 1. Matrix row 1/2/3: the work key. The Outbreak spellings resolve to the sole holder in both directions; two holders defer today (the target of P4 replaces the deferral).
+// 1. Matrix row 1/2/3: the work key. SCOPE OF THIS FACT: `decidePredictionWorkKey` is a tested but DORMANT export of src/prediction-d1.js; no production path calls it (grep src: its only
+// occurrence is the definition). These assertions pin the contract the function states, NOT the behavior of the reachable runner. What the Worker does with the two spellings today is
+// held by the reachable-path tests listed in the matrix (prediction-work-key.mjs states the same dormant contract; letterboxd-sync-bundle-open-authority.mjs reaches the runner).
 assert.deepEqual(PredictionD1.decidePredictionWorkKey({queueId:'tmdb_6950',authorized:['tmdb_6950','21io'],facts:{'21io':proven},coverage:'complete',now}),{action:'work',workKey:'21io',reason:'unique_holder'});
 assert.deepEqual(PredictionD1.decidePredictionWorkKey({queueId:'21io',authorized:['tmdb_6950','21io'],facts:{tmdb_6950:proven},coverage:'complete',now}),{action:'work',workKey:'tmdb_6950',reason:'unique_holder'});
 assert.equal(PredictionD1.decidePredictionWorkKey({queueId:'tmdb_6950',authorized:['tmdb_6950','21io'],facts:{tmdb_6950:proven,'21io':{fingerprint:true}},coverage:'complete',now}).reason,'multi_holder','two holders defer today');
@@ -65,7 +67,9 @@ const w=await flowWorld({films:12});
  assert.deepEqual([...real],oracle,'the oracle Hot order equals the order of the real queue builder');
 }
 
-// 5. Matrix row 35: the held-drain baseline of AIR-748 (2 versus 5 held rows). Counted statements, not heap: the drain reads the stored queue once, whatever the number of held rows, and no programme.
+// 5. Matrix row 35: the held-drain baseline of AIR-748 (2 versus 5 held rows): a HISTORICAL MEASUREMENT of the old runner (counted statements, not heap), recorded as it is today. It is not
+// production OOM proof and not a target: ADR 0245 allows indexed per-Film work to scale with the held work and forbids a whole-collection or whole-document read per held Film (see the
+// held scenarios of the harness, which separate those counters).
 {
  const P1='11111111-1111-4111-8111-111111111111';
  const measure=async held=>{

@@ -61,7 +61,7 @@ const tableRows=text=>text.split('\n').filter(line=>line.startsWith('|')).slice(
  assert.ok(report.summary.pass>=100,'the oracle adapter runs at least 100 cases: '+report.summary.pass);
  const missing=new Set(report.results.filter(r=>r.status===STATUS.NOT_DELIVERED).flatMap(r=>r.missing));
  assert.deepEqual([...missing].sort(),['historicalEvidence','queryPlans','retirementHits','runScenario'],'only the capabilities no oracle can supply are missing');
- for(const r of report.results.filter(item=>item.status===STATUS.NOT_DELIVERED))assert.ok(r.group==='held'||r.group==='late'||r.group==='concurrency'||r.group==='cutover'||r.group==='meta',r.id);
+ for(const r of report.results.filter(item=>item.status===STATUS.NOT_DELIVERED))assert.ok(r.id.startsWith('selection:target:')||r.group==='held'||r.group==='late'||r.group==='concurrency'||r.group==='cutover'||r.group==='meta',r.id);
 }
 
 // 4. An undelivered target behavior can never report pass: with no capability every case is not_delivered, and a throwing capability is a failure.
@@ -91,6 +91,14 @@ const tableRows=text=>text.split('\n').filter(line=>line.startsWith('|')).slice(
   ['evaluateEdit that treats a localized title as material',{evaluateEdit:({before,edit})=>{const out=oracleAdapter.evaluateEdit({before,edit});return edit.fields&&edit.fields.localizedTitle?{...out,createsWork:true,basisChanged:true}:out;}},'input:','input:edit:localized_title'],
   ['baselineDecision that lets the baseline hide a proven change',{baselineDecision:input=>input.verdict==='stale'?{status:'observed_unproven_interval',selected:false,baseline:{written:true}}:oracleAdapter.baselineDecision(input)}, 'input:','input:baseline:known_incompatibility'],
   ['baselineDecision that overwrites a generated_with basis',{baselineDecision:input=>input.version.role==='generated_with'?{status:'observed_unproven_interval',selected:false,baseline:{written:true,role:'observed_baseline'}}:oracleAdapter.baselineDecision(input)},'input:','input:baseline:generated_with_untouched'],
+  ['reconcileFilm that keeps every key but corrupts only the classification',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return {...o,records:o.records.map(r=>({...r,classification:'bogus'}))};}},'identity:','identity:outbreak_inverse_alias'],
+  ['reconcileFilm that binds a generation that is not the original one',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return o.result.pointer?{...o,result:{...o.result,pointer:{...o.result.pointer,fingerprintGeneration:'ev-nonexistent'}}}:o;}},'identity:','identity:outbreak_inverse_alias'],
+  ['reconcileFilm that fabricates legacy provenance',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return {...o,records:o.records.map(r=>r.kind==='generation'&&r.produced==='unknown'?{...r,produced:'generated',basis:'generated_with',generatedAt:'2026-01-01T00:00:00.000Z'}:r)};}},'identity:','identity:legacy_missing_provenance'],
+  ['reconcileFilm that rewrites a raw reference to the normalized hash',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return {...o,records:o.records.map(r=>r.kind==='generation'?{...r,ref:r.contentHash}:r)};}},'identity:','identity:outbreak_inverse_alias'],
+  ['reconcileFilm that adopts and generates for a fenced identity',{reconcileFilm:s=>{const o=oracleAdapter.reconcileFilm(s);return o.result.chosen?o:{...o,adopted:1,generated:1};}},'identity:','identity:unresolved_holder'],
+  ['classify that reads an unknown legacy basis as stale (mass regeneration)',{classify:(r,ctx)=>{const out=oracleAdapter.classify(r,ctx);return r.pointer&&r.pointer.basisRole==='unknown_legacy'&&!r.pointer.provenStale?{...out,work:'refresh',possibly:true}:out;}},'selection:','selection:eligibility:b1_unknown_legacy_compatible_preserved'],
+  ['classify that lets an equal observed digest hide proven staleness',{classify:(r,ctx)=>{const out=oracleAdapter.classify(r,ctx);return r.pointer&&r.pointer.provenStale?{...out,work:null,possibly:false}:out;}},'selection:','selection:eligibility:b1_proven_stale_survives_equal_baseline'],
+  ['baselineDecision that selects an unknown basis as stale',{baselineDecision:input=>{const d=oracleAdapter.baselineDecision(input);return d.status==='observed_unproven_interval'?{...d,selected:true}:d;}},'input:','input:baseline_drives_selection'],
   ['cutover trace that flips the marker before the exact final parity',{cutoverTrace:()=>['stop_new_work','drain_in_flight','bump_lease_epoch','close_commit_gate','close_old_writers','catch_up','baseline_coverage','flip_marker','final_parity','reopen_writers']},'cutover:','cutover:order'],
  ];
  for(const [name,adapter,group,expectedFailure] of mutants){
@@ -227,5 +235,66 @@ const tableRows=text=>text.split('\n').filter(line=>line.startsWith('|')).slice(
  const report=await runCases(oracleAdapter),byRow=MATRIX.map(entry=>({n:entry.n,delivery:entry.delivery,cases:entry.cases.length}));
  assert.equal(byRow.length,37);
  assert.ok(report.summary.total>=130);
+}
+
+// 13. Asynchronous adapters (a D1 repository or a Worker returns Promises): every capability family is awaited, a rejection is a failure, and no adapter sees an expected outcome.
+{
+ const later=value=>new Promise(resolve=>setTimeout(()=>resolve(value),0));
+ const asyncOracle={name:'async-oracle'};
+ for(const [name,fn] of Object.entries(oracleAdapter))if(typeof fn==='function')asyncOracle[name]=async(...args)=>later(fn(...args));
+ const sync=await runCases(oracleAdapter),asyn=await runCases(asyncOracle);
+ assert.deepEqual(asyn.summary,sync.summary,'an asynchronous oracle gives the same verdicts as the synchronous one');
+ assert.equal(asyn.summary.fail,0,JSON.stringify(asyn.results.filter(r=>r.status===STATUS.FAIL).slice(0,3)));
+ for(const family of ['identity:','comparator:','ledger:','selection:compose:','selection:eligibility:','input:edit:','input:baseline:','cutover:order'])
+  assert.ok(asyn.results.some(r=>r.id.startsWith(family)&&r.status===STATUS.PASS),'an async adapter passes the '+family+' family');
+ // Property loops (permutation invariance) must await every call, not only the first.
+ let calls=0;const counted={...asyncOracle,reconcile:async cs=>{calls++;return later(oracleAdapter.reconcile(cs));}};
+ await runCases(counted,{only:c=>c.id==='comparator:permutation_invariance'});assert.ok(calls>100,'the property loop awaited each call: '+calls);
+ // A rejected promise is reported as a failure of that case, never as a pass and never as a result object.
+ const rejected=await runCases({...asyncOracle,reconcile:async()=>{throw new Error('d1 busy');}},{only:c=>c.id==='comparator:sole_candidate'});
+ assert.equal(rejected.summary.fail,1);assert.match(rejected.results[0].problems[0],/threw: d1 busy/);
+ const identityRejected=await runCases({...asyncOracle,reconcileFilm:()=>Promise.reject(new Error('repo down'))},{only:c=>c.id==='identity:outbreak_inverse_alias'});
+ assert.match(identityRejected.results[0].problems[0],/threw: repo down/);
+ // The expected outcome never reaches an adapter: scenario inputs carry no `expected`.
+ const seen=[];
+ await runCases({...oracleAdapter,reconcileFilm:s=>{seen.push(s);return oracleAdapter.reconcileFilm(s);},ledgerCase:t=>{seen.push(t);return oracleAdapter.ledgerCase(t);},runScenario:(g,id,input)=>{seen.push(input);return {};}});
+ assert.ok(seen.length>20);for(const input of seen)assert.equal('expected' in input,false,'an adapter input must not carry the expected outcome');
+}
+
+// 14. The held-drain contract: the scenario carries the recorded AIR-748 stage; an adapter must consume it and report measured counters; reads that scale per Film are not a failure by themselves.
+{
+ const scenario=P0.heldScenarios.find(item=>item.id==='held_drain_no_collection_decode');
+ assert.equal(scenario.input.stage.items.length,7);assert.equal(scenario.input.stage.bytes,38020,'the 7-row stage of 38,020 bytes is part of the scenario input');
+ assert.equal(JSON.stringify(P0.heldScenarios).includes('readsGrowWithRows'),false,'no constant-read target is imposed on a drain');
+ const good=input=>({wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,committedCount:7,consumedStageDigest:input.input.stage&&input.input.stage.digest,measured:{statements:40,indexedPerFilmReads:14,bytesRead:9000,bytesWritten:70000,workingSetBytes:5e7}});
+ const run=async scenarioFn=>(await runCases({runScenario:async(group,id,input)=>group==='held'&&id==='held_drain_no_collection_decode'?scenarioFn(input):{}},{only:c=>c.id==='held:held_drain_no_collection_decode'})).results[0];
+ assert.equal((await run(async input=>good(input))).status,STATUS.PASS);
+ assert.equal((await run(async input=>({...good(input),measured:undefined}))).status,STATUS.FAIL,'no measured counters');
+ assert.equal((await run(async input=>({...good(input),consumedStageDigest:'other'}))).status,STATUS.FAIL,'a canned answer that did not consume the stage');
+ assert.equal((await run(async input=>({...good(input),wholeCollectionDecodes:3}))).status,STATUS.FAIL,'a whole collection decode is what must not recur');
+ const heavy=await run(async input=>({...good(input),measured:{...good(input).measured,indexedPerFilmReads:900}}));
+ assert.equal(heavy.status,STATUS.PASS,'indexed per-Film reads are measured, not capped');
+}
+
+// 15. Query plan evidence must be named and non-empty; an unbounded index scan is distinguished from a bounded keyset traversal.
+{
+ const plan=(id,traversal='bounded_keyset',extra={})=>({id,traversal,fullScan:false,lines:['SEARCH x USING INDEX i'],...extra});
+ const all=P0.REQUIRED_QUERY_PLANS.map(id=>plan(id));
+ const result=async plans=>(await runCases({queryPlans:async()=>plans},{only:c=>c.id==='meta:query_plans'})).results[0];
+ assert.equal((await result(all)).status,STATUS.PASS);
+ assert.equal((await result([])).status,STATUS.FAIL,'an empty list proves nothing');
+ assert.equal((await result(all.slice(1))).status,STATUS.FAIL,'a required operation without evidence');
+ assert.equal((await result([plan(all[0].id,'unbounded_index_scan'),...all.slice(1)])).status,STATUS.FAIL,'an unbounded index scan');
+ assert.equal((await result([{...all[0],fullScan:true},...all.slice(1)])).status,STATUS.FAIL);
+ assert.equal((await result([{...all[0],traversal:undefined},...all.slice(1)])).status,STATUS.FAIL,'an unstated traversal');
+}
+
+// 16. The report: counts by group and status, generated from the cases, so documents quote the generator and not a hand count.
+{
+ const report=P0.reportOf(await runCases(oracleAdapter));
+ assert.equal(report.total,buildCases().length);
+ assert.equal(Object.values(report.byGroup).reduce((a,g)=>a+g.total,0),report.total);
+ assert.equal(report.byStatus.pass+report.byStatus.fail+report.byStatus.not_delivered,report.total);
+ assert.equal(report.byStatus.fail,0);
 }
 console.log('prediction-p0 harness ok');

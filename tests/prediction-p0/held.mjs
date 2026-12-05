@@ -30,15 +30,22 @@ export const stageBoundaries=()=>({
  overBytes:stageFixture({rows:STAGE_CAP.items,bytes:STAGE_CAP.bytes+1}),
 });
 
-const sc=(id,adr,description,steps,expected,extra={})=>({id,adr,description,steps,expected,target:true,...extra});
+const sc=(id,adr,description,steps,expected,extra={})=>({id,adr,description,steps,input:{},expected,target:true,...extra});
 
 // ---- Held, moved and staged proof (decision 8; AIR-748 regression) -----------------------------------------------------------------------------------------------
 export const heldScenarios=[
- sc('held_drain_no_collection_decode','§15 bounded memory and statements','A start that finds the recorded AIR-748 stage (7 rows, 38,020 bytes) drains it without decoding any collection or reading any whole document per held Film.',
+ // The synthetic stage is part of the scenario INPUT (an adapter drains these exact items). Counters are separated by what they mean:
+//   wholeCollectionDecodes / wholeDocumentReadsPerHeldFilm: what ADR 0245 forbids (a decode of a whole collection or a read of a whole document for each held Film); target zero.
+//   indexedPerFilmReads, statements, bytes, workingSet: MEASURED and reported, never capped here; legitimate indexed per-Film reads and writes may scale with the held work.
+//   committed / consumedStageDigest: the actual stage result, proving the adapter consumed this stage and did the work (not a canned answer).
+ sc('held_drain_no_collection_decode','§15 bounded memory and statements','A start that finds the recorded AIR-748 stage (7 rows, 38,020 bytes) drains it without decoding any whole collection and without reading a whole document for each held Film.',
   ['stage:'+AIR748_STAGE.rows+'x'+AIR748_STAGE.bytes,'start','drain'],
-  {collectionDecodes:0,queueDocumentReads:0,wholeProgrammeReads:0,statementsMeasured:true,statementCap:null},{existingBaseline:'tests/prediction-held-drain-reads.mjs'}),
- sc('held_drain_scale_independent','§15 bounded memory and statements','The measured read counts of a drain do not grow with the number of held rows (2, 7 and 10 rows).',
-  ['stage:2','drain','stage:7','drain','stage:10','drain'],{readsGrowWithRows:false}),
+  {wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,committedCount:AIR748_STAGE.rows,measured:{statements:'integer',indexedPerFilmReads:'integer',bytesRead:'integer',bytesWritten:'integer',workingSetBytes:'integer'}},
+  {input:{stage:stageFixture(),expectedStageDigest:stageFixture().digest},existingBaseline:'tests/prediction-held-drain-reads.mjs (a historical measurement of the old runner, not a production OOM proof)'}),
+ sc('held_drain_scale','§15 bounded memory and statements','At 2, 7 and 10 held rows no whole collection is decoded and no whole document is read per held Film; the indexed per-Film work is measured and may scale with the held work.',
+  ['stage:2','drain','stage:7','drain','stage:10','drain'],
+  {wholeCollectionDecodes:0,wholeDocumentReadsPerHeldFilm:0,committedCount:'all',measured:{statements:'integer',indexedPerFilmReads:'integer',bytesRead:'integer',bytesWritten:'integer',workingSetBytes:'integer'}},
+  {input:{stages:[2,7,10].map(rows=>stageFixture({rows,bytes:rows===7?AIR748_STAGE.bytes:rows*5000})),scaleMayGrow:'indexedPerFilmReads'}}),
  sc('stage_drain_digest_fenced_drop','§8 transferable stage with its digest-fenced drop','A staged row is dropped only by the digest that was committed; a different digest for the same Film is hold_conflict and stays.',
   ['hold:a','commit:a','drop:digest(a)'],{dropped:true,wrongDigestDropped:false,sameFilmDifferentDigest:'hold_conflict'}),
  sc('use_held_submit','§8 useHeld','A submit with useHeld commits the held items without regenerating them.',['hold:a,b','submit:useHeld'],{committed:['a','b'],regenerated:0}),

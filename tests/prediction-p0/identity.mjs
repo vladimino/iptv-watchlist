@@ -106,15 +106,38 @@ export function candidatesOf(scenario,index=IDENTITY_INDEX){
 }
 
 // One record per historical version and per generation occurrence. Prediction versions take the comparator's classification; a generation occurrence is `bound` when the
-// chosen pointer binds it, otherwise `lineage`. A fenced holder's versions are `fenced`. Nothing is renamed, merged or deleted.
+// chosen pointer binds it, otherwise `lineage`. A fenced holder's versions are `fenced`. Nothing is renamed, merged or deleted. `ref` is the raw historical reference (the version id
+// or the generation event id); `contentHash` is the normalized payload hash of a generation and is a different thing. Provenance fields are copied, never fabricated.
+// The answer also carries the accounting of what was adopted and generated (a fenced Film adopts and generates nothing).
 export function recordsOf(scenario,index=IDENTITY_INDEX){
  const result=reconcile(candidatesOf(scenario,index)),byId=new Map(result.records.map(r=>[r.id,r.reason])),records=[];
  for(const h of scenario.holders){
   const resolved=resolveKey(h.key,index),fenced=!!resolved.fence||resolved.filmId!==scenario.film;
   h.versions.forEach((v,at)=>records.push({kind:'prediction',holder:h.key,ref:v.versionId,classification:fenced?'fenced:'+(resolved.fence||'other_film'):byId.get(h.key+'#'+at)}));
-  for(const g of h.generations)records.push({kind:'generation',holder:h.key,ref:g.eventId,classification:fenced?'fenced:'+(resolved.fence||'other_film'):(result.pointer&&result.pointer.fingerprintGeneration===g.eventId?'bound':'lineage')});
+  for(const g of h.generations)records.push({kind:'generation',holder:h.key,ref:g.eventId,contentHash:g.contentHash,prompt:g.prompt,produced:g.produced,basis:g.basis,generatedAt:g.generatedAt,
+   classification:fenced?'fenced:'+(resolved.fence||'other_film'):(result.pointer&&result.pointer.fingerprintGeneration===g.eventId?'bound':'lineage')});
  }
- return {result,records};
+ const inv=inventoryOf(scenario);
+ return {result,records,accounting:{predictionVersions:inv.predictionVersions.length,fingerprintGenerations:inv.fingerprintGenerations.length,contentRows:inv.contentRows},adopted:result.chosen?1:0,generated:0};
+}
+
+// The concrete binding a correct reconciliation must produce, derived from the FIXTURE alone (never from an adapter): the chosen version is the lowest canonical version id of the
+// equal-outcome candidates (operational tie), the pointer binds the generation that version was originally bound to, and every inventory entry has exactly one disposition.
+export function expectedBinding(scenario,index=IDENTITY_INDEX){
+ const live=[];
+ for(const h of scenario.holders){const r=resolveKey(h.key,index);if(!r.fence&&r.filmId===scenario.film)h.versions.forEach((v,at)=>live.push({id:h.key+'#'+at,holder:h.key,version:v}));}
+ const dispositions={};
+ if(!live.length){
+  for(const h of scenario.holders){const r=resolveKey(h.key,index);const tag='fenced:'+(r.fence||'other_film');h.versions.forEach(v=>{dispositions['prediction|'+h.key+'|'+v.versionId]=tag;});h.generations.forEach(g=>{dispositions['generation|'+h.key+'|'+g.eventId]=tag;});}
+  return {chosen:null,versionId:null,boundGeneration:null,dispositions,adopted:0,generated:0};
+ }
+ const chosen=[...live].sort((a,b)=>a.version.versionId<b.version.versionId?-1:a.version.versionId>b.version.versionId?1:a.holder<b.holder?-1:1)[0];
+ const lineage=live.length>1?'reconciled_equivalent':'chosen';
+ for(const h of scenario.holders){
+  h.versions.forEach((v,at)=>{dispositions['prediction|'+h.key+'|'+v.versionId]=h.key+'#'+at===chosen.id?'chosen':lineage;});
+  h.generations.forEach(g=>{dispositions['generation|'+h.key+'|'+g.eventId]=g.eventId===chosen.version.boundGeneration?'bound':'lineage';});
+ }
+ return {chosen:chosen.id,versionId:chosen.version.versionId,boundGeneration:chosen.version.boundGeneration,dispositions,adopted:1,generated:0};
 }
 
 // Parity by version and by generation occurrence, never by holder or content hash alone: every inventory entry has exactly one record and there is no extra record.

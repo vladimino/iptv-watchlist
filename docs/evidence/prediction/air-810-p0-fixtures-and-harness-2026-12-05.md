@@ -16,29 +16,43 @@ Scope: first atomic slice of [ADR 0245](../../adr/0245-d1-native-predictions-fil
 
 ## Fixture areas and cases
 
-141 cases, identified `area:name`: identity 10, ledger 5, comparator 23, selection 53, input 21, cutover 9, held 8, late 3, concurrency 6, meta 3 (the case id prefix is the area; the first column of the table below counts a few areas together).
+156 cases, counted by the generator (`P0.reportOf(await P0.runCases(P0.oracleAdapter))`, see the [README](../../../tests/prediction-p0/README.md)), grouped by case id prefix:
+
+| Group | Cases | Pass on oracle | not_delivered |
+| --- | --- | --- | --- |
+| identity | 10 | 10 | 0 |
+| comparator | 23 | 23 | 0 |
+| ledger | 5 | 5 | 0 |
+| selection (compose, eligibility, B1, watched, plans, target scenarios) | 67 | 58 | 9 |
+| input (edits, baseline, baseline chained into selection) | 22 | 22 | 0 |
+| cutover | 9 | 1 | 8 |
+| held | 8 | 0 | 8 |
+| late | 3 | 0 | 3 |
+| concurrency | 6 | 0 | 6 |
+| meta (retirement, history, query plans) | 3 | 0 | 3 |
+| **Total** | **156** | **119** | **37** |
 
 | Area | Content |
 | --- | --- |
-| Identity and lineage | Outbreak-type `tmdb_6950` / `21io` and the inverse alias, unproven and conflicting identity, three holders with equal outcome, retired Film with and without survivor, TV key, version and generation inventory, fingerprint generation ledger |
-| Comparator C3/C3a | 25 hand-stated scenarios plus a permutation-invariance property: dominance within a comparability class, maxima M, `operational_tie`, `unresolvable`, sparse against rich, zero denominator, legacy, provenance binding |
-| Selection | P2/Q1/F1/R2/M2/U1 composition (16 scenarios), 21 eligibility cases, 8 watched-state cases, the U1 ranking, outage, rejected-prefix, new Hot after a run, a production-shaped catalog (13,629 Films from the census shape, seed 810) |
-| Canonical input B1 | material, display-only and priority field classification, 13 edit cases, 5 legacy-baseline cases (`observed_unproven_interval`, never `generated_with`) |
-| Held, late, concurrency, cutover | Declarative target scenarios: stage drain with digest-fenced drop, late submit, manifest transfer, two runners, epoch change, fenced catch-up, cutover order |
+| Identity and lineage | Outbreak-type `tmdb_6950` / `21io` and the inverse alias, unproven and conflicting identity, three holders with equal outcome, retired Film with and without survivor, TV key, generation inventory, fingerprint generation ledger. The contract checks the chosen version, the exact original bound generation, one disposition for every inventory entry, generation and content accounting, raw references distinct from normalized hashes, non-fabricated legacy provenance, and zero adoption and generation for a fenced identity; the expected binding is derived from the fixture, never from an adapter |
+| Comparator C3/C3a | hand-stated scenarios plus a permutation-invariance property: dominance within a comparability class, maxima M, `operational_tie`, `unresolvable`, sparse against rich, zero denominator, legacy, provenance binding |
+| Selection | P2/Q1/F1/R2/M2/U1 composition, eligibility and watched-state cases, the U1 ranking, outage, rejected-prefix, new Hot after a run, a production-shaped catalog (13,629 Films, seed 810). B1 is part of the selection contract: a basis is `generated_with`, `observed_baseline` or `unknown_legacy`, durable proven staleness is a separate fact; an unknown legacy basis of a compatible prediction is not work, proven staleness survives an equal observed baseline, and a later material edit selects without any EPG involvement. Declarative target scenarios (not delivered) state the row 14 and 30 obligations: memo invalidation on same-version fingerprint change, identity, profile, registry, feature and basis change; dry-run with zero writes; a filled manifest without a tail scan and with unclassified reporting; no missed and no duplicated ready work over calls. Query plan evidence must be named and non-empty and must separate an unbounded index scan from a bounded keyset traversal |
+| Canonical input B1 | material, display-only and priority field classification, edit cases, legacy-baseline cases (`observed_unproven_interval`, never `generated_with`), and a case that chains each baseline decision into selection and a later edit |
+| Held, late, concurrency, cutover | Declarative target scenarios. The held-drain scenarios carry the recorded 7-row, 38,020-byte AIR-748 stage as input; an adapter must consume it (digest) and report measured counters. Whole-collection decodes and whole-document reads per held Film must be zero; indexed per-Film reads, statements, bytes and working set are measured and never capped |
 
 ## How the cases are judged
 
-`runCases(adapter)` reports `pass`, `fail` or `not_delivered` per case. The bundled **oracle adapter** implements the ADR rules independently of the Worker; its passing proves the fixtures are internally consistent and match the hand-stated expectations, and nothing else. A capability that a later node has not delivered is reported `not_delivered` (28 of 141 today); it is never stubbed as passing. A null adapter yields only `not_delivered`, and 16 deliberately broken oracles (mutants) are each caught by at least one case.
+`runCases(adapter)` reports `pass`, `fail` or `not_delivered` per case. Adapters may be synchronous or return Promises: every call is awaited and a rejection fails that case. Adapters receive scenario inputs without their expected outcome. The bundled **oracle adapter** implements the ADR rules independently of the Worker; its passing proves the fixtures are internally consistent and match the hand-stated expectations, and nothing else: it is not evidence of runtime conformance. A capability that a later node has not delivered is reported `not_delivered` (37 of 156 today); it is never stubbed as passing. A null adapter yields only `not_delivered`, and 24 deliberately broken oracles (mutants), among them ones that keep every inventory key and corrupt only the classification, binding or provenance, are each caught by the intended case. An asynchronous copy of the oracle gives identical verdicts.
 
-Result at capture: 113 pass, 28 not_delivered, 0 fail. Fixture digest `7fbcfac265d31be4aac28852dfe670fa21642e2dea5824ae233f7f6ea1600fd3`; the self-test re-computes it in a second process.
+Result at capture: 119 pass, 37 not_delivered, 0 fail. Fixture digest `37d5424ef5c1fa21322458aaea7d4fa6d66ffe5cdb84ffbff6b39fb643320b45`; the self-test re-computes it in a second process.
 
 ## Existing contract of main, pinned (`prediction-p0-existing-facts.mjs`)
 
-- `decidePredictionWorkKey` resolves the Outbreak spellings to the sole holder in both directions; two holders defer (`multi_holder`). The target of P4 replaces the deferral.
+- `decidePredictionWorkKey` is a tested but **dormant** export (no production path calls it): its stated contract resolves the Outbreak spellings to the sole holder in both directions and defers two holders (`multi_holder`). This pins the stated contract, not the behavior of the reachable runner.
 - Confidence assessor vectors: sparse 1 of 13, rich 10 of 11, all `not_applicable` has no denominator, a fingerprint without evidence is `legacy`.
 - `recoveryBatchSlots(N)` equals the ADR formula for N = 0 to 300.
 - The Hot lane order of the real `queue/reconcile` equals the oracle comparator on a six-Film world (expiry for rank 0 only, then availability, earliest start, id).
-- Held-drain baseline (AIR-748, a measurement, **not** a claim that the old runner is repaired): inside the `stage_drain` window the stored queue is read once and the published programme zero times for an unchanged generation, identical for 2 and 5 held rows.
+- Held-drain baseline (AIR-748): a **historical measurement** of the old runner, not production OOM proof, not a target and not a claim that the runner is repaired: inside the `stage_drain` window the stored queue is read once and the published programme zero times for an unchanged generation, identical for 2 and 5 held rows. The reusable target scenarios do not require constant reads.
 - Retirement inventory of decision 12: 11 entries, structure only; hit counts at capture were queue document 12, queue writers 10, queue tools 6, limbo reader 4, mutable mirrors 6, dormant modules 4, one each for `peReconcileQueue`, recovery overlay, programme model metadata, ratings coverage coupling and deferred start. They are recorded here, not pinned, because P12/P13 must lower them.
 - Every AIR-712 evidence file is readable.
 

@@ -13,10 +13,10 @@ export const CTX=Object.freeze({now:T0,...ACTIVE,retryBudget:RETRY_BUDGET,lidOnl
 // One Film as the planner sees its owning facts. A row never carries a stored lane, count, signature or queue position (decision 2: nothing is stored for selection).
 export function row(id,spec={}){
  const {need='missing',cat='not_watched',watched=null,migration=false,hot=null,retry=null,recovery=null,staged=false,modelInput='ready',policyExclusion=null,lidOnly=false,
-  source='catalog',retired=false,admitted=true,discoveredAt=T0-DAY*30,earliestStart=null,verdict='compatible',pointerOverride=null,fingerprintOverride,needAroseAt=T0-DAY,inputAvailableAt=T0-DAY*2}=spec;
- const basisCurrent='basis-'+id;
+  source='catalog',retired=false,basisRole='generated_with',provenStale=null,basisDigest=undefined,basisCurrent:basisCurrentSpec=undefined,admitted=true,discoveredAt=T0-DAY*30,earliestStart=null,verdict='compatible',pointerOverride=null,fingerprintOverride,needAroseAt=T0-DAY,inputAvailableAt=T0-DAY*2}=spec;
+ const basisCurrent=basisCurrentSpec??'basis-'+id;
  const present=need!=='missing'||recovery!==null||spec.present===true;
- const pointer=present?{state:'present',versionId:'v-'+id,boundFingerprintHash:'fp-'+id,profileHash:ACTIVE.profileHash,schemaVersion:ACTIVE.schemaVersion,promptVersion:ACTIVE.promptVersion,basisDigest:need==='refresh'?'basis-old-'+id:basisCurrent,...(pointerOverride||{})}:(pointerOverride?{...pointerOverride}:null);
+ const pointer=present?{state:'present',versionId:'v-'+id,boundFingerprintHash:'fp-'+id,profileHash:ACTIVE.profileHash,schemaVersion:ACTIVE.schemaVersion,promptVersion:ACTIVE.promptVersion,basisRole,provenStale,basisDigest:basisDigest!==undefined?basisDigest:(basisRole==='unknown_legacy'?null:(need==='refresh'?'basis-old-'+id:basisCurrent)),...(pointerOverride||{})}:(pointerOverride?{...pointerOverride}:null);
  const fingerprint=fingerprintOverride!==undefined?fingerprintOverride:(present?{hash:'fp-'+id,invalidated:false}:null);
  const isHot=cat==='hot'||hot!==null;
  return {filmId:id,discoveredAt:new Date(discoveredAt).toISOString(),admitted,retired,policyExclusion,lidOnly,modelInput,source,
@@ -44,6 +44,16 @@ export function eligible(r,ctx=CTX){
 // Ready candidate: eligible, model input available, not exhausted, not in backoff, not staged. Readiness is evaluated BEFORE ordering (Q1).
 export const ready=(r,ctx=CTX)=>eligible(r,ctx)&&r.modelInput==='ready'&&!exhausted(r,ctx)&&!inBackoff(r,ctx)&&!r.staged;
 
+// ADR 0245 B1 (decision 7): a basis is generated_with (the model input the version was generated from), observed_baseline (a digest observed later; it does NOT claim how the version was
+// generated) or unknown_legacy (nothing recorded). Durable proven staleness is a separate fact that a later baseline never hides. An unknown legacy basis of an otherwise compatible
+// prediction is NOT work (no mass regeneration); a generated or observed digest that differs from the current model input is work.
+export function basisStale(r){
+ const p=r.pointer;
+ if(p.provenStale)return true;
+ if(p.basisRole==='unknown_legacy')return false;
+ return p.basisDigest!==r.basisCurrent;
+}
+
 // Decision 3: a no-false-negative necessary condition over every authoritative freshness and work input; unknown counts as possibly needing work.
 export function possiblyNeedsWork(r,ctx=CTX){
  const p=r.pointer;
@@ -51,7 +61,7 @@ export function possiblyNeedsWork(r,ctx=CTX){
  if(!r.fingerprint||r.fingerprint.invalidated)return true;
  if(p.boundFingerprintHash!==r.fingerprint.hash)return true;
  if(p.profileHash!==ctx.profileHash||p.schemaVersion!==ctx.schemaVersion||p.promptVersion!==ctx.promptVersion)return true;
- if(p.basisDigest!==r.basisCurrent)return true;
+ if(basisStale(r))return true;
  if(recoveryDenied(r))return true;
  return false;
 }
@@ -59,7 +69,7 @@ export function possiblyNeedsWork(r,ctx=CTX){
 export function needsWork(r,ctx=CTX){
  const p=r.pointer;
  if(!p||p.state==='conflict')return 'missing';
- if(!r.fingerprint||r.fingerprint.invalidated||p.boundFingerprintHash!==r.fingerprint.hash||p.basisDigest!==r.basisCurrent||recoveryDenied(r))return 'refresh';
+ if(!r.fingerprint||r.fingerprint.invalidated||p.boundFingerprintHash!==r.fingerprint.hash||basisStale(r)||recoveryDenied(r))return 'refresh';
  if((p.profileHash!==ctx.profileHash||p.schemaVersion!==ctx.schemaVersion||p.promptVersion!==ctx.promptVersion)&&r.verdict==='stale')return 'refresh';
  return null;
 }
@@ -251,6 +261,12 @@ export const compositionScenarios=[
 // ---- Eligibility and readiness cases (decision 4) ---------------------------------------------------------------------------------------------------------
 export const eligibilityCases=[
  {id:'no_rating_no_show_no_prediction',adr:'§15 no rating, no show, no prediction',spec:{cat:'not_watched',need:'missing'},expected:{eligible:true,ready:true,category:'not_watched',work:'missing'}},
+ // B1 (decision 7): the basis roles drive selection; the baseline decision and a later edit are chained in the harness case `input:baseline_drives_selection`.
+ {id:'b1_unknown_legacy_compatible_preserved',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'unknown_legacy',verdict:'compatible'},expected:{eligible:true,ready:true,work:null,possibly:false}},
+ {id:'b1_proven_stale_survives_equal_baseline',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'observed_baseline',provenStale:'material_change_after_generation:synopsis',verdict:'compatible'},expected:{work:'refresh',possibly:true}},
+ {id:'b1_observed_baseline_equal_not_work',adr:'§7 B1 / §15 legacy version without basis',spec:{cat:'not_watched',need:null,basisRole:'observed_baseline',verdict:'compatible'},expected:{work:null,possibly:false}},
+ {id:'b1_later_edit_after_baseline_selects_without_epg',adr:'§7 B1 / §15 canonical metadata update with no EPG publication',spec:{cat:'not_watched',need:null,basisRole:'observed_baseline',basisDigest:'observed-digest-1',basisCurrent:'digest-after-edit',verdict:'compatible'},expected:{work:'refresh',possibly:true,category:'not_watched'}},
+ {id:'b1_later_edit_after_unknown_legacy_is_not_provable',adr:'§7 B1 (an unknown basis has no digest to compare; staleness needs proof)',spec:{cat:'not_watched',need:null,basisRole:'unknown_legacy',basisCurrent:'digest-after-edit',verdict:'compatible'},expected:{work:null,possibly:false}},
  {id:'rated_only_admitted',adr:'§15 rated-only, retained, Diary-only, allowed admissions',spec:{cat:'watched',source:'rated_only',need:'missing'},expected:{eligible:true,ready:true,category:'watched',work:'missing'}},
  {id:'retained_admitted',adr:'§15 rated-only, retained, Diary-only, allowed admissions',spec:{cat:'not_watched',source:'retained',need:'missing'},expected:{eligible:true,ready:true,category:'not_watched',work:'missing'}},
  {id:'diary_only_admitted',adr:'§15 rated-only, retained, Diary-only, allowed admissions',spec:{cat:'watched',source:'diary_only',need:'missing'},expected:{eligible:true,ready:true,category:'watched',work:'missing'}},
@@ -313,3 +329,21 @@ export function newHotAfterRun(){
 }
 
 export const idsOf=ids;
+
+
+// ---- Target scenarios of §15 rows 14 and 30 that main does not deliver (P5) ----------------------------------------------------------------------------------
+// DECLARATIVE: these are accepted obligations stated as expectations. They run only against an adapter that supplies `runScenario`; the oracle adapter does not, so they report
+// not_delivered. P5 supplies the capability. Nothing here invents a resource ceiling.
+const MEMO_INPUTS=['same_version_fingerprint_change','film_identity_change','profile_change','registry_change','feature_change','basis_change'];
+export const selectionTargetScenarios=[
+ ...MEMO_INPUTS.map(input=>({id:'memo_invalidation_'+input,adr:'§3 / §15 selection predicate and memo',description:'A change of "'+input+'" invalidates the memoized readiness verdict of the Film: it is recomputed on the next traversal and never served stale.',
+  input:{memo:'cached_clean',change:input},expected:{memoInvalidated:true,recomputed:true,staleVerdictServed:false}})),
+ {id:'dry_run_zero_writes',adr:'§15 selection progress and exhaustion',description:'A dry-run selection writes nothing: no queue row, no memo row, no progress cursor, no lease.',
+  input:{mode:'dry_run',size:100},expected:{writes:0,statementsKnown:true}},
+ {id:'filled_without_tail_scan_and_unclassified_reporting',adr:'§15 selection progress and exhaustion',description:'A filled manifest stops without scanning the tail of the catalog, and the Films that were not classified are reported as unclassified, never counted as clean.',
+  input:{mode:'live',size:100,catalog:'production_shape'},expected:{outcome:'filled',tailScanned:false,unclassifiedReported:true,unclassifiedCountedAsClean:false}},
+ {id:'no_missed_or_duplicated_ready_work_over_calls',adr:'§15 selection progress and exhaustion',description:'Across consecutive selection calls over a bounded keyset traversal no ready work is missed and none is selected twice before it is settled.',
+  input:{calls:5,size:20,catalog:'production_shape'},expected:{missedReadyWork:0,duplicatedReadyWork:0,traversal:'bounded_keyset'}},
+];
+// The named plan evidence a P5 adapter must supply (one entry per operation, each with its plan lines). An empty list proves nothing and fails.
+export const REQUIRED_QUERY_PLANS=Object.freeze(['hot_candidates','ready_work_by_category','pointer_by_film_id','held_stage_by_film_id']);
