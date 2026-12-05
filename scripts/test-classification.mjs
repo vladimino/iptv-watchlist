@@ -471,6 +471,9 @@ export const FILES={
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
+ "migration-0061-refusal-ledger.mjs": {
+  "suite": "core"
+ },
  "event-record-publisher.mjs": {
   "suite": "core"
  },
@@ -1270,6 +1273,12 @@ export const FILES={
   "suite": "core"
  },
  "migration-0060-film-search-index.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-writer.mjs": {
+  "suite": "core"
+ },
+ "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {

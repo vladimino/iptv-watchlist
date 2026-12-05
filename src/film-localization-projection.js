@@ -4,7 +4,8 @@
 // the metadata_sync producer calls it (operation kind film_localization_projection). Nothing here reads R2, writes Person rows, owner rows or a reviewed row.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
-import {AUTOMATIC_SOURCE_ORDER,OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
+import {FILM_TITLE_POLICY} from './film-title-policy.js';
+import {OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {canonicalJson,digestOf} from './canonical-receipts.js';
 import {LOCALIZATION_ROW,readFilmSnapshot} from './canonical-film-writers.js';
 
@@ -27,7 +28,7 @@ export const PROJECTION_OWNER_ENTRY_CAP=16;
 export const PROJECTION_REDIRECT_DEPTH=8;
 export const PROJECTION_ANCESTOR_CAP=32;
 // The resolver identity bound into the projection digest: a change of the resolver's order is a different operation content, never a replay of an old one.
-export const PROJECTION_RESOLVER=Object.freeze({version:1,order:Object.freeze([...AUTOMATIC_SOURCE_ORDER])});
+export const PROJECTION_RESOLVER=FILM_TITLE_POLICY;
 const OWNER_ENTRY_SQL="SELECT source_key,identity_link,identity_state,payload_json,generation FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND identity_link IN ";
 
 // Read only. The owner-review token of ONE Film: the marker generation and the verified owner rows of the Film and every id redirected to it. Fails closed with
