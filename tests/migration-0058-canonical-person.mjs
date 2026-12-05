@@ -182,12 +182,12 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  exec(file,`UPDATE person_record SET person_id='person:tmdb_actor/190' WHERE record_id='person:tmdb_actor/190';
   INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_director/190','person:tmdb_actor/190','tmdb','${AT}','${AT}');`);
  await write(file,{personId:'person:tmdb_actor/190',expectedRevision:revision(file,'person:tmdb_actor/190'),records:[{recordId:'person:tmdb_director/190',source:'tmdb',externalIds:[ev('tmdb_person','190')]}]});
- // S1 never clears a rejected row: an explicit correction belongs to the S2 command. The repository fails closed, with nothing written.
+ // The repository has no correction input (ADR 0242: a rejected row is never cleared by a write). It fails closed, with nothing written.
  {
   const stateOf=()=>JSON.stringify(sql(file,"SELECT record_id,scheme,value,trusted,conflicting,provenance_json FROM person_record_external_id ORDER BY record_id,scheme,value"));
   const snapshot=stateOf(),revNow=revision(file,'person:tmdb_actor/190');
   for(const shape of [[],[{scheme:'tmdb_person',value:'190',trusted:true,provenance:{reason:'owner review',source:'owner'}}]])await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:revNow,records:[{recordId:'person:tmdb_director/190',source:'tmdb',corrections:shape}]}),error=>error.code==='film_person_invalid','corrections are not part of the S1 contract');
-  assert.equal(stateOf(),snapshot,'a refused correction wrote nothing');assert.equal(revision(file,'person:tmdb_actor/190'),revNow);
+  assert.equal(stateOf(),snapshot,'a refused write wrote nothing');assert.equal(revision(file,'person:tmdb_actor/190'),revNow);
  }
  // Lossless provenance and retry-stable conflict identity: the first observation (with its provenance), a conflict with distinct provenance, an ordinary refresh and a retry with a NEW execution time
  // all leave the evidence in the row's history, nothing is overwritten and a redelivery is idempotent.
@@ -205,10 +205,10 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
   // Retry/replan with a later execution time `at` and a fresh revision: the same source observation is the same event.
   assert.equal((await write(file,{at:at2,personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict)]}]})).already,true,'a retry with a new execution time is a no-op');
   assert.equal(events().length,1);
-  // An ordinary refresh leaves the quarantine and the history alone; a conflict without its source observation time is refused.
+  // An ordinary refresh leaves the rejection and the history alone; a conflict without its source observation time is refused.
   assert.equal((await write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190')]}]})).already,true);
   await assert.rejects(()=>write(file,{personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[{scheme:'wikidata',value:'Q190',trusted:false,conflicting:true,source:'tmdb'}]}]}),error=>error.code==='film_person_invalid','a conflict needs the source observation time');
-  // A genuinely new conflict observation (another source or time) is a second event, both kept; the key stays quarantined.
+  // A genuinely new conflict observation (another source or time) is a second event, both kept; the row stays rejected.
   const conflict2={...conflict,source:'tmdb',observedAt:'2026-12-05T10:00:00.000Z',provenance:{disagrees:'second dispute'}};
   await write(file,{at:at2,personId:'person:tmdb_actor/190',expectedRevision:rv(),records:[{recordId:rec,source:'tmdb',externalIds:[ev('wikidata','Q190',conflict2)]}]});
   assert.deepEqual(events().map(row=>row.t),['conflict','conflict']);
