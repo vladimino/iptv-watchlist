@@ -1404,7 +1404,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
   context.DiscoveryAuthority.writeWorkflow=realWrite;
   assert.equal((await closed(stoppedOf(GENERATION),5)).reason,'idle_unchanged','the next firing handles it');assert.equal(workflowRecord().report.lastClosedHour,stampOf(5));assert.equal(reports().length,1);
  }
- // primary admission + a failed quiet close + delayed delivery: the quiet hour 1 fails (typed notice, nothing lost), work is attributed through checkpoints, and the following normal
+ // a failed quiet close + work attributed through a checkpoint (the admission start is covered separately, (o)) + delayed delivery: the quiet hour 1 fails (typed notice, nothing lost), work is attributed through checkpoints, and the following normal
  // hourly close reports the accumulated deltas exactly once; the notice of hour 1 is replaced by its report. Legacy semantics of a failed close, no extra fence.
  fresh();
  {
