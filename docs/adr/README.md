@@ -4,7 +4,9 @@ ADRs document durable accepted choices, not live feature flags, operational perm
 
 ## Proposed records
 
-No proposed records.
+| ADR | Status | Decision and evidence |
+| --- | --- | --- |
+| [0242 — A confirmed native Person key is role-neutral identity; conflict handling is confined to bridge assertions and wrong links](0242-native-person-key-is-role-neutral-identity.md) | **Proposed** 2026-12-05 (AIR-754). No owner disposition yet; the principle was confirmed on the card, not the record. Approval source: not documented | Proposes to amend ADR 0236 decisions 1, 2, 3 and 12: records of one native TMDB/Letterboxd key are one human, an owner `different` on them is not an identity decision, conflict handling stays for bridge keys and wrong cross-source links; drops the 20-Persons/90-records S3 fixture; adds small card S2b. Design only |
 
 ## Accepted records
 
