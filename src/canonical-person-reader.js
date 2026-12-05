@@ -19,7 +19,7 @@
 // Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
 // retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
-import {holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-store.js';
+import {holderSql,nativeIdsSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-store.js';
 import {declaredLanguage} from './localization-sources.js';
 import {decodeCursor,encodeCursor,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES} from './domain/canonical-person-read-model.js';
 
@@ -75,12 +75,12 @@ const provenanceOf = text => { if (text == null) return null; try { const value 
 async function nameFacts(db, person) {
   const [dimension, sources] = await Promise.all([
     many(db, "SELECT d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.provenance_json,d.updated_at AS observed_at FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id=? ORDER BY r.record_id", [person]),
-    many(db, 'SELECT s.person_id AS record_id,s.source,s.value,s.provenance_json,s.observed_at FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source', [person]),
+    many(db, 'SELECT s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source', [person]),
   ]);
-  const language = row => declaredLanguage({value: row.value, provenance: provenanceOf(row.provenance_json)});
+  const language = (row, provenance) => declaredLanguage({value: row.value, provenance});
   return [
-    ...dimension.map(row => ({origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: language(row), observedAt: row.observed_at})),
-    ...sources.map(row => ({origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: language(row), observedAt: row.observed_at})),
+    ...dimension.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: language(row, provenance), provenance, sourceVersion: null, observedAt: row.observed_at}; }),
+    ...sources.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: language(row, provenance), provenance, sourceVersion: row.source_version, observedAt: row.observed_at}; }),
   ];
 }
 
@@ -101,24 +101,37 @@ async function aliasPage(db, person, after, limit) {
   return {rows: page.map(aliasRow), more: rows.length > limit, last: page.length ? [page[page.length - 1].record_id, page[page.length - 1].kind, page[page.length - 1].value, page[page.length - 1].source] : null};
 }
 
-// The effective external keys of a Person. NATIVE keys are computed from the member record ids (nativeKeyOf) and need no explicit row: effective trusted, never conflicting, whatever any assertion says.
-// Every other key is the Person's own trusted, non-rejected assertions. Raw assertions (provenance) are listed apart under `assertions` and never change an effective native key.
-function externalIdProjection(recordIds, assertionRows) {
+// The external keys of a Person, with their EFFECTIVE mapping. The keys are those the Person's own records carry (native keys computed from the record ids with nativeKeyOf, no explicit row needed) and its own
+// raw assertions. Whether a key is EFFECTIVELY this Person's is decided by the ONE holder function of the writers (holderSql, ADR 0242), never by an assertion flag: `holder` is `self`, `other` (another Person
+// holds it now: a native holder elsewhere, or the one trusted bridge holder), `ambiguous` (two Persons hold it, computed and never stored) or `none` (nobody holds it, e.g. only rejected rows). `effective` is true only for
+// `self`. Raw assertions keep their own flags and provenance under `assertions` and never change `holder`. No second resolver and no write; the work is one statement per forty of the Person's own keys.
+const KEY_BATCH = 45;
+async function externalIdProjection(db, person, recordIds, assertionRows) {
   const entries = new Map();
-  const entry = (scheme, value) => { const key = scheme + '\u0000' + value; if (!entries.has(key)) entries.set(key, {scheme, value, trusted: false, conflicting: false, native: false, records: [], assertions: []}); return entries.get(key); };
+  const entry = (scheme, value) => { const key = scheme + '\u0000' + value; if (!entries.has(key)) entries.set(key, {scheme, value, native: false, holder: 'none', holderPersonId: null, effective: false, records: [], assertions: []}); return entries.get(key); };
   for (const recordId of recordIds) {
     const native = nativeKeyOf(recordId);
     if (!native) continue;
     const item = entry(native.scheme, native.value);
-    item.native = true; item.trusted = true; item.conflicting = false; item.records.push(recordId);
+    item.native = true; item.records.push(recordId);
   }
   for (const row of assertionRows) {
     const item = entry(row.scheme, row.value);
-    const trusted = Number(row.trusted) === 1 && Number(row.conflicting) === 0, conflicting = Number(row.conflicting) === 1;
-    item.assertions.push({recordId: row.record_id, source: row.source, obtained: row.obtained, trusted, conflicting, observedAt: row.observed_at});
-    if (!item.native) { item.trusted = item.trusted || trusted; item.conflicting = item.conflicting || conflicting; }
+    item.assertions.push({recordId: row.record_id, source: row.source, obtained: row.obtained, trusted: Number(row.trusted) === 1 && Number(row.conflicting) === 0, conflicting: Number(row.conflicting) === 1, observedAt: row.observed_at});
   }
-  return [...entries.values()].sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
+  const list = [...entries.values()];
+  for (let at = 0; at < list.length; at += KEY_BATCH) {
+    const chunk = list.slice(at, at + KEY_BATCH);
+    const keys = chunk.map(() => 'SELECT ? AS scheme,? AS value').join(' UNION ALL ');
+    const rows = await many(db, 'SELECT k.scheme AS scheme,k.value AS value,' + holderSql('k') + ' AS holder,EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN ' + nativeIdsSql('k') + ') AS native_held,(SELECT COUNT(DISTINCT e.person_id) FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) AS trusted_holders FROM (' + keys + ') k', chunk.flatMap(item => [item.scheme, item.value]));
+    for (const row of rows) {
+      const item = entries.get(row.scheme + '\u0000' + row.value);
+      if (row.holder) { item.holder = row.holder === person ? 'self' : 'other'; item.holderPersonId = row.holder; }
+      else item.holder = Number(row.native_held) === 1 || Number(row.trusted_holders) > 1 ? 'ambiguous' : 'none';
+      item.effective = item.holder === 'self';
+    }
+  }
+  return list.sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
 }
 
 // The Canonical Person: preferred name and status, aliases (original, accepted and unverified) for search, external ids, roles, redirects and the member records.
@@ -152,7 +165,7 @@ export async function readCanonicalPerson(env, id) {
     name,
     aliases: projectAliases({aliases: firstAliases.rows, facts, preferred: name}),
     aliasCursor: firstAliases.more ? encodeCursor({kind: 'alias', personId: requested, role: null, after: JSON.stringify(firstAliases.last), member}) : null,
-    externalIds: externalIdProjection(recordPage.rows, assertionPage.rows),
+    externalIds: await externalIdProjection(db, person, recordPage.rows, assertionPage.rows),
     roles,
     records: recordPage.rows.map(recordId => ({recordId, native: nativeKeyOf(recordId)})),
     formerIds: formerPage.rows.map(row => row.from_id),
@@ -176,9 +189,14 @@ export async function readPersonAliases(env, input = {}) {
   const {authority} = await gate(env);
   const db = database(env);
   const located = await locate(db, env, requested);
-  if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, aliases: [], complete: true, nextCursor: null};
+  const hasCursor = input.cursor !== undefined && input.cursor !== null;
+  // A cursor is checked BEFORE the Person is declared absent: a continuation of a Person whose records are gone is stale, never an empty complete list.
+  if (!located.found) {
+    if (hasCursor) { const cursor = decodeCursor(input.cursor); if (!cursor || cursor.kind !== 'alias' || cursor.personId !== requested || cursor.role !== null) throw failed('person_cursor_invalid'); throw failed('person_cursor_stale'); }
+    return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, aliases: [], complete: true, nextCursor: null};
+  }
   let after = null;
-  if (input.cursor !== undefined && input.cursor !== null) {
+  if (hasCursor) {
     const cursor = await checkCursor(input.cursor, {kind: 'alias', requested, role: null, located});
     after = aliasAfter(cursor.after);
     if (!after) throw failed('person_cursor_invalid');

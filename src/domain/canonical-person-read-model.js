@@ -17,25 +17,36 @@ const externalRank = source => {
 // value-bound evidence of the automatic localization source module (`declaredLanguage`: explicit language, the value itself and a Russian letter). A source name, a cache label or Cyrillic alone is never proof.
 //  - owner: person_dimension `reviewed` with owner authority. Any non-empty value, the owner's own decision.
 //  - external: a credible source of decision 6 (EXTERNAL_SOURCE_ORDER) AND value-bound Russian evidence. An unlisted source token (`legacy`, `epg`, ...) or a value without evidence is never external.
-//  - ai: source `ai` (a provisional value) with a Russian letter. Nothing else is validated AI.
+//  - ai: source `ai` with a Russian letter AND the validation provenance of the Person Enrichment AI writer (AIR-756, ADR 0236 decision 7): a non-empty `model` and `promptVersion` in the stored provenance, the evidence that the
+//    value passed the item-by-item validation of that writer (src/person-enrichment-ai.js validateBatch) before it was stored. A raw `ai` row with no such provenance (a legacy or hand-written row) is NOT validated AI:
+//    it stays a searchable `unverified` alias. The reader never validates a model answer itself; it only refuses to promote a value that carries no proof it was validated.
 //  - historical_bridge: a dictionary value (reviewed or provisional). It stays historical and never outranks anything above it.
 //  - null: every other value (an English name, an unverified candidate, a reviewed value of no known authority). It is not a display name; it stays a searchable alias (`unverified`).
 const RUSSIAN_LETTER = /[\u0430-\u044f\u0451]/i;
+const present = value => typeof value === 'string' && value.trim().length > 0;
+export const validatedAi = fact => Boolean(fact) && typeof fact.value === 'string' && RUSSIAN_LETTER.test(fact.value) && present(fact.provenance?.model) && present(fact.provenance?.promptVersion);
 export function tierOf(fact) {
   if (!fact || typeof fact.value !== 'string' || !fact.value.trim()) return null;
   const external = () => (EXTERNAL_SOURCE_ORDER.includes(fact.source) && fact.language === 'ru' ? 'external' : null);
-  if (fact.origin === 'source') return fact.source === 'ai' ? (RUSSIAN_LETTER.test(fact.value) ? 'ai' : null) : external();
+  if (fact.origin === 'source') return fact.source === 'ai' ? (validatedAi(fact) ? 'ai' : null) : external();
   if (fact.status === 'reviewed') {
     if (fact.authority === 'owner') return 'owner';
     return fact.authority === 'dictionary' || fact.source === 'dictionary' ? 'historical_bridge' : null;
   }
   if (fact.status === 'provisional') {
-    if (fact.source === 'ai') return RUSSIAN_LETTER.test(fact.value) ? 'ai' : null;
+    if (fact.source === 'ai') return validatedAi(fact) ? 'ai' : null;
     return fact.source === 'dictionary' ? 'historical_bridge' : external();
   }
   return null;
 }
 
+// The provenance the read contract keeps beside a name (never dropped): the model and prompt version of a validated AI value, the declared language of an external one, the source version of the stored row.
+const EVIDENCE_KEYS = Object.freeze(['model', 'promptVersion', 'confidence', 'language', 'languageBasis']);
+function evidenceOf(fact) {
+  const out = {};
+  for (const key of EVIDENCE_KEYS) if (fact.provenance && Object.hasOwn(fact.provenance, key)) out[key] = fact.provenance[key];
+  return Object.keys(out).length ? out : null;
+}
 const tierIndex = tier => NAME_TIERS.indexOf(tier);
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const clock = value => { const ms = Date.parse(value); return Number.isFinite(ms) ? ms : 0; };
@@ -57,7 +68,7 @@ export function preferredName(facts, original = null) {
     || byText(a.fact.recordId, b.fact.recordId)
     || byText(a.fact.value, b.fact.value));
   const top = accepted[0];
-  if (!top) return {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, original, conflicts: [], signal: null};
+  if (!top) return {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original, conflicts: [], signal: null};
   const seen = new Set([top.fact.value]);
   const conflicts = [];
   for (const item of accepted.slice(1)) {
@@ -72,6 +83,8 @@ export function preferredName(facts, original = null) {
     source: top.fact.source ?? null,
     authority: top.fact.authority ?? null,
     recordId: top.fact.recordId,
+    sourceVersion: top.fact.sourceVersion ?? null,
+    evidence: evidenceOf(top.fact),
     original,
     conflicts,
     signal: conflicts.length ? (top.tier === 'owner' ? 'owner_name_conflict' : 'name_conflict') : null,
