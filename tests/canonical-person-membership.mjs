@@ -743,6 +743,21 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.equal(count(first, 'person_record_external_id', "record_id='" + B + "' AND value='190'"), 1, 'B keeps its raw bridge row');
     assert.equal(await code(merge(first, [TA, B])), 'person_merge_unproven', 'two distinct native TMDB ids are never unioned');
   }
+  // (b2) one supported multi-record batch, canonical mode, both array orders: B holds a bridge-only claim for 190; A is admitted with its native record AND a second record carrying a trusted bridge to 190. The native key goes to A atomically and both assertions are kept.
+  for (const order of [['native', 'bridge'], ['bridge', 'native']]) {
+    const file = world({enforce: true});
+    await bridgeB(file);
+    assert.deepEqual(claims(file).find(row => row.value === '190').person_id, B);
+    const recs = {
+      native: {recordId: TA, source: 'tmdb', aliases: [alias]},
+      bridge: {recordId: LA, source: 'letterboxd', externalIds: [bridge190({source: 'letterboxd'})], aliases: [alias]}
+    };
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: order.map(k => recs[k])});
+    assert.equal(claims(file).find(row => row.value === '190').person_id, TA, order.join('+') + ': the native holder gets the key in one atomic batch');
+    assert.equal(count(file, 'person_record_external_id', "record_id='" + LA + "' AND value='190'"), 1, 'the bridge assertion of the batch is kept');
+    assert.equal(count(file, 'person_record_external_id', "record_id='" + B + "' AND value='190'"), 1, 'and so is B\'s');
+    assert.deepEqual(members(file, TA), [LA, TA].sort());
+  }
   // (c) the genuine duplicate native owner is refused in canonical mode only: a second record of the claimed native key cannot become another Person
   const dup = world({enforce: true});
   await admitA(dup);

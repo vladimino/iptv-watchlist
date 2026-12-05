@@ -214,10 +214,16 @@ export async function writeRecordEvidence(env,input){
   statements=prefix();
   const keys=new Map();
   const bumped=[person];
+  // Native first inside the batch (ADR 0242): admit and fence EVERY record, then give each native key of the admitted records to its native holder, and only then write evidence. A bridge row of a later record of the same batch therefore meets the claim of the actual native holder, whatever the order of the records.
   for(const record of records){
    statements.push(['INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(record_id) DO NOTHING',[record.recordId,person,record.source,at,at]]);
    // The record must belong to this Person now: a merge or split that moved it fails the whole batch.
    statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)'),[record.recordId,person]]);
+  }
+  const nativeFirst=new Map();
+  for(const record of records){const native=nativeKeyOf(record.recordId);if(native&&validKey(native.scheme,native.value))nativeFirst.set(native.scheme+'\u0000'+native.value,[native.scheme,native.value]);}
+  for(const [scheme,value] of nativeFirst.values())statements.push(...claimStatements(scheme,value,bumped));
+  for(const record of records){
    for(const item of record.evidence){
     // Ordinary (re-)observation never clears a stored conflict: a conflicting row stays conflicting and untrusted, a conflict may be ADDED, and only a first or a non-conflicting row follows the incoming trust.
     statements.push(['INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,scheme,value) DO UPDATE SET conflicting=MAX(person_record_external_id.conflicting,excluded.conflicting),trusted=CASE WHEN MAX(person_record_external_id.conflicting,excluded.conflicting)=1 THEN 0 ELSE excluded.trusted END,provenance_json=json_insert(person_record_external_id.provenance_json,\'$.events[#]\',json(?)) WHERE (excluded.conflicting=1 AND NOT '+EVENT_STORED+') OR (excluded.conflicting=0 AND person_record_external_id.conflicting=0 AND person_record_external_id.trusted IS NOT excluded.trusted AND NOT EXISTS (SELECT 1 FROM json_each(person_record_external_id.provenance_json,\'$.events\') WHERE json_extract(json_each.value,\'$.type\')=\'correction\'))',[item.recordId,person,item.scheme,item.value,item.trusted,item.conflicting,item.source,item.obtained,item.observedAt,item.provenance,item.event,item.event]]);
