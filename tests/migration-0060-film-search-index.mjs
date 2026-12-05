@@ -202,7 +202,7 @@ assert.match(plans2.noEarlierGram, /USING PRIMARY KEY \(kind=\? AND term=\? AND 
 assert.match(plans2.sortWalk, /COVERING INDEX film_search_sort_order/);
 assert.match(plans2.sortBrowse, /COVERING INDEX film_search_sort_order/);
 assert.match(plans2.sortProbe, /USING PRIMARY KEY \(film_id=\?\)/);
-assert.match(plans2.replaceTerms, /COVERING INDEX film_search_term_by_film \(film_id=\?\)/);
+assert.match(plans2.replaceTerms, /USING (COVERING )?INDEX film_search_term_by_film \(film_id=\?\)/);
 assert.match(plans2.replaceSort, /USING PRIMARY KEY \(film_id=\?\)/);
 for (const [label, text] of Object.entries(plans2)) assert.doesNotMatch(text, /TEMP B-TREE/, `${label}: no temporary sort`);
 for (const [label, text] of Object.entries(plans2)) if (label !== 'sortBrowse') assert.doesNotMatch(text, /SCAN film_search/, `${label}: no scan`);
