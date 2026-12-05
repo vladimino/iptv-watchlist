@@ -28,6 +28,10 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 61)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('event_record', 'event_ref', 'event_source', 'event_legacy_key', 'event_assert', 'event_publication', 'film_search_term', 'film_search_sort')) = 8
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ -- The version 61 contract of 0061_typed_refusal_ledger.sql: the rebuilt ledger shape and its lookup guard (the 0061 temporary table is gone).
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'film_identity_evidence' AND sql LIKE '%answer_class%' AND sql LIKE '%rule_version%')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'film_identity_evidence_lookup_open' AND tbl_name = 'film_identity_evidence')
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'film_identity_evidence_v61')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'event_authority%')
 );
 
@@ -42,8 +46,10 @@ CREATE TABLE event_authority (
 ) STRICT;
 
 -- The write-only fence sink. Nothing is ever stored: the trigger either aborts (value not 1) or ignores the insert.
+-- NOT NULL and the named CHECK are the backstop that refuses a false assertion even if the INSERT trigger below is missing: the sink never stores anything but the trigger's own ignored 1.
 CREATE TABLE event_authority_assert (
- ok INTEGER
+ ok INTEGER NOT NULL,
+ CONSTRAINT event_authority_assert_ok CHECK (ok = 1)
 ) STRICT;
 
 CREATE TRIGGER event_authority_assert_insert

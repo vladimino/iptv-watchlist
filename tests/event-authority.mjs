@@ -88,6 +88,16 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   await unavailable('a one-way guard stripped of its contract', env(strippedOneWay));
   const noReplace = migrated(); exec(noReplace, 'DROP TRIGGER event_authority_no_replace; CREATE TRIGGER event_authority_no_replace BEFORE INSERT ON event_authority FOR EACH ROW BEGIN SELECT 1; END;');
   await unavailable('a replacement guard stripped of its contract', env(noReplace));
+  // The probe compares the whole stored definition with the migration's, not names or keywords: a same-named no-op delete guard, a fence whose abort is gone but whose predicate text remains,
+  // and a sink without its CHECK are each refused.
+  const noopKeep = migrated(); exec(noopKeep, 'DROP TRIGGER event_authority_keep; CREATE TRIGGER event_authority_keep BEFORE DELETE ON event_authority BEGIN SELECT 1; END;');
+  await unavailable('a same-target no-op delete guard', env(noopKeep));
+  const noAbort = migrated(); exec(noAbort, "DROP TRIGGER event_authority_assert_insert; CREATE TRIGGER event_authority_assert_insert BEFORE INSERT ON event_authority_assert FOR EACH ROW BEGIN SELECT 'event_authority_fence' WHERE NEW.ok IS NOT 1; SELECT RAISE(IGNORE); END;");
+  await unavailable('a fence with its predicate text but without the abort', env(noAbort));
+  const noAbortNoReplace = migrated(); exec(noAbortNoReplace, "DROP TRIGGER event_authority_no_replace; CREATE TRIGGER event_authority_no_replace BEFORE INSERT ON event_authority FOR EACH ROW WHEN EXISTS (SELECT 1 FROM event_authority) OR NEW.mode <> 'r2' BEGIN SELECT 1; END;");
+  await unavailable('a replacement guard with its WHEN fragment but without the abort', env(noAbortNoReplace));
+  const noCheckSink = migrated(); exec(noCheckSink, 'DROP TABLE event_authority_assert; CREATE TABLE event_authority_assert (ok INTEGER) STRICT; CREATE TRIGGER event_authority_assert_insert BEFORE INSERT ON event_authority_assert FOR EACH ROW BEGIN SELECT RAISE(ABORT, \'event_authority_fence\') WHERE NEW.ok IS NOT 1; SELECT RAISE(IGNORE); END;');
+  await unavailable('a fence sink without its CHECK', env(noCheckSink));
   // Trigger-only (or index-only) residue below the version is a damaged install, never legitimate absence.
   const residue = migrated(61); exec(residue, 'CREATE TRIGGER event_authority_keep BEFORE DELETE ON film BEGIN SELECT 1; END;');
   await unavailable('trigger-only residue below the version', env(residue));
@@ -243,6 +253,15 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   strip(f3);
   assert.match(String(await code(e3.DB.batch([Authority.fenceStatement(e3, Authority.legacyBatchCondition(start)), e3.DB.prepare("INSERT INTO legacy_witness VALUES ('x')")]))), /event_authority_fence/);
   assert.equal(count(f3, 'legacy_witness'), 0, 'the legacy D1 batch rolled back');
+  // Only the sink's INSERT trigger is dropped between planning and commit: the sink's own CHECK still refuses a false assertion, the batch rolls back whole and the witness is not stored.
+  const f5 = migratedD1(), e5 = env(f5);
+  exec(f5, "CREATE TABLE carrier5 (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO carrier5 VALUES ('c','pending')");
+  const plan5 = await Store.planEventInsert(e5, slot({id: 'planned-5'}));
+  exec(f5, 'DROP TRIGGER event_authority_keep; DELETE FROM event_authority; DROP TRIGGER event_authority_assert_insert;');
+  assert.match(String(await code(e5.DB.batch([...plan5.statements, e5.DB.prepare("UPDATE carrier5 SET state='delivered' WHERE id='c'")]))), /event_authority_assert_ok|CHECK constraint/, 'a false assertion is refused without its trigger');
+  assert.equal(count(f5, 'event_record'), 0); assert.deepEqual(sql(f5, 'SELECT state FROM carrier5'), [{state: 'pending'}], 'the witness rolled back');
+  assert.equal(count(f5, 'event_authority_assert'), 0, 'the sink stays empty');
+  assert.ok(Authority.FENCE_VIOLATION.test('CHECK constraint failed: event_authority_assert_ok'), 'the stale-authority mapping covers the CHECK backstop');
   // The fence sink itself missing is a batch error, never a silent pass.
   const f4 = migratedD1(), e4 = env(f4);
   const plan4 = await Store.planEventInsert(e4, slot({id: 'planned-4'}));

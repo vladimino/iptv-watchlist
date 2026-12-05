@@ -20,7 +20,7 @@
 //   and old-instance exclusion proof of ADR 0240 decision 8, not this module, and no new lock or hold is introduced here.
 // - ONE CONTRACT FOR EVERY PATH. The routing, the guard and the conditions take no Event type and no writer name: admission of every type, a lifecycle mutation of an existing Event and
 //   the owner-only direct paths use the same entry points, and nothing here orders the adapters relative to each other.
-import {database,failed,one} from './film-person-authority.js';
+import {database,failed,one,many} from './film-person-authority.js';
 
 export const EVENT_AUTHORITY_SCHEMA=62;
 export const EVENT_AUTHORITY_MODES=Object.freeze(['r2','d1']);
@@ -42,9 +42,20 @@ const list=values=>values.map(name=>"'"+name+"'").join(',');
 const HEAD_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,(SELECT COUNT(*) FROM schema_contract) AS contract_rows,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'event_authority%') AS reserved,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ("+list(EVENT_AUTHORITY_TABLES)+")) AS tables,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND ((name='event_authority_assert_insert' AND tbl_name='"+FENCE_TABLE+"') OR (name IN ('event_authority_one_way','event_authority_chain','event_authority_no_replace','event_authority_keep') AND tbl_name='"+TABLE+"'))) AS triggers,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='event_authority_assert_insert' AND sql LIKE '%RAISE(ABORT, ''event_authority_fence'')%' AND sql LIKE '%NEW.ok IS NOT 1%') AS fence_ok,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND ((name='event_authority_one_way' AND sql LIKE '%OLD.mode = ''d1''%') OR (name='event_authority_chain' AND sql LIKE '%OLD.mode = ''r2'' AND NEW.mode = ''d1''%') OR (name='event_authority_no_replace' AND sql LIKE '%EXISTS (SELECT 1 FROM event_authority)%') OR (name='event_authority_keep' AND sql LIKE '%event_authority_keep%'))) AS guards_ok";
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND ((name='event_authority_assert_insert' AND tbl_name='"+FENCE_TABLE+"') OR (name IN ('event_authority_one_way','event_authority_chain','event_authority_no_replace','event_authority_keep') AND tbl_name='"+TABLE+"'))) AS triggers";
+const DEFS_SQL="SELECT name,tbl_name,sql FROM sqlite_master WHERE name LIKE 'event_authority%'";
+// The pinned contract: the normalized stored definition of every object of migration 0062 (comments dropped, whitespace collapsed). The probe compares the live sqlite_master text with it, so a
+// same-named but stripped, no-op or re-targeted trigger, or a sink without its CHECK, is never taken for an installed authority. tests/migration-0062-event-authority.mjs proves these texts equal the migration's.
+export const normalizeSql=text=>String(text||'').replace(/--[^\n]*/g,'').replace(/\s+/g,' ').trim();
+export const EVENT_AUTHORITY_CANONICAL=Object.freeze({
+ event_authority:"CREATE TABLE event_authority ( id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL CHECK (mode IN ('r2', 'd1')), generation INTEGER NOT NULL CHECK (generation >= 0), switched_at TEXT CHECK (switched_at IS NULL OR (length(switched_at) BETWEEN 20 AND 32 AND substr(switched_at, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]' AND substr(switched_at, 11, 1) = 'T' AND substr(switched_at, 12, 8) GLOB '[0-2][0-9]:[0-5][0-9]:[0-5][0-9]' AND substr(switched_at, -1) = 'Z' AND switched_at NOT GLOB '*[^0-9TZ:.-]*')), CHECK ((mode = 'd1') = (switched_at IS NOT NULL)), CHECK ((mode = 'r2' AND generation = 0) OR (mode = 'd1' AND generation = 1)) ) STRICT",
+ event_authority_assert:"CREATE TABLE event_authority_assert ( ok INTEGER NOT NULL, CONSTRAINT event_authority_assert_ok CHECK (ok = 1) ) STRICT",
+ event_authority_assert_insert:"CREATE TRIGGER event_authority_assert_insert BEFORE INSERT ON event_authority_assert FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'event_authority_fence') WHERE NEW.ok IS NOT 1; SELECT RAISE(IGNORE); END",
+ event_authority_chain:"CREATE TRIGGER event_authority_chain BEFORE UPDATE ON event_authority FOR EACH ROW WHEN (NEW.mode <> OLD.mode AND (NOT (OLD.mode = 'r2' AND NEW.mode = 'd1') OR NEW.generation <= OLD.generation)) OR (NEW.mode = OLD.mode AND NEW.generation <> OLD.generation) BEGIN SELECT RAISE(ABORT, 'event_authority_chain'); END",
+ event_authority_keep:"CREATE TRIGGER event_authority_keep BEFORE DELETE ON event_authority FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'event_authority_keep'); END",
+ event_authority_no_replace:"CREATE TRIGGER event_authority_no_replace BEFORE INSERT ON event_authority FOR EACH ROW WHEN EXISTS (SELECT 1 FROM event_authority) OR NEW.mode <> 'r2' BEGIN SELECT RAISE(ABORT, 'event_authority_no_replace'); END",
+ event_authority_one_way:"CREATE TRIGGER event_authority_one_way BEFORE UPDATE ON event_authority FOR EACH ROW WHEN (OLD.mode = 'd1' AND NEW.mode <> 'd1') OR NEW.generation < OLD.generation OR (OLD.switched_at IS NOT NULL AND NEW.switched_at IS NOT OLD.switched_at) BEGIN SELECT RAISE(ABORT, 'event_authority_one_way'); END",
+});
 const ROW_SQL='SELECT a.mode AS mode,a.generation AS generation,a.switched_at AS switched_at FROM '+TABLE+' a WHERE a.id=1';
 
 // A FRESH read. -> {mode, proof, generation, installed, version}
@@ -66,7 +77,11 @@ export async function readEventAuthority(env){
  // Something of the marker exists: all of it must, with the integrity contract (tables, the five triggers on their own tables, the named fence abort, the one-way, chain, no-replace
  // and keep guards). A partial, stripped or wrong-target install never authorizes a route.
  if(reserved!==EVENT_AUTHORITY_TABLES.length+EVENT_AUTHORITY_TRIGGERS.length||Number(head.tables)!==EVENT_AUTHORITY_TABLES.length||Number(head.triggers)!==EVENT_AUTHORITY_TRIGGERS.length)throw unavailable(new Error('event_authority_partial'),'partial');
- if(Number(head.fence_ok)!==1||Number(head.guards_ok)!==4)throw unavailable(new Error('event_authority_integrity'),'integrity');
+ let defs;
+ try{defs=await many(db,DEFS_SQL);}catch(error){throw unavailable(error,'read_failed');}
+ const found=new Map(defs.map(d=>[d.name,d]));
+ const intact=Object.keys(EVENT_AUTHORITY_CANONICAL).every(name=>found.has(name)&&normalizeSql(found.get(name).sql)===EVENT_AUTHORITY_CANONICAL[name]);
+ if(!intact||found.size!==Object.keys(EVENT_AUTHORITY_CANONICAL).length)throw unavailable(new Error('event_authority_integrity'),'integrity');
  // The objects exist but the version is below the migration's: the file was applied outside the chain. That is not a state this code can vouch for.
  if(version<EVENT_AUTHORITY_SCHEMA)throw unavailable(new Error('event_authority_version_'+version),'version_mismatch');
  let row;
@@ -134,4 +149,5 @@ export const FENCE_SQL_PREFIX='INSERT INTO '+FENCE_TABLE+' (ok) SELECT coalesce(
 export function fenceStatement(env,condition){
  return env.DB.prepare(FENCE_SQL_PREFIX+condition.sql+'),0)').bind(...condition.params);
 }
-export const FENCE_VIOLATION=/event_authority_fence/;
+// The named abort of the sink trigger, or the sink's own CHECK when that trigger is missing: both are a refused (false) assertion.
+export const FENCE_VIOLATION=/event_authority_fence|event_authority_assert_ok/;

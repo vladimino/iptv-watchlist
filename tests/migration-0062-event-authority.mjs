@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {EVENT_AUTHORITY_CANONICAL, normalizeSql} from '../src/event-authority.js';
 
 const M62 = fs.readFileSync('migrations/0062_event_authority.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
@@ -25,6 +26,9 @@ for (const [label, statement] of [
   ['missing 0059 table', 'DROP TABLE event_record;'],
   ['missing 0057 table', 'DROP TABLE event_publication;'],
   ['missing 0060 table', 'DROP TABLE film_search_sort;'],
+  ['missing 0061 lookup guard', 'DROP TRIGGER film_identity_evidence_lookup_open;'],
+  ['old 0061 ledger shape', "DROP TRIGGER film_identity_evidence_lookup_open; ALTER TABLE film_identity_evidence RENAME COLUMN answer_class TO answer_kind;"],
+  ['0061 temporary table left', 'CREATE TABLE film_identity_evidence_v61 (x INTEGER);'],
   ['marker name taken', 'CREATE TABLE event_authority (x INTEGER);'],
   ['fence name taken', 'CREATE TABLE event_authority_assert (x INTEGER);'],
   ['no_replace trigger name taken', 'CREATE TRIGGER event_authority_no_replace BEFORE DELETE ON film BEGIN SELECT 1; END;'],
@@ -45,6 +49,7 @@ assert.deepEqual(before.filter(n => !names(full).includes(n)), [], 'nothing remo
 assert.deepEqual(sql(full, 'SELECT COUNT(*) AS n FROM event_record'), rowsBefore.record, 'existing Event rows are untouched');
 assert.deepEqual(sql(full, 'SELECT COUNT(*) AS n FROM event_publication'), rowsBefore.publication, 'the 0057 index is untouched');
 assert.deepEqual(sql(full, 'SELECT id, mode, generation, switched_at FROM event_authority'), [{id: 1, mode: 'r2', generation: 0, switched_at: null}], 'the marker is inserted as r2, generation 0: nothing is switched');
+assert.deepEqual(Object.fromEntries(sql(full, "SELECT name, sql FROM sqlite_master WHERE name LIKE 'event_authority%' ORDER BY name").map(r => [r.name, normalizeSql(r.sql)])), Object.fromEntries(Object.entries(EVENT_AUTHORITY_CANONICAL).sort()), 'the pinned contract in src equals the stored definition of every object');
 assert.equal(count(full, 'event_authority_assert'), 0, 'the fence sink is write-only and empty');
 assert.notEqual(run(full, 'UPDATE schema_contract SET version=61 WHERE id=1;').status, 0, 'no downgrade');
 refuse(copyOf(full), 'second apply');
@@ -60,6 +65,11 @@ refuse(copyOf(full), 'second apply');
 const bad = (file, statement, label) => { assert.notEqual(run(copyOf(file), statement).status, 0, label); };
 const ok = (file, statement, label) => { const r = run(copyOf(file), statement); assert.equal(r.status, 0, label + ': ' + r.stderr); };
 const SWITCH = "UPDATE event_authority SET mode='d1', generation=1, switched_at='2026-12-05T20:00:00.000Z' WHERE id=1;";
+{
+  const sink = copyOf(full); exec(sink, 'DROP TRIGGER event_authority_assert_insert;');
+  assert.notEqual(run(sink, 'INSERT INTO event_authority_assert (ok) VALUES (0);').status, 0, 'a false assertion is refused by the CHECK without the trigger');
+  assert.notEqual(run(sink, 'INSERT INTO event_authority_assert (ok) VALUES (NULL);').status, 0, 'a NULL assertion is refused too');
+}
 bad(full, "INSERT INTO event_authority VALUES (2,'r2',0,NULL)", 'a second marker row (id = 1 only)');
 bad(full, "UPDATE event_authority SET mode='closed' WHERE id=1", 'unknown mode (no closed state)');
 bad(full, "UPDATE event_authority SET mode='held' WHERE id=1", 'unknown mode (no universal hold)');
