@@ -211,9 +211,8 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  // The reviewer's case: 300 declared, only the first page present. The feed returns refsMore, the continuation must fail, not report exhaustion.
  {
   const {env}=await damage(300,"DELETE FROM event_ref WHERE event_id='gen' AND ord>=250");
-  const first=(await Reader.readEventFeed(env)).events[0];
-  assert.deepEqual(first.refsMore,{role:'added',ord:249});
-  assert.equal(await code(Reader.readEventRefs(env,{id:'gen',...first.refsMore})),'event_record_inconsistent','a damaged tail is a fault, never an exhausted continuation');
+  assert.equal(await code(Reader.readEventFeed(env)),'event_record_inconsistent','the probe row finds a damaged tail already on the first page');
+  assert.equal(await code(Reader.readEventRefs(env,{id:'gen',role:'added',ord:249})),'event_record_inconsistent','and a continuation never reports a damaged tail as exhausted');
  }
  // A damaged middle of the tail (declared 300, 49 missing).
  {
@@ -248,6 +247,68 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
   const guard=sql(file,"SELECT sql FROM sqlite_master WHERE name='event_ref_insert_guard'")[0].sql;
   exec(file,"DROP TRIGGER event_ref_insert_guard;INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) SELECT id,gen,'added',0,'letterboxd','x' FROM event_record WHERE id='gen';"+guard+';');
   assert.equal(await code(Reader.readEventRefs(env,{id:'gen'})),'event_record_inconsistent');
+ }
+}
+
+
+// ---- second re-review: the business `details` key, own-property copy, first-page blind spots ------------------------------------------------------
+{
+ const {env,file}=world();
+ // A real-shaped Ratings body keeps its own `details` (including an explicit null and the fitPayload markers); reserved fields still cannot be set.
+ const ratings={state:'finished',cause:null,coverage:{a:1},diary:null,removal:null,details:{added:[{id:'x',title:'X'}],updated:[],rated:[]},detailsDropped:false,seq:42,phase:'final'};
+ archive(file,'ratings-arch','2026-03-05T00:00:00.000Z',{type:'ratings',details:ratings});
+ archive(file,'ratings-null','2026-03-04T00:00:00.000Z',{type:'ratings',details:{state:'unknown',details:null,detailsDropped:true,contractDropped:true}});
+ const live1=await live(env,'ratings-live','ratings',{details:{state:'finished',details:{added:[{id:'y'}]}}});
+ const events=(await drain(env)).pages.flatMap(page=>page.events),byId=id=>events.find(event=>event.id===id);
+ assert.deepEqual(byId('ratings-arch').details,{added:[{id:'x',title:'X'}],updated:[],rated:[]},'the nested business group survives');
+ assert.equal(byId('ratings-arch').seq,undefined,'the observation field is still protected');assert.equal(byId('ratings-arch').phase,undefined);
+ assert.ok(Object.prototype.hasOwnProperty.call(byId('ratings-null'),'details')&&byId('ratings-null').details===null,'an explicit null details is preserved');
+ assert.equal(byId('ratings-null').detailsDropped,true);assert.equal(byId('ratings-null').contractDropped,true);
+ assert.deepEqual(byId('ratings-live').details,{added:[{id:'y'}]});assert.equal(byId('ratings-live').seq,live1.seq);
+ // A parsed JSON `__proto__` key is an own property and never the prototype: no inherited observation field appears.
+ const hostile='{"__proto__":{"seq":999,"occurredAt":"2030-01-01T00:00:00.000Z","refsMore":{"role":"a","ord":1}},"kept":1}';
+ exec(file,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count)
+  VALUES ((SELECT max(seq)+1 FROM event_record),'proto-arch','watchlist','archive',0,'2026-03-03T00:00:00.000Z','2026-03-03T00:00:00.000Z','${reverse13(Date.parse('2026-03-03T00:00:00.000Z'))}1proto-arch','${HEX('b')}',0,'${HEX('b')}',NULL,'${hostile.replace(/'/g,"''")}',0,0);`);
+ const proto=(await drain(env)).pages.flatMap(page=>page.events).find(event=>event.id==='proto-arch');
+ assert.equal(Object.getPrototypeOf(proto),Object.prototype,'the prototype is untouched');
+ assert.equal(proto.seq,undefined);assert.equal(proto.occurredAt,undefined);assert.equal(proto.refsMore,undefined);assert.equal(proto.kept,1);
+ assert.ok(Object.prototype.hasOwnProperty.call(proto,'__proto__'),'the stored key is kept as data');
+ // Non-object bodies still use the envelope.
+ archive(file,'arr','2026-03-02T00:00:00.000Z',{details:[1]});
+ assert.deepEqual((await drain(env)).pages.flatMap(page=>page.events).find(event=>event.id==='arr').details,[1]);
+}
+{
+ const make=async size=>{
+  const {env,file}=world();
+  const refs=[];for(let i=0;i<size;i++)refs.push({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:'k'+i,title:'K'+i,year:1});
+  await live(env,'gen','watchlist',{refs});
+  return {env,file};
+ };
+ const withoutGuard=(file,text)=>{const guard=sql(file,"SELECT sql FROM sqlite_master WHERE name='event_ref_insert_guard'")[0].sql;exec(file,'DROP TRIGGER event_ref_insert_guard;'+text+';'+guard+';');};
+ // Valid 0 / 250 / 251 through the feed: a continuation exactly above one page.
+ for(const [size,more] of [[0,false],[1,false],[250,false],[251,true]]){
+  const {env}=await make(size);
+  const event=(await Reader.readEventFeed(env)).events[0];
+  assert.equal(event.refs.length,Math.min(size,250));assert.equal(event.refsMore!==undefined,more,'size '+size);
+ }
+ // Declared zero, one child present: found through the FEED, not only through readEventRefs.
+ {
+  const {env,file}=await make(0);
+  withoutGuard(file,"INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) SELECT id,gen,'added',0,'letterboxd','x' FROM event_record WHERE id='gen'");
+  assert.equal(await code(Reader.readEventFeed(env)),'event_record_inconsistent','a damaged zero-count generation is not served as empty');
+  assert.equal(await code(Reader.readEventFeed(env,{type:'watchlist'})),'event_record_inconsistent');
+ }
+ // Declared exactly one page (250), one extra row present: the probe finds it.
+ {
+  const {env,file}=await make(250);
+  withoutGuard(file,"INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) SELECT id,gen,'added',250,'letterboxd','extra' FROM event_record WHERE id='gen'");
+  assert.equal(await code(Reader.readEventFeed(env)),'event_record_inconsistent','250 declared, 251 held: never a silent cut');
+ }
+ // Declared 251 but only the first page held (probe missing), and a short small set.
+ {
+  const {env,file}=await make(251);
+  exec(file,`DROP TRIGGER event_ref_no_delete;DELETE FROM event_ref WHERE event_id='gen' AND ord=250;CREATE TRIGGER event_ref_no_delete BEFORE DELETE ON event_ref BEGIN SELECT RAISE(ABORT, 'event_ref_no_delete'); END;`);
+  assert.equal(await code(Reader.readEventFeed(env)),'event_record_inconsistent');
  }
 }
 

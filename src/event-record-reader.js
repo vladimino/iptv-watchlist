@@ -80,7 +80,8 @@ function requireActive(probeRows){
 const PARENT_COLUMNS='seq,id,type,origin,occurred_at,published_at,sort_key,gen,rev,phase,details,child_count';
 const REF_COLUMNS='role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by,film_id';
 const HEAD_SQL="SELECT max(seq) AS head_seq FROM event_record WHERE origin='live'";
-const REFS_SQL="SELECT "+REF_COLUMNS+" FROM event_ref WHERE event_id=? AND gen=? ORDER BY role,ord LIMIT "+CHILD_PAGE;
+// One probe row beyond the page: it proves a continuation exists, and an Event that holds more rows than it declares is never silently cut.
+const REFS_SQL="SELECT "+REF_COLUMNS+" FROM event_ref WHERE event_id=? AND gen=? ORDER BY role,ord LIMIT "+(CHILD_PAGE+1);
 const REFS_BEFORE_SQL="SELECT count(*) AS n FROM event_ref WHERE event_id=? AND gen=? AND (role,ord)<=(?,?)";
 const REFS_AFTER_SQL="SELECT "+REF_COLUMNS+" FROM event_ref WHERE event_id=? AND gen=? AND (role,ord)>(?,?) ORDER BY role,ord LIMIT "+(CHILD_PAGE+1);
 
@@ -102,12 +103,15 @@ function refOf(row){
 // A parent in its served shape. Details are spread first, so a stored key never overrides identity or time.
 // Fields the reader alone owns. A stored details key of one of these names is never served: an archive row must not gain a `seq` or
 // `occurredAt` (the legacy observation boundary), and no `phase` or continuation can be invented. Every other historical key is preserved. A
-// non-object details value (an array or a scalar; null carries nothing) is kept whole under `details`, never silently dropped.
-export const RESERVED_FIELDS=Object.freeze(['id','type','at','rev','seq','occurredAt','phase','refs','refsMore','origin','details']);
+// non-object details value (an array or a scalar; null carries nothing) is kept whole under the envelope key `details`, never silently dropped.
+// An OBJECT body's own `details` key is business data (the Ratings contract carries one, null included) and is preserved like any other.
+export const RESERVED_FIELDS=Object.freeze(['id','type','at','rev','seq','occurredAt','phase','refs','refsMore','origin']);
+// Own-property copy: assigning a parsed `__proto__` key would set the prototype and bring inherited observation fields back.
+const put=(target,key,value)=>Object.defineProperty(target,key,{value,enumerable:true,writable:true,configurable:true});
 function eventOf(row,refs,more){
  const stored=jsonOf(row.details),event={};
- if(stored&&typeof stored==='object'&&!Array.isArray(stored)){for(const key of Object.keys(stored))if(!RESERVED_FIELDS.includes(key))event[key]=stored[key];}
- else if(stored!==null)event.details=stored;
+ if(stored&&typeof stored==='object'&&!Array.isArray(stored)){for(const key of Object.keys(stored))if(!RESERVED_FIELDS.includes(key))put(event,key,stored[key]);}
+ else if(stored!==null)put(event,'details',stored);
  Object.assign(event,{id:String(row.id),type:String(row.type),at:String(row.published_at),rev:Number(row.rev)});
  if(row.origin==='live'){event.seq=Number(row.seq);event.occurredAt=String(row.occurred_at);}
  if(row.phase!=null)event.phase=String(row.phase);
@@ -117,16 +121,19 @@ function eventOf(row,refs,more){
 }
 const positionOf=ref=>ref?{role:ref.role,ord:ref.ord}:{role:'',ord:-1};
 
-// The first CHILD_PAGE references of every parent: one batch of primary-key range reads (one query for the per-invocation limit).
+// The first CHILD_PAGE references of EVERY parent (a declared-zero one included, so damage there is found too): one batch of primary-key range
+// reads with one probe row each (one query for the per-invocation limit). The parent row (its immutable generation and declared count) was read
+// in the preceding batch; a child set of one generation cannot change after the parent is visible, so the separate fetch is consistent.
 async function readChildren(db,parents){
- const wanted=parents.filter(row=>Number(row.child_count)>0);
- const sets=wanted.length?await batch(db,()=>wanted.map(row=>db.prepare(REFS_SQL).bind(String(row.id),String(row.gen)))):[];
+ const sets=parents.length?await batch(db,()=>parents.map(row=>db.prepare(REFS_SQL).bind(String(row.id),String(row.gen)))):[];
  const byId=new Map();
- wanted.forEach((row,index)=>{
-  const refs=sets[index].map(refOf),count=Number(row.child_count);
-  // The generation must be complete: a short set is never served as if it were whole.
-  if(refs.length<Math.min(count,CHILD_PAGE)||refs.length>count)throw fault('event_record_inconsistent');
-  byId.set(String(row.id),{refs,more:count>refs.length?positionOf(refs[refs.length-1]):null});
+ parents.forEach((row,index)=>{
+  const rows=sets[index],count=Number(row.child_count);
+  // Complete or a fault: a count of at most one page must match exactly (a short set, an extra row, damage under a declared zero), and a larger
+  // one must fill the page and the probe. A set is never served as if it were whole.
+  if(count<=CHILD_PAGE?rows.length!==count:rows.length!==CHILD_PAGE+1)throw fault('event_record_inconsistent');
+  const refs=rows.slice(0,CHILD_PAGE).map(refOf);
+  byId.set(String(row.id),{refs,more:count>CHILD_PAGE?positionOf(refs[refs.length-1]):null});
  });
  return byId;
 }
@@ -228,7 +235,7 @@ export async function readEventRefs(env,{id,role='',ord=-1,titles=null}={}){
  const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,child_count FROM event_record WHERE id=?").bind(String(id))]);
  requireActive(probe);
  if(!parent.length)return null;
- // The references before the position, the page and the parent's declared count are read in ONE batch (one snapshot). The count before is a
+ // The parent (immutable generation and declared count) is read first; the count before the position and the page are then read in ONE batch. The count before is a
  // primary-key range inside one generation, bounded by the inline bound (INLINE_MAX_REFS); a staged generation (deferred, ADR 0240 decision 7)
  // would verify against the sealed set's `expected` counter instead. A generation that does not add up to the declared cardinality is a fault.
  const gen=String(parent[0].gen),declared=Number(parent[0].child_count);
