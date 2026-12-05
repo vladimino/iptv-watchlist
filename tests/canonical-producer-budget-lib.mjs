@@ -81,6 +81,7 @@ export async function driveChain(world,{generation,limitCalls,maxInstances=400,p
   const start=meter.calls,startSt=meter.statements;
   let prev=null;const seq=[];
   const observe=(op,detail,spent)=>{
+   if(op==='end_path')return;
    if(prev&&prev.op!=='end'){
     const real=spent.calls-prev.spent.calls,ceiling=prev.op==='end'?0:prev.cost;
     assert.ok(real<=ceiling,'operation '+prev.op+' '+JSON.stringify(prev.detail)+' cost '+real+' > ceiling '+ceiling);

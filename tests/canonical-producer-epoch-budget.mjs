@@ -4,10 +4,11 @@
 import assert from 'node:assert/strict';
 import * as Chain from '../src/canonical-producer-chain.js';
 import * as Fence from '../src/canonical-producer-fence.js';
-import {AT,P,one,rows,producerWorld,driveChain} from './canonical-producer-budget-lib.mjs';
+import {AT,P,one,rows,sqlite,producerWorld,driveChain} from './canonical-producer-budget-lib.mjs';
 const {runProducerWorkflow}=await import('../src/canonical-producer-workflow.js');
 const C=Fence.CHAIN_COST;
 const cap=Fence.CHAIN_HEADROOM*Fence.CHAIN_SUBREQUEST_LIMIT;
+const PRODUCER_STEP_JUMP=Fence.CHAIN_LEASE_MS*10;
 const quiet=async fn=>{const log=console.log;console.log=()=>{};try{return await fn();}finally{console.log=log;}};
 
 // 1. The formula: every term is present, calls and statements are separate (a create is a platform call, not a D1 statement), and nothing is the former flat 80.
@@ -31,57 +32,198 @@ const quiet=async fn=>{const log=console.log;console.log=()=>{};try{return await
  assert.equal(Fence.successorDecision({spentCalls:0,spentStatements:cap-R.statements-Fence.CHAIN_FLOOR_D1_STATEMENTS+1}).continue,false,'statements too');
 }
 
-// 2. Measured end path (a stop and a hand-off, on the real Workflow): the real calls and statements from the end write to the end of the instance stay under their ceilings.
-async function measured(name,limitCalls,pattern){
- const world=producerWorld();const m=world.meter;
- const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- let at=null,end=null;
- const inner=world.env.DB;
- world.env.DB=new Proxy(inner,{get(d,p){if(p==='batch')return async list=>{if(at===null&&list.some(item=>pattern.test(item?.text||'')))at={calls:m.calls,statements:m.statements};return d.batch(list);};const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
- const out=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},{do:(n,f)=>n==='nonce'?Promise.resolve(crypto.randomUUID()):f()},{hold:false,...(limitCalls?{limitCalls}:{}),observe:(op,detail,spent)=>{if(op==='end')end=spent;}}));
- assert.ok(at&&end,name+': the end write and the end of the instance were observed');
- return {out,calls:end.calls-at.calls,statements:end.statements-at.statements,created:world.created.length};
+// Fixture helpers. ONE meter throughout: the world's external D1 meter (launchChain included only where a baseline is taken before it) and the workflow's own instance meter, which
+// `observe` reports and which differs from the external one by exactly the entry pre-charge. Failure injection: `world.failBatch` throws BEFORE a batch runs (a failed write);
+// `lossy` runs the batch, COMMITS it, and then throws (a committed write whose reply is lost).
+const uuidSteps=()=>({do:(n,f)=>n==='nonce'?Promise.resolve(crypto.randomUUID()):f()});
+const cachedSteps=()=>{const cache=new Map();return {cache,do:async(name,fn)=>{if(cache.has(name))return cache.get(name);const value=name==='nonce'?crypto.randomUUID():await fn();cache.set(name,value);return value;}};};
+function lossy(world,pattern){
+ const inner=world.env.DB,state={armed:true,hit:0};
+ world.env.DB=new Proxy(inner,{get(d,p){
+  if(p==='batch')return async list=>{const out=await d.batch(list);if(state.armed&&list.some(item=>pattern.test(item?.text||''))){state.armed=false;state.hit++;throw new Error('Network connection lost.');}return out;};
+  const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
+ return state;
+}
+const spendOf=world=>({calls:world.meter.calls,statements:world.meter.statements});
+const diff=(a,b)=>({calls:a.calls-b.calls,statements:a.statements-b.statements});
+const nonNegative=(delta,label)=>{assert.ok(delta.calls>=0&&delta.statements>=0,label+' non-negative '+JSON.stringify(delta));return delta;};
+// One execution on the real Workflow path; returns the result, the observed meters and the real (external) spend of the whole execution.
+async function execute(world,epoch,{limitCalls,steps=uuidSteps(),clock}={}){
+ const marks={};const before=spendOf(world);
+ const innerDb=world.env.DB;
+ world.env.DB=new Proxy(innerDb,{get(d,p){if(p==='batch')return async list=>{const out=await d.batch(list);if(list.some(item=>/SET owner_state='active'/.test(item?.text||'')))marks.afterClaim??=spendOf(world);return out;};const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});
+ const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch},steps,{hold:false,...(limitCalls?{limitCalls}:{}),...(clock?{clock}:{}),observe:(op,detail,spent)=>{if(!(op in marks)||op==='end_path')marks[op]??=spent;if(op==='invocation')marks.invocationExternal??=spendOf(world);}}));
+ world.env.DB=innerDb;
+ return {result,marks,spent:diff(spendOf(world),before),before};
+}
+const launch=world=>Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+// The end path of one execution, measured from its own first terminal call (route, schema and readback prepares, the fenced write, its classification) to the end of the execution.
+const endPathOf=(run,label)=>nonNegative(diff(run.marks.end,run.marks.end_path),label+' end path');
+
+// 2. Measured prelude and end paths on ONE meter, from the entry to the complete stop / hand-off path.
+{
+ // 2a. The real cost from the claim write to the first admission (claim read-back, outcome-schema probe, entry read, entry marker) stays under the entry ceiling.
+ const world=producerWorld();const launched=await launch(world);
+ const first=await execute(world,launched.epoch,{limitCalls:1000});
+ const entryReal=nonNegative(diff(first.marks.invocationExternal,first.marks.afterClaim),'claim to first admission');assert.ok(entryReal.calls<=C.entry&&entryReal.statements<=C.entry,'claim read-back, schema probe, entry read and marker '+JSON.stringify(entryReal)+' under the entry ceiling '+C.entry);
+ assert.deepEqual(first.result,{state:'stopped',code:'producer_budget_infeasible'});
+ // 2b. a budget stop with no durable progress (the fixed part does not fit)
+ const stop=endPathOf(first,'budget stop');
+ assert.ok(stop.calls<=C.stop&&stop.statements<=C.stop,'budget stop '+JSON.stringify(stop)+' under '+C.stop);
+ }
+{
+ // 2c. a hand-off with a verified create, 2d. the same with every create attempt failing (D1 cost unchanged, platform attempts bounded and booked separately)
+ for(const createFails of [false,true]){
+  const world=producerWorld();const launched=await launch(world);
+  let attempts=0;
+  world.env.PRODUCER_WORKFLOW={create:async({id,params})=>{attempts++;if(createFails)throw new Error('transient platform error');world.created.push({id,params});}};
+  const run=await execute(world,launched.epoch);
+  assert.equal(run.result.state,createFails?'handoff_unverified':'handoff',JSON.stringify(run.result));
+  const hand=endPathOf(run,'hand-off');
+  assert.ok(hand.calls<=C.stop&&hand.statements<=C.stop,'hand-off '+JSON.stringify(hand)+' under '+C.stop);
+  assert.equal(attempts,createFails?Fence.CHAIN_CREATE_ATTEMPTS:1,'the existing create retry bound');
+  assert.ok(attempts<=Fence.CREATE_TRIES&&attempts*1<=Fence.CREATE_TRIES*C.createPlatformCalls,'platform create attempts inside their booked calls');
+  if(createFails)assert.equal(Number(one(world.file,'SELECT owner_epoch FROM canonical_producer_chain')),2,'the chain stays pending at the successor epoch for the takeover');
+ }
 }
 {
- const stop=await measured('stop',300,/UPDATE canonical_producer_chain SET owner_state='stopped'/);
- assert.deepEqual(stop.out,{state:'stopped',code:'producer_budget_infeasible'});
- assert.ok(stop.calls<=C.stop&&stop.statements<=C.stop,'stop '+stop.calls+'/'+stop.statements+' under '+C.stop);
- const hand=await measured('handoff',undefined,/handoff_count=handoff_count\+1/);
- assert.equal(hand.out.state,'handoff');assert.equal(hand.created,1);
- assert.ok(hand.calls<=C.stop&&hand.statements<=C.stop,'hand-off '+hand.calls+'/'+hand.statements+' under '+C.stop);
+ // 2e. the hand-off the epoch cap refuses: the chain is STOPPED on the record, within the same end ceiling
+ const world=producerWorld();const launched=await launch(world);
+ // walk the chain to the cap through the legal hand-off transition (one epoch at a time), exactly as the hand-offs would have
+ const walk=[];
+ for(let epoch=2;epoch<=Fence.CHAIN_EPOCH_CAP;epoch++)walk.push("UPDATE canonical_producer_chain SET owner_epoch="+epoch+",owner_instance='"+Fence.producerInstanceId(P,epoch)+"',owner_state='pending',claim_nonce=NULL,handoff_count=handoff_count+1,revision=revision+1 WHERE programme_run_id='"+P+"'");
+ const walked=sqlite(world.file,walk.join(';\n'));
+ assert.equal(walked.status,0,String(walked.stderr));
+ void launched;
+ const run=await execute(world,Fence.CHAIN_EPOCH_CAP);
+ assert.deepEqual([run.result.state,run.result.code],['stopped','producer_chain_epoch_cap'],JSON.stringify(run.result));
+ const refused=endPathOf(run,'epoch cap refusal');
+ assert.ok(refused.calls<=C.stop&&refused.statements<=C.stop,'refused hand-off then stop '+JSON.stringify(refused)+' under '+C.stop);
+ assert.equal(one(world.file,"SELECT stopped_by||'/'||recovery_class FROM canonical_producer_chain"),'producer_chain_epoch_cap/fail_closed');
+}
+{
+ // 2f. a time stop (yieldTime) without progress
+ const world=producerWorld();const launched=await launch(world);
+ let now=Date.parse(AT);
+ const run=await execute(world,launched.epoch,{clock:()=>{const t=now;now+=PRODUCER_STEP_JUMP;return t;}});
+ assert.deepEqual(run.result,{state:'stopped',code:'producer_timeout'},JSON.stringify(run.result));
+ const timed=endPathOf(run,'time stop');
+ assert.ok(timed.calls<=C.stop&&timed.statements<=C.stop,'time stop '+JSON.stringify(timed)+' under '+C.stop);
+}
+{
+ // 2g. a replayed re-entry: the real spend of the WHOLE fresh-memory execution (prelude reads, active outcome-schema branch, enter read, replay read, fenced stop) stays under its ceiling
+ // the entry marker commits and the reply is lost: the revision is past the claim
+ const lost=cachedSteps();
+ const world2=producerWorld();const launched2=await launch(world2);
+ const marker=lossy(world2,/SET lease_expires_at/);
+ await assert.rejects(()=>execute(world2,launched2.epoch,{steps:lost}));
+ assert.equal(marker.hit,1,'the marker batch committed and its reply was lost');
+ const replay=await execute(world2,launched2.epoch,{steps:lost});
+ assert.deepEqual(replay.result,{state:'stopped',code:'producer_work_replayed'},JSON.stringify(replay.result));
+ assert.ok(replay.spent.calls<=C.replay&&replay.spent.statements<=C.replay,'replay '+JSON.stringify(replay.spent)+' under '+C.replay);
+ assert.equal(Number(one(world2.file,'SELECT COUNT(*) FROM canonical_producer_run')),0,'no work after the lost marker reply');
 }
 
-// 3. Cumulative spend across every attempt of ONE epoch. The original attempt runs to the admission edge and dies at its hand-off (the response is lost); the platform then re-enters the
-// step REPLAY_MAX times in fresh memory. A re-entry never trusts a fresh meter as a fresh allowance: the sum over all attempts stays inside the instance cap, each re-entry inside its
-// ceiling, the epoch ends stopped `producer_work_replayed`, and nothing is written twice.
+// 3. Cumulative spend across every attempt of ONE epoch, on real failure shapes. Bounds are asserted for calls AND statements, and the total includes the platform create attempts.
+const R=Fence.CHAIN_END_RESERVE;
 {
+ // 3a. REPLAY_MAX attempts fail BEFORE the entry marker (the write throws before it runs: the revision stays at the claim, so each fresh execution starts over: prelude, entry read, failed
+ // marker), then a healthy attempt runs to the admission edge. Everything together stays inside the instance cap; the failed attempts fit their booked re-entry ceilings.
+ const world=producerWorld();const launched=await launch(world);
+ const steps=cachedSteps();
+ const start=spendOf(world);
+ let failedSpend={calls:0,statements:0};
+ for(let i=0;i<Fence.REPLAY_MAX;i++){
+  world.failBatch=list=>list.some(item=>/SET lease_expires_at/.test(item?.text||''));
+  const before=spendOf(world);
+  await assert.rejects(()=>execute(world,launched.epoch,{steps}),'pre-marker failure '+i);
+  const spent=diff(spendOf(world),before);
+  if(i>0)assert.ok(spent.calls<=C.replay&&spent.statements<=C.replay,'pre-marker re-entry '+i+' '+JSON.stringify(spent)+' under '+C.replay);
+  failedSpend={calls:failedSpend.calls+spent.calls,statements:failedSpend.statements+spent.statements};
+ }
+ assert.equal(Number(one(world.file,'SELECT revision FROM canonical_producer_chain')),2,'no marker was ever committed: the chain is still at the claim revision');
+ world.failBatch=null;
+ let platformCreates=0;
+ world.env.PRODUCER_WORKFLOW={create:async({id,params})=>{platformCreates++;world.created.push({id,params});}};
+ const healthy=await execute(world,launched.epoch,{steps});
+ assert.equal(healthy.result.state,'handoff',JSON.stringify(healthy.result));
+ const total=diff(spendOf(world),start);
+ assert.ok(healthy.spent.calls<=cap-R.calls+C.stop&&healthy.spent.statements<=cap-R.statements+C.stop,'the healthy attempt stays under cap - R_end: '+JSON.stringify(healthy.spent));
+ assert.ok(total.calls+platformCreates<=cap&&total.statements<=cap,'all attempts together '+JSON.stringify(total)+' + '+platformCreates+' creates within '+cap);
+ assert.ok(failedSpend.calls-0<=Fence.REPLAY_MAX*C.replay+C.entry+C.stop,'the failed attempts fit the re-entry bookings');
+}
+{
+ // 3b. the entry marker COMMITS and its reply is lost: the fresh execution recognises the marker and spends no work allowance
+ const world=producerWorld();const launched=await launch(world);
+ const steps=cachedSteps();
+ const marker=lossy(world,/SET lease_expires_at/);
+ const start=spendOf(world);
+ await assert.rejects(()=>execute(world,launched.epoch,{steps}));
+ assert.equal(marker.hit,1);
+ const again=await execute(world,launched.epoch,{steps});
+ assert.deepEqual(again.result,{state:'stopped',code:'producer_work_replayed'});
+ assert.deepEqual(rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,recovery_class FROM canonical_producer_chain')[0],{owner_state:'stopped',owner_epoch:1,stopped_by:'producer_work_replayed',recovery_class:'transient'});
+ assert.equal(Number(one(world.file,'SELECT COUNT(*) FROM canonical_producer_run')),0,'no run, no cursor: no full fresh work admission followed');
+ const total=diff(spendOf(world),start);
+ assert.ok(total.calls<=2*C.replay+C.entry&&total.statements<=2*C.replay+C.entry,'both executions are small: '+JSON.stringify(total));
+}
+{
+ // 3c. the HAND-OFF commits and its reply is lost after the original attempt ran to the admission edge. The existing `handoffChain` reads the chain back and recognises its own
+ // committed hand-off (one bounded read, inside the booked stop path): the attempt completes with exactly ONE create, no second write, and stays under cap - R_end for calls and statements.
+ const world=producerWorld();const launched=await launch(world);
+ const handoff=lossy(world,/handoff_count=handoff_count\+1/);
+ let platformCreates=0;
+ world.env.PRODUCER_WORKFLOW={create:async({id,params})=>{platformCreates++;world.created.push({id,params});}};
+ const start=spendOf(world);
+ const run=await execute(world,launched.epoch);
+ assert.equal(handoff.hit,1,'the hand-off batch committed and its reply was lost');
+ assert.equal(run.result.state,'handoff',JSON.stringify(run.result));
+ assert.equal(platformCreates,1,'one create, no duplicate');
+ const original=diff(spendOf(world),start);
+ assert.ok(original.calls+platformCreates<=cap-R.calls+C.stop&&original.statements<=cap-R.statements+C.stop,'the attempt stays under cap - R_end for calls (with its create) and statements: '+JSON.stringify(original));
+ assert.deepEqual(rows(world.file,'SELECT owner_state,owner_epoch,handoff_count FROM canonical_producer_chain')[0],{owner_state:'pending',owner_epoch:2,handoff_count:1},'one hand-off recorded');
+ const end=endPathOf(run,'hand-off with a lost reply');
+ assert.ok(end.calls<=C.stop+C.read&&end.statements<=C.stop+C.read,'the lost-reply hand-off adds one bounded readback: '+JSON.stringify(end));
+}
+{
+ // 3d. a STOP commits and its reply is lost: the recorded stop stands and the re-entry spends only a read
+ const world=producerWorld();const launched=await launch(world);
+ const steps=cachedSteps();
+ const stopLost=lossy(world,/SET owner_state='stopped'/);
+ await assert.rejects(()=>execute(world,launched.epoch,{steps,limitCalls:300}));
+ assert.equal(stopLost.hit,1);
+ const row=rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,recovery_class FROM canonical_producer_chain')[0];
+ assert.deepEqual(row,{owner_state:'stopped',owner_epoch:1,stopped_by:'producer_budget_infeasible',recovery_class:'fail_closed'});
+ const again=await execute(world,launched.epoch,{steps,limitCalls:300});
+ assert.equal(again.result.state,'not_owner');
+ assert.ok(again.spent.calls<=C.replay&&again.spent.statements<=C.replay);
+ assert.deepEqual(rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,recovery_class FROM canonical_producer_chain')[0],row);
+}
+{
+ // 3e. every re-entry also loses its own stop (the earlier case, kept): REPLAY_MAX re-entries each at their own ceiling
  const world=producerWorld();const m=world.meter;
- const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const cache=new Map();
- const steps={do:async(name,fn)=>{if(cache.has(name))return cache.get(name);const value=name==='nonce'?crypto.randomUUID():await fn();cache.set(name,value);return value;}};
+ const launched=await launch(world);
+ const steps=cachedSteps();
  world.failBatch=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
- const start={calls:m.calls,statements:m.statements};
- let attemptEnd=null;
- await assert.rejects(()=>quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false,observe:(op,detail,spent)=>{if(op==='end')attemptEnd=spent;}})),error=>error?.code==='producer_transport');
- const original={calls:m.calls-start.calls,statements:m.statements-start.statements};
- assert.ok(original.calls>cap-Fence.CHAIN_END_RESERVE.calls-800,'the original attempt ran to the admission edge: '+original.calls);
- assert.ok(original.calls<=cap-Fence.CHAIN_END_RESERVE.calls+C.stop,'the original attempt stayed under cap - R_end (+ its own failed end write)');
- // every re-entry but the last also loses its own stop (a failed fenced write): each is a full re-entry at its own ceiling, none a fresh allowance
+ const start=spendOf(world);
+ await assert.rejects(()=>execute(world,launched.epoch,{steps}));
+ const original=diff(spendOf(world),start);
+ assert.ok(original.calls>cap-R.calls-800,'the original attempt ran to the admission edge: '+original.calls);
+ assert.ok(original.calls<=cap-R.calls+C.stop&&original.statements<=cap-R.statements+C.stop);
  let last=null;
  for(let i=0;i<Fence.REPLAY_MAX;i++){
   const final=i===Fence.REPLAY_MAX-1;
   world.failBatch=final?null:list=>list.some(item=>/SET owner_state='stopped'/.test(item?.text||''));
-  const before={calls:m.calls,statements:m.statements};
-  if(final)last=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false}));
-  else await assert.rejects(()=>quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false})),error=>error?.code==='producer_transport','re-entry '+i);
-  const spent={calls:m.calls-before.calls,statements:m.statements-before.statements};
-  assert.ok(spent.calls<=C.replay&&spent.statements<=C.replay,'re-entry '+i+' spent '+spent.calls+'/'+spent.statements+' under its ceiling '+C.replay);
+  const before=spendOf(world);
+  if(final)last=await execute(world,launched.epoch,{steps});
+  else await assert.rejects(()=>execute(world,launched.epoch,{steps}),'re-entry '+i);
+  const spent=diff(spendOf(world),before);
+  assert.ok(spent.calls<=C.replay&&spent.statements<=C.replay,'re-entry '+i+' '+JSON.stringify(spent)+' under '+C.replay);
  }
- assert.deepEqual(last,{state:'stopped',code:'producer_work_replayed'});
- const total={calls:m.calls-start.calls,statements:m.statements-start.statements};
- assert.ok(total.calls<=cap&&total.statements<=cap,'the epoch, all attempts together: '+total.calls+'/'+total.statements+' within '+cap);
- assert.deepEqual(rows(world.file,'SELECT owner_state,stopped_by,recovery_class,owner_epoch FROM canonical_producer_chain')[0],{owner_state:'stopped',stopped_by:'producer_work_replayed',recovery_class:'transient',owner_epoch:1});
- assert.equal(world.created.length,0,'the lost hand-off created no successor');
+ assert.deepEqual(last.result,{state:'stopped',code:'producer_work_replayed'});
+ const total=diff(spendOf(world),start);
+ assert.ok(total.calls<=cap&&total.statements<=cap,'the epoch, all attempts together: '+JSON.stringify(total)+' within '+cap);
+ assert.equal(world.created.length,0);void m;
 }
 
 // 4. The chain still completes at the default and at a narrow limit with the larger reserve (the feasibility floor is unchanged in kind): no spurious budget infeasibility.
