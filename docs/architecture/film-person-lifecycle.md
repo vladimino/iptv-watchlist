@@ -343,3 +343,7 @@ flowchart TD
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class pending,conflict future
 ```
+
+## Search and read contract over canonical Films (Proposed, AIR-654)
+
+[ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md) (Proposed, not decided) specifies how every admitted Film, and only a committed Film, becomes searchable and addressable: a pending admission, a Discovery observation or a rated candidate is never a result (ADR 0237 decision 3). Terms are derived from the committed `film`, `film_alias` and effective title rows in the same fenced batch as the writer that changes them (including the admission commit of Proposed ADR 0241 (AIR-775) and the Film merge), and a redirect source is never its own result. See [UI and read models](ui-and-read-models.md#target-title-and-search-contract-accepted-target-adr-0237-not-current-behavior) for the diagram.

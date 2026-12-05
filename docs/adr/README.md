@@ -4,7 +4,9 @@ ADRs document durable accepted choices, not live feature flags, operational perm
 
 ## Proposed records
 
-No proposed records.
+| ADR | Status | Decision and evidence |
+| --- | --- | --- |
+| [0243 — One canonical Film search and read contract over every admitted Film, with a derived normalized search term index and a status-parity permalink](0243-canonical-film-search-and-read-contract.md) | **Proposed** (AIR-654; not decided; Approval source: not documented). Realizes ADR 0237 decision 7: every admitted Film is searchable by canonical, original and alias title and supported ids, one result per `film.id`; a derived indexed term table (SQL `lower()` cannot fold Cyrillic, so a stored key is necessary), keyset pagination, typed negative semantics, canonical-verdict status for `/film/<id>`. Owner choices C1 (token-prefix matching), C2 (permalink shape), C3 (status authority) are open. Amends no Accepted record. Evidence: [query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md). |
 
 ## Accepted records
 

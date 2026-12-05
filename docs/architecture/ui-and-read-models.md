@@ -168,3 +168,28 @@ flowchart TD
     classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
     class search,title future
 ```
+
+**Proposed refinement ([ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md), Proposed, not current behavior and not decided).** The search above would be realized as indexed reads over every non-redirect `film` row: a supported id resolves through the typed identity read; a title query uses a derived normalized term index (exact name, name prefix, token prefix), one result per `film.id`, keyset pagination, typed `partial` and `unavailable`; membership, availability, personal and prediction facets are optional and reported `unavailable` until their domains are keyed by `film.id`. `/film/<id>` would take its HTTP status from the canonical identity verdict, with `tmdb_<n>` kept for Films with a trusted TMDB claim and `/film/<film.id>` for the rest. The open owner choices are C1 (matching), C2 (permalink) and C3 (status authority).
+
+```mermaid
+flowchart TD
+    q["Query: supported id or title"]
+    idr["Typed identity read: found, redirected, absent, retired, conflict"]
+    terms[("Derived term index: name and token rows per Film")]
+    film[("Canonical Film: titles, aliases, claims, redirects")]
+    hyd["Hydrate page: display title, metadata, optional membership"]
+    out["Result page: one item per film.id, keyset cursor, typed coverage"]
+    perm["Permalink and HTTP status from the identity verdict"]
+    writers["Canonical writers: terms written in the same batch"]
+    q --> idr
+    q --> terms
+    idr --> film
+    terms --> hyd
+    film --> hyd
+    hyd --> out
+    idr --> perm
+    writers -.->|"derive terms"| terms
+    writers --> film
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class terms,writers,out,perm future
+```
