@@ -105,11 +105,30 @@ export async function kick(env,{clock}={}){
 export async function reconcile(env,{clock}={}){
  const now=nowIso(clock);
  const control=await readControl(env);
+ // the episode's owed transitions, a close at a stored witness or at a control stop, and its owed reports: gate-active only, and independent of runnable work
+ await episodeStopOrReconcile(env,clock,control.state);
  if(control.state!=='active')return {reconciled:false,reason:'not_active'};
  // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered
  try{await deliverTicks(env,{nowMs:Date.parse(now)});}catch{/* delivery is retried */}
  if(!await hasRunnable(env,{now}))return {reconciled:true,created:false,reason:'nothing_runnable'};
  return {reconciled:true,...await kick(env,{clock})};
+}
+
+// ---- AIR-737 / ADR 0233: the episode boundary ----
+// Best effort, gate-active only (a drain observes a generation only when the gate is on), never blocks an instance. The witness is stored only after the recheck found nothing runnable; the control stop does not need it.
+async function episodePubMode(env){try{return typeof admittedPubMode==='function'?await admittedPubMode(env):null;}catch{return null;}}
+async function episodeWitness(env,gen,clock,instance,phase){
+ if(typeof episodeBoundary!=='function'||!Number.isInteger(gen))return;
+ try{
+  // the witness is bound to the run record as it is NOW, after the recheck: the exact stored text is the compare-and-swap token, so a record that moved (a kick, a successor, a parked/running/parked cycle) refuses it
+  const current=await readRunRecord(env);
+  if(!current.exists||current.record.instance!==instance||current.record.phase!==phase||!current.text)return;
+  await episodeBoundary(env,{gen,now:nowIso(clock),pubMode:await episodePubMode(env),instance,phase,recordText:current.text});
+ }catch{/* the reconcile closes it */}
+}
+async function episodeStopOrReconcile(env,clock,controlState){
+ if(typeof episodeMaintenance!=='function')return;
+ try{await episodeMaintenance(env,{now:nowIso(clock),pubMode:await episodePubMode(env),controlState});}catch{/* retried by the next reconcile */}
 }
 
 // ---- the instance body ----
@@ -136,7 +155,7 @@ export async function run(rawEnv,payload,step,deps={}){
  const base=deps.budget||BUDGET;
  for(let round=0;round<MAX_ROUNDS;round++){
   const control=await readControl(env);
-  if(control.state!=='active'){await settle(env,id,'retired');return {stop:control.state==='paused'?'paused':'not_active',rounds:round};}
+  if(control.state!=='active'){await settle(env,id,'retired');await episodeStopOrReconcile(env,clock,control.state);return {stop:control.state==='paused'?'paused':'not_active',rounds:round};}
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
   const remaining={...base,statements:base.statements-spent,handoverAt:base.handoverAt-spent};
@@ -147,7 +166,7 @@ export async function run(rawEnv,payload,step,deps={}){
    // a callback that throws is a failed ATTEMPT: its statements are unknown, so the whole slice is charged (pessimistic) and the instance backs off instead of replaying the slice
    try{
     const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{})});
-    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts};
+    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,...(Number.isInteger(out.gen)?{gen:out.gen}:{})};
    }catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
   });
   stepSpent+=Number(result.counts?.statements)||0;
@@ -172,6 +191,8 @@ export async function run(rawEnv,payload,step,deps={}){
    // intent first, then the re-check: runnable work cancels the park
    const parked=await settle(env,id,'parked',{wakeAt:result.wakeAt});
    if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
+   // confirmed park: the cutoff is made durable before the wait, bound to the instance and phase the record still names (a stale instance never seals a newer run)
+   if(parked)await episodeWitness(env,result.gen,clock,id,'parked');
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);
    await settle(env,id,'running');
@@ -179,9 +200,10 @@ export async function run(rawEnv,payload,step,deps={}){
    continue;
   }
   if(result.stop==='idle'){
-   await settle(env,id,'retired');
+   const retired=await settle(env,id,'retired');
    // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check
    if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
+   if(retired)await episodeWitness(env,result.gen,clock,id,'retired'); // confirmed quiescence: bound to the record this instance still owns
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated

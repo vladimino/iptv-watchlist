@@ -487,6 +487,9 @@ export const FILES={
  "catalog-enrichment-producer.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-episode-producer.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-drain.mjs": {
   "suite": "core"
  },

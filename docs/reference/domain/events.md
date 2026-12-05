@@ -303,6 +303,15 @@ The same `catalog_enrichment` type also draws a payload that carries `report`. P
 
 Ids such as `ceep-<lower>-final`, `ceep-<lower>-sql_warning-1` and `ceep-<lower>-enrichment_error-1` are ordinary event ids: each appears once in the journal and at most once in the toast stack. A later publication of an older occurrence is ordered by its `at` among legacy run cards.
 
+## Catalog Enrichment episode report (writer, AIR-737, [ADR 0233](../../adr/0233-catalog-enrichment-episode-report.md))
+
+Inert until the owner's gate: production keeps one `catalog_enrichment` event per terminal tick. With the gate active the writer publishes the rows of `catalog_enrichment_episode_report`; a `member` tick is never published. A report payload is `{id, type: "catalog_enrichment", at, report, pub?}` with `at` the occurrence time frozen on the row and `pub: 2` when the row's `pub_mode` is 2.
+
+- **`report: "transition"`.** `id` `ceep-<lower>-sql_warning-1` or `ceep-<lower>-enrichment_error-1`, `transition`, `episode: {from}` and `observation: {failedStatements, errors, partial}` from the first note that observed the class. One per class and episode, published while later generations still run, never renamed when the interval closes.
+- **`report: "final"`.** `id` `ceep-<lower>-final`, `boundary` (`quiescence` or `stopped`), `episode: {from, through}`, `counts: {units, filmSteps, errors, failedStatements}` (whole numbers, or all `null` when a generation of the interval has no complete note), `bySource` and, when the totals are unknown but a note observed a positive counter, `observation: {errors, failedStatements}` as a lower bound. `filmSteps` is the sum of per-tick `films`, not a count of distinct Films.
+- **Modes.** New mode goes through the shared writer of [ADR 0230](../../adr/0230-events-publication-index-in-d1.md) (`events/pub/<id>.json`, the index insert, the read-back); only the read-back is publication. Legacy mode uses `events/items/<inverted occurrence time>-<id>.json`, create-only. The mode is frozen on the row at the first owed identity and is not re-read.
+- **No recovery event.** A park, a zero counter or a deferred Film emits nothing; the Monitor keeps the notifications of its own issues.
+
 ## In-app toasts for new events (AIR-707)
 
 The client shows a compact toast (top right, over the page) for each event that first appears after the first successful read of `GET /api/events` in the page's lifetime. `noteEventsForToasts` runs inside `loadEvents`, so it follows the existing live refresh: an ordinary refresh is exactly one request, with no new endpoint, poller or producer call.
