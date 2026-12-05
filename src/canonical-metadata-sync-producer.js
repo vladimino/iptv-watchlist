@@ -113,13 +113,22 @@ export function syncFactsInput(snapshot,film,at){
  return {id:snapshot.film.id,at,requireExisting:true,film:{contractVersion:snapshot.film.contract_version},sync};
 }
 
+// AIR-781: value-bound language evidence recorded at the Wikidata acquisition (`LANG(?ru)=\"ru\"` query and the Russian-letter check, src/sources.js). It reaches the source
+// provenance only when it names this very title and this very movie; a legacy cache row (no `titleLanguage`), a mismatched value or movie, or malformed evidence yields no
+// language, so the provenance, the planned content and every digest of such a row stay exactly as before.
+export function titleLanguageEvidence(film,row){
+ const evidence=row?.titleLanguage;
+ if(!plain(evidence)||evidence.tag!=='ru'||evidence.basis!=='explicit'||typeof evidence.value!=='string'||evidence.value.trim()!==String(row.title).trim())return {};
+ if(!film?.tmdbId||String(evidence.tmdbId)!==String(film.tmdbId)||String(row.tmdbId)!==String(film.tmdbId))return {};
+ return {language:'ru',languageBasis:'explicit',languageValue:evidence.value.trim()};
+}
 export function titleSourceOf(film,titles){
  const row=plain(titles)?titles[film?.id]:null;
  if(!plain(row)||!present(row.title)||row.status==='reviewed')return null;
  const observedAt=instant(film?.peopleLocalizedAt)||instant(film?.metadataAt)||instant(row.updatedAt);
  if(!observedAt)return null;
  const sourceVersion=present(row.sources?.[0])?String(row.sources[0]).slice(0,120):'wikidata';
- return {kind:'film',id:null,source:{source:'wikidata',value:row.title.trim(),sourceVersion,provenance:{sources:Array.isArray(row.sources)?row.sources:[]},observedAt}};
+ return {kind:'film',id:null,source:{source:'wikidata',value:row.title.trim(),sourceVersion,provenance:{sources:Array.isArray(row.sources)?row.sources:[],...titleLanguageEvidence(film,row)},observedAt}};
 }
 export function personSourcesOf(film,people){
  const out=[];
