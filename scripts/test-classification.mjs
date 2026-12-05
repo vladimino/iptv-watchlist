@@ -456,6 +456,9 @@ export const FILES={
  "migration-0058-canonical-person.mjs": {
   "suite": "core"
  },
+ "canonical-person-0058-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
