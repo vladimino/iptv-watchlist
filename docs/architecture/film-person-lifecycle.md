@@ -346,15 +346,16 @@ flowchart TD
 
 ## Target Film enrichment lifecycle and measured provenance ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), **Proposed**; not current behavior)
 
-Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; none on `film`). The proposed target gives every Film a creation signal, wakes C1 after an admission or Watchlist commit, seeds existing Films once with a bounded catch-up that exits, and retires scopes, members, cutoffs, `metadata_sync`, the EPG metadata input, admission poster hydration and R2 mirrors after parity. Provenance effects are measured in the receipt's applied UPDATE.
+Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; a trusted `tmdb` claim and an enabled scope are required; none on `film`). The proposed target gives every Film a scope-independent `present` signal and universal consume and selection predicates, seeds existing Films once with a bounded catch-up that exits, keeps ADR 0232 as the AIR-697 mechanism, and retires scopes, members, cutoffs, `metadata_sync`, the EPG metadata input, admission poster hydration and R2 mirrors after parity and the AIR-697 evidence. Provenance effects are measured in the receipt's applied UPDATE; credits and owner commands are separate writers outside that gate.
 
 ```mermaid
 flowchart LR
-  filmIns["film INSERT trigger"] -->|admitted signal| c1["Catalog Enrichment"]
-  wl["Watchlist add"] -->|post-commit wake| c1
-  epgA["EPG: availability and priority only"] -.priority.-> c1
+  filmIns["film INSERT trigger"] -->|present signal| c1["Catalog Enrichment, universal path"]
+  ack["ADR 0232 handoff and acknowledgement"] -.positive fact and due re-arm.-> c1
+  epgA["EPG: availability only"] -.priority.-> c1
   c1 --> wff["writeFilmFacts"]
-  owner["owner_route"] --> wff
-  wff --> fm[("film_metadata_field")]
-  wff -->|final plan counts| rec[("canonical_write_receipt applied, measured")]
+  wff --> fm[("film_metadata_field and history")]
+  wff -->|final plan counts| rec[("receipt: measured, settled or unmeasured")]
+  c1 --> cred[("film credits via mutateFilm, outside the gate")]
+  owner["owner_route"] --> oc[("film_metadata_owner_command")]
 ```

@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-05
 **Approval source:** not documented (concept direction only: [owner comment](https://trello.com/c/z96Skw6c#comment-6b141a83da9c79cbfd5b4b07); the ADR merge gate still needs the Controller's recorded decision)
 **Related work:** [AIR-769](https://trello.com/c/z96Skw6c); neighbours that stay independent: AIR-697, AIR-775 ([ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), open PR), AIR-768, AIR-774 ([ADR 0240](0240-events-are-d1-owned-relational-facts.md)), AIR-636, AIR-723 to AIR-729 (Freeze)
-**Supersedes:** None. It amends ADR 0231 and ADR 0219 decisions 3, 6 and 11 as listed in the clause table; ADR 0211 is retained. ADR 0236 is preserved unchanged.
+**Supersedes:** None. It amends ADR 0231, ADR 0219 decisions 3, 6 and 11 and ADR 0232 decision 6 (one predicate) as listed in the clause table; ADR 0211 is retained; ADR 0236 as amended by ADR 0242 is preserved. ADR 0236 is preserved unchanged.
 **Superseded by:** None
 
 ## Context
@@ -45,186 +45,224 @@
 
 ## Decision
 
+### Context added by the review of HEAD `c52ccb4` (code read, not run)
+
+- **Selection and consumption are scope- and TMDB-bound, not only the wake.** `runnableSignals` (`catalog-enrichment-store.js`) selects an `admitted` signal only through a trusted, non-conflicting `tmdb:` claim joined from `film_external_id`, and only when an enabled scope lists the signal source (`SOURCE_SCOPES`, `PART_SCOPES`). Every other kind is selected only when "some enabled membership of its Film exists". `consumeGuard` repeats the same scope or membership justification in every effect and in the ack, and `identityGuard` for `admitted` names the `tmdb` claim. The `admitted` effect creates the membership and the `film/*/check_anchors` state row. `dueFilms` (`catalog-enrichment-drain.js`) admits a row only through an `enabled` EXISTS over member and scope, and its partial indexes carry `held=0`; `relevanceFacts` derives `cohorts` from scope membership (`c3a` is `history`, no membership is `live`) and returns `personal=false` only for a Film held solely by the `discovery` scope with no Watchlist or rated row ("a missing Watchlist projection row is never a negative for a Film any other scope holds"). A Film with no TMDB claim (LID-only) can therefore never be admitted, and removing membership without redefining these predicates would make every row live/unknown or blocked.
+- **ADR 0232 is binding and not implemented.** Decisions 1 to 3 and 6 require a durable occurrence (`watchlist_change`), a retention-only handoff row, a durable acknowledgement with due recovery, and a wake of the Discovery owner for the generation's availability. The ten-minute ceiling counts from `letterboxd_slot.closed_at`, and success is trusted identity, usable core metadata and every relevant slot assigned or positively absent on `GET /api/watchlist`. Its objects (`0058`, `0059`) are in `migrations/on-hold`. The best-effort post-commit `kick` and the 15-minute reconcile are therefore not that mechanism.
+- **Migration numbers move.** Open PRs #1247 (Person apply) and #1251 (Event schema) already use 0058 and 0059 for other work; the on-hold AIR-697 and ADR 0233 objects will renumber at their own apply gates.
+
+## Decision
+
 ### Part U. One lifecycle for every admitted Film
 
-1. **C1 is the single automatic writer of Film metadata, credits, localization and posters.** Catalog Enrichment ([ADR 0211](0211-catalog-enrichment-producer.md)) owns the contract. EPG supplies availability and priority only, never Film metadata. Watchlist membership belongs to its own domain and is a priority fact only. The owner route, pins, source anchors and fill-only safety are unchanged.
-2. **Eligibility is derived, not registered.** A Film that exists is eligible for C1 until C1 holds a terminal or retrying state for each applicable part. Readiness, freshness and priority come from indexed facts that already exist: `film`, `film_external_id`, `film_metadata_field`, `catalog_enrichment_state`, `watchlist_film`, `film_rated_admission`, the pinned published EPG generation (`relevanceFacts`, `priorityClass`). No new membership registry, scheduler, inbox or periodic upstream refresh is introduced.
-3. **Justified control state only.** Retained: the `film/*/check_anchors` state row and per-part rows (leases, retry, cooldown, idempotency, per-part negative results such as `no_poster_on_tmdb` and `tmdb_id_mismatch`), the `enrichment_signal` inbox, the run lease and `catalog_enrichment_run`. These are control state, not a second authority for Film facts.
-4. **Creation wake without membership.** One `AFTER INSERT ON film` trigger inserts one `enrichment_signal` (`kind='admitted'`, subject the `film.id`, a source value reserved for this carrier) in the Film-insert transaction. It is the existing inbox, not a new one. Consuming it uses the existing guarded `INSERT OR IGNORE` of the `film/*/check_anchors` row. This removes the dependence on `film_rated_admission` and `discovery_admission` triggers. The signal key shape and the CHECKs are fixed by the schema slice, which must prove the key is idempotent across a merge and a replay.
-5. **Post-commit wake covers admission and Watchlist adds.** The `wakeEnrichment` classifier gains a token for the Film insert and one for the Watchlist membership write (`INTO watchlist_film`), because trigger-written signals are invisible to a regex on the batch SQL. Whether the `watchlist_film` write reaches `commit()` is **unverified**; the slice must prove it at the write site and, if it does not, call the same best-effort `kick` after the membership reconcile step. The wake stays best effort; the reconcile cron remains a safety net and its 15-minute period is never the acceptance proof.
-6. **AIR-697 timeline (the ten minutes belong to ADR 0232).** For a normal Sync add the C1 path is: slot close, membership write, post-commit kick, drain step. Three cases must each be measured in acceptance: an existing enriched Film (priority only, no new work), an existing un-enriched Film (picked as `live` because `watchlist_film` makes `personal=true`) and a new Film (creation signal plus admission). The ceiling and its start event stay ADR 0232 decision 6; this ADR adds no handoff, wake table or ack and does not activate 0058 or 0059.
-7. **Priority is unchanged.** `priorityClass` (`live` when `personal===true` or `available===true`, otherwise `background`, about 1 in 8 units) and the `(cohort, retry_at, due_since, film_id)` order stay. No new tier is introduced. If acceptance shows FIFO inside `live` misses the ten-minute target for a Watchlist add, that is a **separate** priority and delay choice for the owner, not part of this decision (Follow-up F1).
-8. **Bounded catch-up with proof and exit.** Existing Films without a state row are seeded by a keyset anti-join of `film` against `catalog_enrichment_state` (page window of the existing `BUDGET.window=50`, at most `MAX_PAGES` pages per drain step). One control row (cursor, last residual, closed_at) is the only new state. It exits when a full pass reaches the end with residual zero. The exit proof is a bounded count over the same keyset. Until it closes, a bounded indexed anti-join of `watchlist_film` against state covers an existing un-enriched Watchlist Film ahead of the full pass. No Watchlist-specific producer exists.
-9. **Retirement is part of this decision.** After the catch-up proof: retire scopes, `catalog_enrichment_member`, cutoffs, the `held` semantics that depend on membership, and the flags that gate scopes. The `cohort` column stays as an index key until a measured alternative exists; it is derived from facts when written and is not membership. Identity change, source change, retry and negative expiry keep using `anchor_changed`, `source_changed`, `(retry_at, due_since)` indexes and the per-part negative state.
-10. **Policy exclusions.** C1 has no documentary or concert fence and gets none (INV-9). `admissionPolicy` and the lid-only exclusion (ADR 0217 decision 9) are admission and prediction policies; they may lower priority and never remove permanent eligibility.
-11. **Interfaces to neighbours.**
-    - AIR-775 (ADR 0241): C1 and this ADR address a Film by `film.id` and read typed external-id states; no blocking prerequisite either way. A Film created only through admission is consistent with the creation trigger; if `film_facts` ever gains `requireExisting`, nothing here changes.
-    - AIR-768, AIR-774 (ADR 0240) and ADR 0236: independent. Person fairness and isolation stay as in ADR 0228 and ADR 0236.
+1. **C1 is the single automatic writer of Film metadata, credits, localization and posters.** Catalog Enrichment ([ADR 0211](0211-catalog-enrichment-producer.md)) owns the contract. EPG supplies availability and priority only. Watchlist membership belongs to its own domain and is a priority fact. The owner route, pins, source anchors, fill-only safety, Russian-first with EN fallback, full supported credits, Person fairness and ADR 0228/0238 per-Film isolation are unchanged by this decision.
+2. **Eligibility is derived.** A Film that exists is eligible until C1 holds a terminal or retrying state for **each applicable part** (`film`, `core`, `credits`, `localization`). Applicability by source is typed: a TMDB part needs a trusted `tmdb` anchor (or proven absence, a typed terminal state), a Letterboxd part needs a Letterboxd id, Wikidata needs an id the planner derives. A LID-only Film is eligible for its Letterboxd and localization parts and its TMDB parts stay `unresolved` until `anchor_changed` reopens them. Readiness, freshness and priority come from indexed facts (`film`, `film_external_id`, `film_metadata_field`, `catalog_enrichment_state`, `watchlist_film`, `film_rated_admission`, the pinned `published_epg_member` generation). No new membership registry, scheduler, inbox or periodic upstream refresh.
+3. **Justified control state only.** Retained: the `film/*/check_anchors` and per-part state rows with retry, cooldown and idempotency, per-part negatives (`no_poster_on_tmdb` with expiry, `tmdb_id_mismatch` without), `enrichment_signal`, the run lease `projection_run` `catalog_enrichment` (shared projection control, untouched) and `catalog_enrichment_run`.
+4. **A scope-independent carrier and consumer.** A new signal `kind='present'` (subject the `film.id`, `source=''`, `part=''`) is written by one `AFTER INSERT ON film` trigger in the Film-insert transaction (the existing inbox). Its consume path is the new **universal path** with these target predicates, all fixed by the slice and proven by tests:
+    - *identity guard:* the Film exists and is not redirected (the guard the non-admitted kinds already use); no `tmdb` claim is required;
+    - *justification:* the control row is `active` and not `paused` (the existing `controlGuard`/lease guard) in place of scope and membership;
+    - *effects:* the existing guarded `INSERT OR IGNORE` of the `film/*/check_anchors` row; no member row is written;
+    - *selection:* `runnableSignals` selects `present` with no scope join; `dueFilms` replaces the `enabled` EXISTS with the control predicate; `hasRunnable`, `earliestWake`, the Monitor and the admin status read the same predicates;
+    - *holds:* `held` is no longer maintained by scope triggers; rows held by an old scope are un-held by the catch-up (decision 8) and residual `held=1` must reach zero for its exit.
+    The old scoped paths keep working unchanged until their retirement, so the new code is compatible with the current data before the carrier exists.
+5. **Priority keeps the accepted product ordering without a stored cohort registry.** The classes, the 1-in-8 background share and the `(retry_at, due_since, film_id)` order stay. Class inputs become authoritative facts only:
+    - `personal=true`: a `watchlist_film` row, a `film_rated_admission` row, or an unsettled ADR 0232 occurrence for the Film (a pending change row or acknowledgement);
+    - `available=true/false/null` from the pinned published generation exactly as today;
+    - `personal=false` only when `watchlist_film`, `film_rated_admission` and the occurrence summary were all readable and hold no row for the Film **and** the Film is in `discovery_admission` (discovery-only); otherwise `null`. This reproduces today's `discovery`-only background without a scope;
+    - `cohort` stays as an index key written at state creation (existing `c3a` rows stay `history`); new rows are `live`; it is a bounded projection of the history decision, not membership.
+    The slice must publish a census of old class versus derived class over the existing Films; any difference is an owner choice, not a silent change.
+6. **Material priority choice surfaced now (O-1), not after delivery.** Catch-up seeds existing Films as `due` with `due_since` of the seeding time, older than any later Watchlist add. Under the current class rule a Film with no known facts is `live`, so a seeded backlog of N un-enriched Films is `live` and FIFO inside `live` would make a new Watchlist add wait behind it. Throughput per run is bounded by the existing budgets (6000 statements, handover at 5000, unit estimate 60, window 50: order of one hundred units per run), so delay is roughly the backlog divided by that rate, and the backlog size is **not measured** (no production read was made). Options: **(a)** keep unknown as `live`, which the arithmetic shows can breach ten minutes under a large backlog; **(b, recommended)** a Film proven to have no personal fact and no availability (decision 5) is `background`, a Film with an unsettled ADR 0232 occurrence is `live` by a positive fact, and catch-up seeds only proven-no-fact Films as background, so a Watchlist add never queues behind catch-up; the cost is that a Film with unreadable facts is still `live`. This is the existing class and share, with no new tier. The owner chooses at the ADR decision; the acceptance test D7 runs under a synthetic backlog (offline) before any production run.
+7. **Wake and AIR-697 (ADR 0232 stays the binding mechanism).**
+    - *Current binding contract:* ADR 0232 decisions 1 to 3 and 6 as written. This ADR adds no handoff row, wake table or acknowledgement of its own and does not replace them.
+    - *Amendment (one predicate):* ADR 0232 decision 6 "usable core metadata" is evaluated from C1 state: the Film's `core` part is `complete`, `complete_with_gaps` or a typed terminal absence, by an indexed read keyed by `film.id`, instead of the published EPG document. A Film whose core is still `due` keeps its acknowledgement unsettled and due, so the acknowledgement's due re-arm is the recovery for C1 as well (it reads the same summary), with no permanent second handoff.
+    - *Ordinary completion versus identity-ready race:* a Film created by admission has its `present` signal in the same transaction; identity that becomes ready later reopens work through the existing `anchor_changed` trigger on `film_external_id`; neither depends on Sync completion order.
+    - *Post-commit kick:* the classifier gains tokens for the Film insert and the membership write as an **additional** best-effort accelerator. It is not the bound; the bound is the acknowledgement's due recovery. Whether the `watchlist_film` write reaches `commit()` is **unverified** and the slice proves it.
+    - *Retirement dependency:* the EPG metadata input and `metadata_sync` cannot retire until the AIR-697 end-to-end evidence on a normal Sync (identity, usable core metadata via C1, availability and positive absence, with the normal completion clock) has passed, including the three Film cases: existing enriched, existing un-enriched, new.
+    - *Out of scope:* no forced production run, no activation of any on-hold migration here.
+8. **Bounded catch-up with proof and exit.** A control row (cursor, last residual, closed_at) drives a keyset pass over `film` joined to `catalog_enrichment_state` in pages of the existing window. It seeds, for each existing Film, the `film` row where absent, **and** reopens a missing applicable part: a Film whose `film` row has a `plan_epoch` below the current planner version is re-planned by the existing guarded `plan_epoch` effect (whether the planner already re-plans on a version change is **unverified**; the slice proves it or adds the version check). It also un-holds `held=1` rows. Exit proof: a full pass reaches the end, residual zero for (no `film` row, missing applicable part row, `held=1`), and the `present` trigger had been active before the pass began so no Film created during the pass escaped. While it runs, an indexed anti-join of `watchlist_film` (and the unsettled ADR 0232 occurrence summary) against state covers an existing un-enriched Watchlist Film ahead of the pass.
+9. **Cutover order and compatibility.** (1) deploy consumer code that understands `present` and the universal predicates while it is inert; (2) prove no older Worker version serves, because the old drain selects any `kind<>'admitted'` signal and would acknowledge `present` without creating a state row (the catch-up anti-join is the backstop that finds any Film so skipped); (3) apply the trigger; (4) run catch-up; (5) retire scopes, members, cutoffs and flags. Redirects and merges: the guard refuses a redirected subject and the merge writer already creates the survivor's `check_anchors` row; a stale `present` for a redirected Film is closed by an explicit moot rule that the slice tests. Pause: `controlGuard` already stops consumption and effects. Offline importer and standin paths insert Films without `commit()`; the trigger still writes the signal and the reconcile cron is their only wake. Rollback keeps the trigger and signals (inert for old code only if step 2 holds) and re-enables the scoped paths.
+10. **Policy exclusions.** C1 has no documentary or concert fence and gets none (INV-9). `admissionPolicy` and the lid-only exclusion (ADR 0217 decision 9) affect admission and prediction only, and may lower priority, never permanent eligibility.
+11. **Neighbours.** AIR-775 (ADR 0241): addressed by `film.id` and typed external-id states, no blocking prerequisite either way. AIR-768 and AIR-774 (ADR 0240) are independent except the weekly poster outbox disposition below. ADR 0236 as amended by ADR 0242: unchanged.
 
-### Writer and mirror dispositions (applies after parity, one slice each)
+### Writer and mirror dispositions
 
-| Path | Disposition | Exit condition |
+| Path | Disposition | Evidence before retiring |
 | --- | --- | --- |
-| EPG `film_facts` metadata input (`filmFactsOf` `metadata` and `sync`) | Retire the metadata input; EPG keeps availability and title/alias facts it owns | C1 coverage and parity query shows every Watchlist Film has C1-owned fields at least as complete; EPG-origin receipts with metadata effects are zero for a window |
-| EPG credits and person units from `peopleOf` | Retire as Film credits writer after C1 `credits` parity; Person units stay governed by ADR 0236 | credits parity with full supported credits and Person fairness unchanged |
-| Legacy `metadata_sync` (stage, producer, 30-day refresh) | Retire. The 30-day refresh contradicts ADR 0219 "no unsolicited time-based upstream refresh" | live-activity read shows no `metadata_sync` receipts in a window (**unverified today**); `beginSync` already skips the stage under a `d1` Watchlist pin |
-| R2 `metadata.json`, `titles.json`, `people.json` mirrors | Retire; `people.json` has no user-facing reader found | zero ordinary readers proven for each; fallback readers gated by the `d1` reader gate are removed with their tests |
-| `discovery_admission.poster` hydration (`catalogPosterRun`, `applyPosters`) | Retire as a poster authority; the poster fact is C1 core `film_metadata.poster` with D1 per-part negatives | poster consumers listed below read canonical `film_metadata.poster`; admission poster stays a discovery payload field only |
-| R2 `catalog-poster-weekly.json`, `catalog-poster-negatives.json` | Retire; per-part negatives move to D1 `catalog_enrichment_state` (`no_poster_on_tmdb` with expiry, `tmdb_id_mismatch` without) | outbox and negatives have no reader; `monitor.js`, `enrichment.js` and `admin/posters.js` read D1 |
-| Producer-chain `CALLS` `film_facts` | Disposition is a slice-0 finding: retire if unreachable | reachability proof |
-| Dictionary `film_facts` metadata | Slice-0 finding: confirm it passes no `metadata`, else retire that input | grep and test |
-| Owner route, `owner_route` origin, pins, source anchors, blank-only safe refresh, Russian-first with EN fallback (ADR 0224) | **Retained unchanged** | n/a |
+| EPG `film_facts` metadata input (`filmFactsOf` `metadata`, `sync`) | Retire the input; EPG keeps availability and title/alias facts | C1 coverage by applicable part (including source absence and identity correction) at least equal; AIR-697 evidence (decision 7); ADR 0228/0238 interaction below |
+| EPG credits and person units from `peopleOf` | Film credits retire after C1 `credits` parity with full supported credits and Person fairness; Person units remain under ADR 0236/0242 | parity census |
+| Legacy `metadata_sync` (stage, producer, 30-day refresh) | Retire (the 30-day refresh contradicts ADR 0219 "no unsolicited time-based upstream refresh") | the stage and `/api/sync/metadata` are **still reachable** (`beginSync` skips it only under a `d1` Watchlist pin); a recent-receipts count is not enough: every reader and caller (`worker.js`, `mcp.js`, `epg-orchestration.js`) is removed and its tests replaced in the same slice |
+| R2 `metadata.json`, `titles.json`, `people.json` | Retire | zero ordinary readers proven per object; the `d1` reader-gate fallback branches and `mirror-read.js` degraded view are removed with their tests |
+| `discovery_admission.poster` hydration (`catalogPosterRun`, `applyPosters`) | Retire as a poster authority | cutover of every poster consumer (list below) to canonical `film_metadata.poster` |
+| R2 `catalog-poster-weekly.json`, `catalog-poster-negatives.json` | Retire; negatives move to D1 per-part state; the outbox (up to 8 events) is disposed under ADR 0240 (its D1 Event path carries the event or an explicit owner disposition drops it) | `monitor.js`, `enrichment.js`, `admin/posters.js` read D1; no outbox reader |
+| Producer-chain `CALLS` `film_facts`, dictionary `film_facts` metadata | Slice-0 findings: retire if unreachable or metadata-free | reachability proof |
+| Owner route, pins, source anchors, blank-only safe refresh, Russian-first | **Retained unchanged** | n/a |
 
-Poster consumers that must read canonical `film_metadata.poster` before the admission poster retires: `catalogPosters`/`posterFor` (Finds), the film page, `catalogMetadataFromD1`, the home grid and `/api/watchlist` composition, and `/api/admin/posters`. Poster publication coordinates with AIR-774 because Event and catalog posters are read by the same publication contract; this ADR changes no publication object.
+Poster consumers to cut over: `catalogPosters`/`posterFor` (Finds), the film page, `catalogMetadataFromD1`, `/api/programme` and `/api/watchlist` composition, `/api/admin/posters`, and `public/app.js` through the API. No EPG or R2 document dependency enters D1: C1 never reads `programme.json` or `watchlist.json`; availability is read only from the pinned `published_epg_member` generation for priority.
 
-No EPG or R2 document dependency is carried into D1: C1 never reads `programme.json` or `watchlist.json`; availability comes from the pinned `published_epg_member` generation read only for priority.
+**ADR 0228/0238 interaction (must be checked before the EPG input retires).** The EPG chain settles a `film_identity` unit only after every required child (`film_facts`, credits, persons) has a receipt or verified no-op, and `liveCoverageObligations` counts `film_facts` and `film_identity` results. Retiring the metadata and credits children changes those predicates; the slice amends them so identity isolation, repair epochs and coverage stay as accepted, with availability as the remaining required child.
 
 ### Part T. Provenance effects measured in the receipt's applied transition
 
-12. **The boundary is the receipt's applied transition.** `canonical_write_receipt` gains nullable measurement columns written by the same `APPLIED` UPDATE that is already inside the writer's fenced batch. There is no permit, epoch, effect, pass, run or lifetime table and no accumulator.
-13. **Columns (names fixed by the schema slice).** `measure_state` (`measured` | `unmeasured`), `measure_reason` (closed set below), `measure_mode` (`off`|`hold`|`enforce`), `measure_mode_revision`, `measure_run_key` (lease or run attribution) and the `emptyCounts()` fields as `INTEGER` columns: `fills`, `adoptions`, `replacements`, `agreed`, the seven refusals (`owner_kept`, `stored_differs`, `disagreement`, `anchor_changed`, `attributed_kept`, `hold`, `language_kept`), `source_absent`, `same_rank_conflict`, `agreement_stale`, `provenance_mismatch`, `history`, `owner_actions`. Numeric columns, not JSON, so that a `SUM` is exact and a `CHECK` can enforce completeness. This is the smallest shape that satisfies exactness and DB-enforced completeness; a child table would only repeat the receipt key.
-14. **Counts come from the final guarded plan.** The writer takes the counts from the plan that built the committed batch (guarded by its revision CAS), not from `prePlanFilmFacts`. Today `writeFilmFacts` builds the receipt tail before planning; the slice reorders it so `appliedTail` receives the final counts, and `receiptTail` stays one statement plus one assertion (`RECEIPT_TAIL_STATEMENTS=2` unchanged).
-15. **States and shapes (DB-enforced).**
-    - `measured`: all counters NOT NULL and `>= 0`, mode and run key set. A measured zero is therefore a distinct, valid row.
-    - `unmeasured`: counters NULL, `measure_reason` from the closed set `mode_off` (requires `measure_mode='off'`), `receipt_only_settle`. Rows applied before the gate keep `measure_state` NULL and are reported as `legacy`; no backfill rewrites them.
-    - Measurement columns are non-NULL only when `state='applied'` (table `CHECK`), so a pending or failed receipt cannot carry a stale measurement.
-    - A new `BEFORE UPDATE` trigger makes the measurement columns immutable once `applied`. `transition('applied')` (receipt-only settle) writes `unmeasured`/`receipt_only_settle` and nothing else.
-16. **Completeness gate, separately activated.** A trigger rejects the move to `applied` of a receipt whose operation is `film_facts` or `film_metadata` and whose origin is in the scoped inventory (`epg`, `catalog_enrichment`, `metadata_sync`, `dictionary`) when `measure_state IS NULL`, only while a one-way `measure_required` flag is set. The flag is a column on the existing `film_metadata_provenance_control` row, not a new table. Flag state is read live; this ADR does not set it.
-17. **No unmeasured escape hatch.** `receipt_only_settle` is the only reason an atomic-path writer's receipt may be unmeasured while the mode is active, and it exists because a settle by readback has no plan. The DB cannot distinguish the path, so the guarantees are: the writer test fails when an atomic write with active mode carries `unmeasured`; every report exposes `unmeasured` by reason and AIR-636 acceptance requires `receipt_only_settle` to be zero or individually explained.
-18. **Scoped inventory and classification.** Receipted `film_metadata` writers (table in Context) are measured. Owner commands keep their own immutable `film_metadata_owner_command` row and are counted from it, never in C1 or EPG totals. Merge transfer and every `mutateFilm` kind are **out of scope**: they write no per-field decision, and the gate never blocks them or any unrelated write. A noop plan writes no receipt and is a receipt-less **observation**, see decision 21.
-19. **Compatibility, replay and rollback.** Older code runs the old `APPLIED` UPDATE; its rows keep `measure_state NULL` (accepted, reported as `legacy`) until the gate is set. Readers use explicit column lists (`COLUMNS` in `canonical-receipts.js` and `receipt-operation-key.js`) so a new column is invisible until added. Replay and readback never rewrite a measurement (immutable). Rollback order is: clear the gate, then roll back code; the reverse order would make an old Worker's applied UPDATE fail, so activation requires proof that no older Worker version is serving. The schema contract checks that read `sqlite_master` (0040) are extended by the migration. Coherence of inputs: the mode and its revision are read in the same snapshot as the plan, so a mode change between plan and commit is caught by the existing guard or recorded as the mode read.
-20. **Totals and reports.** Totals are `SUM` over indexed receipts grouped by `(origin, operation, measure_run_key)` (a partial index on measured rows). EPG and C1 totals are separate by origin and no backfill is made. A report is frozen by copying its aggregate into the run's outcome (`canonical_producer_outcome` gets one nullable column; the C1 episode report of ADR 0233 carries the same shape), together with the boundary it covered. Because the live aggregate is authoritative and each receipt carries exactly one run key, a late effect after a freeze is counted exactly once in the live total and displayed as `late_since_freeze = live - frozen`. Receipts are never deleted (`_no_delete`), so lifetime is `SUM(frozen reports) + live open window`; the lifetime scan runs only on an admin read, paged, and its cost is a bounded index range, justified instead of a table.
-21. **Receipt-less observations.** A noop plan returns counts with no receipt (refusals, agreed, source_absent and conflicts mostly occur here). There is no exact ledger for them. They are report counters labelled **attempts** or **samples**, with an explicit coverage fraction (decisions visited versus measured) and an `unknown` bucket. A figure is called a lower bound only where dedup is proven; otherwise it is an attempt count. Coherent positive witnesses (an actual `film_metadata_field` or `film_metadata_history` row with the writer's `write_key`) are cited as evidence of existence, not as totals. History keeps the ADR 0231 rule: the writer's own `history` counter is never added to the independent `film_metadata_history` count.
-22. **AIR-636 stays pending.** This ADR does not close it. Natural acceptance (refusals, conflicts, pins, language, EPG unknown) is evaluated from the new measurements only after activation. A `CHECK` or absence of opportunity is not a pass. Proposed disposition of EPG-specific criteria when the EPG metadata input retires: they are re-pointed to the C1 origin for refusals, conflicts, pins and language, and the "EPG unknown" criterion is closed as not applicable only by an explicit owner disposition recorded on AIR-636, never automatically.
+12. **The boundary is the receipt's applied transition.** `canonical_write_receipt` gains nullable measurement columns written by the same `APPLIED` UPDATE that is already inside the writer's fenced batch. No permit, epoch, effect, pass, run or lifetime table and no accumulator table.
+13. **Columns (names fixed by the schema slice).** `measure_state` (`measured` | `settled` | `unmeasured`), `measure_reason`, `measure_mode`, `measure_control_revision`, `measure_run_key` (text attribution), `measure_gen` (integer lease generation, for C1), and the seventeen `emptyCounts()` fields as `INTEGER`: `fills`, `adoptions`, `replacements`, `agreed`, the seven refusals, `source_absent`, `same_rank_conflict`, `agreement_stale`, `provenance_mismatch`, `history`, `owner_actions`. Numeric columns so a `SUM` is exact and a `CHECK` can enforce shape.
+14. **Counts come from the final guarded plan.** The writer takes the counts from the plan that built the committed batch (guarded by its revision CAS), not from `prePlanFilmFacts`. Today `writeFilmFacts` builds the receipt tail before planning; the slice builds `appliedTail` after the plan so it carries the counts. `RECEIPT_TAIL_STATEMENTS=2` is unchanged.
+15. **DB-enforced classification of a real mutation versus a settle, from existing facts.** A real `film_facts` mutation writes `film_metadata_field` and `film_metadata_history` rows with `write_key = request_id` in the same batch, before the applied tail. Triggers on the applied transition therefore assert:
+    - `measured`: `history` equals `(SELECT COUNT(*) FROM film_metadata_history WHERE write_key = NEW.request_id)` and `fills+adoptions+replacements` equals the number of `film_metadata_field` rows with that `write_key` (the equality for adoptions is **to be proven** by the D1 offline proof; if a counter cannot be cross-checked it is listed as writer-asserted);
+    - `settled` (a receipt-only settlement by exact proof, no own effect): all counters zero **and** no `film_metadata_field` or history row with that `write_key`; it cannot carry a real mutation and a real mutation cannot be recorded as settled;
+    - `unmeasured` with `no_metadata_unit` (a `film_facts` without a `metadata` input, null plan counts): no field or history rows with that `write_key`; with `mode_off`: `measure_mode='off'` and `measure_control_revision` equal to the live `film_metadata_provenance_control` mode and revision **at commit** (a real assertion in the same transaction, not "recorded as read"; the control row gains a revision if it lacks one).
+    The decision counters that leave no row (`agreed`, the refusals, `source_absent`, `same_rank_conflict`, `agreement_stale`, `provenance_mismatch`, `owner_actions`) are exact for the committed plan because they are produced in the same transaction, but the database cannot independently prove them. This is the precise limit of T; the guarantee is "no committed row-producing effect is unmeasured or mis-measured, and no real mutation is recorded as a settle", not detect-only and not a proof of every decision counter.
+16. **Shapes.** `measured`: counters NOT NULL and `>= 0`, mode, revision, run key set. Measurement columns are non-NULL only when `state='applied'`. A `BEFORE UPDATE` trigger makes them immutable once `applied`. The receipt-only `transition('applied')` writes `settled` only for the scoped operations; no existing reconciliation is bypassed.
+17. **Reversible audited gate.** `measure_gate` (`off` | `require`) and its own revision are columns on the existing provenance control row; setting them is an owner operation recorded in the runbook evidence and is reversible in both directions. While `require`, a move to `applied` of a scoped receipt with `measure_state IS NULL` is rejected; an old Worker's applied UPDATE therefore fails as one atomic batch (no partial effect, the receipt stays pending for the new code), including an old-code batch in flight at the flip. While `off`, rows applied by old code or in a gate-off interval have `measure_state NULL` and are read as **`unmeasured (gate off or old code)`**, never as proven pre-gate legacy; reactivation does not rewrite them. Rollback order: clear the gate, then code.
+18. **Scoped inventory.** Measured: receipted `film_facts` and `film_metadata` writers (`epg`, `catalog_enrichment`, `metadata_sync` until retirement, `dictionary`). Owner commands keep `film_metadata_owner_command` and are counted from it, never in C1 or EPG totals. Merge transfer, the producer-chain path without a receipt, credits units (`mutateFilm`) and every other receipt kind are out of scope, and the gate never blocks them or any unrelated write. A noop plan writes no receipt (decision 21).
+19. **Compatibility, readback, replay.** Readers use explicit column lists (`COLUMNS` in `canonical-receipts.js` and `receipt-operation-key.js`); a new column is invisible until added. Replay and readback never rewrite a measurement. The 0039/0040 contract checks read `sqlite_master` and are extended by the migration.
+20. **Attribution, partition and frozen totals.** A receipt carries exactly one attribution at commit, the same UPDATE: C1 `measure_gen` = the `attempt_gen` of the lease that committed it; EPG `measure_run_key` = `programmeRunId:generation:pass_no:epoch` of the sealed pass. An episode (ADR 0233) is the disjoint integer interval `[lower, boundary_through]`; an EPG outcome is one key. Intervals and keys are disjoint by construction, so each receipt belongs to exactly one. A freeze inserts the report row with `INSERT ... SELECT SUM(...)` over its interval or key in the same batch that closes it (ADR 0233's close batch and the producer outcome batch), and the existing fences make a later write to a closed interval impossible: the C1 lease guard has expired for that generation, and an EPG restart opens a new epoch and therefore a new key. A receipt that nevertheless lands in a frozen interval is an **anomaly** flagged by `live − frozen ≠ 0`, never silently added or hidden. Lifetime = the sum of frozen report rows (paged, bounded by the number of runs) plus the live aggregate of the few open intervals; the index is on `(origin, measure_run_key)` and `(origin, measure_gen)` over **all rows that carry an attribution** (measured, settled and unmeasured by reason), not a measured-only partial index, so unknown coverage is countable. Receipts are never deleted (`_no_delete`). The ADR 0233 immutable final event is preserved. Tests: crash and replay, repeated freeze, a late repair after a freeze, an episode spanning lease generations.
+21. **Receipt-less observations.** A noop plan returns counts and writes no receipt; refusals, agreed and conflicts mostly occur there. There is no exact ledger. They are report counters labelled **attempts** or **samples** with coverage (visited versus measured) and an `unknown` bucket, and a number is a lower bound only where dedup is proven. A positive witness is a coherent decision record, for example a refusal with the planner's inputs (stored origin and rank, the locked field, the observed-value digest), kept as a bounded sample; the existence of a `film_metadata_field` or history row proves a write, not a refusal, and is cited only for writes. History keeps the ADR 0231 rule: the writer's own `history` counter is never added to the independent `film_metadata_history` count.
+22. **AIR-636 stays pending and is independently accepted.** This ADR does not close it. Natural acceptance (refusals, conflicts, pins, language, EPG unknown) uses the measurements as soon as the gate is active (D4), and its partial natural evidence is preserved; it does not wait for the retirement of unrelated writers. A `CHECK` or absence of opportunity is not a pass. EPG-specific criteria, when the EPG input retires, are re-pointed to the C1 origin for refusals, conflicts, pins and language; the "EPG unknown" criterion needs an explicit owner decision recorded on AIR-636.
 
 ### Clause dispositions
 
 | Record and clause | Disposition |
 | --- | --- |
-| ADR 0231 decision 1 (boundary is the applied transition) | **Retained** |
-| 0231 decisions 2, 3 (permit, effect row in the same transaction) | **Superseded** by decisions 12 to 16 (columns on the receipt, no permit) |
-| 0231 decisions 4, 5 (settle, precedence) | **Amended**: settle is `unmeasured`/`receipt_only_settle`; the applied receipt is the sole authority |
-| 0231 decisions 6, 7 (epoch, close-before-revert) | **Superseded**; replaced by the gate and the clear-gate-then-roll-back-code order (decision 19) |
-| 0231 decisions 8, 9 (observation and pass tables) | **Superseded** by decision 21 (report counters, no tables) |
-| 0231 decision 10 (exact totals, no cap that drops a measurement) | **Retained in intent**: exact numeric columns summed in SQL |
+| ADR 0231 decision 1 (boundary = applied transition) | **Retained** |
+| 0231 decisions 2, 3 (permit, effect row) | **Superseded** by decisions 12 to 16 |
+| 0231 decisions 4, 5 (settle, precedence) | **Amended**: `settled` state and DB classification (decision 15) |
+| 0231 decisions 6, 7 (epoch, close-before-revert) | **Superseded** by the reversible gate and gate-then-code order (decision 17) |
+| 0231 decisions 8, 9 (observation, pass tables) | **Superseded** by decision 21 |
+| 0231 decision 10 (exact totals, no dropping cap) | **Retained in intent**: numeric columns, SQL `SUM` |
 | 0231 decisions 11, 12, 14 (frozen outcome, history rule, admin read) | **Retained**, adapted to decision 20 |
-| 0231 decisions 13, 15, 16 (stages, retention, guarantee) | **Superseded** by the delivery graph and decisions 15 to 17 (no keys to prune; receipts are never deleted) |
-| 0231 option A, DB-enforced completeness | **Retained** (decisions 15 and 16) |
-| ADR 0219 decision 3 (scopes) | **Amended**: scopes, members and cutoffs retire after the catch-up exit (decisions 8, 9) |
-| ADR 0219 decision 6 (execution, kick) | **Amended**: the wake classifier gains Film-insert and membership tokens (decision 5); lease, budgets and fairness unchanged |
-| ADR 0219 decision 11 (amendments) | **Amended** accordingly; the "no unsolicited time-based upstream refresh" rule is enforced by retiring `metadata_sync` |
+| 0231 decisions 13, 15, 16 (stages, retention, guarantee) | **Superseded** by the delivery graph and decisions 15, 17 (no keys to prune) |
+| 0231 option A, DB-enforced completeness | **Retained**, with the precise limit stated in decision 15 |
+| ADR 0219 decision 3 (scopes) | **Amended**: scopes, members, cutoffs and flags retire after the catch-up exit |
+| ADR 0219 decision 6 (execution) | **Amended**: universal path predicates (decision 4); lease, budgets, fairness unchanged |
+| ADR 0219 decision 11 | **Amended**; "no unsolicited time-based upstream refresh" is enforced by retiring `metadata_sync` |
 | ADR 0211 (C1 producer) | **Retained**; its dependence on scope signals is replaced by decision 4 |
-| ADR 0232 (AIR-697) | **Preserved**; no handoff or ack is added (decision 6) |
-| ADR 0224 (Russian-first), ADR 0214 (provenance, owner_route, history) | **Preserved**; 0214's D13 count shape becomes the receipt columns |
-| ADR 0207 (Letterboxd admission in D1) | **Preserved** |
-| ADR 0228 isolation, claim veto, ADR 0233 episode carriers | **Preserved**; migration 0061 stays on hold under AIR-770 |
-| ADR 0236 (Person) | **Preserved unchanged** |
+| ADR 0232 decisions 1 to 5, 7 | **Preserved as the binding mechanism**; implementation stays AIR-697's, a retirement prerequisite here |
+| ADR 0232 decision 6 | **Amended** (one predicate): usable core metadata is read from C1 `core` state |
+| ADR 0224, ADR 0214 (D13 count shape becomes the receipt columns), ADR 0207, ADR 0233 | **Preserved** (0233 migration 0061 stays on hold under AIR-770) |
+| ADR 0228, ADR 0238 | **Preserved**; settlement and coverage predicates amended at EPG input retirement (above) |
+| ADR 0236 as amended by ADR 0242 | **Preserved unchanged** |
+| ADR 0240 (Events D1-owned) | **Coordinated**: poster outbox disposition only |
 
 ## Alternatives considered
 
-- **ADR 0231 as Accepted** (permit, epoch, effect, observation, pass and totals tables). Exact, but a large new mechanism for a gap the receipt's own applied transition already closes. Not selected after the owner chose T.
-- **T+ (a lifetime accumulator)** and **R (reconcile after the fact)**. Not designed here; the owner direction excludes them. R cannot give exact atomic counts; T+ adds an accumulator whose consistency must itself be proven.
-- **A permanent membership registry for every Film.** Violates compute-first; absence of a state row is derivable.
-- **A new scheduler or inbox for creation.** Rejected; one trigger writes the existing inbox.
-- **Rely on the 15-minute reconcile for AIR-697.** Rejected: it cannot prove the ten minutes.
-- **Keep `metadata_sync` as a second metadata writer.** Rejected by INV-7 and by the time-based refresh it carries.
+- **ADR 0231 as Accepted (R)**: permit, epoch, effect, observation, pass, run and lifetime tables and a group freeze. Exact, but a large mechanism for a gap the receipt's own applied transition already closes. Not selected after the owner chose T.
+- **T+ (a durable observation ledger of receipt-less decisions).** Not designed here; the owner direction excludes it. T states its limit (decision 21) instead.
+- **A permanent membership registry for every Film.** Violates compute-first; absence of a state row and of per-part rows is derivable.
+- **A scope-based carrier for Films without a TMDB claim.** Rejected: LID-only Films could never be admitted.
+- **A new scheduler or inbox for creation, or a second AIR-697 handoff.** Rejected; one trigger writes the existing inbox and ADR 0232's acknowledgement is the only handoff.
+- **Rely on the 15-minute reconcile or the best-effort kick for AIR-697.** Rejected: neither establishes the approved bound.
+- **Keep `metadata_sync` as a second metadata writer.** Rejected by INV-7 and by its time-based refresh.
 
 ## Consequences
 
 - One automatic writer contract for Film facts; EPG, `metadata_sync`, admission poster hydration and R2 mirrors retire one at a time with proof.
-- The receipt table grows 22 nullable columns plus two triggers and one partial index. Its write cost per `film_facts` receipt grows by the column bytes only; rows_written (including index writes) is measured in slice evidence and is not a threshold on Workers Paid.
-- A noop plan keeps no exact ledger. The report is honest about attempts and coverage; the ADR does not promise an exact count of refusals.
-- A migration must follow the 0039/0040 pattern (nullable columns, contract check in `sqlite_master`, STRICT types, new triggers).
-- Risk: the DB cannot tell a settle from an atomic path; mitigated by tests and per-reason reporting (decision 17).
-- Risk: a creation signal for every Film increases the inbox by one row per admission; bounded by admission rate and consumed by the existing drain (50 per loop).
-- Unverified runtime facts block specific retirements, not the ADR (table above).
+- The receipt table grows 23 nullable columns, up to three triggers (shape, immutability and classification) and two partial indexes. The write cost per scoped receipt grows by the column bytes; rows written (including index writes) is measured in slice evidence and is not a threshold on Workers Paid.
+- A noop plan keeps no exact ledger; reports are honest about attempts and coverage. The DB cannot prove the row-less decision counters (decision 15).
+- A migration follows the 0039/0040 pattern (nullable typed columns on a STRICT table, `sqlite_master` contract checks, new triggers).
+- Risk: a `present` signal for every Film adds one inbox row per admission, bounded by admission rate and consumed by the existing drain (50 per loop). Risk: an older Worker acknowledges `present` without effect until it is gone (decision 9, mitigated by the catch-up anti-join).
+- Unverified runtime facts block specific retirements, not the ADR.
 
 ## Recovery and migration boundary
 
-This ADR authorizes nothing in production. Every schema apply, activation, backfill, flag, parity read, cutover and retirement is a separate owner-gated step. Code rollback does not revert D1 columns, triggers, the `measure_required` flag or retired R2 objects.
+This ADR authorizes nothing in production. Every schema apply, gate flip, trigger apply, catch-up run, cutover and retirement is a separate owner-gated step, and ordinary permitted read-only (L0) verification and offline implementation need no extra gate. Code rollback does not revert D1 columns, triggers, the gate, the control row or retired R2 objects.
 
-**Delivery graph (no migration numbers reserved; each node is its own card and gate):**
+**Delivery graph (no migration numbers reserved; each node is its own card):**
 
 | Node | Content | Depends on | Gate |
 | --- | --- | --- | --- |
-| D0 | Offline inventory proof: every `writeFilmFacts`, `metadata_sync`, dictionary, chain and poster caller; reachability of the unverified paths | none | none (offline) |
-| D1 | Offline migration + tests: receipt columns, CHECKs, immutability trigger, partial index; contract-check update; older-code compatibility test | D0 | none |
-| D2 | Schema apply (L2 contract, ADR 0237 conventions) | D1 | owner |
-| D3 | Writer: final-plan counts into `appliedTail`; settle writes `unmeasured`; reports and admin read | D1 | none (inert while the gate is off) |
-| D4 | Activation of `measure_required` | D2, D3, proof that no old Worker is serving | owner |
-| D5 | Creation signal trigger + wake tokens (inert until admitted) | D0 | owner for apply |
-| D6 | Catch-up seeding (control row, exit proof) | D5 | owner |
-| D7 | AIR-697 timeline acceptance for the three Film cases | D5, D6 | natural evidence |
-| D8 | Parity and coverage evidence per retiring path | D6, D4 for EPG/C1 counts | evidence |
-| D9 | Retire EPG metadata input, `metadata_sync`, mirrors, admission poster hydration, scopes, members, flags | D8, owner | owner per path |
-| D10 | AIR-636 natural acceptance and disposition of EPG-specific criteria | D4, D9 | owner |
+| D0 | Offline inventory proof: every `writeFilmFacts`, `metadata_sync`, dictionary, chain and poster caller; reachability of the unverified paths; ADR 0228/0238 predicate map | none | none |
+| D1 | Offline migration and tests: receipt columns, CHECKs, shape, immutability and classification triggers, indexes, contract-check update, older-code and in-flight tests | D0 | none |
+| D2 | Schema apply (L2) | D1 | owner |
+| D3 | Writer: final-plan counts into `appliedTail`, settle writes `settled`, reports and admin read | D1 | none (inert while the gate is `off`) |
+| D4 | Gate `require` (reversible), after proof no older Worker serves | D2, D3 | owner |
+| D5a | Offline: universal consumer predicates, `present` kind, moot rule, derived priority facts, catch-up control and tests (compatible with current data, carrier inert) | D0 | none |
+| D5b | Deploy D5a; prove no older Worker serves | D5a | delivery |
+| D5c | Apply the `film` INSERT trigger | D5b | owner |
+| D6 | Catch-up run and exit proof (including per-part and un-hold) | D5c, O-1 decided | owner |
+| D7 | AIR-697 acceptance on a normal Sync, three Film cases, including under an offline synthetic backlog | D6 and the AIR-697 handoff mechanism | natural evidence |
+| D8a | Poster consumers cut over to canonical `film_metadata.poster`; negatives to D1; outbox disposition under ADR 0240 | D6 | per slice |
+| D8b | Full credits parity (census) and EPG credits retirement | D6 | per slice |
+| D8c | EPG metadata input retirement with the ADR 0228/0238 predicate amendment | D7, D8a, D8b | owner |
+| D8d | `metadata_sync` stage, routes, callers and tests removed; R2 `metadata.json`/`titles.json`/`people.json` and fallback branches removed | D7 | owner per object |
+| D9 | Retire scopes, members, cutoffs, flags and the `held` maintenance | D6, D8c | owner |
+| D10 | AIR-636 natural acceptance and EPG-criteria decision | D4 only | owner decision for EPG-specific criteria |
 
-AIR-723 to AIR-729 stay in Freeze. Individual proposals for the owner: AIR-723 (offline proof) **retain, redesign** as D0 plus the D1 offline proof (no scratch, no epoch); AIR-724 (scratch feasibility) **retain only if D1 cannot prove the trigger and ALTER compatibility offline**; AIR-725 **redesign** as D1; AIR-726 **retain** as D2; AIR-727 (readers) **redesign** as the D3 admin read; AIR-728 (writer, driver, freeze) **redesign** as D3 without driver or group freeze; AIR-729 (epoch activation, natural evidence) **redesign** as D4 and D10. None is resumed by this record.
+AIR-723 to AIR-729 stay in Freeze; no automatic unfreeze and no scratch gate. Proposals: AIR-723 **redesign** as D0 plus the D1 offline proof (no epoch); AIR-724 (scratch feasibility) **supersede**, the trigger and ALTER compatibility is proven offline in D1 against the real migration chain; AIR-725 **redesign** as D1; AIR-726 **retain** as D2; AIR-727 **redesign** as the D3 admin read; AIR-728 **supersede** (no driver, no group freeze) by D3; AIR-729 **redesign** as D4 and D10. The owner decides each.
 
 ## Acceptance matrix
 
 | Scenario | Expected |
 | --- | --- |
-| Film inserted by admission, no rated or discovery admission | creation signal, state row, enrichment, and a wake without the reconcile cron |
-| Existing un-enriched Film added to the Watchlist | picked as `live` within the AIR-697 window, measured |
-| Existing enriched Film added to the Watchlist | no new upstream work; priority only |
-| EPG-only Film with no Watchlist | still enriched (INV-9), `live` by availability |
-| Film whose TMDB id is absent versus lookup failed | typed states; failure never creates another Film |
-| Documentary or concert Film | enriched, never excluded; policy affects priority only |
-| Atomic write, mode active, counts null | writer test fails; DB gate rejects when `measure_required` |
-| Pending or failed receipt with measurement columns | `CHECK` rejects |
-| UPDATE of a measurement after `applied` | trigger rejects |
-| Receipt-only settle | `unmeasured`/`receipt_only_settle`, counted in its own bucket |
-| Provenance mode `off` | `unmeasured`/`mode_off`, distinct from measured zero |
-| Unrelated receipt kinds (`mutateFilm`, merge) with gate set | unaffected |
-| Old Worker after gate set | its applied UPDATE fails; activation precondition prevents it |
-| Late effect after a frozen report | live total counts it once; `late_since_freeze` shows it |
+| Film inserted by admission, no rated or discovery admission, **no TMDB claim** (LID-only) | `present` signal, state row, Letterboxd and localization parts enriched, TMDB parts typed `unresolved`; no membership needed |
+| Missing per-part work on an existing Film with a `film` row | catch-up reopens exactly the missing applicable part |
+| Redirected or merged Film | stale `present` closed by the moot rule; survivor has its row |
+| Control paused | nothing consumed or written |
+| Existing un-enriched Film added to the Watchlist | `live` by a positive fact, within the AIR-697 ceiling under a synthetic backlog (D7) |
+| Existing enriched Film added to the Watchlist | no new upstream work |
+| EPG-only Film with no Watchlist | enriched (INV-9), `live` by availability |
+| Film with no known fact, large seeded backlog | per the owner's O-1 choice, measured |
+| Old Worker serving when the trigger is applied | blocked by the D5b proof; any skipped Film found by the catch-up |
+| TMDB id absent versus lookup failed | typed states; failure never creates another Film |
+| Documentary or concert Film | enriched, never excluded |
+| Real mutation recorded as `settled` or `mode_off` | trigger rejects (rows with the request's `write_key` exist; live mode and revision must match) |
+| `film_facts` without a metadata input | `unmeasured/no_metadata_unit`, no rows with its `write_key` |
+| Pending or failed receipt carrying measurement columns | `CHECK` rejects |
+| Update of a measurement after `applied` | trigger rejects |
+| Provenance mode `off` | `unmeasured/mode_off`, distinct from measured zero |
+| Unrelated receipt kinds and merge with the gate `require` | unaffected |
+| Old-code batch in flight when the gate flips | whole batch rejected, receipt pending, new code retries |
+| Gate cleared and reactivated | old rows stay `unmeasured (gate off or old code)` |
+| Repeated freeze, crash and replay, late repair, episode across lease generations | each receipt in exactly one interval; any residual flagged as an anomaly |
+| Noop plan with refusals | attempt counter with coverage and a bounded decision sample; no receipt |
 | Owner correction after fill | `owner_route` value kept; counted from the owner command row |
 | Two runs commit the same plan concurrently | revision CAS admits one; one measurement |
-| Noop plan with refusals | observation counter labelled attempts with coverage; no receipt |
 
-Cost, latency and fairness evidence required before D9: rows read and written per drain step and per catch-up page, drain latency percentiles for the three AIR-697 cases, and the background share (about 1 in 8) unchanged.
+Cost, latency and fairness evidence required before D8c: rows read and written per drain step and per catch-up page, drain latency percentiles for the three AIR-697 cases under the synthetic backlog, the background share (about 1 in 8) unchanged, and the old-versus-derived class census.
 
 ## Evidence
 
 - **Original decision:** [AIR-769](https://trello.com/c/z96Skw6c), owner direction T recorded in the card comment linked above.
 - **Implementation:** none.
-- **Dated verification:** not recorded; static code reading of `main` `abd7855` on 2026-12-05. No production read was made.
-- **Uncertainty:** production activity of `metadata_sync`, scope and flag states, the dictionary and chain `film_facts` metadata inputs, readers of `discovery_admission.poster` beyond those listed, whether `watchlist_film` writes reach `commit()`, and the ADR 0228 isolation internals were not verified.
+- **Dated verification:** not recorded; static code reading of `main` `abd7855` on 2026-12-05 and the review of HEAD `c52ccb4`. No production read was made.
+- **Uncertainty:** production activity of `metadata_sync`, scope and flag states, the dictionary and chain `film_facts` metadata inputs, readers of `discovery_admission.poster` beyond those listed, whether `watchlist_film` writes reach `commit()`, whether the planner re-plans on a version change, whether the adoption counter equals the number of `film_metadata_field` rows with the request's `write_key`, the size of the un-enriched backlog, and the ADR 0228/0238 predicates beyond those named.
 
 ## Follow-ups
 
-- F1: owner choice on a priority or delay policy only if D7 shows the ten-minute target is missed.
+- Owner decision O-1 (priority of Films with no known fact under catch-up), together with the ADR decision.
 - Individual retain, redesign or supersede decisions for AIR-723 to AIR-729 as proposed above.
 - D0 to D10 as separate cards; migration numbers are assigned at their own apply gates.
-- AIR-636 disposition of EPG-specific criteria after D9.
+- AIR-636 decision on EPG-specific criteria.
 
 ## Current and target diagrams
 
-Current:
+Current (solid arrows are code paths that exist today):
 
 ```mermaid
 flowchart LR
-  EPG[EPG commit] -->|film_facts metadata| W[writeFilmFacts]
-  MS[metadata_sync] -->|film_metadata| W
-  C1[Catalog Enrichment] -->|facts, credits| W
-  OWN[owner_route] -->|owner commands| W
-  SIG[film_rated_admission / discovery_admission triggers] -->|admitted signal| C1
-  W --> FM[(film_metadata_field)]
+  EPG[EPG Producer film_facts] --> W[writeFilmFacts]
+  MS[metadata_sync] --> W
+  C1[Catalog Enrichment facts unit] --> W
+  W --> FM[(film_metadata_field and history)]
   W --> R[(canonical_write_receipt applied)]
+  CR[C1 credits and EPG credits via mutateFilm] --> CRD[(film_credit)]
+  OWN[owner_route] --> OC[(film_metadata_owner_command)]
+  OWN --> FM
+  SIG[film_rated_admission and discovery_admission triggers] -->|admitted signal, tmdb claim and scope| C1
   PW[weekly poster retry] --> DA[(discovery_admission.poster)]
 ```
 
-Target:
+Target (proposed; dashed arrows are priority facts, not writers):
 
 ```mermaid
 flowchart LR
-  EPGA[EPG: availability and priority only] -.priority.-> C1[Catalog Enrichment]
-  FI[film INSERT trigger] -->|admitted signal| C1
-  WL[Watchlist add] -->|post-commit wake| C1
-  C1 -->|facts, credits, poster| W[writeFilmFacts]
-  OWN[owner_route] --> W
-  W --> FM[(film_metadata_field)]
-  W -->|final plan counts in the APPLIED UPDATE| R[(canonical_write_receipt measured)]
-  R --> REP[SUM by origin, operation, run key, frozen in outcome]
+  FI[film INSERT trigger] -->|present signal| C1[Catalog Enrichment, universal path]
+  ACK[ADR 0232 handoff and acknowledgement] -.positive fact and due re-arm.-> C1
+  EPGA[EPG: availability only] -.priority.-> C1
+  C1 --> W[writeFilmFacts]
+  W --> FM[(film_metadata_field and history)]
+  W -->|final plan counts in the APPLIED UPDATE| R[(receipt measured, settled or unmeasured)]
+  C1 --> CRD[(film_credit via mutateFilm, outside the measured gate)]
+  OWN[owner_route] --> OC[(film_metadata_owner_command, counted from its row)]
+  OWN --> FM
+  R --> REP[reports: SUM over a disjoint interval or key, frozen in the close batch]
 ```
