@@ -1,9 +1,9 @@
 # ADR 0244: Catalog Enrichment is the single automatic Film metadata writer for every admitted Film, and provenance effects are measured in the receipt's applied transition
 
-**Status:** Proposed
-**Original decision date:** not decided (Proposed; Product Owner concept direction «T — упрощённый учёт» recorded 2026-12-05 on the card, the ADR itself awaits an ADR-specific decision)
+**Status:** Accepted 2026-12-05 (option A: U+T, O-1b, O-2a)
+**Original decision date:** 2026-12-05 (Europe/Madrid; Product Owner final disposition A, Accepted, at design HEAD `5aff5c7`)
 **Recorded at:** 2026-12-05
-**Approval source:** ADR disposition: not documented (the ADR merge gate still needs the Controller's recorded owner decision). Direction decisions already recorded, none of which accepts this ADR: concept U+T ([owner comment](https://trello.com/c/z96Skw6c#comment-6b141a83da9c79cbfd5b4b07)), O-1b ([direction](https://github.com/vladimino/iptv-watchlist/pull/1253#pullrequestreview-6205035319)), O-2a ([direction](https://github.com/vladimino/iptv-watchlist/pull/1253#pullrequestreview-6205049062))
+**Approval source:** [Product Owner final disposition A — Accepted](https://github.com/vladimino/iptv-watchlist/pull/1253#pullrequestreview-6205192792); retained direction links: concept U+T ([owner comment](https://trello.com/c/z96Skw6c#comment-6b141a83da9c79cbfd5b4b07)), O-1b ([direction](https://github.com/vladimino/iptv-watchlist/pull/1253#pullrequestreview-6205035319)), O-2a ([direction](https://github.com/vladimino/iptv-watchlist/pull/1253#pullrequestreview-6205049062)); final architecture review ([PASS](https://github.com/vladimino/iptv-watchlist/pull/1253#pullrequestreview-6205139662))
 **Related work:** [AIR-769](https://trello.com/c/z96Skw6c); neighbours that stay independent: AIR-697, AIR-775 ([ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted), AIR-768, AIR-774 ([ADR 0240](0240-events-are-d1-owned-relational-facts.md)), AIR-636, AIR-723 to AIR-729 (Freeze)
 **Supersedes:** None. It amends ADR 0231, ADR 0219 decisions 3, 6 and 11 and ADR 0232 decision 6 (one predicate) as listed in the clause table; ADR 0211 is retained; ADR 0236 as amended by ADR 0242 is preserved. ADR 0236 is preserved unchanged.
 **Superseded by:** None
@@ -301,7 +301,7 @@ flowchart LR
   PW[weekly poster retry] --> DA[(discovery_admission.poster)]
 ```
 
-Target (proposed; dashed arrows are priority facts, not writers):
+Target (accepted; dashed arrows are priority facts, not writers):
 
 ```mermaid
 flowchart LR

@@ -239,6 +239,6 @@ flowchart TD
     class avail future
 ```
 
-## Proposed: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Proposed; not current behavior)
+## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
 
 The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice.
