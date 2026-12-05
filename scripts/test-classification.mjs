@@ -1652,6 +1652,9 @@ export const FILES={
  "local-timeshift.mjs": {
   "suite": "core"
  },
+ "localization-russian-first.mjs": {
+  "suite": "core"
+ },
  "localization-sources.mjs": {
   "suite": "core"
  },
