@@ -346,7 +346,6 @@ for(const shape of ['transport','cas']){
  assert.ok(originalSpent.calls>=cap-R.calls-200,'the original ran close to its admission edge: '+JSON.stringify(originalSpent));
  const chainBefore=rows(world.file,'SELECT owner_epoch,owner_state,claim_nonce,revision FROM canonical_producer_chain')[0];
  for(let i=0;i<Fence.REPLAY_MAX;i++){
-  steps.cache.delete('work');
   const before=spendOf(world);const platformBefore=platform;
   const out=await execute(world,launched.epoch,{steps});
   assert.equal(out.result.state,'handoff_unverified','predecessor replay '+i+' '+JSON.stringify(out.result));

@@ -383,6 +383,9 @@ export const FILES={
  "canonical-producer-ensure-successor.mjs": {
   "suite": "core"
  },
+ "canonical-producer-lease-boundary.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },

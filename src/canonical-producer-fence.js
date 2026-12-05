@@ -151,6 +151,12 @@ export function endReserve(){
  return Object.freeze({calls:d1+CREATE_TRIES*c.createPlatformCalls,statements:d1});
 }
 export const CHAIN_END_RESERVE=endReserve();
+// ADR 0238 2.6: the lease left at `nowMs` for an operation that must finish BEFORE the takeover boundary. The lease was set to `renewedAtMs + CHAIN_LEASE_MS` by the last acknowledged renewing write
+// and a takeover may start once `CHAIN_BOUNDARY_MARGIN_MS` more have passed, so the usable time is `renewedAtMs + CHAIN_LEASE_MS - CHAIN_BOUNDARY_MARGIN_MS - nowMs`; the margin is never widened. A fence that has
+// no acknowledged renewal yet (before the entry marker) imposes no lease bound. `renewedAtMs` is the build time of the renewing statement, so the value is a conservative lower bound of the stored lease.
+export function leaseRemainingMs(renewedAtMs,nowMs){
+ return Number.isFinite(renewedAtMs)?renewedAtMs+CHAIN_LEASE_MS-CHAIN_BOUNDARY_MARGIN_MS-nowMs:Infinity;
+}
 export function operationCost(op,detail={}){
  const c=CHAIN_COST;
  if(op==='unit'){
@@ -164,7 +170,7 @@ export function operationCost(op,detail={}){
  if(op==='complete')return c.complete;
  if(op==='receipt')return c.receipt;
  if(op==='invocation')return c.invocation;
- if(op==='entry')return c.entry;
+ if(op==='entry'||op==='renew')return c.entry;
  return Infinity;
 }
 // Room for `cost` plus the end reserve in the instance headroom, for calls AND statements. An unmeasured spend or an unknown operation is never admitted.

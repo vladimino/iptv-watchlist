@@ -39,7 +39,8 @@ function producerExtras(env,gate,{at,renew=false,complete=false,ownerOnly=false}
  if(renew&&f.kind==='chain'&&Number.isInteger(f.revision)){
   out.push(...leaseRenewStatements(f,at,undefined,f.revision+bump));
   bump+=1;
- }
+  f._pendingRenewAtMs=Date.parse(at);
+ }else f._pendingRenewAtMs=0;
  if(complete&&f.kind==='chain'&&Number.isInteger(f.revision)){
   out.push(...completeChainStatements(f,at,f.revision+bump));
   bump+=1;
@@ -51,7 +52,9 @@ function confirmFence(env){
  const f=env?.producerFence;
  const n=Number(f?._pendingBump||0);
  if(f&&n&&Number.isInteger(f.revision))f.revision+=n;
- if(f)f._pendingBump=0;
+ // ADR 0238 2.6: the acknowledged renewal's build time is the lease anchor (the stored lease is that time plus CHAIN_LEASE_MS).
+ if(f&&n&&Number(f._pendingRenewAtMs)>0)f.leaseRenewedAtMs=f._pendingRenewAtMs;
+ if(f){f._pendingBump=0;f._pendingRenewAtMs=0;}
 }
 async function restoreFence(env){
  const f=env?.producerFence;

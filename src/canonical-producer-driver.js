@@ -285,7 +285,9 @@ function unitCostInput(ctx,entry){
 async function runSlices(env,ctx){
  const {params,entries}=ctx,clock=clockOf(params),now=nowOf(params);
  const t0=clock();
- const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt);
+ // ADR 0238 2.6: `params.leaseGate()` (optional) answers false when the lease left no longer covers one more unit plus its flush; the slice then ends at a durable boundary (its commit renews the lease).
+ const leaseShort=()=>typeof params.leaseGate==='function'&&params.leaseGate()===false;
+ const expired=()=>clock()-t0>=params.sliceDeadlineMs||(Number.isFinite(params.deadlineAt)&&clock()>=params.deadlineAt)||leaseShort();
  // Optional instance budget (ADR 0141 D5, AIR-572): `params.admit(op, detail)` answers false when the caller's metered spend has no room for the next operation at its a-priori
  // ceiling (a unit by its kind and input size, a sweep read or settle, the completion). Asked BEFORE every unit, every sweep read and write and the completion; a refusal ends the
  // step `partial` with reason `budget` at a durable boundary (the slice prefix is committed first, nothing is claimed), and the next step resumes from the cursor.
@@ -437,7 +439,7 @@ export async function runEpgProducerPass(env,params={}){
   if(typeof params.runId!=='string'||!params.runId||typeof params.sourceGeneration!=='string'||!params.sourceGeneration||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
   // ADR 0238 2.1: the SAME absolute gate at every actual phase entry of the pass, after the awaits before it: the second plan, the fingerprint, the run open and the setup of the slices.
-  const late=()=>Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt;
+  const late=()=>(Number.isFinite(params.deadlineAt)&&clockOf(params)()>=params.deadlineAt)||(typeof params.leaseGate==='function'&&params.leaseGate()===false);
   if(late())return {state:'partial',reason:'deadline'};
   const plan=await buildEpgPlan(env,params);
   if(late())return {state:'partial',reason:'deadline'};
