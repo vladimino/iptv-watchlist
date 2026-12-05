@@ -469,7 +469,7 @@ async function drainStop(gate){
  if(answer===true||answer==='ok')return null;
  return answer==='budget'?{yield:true}:{yield:true,deadline:true};
 }
-async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{},timeOk=()=>true){
+async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{},timeOk=()=>true,time=(kind,fn)=>fn()){
  if(!plan?.personPlan||!plan?.filmPlan)throw Object.assign(new Error('receipt_state_conflict'),{code:'receipt_state_conflict'});
  const scoped={...env,producerFence:fence};
  for(let page=0;page<RECEIPT_PAGES;page++){
@@ -478,7 +478,7 @@ async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{},ti
   {const stop=await drainStop(timeOk);if(stop)return stop;}
   while(limit>0&&!admit('receipt',{count:limit}))limit--;
   if(limit<1)return {yield:true};
-  const summary=await reconcileEpgRun(scoped,{plan:plan.personPlan,filmPlan:plan.filmPlan,limit});
+  const summary=await time('receipt_page',()=>reconcileEpgRun(scoped,{plan:plan.personPlan,filmPlan:plan.filmPlan,limit}));
   if(!summary||summary.skipped===true||receiptsBlockCompletion(summary)){
    const error=Object.assign(new Error('receipt_state_conflict'),{code:'receipt_state_conflict'});
    throw error;
@@ -514,6 +514,15 @@ export const PRODUCER_ATTEMPT_FLUSH_RESERVE_MS=15000;
 export const PRODUCER_ATTEMPT_OP_ALLOWANCE_MS=30000;
 export const PRODUCER_LEASE_PHASE_BOUND_MS=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
 export const PRODUCER_LEASE_UNIT_BOUND_MS=PRODUCER_ATTEMPT_FLUSH_RESERVE_MS+PRODUCER_ATTEMPT_OP_ALLOWANCE_MS;
+// ADR 0238 2.6 observation: the fixed set of timed operation scopes and the ASSUMED bound each is compared with (`phase` scopes with the phase bound, the others with the operation allowance or the flush reserve).
+export const LEASE_SCOPES=Object.freeze({
+ entry:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},chain_read:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},snapshot:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},
+ pin:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},plan:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},receipt_page:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},
+ complete_chain:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},plan2:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},fingerprint:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},
+ open:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},setup:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},held_read:{cls:'phase',bound:PRODUCER_LEASE_PHASE_BOUND_MS},
+ unit:{cls:'unit',bound:PRODUCER_ATTEMPT_OP_ALLOWANCE_MS},sweep:{cls:'unit',bound:PRODUCER_ATTEMPT_OP_ALLOWANCE_MS},coverage:{cls:'unit',bound:PRODUCER_ATTEMPT_OP_ALLOWANCE_MS},
+ complete:{cls:'unit',bound:PRODUCER_ATTEMPT_OP_ALLOWANCE_MS},flush:{cls:'unit',bound:PRODUCER_ATTEMPT_FLUSH_RESERVE_MS},
+});
 // Options for tests only (production passes none): `limitCalls` narrows the instance limit to exercise the budget boundaries (a number, or `op=>number|undefined` that lowers the limit for ONE admission, e.g. exactly at a renewal, with `undefined` meaning the base limit), `observe(op, detail, spent)` sees every admitted operation, `clock` replaces the one attempt clock.
 export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVERY_HOLD,limitCalls:limitOption,observe,clock=Date.now}={}){
  const limitCalls=typeof limitOption==='function'?limitOption():limitOption;
@@ -672,7 +681,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   // ADR 0238 2.1: the entry read may have consumed the allowance; the entry write is a new operation (a replay above is an end path and is not gated).
   if(!timeOk())return yieldTime(scoped);
   instance.calls+=operationCost('entry');instance.statements+=operationCost('entry');
-  const marked=await markWorkEntered(scoped,{fence,at:nowIso()});
+  const marked=await scope('entry',()=>markWorkEntered(scoped,{fence,at:nowIso()}));
   // A refused marker (the route is not open) wrote nothing: this is no entry, no work runs and the lease falls to the takeover.
   if(marked?.state!=='entered')return {state:'dormant',code:'producer_stop_unverified'};
   entered=true;
@@ -705,11 +714,13 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // `producer_timeout`, never `producer_budget_infeasible` (reserved for a budget that provably cannot fit) and never a receipt conflict. The stop result is inspected: a skipped answer or
  // a chain that does not show this epoch stopped with this code is never reported as a durable stop (honest `dormant`; the lease and the existing fenced takeover apply). Since ADR 0238 2.4 the stop goes through `stopWithReadback` (bounded retry and readback, `certify`).
  const leaseSummary=result=>{
-  const gapMax=Number.isFinite(fence.leaseGapMaxMs)?Math.round(fence.leaseGapMaxMs):0;
+  const tailMs=Number.isFinite(fence.leaseRenewedAtMs)?Math.max(0,Math.round(clock()-fence.leaseRenewedAtMs)):null;
+  const gapMax=Math.max(Number.isFinite(fence.leaseGapMaxMs)?Math.round(fence.leaseGapMaxMs):0,tailMs??0);
+  const over=cls=>Object.entries(scopes).reduce((sum,[kind,entry])=>sum+(LEASE_SCOPES[kind].cls===cls?entry.over:0),0);
   producerEventLog({event:'canonical_producer_lease_summary',epoch,result:typeof result?.state==='string'?result.state.slice(0,24):'unknown',renewals:fence.leaseRenewals||0,boundaryRenewals:lease.boundaryRenewals,
-   renewalGapMaxMs:gapMax,renewalLatencyMaxMs:Math.round(lease.renewLatencyMaxMs),phaseMaxMs:Object.fromEntries(Object.entries(lease.phaseMaxMs).map(([k,v])=>[k,Math.round(v)])),
-   unitMaxMs:Math.round(lease.unitMaxMs),flushMaxMs:Math.round(lease.flushMaxMs),phaseOverBound:lease.phaseOver,unitOverBound:lease.unitOver,
-   gapOverBound:gapMax>CHAIN_LEASE_MS-CHAIN_BOUNDARY_MARGIN_MS-PRODUCER_LEASE_UNIT_BOUND_MS?1:0});
+   renewalFailed:lease.renewFailed,renewalGapMaxMs:gapMax,renewalLatencyMaxMs:Math.round(lease.renewLatencyMaxMs),tailMs,
+   scopes:Object.fromEntries(Object.entries(scopes).map(([kind,entry])=>[kind,{n:entry.n,failed:entry.failed,maxMs:entry.n?Math.round(entry.maxMs):null,over:entry.over}])),
+   phaseOverBound:over('phase'),unitOverBound:over('unit'),gapOverBound:gapMax>CHAIN_LEASE_MS-CHAIN_BOUNDARY_MARGIN_MS-PRODUCER_LEASE_UNIT_BOUND_MS?1:0});
  };
  const timeLeft=()=>attemptDeadline-clock();
  const timeOk=()=>timeLeft()>=PRODUCER_ATTEMPT_PHASE_FLOOR_MS;
@@ -718,19 +729,25 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // and its write is rejected by the fenced batch, so the late instance ends without writing. Anything the boundary cannot prove (no budget for the renewal) is a normal time/budget yield.
  const leaseLeft=()=>leaseRemainingMs(fence.leaseRenewedAtMs,clock());
  const leaseOk=bound=>leaseLeft()>=bound;
- // Per-epoch AGGREGATES only (ADR 0238 2.6 observation path; no identifiers, no per-unit lines): the largest elapsed time between two consecutive phase boundaries per named phase, the renewal latency,
- // the unit and flush maxima the driver reports, and the counts of bound violations. One summary line is written per execution, on every path (including the failure and late paths).
- const lease={boundaryRenewals:0,renewLatencyMaxMs:0,phaseMaxMs:{},phaseOver:0,unitMaxMs:0,flushMaxMs:0,unitOver:0};
- let phaseStartAt=clock();
- const markPhase=name=>{
-  const now=clock();const ms=Math.max(0,now-phaseStartAt);phaseStartAt=now;
-  if(!(lease.phaseMaxMs[name]>=ms))lease.phaseMaxMs[name]=ms;
-  if(name!=='pass'&&ms>PRODUCER_LEASE_PHASE_BOUND_MS)lease.phaseOver++;
+ // Per-epoch AGGREGATES only (ADR 0238 2.6 observation path; no identifiers, no per-unit lines). Every ACTUAL awaited operation scope is timed with try/finally (so a late or failing operation is seen too) under a FIXED
+ // kind: the Workflow scopes (entry, chain_read, snapshot, pin, plan, receipt_page, complete_chain) and the driver scopes it reports through `onTiming` (plan2, fingerprint, open, setup, held_read, unit, flush, sweep,
+ // coverage, complete). A scope is compared with the ASSUMED bound of its class: phase scopes with the phase bound, `unit`, `sweep`, `coverage` and `complete` with the operation allowance, `flush` with the flush
+ // reserve. A scope that never ran has `n: 0` and `maxMs: null`, so "not observed" is never read as "fast". The gap is the longest time between acknowledged renewing writes INCLUDING the tail from the last one to
+ // the end of this execution (a late epoch without a second acknowledged renewal is therefore seen). Unscoped: the rebase read and write and the end paths (stop, hand-off), which are reserved separately.
+ const lease={boundaryRenewals:0,renewFailed:0,renewLatencyMaxMs:0};
+ const scopes=Object.fromEntries(Object.keys(LEASE_SCOPES).map(kind=>[kind,{n:0,failed:0,maxMs:0,over:0}]));
+ const noteScope=(kind,ms,ok)=>{
+  const entry=scopes[kind];
+  if(!entry)return;
+  entry.n++;if(!ok)entry.failed++;if(ms>entry.maxMs)entry.maxMs=ms;
+  if(ms>LEASE_SCOPES[kind].bound)entry.over++;
  };
- const onTiming=(kind,ms)=>{
-  if(kind==='unit'){if(ms>lease.unitMaxMs)lease.unitMaxMs=ms;if(ms>PRODUCER_ATTEMPT_OP_ALLOWANCE_MS)lease.unitOver++;}
-  else if(kind==='flush'){if(ms>lease.flushMaxMs)lease.flushMaxMs=ms;if(ms>PRODUCER_ATTEMPT_FLUSH_RESERVE_MS)lease.unitOver++;}
+ const scope=async(kind,fn)=>{
+  const start=clock();let ok=false;
+  try{const out=await fn();ok=true;return out;}
+  finally{noteScope(kind,Math.max(0,clock()-start),ok);}
  };
+ const onTiming=(kind,ms,ok)=>noteScope(kind,ms,ok!==false);
  // One renewal at most per boundary. The answer is TYPED: `ok` (the next phase may start), `budget` (D5 refused the renewal), `deadline` (the absolute attempt deadline no longer leaves the phase floor, also after
  // the renewal's own await) or `lease` (the renewal was acknowledged but, measured from its build time, the lease left still does not cover the phase bound). A fenced rejection or a refused route is NOT mapped to a
  // recovery cause here: it throws with its own code (the existing failure path certifies `not_owner` or the real authority refusal). There is no loop: nothing is retried when the room cannot be established.
@@ -738,9 +755,12 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(leaseOk(bound))return 'ok';
   if(!admit('renew'))return 'budget';
   const leftMs=Math.round(leaseLeft());const t0=clock();
-  const renewed=await renewChainLease(scoped,{fence,at:nowIso()});
-  if(renewed?.state!=='renewed')throw Object.assign(new Error('film_person_not_open'),{code:'film_person_not_open'});
-  lease.boundaryRenewals++;lease.renewLatencyMaxMs=Math.max(lease.renewLatencyMaxMs,clock()-t0);
+  let renewed;
+  try{renewed=await renewChainLease(scoped,{fence,at:nowIso()});}
+  catch(error){lease.renewFailed++;throw error;}
+  finally{lease.renewLatencyMaxMs=Math.max(lease.renewLatencyMaxMs,clock()-t0);}
+  if(renewed?.state!=='renewed'){lease.renewFailed++;throw Object.assign(new Error('film_person_not_open'),{code:'film_person_not_open'});}
+  lease.boundaryRenewals++;
   producerEventLog({event:'canonical_producer_lease_renewed',epoch,leaseLeftMs:leftMs});
   // The renewal's await consumed attempt time and lease (its timestamp is the BUILD time, conservative): BOTH bounds are asked again before any next operation is admitted.
   if(!timeOk())return 'deadline';
@@ -748,7 +768,6 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   return 'ok';
  };
  const boundary=async(scoped,ended)=>{
-  markPhase(ended);
   if(!timeOk())return yieldTime(scoped);
   const answer=await renewIfShort(scoped);
   if(answer==='budget')return yieldBudget(scoped);
@@ -756,7 +775,6 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   return null;
  };
  const drainGate=async scoped=>{
-  markPhase('receipt_page');
   if(!timeOk())return 'deadline';
   const answer=await renewIfShort(scoped);
   return answer==='lease'?'deadline':answer;
@@ -783,10 +801,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const scoped=meteredEnv({...ienv,producerFence:fence},meter);
   {const gate=await boundary(scoped,'entry');if(gate)return gate;}
   if(!admit('invocation'))return yieldBudget(scoped);
-  const stored=await readChain(scoped,P);
+  const stored=await scope('chain_read',()=>readChain(scoped,P));
   {const gate=await boundary(scoped,'chain_read');if(gate)return gate;}
   const pinned=parseReleasePin(stored?.release_pin);
-  const snap=await acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{});
+  const snap=await scope('snapshot',()=>acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{}));
   if(!snap.ok){
    if(snap.code==='producer_input_superseded'||snap.code==='producer_generation_superseded'){
     if(rebases>=CHAIN_REBASE_CAP)return stopWithReadback(scoped,'producer_input_unstable');
@@ -808,7 +826,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(!stored?.release_pin){
    // `pinChainReleases` advances `fence.revision` IN PLACE. The fence must stay the SAME object that `scoped.producerFence` holds: every slice commit renews the lease through that object
    // and moves its revision, so a copy made here would fall behind and the later stop or hand-off would lose its revision CAS (production 24 Nov 2026, epoch 1: `producer_cas_lost`).
-   const pinnedAt=await pinChainReleases(scoped,{fence,revision:fence.revision,departed:snap.departed,at:nowIso()});
+   const pinnedAt=await scope('pin',()=>pinChainReleases(scoped,{fence,revision:fence.revision,departed:snap.departed,at:nowIso()}));
    if(pinnedAt.chain)chain=pinnedAt.chain;
   }
   {const gate=await boundary(scoped,'pin');if(gate)return gate;}
@@ -816,15 +834,15 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const passParams={
    runId:snap.label,sourceGeneration:snap.label,at,films:snap.films,departed:snap.departed,
    persons:snap.persons,credits:snap.credits,personRows:snap.personRows,
-   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
+   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,phaseDeadlineAt:attemptDeadline-PRODUCER_ATTEMPT_PHASE_FLOOR_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
    prerequisites:async()=>({}),generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
   };
   {const gate=await boundary(scoped,'plan_params');if(gate)return gate;}
-  const plan=await buildEpgPlan(scoped,passParams);
+  const plan=await scope('plan',()=>buildEpgPlan(scoped,passParams));
   {const gate=await boundary(scoped,'plan');if(gate)return gate;}
   let drained;
   const reconciled=()=>{totals.progressed=true;};
-  try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped));}
+  try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped),scope);}
   catch(error){
    const code=error?.code||'receipt_state_conflict';
    return stopWithReadback(scoped,code);
@@ -837,7 +855,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    // Durable progress is ACKNOWLEDGED progress: a committed slice, a committed settle, a committed completion (the driver calls this after each commit succeeded).
    onDurable:reconciled,
    beforePassComplete:async()=>{
-    const done=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped));
+    const done=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped),scope);
     return done?.yield===true?(done.deadline===true?{yield:true,deadline:true}:{yield:true}):undefined;
    },
   });
@@ -845,10 +863,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   totals.maxCalls=Math.max(totals.maxCalls,meter.calls);totals.maxStatements=Math.max(totals.maxStatements,meter.statements);
   if(pass.state==='already_complete'){
    {const gate=await boundary(scoped,'pass');if(gate)return gate;}
-   const row=await readChain(scoped,P);
+   const row=await scope('chain_read',()=>readChain(scoped,P));
    if(row?.owner_state==='complete')return {state:'complete',pass};
    {const gate=await boundary(scoped,'complete_read');if(gate)return gate;}
-   try{await completeChain(scoped,{fence,revision:fence.revision,at:nowIso()});}
+   try{await scope('complete_chain',()=>completeChain(scoped,{fence,revision:fence.revision,at:nowIso()}));}
    catch(error){
     const code=error?.code||'producer_not_owner';
     return {...(await stopWithReadback(scoped,code)),pass};
@@ -883,7 +901,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
  let outcome;
  try{
-  outcome=await doStep('work',async()=>{entered=false;phaseStartAt=clock();attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
  }catch(error){outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
  const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
  leaseSummary(result);

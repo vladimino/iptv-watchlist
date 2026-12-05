@@ -31,10 +31,12 @@ const startWorld=async()=>{
 const chainRow=world=>rows(world.file,'SELECT owner_state,owner_epoch,stopped_by,claim_nonce,revision,lease_expires_at FROM canonical_producer_chain')[0];
 const leaseWrites=world=>{let n=0;const inner=world.env.DB;world.env.DB=new Proxy(inner,{get(d,p){if(p==='batch')return async list=>{if(list.some(item=>/SET lease_expires_at=/.test(item?.text||'')))n++;return d.batch(list);};const v=Reflect.get(d,p,d);return typeof v==='function'?v.bind(d):v;}});return ()=>n;};
 // Runs ONE instance. `jumps`: [{op,nth,ms,run}] - when the nth admission of `op` is observed the clock advances by `ms` (time spent in the phase that follows) and `run` may change the world.
-async function runOne(world,epoch,jumps=[],limitCalls,writes=()=>0,ack=null){
+async function runOne(world,epoch,jumps=[],limitCalls,writes=()=>0,ack=null,slow=null){
  let now=Date.parse(AT);const seen=[];const counts=new Map();const clockAt=[];const writesAt=[];const spentAt=[];
  // `ack`: {armed,ms} - the acknowledgement of the next lease-renewing batch reaches the caller `ms` later (the statement's build time is already fixed), as a slow D1 answer would.
  if(ack){const inner=world.env.DB;world.env.DB=new Proxy(inner,{get(d,p){if(p==='batch')return async list=>{const out=await d.batch(list);if(ack.armed&&list.some(item=>/SET lease_expires_at=/.test(item?.text||''))){ack.armed=false;ack.fired=(ack.fired||0)+1;now+=ack.ms;}return out;};const v=d[p];return typeof v==='function'?v.bind(d):v;}});}
+ // `slow`: {armed,re,ms,fail} - once armed, the next statement PREPARED inside an operation that matches `re` advances the clock by `ms` (time spent inside that operation's scope) and, with `fail`, throws a transport error.
+ if(slow){const inner=world.env.DB;world.env.DB=new Proxy(inner,{get(d,p){if(p==='prepare')return sql=>{if(slow.armed&&slow.re.test(sql)){slow.armed=false;slow.fired=(slow.fired||0)+1;now+=slow.ms;if(slow.fail)throw Object.assign(new Error('Network connection lost.'),{code:'producer_transport'});}return d.prepare(sql);};const v=d[p];return typeof v==='function'?v.bind(d):v;}});}
  const observe=(op,detail,spent)=>{
   if(op==='end')return;
   seen.push(op);spentAt.push(spent||null);counts.set(op,(counts.get(op)||0)+1);
@@ -195,14 +197,18 @@ for(const [label,first,latency] of [['lease',250000,230000],['deadline',500000,2
 // 11. Aggregate observation: ONE `canonical_producer_lease_summary` per execution, on every path, with bounded keys and no identifier. A quiet run reports zero boundary renewals; a slow phase shows up in
 // `phaseMaxMs`, the renewal count and its latency; it flags `phaseOverBound` against the ASSUMED bound, so a natural run reveals an assumption that does not hold.
 {
- const KEYS='boundaryRenewals,epoch,event,flushMaxMs,gapOverBound,phaseMaxMs,phaseOverBound,renewalGapMaxMs,renewalLatencyMaxMs,renewals,result,unitMaxMs,unitOverBound';
+ const KEYS='boundaryRenewals,epoch,event,gapOverBound,phaseOverBound,renewalFailed,renewalGapMaxMs,renewalLatencyMaxMs,renewals,result,scopes,tailMs,unitOverBound';
+ const SCOPE_KEYS='chain_read,complete,complete_chain,coverage,entry,flush,held_read,open,pin,plan,plan2,receipt_page,setup,snapshot,sweep,unit,fingerprint'.split(',').sort().join();
  const summaries=fn=>{const b=lines.length;return fn().then(out=>({out,summary:lines.slice(b).map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='canonical_producer_lease_summary')}));};
  {
   const {world,launched}=await startWorld();
   const {out,summary}=await summaries(()=>runOne(world,launched.epoch));
   assert.equal(summary.length,1,'one summary per execution');
   assert.equal(Object.keys(summary[0]).sort().join(),KEYS,'bounded keys, no identifiers: '+JSON.stringify(summary[0]));
-  assert.equal(summary[0].boundaryRenewals,0);assert.equal(summary[0].phaseOverBound,0);assert.equal(summary[0].epoch,launched.epoch);
+  assert.equal(Object.keys(summary[0].scopes).sort().join(),SCOPE_KEYS,'a fixed set of scope keys');
+  assert.ok(summary[0].scopes.chain_read.n>=1&&summary[0].scopes.unit.n>=1&&summary[0].scopes.flush.n>=1&&summary[0].scopes.plan2.n>=1,'every real operation scope was observed: '+JSON.stringify(summary[0].scopes));
+  assert.deepEqual(summary[0].scopes.complete,{n:0,failed:0,maxMs:null,over:0},'a scope that never ran is n=0 with maxMs null, not a fast zero');
+  assert.equal(summary[0].boundaryRenewals,0);assert.equal(summary[0].phaseOverBound,0);assert.equal(summary[0].unitOverBound,0);assert.equal(summary[0].epoch,launched.epoch);
   assert.equal(summary[0].result,out.result.state);
  }
  {
@@ -210,10 +216,9 @@ for(const [label,first,latency] of [['lease',250000,230000],['deadline',500000,2
   const {summary}=await summaries(()=>runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:250000}]));
   assert.equal(summary.length,1);
   assert.equal(summary[0].boundaryRenewals,1);
-  assert.equal(Math.max(...Object.values(summary[0].phaseMaxMs)),250000,'the slow phase is reported by name: '+JSON.stringify(summary[0].phaseMaxMs));
   assert.equal(summary[0].renewalGapMaxMs,250000,'the longest gap between acknowledged renewals');
   assert.equal(summary[0].gapOverBound,1);
-  assert.ok(summary[0].phaseOverBound>=1,'it exceeds the assumed phase bound');
+  assert.equal(summary[0].phaseOverBound,0,'time that passed BEFORE a scope started (the admission jump) is not a scope time: it is the gap, not a phase over its bound');
  }
  {
   const {world,launched}=await startWorld();
@@ -223,6 +228,63 @@ for(const [label,first,latency] of [['lease',250000,230000],['deadline',500000,2
   assert.equal(summary.length,1,'also on a fenced/failed path');
   assert.equal(Object.keys(summary[0]).sort().join(),KEYS);
  }
+}
+
+
+// 12. The summary measures ACTUAL operation scopes (try/finally around each awaited operation), so a slow or failing operation cannot hide in a neighbouring bucket or in a default zero.
+const summaryOf=async fn=>{const b=lines.length;const out=await fn();return {out,summary:lines.slice(b).map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='canonical_producer_lease_summary')};};
+{
+ // (a) a slow chain read (70 s inside the scope, over the 60 s phase bound): its own bucket, n, maxMs and one phase violation.
+ const {world,launched}=await startWorld();
+ const slow={armed:false,re:/FROM canonical_producer_chain/,ms:70000};
+ const {summary}=await summaryOf(()=>runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:0,run:()=>{slow.armed=true;}}],undefined,undefined,null,slow));
+ assert.equal(slow.fired,1);assert.equal(summary.length,1);
+ assert.equal(summary[0].scopes.chain_read.maxMs>=70000,true,JSON.stringify(summary[0].scopes.chain_read));
+ assert.equal(summary[0].scopes.chain_read.over>=1,true);assert.equal(summary[0].phaseOverBound>=1,true);
+ assert.equal(summary[0].scopes.snapshot.maxMs<60000,true,'the neighbouring bucket is not charged');
+}
+{
+ // (b) a FAILING awaited operation is recorded too (failed=1, its elapsed time kept) and the summary is still written once.
+ const {world,launched}=await startWorld();
+ const slow={armed:false,re:/FROM canonical_producer_chain/,ms:65000,fail:true};
+ const {summary}=await summaryOf(()=>runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:0,run:()=>{slow.armed=true;}}],undefined,undefined,null,slow));
+ assert.equal(slow.fired,1);assert.equal(summary.length,1,'one summary even when an operation threw');
+ assert.equal(summary[0].scopes.chain_read.failed,1,JSON.stringify(summary[0].scopes.chain_read));
+ assert.equal(summary[0].scopes.chain_read.n>=1&&summary[0].scopes.chain_read.maxMs>=65000,true);
+ assert.equal(summary[0].phaseOverBound>=1,true,'the failing late operation still counts as a violation');
+}
+{
+ // (c) a slow SLICE FLUSH (a 20 s acknowledgement of the renewing slice commit, over the 15 s flush reserve): its own bucket and a unit-class violation.
+ const {world,launched}=await startWorld();
+ const ack={armed:false,ms:20000};
+ const {summary}=await summaryOf(()=>runOne(world,launched.epoch,[{op:'unit',nth:1,ms:0,run:()=>{ack.armed=true;}}],undefined,undefined,ack));
+ assert.equal(ack.fired,1);assert.equal(summary.length,1);
+ assert.equal(summary[0].scopes.flush.maxMs>=20000,true,JSON.stringify(summary[0].scopes.flush));
+ assert.equal(summary[0].scopes.flush.over>=1&&summary[0].unitOverBound>=1,true);
+ assert.equal(summary[0].scopes.chain_read.over,0);
+}
+{
+ // (d) a LONG TAIL without any later acknowledged renewal: the renewal that the time called for is refused by the budget, the epoch ends, and no second renewal was ever acknowledged. The gap is still seen through
+ // the tail from the last acknowledged renewal to the end of the execution (not a default zero), with the violation.
+ const gate=[{op:'receipt',nth:1,ms:250000}];
+ const cal=await startWorld();
+ const calOut=await runOne(cal.world,cal.launched.epoch,gate.map(j=>({...j})));
+ const k=calOut.seen.indexOf('renew');const spent=calOut.spentAt[k];
+ const edge=Math.floor((spent.calls+Fence.operationCost('renew')+R.calls-1)/Fence.CHAIN_HEADROOM);
+ const {world,launched}=await startWorld();
+ const {summary}=await summaryOf(()=>runOne(world,launched.epoch,gate.map(j=>({...j})),op=>op==='renew'?edge:undefined));
+ assert.equal(summary.length,1);
+ assert.equal(summary[0].boundaryRenewals,0);assert.equal(summary[0].renewalFailed,0);
+ assert.equal(summary[0].tailMs>=250000,true,'the tail since the last acknowledged renewal: '+JSON.stringify(summary[0]));
+ assert.equal(summary[0].renewalGapMaxMs>=250000&&summary[0].gapOverBound,1);
+}
+{
+ // (e) a renewal that FAILS (the route refuses it) is counted, with its latency, instead of vanishing.
+ const {world,launched}=await startWorld();
+ const slow={armed:false,re:/SET lease_expires_at=/,ms:3000,fail:true};
+ const {summary}=await summaryOf(()=>runOne(world,launched.epoch,[{op:'invocation',nth:1,ms:250000},{op:'renew',nth:1,ms:0,run:()=>{slow.armed=true;}}],undefined,undefined,null,slow));
+ assert.equal(summary.length,1);
+ assert.equal(summary[0].renewalFailed>=1,true,JSON.stringify(summary[0]));
 }
 
 console.log('canonical-producer-lease-boundary: the lease is renewed at phase boundaries only, a phase or unit is admitted only while its assumed bound fits the lease left minus the margin, a late instance is fenced, healthy runs are unchanged');
