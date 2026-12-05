@@ -2,7 +2,7 @@
 
 5 December 2026 (UTC). Owner-approved read-only brief (ADR 0240 decision 8, H0). Aggregates only: no object body, key, id or digest is reproduced here. Nothing was imported, written, staged or published, and no flag, schedule or Access setting was touched.
 
-This is the H0 inventory. It is **not** the H1/H2 manifest pass and it is not parity: no freeze was applied and the numbers describe one observed moment.
+This is the H0 inventory. It is **not** the H1/H2 manifest pass and it is not parity: no freeze was applied and the numbers describe one observed moment. The measurements below are of the **raw stored JSON**. They are a strong planning input for the observed history; the **mapped (normalized) admission check** against the publisher's validation belongs to AIR-793, which owns the complete actual-shape mapping and offline parity.
 
 ## Method
 
@@ -10,7 +10,7 @@ This is the H0 inventory. It is **not** the H1/H2 manifest pass and it is not pa
 - Pass 1: one complete strict `ListObjectsV2` pass (3 pages).
 - Pass 2: one conditional `GET` of **every** listed object (`If-Match` the listed ETag), concurrency 8, one object in memory at a time per worker, then a closing complete list compared with pass 1 for new, absent and changed keys.
 - A follow-up read of the two keys of each of the three multi-key identities (6 more `GET`s, same prefix, same conditions) to describe which fields differ. Field names only.
-- Cost at R2 Standard list prices: 6 list requests (Class A) and 2,108 `GET`s (Class B), below USD 0.001 before any free allowance. Elapsed: list 2.3 s, body pass 71.8 s.
+- Cost at R2 Standard list prices: 6 list requests (Class A) and 2,108 `GET`s (Class B), below USD 0.001 before any free allowance. Elapsed: list 2.3 s, body pass 71.8 s. That is **R2 acquisition time at concurrency 8, not D1 import throughput**.
 
 ## Coverage
 
@@ -24,42 +24,69 @@ This is the H0 inventory. It is **not** the H1/H2 manifest pass and it is not pa
 | ETag equals the MD5 of the body | 2,102 (single-part objects; an ETag is version evidence, not a content digest) |
 | Closing list: new / absent / changed since pass 1 | 0 / 0 / 0 (2,102 unchanged) |
 
-The pass-1 to closing-list window was about three minutes. Zero drift in that window says nothing about the historical overwrite rate or about stability at any other time.
+The pass-1 to closing-list window was about three minutes. Zero drift in that window says nothing about the historical overwrite rate or about stability at any other time. The removal and repair paths below legitimately overwrite objects on the same key.
 
-## Size, types and shapes
+## Raw size, types and shapes
 
 - Object size: min 122 B, p50 544 B, p90 2,125 B, p99 2,867 B, **max 3,127 B**. 1,531 objects are under 1 KiB, 571 are 1 to 10 KiB, none is larger.
 - Types (10): `enrichment` 1,197, `discovery` 533, `watchlist` 105, `ratings` 70, `started` 67, `epg` 66, `catalog_enrichment` 44, `canonical_producer` 15, `catalog_posters` 3, `unstarted` 2. No object lacks a `type`.
-- 40 distinct (type, top-level field set) shapes. The largest single top-level value anywhere is an `enrichment` `details` value of 1,917 B. The largest per-type object: `enrichment` 3,127 B, `ratings` 733 B, `catalog_enrichment` 953 B, every other type under 600 B.
-- The only top-level arrays are `added` (at most 4 entries) and `removed` (at most 3), both in `watchlist`. The legacy `epg` Events (at most 547 B) and `watchlist` Events (at most 552 B) in this prefix are small, capped records.
+- 40 distinct (type, top-level field set) shapes. No shape has a top-level `refs` or `sources` key: legacy objects carry no typed children, so any ref or source an import derives is a **mapping result, not a stored count**.
+- The largest single top-level value is an `enrichment` `details` value of 1,917 B.
 
 ## Keys and identities
 
-- All 2,102 keys match `events/items/<13 digits>-<id>.json`. In every object the body `id` equals the id in the key, and the body `at` reproduces the 13-digit key time. No key has another shape.
+- All 2,102 keys match `events/items/<13 digits>-<id>.json`. In every object the body `id` equals the id in the key, and the body `at` reproduces the 13-digit key time.
 - Longest id: 63 characters. **0 ids over 120, 0 over 160.** No exception row is needed for the legacy id bound.
-- **3 ids sit under two keys each, with different content (conflict candidates, not aliases).** All three are `enrichment` Events; each pair has equal size (890, 471, 471 B); the pair differs only in time fields (`at` in group 1; `at`, `startedAt` and `finishedAt` in groups 2 and 3), with key times 22.9 s, 54.7 min and 56.1 min apart. 0 pairs have identical content. Per ADR 0240 decision 8 each needs a recorded owner disposition at import; none is proposed or implied here.
+- **3 ids sit under two keys each, with different content (conflict candidates, not aliases).** All three are `enrichment` Events; each pair has equal size (890, 471, 471 B); the pair differs only in time fields (`at` in group 1; `at`, `startedAt` and `finishedAt` in groups 2 and 3), with key times 22.9 s, 54.7 min and 56.1 min apart. 0 pairs have identical content. Per ADR 0240 decision 8 each needs a recorded owner disposition at import; none is proposed or implied here. So 2,102 physical objects are **2,099 logical ids**; the final parent count depends on those dispositions.
 
-## Mapping against the inline bound
+## Mapping families (from the retained aggregates)
 
-| Bound (`src/event-record-store.js`) | Value | Largest observed in `events/items/` |
-| --- | --- | --- |
-| `INLINE_MAX_REFS` | 1,000 | at most 7 list entries in any Event (`watchlist` 4 added plus 3 removed) |
-| `INLINE_MAX_DETAILS_BYTES` | 90,000 | 3,127 B whole object, 1,917 B largest single value |
-| `FIELD_BYTES` | 80,000 | 1,917 B |
+Only the aggregates above were retained, and the first pass measured array lengths at the top level only. **Not retained or measured:** the length of any array or group nested inside an object, the content of `ratings` and `catalog_enrichment` nested objects, and whether a typed source would be derived for any type. Where that matters the table says unknown.
 
-No object in this prefix is near any inline bound, so **no valid legacy Event here needs the exceptional staging path of ADR 0240 decision 7**. An oversize Event would still be valid (not an exception row, not dropped).
+| Type (objects, max raw B) | Observed top-level form | Where it maps (ADR 0240 decision 4, `docs/reference/domain/events.md`) | Refs / sources at the maximum |
+| --- | --- | --- | --- |
+| `discovery` (533, 406) | scalar report fields | typed columns and `details` | none observed |
+| `epg` (66, 547) | scalars plus nested `channels` (≤116 B) and `policy` (≤133 B) | `details` | none observed; this prefix holds small EPG Events, which says nothing about the uncapped EPG `watchlist` path |
+| `watchlist` (105, 552) | two families: EPG run (53, no `outcome`) and Letterboxd slot (52); top-level arrays `added` (≤4 entries, ≤240 B) and `removed` (≤3, ≤288 B) | arrays to `refs` with role `added` / `removed`; the rest to `details` | at most 7 refs observed in this prefix. An observation, not a cap: ADR 0240 keeps the EPG `watchlist` path uncapped |
+| `ratings` (70, 733) | scalars plus nested `details` (≤328 B), `counts`, `coverage`, `diary` (≤96 B), `removal` | `details`; ratings groups (`added`, `updated`, `rated`, `resolved`) map to `refs` | **unknown** (nested groups not retained); structural ceiling in the bound section |
+| `started` (67), `unstarted` (2) (≤210 B) | scalar plus singleton `film` string (≤108 B) | at most one ref | at most 1 |
+| `canonical_producer` (15, 591) | scalars plus `chain` (≤100 B) | `details` | none observed |
+| `enrichment` (1,197, 3,127) | scalars plus nested `details` (≤1,917 B) and `snapshot` (≤413 B) | `details` | none observed; no top-level array |
+| `catalog_enrichment` (44, 953) | scalars plus nested `provenance` (≤352 B), `bySource` (≤206 B), `counts` (≤180 B) | `details`; whether `bySource` yields typed sources is **unknown** | unknown |
+| `catalog_posters` (3, 351) | scalars | `details` | none observed |
 
-## D1 capacity estimate (estimate, not proof)
+## Readers and writers of the prefix (found by search; AIR-793 owns the complete mapping)
 
-2,102 archive `event_record` rows with at most 7 reference rows for each of 105 `watchlist` Events (about 735 at most) plus whatever the importer maps from `ratings` and `canonical_producer` fields. Total stored text is under 2 MB before indexes. This is orders of magnitude below any D1 row, statement or database limit. It is an arithmetic bound over observed sizes; **no D1 sizing experiment was run** and none is implied.
+- **Reader:** `legacyEventPage` and `shapeListedEvents` in `src/worker.js` (list 20 keys, `loadJSON` each, shape `film`, `added`, `removed`); the merged D1 reader of AIR-782 (`src/event-record-reader.js`, `readFilmEvents` for the Events of one Film) is the target.
+- **Writers:** `eventObjectKey` in `src/event-publication.js` and `src/letterboxd-sync.js`, `tickEventKey` in `src/catalog-enrichment-store.js`, `producerEventKey` in `src/canonical-producer-events.js`, the EPG key in `src/epg-orchestration.js`, `eventKey` in `src/catalog-poster-weekly.js`.
+- **Mutation of existing keys (the overwrite source):** the removal phase in `src/worker.js` (`removalEventKey`, up to 100 listed objects rewritten with rating references, `withRemovalRatings`), the historical repair scan of `events/items/` in `src/enrichment.js` (`REMOVAL_EVENT_KEY`) and the removal phase of `src/letterboxd-ratings.js` (ADR 0071). The legitimate overwrite paths are classified in the [AIR-546 re-audit](../d1-migration/air-546-mutable-r2-reaudit-2026-11-30.md); this inventory does not re-derive them and shows no per-key overwrite counts.
+
+## Normalized-size bound (explained, conservative, not a mapped measurement)
+
+The publisher (`validate` in `src/event-record-store.js`) checks `INLINE_MAX_REFS` 1,000, `INLINE_MAX_SOURCES` 100, `INLINE_MAX_DETAILS_BYTES` 90,000 on the serialized `details` and `FIELD_BYTES` 80,000 on each mapped text field.
+
+- **Details and fields.** Every `details` text and every mapped field is a part of one object, so each is at most the object size, 3,127 B raw. Re-serialization can only grow a value by JSON escaping, at most 6 bytes for a character that was one byte (the control-character case measured in the AIR-774 probe), so at most 18,762 B. That is below 80,000 and 90,000 with a factor of 4 or more. Timestamp normalization adds 4 bytes at most.
+- **Refs.** A mapped ref needs a non-empty `sourceRef`, so at least one distinct JSON leaf of at least 4 bytes (`"x",`). That gives at most 781 refs for the largest object (3,127 B), below 1,000. Observed refs are far lower (at most 7).
+- **Sources.** The same leaf argument gives a ceiling of 781, which is **above** 100, so it cannot prove the source limit. No shape carries sources and none is observed; the maximum mapped source count is **unknown** until AIR-793 maps the real shapes.
+- **Conclusion.** A strong **planning** conclusion: the observed history needs no staging path for size (refs, details and fields), and an oversize Event would anyway be valid, not an exception row. The source count and the final mapped admission check remain with AIR-793.
+
+## D1 capacity and throughput (estimate from stated assumptions, not proof)
+
+Provider limits reused from ADR 0240 decision 7 and the same-day [AIR-774 probe](../architecture/air-774-events-d1-native-probe-2026-12-05.md) (documentation read 5 December 2026, re-verify at delivery): 2,000,000 B per row, 100,000 B and 100 bound parameters per statement, 1,000 queries per invocation (a batch counts as one), 30 s per query, 10 GB per database. No live D1 proof was made here.
+
+- **Rows.** 2,099 logical parents. 2,102 legacy-key or evidence rows (one per physical key). Child rows: at most 735 for `watchlist` (105 × 7), at most 69 for `started`/`unstarted`, and for `ratings` a structural ceiling of 12,810 (70 × 183 leaves of at least 4 B in 733 B), which is deliberately loose because the nested groups were not retained. Ceiling about 18,000 rows before indexes.
+- **Bytes.** Raw text 1.91 MB, plus at most 0.5 KB of fixed parent overhead (id, times, `sort_key`, `gen`, `rev_digest`) per parent, plus at most 0.5 KB per child, alias or evidence row, multiplied by 3 for index and storage uncertainty (the number of indexes of `0059` was not re-counted here). That is at most about 35 MB, below 0.4 % of 10 GB. A planning ceiling from stated assumptions, not a measurement.
+- **Statements and throughput.** At 7 child rows per statement, a few thousand statements in a few dozen batches stay far inside the per-invocation and per-statement limits. Import throughput into D1 was **not measured**; the 71.8 s above is R2 acquisition only.
+- **Memory.** One object is at most 3,127 B and the whole corpus is 1.9 MB, so a bounded-memory importer is trivially possible. This is a corpus statement, not a design.
 
 ## What this does not show
 
 - The historical maximum above is not a bound on future producers. The **blocking delivery gate stays**: an uncapped EPG `watchlist` Event or a prediction outbox Event (ADR 0240 decision 7; `docs/reference/domain/events.md`) needs its own size distribution and a D1 proof, or the staging protocol, before it is admitted (AIR-786, AIR-789, AIR-793). The legacy prefix holds neither shape at scale.
 - Not read: `events/pub/`, any outbox, any other prefix. The Film-page production-size measurement is a separate scope.
 - One list moment: no inference about overwrite frequency, snapshot stability or completeness at import time. H1/H2 still need complete manifest passes and the final fence.
-- Earlier baselines are not repeated: [AIR-379](../watchlist-removal-ratings-air-379-2026-11-10.md) read 516 Events on 10 November 2026; the legitimate overwrite paths are in the [AIR-546 re-audit](../d1-migration/air-546-mutable-r2-reaudit-2026-11-30.md).
+- The conflict dispositions of the three candidate identities remain owner decisions at import.
+- Earlier baselines are not repeated: [AIR-379](../watchlist-removal-ratings-air-379-2026-11-10.md) read 516 Events on 10 November 2026.
 
 ## Consequence for the next cards
 
-Input for the import tool and the L3 plan: the legacy corpus is small (2,102 objects, 1.9 MB), mechanically uniform (keys, ids and timestamps all consistent), and has 3 conflict candidates that need owner dispositions. No exception for id length, size or encoding was observed. The inventory was run with a throwaway local script; the evidence is the method above and can be repeated with `createReadOnlyClient`.
+Input for AIR-793 and the L3 plan: a small corpus (2,102 physical objects, 2,099 logical ids, 1.9 MB), uniform keys, ids and timestamps, three conflict candidates needing owner dispositions, and a raw-size no-staging planning conclusion that AIR-793 confirms against the real mapping (typed sources, nested ratings groups, per-reader behaviour, offline parity). The inventory used a throwaway local script; the evidence is the method above and can be repeated with `createReadOnlyClient`.
