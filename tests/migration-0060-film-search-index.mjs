@@ -350,11 +350,11 @@ const addFilm = async (id, film) => { films.set(id, film); exec(full, `INSERT IN
     const walk = path => fs.readdirSync(path, {withFileTypes: true}).forEach(entry => {
       const file = path + '/' + entry.name;
       if (entry.isDirectory()) return walk(file);
-      if (/\.(m?js|html)$/.test(entry.name) && file !== 'src/domain/film-search-index.js' && /film-search-index|film_search_(term|sort)/.test(fs.readFileSync(file, 'utf8'))) importers.push(file);
+      if (/\.(m?js|html)$/.test(entry.name) && file !== 'src/domain/film-search-index.js' && file !== 'src/film-search-index-writer.js' && /film-search-index|film_search_(term|sort)/.test(fs.readFileSync(file, 'utf8'))) importers.push(file);
     });
     walk(dir);
   }
-  assert.deepEqual(importers, [], 'no runtime path reads, writes or imports the index yet (S3 and S5 do)');
+  assert.deepEqual(importers, [], 'no runtime path reads, writes or imports the index yet (S3 writers and S5 do); the inert seam src/film-search-index-writer.js is the only file that names it (AIR-808 slice 1)');
   assert.equal(/film-search-index/.test(fs.readFileSync('build.mjs', 'utf8')), false, 'no served asset and no Worker bundle entry');
   assert.equal(fs.readFileSync('src/domain/film-search-index.js', 'utf8').match(/^import .*$/gm).join('\n'), "import {normalizeFilmSearchText} from './film-search.js';", 'the builder depends on S1 only');
 }

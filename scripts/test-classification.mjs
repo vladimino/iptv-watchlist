@@ -1251,6 +1251,12 @@ export const FILES={
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
+ "film-search-index-writer.mjs": {
+  "suite": "core"
+ },
+ "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
  "film-card-actions.mjs": {
   "suite": "core"
  },
