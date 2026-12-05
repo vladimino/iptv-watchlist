@@ -549,7 +549,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   for(let attempt=0;attempt<tries;attempt++){
    let wrote=null;
    try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}
-   // A definite pre-write refusal (the route or the authority refused before any batch, or the store is missing) proves nothing was written and retrying cannot help: no retry, no readback.
+   // A definite pre-write refusal (the route or the authority refused before any batch, or a batch rolled back as classified by `commit`) proves nothing was written and retrying cannot help: no retry, no readback.
    // An uncertain answer (a transport error, which may follow a committed batch) and a lost revision CAS are always read back.
    catch(error){if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
    if(wrote?.state==='skipped')return unverified;
