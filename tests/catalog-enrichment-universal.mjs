@@ -348,10 +348,11 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
   sql(x.file,more+"DELETE FROM enrichment_signal;");
   const occ={state:'present',complete:true,films:new Set(['film:tmdb:320','film:tmdb:321']),ordered:[{filmId:'film:tmdb:320',dueAt:T},{filmId:'film:tmdb:321',dueAt:T}]};
   const got=await D.dueFilms(x.env,{now:clock(),window:3,universal:true,occurrences:occ});
-  assert.deepEqual(got.addressed.map(item=>item.filmId),['film:tmdb:320','film:tmdb:321'],'one terminal core row is not readiness: the canonical derivation needs every counted core row terminal, so a still-due core keeps both obligations (a Film whose core is fully terminal with usable fields is never a candidate, as 302 shows)');
-  sql(x.file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb:321' AND part='core';");
-  const done=await D.dueFilms(x.env,{now:clock(),window:3,universal:true,occurrences:occ});
-  assert.deepEqual(done.addressed.map(item=>item.filmId),['film:tmdb:320'],'once every core row is terminal and the fields are usable the Film is ready and earns no precedence; empty terminal metadata stays an obligation only while core work is due');
+  assert.deepEqual(got.addressed.map(item=>item.filmId),['film:tmdb:320'],'ready + refresh: 321 earned a terminal core with usable fields, so another due core row is a refresh and earns no precedence; 320 has an EMPTY terminal core with core still due and stays an obligation');
+  // an incomplete initial core with usable fields (no terminal core yet) is still first readiness
+  sql(x.file,tmdbFilm(322)+filmRow('film:tmdb:322',{reason:null,due:LATE})+partRow('film:tmdb:322',{status:'due',due:LATE})+"INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:322',1,1999,100,'text','p.jpg','https://x.test/f','[\"Drama\"]','{}','"+T+"');");
+  const occ2={...occ,films:new Set([...occ.films,'film:tmdb:322']),ordered:[...occ.ordered,{filmId:'film:tmdb:322',dueAt:T}]};
+  assert.deepEqual((await D.dueFilms(x.env,{now:clock(),window:3,universal:true,occurrences:occ2})).addressed.map(item=>item.filmId),['film:tmdb:320','film:tmdb:322'],'no terminal core yet: first readiness is outstanding even with usable fields');
  }
  // without the reader (no occurrence summary) nothing is addressed and the pick is the ordinary one
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'unknown'}})).addressed,[]);
@@ -442,6 +443,17 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
   assert.equal(conv.unresolved,0,'both converging claims resolve to the survivor');
   assert.deepEqual(conv.films.map(item=>item.filmId),['film:tmdb:30'],'one listed survivor');
  }
+ // a direct survivor claim beside a redirected one, and an intermediate claimed node on a longer path, in either processing order
+ {
+  const v=world({template:hold});
+  sql(v.file,lidFilm('qa')+lidFilm('qb')+lidFilm('ia')+lidFilm('ib')+tmdbFilm(31)+
+   "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:qa','film:lid:qb','"+T+"');"+
+   "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:ia','film:lid:ib','"+T+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:ib','film:tmdb:31','"+T+"');");
+  sql(v.file,ack('qa','2026-12-05T10:31:00.000Z')+ack('qb','2026-12-05T10:32:00.000Z')+ack('ia','2026-12-05T10:33:00.000Z')+ack('ib','2026-12-05T10:34:00.000Z'));
+  const mixed=await Ack.readUnsettledOccurrences(v.env,{limit:50});
+  assert.equal(mixed.unresolved,0,'every claim resolves, whatever its path length or order');
+  assert.deepEqual(mixed.films.map(item=>item.filmId).sort(),['film:lid:qb','film:tmdb:31'],'direct+redirected claims share one survivor; the intermediate claim shares the final one');
+ }
  // keyset paging: pages cover the list once, the last page has no cursor, and only the FIRST complete page may be a complete list
  const seenPages=[];let cursor=null;
  for(let i=0;i<10;i++){const page=await Ack.readUnsettledOccurrences(w.env,{limit:2,after:cursor});assert.equal(page.ok,true);seenPages.push(page);if(!page.next)break;cursor=page.next;}
@@ -491,6 +503,28 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  assert.equal(statesOf(legacy.file),0);
  assert.deepEqual(signals(legacy.file,"kind='present'").map(row=>row.state),['pending']);
 
+ // D: forward progress over a list LONGER than the page bound. 12 earlier occurrences name Films with no work (an ineligible head), the due obligation is the LAST occurrence; each drain reads at most MAX_PAGES pages, so a head-restarting
+ // read would never reach it. The cursor returned by one run starts the next (the workflow carries it across handovers); reads are counted.
+ {
+  const g=world();
+  sql(g.file,tmdbFilm(901)+tmdbFilm(902));
+  const gl=await lease(g);
+  for(const signal of await S.runnableSignals(g.env,{now:clock(),limit:100}))await S.consumeSignal(g.env,{signal,generation:generationOf(g.file),leaseId:gl,now:clock()});
+  await S.releaseLease(g.env,{leaseId:gl,now:clock()});
+  sql(g.file,"UPDATE catalog_enrichment_state SET status='complete',reason=NULL WHERE film_id='film:tmdb:901' AND part<>'film';UPDATE catalog_enrichment_state SET due_since='2026-12-04T00:00:00.000Z' WHERE film_id='film:tmdb:902';");
+  const ids=[...Array.from({length:12},(_,i)=>'film:tmdb:90'+String(10+i)),'film:tmdb:902'];
+  sql(g.file,ids.slice(0,12).map(id=>tmdbFilm(id.slice(10))).join(''));
+  const list=ids.map((filmId,i)=>({filmId,dueAt:`2026-12-05T09:00:${String(i).padStart(2,'0')}.000Z`}));
+  const reads=[];
+  const pager=async({limit,after})=>{const start=after?Number(after.at):0;reads.push(start);const slice=list.slice(start,start+limit),end=start+limit;return {ok:true,present:true,films:slice,complete:!after&&end>=list.length,unresolved:0,materialized:true,next:end<list.length?{at:end}:null};};
+  let cursor=null,addressedSeen=0;
+  for(let run=0;run<8&&!addressedSeen;run++){
+   const out=await drain(g,upstream(),{budget:{...D.BUDGET,window:3},maxFilms:1,handoff:pager,occurrenceAfter:cursor});
+   addressedSeen+=out.counts.addressed;cursor=out.occurrenceAfter??null;
+  }
+  assert.ok(addressedSeen>=1,'the obligation behind an ineligible head longer than the page bound is reached across runs (the cursor moves forward)');
+  assert.ok(Math.max(...reads)>=9,'later pages were actually read: '+reads.join(','));
+ }
  // O-2a in the loop. 6 earlier-due Films plus one obligation behind a window of 3. One Film per run (`maxFilms`): the first Film processed is the OBLIGATION, then the ordinary order resumes.
  const a=world();
  sql(a.file,[121,122,123,124,125,126].map(tmdbFilm).join('')+tmdbFilm(127));
@@ -542,7 +576,7 @@ function oldWorld(){
  sql(w.file,[400,401,402,403,404,405,406,407].map(tmdbFilm).join('')+
   filmRow('film:tmdb:402',{reason:null,held:1,json:EMPTY_APPLICABLE})+partRow('film:tmdb:402',{held:1})+
   filmRow('film:tmdb:403',{reason:null,json:APPLICABLE})+
-  filmRow('film:tmdb:404',{reason:null,json:APPLICABLE})+fullRows('film:tmdb:404')+
+  filmRow('film:tmdb:404',{reason:null,json:'{"applicable":["tmdb","wikidata"],"anchors":{"letterboxd":null,"tmdb":"404"}}'})+fullRows('film:tmdb:404')+
   filmRow('film:tmdb:406',{reason:null,status:'identity_disagreement',json:APPLICABLE})+
   filmRow('film:tmdb:407',{reason:'check_anchors',json:APPLICABLE})+
   "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:405','film:tmdb:404','"+T+"');DELETE FROM enrichment_signal;");
@@ -557,6 +591,42 @@ function oldWorld(){
  assert.equal((await S.openCatchup(world({template:base,universal:false}).env,{now:clock()})).outcome,'schema_missing');
  assert.equal((await S.readCatchup(world({template:base,universal:false}).env)).state,'absent');
 
+ // C: interruption before publication. The producer plans a new Film and creates its rows; a fault while the rows are created leaves the anchor-check marker in place, so the catch-up counts the Film as marked (it cannot close
+ // meanwhile) and a later healthy pass publishes the parts and clears the marker.
+ {
+  const f=world();
+  sql(f.file,tmdbFilm(420));
+  const fl=await lease(f);
+  for(const signal of await S.runnableSignals(f.env,{now:clock(),limit:100}))await S.consumeSignal(f.env,{signal,generation:generationOf(f.file),leaseId:fl,now:clock()});
+  await S.releaseLease(f.env,{leaseId:fl,now:clock()});
+  assert.equal(state(f.file,'film:tmdb:420').find(row=>row.part==='film').reason,'check_anchors');
+  let armed=false;
+  const faulty={...f.env,DB:{...f.env.DB,prepare:sqlText=>{const stmt=f.env.DB.prepare(sqlText);return {bind:(...params)=>{const bound=stmt.bind(...params);return new Proxy(bound,{get:(target,key)=>key==='run'&&armed&&/INSERT INTO catalog_enrichment_state/.test(sqlText)&&params.includes('credits')?async()=>{throw new Error('fault before publication');}:target[key]});}};},batch:statements=>f.env.DB.batch(statements)}};
+  armed=true;
+  for(let i=0;i<3;i++)await D.drain(faulty,{runId:'fault-'+i,clock,tools:{},fetchImpl:upstream()});
+  armed=false;
+  const rowsNow=state(f.file,'film:tmdb:420');
+  assert.equal(rowsNow.find(row=>row.part==='film').reason,'check_anchors','the marker survives a fault between planning and publication');
+  assert.ok((await S.catchupResidual(f.env)).marked>=1,'the Film still counts as marked: an interrupted pass cannot close over it');
+  for(let i=0;i<4;i++)await drain(f,upstream(),{clock:()=>new Date(Date.parse(T)+(i+1)*7200000).toISOString()});
+  assert.equal(state(f.file,'film:tmdb:420').find(row=>row.part==='film').reason,null,'a healthy pass publishes the parts and clears the marker');
+ }
+ // C: current-plan proof. The same source set under a CHANGED anchor value and a stale source-level not_applicable row of an applicable source are missing work; a part-level typed verdict is not
+ {
+  const c=world();
+  const ok=id=>'{"applicable":["tmdb","wikidata"],"anchors":{"letterboxd":null,"tmdb":"'+id+'"}}';
+  let seed='';
+  for(const id of [410,411,412,413])seed+=tmdbFilm(id);
+  seed+=filmRow('film:tmdb:410',{reason:null,json:ok('999')})+fullRows('film:tmdb:410');                                  // anchor value changed under the same source set
+  seed+=filmRow('film:tmdb:411',{reason:null,json:ok('411')})+fullRows('film:tmdb:411');                                  // stale source-level verdict
+  seed+=filmRow('film:tmdb:412',{reason:null,json:ok('412')})+fullRows('film:tmdb:412');                                  // part-level typed verdict
+  seed+=filmRow('film:tmdb:413',{reason:null,json:ok('413')})+fullRows('film:tmdb:413');                                  // covered
+  seed+="UPDATE catalog_enrichment_state SET status='not_applicable',reason='source_not_applicable' WHERE film_id='film:tmdb:411' AND part='credits';";
+  seed+="UPDATE catalog_enrichment_state SET status='not_applicable',reason='no_typed_title_coverage' WHERE film_id='film:tmdb:412' AND part='localization' AND source='tmdb';";
+  sql(c.file,seed+"DELETE FROM enrichment_signal;");
+  const got=await S.catchupResidual(c.env);
+  assert.equal(got.missingPart,2,'410 (changed anchor value) and 411 (stale source-level not_applicable) are missing; 412 (part-level verdict) and 413 are covered');
+ }
  const w=oldWorld();
  const residual=await S.catchupResidual(w.env);
  assert.deepEqual([residual.noFilmRow,residual.marked,residual.missingPart,residual.held],[2,1,2,2],'no film row: 400 401; marker still pending: 407; applicable parts missing: 403 and the STALE empty applicability of 402 (a tmdb claim exists); held rows: both rows of 402 (405 is a redirect, 404 is fully covered, 406 is a typed blocker)');

@@ -31,7 +31,7 @@ export async function readRunRecord(env){
  if(!row)return {exists:false,text:null,record:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null}};
  let record=null;
  try{record=JSON.parse(row.summary_json||'null');}catch{record=null;}
- return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null}};
+ return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null,occAfter:record.occAfter??null}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null,occAfter:null}};
 }
 // Compare-and-swap on the stored text; an absent row is inserted. -> boolean (this caller moved it).
 export async function casRunRecord(env,before,next){
@@ -126,6 +126,8 @@ export async function run(rawEnv,payload,step,deps={}){
   void wakeAt;
  };
  let last='none';
+ // the occurrence cursor of the run: carried across the steps of this instance and, through the run record, across a handover
+ let occAfter=(await readRunRecord(env)).record.occAfter??null;
  // INSTANCE-level accounting: the statements every executed step issued (failed calls included) accumulate across the steps of this instance, so the instance hands over at its own budget instead of every step starting
  // from zero; a replayed (cached) step issues nothing and adds nothing.
  let stepSpent=0,errorRounds=0;
@@ -144,11 +146,12 @@ export async function run(rawEnv,payload,step,deps={}){
   const result=exhausted?{stop:'handover',wakeAt:null,counts:{statements:0},instance:true}:await doStep('drain-'+round,async()=>{
    // a callback that throws is a failed ATTEMPT: its statements are unknown, so the whole slice is charged (pessimistic) and the instance backs off instead of replaying the slice
    try{
-    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{})});
-    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts};
+    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter});
+    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,occurrenceAfter:out.occurrenceAfter??null};
    }catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
   });
   stepSpent+=Number(result.counts?.statements)||0;
+  if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
   // a step that ended only at its own slice is NOT a handover of the instance: the next step continues here while the instance budget lasts
   if(result.stop==='handover'&&!result.instance&&spentNow()<base.handoverAt&&base.statements-spentNow()-base.reserve>=(base.stepEstimate||150)){last='step';continue;}
   // the terminal outbox entry of the run reaches the Events Log best effort: delivery never blocks a run and a failure is retried by the next run or the reconcile
@@ -159,7 +162,7 @@ export async function run(rawEnv,payload,step,deps={}){
    const run0=await readRunRecord(env);
    // the successor is strictly newer than this instance and than the record: it can never be this instance's own id
    const seq=Math.max(run0.record.seq,Number(id.slice(3))||0)+1,successor=instanceId(seq);
-   if(await casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock)})){
+   if(await casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock),occAfter})){
     const created=await createInstance(env,successor);
     if(!created.ok){await settle(env,id,'retired');return {stop:'handover_failed',reason:created.reason};}
     return {stop:'handover',successor};

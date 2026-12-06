@@ -219,21 +219,18 @@ export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
    }
   }
   // the survivor of every claimed Film: follow `film_redirect` hop by hop (bounded, cycle-free) and prove the survivor exists
+  // every claimed Film is walked on its OWN path (bounded, with its own visited set): converging paths, a claim already at the survivor and an intermediate claimed node never share or overwrite one another's origin
   const survivors=new Map();
-  let frontier=[...new Set([...claims.values()].flatMap(set=>[...set]))];
-  const origins=new Map(frontier.map(id=>[id,new Set([id])])); // every claimed Film that reaches a node: converging paths keep all their origins
-  for(let hop=0;hop<=REDIRECT_HOPS&&frontier.length;hop++){
-   const redirects=new Map((await many(db,"SELECT from_id, to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[JSON.stringify(frontier)])).map(row=>[row.from_id,row.to_film_id]));
-   const next=[];
-   for(const id of frontier){
-    const target=redirects.get(id);
-    const from=origins.get(id);
-    if(!target){for(const o of from)survivors.set(o,id);continue;}
-    if(hop===REDIRECT_HOPS||from.has(target))continue; // too long or a cycle: unresolved
-    if(!origins.has(target)){origins.set(target,new Set());next.push(target);}
-    for(const o of from)origins.get(target).add(o);
+  let walkers=new Map([...new Set([...claims.values()].flatMap(set=>[...set]))].map(id=>[id,{at:id,seen:new Set([id])}]));
+  for(let hop=0;hop<=REDIRECT_HOPS&&walkers.size;hop++){
+   const nodes=[...new Set([...walkers.values()].map(walker=>walker.at))];
+   const redirects=new Map((await many(db,"SELECT from_id, to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[JSON.stringify(nodes)])).map(row=>[row.from_id,row.to_film_id]));
+   for(const [id,walker] of [...walkers]){
+    const target=redirects.get(walker.at);
+    if(!target){survivors.set(id,walker.at);walkers.delete(id);}
+    else if(hop===REDIRECT_HOPS||walker.seen.has(target))walkers.delete(id); // too long or a cycle: unresolved
+    else{walker.at=target;walker.seen.add(target);}
    }
-   frontier=next;
   }
   const existing=new Set();
   const ends=[...new Set(survivors.values())];

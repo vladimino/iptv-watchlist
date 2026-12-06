@@ -8,7 +8,7 @@
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
-import {usableCoreReadiness} from './film-readiness.js';
+import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
@@ -95,9 +95,9 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
 }
 
 // AIR-811 (ADR 0244 decision 6, owner choice O-2a): ADDRESSED selection of unfinished readiness obligations. The Films of KNOWN unsettled ADR 0232 occurrences are looked up BY `film_id` (not through the paged window). A Film is an
-// OBLIGATION only while its required core is not yet usable: it has NO terminal `core` row (`complete` or `complete_with_gaps`, a truthful typed absence being terminal) AND currently due identity or core work: its `check_anchors`
-// anchor row, or a `core` row `due`/`deferred_repair` with its retry due, not held. Once any core part is terminal the Film is READY for this purpose: a refresh, another source's due core row, credits and localization earn no
-// precedence (the ordinary service still works them), and neither does an occurrence pending solely for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
+// OBLIGATION only while its FIRST readiness is outstanding (the canonical `usableCoreReadiness` derivation reads `not_ready`): due identity (`check_anchors`) or core work AND no terminal core with usable canonical fields. A Film that
+// already earned a terminal core with usable fields is READY: a refresh, another source's due core row, credits and localization earn no precedence (the ordinary service still works them), and neither does an occurrence pending solely
+// for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
 // addressed either. Ordered by the occurrence's due time, then Film. Bounded by the page. -> [{filmId, personal:true, available:null, addressed:true}]
 export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window}){
  if(occurrences?.state!=='present'||!occurrences.ordered?.length)return [];
@@ -126,13 +126,18 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
    for(const row of coreRows){if(!coreOf.has(row.film_id))coreOf.set(row.film_id,[]);coreOf.get(row.film_id).push({status:row.status});}
    const fieldOf=meta=>{
     const out={};
-    for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?{status:'absent'}:{status:'present',value};}
+    for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?{status:'unknown'}:{status:'present',value};} // a raw NULL is NOT explicit-null provenance (ADR 0214): it is unknown, never a proven absence
     let genres=null;try{genres=meta?JSON.parse(meta.genres_json):null;}catch{genres=undefined;}
-    out.genres=genres===undefined?{status:'unknown'}:genres===null?{status:'absent'}:{status:'present',value:genres};
+    out.genres=genres===undefined||genres===null?{status:'unknown'}:{status:'present',value:genres};
     return out;
    };
    for(const id of candidates){
-    const state=usableCoreReadiness({stableAlias:aliased.has(id),core:{rows:coreOf.get(id)||[]},fields:fieldOf(metaOf.get(id))}).state;
+    const rows=coreOf.get(id)||[],fields=fieldOf(metaOf.get(id));
+    // FIRST readiness versus REFRESH: a Film that already earned a terminal core with usable canonical fields is ready; another due core row is a refresh and earns no precedence. An incomplete initial core (no terminal core, or
+    // terminal but unusable fields with core still due) stays an obligation. The verdict is the canonical derivation's; the only choice here is which core rows speak for readiness.
+    const terminal=rows.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
+    const usable=['year','runtime','synopsis','poster','url','genres'].some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
+    const state=usableCoreReadiness({stableAlias:aliased.has(id),core:{rows:usable&&terminal.length?terminal:rows},fields}).state;
     if(state==='not_ready')due.add(id);
    }
   }catch{return [];}
@@ -159,8 +164,8 @@ export async function readOccurrences(reader,{limit=BUDGET.window,after=null,sou
 // The whole list, bounded: pages are read from the start until the list ends or `maxPages` pages were read (every page counted against the caller's handle). `complete` is true only when the list ENDED, every page was clean (nothing
 // unresolved, materialization not behind) and the first page started at the head, so a multi-page list that is fully readable is complete too and its no-fact Films are proven absent, not unknown. A page that fails after the first
 // makes the whole read unknown; a list longer than the bound stays incomplete (`next` is the continuation) and its unlisted Films stay unknown.
-export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null,maxPages=MAX_PAGES}={}){
- let after=null,clean=true,ended=false;
+export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null,maxPages=MAX_PAGES,after:start=null}={}){
+ let after=start,clean=true,ended=false;
  const ordered=[];
  for(let page=0;page<maxPages;page++){
   const got=await readOccurrences(reader,{limit,after,source});
@@ -170,7 +175,7 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
   after=got.next;
   if(after===null){ended=true;break;}
  }
- return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean,next:ended?null:after,clean};
+ return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean&&start===null,next:ended?null:after,clean};
 }
 
 // Due Films, by INDEXED PAGING. Per cohort a pick pages through the two partial indexes of migration 0047 (the runnable part rows, and the Films that still need their anchor check) in index order with a keyset cursor over
@@ -313,7 +318,7 @@ export async function hasRunnableWork(env,{now,reader=undefined}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null}){
+export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
@@ -326,7 +331,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
  const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
- const finish=(stop,extra={})=>({stop,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n}});
+ // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
+ let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
+ const finish=(stop,extra={})=>({stop,occurrenceAfter:occAfter,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n}});
  const control=await readControl(env);
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
@@ -372,7 +379,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    const universal=capability.enabled;
    let occurrences=null,occurrencesMore=false;
    if(universal){
-    occurrences=await readAllOccurrences(handoff!==null?handoff:registeredReader,{limit:budget.window||BUDGET.window,source:env});
+    occurrences=await readAllOccurrences(handoff!==null?handoff:registeredReader,{limit:budget.window||BUDGET.window,source:env,after:occAfter});
     occurrencesMore=occurrences.state==='present'&&occurrences.next!==null;
    }
    for(const signal of await runnableSignals(env,{now:clock(),limit:50,universal})){
@@ -395,6 +402,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
    const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
+   // forward progress: a window with no addressed candidate is passed over (the cursor moves to the continuation; the end of the list wraps to the head), a window with one stays until it is worked
+   if(universal&&occurrences?.state==='present'&&!due.addressed.length)occAfter=occurrences.next;
    let cleared=0;
    if(due.blocked.length){try{cleared=await deferBlocked(env,{blocked:due.blocked,leaseId,generation,now:clock()});counts.deferred+=cleared;}catch{/* the in-run pass still excludes them: they are not picked */}}
    // O-2a: an addressed obligation (a due identity or core item of a known unsettled occurrence) is worked FIRST; a Film with a positive personal fact is `live`, so the background share is unchanged. The pick is work-conserving:
