@@ -652,6 +652,9 @@ export const FILES={
  "film-aggregate-resolver.mjs": {
   "suite": "core"
  },
+ "film-aggregate-resolver-pair-veto.mjs": {
+  "suite": "core"
+ },
  "sha256-sync.mjs": {
   "suite": "core"
  },
