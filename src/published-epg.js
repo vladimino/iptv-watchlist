@@ -181,6 +181,22 @@ function pack(stageId,rows,statementCap,byteCap){
  return chunks;
 }
 
+// AIR-846 (review P1): chunk identity and boundaries come from the legacy projection only (so a stage resumes whatever its mode). The extended statements are wider, so before a stage may carry
+// references every statement and chunk is measured as it would really be sent, against the same caps as the legacy layout (MAX_STATEMENT_BYTES per statement, `byteCap` per chunk batch).
+// A stage whose layout cannot take them stays reference-less as a whole: reliable publication is never traded for reference coverage. The answer depends only on the rows and the caps.
+function layoutFits(stageId,chunks,byteCap){
+ return chunks.every((chunk,index)=>{
+  let bytes=2048;
+  for(let ordinal=0;ordinal<chunk.length;ordinal++){
+   const statement=statementFor(stageId,index,ordinal,chunk[ordinal].row);
+   const size=bytesOf(statement[0],statement[1]);
+   if(size>MAX_STATEMENT_BYTES)return false;
+   bytes+=size;
+  }
+  return bytes<=byteCap;
+ });
+}
+
 export function advancedFence(before,after){
  const left=/^d1:(\d+):(.*)$/.exec(String(before??''));
  const right=/^d1:(\d+):(.*)$/.exec(String(after??''));
@@ -355,8 +371,8 @@ export async function readMembers(env,programmeRunId,kind){
 }
 
 // AIR-846 (review P1): a chunk's identity (its hash and the chunk boundaries) is a function of the LEGACY row only. The typed references ride along with a row but never change the hash of a
-// stored chunk or where a chunk ends, so a stage that was loaded by old code, or with the setting off, or before the staged schema is applied, resumes after the boundary (schema apply, activation or
-// rollback) without a `published_epg_conflict`, and a lease takeover sees the same chunk count and hashes as the stage it takes over.
+// stored chunk or where a chunk ends, so a stage always resumes across the boundary (schema apply, activation or rollback) without a `published_epg_conflict`, and a lease takeover sees the same chunk count and hashes as the stage it takes over.
+// Whether a stage carries references is decided separately, once, by the call that creates it (see stageCommit).
 function legacyRow(row){
  if(row?.kind!=='show'||!Object.prototype.hasOwnProperty.call(row,'sourceLid'))return row;
  const {sourceLid,sourceTmdb,...legacy}=row;
@@ -369,13 +385,14 @@ async function ensureClaim(db,stage,now,ttl,owner){
  const nonce=crypto.randomUUID();
  const expires=now+ttl;
  const insert=['INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES (?,?,?,?,\'loading\',?,?,1,?,?,?,?,?,?,?)',[stage.id,stage.target,stage.phase,stage.sha,owner,nonce,expires,stage.chunks,stage.members,stage.shows,stage.documents,new Date(now).toISOString(),new Date(now).toISOString()]];
+ let created=true;
  try{await db.batch([db.prepare(insert[0]).bind(...insert[1])]);}
- catch(error){if(!/UNIQUE constraint failed/i.test(String(error?.message||error)))throw failed('published_epg_unavailable',error);}
+ catch(error){if(!/UNIQUE constraint failed/i.test(String(error?.message||error)))throw failed('published_epg_unavailable',error);created=false;}
  let row=await one(db,'SELECT state, owner_token AS owner, claim_nonce AS nonce, claim_generation AS generation, claim_expires_at AS expires, payload_sha256 AS sha, chunk_count AS chunks FROM published_epg_stage WHERE programme_run_id=?',[stage.id]);
  if(!row)throw failed('published_epg_unavailable');
  if(row.sha!==stage.sha||Number(row.chunks)!==stage.chunks)throw failed('published_epg_conflict');
- if(row.state==='published')return {nonce:row.nonce,generation:Number(row.generation),done:true};
- if(row.owner===owner&&row.nonce&&Number(row.expires)>now)return {nonce:row.nonce,generation:Number(row.generation),done:false};
+ if(row.state==='published')return {nonce:row.nonce,generation:Number(row.generation),done:true,created};
+ if(row.owner===owner&&row.nonce&&Number(row.expires)>now)return {nonce:row.nonce,generation:Number(row.generation),done:false,created};
  if(Number(row.expires)>now)throw failed('published_epg_lease');
  await fenced(db,[
   ['UPDATE published_epg_stage SET owner_token=?, claim_nonce=?, claim_generation=claim_generation+1, claim_expires_at=?, state=\'loading\', updated_at=? WHERE programme_run_id=? AND payload_sha256=? AND state IN (\'loading\',\'validated\') AND (claim_expires_at IS NULL OR claim_expires_at<=?)',[owner,nonce,expires,new Date(now).toISOString(),stage.id,stage.sha,now]],
@@ -383,7 +400,7 @@ async function ensureClaim(db,stage,now,ttl,owner){
  ]);
  row=await one(db,'SELECT claim_nonce AS nonce, claim_generation AS generation, owner_token AS owner FROM published_epg_stage WHERE programme_run_id=?',[stage.id]);
  if(!row||row.nonce!==nonce||row.owner!==owner)throw failed('published_epg_lease');
- return {nonce,generation:Number(row.generation),done:false};
+ return {nonce,generation:Number(row.generation),done:false,created};
 }
 async function writeChunk(db,stage,chunk,index,claim,now,ttl){
  const sha=await chunkSha(chunk);
@@ -395,7 +412,7 @@ async function writeChunk(db,stage,chunk,index,claim,now,ttl){
   [FENCE_SQL,[]],
   ['INSERT INTO published_epg_stage_chunk (programme_run_id,chunk_index,content_sha256) VALUES (?,?,?)',[stage.id,index,sha]],
  ];
- chunk.forEach((item,ordinal)=>statements.push(statementFor(stage.id,index,ordinal,item.row)));
+ chunk.forEach((item,ordinal)=>statements.push(statementFor(stage.id,index,ordinal,stage.refs===true?item.row:legacyRow(item.row))));
  await fenced(db,statements);
 }
 async function validate(db,stage,claim,now,ttl){
@@ -504,22 +521,21 @@ async function stageCommit(db,spec,options){
  const authority=await readAuthority(db);
  if(authority.mode!=='d1'||!authority.tables)throw failed('published_epg_not_authoritative');
  if(spec.expectedGeneration!=null&&authority.generation!==spec.expectedGeneration)throw failed('published_epg_fence');
- // AIR-846 (review P1): the mode of a stage is the mode it was begun in. A fresh stage uses the references when the setting is on and the columns exist. A stage that already has stored
- // chunks keeps them only if its stored rows really carry a reference; a stage begun by old code, with the setting off or before the schema apply stays reference-less (never guessed, never half-filled),
- // and a stage begun with references continues with them only while the setting is still on (turning it off stops reference writes and the copy then drops them).
- let refs=spec.refsRequested===true&&await sourceRefsPresent(db);
- if(refs&&Number((await one(db,'SELECT COUNT(*) AS n FROM published_epg_stage_chunk WHERE programme_run_id=?',[spec.stageId]))?.n)>0){
-  refs=Number((await one(db,"SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE programme_run_id=? AND kind='show' AND (source_lid IS NOT NULL OR source_tmdb IS NOT NULL)",[spec.stageId]))?.n)>0;
- }
+ // AIR-846 (review P1): the mode of a stage is decided once, by the call that CREATES the stage row (the claim insert is the existing stage protocol; nothing is inferred from stored rows).
+ // `candidate` is the setting on AND the columns present. The stage then carries references only if this call created it and the extended statements fit the existing caps (below).
+ // Any call that finds the stage already there (a resume after an interruption, with any number of stored chunks, across a schema apply, an activation or a rollback) cannot prove the mode
+ // it began in and publishes reference-less: the copy ignores the stage reference columns, so the generation is never mixed, and the next normal publication restores coverage.
+ const candidate=spec.refsRequested===true&&await sourceRefsPresent(db);
  const rows=[
   ...spec.logical.members.map(member=>({kind:'member',memberKind:member.kind,ordinal:member.ordinal,filmId:member.filmId})),
-  ...spec.logical.shows.map(show=>{const {sourceLid,sourceTmdb,...legacy}=show;return refs?{kind:'show',...legacy,sourceLid:sourceLid??null,sourceTmdb:sourceTmdb??null}:{kind:'show',...legacy};}),
+  ...spec.logical.shows.map(show=>{const {sourceLid,sourceTmdb,...legacy}=show;return candidate?{kind:'show',...legacy,sourceLid:sourceLid??null,sourceTmdb:sourceTmdb??null}:{kind:'show',...legacy};}),
   ...spec.logical.documents,
  ];
  const chunks=pack(spec.stageId,rows,options.chunkStatements||CHUNK_STATEMENTS,options.chunkBytes||CHUNK_BYTES);
- const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false,refs};
+ const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false,refs:false};
  stage.certPresent=stage.pausePresent===true?await certPresent(db):false;
  const claim=await ensureClaim(db,stage,now,ttl,owner);
+ stage.refs=candidate&&claim.created===true&&layoutFits(spec.stageId,chunks,options.chunkBytes||CHUNK_BYTES);
  if(!claim.done){
   for(let index=0;index<chunks.length;index++)await writeChunk(db,{...stage,owner},chunks[index],index,claim,now,ttl);
   await validate(db,{...stage,owner},claim,now,ttl);

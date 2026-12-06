@@ -253,15 +253,15 @@ assert.equal(expectedLegacy.length, 14);
   assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy, 'the same published shows as an uninterrupted legacy publication');
   assert.ok(referenceless(finalRows(file)), 'a stage begun without references publishes reference-less, nothing is guessed or half-filled');
 }
-// F2. Begun with the setting on (columns present), interrupted, resumed still on: the references are kept for every row, including the chunks written after the resume.
+// F2. Begun with the setting on (columns present), interrupted after real chunks, resumed still on: the resume cannot prove the mode it began in, so it publishes reference-less
+// (the copy ignores the stage reference columns): no conflict, same pointer, same legacy shows, never a mixed generation.
 {
   const {file} = await interrupted('after', 'on', 4);
   const before = stageState(file); assert.ok(before.chunks >= 2 && before.refs > 0, 'real chunks with real references were stored');
   const out = await resume(file, 'on');
-  assert.equal(out.authoritative, true);
-  const rows = finalRows(file);
-  assert.equal(rows.length, 14);
-  assert.deepEqual(rows.map(r => [r.film_id, r.source_lid, r.source_tmdb, r.canonical_film_id]), FILMS.map(f => [f.id, f.id, f.tmdbId, null]).sort((a, b) => a[0] < b[0] ? -1 : 1), 'every row has its references after the resume');
+  assert.equal(out.authoritative, true); assert.equal(sql(file, 'SELECT programme_run_id AS p FROM published_epg_authority')[0].p, 'run-r');
+  assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy);
+  assert.ok(referenceless(finalRows(file)), 'a resumed stage publishes reference-less, never half-filled');
 }
 // F3. Begun with the setting on, interrupted, the setting turned OFF (rollback), resumed: no conflict, no reference is written or copied, same legacy shows.
 for (const off of [undefined, 'off']) {
@@ -277,6 +277,65 @@ for (const off of [undefined, 'off']) {
   const makeStage = async (schema, setting) => { const file = chain(schema === 'after'); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: 0}); return sql(file, 'SELECT chunk_index, content_sha256 FROM published_epg_stage_chunk ORDER BY chunk_index'); };
   const without = await makeStage('before', undefined), withRefs = await makeStage('after', 'on');
   assert.ok(without.length > 2); assert.deepEqual(withRefs, without, 'same chunk count and hashes with and without references');
+}
+
+// F5. Zero stored chunks (review P1 a, b): the stage row exists, so the call that finds it cannot know the mode it was begun in: reference-less, even though the setting is on and the columns are present.
+for (const schema of ['before', 'after']) for (const stop of [0]) {
+  const {file} = await interrupted(schema, schema === 'after' ? 'on' : undefined, stop);
+  assert.equal(stageState(file).chunks, 0, 'no chunk was stored'); assert.equal(Number(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage')[0].n), 1, 'the stage row exists');
+  if (schema === 'before') exec(file, STAGED);
+  const out = await resume(file, 'on');
+  assert.equal(out.authoritative, true);
+  assert.ok(referenceless(finalRows(file)), schema + ': a pre-existing stage with zero chunks publishes reference-less');
+  assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy);
+}
+// A member-only interruption (chunk 1: members only, before the first show chunk) of an active stage: the same.
+{
+  const {file} = await interrupted('after', 'on', 1);
+  assert.equal(stageState(file).refs, 0, 'only member chunks are stored');
+  const out = await resume(file, 'on'); assert.equal(out.authoritative, true);
+  assert.ok(referenceless(finalRows(file)), 'member-only interruption resumes reference-less');
+}
+// F6. on -> off -> on (review P1 c): refs written, a chunk written without, interrupted again, resumed on: the earlier non-NULL references never make the run mixed.
+{
+  const {file} = await interrupted('after', 'on', 4);
+  let armed = true;
+  const standin = d1Standin(file, {onBatch: async batch => { if (armed && batch.some(item => /INSERT INTO published_epg_stage_chunk/.test(item.text) && /VALUES \('run-r',5,/.test(item.text))) throw new Error('interrupted before chunk 5'); }});
+  await assert.rejects(PublishedEpg.publishGeneration({DB: standin, BUCKET: new MemoryBucket()}, input, {...SMALL, now: PublishedEpg.CLAIM_TTL_MS + 10, owner: 'second'}), /published_epg_unavailable/);
+  armed = false;
+  assert.ok(stageState(file).chunks >= 5, 'a chunk was written by the setting-off run');
+  const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: 'on'}, input, {...SMALL, now: 2 * PublishedEpg.CLAIM_TTL_MS + 20, owner: 'third'});
+  assert.equal(out.authoritative, true);
+  assert.ok(referenceless(finalRows(file)), 'on/off/on publishes reference-less, never mixed');
+  assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy);
+}
+// F7. The extended statements are bounded by the same caps (review P1): the layout and the identity are the legacy ones, and a stage whose extended statements would exceed a cap stays reference-less as a whole.
+{
+  const runOn = async (films, opts, setting = 'on') => { const file = chain(true); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts}); return sql(file, 'SELECT source_lid, source_tmdb FROM published_epg_show'); };
+  // (a) per-chunk byte cap: sweep it across the boundary; every run publishes, and is all references or none, with both outcomes occurring.
+  const outcomes = new Set();
+  for (let cap = 3000; cap <= 9000; cap += 150) {
+    const rows = await runOn(FILMS, {chunkBytes: cap});
+    assert.equal(rows.length, 14, 'published at byte cap ' + cap);
+    const withRefs = rows.filter(r => r.source_lid !== null || r.source_tmdb !== null).length;
+    assert.ok(withRefs === 0 || withRefs === 14, 'never half-filled at byte cap ' + cap);
+    outcomes.add(withRefs === 0 ? 'none' : 'all');
+    const legacy = await runOn(FILMS, {chunkBytes: cap}, undefined);
+    assert.equal(legacy.length, 14, 'the legacy layout publishes at the same cap');
+  }
+  assert.deepEqual([...outcomes].sort(), ['all', 'none'], 'the sweep crosses the boundary: references when the extended chunk fits, legacy when it does not');
+  // (b) per-statement cap: a show at the legacy statement limit publishes reference-less instead of failing.
+  const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
+  let good = 0;
+  for (let len = 88000; len <= 91000; len += 10) { try { await runOn(big(len), {}, undefined); good = len; } catch { break; } }
+  assert.ok(good > 88000 && good < 91000, 'found the legacy statement limit');
+  const edge = await runOn(big(good), {});
+  assert.deepEqual(edge, [{source_lid: null, source_tmdb: null}], 'at the legacy limit the stage publishes reference-less rather than failing');
+  const roomy = await runOn(big(good - 2000), {});
+  assert.deepEqual(roomy, [{source_lid: 'b1', source_tmdb: '201'}], 'with room the references are written');
+  // (c) resume at the boundary: no conflict in either layout.
+  const {file} = await interrupted('after', 'on', 4);
+  assert.equal((await resume(file, 'on')).authoritative, true);
 }
 
 // ---- G. The same-run replacement is inert for references (review P2): a pre-activation run patched with the setting on gets none ----
