@@ -292,16 +292,16 @@ const LIVE="INSERT INTO canonical_producer_chain (programme_run_id,input_generat
 }
 
 // ---- P1.2: the prepared canonical_producer_chain alternate, gated on the owner decision -----------------------------------------------------------------------------
-const DECIDED={...GATES,alternateDecision:'owner-decision-recorded-in-the-operator'};
+const DECIDED=GATES,UNDECIDED={...GATES,alternateDecision:null};
 const statusOf=(w,gates)=>Op.execute('status',{binding:w.db,clock:at(NOW),params:{window:'v58'},gates});
 {
- assert.equal(Op.V58_ALTERNATE_DECISION,null,'no owner decision is recorded: the drift is not accepted by default');
+ assert.equal(Op.V58_ALTERNATE_DECISION.decision,'A');assert.equal(Op.V58_ALTERNATE_DECISION.table,'canonical_producer_chain');assert.match(Op.V58_ALTERNATE_DECISION.record,/ErCrobvC#comment-6b15c5bf402bea196424632f$/,'owner decision A is recorded with its source');
  const drift=world(58,{drift:true});
  assert.match(sql(drift.file,"SELECT sql FROM sqlite_master WHERE name='canonical_producer_chain'")[0].sql,/substr\(created_at, 11, 1\) = 'T'/,'the fixture really holds the drifted DDL');
  // without the decision: known, reported, and refused at the first file
- const unapproved=await statusOf(drift,GATES);
+ const unapproved=await statusOf(drift,UNDECIDED);
  assert.equal(unapproved.chain.verified,false);assert.deepEqual(unapproved.chain.knownAlternateUnapproved,['table:canonical_producer_chain']);assert.deepEqual(unapproved.chain.acceptedAlternates,[]);
- await stop(run(drift.db,params(60,58)),'predecessor_unverified');assert.equal(version(drift.file),58);
+ await stop(run(drift.db,params(60,58),{gates:UNDECIDED}),'predecessor_unverified');assert.equal(version(drift.file),58);
  // with the decision, the complete path 58 -> 67 over the drifted table, the derived DDL after the ALTERs of 0067 included
  const decided=await statusOf(drift,DECIDED);
  assert.equal(decided.chain.verified,true);assert.deepEqual(decided.chain.acceptedAlternates,['table:canonical_producer_chain']);assert.equal(decided.plan[67].decision,'apply');
@@ -310,7 +310,7 @@ const statusOf=(w,gates)=>Op.execute('status',{binding:w.db,clock:at(NOW),params
   const out=await run(drift.db,params(through,from),{gates:DECIDED});
   assert.equal(out.after.chain.verified,true,'v'+through);assert.deepEqual(out.after.chain.acceptedAlternates,['table:canonical_producer_chain']);from=through;
   // the decision is what accepts it: the same database without the decision is not verified at any version, derived variant included
-  assert.equal((await statusOf(drift,GATES)).chain.verified,false,'no decision at v'+through);
+  assert.equal((await statusOf(drift,UNDECIDED)).chain.verified,false,'no decision at v'+through);
  }
  assert.equal(version(drift.file),67);
  assert.equal(count(drift.file,'canonical_producer_chain WHERE identity_restarts<>recovery_attempts'),0,'the 0067 backfill ran on the drifted table');

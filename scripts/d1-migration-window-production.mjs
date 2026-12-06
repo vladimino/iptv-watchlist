@@ -784,9 +784,11 @@ export const v58ReferenceSha256=(root=ROOT)=>sha256(v58ReferenceBytes(root));
 const v58Cache=new Map();
 // The one PREPARED alternate (AIR-873 review, 6 Dec 2026): the AIR-603/AIR-719 one-token drift of `canonical_producer_chain`, as a pair of exact fingerprints derived from a fixture chain: `hash` for versions
 // 58..66 and `derivedHash` for 67 (the same table after the four ALTERs of 0067). It is pinned here as well as in the reference, so a reference file cannot add another. It is NOT accepted by default:
-// acceptance needs the explicit owner decision recorded in V58_ALTERNATE_DECISION. No other difference is ever accepted, in either variant, and no normalization is applied.
+// acceptance needs the explicit owner decision recorded in V58_ALTERNATE_DECISION (recorded below). No other difference is ever accepted, in either variant, and no normalization is applied.
 export const V58_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',derivedHash:'a26493a21c2a2b71',fromVersion:58,toVersion:67,derivedFromVersion:67};
-export const V58_ALTERNATE_DECISION=null;
+// Owner decision A (6 Dec 2026, 21:29 Madrid): preserve exactly this known exception for v58-v67 without rebuilding the table. It accepts the two pinned fingerprints above and nothing else.
+// It is not an authorization for a production write, a control change, the 0060 Search gate or an L3 apply.
+export const V58_ALTERNATE_DECISION=Object.freeze({decision:'A',table:'canonical_producer_chain',date:'2026-12-06',record:'https://trello.com/c/ErCrobvC#comment-6b15c5bf402bea196424632f',approvalSource:'https://github.com/vladimino/iptv-watchlist/pull/1319#issuecomment-7464395558'});
 export function loadV58Reference(root=ROOT){
  const bytes=v58ReferenceBytes(root),key=sha256(bytes);
  if(v58Cache.has(key))return v58Cache.get(key);
@@ -988,7 +990,7 @@ export const V58_HOLDPOINTS=[
 async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
  ctx.window='v58';
  const searchCompat=gates.searchCompat??V58_SEARCH_COMPAT_GATE;
- const alternateDecision=gates.alternateDecision??V58_ALTERNATE_DECISION;
+ const alternateDecision='alternateDecision' in gates?gates.alternateDecision:V58_ALTERNATE_DECISION;
  const opts={clock,root,alternateDecision};
  ctx.applied=ctx.applied||[];
  const done=ctx.applied;
