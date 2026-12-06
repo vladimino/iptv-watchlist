@@ -251,7 +251,7 @@ Today the show rows carry only a legacy source key (a member's Letterboxd id, or
 flowchart TD
     publish["EPG publish commit moves the generation:<br/>INSERT SELECT of the staged rows,<br/>typed references staged by the publisher"]
     assign["Discovery guarded insert, assign and replay:<br/>same decision hash, slot, lease and fence,<br/>never moves the generation"]
-    resolver{"Identity resolver itself, one contract:<br/>found or redirected, no competing claim, LID and TMDB agree,<br/>marker open, shared AIR-624 veto once wired"}
+    resolver{"Identity resolver itself:<br/>found or redirected, no competing claim, LID and TMDB agree,<br/>marker open, shared pair veto"}
     rows[("published_epg_show: film_id legacy key,<br/>source_lid, source_tmdb, canonical_film_id")]
     unattached["canonical_film_id stays NULL:<br/>refused or identity moved before the write,<br/>publish not aborted, no Film created"]
     binder["Binder, Discovery cheap pass under its lease:<br/>current run only, initial attachment WHERE NULL,<br/>never unbinds, never reassigns"]
