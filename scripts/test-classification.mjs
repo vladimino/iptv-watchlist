@@ -495,6 +495,28 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
+ "migration-0065-event-history-import.mjs": {
+  "suite": "core"
+ },
+ "event-history-import.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-mapper.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-transport.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-client.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-793 library: an in-memory stand-in for the read-only R2 listing and conditional read, and a scratch D1 over every real migration. Executing this file runs no check; the event-history-import tests and tests/events-history-map.mjs import it."
+ },
+ "events-history-map.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
