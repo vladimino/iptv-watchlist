@@ -83,7 +83,7 @@ async function wakeEnrichment(env,statements){
  }catch{}
 }
 // The copy of the generated merged-name aliases (used only while the search index exists; ADR 0243). A new row is copied as it is. On a collision the retired row's contributions are
-// appended to the stored value with the SAME lossless textual semantics as the preserved-name upsert (src/film-search-index-writer.js): the stored text is kept verbatim, a stored
+// appended to the stored value with the SAME lossless textual semantics as the preserved-name upsert of the search index seam: the stored text is kept verbatim, a stored
 // non-array (object, scalar, text) is converted to a list that keeps it, a retired contribution is added only when it is not already there (booleans and nulls keep their type), and
 // a replay changes nothing. `OLDT`/`NEWT` are the two sides as list text.
 const WS_TRIM=" '||char(9)||char(10)||char(13)||'";
