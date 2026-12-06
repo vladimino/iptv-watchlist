@@ -154,7 +154,23 @@ export async function readOccurrences(reader,{limit=BUDGET.window,after=null,sou
  if(!out||out.ok!==true)return {state:'unknown'};
  if(out.present===false)return {state:'absent'};
  if(!Array.isArray(out.films))return {state:'unknown'};
- return {state:'present',films:new Set(out.films.map(item=>item.filmId)),ordered:out.films,complete:out.complete===true,next:out.next??null};
+ return {state:'present',films:new Set(out.films.map(item=>item.filmId)),ordered:out.films,complete:out.complete===true,next:out.next??null,clean:out.unresolved===0&&out.materialized===true};
+}
+// The whole list, bounded: pages are read from the start until the list ends or `maxPages` pages were read (every page counted against the caller's handle). `complete` is true only when the list ENDED, every page was clean (nothing
+// unresolved, materialization not behind) and the first page started at the head, so a multi-page list that is fully readable is complete too and its no-fact Films are proven absent, not unknown. A page that fails after the first
+// makes the whole read unknown; a list longer than the bound stays incomplete (`next` is the continuation) and its unlisted Films stay unknown.
+export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null,maxPages=MAX_PAGES}={}){
+ let after=null,clean=true,ended=false;
+ const ordered=[];
+ for(let page=0;page<maxPages;page++){
+  const got=await readOccurrences(reader,{limit,after,source});
+  if(got.state!=='present')return page===0?got:{state:'unknown'};
+  if(page===0&&got.next===null)return got; // the whole list in one page: the reader's own verdict
+  ordered.push(...got.ordered);clean=clean&&got.clean;
+  after=got.next;
+  if(after===null){ended=true;break;}
+ }
+ return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean,next:ended?null:after,clean};
 }
 
 // Due Films, by INDEXED PAGING. Per cohort a pick pages through the two partial indexes of migration 0047 (the runnable part rows, and the Films that still need their anchor check) in index order with a keyset cursor over
@@ -291,7 +307,7 @@ export async function hasRunnableWork(env,{now,reader=undefined}){
   if(catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=now))return true;
  }
  if(await repairPending(env))return true;
- const occurrences=universal?await readOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
+ const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
  const due=await dueFilms(env,{now,universal,occurrences});
  return due.live.length+due.background.length+due.addressed.length>0||due.incomplete;
 }
@@ -328,7 +344,6 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
- let occurrenceCursor=null;
  try{
   result=await loop();
  }finally{
@@ -357,9 +372,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    const universal=capability.enabled;
    let occurrences=null,occurrencesMore=false;
    if(universal){
-    occurrences=await readOccurrences(handoff!==null?handoff:registeredReader,{limit:budget.window||BUDGET.window,after:occurrenceCursor,source:env});
+    occurrences=await readAllOccurrences(handoff!==null?handoff:registeredReader,{limit:budget.window||BUDGET.window,source:env});
     occurrencesMore=occurrences.state==='present'&&occurrences.next!==null;
-    occurrenceCursor=occurrences.state==='present'?occurrences.next:null; // a long list is read a page per pick, so a head of availability-only or backed-off occurrences never hides a due obligation behind it
    }
    for(const signal of await runnableSignals(env,{now:clock(),limit:50,universal})){
     // the inbox is budgeted like every other statement: what the budget cannot cover stays pending for the successor (it is durable and re-armed by nothing)

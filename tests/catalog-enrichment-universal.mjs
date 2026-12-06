@@ -266,6 +266,47 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.deepEqual(histDue.live.map(item=>item.filmId),['film:tmdb:4'],'a history-cohort row with an unknown fact is live');
 }
 
+// E: decision 4 — `held` is no longer maintained by the scope triggers while the universal flag is on; with the flag off the legacy behaviour is unchanged and a rollback restores it
+{
+ const w=world();
+ sql(w.file,tmdbFilm(800)+filmRow('film:tmdb:800',{reason:null,due:T})+partRow('film:tmdb:800',{due:T})+"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'"+T+"');INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) VALUES ('film:tmdb:800','c3a','"+T+"','k');");
+ const heldOf=()=>one(w.file,"SELECT MAX(held) AS h FROM catalog_enrichment_state WHERE film_id='film:tmdb:800'").h;
+ // a consume with an unknown capability or a mode that differs from the pick's is refused, never switched to the legacy guard
+ {
+  const sig={kind:'present',subject:'film:tmdb:800',source:'',part:'',version:1,filmId:'film:tmdb:800'};
+  flag(w.file,true);
+  const base={signal:sig,generation:generationOf(w.file),leaseId:'x',now:clock()};
+  assert.equal((await S.consumeSignal(w.env,{...base,universal:false})).reason,'mode_mismatch','mode differing from the pick');
+  sql(w.file,'DROP TRIGGER catalog_enrichment_film_present;');
+  assert.equal((await S.consumeSignal(w.env,{...base,universal:true})).reason,'universal_malformed','a partial schema is unknown, not legacy');
+ }
+ flag(w.file,true);
+ sql(w.file,"UPDATE catalog_enrichment_scope SET enabled=0,revision=revision+1 WHERE scope='c3a';");
+ assert.equal(heldOf(),0,'flag on: disabling the last enabled scope does not hold the Film out of the universal due indexes');
+ sql(w.file,"UPDATE catalog_enrichment_scope SET enabled=1,revision=revision+1 WHERE scope='c3a';");
+ flag(w.file,false);
+ sql(w.file,"UPDATE catalog_enrichment_scope SET enabled=0,revision=revision+1 WHERE scope='c3a';");
+ assert.equal(heldOf(),1,'flag off (rollback): the legacy scope trigger holds the Film again');
+ sql(w.file,"UPDATE catalog_enrichment_scope SET enabled=1,revision=revision+1 WHERE scope='c3a';");
+ assert.equal(heldOf(),0,'re-enabling the scope releases the Film');
+}
+
+// D: a multi-page list that is fully readable and clean is complete (its no-fact Films are proven absent); an unresolved or failing page, or a list longer than the bound, is not
+{
+ const all=[1,2,3,4,5].map(i=>({filmId:'film:tmdb:'+(700+i),dueAt:T}));
+ const pager=(extra={},failAt=-1)=>{let call=0;return async({limit,after})=>{
+  if(call++===failAt)return {ok:false,reason:'unavailable'};
+  const start=after?Number(after):0,slice=all.slice(start,start+limit),end=start+limit;
+  return {ok:true,present:true,films:slice,complete:!after&&end>=all.length,unresolved:0,materialized:true,next:end<all.length?String(end):null,...extra};
+ };};
+ const full=await D.readAllOccurrences(pager(),{limit:2,maxPages:4});
+ assert.deepEqual([full.state,full.complete,full.ordered.length,full.next],['present',true,5,null],'three pages, all clean, the list ended: complete');
+ assert.equal((await D.readAllOccurrences(pager({unresolved:1}),{limit:2,maxPages:4})).complete,false,'an unresolved occurrence keeps the list incomplete');
+ assert.equal((await D.readAllOccurrences(pager({materialized:false}),{limit:2,maxPages:4})).complete,false,'materialization behind keeps it incomplete');
+ assert.equal((await D.readAllOccurrences(pager(),{limit:2,maxPages:2})).complete,false,'a list longer than the bound is incomplete');
+ assert.equal((await D.readAllOccurrences(pager({},1),{limit:2,maxPages:4})).state,'unknown','a page that fails after the first makes the whole read unknown');
+}
+
 // ---------------------------------------------------------------- E. the pick predicates, O-2a ----------------------------------------------------------------
 {
  const w=world();
@@ -391,6 +432,16 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal(got.get('film:tmdb:23'),'2026-12-05T10:11:00.000Z','a two-hop redirect chain resolves to the final surviving Film');
  assert.ok(proven.unresolved>=2,'cyclic and survivor-less occurrences are unresolved: '+proven.unresolved);
  assert.equal(proven.complete,false);
+ // converging paths: two claimed Films redirecting to the same survivor, and a claim that already sits at the survivor, are each resolved independently (no origin is overwritten)
+ {
+  const v=world({template:hold});
+  sql(v.file,tmdbFilm(30)+lidFilm('conv1')+lidFilm('conv2')+
+   "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:conv1','film:tmdb:30','"+T+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:conv2','film:tmdb:30','"+T+"');");
+  sql(v.file,ack('conv1','2026-12-05T10:21:00.000Z')+ack('conv2','2026-12-05T10:22:00.000Z'));
+  const conv=await Ack.readUnsettledOccurrences(v.env,{limit:50});
+  assert.equal(conv.unresolved,0,'both converging claims resolve to the survivor');
+  assert.deepEqual(conv.films.map(item=>item.filmId),['film:tmdb:30'],'one listed survivor');
+ }
  // keyset paging: pages cover the list once, the last page has no cursor, and only the FIRST complete page may be a complete list
  const seenPages=[];let cursor=null;
  for(let i=0;i<10;i++){const page=await Ack.readUnsettledOccurrences(w.env,{limit:2,after:cursor});assert.equal(page.ok,true);seenPages.push(page);if(!page.next)break;cursor=page.next;}
@@ -508,7 +559,7 @@ function oldWorld(){
 
  const w=oldWorld();
  const residual=await S.catchupResidual(w.env);
- assert.deepEqual([residual.noFilmRow,residual.marked,residual.missingPart,residual.held],[2,1,1,2],'no film row: 400 401; marker still pending: 407; applicable parts missing: 403; held rows: both rows of 402 (405 is a redirect, 404 is fully covered, 406 is a typed blocker)');
+ assert.deepEqual([residual.noFilmRow,residual.marked,residual.missingPart,residual.held],[2,1,2,2],'no film row: 400 401; marker still pending: 407; applicable parts missing: 403 and the STALE empty applicability of 402 (a tmdb claim exists); held rows: both rows of 402 (405 is a redirect, 404 is fully covered, 406 is a typed blocker)');
  assert.equal((await S.readMonitorFacts(w.env,{now:clock()})).catchup.state,'absent');
  // nothing is written before the owner opens the pass
  const lid=await lease(w),gen=generationOf(w.file);

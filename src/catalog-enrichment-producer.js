@@ -173,7 +173,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   return {state:'replan',reason:corrected?'identity_corrected':'anchors_changed'};
  }
  // the anchors are unchanged: the pending anchor-check marker of an admission or an anchor signal is settled
- if(filmRow.reason==='check_anchors'){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});}
+ // The marker is cleared only AFTER the applicable rows exist (below), in the same pass: a crash between planning and publication leaves the Film marked, so a catch-up pass that closed meanwhile still finds it due.
+ const clearMarker=filmRow.reason==='check_anchors';
  // from here on every state-row effect is fenced by the plan epoch this plan was read at
  ctx.planEpoch=filmRow.planEpoch;
  ctx.anchorGuard=Plan.anchorSetGuard(filmId,context.anchors);
@@ -192,9 +193,15 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    const row=byKey.get([part,source,0].join('|'));
    if(isApplicable&&!row)need.push({filmId,part,source,slot:0,status:'due',planEpoch:0,refreshEpoch:0,anchor:source==='letterboxd'?context.anchors.letterboxd.value:context.anchors.tmdb.value,dueSince:now,cohort});
    else if(!isApplicable&&row&&row.status!=='not_applicable')await putRow(env,ctx,{...row,status:'not_applicable',reason:'source_not_applicable'},{expectEpoch:row.refreshEpoch});
+   // a source that is applicable NOW but was recorded `not_applicable` under older anchors is reopened (due, one more refresh epoch); a genuinely inapplicable source stays a typed outcome
+   else if(isApplicable&&row&&row.status==='not_applicable'){
+    const reopened={...row,status:'due',reason:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1,dueSince:now};
+    await putRow(env,ctx,reopened,{expectEpoch:row.refreshEpoch});byKey.set(key(reopened),reopened);
+   }
   }
  }
  for(const row of need){await putRow(env,ctx,row);byKey.set(key(row),row);}
+ if(clearMarker){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});writeWait.filmRow=filmRow;}
  const rowOf=(part,source,slot=0)=>byKey.get([part,source,slot].join('|'));
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
  const dueRows=[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
