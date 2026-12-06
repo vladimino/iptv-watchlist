@@ -243,7 +243,7 @@ flowchart TD
 
 The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice.
 
-## Proposed target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Proposed; not current behavior)
+## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; not yet implemented)
 
 Today the show rows carry only a legacy source key (a member's Letterboxd id, or `tmdb_<n>`), and readers bridge to a Film by Letterboxd and TMDB keys (the `storageIds` of the Film aggregate, `completedShowsByTmdb`, `memberTmdbOwners`) or decode the whole programme document. Discovery assigns a showing only to a programme member or a Film with a `discovery_admission` row, so an admitted Film from another source cannot receive one. The proposal keeps the published generation as the only authority and adds typed source references and one relation column, attached by the identity resolver itself (initial attachment only). Nothing below exists yet; the shaded nodes are the proposal.
 
