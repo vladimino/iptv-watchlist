@@ -304,7 +304,30 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal((await D.readAllOccurrences(pager({unresolved:1}),{limit:2,maxPages:4})).complete,false,'an unresolved occurrence keeps the list incomplete');
  assert.equal((await D.readAllOccurrences(pager({materialized:false}),{limit:2,maxPages:4})).complete,false,'materialization behind keeps it incomplete');
  assert.equal((await D.readAllOccurrences(pager(),{limit:2,maxPages:2})).complete,false,'a list longer than the bound is incomplete');
- assert.equal((await D.readAllOccurrences(pager({},1),{limit:2,maxPages:4})).state,'unknown','a page that fails after the first makes the whole read unknown');
+ const partial=await D.readAllOccurrences(pager({},1),{limit:2,maxPages:4});
+ assert.deepEqual([partial.state,partial.complete,partial.ordered.length],['present',false,2],'a page that fails after the first keeps the positives already read and proves no absence');
+ assert.notEqual(partial.next,null,'the continuation stays where it failed');
+}
+
+// D: a CLEAN list longer than the page bound still proves absence for fact-less Films through the candidates' own verdict, and keeps the known positives; an unresolved or behind materialization leaves them unknown
+{
+ const w=world();
+ sql(w.file,tmdbFilm(951)+tmdbFilm(952)+tmdbFilm(953));
+ const big=Array.from({length:20},(_,i)=>({filmId:'film:tmdb:96'+String(10+i),dueAt:`2026-12-05T09:00:${String(i).padStart(2,'0')}.000Z`}));
+ big.push({filmId:'film:tmdb:951',dueAt:'2026-12-05T09:30:00.000Z'});
+ const make=(extra={})=>async({limit,after,filmIds})=>{
+  if(filmIds){const hit=big.filter(item=>filmIds.includes(item.filmId));return {ok:true,present:true,films:hit,complete:true,unresolved:0,materialized:true,...extra};}
+  const start=after?Number(after.at):0,slice=big.slice(start,start+limit),end=start+limit;
+  return {ok:true,present:true,films:slice,complete:!after&&end>=big.length,unresolved:0,materialized:true,next:end<big.length?{at:end}:null};
+ };
+ const occ=await D.readAllOccurrences(make(),{limit:3,maxPages:4});
+ assert.equal(occ.complete,false,'the oversized list is not read whole');
+ const facts=await D.relevanceFacts(w.env,['film:tmdb:951','film:tmdb:952'],{universal:true,occurrences:occ});
+ assert.equal(facts.get('film:tmdb:951').personal,true,'a known occurrence beyond the bound is a positive through the candidate lookup');
+ assert.equal(facts.get('film:tmdb:952').personal,false,'a fact-less Film of a clean oversized list is proven not personal: it keeps its background share');
+ assert.equal(universalPriorityClass({personal:facts.get('film:tmdb:952').personal,available:false}),'background','with availability also absent the Film is background');
+ const unsure=await D.relevanceFacts(w.env,['film:tmdb:952'],{universal:true,occurrences:await D.readAllOccurrences(make({complete:false,unresolved:2}),{limit:3,maxPages:4})});
+ assert.equal(unsure.get('film:tmdb:952').personal,null,'an unresolved identity keeps the absence unknown (live)');
 }
 
 // ---------------------------------------------------------------- E. the pick predicates, O-2a ----------------------------------------------------------------
@@ -454,6 +477,19 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
   assert.equal(mixed.unresolved,0,'every claim resolves, whatever its path length or order');
   assert.deepEqual(mixed.films.map(item=>item.filmId).sort(),['film:lid:qb','film:tmdb:31'],'direct+redirected claims share one survivor; the intermediate claim shares the final one');
  }
+ // candidate-specific verdict: positives among the asked Films, absence proven only with nothing unresolved and materialization not behind
+ {
+  const v=world({template:hold});
+  sql(v.file,tmdbFilm(40)+tmdbFilm(41)+tmdbFilm(42)+lidFilm('k1')+lidFilm('k2')+"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:k1','film:tmdb:40','"+T+"');");
+  sql(v.file,ack('k1','2026-12-05T10:41:00.000Z')+ack('k2','2026-12-05T10:42:00.000Z'));
+  const verdict=await Ack.readOccurrencesFor(v.env,{filmIds:['film:tmdb:40','film:tmdb:41','film:lid:k2']});
+  assert.deepEqual(verdict.films.map(item=>item.filmId).sort(),['film:lid:k2','film:tmdb:40'],'positives among the asked Films, a redirected claim landing on its survivor');
+  assert.deepEqual([verdict.unresolved,verdict.complete],[0,true],'nothing unresolved: the absence of film:tmdb:41 is proven');
+  sql(v.file,ack('ghost','2026-12-05T10:43:00.000Z'));
+  const open=await Ack.readOccurrencesFor(v.env,{filmIds:['film:tmdb:41']});
+  assert.deepEqual([open.unresolved,open.complete],[1,false],'an unresolved occurrence anywhere keeps every absence unknown');
+  assert.equal((await D.readOccurrences(async(opts,src)=>Ack.readOccurrencesFor(src,opts),{filmIds:['film:tmdb:41'],source:v.env})).complete,false);
+ }
  // keyset paging: pages cover the list once, the last page has no cursor, and only the FIRST complete page may be a complete list
  const seenPages=[];let cursor=null;
  for(let i=0;i<10;i++){const page=await Ack.readUnsettledOccurrences(w.env,{limit:2,after:cursor});assert.equal(page.ok,true);seenPages.push(page);if(!page.next)break;cursor=page.next;}
@@ -480,6 +516,20 @@ function upstream({onFilm=null}={}){
 }
 const drain=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
 const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updated_at,film_id').map(row=>row.film_id);
+{
+ // deferred-only occurrences never spin the drain: every known unsettled Film is backed off, so nothing is addressed, nothing is fetched, and the run parks or idles within a bounded number of steps
+ const w=world();
+ const FUTURE='2026-12-31T00:00:00.000Z';
+ sql(w.file,tmdbFilm(131)+tmdbFilm(132)+filmRow('film:tmdb:131',{reason:null,retry:FUTURE})+partRow('film:tmdb:131',{status:'deferred_repair',retry:FUTURE})+filmRow('film:tmdb:132',{reason:null,retry:FUTURE})+partRow('film:tmdb:132',{status:'deferred_repair',retry:FUTURE})+"DELETE FROM enrichment_signal;");
+ const reads=[];
+ const reader=async(page)=>{reads.push(page);return {ok:true,present:true,films:[{filmId:'film:tmdb:131',dueAt:T},{filmId:'film:tmdb:132',dueAt:T}],unresolved:0,materialized:true,complete:true,next:null};};
+ const up=upstream();
+ const result=await drain(w,up,{handoff:reader});
+ assert.ok(['idle','parked'].includes(result.stop),'deferred-only occurrences park or idle, not spin: '+result.stop);
+ assert.equal(up.calls.length,0,'nothing backed off is fetched');
+ assert.equal(result.counts.addressed,0);
+ assert.ok(reads.length<=2,'the occurrence list is read once per run, not once per spin: '+reads.length);
+}
 {
  // universal consumption end to end: Films with NO scope and NO member are enriched through the present signal and their anchor signal
  const w=world();

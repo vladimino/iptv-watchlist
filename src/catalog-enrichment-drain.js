@@ -67,10 +67,16 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
   read('SELECT film_id FROM film_rated_admission WHERE film_id IN (SELECT value FROM json_each(?))',[json]),
   universal?Promise.resolve({ok:true,rows:[]}):read('SELECT film_id,scope FROM catalog_enrichment_member WHERE film_id IN (SELECT value FROM json_each(?))',[json]),
  ]);
- const occurrenceFilms=occurrences?.state==='present'?occurrences.films:new Set();
+ // A list that was not read whole (longer than the bound, a page failed, an unresolved occurrence) is not the end of the evidence: the candidates' OWN verdict is looked up (`lookup`, one bounded call for the Films of this pick), so a
+ // clean oversized list still proves absence for fact-less Films, and an unresolved identity or a materialization that is behind still leaves them unknown.
+ let looked=null;
+ if(universal&&occurrences?.state==='present'&&occurrences.complete!==true&&typeof occurrences.lookup==='function'){
+  try{const got=await occurrences.lookup(filmIds);looked=got?.state==='present'?got:null;}catch{looked=null;}
+ }
+ const occurrenceFilms=occurrences?.state==='present'?new Set([...occurrences.films,...(looked?.films||[])]):new Set();
  const positive=new Set([...watch.rows,...rated.rows].map(row=>row.film_id));
  for(const id of filmIds)if(occurrenceFilms.has(id))positive.add(id);
- const occurrenceReadable=occurrences?.state==='absent'||(occurrences?.state==='present'&&occurrences.complete===true);
+ const occurrenceReadable=occurrences?.state==='absent'||(occurrences?.state==='present'&&(occurrences.complete===true||looked?.complete===true));
  const negativeReadable=watch.ok&&rated.ok&&scopes.ok&&(!universal||occurrenceReadable); // a "not personal" claim needs every source of personal facts to have been readable
  const held=new Map();
  for(const row of scopes.rows){if(!held.has(row.film_id))held.set(row.film_id,new Set());held.get(row.film_id).add(row.scope);}
@@ -152,10 +158,10 @@ export const occurrenceReader=()=>registeredReader;
 // The reader's outcome, normalised: {state:'absent'} | {state:'present', films:Set, ordered:[{filmId,dueAt}], complete, next} | {state:'unknown'}. No reader, a failed reader or a thrown error is unknown. `complete` is true only when
 // EVERY pending occurrence was read AND resolved to exactly one surviving Film AND the acknowledgement materialization is not behind (anything else leaves a Film that is not listed UNKNOWN, never absent). `next` is the keyset
 // cursor of the next page of a long list (null on the last page).
-export async function readOccurrences(reader,{limit=BUDGET.window,after=null,source=null}={}){
+export async function readOccurrences(reader,{limit=BUDGET.window,after=null,source=null,filmIds=null}={}){
  if(typeof reader!=='function')return {state:'unknown'};
  let out;
- try{out=await reader({limit,after},source);}catch{return {state:'unknown'};}
+ try{out=await reader(filmIds?{limit,after,filmIds}:{limit,after},source);}catch{return {state:'unknown'};}
  if(!out||out.ok!==true)return {state:'unknown'};
  if(out.present===false)return {state:'absent'};
  if(!Array.isArray(out.films))return {state:'unknown'};
@@ -165,17 +171,21 @@ export async function readOccurrences(reader,{limit=BUDGET.window,after=null,sou
 // unresolved, materialization not behind) and the first page started at the head, so a multi-page list that is fully readable is complete too and its no-fact Films are proven absent, not unknown. A page that fails after the first
 // makes the whole read unknown; a list longer than the bound stays incomplete (`next` is the continuation) and its unlisted Films stay unknown.
 export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null,maxPages=MAX_PAGES,after:start=null}={}){
- let after=start,clean=true,ended=false;
+ let after=start,clean=true,ended=false,failed=false;
  const ordered=[];
+ const lookup=ids=>readOccurrences(reader,{filmIds:ids,source});
  for(let page=0;page<maxPages;page++){
   const got=await readOccurrences(reader,{limit,after,source});
-  if(got.state!=='present')return page===0?got:{state:'unknown'};
-  if(page===0&&got.next===null)return got; // the whole list in one page: the reader's own verdict
+  if(got.state!=='present'){
+   if(page===0)return got;
+   failed=true;break; // a later page failed: the positives already read are kept, absence stays unknown and the continuation is where it failed
+  }
+  if(page===0&&got.next===null)return {...got,lookup};
   ordered.push(...got.ordered);clean=clean&&got.clean;
   after=got.next;
   if(after===null){ended=true;break;}
  }
- return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean&&start===null,next:ended?null:after,clean};
+ return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean&&start===null&&!failed,next:ended?null:after,clean:clean&&!failed,lookup};
 }
 
 // Due Films, by INDEXED PAGING. Per cohort a pick pages through the two partial indexes of migration 0047 (the runnable part rows, and the Films that still need their anchor check) in index order with a keyset cursor over
