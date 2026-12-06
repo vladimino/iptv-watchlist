@@ -1,7 +1,7 @@
 // AIR-833 (P3 of ADR 0245): the canonical model-input adapter and the material basis. Offline: a migrated sqlite D1 stand-in (marker open, as production reads it) and pure fixtures. No R2, no network,
 // no production read. Proves, on the real schema and through the canonical reader: the field-by-field mapping and typed states, owner precedence and revoked projections in the title, canonical Person names,
 // identity refusals, a metadata edit without EPG changing the basis, display-only and real EPG rows creating no work, deterministic interleavings (a torn read is typed `unknown` and never committable),
-// paged credits with per-Film failure isolation and no credit ceiling, the catalog identity seam (retirement, ambiguous and unresolved claims) equal to catalogFilmIdentityBridge and catalogStartedFilm, bounded addressed access, a round trip through the exact P1 (#1286, 0063 at f0a070b) film_prediction_basis DDL, and the P0 cases of rows 23 to 25 on this adapter. The P0 cases of B1 (P10)
+// paged credits with per-Film failure isolation and no credit ceiling, the catalog identity seam (retirement, ambiguous and unresolved claims) equal to catalogFilmIdentityBridge and catalogStartedFilm, bounded addressed access, a round trip through the actual P1 film_prediction_basis table installed by migration 0064 (#1286), and the P0 cases of rows 23 to 25 on this adapter. The P0 cases of B1 (P10)
 // stay `not_delivered`: this node writes no baseline.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -462,17 +462,17 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.deepEqual([...await M.readModelInputs(w.e,[])].length,0);
 }
 
-// ---- 11. a round trip through the EXACT P1 contract: film_prediction_basis of #1286 (migration 0063 at f0a070b), every CHECK of the real table --------------------------------------------------------------------
+// ---- 11. a round trip through the ACTUAL P1 table installed by migration 0064 (#1286), every CHECK and immutability trigger of the real table --------------------------------------------------------------------
 {
  const w=newWorld(),id=await w.film(70);
- const ddl=fs.readFileSync('tests/prediction-basis-p1-0063.fixture.sql','utf8');
- assert.ok(ddl.includes('f0a070b')&&ddl.includes('CREATE TABLE film_prediction_basis'),'the fixture is the pinned P1 DDL');
  const raw=text=>{const r=sqliteSync(['-bail',w.file],{input:text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr.trim());};
  const table=text=>{const r=sqliteSync(['-json','-bail',w.file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr.trim());const o=r.stdout.trim();return o?JSON.parse(o):[];};
- raw(ddl); // foreign keys are off in a fresh connection: the version and generation parents of P1 are not part of this proof, every column and CHECK of the basis table is
+ // the table is the one the migrated world already holds (migration 0064): nothing is created here. Foreign keys are off in this connection: the version and generation parents of P1 are not part of this proof, every column, CHECK and the immutability triggers of the basis table are
+ assert.equal(table("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='film_prediction_basis'")[0].n,1,'the actual P1 basis table is installed by the migrations');
+ assert.throws(()=>raw("INSERT INTO film_prediction_basis (film_id,generation_event_id,role,recorded_at) VALUES ('x','imm','generated_with','2026-01-01T00:00:00.000Z');UPDATE film_prediction_basis SET basis_version=2 WHERE generation_event_id='imm'"),/immutable/,'the real rows are immutable: the test uses fresh generation ids, never DELETE');
  const columns=table("SELECT name FROM pragma_table_info('film_prediction_basis') ORDER BY cid").map(row=>row.name);
  const owned=['id','film_id','version_id','generation_event_id','role','basis_status','observed_at','recorded_at'];
- assert.deepEqual(columns.filter(name=>!owned.includes(name)),[...M.BASIS_COLUMNS],'the adapter writes and reads exactly the basis columns of the pinned P1 table: a P1 column change fails here');
+ assert.deepEqual(columns.filter(name=>!owned.includes(name)),[...M.BASIS_COLUMNS],'the adapter writes and reads exactly the basis columns of the actual P1 table: a P1 column change fails here');
  const lit=value=>value==null?'NULL':typeof value==='number'?String(value):q(value);
  const insert=(basis,{role,generation})=>raw(`INSERT INTO film_prediction_basis (film_id,generation_event_id,role,basis_status,observed_at,${M.BASIS_COLUMNS.join(',')},recorded_at) VALUES (${q(id)},${q(generation)},${q(role)},${role==='observed_baseline'?"'observed_unproven_interval'":'NULL'},${role==='observed_baseline'?q(AT):'NULL'},${M.BASIS_COLUMNS.map(c=>lit(basis[c])).join(',')},${q(AT)})`);
  const stored=generation=>M.basisFromRow(table(`SELECT * FROM film_prediction_basis WHERE film_id=${q(id)} AND generation_event_id=${q(generation)}`)[0]);
@@ -491,13 +491,14 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.throws(()=>insert({...basis,year_digest:null},{role:'generated_with',generation:'bad-1'}),/CHECK/,'a present state without a digest');
  assert.throws(()=>insert({...basis,year_state:'missing'},{role:'generated_with',generation:'bad-2'}),/CHECK/,'a digest on a missing state');
  // a bound edit: SQL leaves proven-same, the adapter names the fact
+ let latest='g-gen'; // each step compares against the basis recorded by the previous step: rows are immutable, so a fresh generation id replaces delete-and-reinsert
  for(const [vals,field] of [[{synopsis:'Changed.'},'synopsis'],[{year:2015},'year'],[{runtime:99},'runtime'],[{genres:['Horror']},'genres']]){
   w.setMeta(id,vals);const now=await one(w,id);
-  assert.equal(sqlProvenSame('g-gen'),false,field+': P1 SQL no longer proves it the same');assert.deepEqual(M.compareBasis(stored('g-gen'),now).changed,[field],field);
-  raw('DELETE FROM film_prediction_basis;');insert(M.persistedBasisOf(now),{role:'generated_with',generation:'g-gen'});assert.equal(sqlProvenSame('g-gen'),true);
+  assert.equal(sqlProvenSame(latest),false,field+': P1 SQL no longer proves it the same');assert.deepEqual(M.compareBasis(stored(latest),now).changed,[field],field);
+  latest='g-gen-'+field;insert(M.persistedBasisOf(now),{role:'generated_with',generation:latest});assert.equal(sqlProvenSame(latest),true);
  }
  // a basis recorded WITHOUT a provenance row (source value): the SQL cannot prove it, the application decides, in both directions
- { raw(`DELETE FROM film_metadata_field WHERE film_id=${q(id)};DELETE FROM film_prediction_basis;`);
+ { raw(`DELETE FROM film_metadata_field WHERE film_id=${q(id)};`);
    const noRow=await one(w,id);insert(M.persistedBasisOf(noRow),{role:'generated_with',generation:'g-val'});
    assert.equal(noRow.basis.synopsis_digest_source,'value');assert.equal(sqlProvenSame('g-val'),false,'a value-source digest is only ever a candidate in SQL');
    assert.equal(M.compareBasis(stored('g-val'),noRow).status,'same','unchanged: not stale forever');
