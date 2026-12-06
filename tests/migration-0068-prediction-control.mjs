@@ -183,9 +183,60 @@ fails(applied, "UPDATE schema_contract SET version=67 WHERE id=1;", /schema_cont
   fails(x, "INSERT INTO prediction_change_journal (commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES ('nope','commit','n#commit','commit','d','{}')", /FOREIGN KEY/, 'a journal row names a commit');
 }
 
-// ---- the full chain ends at the terminal version ----------------------------------------------------------------------------------
-const files = fs.readdirSync('migrations').filter(n => /^\d{4}_.*\.sql$/.test(n)).sort();
-assert.equal(files.at(-1), '0068_prediction_migration_control.sql');
-assert.equal(version(migrated()), 68);
+// ---- review P1.1: the journal survives REPLACE on every unique key (recursive_triggers is OFF, the SQLite default) ------------------------------------------------------------------
+{
+  const w = copyOf(applied);
+  exec(w, "UPDATE prediction_migration_control SET journal_active=1 WHERE id=1");
+  exec(w, "INSERT INTO prediction_change_commit VALUES ('c1','main',1,'digest00',1,'w','2026-12-06T00:00:00.000Z');INSERT INTO prediction_change_journal (commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES ('c1','commit','c1#commit','commit','d','{}')");
+  const snap = () => JSON.stringify([sql(w, 'SELECT * FROM prediction_change_commit'), sql(w, 'SELECT * FROM prediction_change_journal'), sql(w, "SELECT seq FROM sqlite_sequence WHERE name='prediction_change_journal'")]);
+  const before1 = snap();
+  const J = "INSERT INTO prediction_change_journal (commit_id,family,event_key,kind,evidence_digest,evidence_json";
+  for (const [label, text] of [
+    ['INSERT OR REPLACE on the commit primary key', "INSERT OR REPLACE INTO prediction_change_commit VALUES ('c1','main',1,'tampered',1,'w','2026-12-06T00:00:00.000Z')"],
+    ['REPLACE on the commit primary key with another generation', "REPLACE INTO prediction_change_commit VALUES ('c1','main',2,'tampered',1,'w','2026-12-06T00:00:00.000Z')"],
+    ['INSERT OR REPLACE on (stream, generation) with another commit id', "INSERT OR REPLACE INTO prediction_change_commit VALUES ('c2','main',1,'tampered',1,'w','2026-12-06T00:00:00.000Z')"],
+    ['plain insert on the commit primary key', "INSERT INTO prediction_change_commit VALUES ('c1','aux',9,'x',1,'w','2026-12-06T00:00:00.000Z')"],
+    ['plain insert on (stream, generation)', "INSERT INTO prediction_change_commit VALUES ('c3','main',1,'x',1,'w','2026-12-06T00:00:00.000Z')"],
+    ['INSERT OR REPLACE on the journal seq', J + ",seq) VALUES ('c1','commit','x#commit','commit','d','{}',1)".replace(',seq', '')],
+    ['REPLACE on (commit_id, event_key)', J + ") VALUES ('c1','commit','c1#commit','commit','tampered','{}')"],
+  ]) {
+    const sqlText = label.includes('journal seq') ? "INSERT OR REPLACE INTO prediction_change_journal (seq,commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES (1,'c1','commit','x#commit','commit','tampered','{}')"
+      : label.includes('commit_id, event_key') ? "INSERT OR REPLACE INTO prediction_change_journal (commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES ('c1','commit','c1#commit','commit','tampered','{}')" : text;
+    fails(w, sqlText, /prediction_change_append_only/, label);
+    assert.equal(snap(), before1, label + ': evidence, commits and the sequence high-water are unchanged');
+  }
+  fails(w, "INSERT INTO prediction_change_journal (seq,commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES (1,'c1','commit','y#commit','commit','d','{}')", /prediction_change_append_only/, 'a plain insert on an existing seq');
+  assert.equal(snap(), before1);
+  // the normal path still works: the next seq and a new commit
+  exec(w, "INSERT INTO prediction_change_commit VALUES ('c2','main',2,'digest00',0,'w','2026-12-06T00:00:01.000Z');INSERT INTO prediction_change_journal (commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES ('c2','commit','c2#commit','commit','d','{}')");
+  assert.deepEqual(sql(w, 'SELECT seq FROM prediction_change_journal ORDER BY seq').map(r => r.seq), [1, 2]);
+}
+
+// ---- review P1.2: neither marker can be replaced, deleted or re-inserted (including as fenced), before or after the first new-authority commit -----------------------------------
+{
+  const w = copyOf(applied);
+  exec(w, "UPDATE prediction_migration_control SET journal_active=1,main_gen0=3,aux_gen0=2 WHERE id=1");
+  const rows = () => JSON.stringify([control(w), sql(w, 'SELECT * FROM prediction_domain_authority'), sql(w, 'SELECT * FROM prediction_aux_authority')]);
+  const attempts = [
+    ['INSERT OR REPLACE of the domain marker', "INSERT OR REPLACE INTO prediction_domain_authority (id,mode,generation,queue_generation,profile_generation,writes) VALUES (1,'d1',3,2,1,'open')", /prediction_domain_authority_keep/],
+    ['REPLACE of the domain marker as fenced', "REPLACE INTO prediction_domain_authority (id,mode,generation,queue_generation,profile_generation,writes) VALUES (1,'fenced',3,2,1,'open')", /prediction_domain_authority_keep/],
+    ['delete of the domain marker', 'DELETE FROM prediction_domain_authority', /prediction_domain_authority_keep/],
+    ['plain insert of a second domain marker', "INSERT INTO prediction_domain_authority (id,mode,generation,queue_generation,profile_generation,writes) VALUES (1,'d1',3,2,1,'open')", /prediction_domain_authority_keep|UNIQUE/],
+    ['INSERT OR REPLACE of the aux marker', "INSERT OR REPLACE INTO prediction_aux_authority (id,mode,generation,activated_at) VALUES (1,'d1',2,'2026-12-01T00:00:00.000Z')", /prediction_aux_authority_keep/],
+    ['REPLACE of the aux marker as fenced', "REPLACE INTO prediction_aux_authority (id,mode,generation,activated_at) VALUES (1,'fenced',2,'2026-12-01T00:00:00.000Z')", /prediction_aux_authority_keep/],
+    ['delete of the aux marker', 'DELETE FROM prediction_aux_authority', /prediction_aux_authority_keep/],
+  ];
+  const refuseAll = when => { for (const [label, text, pattern] of attempts) { const b = rows(); fails(w, text, pattern, label + ' ' + when); assert.equal(rows(), b, label + ' ' + when + ': all three rows unchanged'); } };
+  refuseAll('while open');
+  batch(w, MC.fenceStatements(0));
+  refuseAll('while fenced');
+  batch(w, MC.newAuthorityCommitStatements(1));
+  refuseAll('after the first new-authority commit, before any reopen');
+  fails(w, "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1", /prediction_domain_fence_refused/, 'and the marker still cannot leave fenced');
+}
+
+// ---- the chain: this migration is the 0068 prefix; the full chain stays dynamic (the next numbered migration must not break this test) --------------------------------------
+assert.ok(fs.readdirSync('migrations').includes('0068_prediction_migration_control.sql'));
 assert.equal(version(migrated(68)), 68);
-console.log('migration-0068-prediction-control: guard refusals leave the database unchanged, the apply is additive over the two rebuilt markers, the fence moves both markers atomically and epoch-checked, the closure is irreversible after the first new commit, the journal is append-only and the chain ends at v68');
+assert.ok(version(migrated()) >= 68, 'the full dynamically enumerated chain includes 0068 and never ends below it');
+console.log('migration-0068-prediction-control: guard refusals leave the database unchanged, the apply is additive over the two rebuilt markers, the fence moves both markers atomically and epoch-checked, the closure is irreversible after the first new commit and cannot be bypassed by replace or delete, the journal is append-only (REPLACE included) and the 0068 prefix ends at v68');

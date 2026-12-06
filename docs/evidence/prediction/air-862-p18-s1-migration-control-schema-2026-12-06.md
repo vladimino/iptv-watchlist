@@ -12,6 +12,13 @@ Scope: [AIR-862](https://trello.com/c/xGwo1ZKa), slice S1 of node P18 ([ADR 0245
 - **Bypasses refused:** delete, second insert, `INSERT OR REPLACE`, `REPLACE`, a second id, a fenced row without recorded modes, clearing or changing the activation, activation while fenced, journal update and delete, a journal row without its commit, family and kind disagreement.
 - **Consumer contract on the real schema:** `tests/prediction-migration-control.mjs` now runs against migration 0068 (the `CONTRACT_DDL` fixture is removed). One consequence is recorded: under the real fence the domain marker is `fenced`, so the 0024 triggers refuse recovery writes; the completion-fence tests that mutate recovery rows after the drain model a writer outside that gate by dropping those four triggers on the scratch copy.
 
+## Independent review round 1 (same day, PR 1313 at d048f14): three technical findings fixed
+
+- **Journal REPLACE:** `INSERT OR REPLACE` overwrote a commit that a journal row references (recursive triggers off, the SQLite default). Fixed with BEFORE INSERT guards on every unique key of both tables; reproduced and refused in the test, evidence and sequence high-water unchanged; the normal next-seq insert still works.
+- **Marker REPLACE/DELETE after the first new commit:** replacing or deleting the singleton domain or aux row bypassed the fence. Fixed: both markers refuse delete, a second insert and an insert as `fenced`; tested while open, fenced and after the first new-authority commit with all three rows unchanged. The domain marker's delete refusal is a new guard on a table that had none; a production reset of that row would now need its own migration (the full suite shows no code path or test depending on it).
+- **Chain assertion:** the test now asserts the 0068 prefix (`migrated(68)`) and a dynamic full chain at or above 68.
+- Still open and not a code matter: the delivery HOLD (global schema policy from 0068, Elevated risk class, no approved apply window). The numbered file must not merge until the Controller records the gate.
+
 ## Limits
 
 Offline only. Not proven here: the apply on the production D1 (its preflight, quiescence and readback belong to S1_APPLY), the behaviour of the instrumented writers (S2), the journal activation (ENABLE) and anything about P8, P11 or the cutover. P18 is not complete.

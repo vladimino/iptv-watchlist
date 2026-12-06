@@ -30,7 +30,7 @@ WHERE NOT (
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'prediction_aux_sealed_%') = 33
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('prediction_migration_control', 'prediction_change_commit', 'prediction_change_journal', 'prediction_domain_authority_save_v68', 'prediction_aux_authority_save_v68'))
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'prediction_migration_control_%' OR name LIKE 'prediction_change_%' OR name IN ('prediction_domain_authority_fence', 'prediction_aux_authority_fence'))
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'prediction_migration_control_%' OR name LIKE 'prediction_change_%' OR name IN ('prediction_domain_authority_fence', 'prediction_aux_authority_fence', 'prediction_domain_authority_keep', 'prediction_domain_authority_no_second_insert', 'prediction_aux_authority_no_second_insert'))
 );
 
 -- 1. The control row. fenced_*_mode are recorded by the fence in the same statement that moves the row to `fenced` (the CHECK refuses a fenced row without them) and are kept after the reopen until the next fence.
@@ -134,6 +134,26 @@ CREATE TABLE prediction_change_journal (
 ) STRICT;
 CREATE INDEX prediction_change_journal_commit ON prediction_change_journal (commit_id);
 
+-- Append-only also covers REPLACE: INSERT OR REPLACE / REPLACE fire BEFORE INSERT but not the delete trigger (recursive_triggers is off), so every unique key of each table is guarded here.
+-- A plain colliding insert is still refused (the batch aborts before the source write; the consumer's classifyReplay reads the stored commit afterwards and does not depend on the error text).
+CREATE TRIGGER prediction_change_commit_no_replace
+BEFORE INSERT ON prediction_change_commit
+FOR EACH ROW
+WHEN EXISTS (SELECT 1 FROM prediction_change_commit WHERE commit_id = NEW.commit_id OR (stream = NEW.stream AND generation = NEW.generation))
+BEGIN
+ SELECT RAISE(ABORT, 'prediction_change_append_only');
+END;
+
+-- An explicit seq at or below the AUTOINCREMENT high-water would overwrite or back-fill history. In a BEFORE INSERT trigger an auto-assigned rowid reads as a non-positive placeholder, so only an explicit positive seq is compared.
+CREATE TRIGGER prediction_change_journal_no_replace
+BEFORE INSERT ON prediction_change_journal
+FOR EACH ROW
+WHEN EXISTS (SELECT 1 FROM prediction_change_journal WHERE commit_id = NEW.commit_id AND event_key = NEW.event_key)
+ OR (NEW.seq > 0 AND NEW.seq <= COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'prediction_change_journal'), 0))
+BEGIN
+ SELECT RAISE(ABORT, 'prediction_change_append_only');
+END;
+
 CREATE TRIGGER prediction_change_commit_no_update BEFORE UPDATE ON prediction_change_commit FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'prediction_change_append_only'); END;
 CREATE TRIGGER prediction_change_commit_no_delete BEFORE DELETE ON prediction_change_commit FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'prediction_change_append_only'); END;
 CREATE TRIGGER prediction_change_journal_no_update BEFORE UPDATE ON prediction_change_journal FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'prediction_change_append_only'); END;
@@ -172,6 +192,22 @@ WHERE NOT (
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ('prediction_recovery_cohort_insert_open', 'prediction_recovery_cohort_update_open', 'prediction_recovery_intent_insert_open', 'prediction_recovery_intent_update_open')) = 4
 );
 DROP TABLE prediction_domain_authority_save_v68;
+
+-- Marker lifecycle: the row is permanent (no delete, no second insert, which also stops REPLACE) and cannot be re-inserted as `fenced`. Together with the fence trigger this closes the replace/delete bypass of a fenced marker.
+CREATE TRIGGER prediction_domain_authority_keep
+BEFORE DELETE ON prediction_domain_authority
+FOR EACH ROW
+BEGIN
+ SELECT RAISE(ABORT, 'prediction_domain_authority_keep');
+END;
+
+CREATE TRIGGER prediction_domain_authority_no_second_insert
+BEFORE INSERT ON prediction_domain_authority
+FOR EACH ROW
+WHEN NEW.mode = 'fenced' OR EXISTS (SELECT 1 FROM prediction_domain_authority)
+BEGIN
+ SELECT RAISE(ABORT, 'prediction_domain_authority_keep');
+END;
 
 CREATE TRIGGER prediction_domain_authority_fence
 BEFORE UPDATE ON prediction_domain_authority
@@ -257,6 +293,14 @@ WHEN NEW.mode <> OLD.mode AND (NEW.mode = 'fenced' OR OLD.mode = 'fenced')
  )
 BEGIN
  SELECT RAISE(ABORT, 'prediction_aux_fence_refused');
+END;
+
+CREATE TRIGGER prediction_aux_authority_no_second_insert
+BEFORE INSERT ON prediction_aux_authority
+FOR EACH ROW
+WHEN NEW.mode = 'fenced' OR EXISTS (SELECT 1 FROM prediction_aux_authority)
+BEGIN
+ SELECT RAISE(ABORT, 'prediction_aux_authority_keep');
 END;
 
 CREATE TRIGGER IF NOT EXISTS schema_contract_no_downgrade
