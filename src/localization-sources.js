@@ -9,6 +9,7 @@
 //   resolved value (compare-only: it changes nothing and has no caller yet). AIR-372 consumes resolveLocalization/readLocalization.
 import {assertWritable,database,failed,many,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization,TABLE,checkAutomatic,instant,parse,present,stable} from './localization-resolution.js';
 export {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization};
 
@@ -55,6 +56,9 @@ export async function recordLocalizationSources(env,input){
   statements.push([`INSERT INTO ${spec.table} (${spec.column},source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(${spec.column},source) DO UPDATE SET value=excluded.value,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>${spec.table}.observed_at`,[id,item.source,item.value,item.sourceVersion,item.provenance,requestId,item.observedAt,at]]);
  }
  statements.push([fenced.BUMP,[spec.entity,id,at]]);
- await fenced.commit(env,gate,statements,entities,tail);
+ // AIR-808 S3.2c: a Film's automatic source can change its effective title, so the derived search index unit is replaced in THIS batch (the owner evidence proof rides with it; a Person has
+ // no index). Inert while the index tables are absent. The source rows written here, as bound (`provenanceJson` is the stored text), overlay the stored rows of the resolution.
+ const index=spec.entity==='film'?await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,localization:{sources:write.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenanceJson:item.provenance,observedAt:item.observedAt}))}}):null;
+ await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1,written:write.map(item=>item.source),skipped};
 }

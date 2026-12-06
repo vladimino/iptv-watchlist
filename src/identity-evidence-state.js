@@ -12,41 +12,38 @@
 //    S2's `planUnifiedAdmission` (owner sets, redirects, retirement, single-valued guards, ledger veto) read as a typed state; there is no second owner resolver.
 // NEITHER result authorizes anything. There is no mint-authorizing API here: the admission decision is exclusively S2's (`admitUnified`), with a FRESH validated page-check proof.
 //
-// TYPED REFUSAL (ADR 0241 decisions 2 and 6): `refusalOf` validates the shape of what upstream answered (answer class, observation time, proof-rule version, digest, deterministic
-// proposition). It defines NO key: the key is the ledger's own normalizer and key (`identity-evidence.js`) once the family exists. The CURRENT schema has no closed value for it
-// (see "Schema scope" in docs/reference/data/d1-schema.md), so `readRefusalState` and `planRefusalWrite` answer an explicit `unavailable`; nothing can be persisted or read yet.
+// TYPED REFUSAL (ADR 0241 decisions 2 and 6; S3c, AIR-831): `refusalOf` validates the shape of what upstream answered (answer class, observation time, proof-rule version, digest, deterministic
+// proposition). It defines NO key: the key is the ledger's own normalizer and key (`identity-evidence.js`, key version 2 of the `lookup_answer` family). With the family installed (migration 0061, S3b)
+// `readRefusalState` reads the in-force typed observations of ONE proposition through the AIR-624 reduction (`claim-ledger-veto.js`, the one place that settles withdrawal chains) and `planRefusalWrite` plans a row; the writer
+// itself is `identity-evidence-refusal.js`. Where the family is not installed both answer an explicit `unavailable`; `none_recorded` is answered ONLY by an installed family that holds no in-force observation.
+// A recorded refusal is evidence of what upstream answered, never current without a proven validity (`current: false`, `validity: 'unproven'`), never a negative cache, a claim, a mint or a proof of absence.
 // `proven_absent` is a type WITHOUT a rule: `PROVEN_ABSENT_RULES` is empty, `provenAbsentOf` refuses every rule, and `absenceValidity` fails closed.
 import {database,failed} from './film-person-authority.js';
 import {identityEvidenceStatus} from './identity-evidence.js';
-import {readClaimLedgerDecision} from './claim-ledger-veto.js';
+import {readClaimLedgerDecision,readClaimLedgerLookup} from './claim-ledger-veto.js';
 import {planUnifiedAdmission} from './film-admission-unified.js';
+import {ANSWER_CLASSES as ANSWER_CLASS_LIST,PROPOSITION_SCHEMES as PROPOSITION_SCHEME_LIST,planRefusalRow,propositionOf as propositionOfScheme,refusalFamilyStatus} from './identity-evidence-refusal.js';
 
 export const PROOF_STATES=Object.freeze(['eligible','conflict','unresolved','unknown','invalid','unavailable']);
 export const CLAIM_STATES=Object.freeze(['verified','incomplete','missing','conflict','unresolved','invalid','unavailable']);
-export const REFUSAL_STATES=Object.freeze(['unavailable','invalid']);
+export const REFUSAL_STATES=Object.freeze(['unavailable','invalid','none_recorded','recorded','conflict']);
 // Answer classes of an upstream response (ADR 0241 decision 4 table). Only `refused` is an explicit, documented policy refusal; every other class is a temporary or unclassified
 // answer. None of them is proof of absence.
-export const ANSWER_CLASSES=Object.freeze(['refused','not_found','rate_limited','forbidden','challenge','timeout','server_error','transport','import_pending','unreadable','mismatch','ambiguous']);
+export const ANSWER_CLASSES=ANSWER_CLASS_LIST;
 // The proof rules that may produce `proven_absent`. EMPTY by ADR 0241 decision 6: enabling one needs a concrete affirmative proof, independently justified and approved under INV-2.
 export const PROVEN_ABSENT_RULES=Object.freeze([]);
 // Reasons that invalidate an absence rule once one is enabled (decision 6). Modelled now so S4/S5 receive one contract; no rule uses them yet.
 export const VALIDITY_REASONS=Object.freeze(['rule_version_changed','upstream_coverage_changed','import_policy_changed','tmdb_reclassified','owner_request','later_verified_relation','scoped_withdrawal']);
-export const PROPOSITION_SCHEMES=Object.freeze(['tmdb_movie','letterboxd_lid']);
+export const PROPOSITION_SCHEMES=PROPOSITION_SCHEME_LIST;
 
 const HEX64=/^[0-9a-f]{64}$/;
-const VALUE={tmdb_movie:/^[1-9]\d{0,11}$/,letterboxd_lid:/^[A-Za-z0-9_-]{1,80}$/};
 const RULE=/^[\x21-\x7e]{1,80}$/;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const invalid=reason=>{const error=failed('identity_evidence_state_invalid');error.reason=reason;return error;};
 
 // Pure. The deterministic proposition of a scheme and a source id: one per (scheme, id), never "not checked" (ADR 0215 decision 8).
-export function propositionOf({scheme,id}={}){
- if(!PROPOSITION_SCHEMES.includes(scheme))throw invalid('scheme');
- const text=typeof id==='number'&&Number.isInteger(id)?String(id):id;
- if(typeof text!=='string'||!VALUE[scheme].test(text))throw invalid('id');
- return Object.freeze({scheme,id:text,key:'proposition:'+scheme+':'+text});
-}
+export const propositionOf=propositionOfScheme;
 
 // Pure. The shape of a typed refusal: what upstream answered for ONE proposition. It is evidence, never a verdict, and it carries no key (the ledger owns the key).
 export function refusalOf(input){
@@ -59,21 +56,39 @@ export function refusalOf(input){
  return Object.freeze({state:'refusal',proposition,answerClass:input.answerClass,observedAt:new Date(input.observedAt).toISOString(),ruleVersion:input.ruleVersion,digest:input.digest});
 }
 
-// Read-only. The typed refusal read for one proposition. The refusal family is not installed in any schema yet, so the answer is `unavailable` with the reason that says which part
-// is missing: `ledger_absent` (no ledger at this schema) or `refusal_family_not_installed` (the ledger exists but has no value for a refusal). A damaged schema throws and fails
-// closed; a malformed proposition is `invalid`. It never answers "no refusal": absence of a refusal row is unknowable until the family exists.
+// Read-only. The typed refusal read for one proposition: ONE statement on the AIR-624 reduction (the same recursive walk, the same withdrawal semantics as the relation proof).
+//   unavailable   the ledger is absent at this schema (`ledger_absent`) or the family is not installed (`refusal_family_not_installed`): the absence of a refusal row is unknowable there, never "no refusal";
+//   none_recorded the family IS installed and holds no IN-FORCE observation of this proposition (none was recorded, or every one is withdrawn or superseded away). It is not proof of absence of a lid or of a refusal upstream;
+//   recorded      one or more in-force typed observations (`observations`, in ledger order: class, rule version, digest, observation time, route, coverage epoch). Independent evidence under another rule version or epoch
+//                 is listed, never merged. `current` is always false and `validity` always `unproven`: a historical refusal is current only with a proven validity (decision 6), which no rule provides yet; it is no negative cache;
+//   conflict      the withdrawal walk does not settle (a cycle): fail closed, nothing is reported as in force;
+//   invalid       a malformed proposition.
+// A damaged or inconsistent schema THROWS `film_person_unavailable`. It writes nothing and makes no call.
 export async function readRefusalState(env,{proposition}={}){
- try{propositionOf(proposition||{});}
+ let p;
+ try{p=propositionOfScheme(proposition||{});}
  catch(error){if(error.code==='identity_evidence_state_invalid')return Object.freeze({kind:'refusal',state:'invalid',reason:error.reason});throw error;}
- const status=await identityEvidenceStatus(env);
- return Object.freeze({kind:'refusal',state:'unavailable',reason:status==='absent'?'ledger_absent':'refusal_family_not_installed'});
+ const family=await refusalFamilyStatus(env);
+ if(family!=='ready')return Object.freeze({kind:'refusal',state:'unavailable',reason:family,proposition:p.key});
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const read=await readClaimLedgerLookup(db,{scheme:p.scheme,id:p.id});
+ const base={kind:'refusal',proposition:p.key};
+ if(read.unresolved)return Object.freeze({...base,state:'conflict',reason:'identity_evidence_unresolved',current:false});
+ if(!read.observations.length)return Object.freeze({...base,state:'none_recorded',reason:'no_in_force_observation',current:false});
+ return Object.freeze({...base,state:'recorded',reason:null,current:false,validity:'unproven',observations:Object.freeze(read.observations.map(item=>Object.freeze({...item,validity:'unproven'})))});
 }
-// Pure plus a schema status read. The typed write contract of a refusal: the shape is validated and the answer is the same explicit `unavailable` (no statement is built, nothing is
-// written). The future writer is an unbound domain-path writer; see the schema scope for its fence.
+// Read-only plus a schema status read. The typed write plan of a refusal: the shape is validated, a class other than `refused` is `not_recorded` (a temporary or unclassified answer is never a row), an installed family answers
+// `planned` with the ledger's own key (`route` and `sourceScope` are required, `supersedesKey` optional), and an uninstalled one the explicit `unavailable`. No statement is run and nothing is written; the writer is
+// `recordRefusal` in `identity-evidence-refusal.js`.
 export async function planRefusalWrite(env,input){
  const refusal=refusalOf(input);
- const status=await identityEvidenceStatus(env);
- return Object.freeze({kind:'refusal_write',state:'unavailable',reason:status==='absent'?'ledger_absent':'refusal_family_not_installed',proposition:refusal.proposition.key});
+ const base={kind:'refusal_write',proposition:refusal.proposition.key};
+ if(refusal.answerClass!=='refused')return Object.freeze({...base,state:'not_recorded',reason:'transient_answer',answerClass:refusal.answerClass});
+ const family=await refusalFamilyStatus(env);
+ if(family!=='ready')return Object.freeze({...base,state:'unavailable',reason:family});
+ const plan=await planRefusalRow({...input,proposition:refusal.proposition,answerClass:refusal.answerClass});
+ return Object.freeze({...base,state:'planned',rowKind:plan.kind,evidenceKey:plan.evidenceKey});
 }
 
 // Pure. A typed `proven_absent` value. It can be MODELLED and nothing else: a rule that is not in `PROVEN_ABSENT_RULES` is refused here, so no caller can build a usable one.
