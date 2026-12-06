@@ -245,6 +245,64 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(await code(uniqueWrite(legacy, TD, [IMDB])), 'film_person_precondition', 'legacy world keeps the unconditional veto');
 }
 
+// ---- 1d. the causal delta of the S3 contract over the REAL writers (review P1 #4) ----
+// The S3 manifest compares live Person revisions with the baseline plan's, so every shadow write that changes evidence or credits of a record must revise its CURRENT holder, and a record that joins another Person must revise the FORMER holder (the
+// legacy Person it was) too. No explicit `changedRecordIds` is passed: the seeds come from the manifest alone, and the closure reaches the other side of a key.
+{
+  const R = await import('../src/domain/canonical-person-reconciliation.js');
+  const readInput = file => {
+    const persons = sql(file, 'SELECT record_id FROM person_record ORDER BY record_id').map(row => ({id: row.record_id, original: null, aliases: [], localization: null}));
+    return {
+      persons,
+      externalIds: sql(file, 'SELECT record_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id ORDER BY record_id,scheme,value').map(row => ({recordId: row.record_id, scheme: row.scheme, value: row.value, trusted: row.trusted === 1, conflicting: row.conflicting === 1, obtained: row.obtained})),
+      credits: sql(file, 'SELECT DISTINCT film_id,record_id,role FROM film_person_credit_record ORDER BY film_id,record_id,role').map(row => ({filmId: row.film_id, personId: row.record_id, role: row.role})),
+      films: sql(file, 'SELECT id,canonical_identity FROM film ORDER BY id').map(row => ({id: row.id, verified: /^tmdb(_tv)?:[0-9]+$/.test(row.canonical_identity ?? '')})),
+      decisions: []
+    };
+  };
+  const membershipOf = file => Object.fromEntries(sql(file, 'SELECT record_id,person_id FROM person_record ORDER BY record_id').map(row => [row.record_id, row.person_id]));
+  const revisionsOf = file => Object.fromEntries([...new Set(Object.values(membershipOf(file)))].map(id => [id, rev(file, 'person', id)]));
+  const baselineOf = file => R.planReconciliation(readInput(file), {membership: membershipOf(file), revisions: revisionsOf(file)});
+  const deltaOf = (baseline, file) => R.planDelta(baseline, readInput(file), {membership: membershipOf(file), revisions: revisionsOf(file)});
+  const Q42 = {scheme: 'wikidata', value: 'Q42', trusted: true};
+  const P555 = 'person:tmdb_actor/555';
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA), Q42]});
+  await writePerson(file, P555, {externalIds: [nativeKey(P555)]});
+  await writePerson(file, LA, {externalIds: [nativeKey(LA)]});
+  // (1) evidence added to a record: its holder is revised, so the record is a seed and the closure reaches the other holder of the key
+  let baseline = await baselineOf(file);
+  await writePerson(file, P555, {externalIds: [nativeKey(P555), Q42]});
+  let delta = await deltaOf(baseline, file);
+  assert.ok(delta.seeds.includes(P555), 'a key added to a record makes it a seed through the manifest alone');
+  assert.ok(delta.closure.recordIds.includes(TA), 'the closure reaches the other holder of the key');
+  assert.ok(!delta.closure.recordIds.includes(LA), 'a record that shares nothing stays outside the closure');
+  // (2) a genuine retraction: the record is a seed and the OLD side of the retracted key is still in the closure
+  baseline = await baselineOf(file);
+  await writePerson(file, P555, {externalIds: [], removeExternalIds: [Q42]});
+  delta = await deltaOf(baseline, file);
+  assert.ok(delta.seeds.includes(P555), 'a retraction is visible as a changed holder revision');
+  assert.ok(delta.closure.recordIds.includes(TA), 'the old side of the retracted key is in the closure');
+  // (3) a credit write revises the credited holder: the credited record is a seed
+  baseline = await baselineOf(file);
+  await filmWrite(file, 'film:tmdb:41', {upsert: [{personId: LA, role: 'actor'}]});
+  delta = await deltaOf(baseline, file);
+  assert.ok(delta.seeds.includes(LA), 'a credit change makes the credited record a seed');
+  // (4) a record joins another holder (native sibling): the CURRENT holder and the FORMER holder (the legacy Person it was) are both revised, and the joined record is a seed
+  baseline = await baselineOf(file);
+  const before = {holder: rev(file, 'person', TA), former: rev(file, 'person', TD)};
+  await writePerson(file, TD, {externalIds: [nativeKey(TD)]});
+  assert.equal(one(file, `SELECT person_id FROM person_record WHERE record_id='${TD}'`), TA, 'the director record joins its native sibling');
+  assert.ok(rev(file, 'person', TA) > before.holder, 'the current holder is revised');
+  assert.ok(rev(file, 'person', TD) > before.former, 'the former holder (the legacy Person) is revised');
+  delta = await deltaOf(baseline, file);
+  assert.ok(delta.seeds.includes(TD) && delta.seeds.includes(TA), 'the new record and every record of the revised holder are seeds');
+  // (5) a write that changes nothing is not a change: seeds stay empty
+  baseline = await baselineOf(file);
+  delta = await deltaOf(baseline, file);
+  assert.deepEqual(delta.seeds, [], 'no write, no seed');
+}
+
 // ---- 2. legacy compatibility: without the migration the writer is byte-for-byte the legacy writer ----
 {
   const file = legacyWorld();
