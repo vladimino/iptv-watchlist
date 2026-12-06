@@ -316,7 +316,7 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  assert.equal(summary.enriched,3);assert.equal(summary.mutated,3);
  assert.equal(summary.refused,1,'the Event above the inline bound is refused whole, counted, and does not skip the rest');
  assert.equal(summary.failed,1,'a row that does not reproduce its digest is a counted fault, and the pass goes on');
- assert.equal(await code(Promise.resolve(Ref.enrichRecentRemovalRatingsD1({},{a1:4}))),'event_record_unavailable','a missing database is the explicit degraded error');
+ assert.ok(['event_record_unavailable','event_authority_legacy','event_authority_unavailable'].includes(await code(Promise.resolve(Ref.enrichRecentRemovalRatingsD1({},{a1:4})))),'a missing database is an explicit refusal');
  const rating=id=>sql(file,`SELECT source_ref,rating,rating_observed_at FROM event_ref WHERE event_id='${id}' AND role='removed' ORDER BY ord`);
  assert.deepEqual(rating('w-arch').map(item=>[item.source_ref,item.rating]),[['a1',4],['q7',3.5]],'the archive row is mutated in place');
  assert.deepEqual(rating('w-new').map(item=>[item.source_ref,item.rating]),[['a1',4],['b2',null],['c3',null]]);
@@ -410,12 +410,33 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  assert.equal(count(file,'event_record',"type='discovery'"),5,'four hours (one historical) and one start, nothing else');
 }
 
-// ---- AIR-796: while the Events authority is `r2` every writer of this module fails closed and writes nothing -----------------------------
+// ---- AIR-796: while the Events authority is not proven `d1`, every live adapter entry point refuses BEFORE reading or acknowledging ----------
 {
- const file=migrated();
- const env={DB:d1Standin(file)};
- const result=await Ref.publishDiscoveryEventD1(env,{id:'discovery-hour-abcdefabcdef-20261205T09',type:'discovery',kind:'report_failed',at:'2026-12-05T09:00:00.000Z'});
- assert.deepEqual([result.result,result.code],['failed','event_authority_legacy']);
- assert.equal(count(file,'event_record'),0);
+ const STAMP='2026-12-06T00:00:00.000Z';
+ const hourId='discovery-hour-abcdefabcdef-20261205T09';
+ const report={id:hourId,type:'discovery',kind:'report_failed',at:'2026-12-05T09:00:00.000Z'};
+ // Three non-authoritative worlds: the marker says `r2`, the marker table is absent (schema below 62), and the database cannot be read.
+ const worlds={
+  r2:()=>{const file=migrated();return {file,env:{DB:d1Standin(file)}};},
+  absent:()=>{const file=migrated(61);return {file,env:{DB:d1Standin(file)}};},
+  unreadable:()=>{const file=migrated();const real=d1Standin(file);return {file,env:{DB:{prepare:real.prepare.bind(real),batch:async()=>{throw new Error('D1_ERROR: unavailable');}}}};},
+ };
+ for(const [name,make] of Object.entries(worlds)){
+  const {file,env}=make();
+  // An archive Event whose removed reference is ALREADY rated and stamped: the no-op answer `issue: null` would authorise the queue acknowledgement.
+  if(name!=='absent')await archive(file,{id:'pre-1',type:'watchlist',occurredAt:'2025-11-01T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'s1',{rating:4,ratingObservedAt:STAMP})],sources:[]});
+  const before=name==='absent'?null:sql(file,"SELECT rev,rev_digest FROM event_record WHERE id='pre-1'")[0];
+  const settle=await code(Ref.settleRemovalRefD1(env,{eventKey:'events/pub/pre-1.json',filmId:'s1',rating:4,observedAt:STAMP}));
+  assert.ok(settle&&/^event_authority_|^event_record_/.test(settle),name+': an already settled reference is not acknowledged ('+settle+')');
+  const recent=await code(Ref.enrichRecentRemovalRatingsD1(env,{s1:4},STAMP));
+  assert.ok(recent&&/^event_authority_|^event_record_/.test(recent),name+': the recent window refuses ('+recent+')');
+  const discovery=await Ref.publishDiscoveryEventD1(env,report);
+  assert.equal(discovery.result,'failed',name+': Discovery writes nothing');
+  if(before)assert.deepEqual(sql(file,"SELECT rev,rev_digest FROM event_record WHERE id='pre-1'")[0],before,name+': no mutation');
+  assert.equal(count(file,'event_record',`id='${hourId}'`),0);
+ }
+ // The reference resolver stays a plain read for the pre-switch import and verification work (it needs no authority).
+ {const {file,env}=worlds.r2();await archive(file,{id:'pre-2',type:'watchlist',occurredAt:'2025-11-02T00:00:00.000Z',details:{total:1},refs:[removedFilm(0,'s2')],sources:[]});
+  assert.equal((await Ref.resolveEventRef(env,'events/pub/pre-2.json')).status,'resolved');}
 }
 console.log('event-reference-d1: ok');

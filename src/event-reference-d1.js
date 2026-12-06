@@ -27,7 +27,14 @@
 // NOT delivered here (named gate, not a silent omission): the D1 replacement of `linkLegacyRemovalRefs`. It attaches removal events to a
 // version-1 queue entry by the LETTERBOXD id of a removed film. `event_ref` has an index by the RESOLVED `film_id` (`event_ref_by_film`) but none
 // by `(role, source_ref)`, so the lookup would be an unindexed scan; adding an index is a schema change this card does not authorise. It is
-// needed only by those legacy entries and is decided with the import card (AIR-795), when the archive is in D1.
+// needed only by those legacy entries. Whether it is needed at all is an open pre-apply question (the legacy entries may be proven settled in the
+// manifest and quiescence plan, AIR-793 and AIR-794, or an inert index or link step is scoped separately) and an AIR-720 switch gate; it is not moved to AIR-795.
+//
+// AUTHORITY (AIR-796): the two LIVE mutation entry points (`settleRemovalRefD1`, `enrichRecentRemovalRatingsD1`) and the Discovery adapter prove the Events
+// authority `d1` through the shared `requireD1Route` BEFORE resolving, reading or acknowledging anything, so a no-op or already settled answer is never
+// given from a non-authoritative archive (`issue: null` lets the queue acknowledge a durable obligation). A refusal THROWS and writes nothing. The reference
+// resolver (`resolveEventRefs`) stays a plain read for the pre-switch import and verification work.
+import {requireD1Route} from './event-authority.js';
 import {PROBE_SQL,eventRecordSchemaVerdict,eventOccurredAt,legacyKeyOf,publishEvent,readEvent} from './event-record-store.js';
 
 export const REF_BATCH=25;
@@ -189,6 +196,7 @@ async function applyFills(env,id,wanted,stamp,explainedBy=null){
 export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=null,explainedBy=null}){
  const id=String(filmId??''),confirmed=confirmedHalfStar(rating);
  if(!LETTERBOXD_ID.test(id)||confirmed==null)throw fault('removal_ref_invalid');
+ await requireD1Route(env);
  const ref=await resolveEventRef(env,eventKey);
  if(ref.status==='pending')return {issue:'event_missing',outcome:null,id:ref.id};
  if(ref.status!=='resolved'||ref.type!=='watchlist')return {issue:'event_identity',outcome:null,id:ref.id??null};
@@ -208,6 +216,7 @@ export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=
 // one Event failing never skips the rest, and each failure is counted by kind. Nothing is retried here: a contended or refused Event is reported and the
 // next ratings step finds it still unrated.
 export async function enrichRecentRemovalRatingsD1(env,ratings,observedAt=null,{limit=RECENT_WINDOW}={}){
+ await requireD1Route(env);
  const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
  const confirmed=new Map();
  for(const [id,value] of Object.entries(source)){const rating=confirmedHalfStar(value);if(rating!=null&&LETTERBOXD_ID.test(id))confirmed.set(id,rating);}
@@ -268,6 +277,7 @@ export async function publishDiscoveryEventD1(env,event){
  try{
   // ADR 0239 decision 6: normal live Discovery admits no new provisional report and never progresses a notice (or nothing) to `provisional`. A
   // provisional input is only compatible with a STORED historical `provisional` (replay) or a later `final` (settled); the shared graph itself is unchanged.
+  await requireD1Route(env);
   if(input.phase==='provisional'){
    const stored=await readEvent(env,input.id);
    if(!stored||!['provisional','final'].includes(stored.row.phase))return {result:'failed',outcome:null,code:'discovery_provisional_not_admitted'};
