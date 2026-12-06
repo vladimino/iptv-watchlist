@@ -31,7 +31,8 @@ export const IDENTITY_MAX_ROUNDS=IDENTITY_MAX_REDIRECT_HOPS+5;
 // The final fence is one statement.
 export const IDENTITY_FENCE_STATEMENTS=1;
 // AIR-847 (ADR 0248 decision 3, ADR 0241 S2/S3): the opt-in pair-veto capture. The ledger rows of every (lid, TMDB movie) pair of the survivor are read in the SAME
-// statement and snapshot as the claims, at most IDENTITY_MAX_CLAIM_ROWS rows per request (one extra row proves an overflow, which is `identity_fanout`).
+// statement and snapshot as the claims. At most IDENTITY_MAX_LEDGER_ROWS (64) queried PAIRS and at most as many ledger ROWS per request: the pair cap is exact (the same number
+// at the capture and at ledgerCaptureGuard, so no accepted capture yields an unconsumable contract), and one extra returned row proves a row overflow, which is `identity_fanout`.
 export const IDENTITY_MAX_LEDGER_ROWS=IDENTITY_MAX_CLAIM_ROWS;
 
 // Typed input grammar (decision 2). A D1 scheme of film_external_id per typed external scheme; tmdb_movie and tmdb_tv never share a lookup.
@@ -129,14 +130,27 @@ async function readSnapshot(db,keys,{ledger=false}={}){
   const marker=typeof row.marker==='string'?JSON.parse(row.marker):row.marker;
   const claimRow=r=>({film:String(r[0]),scheme:String(r[1]),value:String(r[2]),trusted:Number(r[3])===1,conflicting:Number(r[4])===1});
   const decision=r=>({seq:Number(r[0]),film:String(r[1]),kind:String(r[2]),movie:String(r[3]),tv:String(r[4]),supersedes:r[5]==null?null:Number(r[5])});
-  const ledgerRow=r=>({seq:Number(r[0]),evidence_key:String(r[1]),polarity:String(r[2]),route:String(r[3]),method:String(r[4]),source_root:r[5]==null?null:String(r[5]),scope_evidence_key:r[6]==null?null:String(r[6]),supersedes_key:r[7]==null?null:String(r[7]),origin:String(r[8]),lid:String(r[9]),tmdb:String(r[10])});
+  // AIR-847: the ledger projection is validated, never defaulted. SQL always returns an array (`[]` for zero rows), so a missing, null or non-array column, a tuple of the wrong
+  // shape or one naming a pair that was not queried is a damaged answer (canonical_read_unavailable), never an empty ledger and therefore never a missing veto.
+  const HEX64=/^[0-9a-f]{64}$/,text=v=>typeof v==='string'&&v.length>0,hexOrNull=v=>v===null||(typeof v==='string'&&HEX64.test(v));
+  const ledgerRow=r=>{
+   if(!Array.isArray(r)||r.length!==11||!Number.isSafeInteger(r[0])||r[0]<1||typeof r[1]!=='string'||!HEX64.test(r[1])||!['asserts','restricts','refutes'].includes(r[2])
+    ||!text(r[3])||!text(r[4])||!(r[5]===null||text(r[5]))||!hexOrNull(r[6])||!hexOrNull(r[7])||!['live','reconstruction'].includes(r[8])||!text(r[9])||!text(r[10])
+    ||!keys.ledger.has(ledgerPairKey(r[9],r[10])))throw new ReadFailed();
+   return {seq:r[0],evidence_key:r[1],polarity:r[2],route:r[3],method:r[4],source_root:r[5],scope_evidence_key:r[6],supersedes_key:r[7],origin:r[8],lid:r[9],tmdb:r[10]};
+  };
+  const ledgerColumn=()=>{
+   const value=typeof row.ledger==='string'?JSON.parse(row.ledger):row.ledger;
+   if(!Array.isArray(value))throw new ReadFailed();
+   return value;
+  };
   const byText=(a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:JSON.stringify(a)>JSON.stringify(b)?1:0;
   const decisions=new Map();
   const ownedRows=parseColumn(row.owned),claimedRows=parseColumn(row.claimed),decisionRows=parseColumn(row.decisions_by_movie);
   for(const d of decisionRows.map(decision))decisions.set(d.seq,d);
   // One extra row in any capped column proves an overflow; the physical claim rows are counted once (a row read both by Film and by pair is one row).
   const physical=new Set([...ownedRows,...claimedRows].map(r=>JSON.stringify([String(r[0]),String(r[1]),String(r[2])])));
-  const ledgerRows=ledger?parseColumn(row.ledger).map(ledgerRow).sort((a,b)=>a.seq-b.seq):null;
+  const ledgerRows=ledger?ledgerColumn().map(ledgerRow).sort((a,b)=>a.seq-b.seq):null;
   const overflow=ownedRows.length>=ROW_LIMIT||claimedRows.length>=ROW_LIMIT||decisionRows.length>=ROW_LIMIT||physical.size>IDENTITY_MAX_CLAIM_ROWS||(ledgerRows!==null&&ledgerRows.length>IDENTITY_MAX_LEDGER_ROWS);
   return {
    marker:{rows:Number(marker?.rows),mode:marker?.mode??null,cutover:marker?.cutover??null,generation:marker?.generation==null?null:Number(marker.generation)},
@@ -285,7 +299,7 @@ function requestKeys(request){
 }
 const merge=(keys,need)=>{for(const k of ['films','pairs','movies','ledger'])for(const v of need[k])keys[k].add(v);};
 // The key set may not grow past the caps: an overflow is decided before the next round queries the excess keys.
-const keysOverflow=keys=>keys.films.size>IDENTITY_MAX_FILMS||keys.pairs.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.movies.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.ledger.size>IDENTITY_MAX_LEDGER_ROWS+1;
+const keysOverflow=keys=>keys.films.size>IDENTITY_MAX_FILMS||keys.pairs.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.movies.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.ledger.size>IDENTITY_MAX_LEDGER_ROWS;
 // The key lists a capture hands over. `ledger` appears only in pair-veto mode, so the shape without the option is unchanged.
 const keyLists=(keys,pairVeto)=>({films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies),...(pairVeto?{ledger:sorted(keys.ledger)}:{})});
 // readAuthority (film-person-authority.js) runs three statements: the table inventory, schema_contract and the marker/fence/baseline row.
@@ -400,16 +414,22 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
 function ledgerContract(snapshot,keys){
  return {pairs:sorted(keys.ledger).map(key=>{const [lid,tmdb]=JSON.parse(key);return {lid,tmdb,...ledgerFingerprint(snapshot,key)};})};
 }
-const LEDGER_PROPOSITION="e.relation='same_work' AND e.subject_kind='letterboxd_lid' AND e.object_kind='tmdb_movie' AND e.subject_value=? AND e.object_value=?";
-// The ledger half of the captured-read-set write guard (ADR 0248 decision 3): one boolean SQL expression, true while every captured pair still has exactly the captured
-// ledger row count and highest `seq`. It seeks film_identity_evidence_subject per pair, is bounded by the capture (at most IDENTITY_MAX_LEDGER_ROWS pairs) and writes
-// nothing. A write that composes it with the marker, claim, redirect, revision and retirement inputs of the same capture is false after a ledger-only change.
+const LEDGER_PROPOSITION="e.relation='same_work' AND e.subject_kind='letterboxd_lid' AND e.object_kind='tmdb_movie' AND e.subject_value=json_extract(j.value,'$[0]') AND e.object_value=json_extract(j.value,'$[1]')";
+// The ledger half of the captured-read-set write guard (ADR 0248 decision 3): one boolean SQL expression with ONE bind (a JSON array of [lid, tmdb, rows, maxSeq]), so it composes with
+// the marker, claim, redirect, revision, retirement and write bindings of E1b inside D1's 100-bind limit whatever the pair count (at most IDENTITY_MAX_LEDGER_ROWS, the same cap as the
+// capture). True while no captured pair has a different ledger row count or highest `seq`. Per pair it seeks film_identity_evidence_subject; the count probe stops at
+// IDENTITY_MAX_LEDGER_ROWS + 1 rows (a captured count is at most the cap), so a concurrent flood cannot turn the guard into an unbounded COUNT, and any append still differs. Reads only.
 export function ledgerCaptureGuard(ledger){
  const pairs=ledger?.pairs;
  if(!Array.isArray(pairs)||pairs.length>IDENTITY_MAX_LEDGER_ROWS)throw new Error('ledger_capture_invalid');
- const sql=pairs.map(()=>`(SELECT COUNT(*) FROM film_identity_evidence e WHERE ${LEDGER_PROPOSITION})=? AND (SELECT IFNULL(MAX(e.seq),0) FROM film_identity_evidence e WHERE ${LEDGER_PROPOSITION})=?`).join(' AND ')||'1=1';
- const params=pairs.flatMap(p=>[String(p.lid),String(p.tmdb),Number(p.rows),String(p.lid),String(p.tmdb),Number(p.maxSeq)]);
- return {sql:'('+sql+')',params};
+ const tuples=pairs.map(p=>{
+  if(!p||typeof p.lid!=='string'||!p.lid||typeof p.tmdb!=='string'||!p.tmdb||!Number.isSafeInteger(p.rows)||p.rows<0||p.rows>IDENTITY_MAX_LEDGER_ROWS||!Number.isSafeInteger(p.maxSeq)||p.maxSeq<0)throw new Error('ledger_capture_invalid');
+  return [p.lid,p.tmdb,p.rows,p.maxSeq];
+ });
+ const sql="NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE "
+  +"(SELECT COUNT(*) FROM (SELECT 1 FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+" LIMIT "+(IDENTITY_MAX_LEDGER_ROWS+1)+"))<>json_extract(j.value,'$[2]') "
+  +"OR (SELECT IFNULL(MAX(e.seq),0) FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+")<>json_extract(j.value,'$[3]'))";
+ return {sql:'('+sql+')',params:[JSON.stringify(tuples)]};
 }
 
 // The final identity fence (decision 4): the same statement over the same key set, after every section read. {ok:true} | {ok:false, reason}.

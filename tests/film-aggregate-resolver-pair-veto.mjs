@@ -143,9 +143,9 @@ const fileHash=file=>sha(fs.readFileSync(file));
  const first=await on(file,'AAA1');
  assert.equal(first.verdict,'found');
  const guard=ledgerCaptureGuard(first.fence.ledger);
- assert.equal(guard.params.length,6);assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\s/.test(guard.sql),'the guard only reads');
- const evaluateGuard=()=>{const p=[...guard.params];return Number(rows(file,'SELECT '+guard.sql.replace(/\?/g,()=>typeof p[0]==='number'?String(p.shift()):q(p.shift()))+' AS held')[0].held);};
- assert.equal(evaluateGuard(),1,'the guard holds while the captured ledger is current');
+ assert.equal(guard.params.length,1,'one bind whatever the pair count');assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\s/.test(guard.sql),'the guard only reads');
+ const evaluateGuard=async()=>Number((await d1Standin(file,{maxBinds:100}).prepare('SELECT CASE WHEN '+guard.sql+' THEN 1 ELSE 0 END AS held').bind(...guard.params).first()).held);
+ assert.equal(await evaluateGuard(),1,'the guard holds while the captured ledger is current');
  const before=rows(file,"SELECT (SELECT COUNT(*) FROM film_external_id) AS claims,(SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1') AS revision");
  pageAsserts(file,key('benign'));// a live page check changes no verdict: the Film is still found
  assert.deepEqual(rows(file,"SELECT (SELECT COUNT(*) FROM film_external_id) AS claims,(SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1') AS revision"),before,'claims, counts and revisions are unchanged');
@@ -153,7 +153,7 @@ const fileHash=file=>sha(fs.readFileSync(file));
  assert.equal(moved.verdict,'found');
  assert.notEqual(moved.token.readSet,first.token.readSet,'a ledger-only change moves the identity digest even when the verdict is the same');
  assert.deepEqual(moved.fence.ledger,{pairs:[{lid:'AAA1',tmdb:'1',rows:1,maxSeq:1}]});
- assert.equal(evaluateGuard(),0,'the SQL guard of the old capture is false after a ledger-only change');
+ assert.equal(await evaluateGuard(),0,'the SQL guard of the old capture is false after a ledger-only change');
  const budget=createStatementBudget();budget.reserve(1);
  assert.deepEqual(await fenceFilmIdentity(env(file),first,budget),{ok:false,reason:'identity_moved'});
  const fresh=createStatementBudget();fresh.reserve(1);
@@ -211,13 +211,57 @@ const fileHash=file=>sha(fs.readFileSync(file));
  assert.deepEqual(short(await on(file,'tmdb_77')),['absent',null,404]);
 }
 
-// 11. Caps fail closed as fan-out: more pairs than the cap, and more ledger rows than the cap.
+// 11. Caps fail closed as fan-out. The pair cap is exact (64) at the capture AND at the guard: a capture that resolves can always be guarded, within D1's 100 binds.
+const film2=(file,id,lids,movies)=>film(file,id,[...lids.map(l=>['letterboxd',l]),...movies.map(m=>['tmdb',m])]);
+const range=(prefix,count,base=0)=>Array.from({length:count},(_,i)=>prefix+(base+i));
 {
+ assert.equal(IDENTITY_MAX_LEDGER_ROWS,64);
  const file=database();
- const lids=Array.from({length:9},(_,i)=>['letterboxd','L'+i]),movies=Array.from({length:9},(_,i)=>['tmdb',String(100+i)]);
- film(file,'film:big',[...lids,...movies]);
- assert.ok(lids.length+movies.length<=IDENTITY_MAX_CLAIM_ROWS);
- assert.deepEqual(short(await on(file,'film:big')),['conflict','identity_fanout',409],'81 pairs pass the cap of '+(IDENTITY_MAX_LEDGER_ROWS+1));
+ film2(file,'film:p64',range('L',8),range('',8).map((_,i)=>String(100+i)));
+ const r=await on(file,'film:p64');
+ assert.deepEqual(short(r),['found',null,200],'64 pairs is the largest accepted capture');
+ assert.equal(r.fence.keys.ledger.length,64);assert.equal(r.fence.ledger.pairs.length,64);
+ const guard=ledgerCaptureGuard(r.fence.ledger);
+ assert.equal(guard.params.length,1);
+ const run=async(ledger)=>{const g=ledgerCaptureGuard(ledger);return Number((await d1Standin(file,{maxBinds:100}).prepare('SELECT CASE WHEN '+g.sql+' THEN 1 ELSE 0 END AS held').bind(...g.params).first()).held);};
+ assert.equal(await run(r.fence.ledger),1,'64 pairs guard through the 100-bind check');
+ // composed with other bindings of a write, the ledger portion still adds one bind only.
+ assert.ok(guard.params.length+60<=100);
+ pageRefutes(file,key('p64-late'),{lid:'L3',movie:'105'});
+ assert.equal(await run(r.fence.ledger),0,'a ledger-only append to ANY captured pair invalidates the 64-pair guard');
+ const budget=createStatementBudget();budget.reserve(1);
+ assert.deepEqual(await fenceFilmIdentity(env(file),r,budget),{ok:false,reason:'identity_moved'});
+}
+{ // 65 pairs (5 lids x 13 movies, 18 claims, zero evidence rows) is fan-out, never a found capture whose contract cannot be guarded
+ const file=database();
+ film2(file,'film:p65',range('L',5),range('',13).map((_,i)=>String(100+i)));
+ assert.deepEqual(short(await on(file,'film:p65')),['conflict','identity_fanout',409]);
+ const batch=await resolveFilmIdentityBatch(env(file),['film:p65'],{pairVeto:true});
+ assert.deepEqual(short(batch.results[0]),['conflict','identity_fanout',409]);
+ const big=database();
+ film2(big,'film:big',range('L',9),range('',9).map((_,i)=>String(100+i)));
+ assert.deepEqual(short(await on(big,'film:big')),['conflict','identity_fanout',409]);
+}
+{ // more than 16 valid pairs: 17..64 pairs resolve and their guard is one bind
+ for(const [lids,movies] of [[17,1],[3,6],[4,5]]){
+  const file=database();
+  film2(file,'film:v',range('L',lids),range('',movies).map((_,i)=>String(100+i)));
+  const r=await on(file,'film:v');
+  assert.equal(r.verdict,'found',lids+'x'+movies);
+  assert.equal(ledgerCaptureGuard(r.fence.ledger).params.length,1);
+ }
+}
+{ // batch split and parity: two Films of 40 pairs each overflow ONE shared capture (80 > 64), are split, and answer exactly as alone
+ const file=database();
+ film2(file,'film:b1',range('A',5),range('',8).map((_,i)=>String(200+i)));
+ film2(file,'film:b2',range('B',5),range('',8).map((_,i)=>String(300+i)));
+ pageRefutes(file,key('b2-veto'),{lid:'B1',movie:'301',filmId:'film:b2'});
+ const alone=[await on(file,'film:b1'),await on(file,'film:b2')];
+ const batch=await resolveFilmIdentityBatch(env(file),['film:b1','film:b2'],{pairVeto:true});
+ assert.deepEqual(batch.results.map(short),alone.map(short));
+ assert.deepEqual(batch.results.map(short),[['found',null,200],['conflict','identity_evidence_refuted',409]]);
+ assert.equal(batch.results[0].capture.digest,alone[0].token.readSet,'a split part keeps the digest of the same key set read alone');
+ assert.equal(batch.results[0].capture.ledger.pairs.length,40);
 }
 {
  const file=database();film(file);
@@ -225,6 +269,62 @@ const fileHash=file=>sha(fs.readFileSync(file));
  assert.deepEqual(short(await on(file,'AAA1')),['conflict','identity_fanout',409],'one extra ledger row proves an overflow');
  const batch=await resolveFilmIdentityBatch(env(file),['AAA1'],{pairVeto:true});
  assert.deepEqual(short(batch.results[0]),['conflict','identity_fanout',409]);
+ // The guard's count probe is bounded: a flood after the capture still differs and is never an unbounded COUNT.
+ const flood=database();film(flood);
+ const first=await on(flood,'AAA1');
+ for(let i=0;i<IDENTITY_MAX_LEDGER_ROWS+5;i++)restricts(flood,key('late-flood-'+i));
+ const g=ledgerCaptureGuard(first.fence.ledger);
+ assert.match(g.sql,new RegExp('LIMIT '+(IDENTITY_MAX_LEDGER_ROWS+1)+'\\)'));
+ assert.equal(Number((await d1Standin(flood,{maxBinds:100}).prepare('SELECT CASE WHEN '+g.sql+' THEN 1 ELSE 0 END AS held').bind(...g.params).first()).held),0);
+}
+
+// 11b. A damaged or absent ledger projection fails closed. The legitimate empty ledger is `[]`; null, a missing column, a non-array or a malformed tuple is never "no veto".
+{
+ const damage=expr=>({rewrite:sql=>sql.includes(' AS ledger')?sql.slice(0,sql.indexOf(',(SELECT json_group_array(json_array(seq,evidence_key'))+",(SELECT "+expr+" WHERE ?||?<>'x') AS ledger":sql});
+ const goodRow=(extra={})=>({seq:1,key:key('ok'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('r'),scope:null,sup:null,origin:'live',lid:'AAA1',tmdb:'1',...extra});
+ const tuple=o=>JSON.stringify([o.seq,o.key,o.polarity,o.route,o.method,o.root,o.scope,o.sup,o.origin,o.lid,o.tmdb]);
+ const shapes={
+  'null':'NULL','a JSON null':"'null'",'an object':"'{}'",'a string':"'\"x\"'",'a scalar':"'5'",
+  'a short tuple':`'[["x"]]'`,
+  'a non-array row':`'[5]'`,
+  'seq 0':`'[${tuple(goodRow({seq:0}))}]'`,
+  'a text seq':`'[${tuple(goodRow({seq:'1'}))}]'`,
+  'a short evidence key':`'[${tuple(goodRow({key:'abc'}))}]'`,
+  'an upper-case evidence key':`'[${tuple(goodRow({key:key('ok').toUpperCase()}))}]'`,
+  'an unknown polarity':`'[${tuple(goodRow({polarity:'maybe'}))}]'`,
+  'a null route':`'[${tuple(goodRow({route:null}))}]'`,
+  'an empty method':`'[${tuple(goodRow({method:''}))}]'`,
+  'an unknown origin':`'[${tuple(goodRow({origin:'guess'}))}]'`,
+  'a bad scope key':`'[${tuple(goodRow({scope:'zz'}))}]'`,
+  'a bad supersedes key':`'[${tuple(goodRow({sup:'zz'}))}]'`,
+  'a pair that was not queried':`'[${tuple(goodRow({lid:'ZZZ9'}))}]'`,
+  'a numeric pair':`'[${tuple(goodRow({tmdb:1}))}]'`,
+ };
+ const file=database();film(file);
+ pageRefutes(file,key('real-veto'));// a REAL active refutation: a damaged projection read as empty would let the Film through
+ assert.deepEqual(short(await on(file,'AAA1')),['conflict','identity_evidence_refuted',409],'the veto is real on the undamaged read');
+ const clean=database();film(clean);
+ const resolved=await on(clean,'AAA1');
+ assert.equal(resolved.verdict,'found');
+ for(const [label,expr] of Object.entries(shapes)){
+  const options=damage(expr);
+  const single=await resolveFilmIdentity({DB:d1Standin(file,options),R2:noR2},'AAA1',{pairVeto:true});
+  assert.deepEqual(short(single),['unavailable','canonical_read_unavailable',503],'single, '+label);
+  const batch=await resolveFilmIdentityBatch({DB:d1Standin(file,options),R2:noR2},['AAA1','tmdb_1'],{pairVeto:true});
+  assert.deepEqual(batch.results.map(short),[['unavailable','canonical_read_unavailable',503],['unavailable','canonical_read_unavailable',503]],'batch, '+label);
+  const budget=createStatementBudget();budget.reserve(1);
+  assert.deepEqual(await fenceFilmIdentity({DB:d1Standin(clean,options),R2:noR2},resolved,budget),{ok:false,reason:'canonical_read_unavailable'},'fence, '+label);
+ }
+ // A valid empty array is a valid empty ledger, and a well-formed row of a queried pair is read as data.
+ const empty=damage("'[]'");
+ const ok=await resolveFilmIdentity({DB:d1Standin(clean,empty),R2:noR2},'AAA1',{pairVeto:true});
+ assert.equal(ok.verdict,'found');
+ // (the row is returned only once its pair is part of the query, as the real statement does; the first round queries no pair)
+ const conditional={rewrite:sql=>sql.includes(' AS ledger')?sql.slice(0,sql.indexOf(',(SELECT json_group_array(json_array(seq,evidence_key'))+",(SELECT CASE WHEN ?<>'[]' THEN '["+tuple(goodRow())+"]' ELSE '[]' END WHERE ?<>0) AS ledger":sql};
+ const withRow=await resolveFilmIdentity({DB:d1Standin(clean,conditional),R2:noR2},'AAA1',{pairVeto:true});
+ assert.deepEqual(short(withRow),['unverified','identity_evidence_restricted',409]);
+ // The legacy default-off path does not read the column at all.
+ assert.equal((await resolveFilmIdentity({DB:d1Standin(file,damage('NULL')),R2:noR2},'AAA1')).verdict,'found');
 }
 
 // 12. Budgets: pair-veto mode adds at most one discovery round to the same request; the gate and the fence statements are the existing ones.
