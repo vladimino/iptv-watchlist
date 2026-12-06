@@ -1,5 +1,7 @@
 # D1 migrations
 
+**Delivery policy:** new numbered migrations from 0068 must follow the [global D1 schema delivery gate](../docs/process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). Keep blocked SQL outside the active chain; deliver compatible schema promptly, separately from activation, under the existing owner operation authorization. This registry records delivery history, not live schema state.
+
 | File | Schema version | Adds | Status |
 | --- | --- | --- | --- |
 | [0001_schema_v1.sql](0001_schema_v1.sql) | 1 | The frozen schema v1 ([ADR-0001](../docs/adr/0001-d1-schema-v1.md)) | Applied to production `iptv` on 2026-10-29 ([AIR-74](https://trello.com/c/5AdAmKPe)) |
