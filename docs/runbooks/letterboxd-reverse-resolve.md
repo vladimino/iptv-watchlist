@@ -18,7 +18,7 @@ If the transport cannot be authorized, escalate; do not bypass the gate with an 
 
 ## Behavior to expect once activated
 
-- One attempt reads first and sends at most one import. After a lost reply it reads the landing again and never replays the import. A caller that kept a record of a possibly sent import must pass it back; while its backoff is in force no import is sent.
+- One attempt reads first and sends at most one import. After a lost reply it reads the landing again and never replays the import. Watchlist priority and the shared cooldown are checked again immediately before every request. Every answer after a send carries the `priorImport` handoff; the caller must keep it in its own work state and pass it back, and while its backoff is in force no import is sent (an invalid record fails closed).
 - A 429, 403 or challenge writes the shared cooldown and stops the attempt; nothing is read or sent after it.
 - A non-verified answer leaves no Film, no claim and no absence proof. A policy refusal named by the transport is recorded as typed evidence under the attempt's own hold and is never permission to mint.
 

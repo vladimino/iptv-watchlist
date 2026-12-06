@@ -475,7 +475,7 @@ async function admitHeldFirst(env,input,state){
   },
  })});
  // the hold ends here whatever the answer; a release that readback did not confirm is never proceeded past, and the retained pair is handed back by the caller
- if(ran.status==='reserved'&&!releasedOk(ran.outcome)&&(outcome||state.acquired))return result('unknown',{reason:'release_uncertain'});
+ if(ran.status==='reserved'&&!releasedOk(ran.outcome)&&(outcome||state.acquired))return result('unknown',{reason:'release_uncertain',...(outcome?.detail!==undefined?{detail:outcome.detail}:{})});
  if(outcome)return outcome;
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
