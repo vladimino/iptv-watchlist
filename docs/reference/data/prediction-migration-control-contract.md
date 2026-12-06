@@ -30,7 +30,7 @@ Status: **contract and dormant consumer; nothing is applied, enabled or activate
 
 ## Limits stated plainly (not proven here)
 
-- **A writer that never moves its counter and carries no guard** is invisible to coverage. This is S2's acceptance criterion: every old writer path (main submit and run, retry settle, queue rebuild, profile, aux, recovery) as it exists at S2 time (the ADR 0193 deferred-start receipt writer was retired by AIR-835/P14 and is not an inventory entry; the audit enumerates the live writers, not a remembered list) is instrumented and an audit test enumerates them from source.
+- **A writer that never moves its counter and carries no guard** is invisible to coverage. This is S2's acceptance criterion: every old writer path (main submit and run, retry settle, queue rebuild, profile, aux, recovery) as it exists at S2 time (the audit enumerates the live writers at S2 time, not a remembered list; a retired writer is not an inventory entry) is instrumented and an audit test enumerates them from source.
 - The Film/Person marker is covered here only as a read-set row; its real transitions need the cutover prerequisites, so the test models a moved marker with a token that saw another generation.
 - The ledger acknowledgement, the final parity result and the identity scope counts are produced by P8 and P11 and consumed here.
 
