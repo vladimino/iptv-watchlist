@@ -11,7 +11,7 @@ import {inputDigest,scriptOf,PROMPT_VERSION,DEFAULT_MODEL} from '../src/person-e
 
 const AT='2026-12-05T10:00:00.000Z',LEASE='lease-1';
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout);};
-const base=migrated(62);let n=0;
+const base=migrated(63);let n=0;
 const world=(scope=true)=>{
  const file=base.replace(/\.sqlite$/,'-p'+(n++)+'.sqlite');fs.copyFileSync(base,file);
  exec(file,`UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;`);

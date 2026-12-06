@@ -480,7 +480,7 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
- "migration-0062-person-enrichment.mjs": {
+ "migration-0063-person-enrichment.mjs": {
   "suite": "core"
  },
  "migration-0058-canonical-person.mjs": {
@@ -496,6 +496,15 @@ export const FILES={
   "suite": "core"
  },
  "event-record-publisher.mjs": {
+  "suite": "core"
+ },
+ "event-authority.mjs": {
+  "suite": "core"
+ },
+ "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
