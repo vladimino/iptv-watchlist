@@ -480,6 +480,15 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-authority.mjs": {
+  "suite": "core"
+ },
+ "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "migration-0062-event-authority.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
