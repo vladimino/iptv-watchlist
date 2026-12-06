@@ -143,19 +143,20 @@ flowchart LR
     journal --> api["GET /api/events<br/>read-only"]
 ```
 
-## Catalog Enrichment user events (AIR-733)
+## Catalog Enrichment user events (AIR-733, AIR-737)
 
-The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Accepted and not deployed. Migration `0061` is the inert carrier for that target and is not applied. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. Choice R-T is selected. A missing note does not erase the owed final.
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. The target is [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) (product semantics: one final per busy episode, one warning and one error at the first observation, unknown stays unknown, the Monitor independent) with the physical shape and publication path of [ADR 0247](../adr/0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md), Accepted 2026-12-06 and not deployed: one `attempt_gen`, the existing tick row as the best-effort observation, one episode row sealed once, and direct publication through the shared D1 publisher (target D1, not R2). The earlier carriers of ADR 0233 (migration `0061`: lease interval columns, notes, immutable reports, stored cutoff, `emission`) are superseded; `0061` stays on hold as history. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. A missing observation stays an honest unknown and never erases the owed final.
 
 ```mermaid
 flowchart LR
-    lease["Free-lease acquire returns attempt_gen"] --> work["Canonical effects<br/>no reporting statement"]
-    work --> note["Best-effort note in finally"]
-    note --> incident["Warning id from the lower bound<br/>published while work continues"]
-    lease --> close["Close before wait<br/>cutoff stays if a later acquire wins"]
-    close --> final["Final id is the same lower bound<br/>upper bound is only an attribute"]
-    incident --> pub["Shared publication<br/>events/pub or legacy key"]
+    lease["Free-lease acquire<br/>returns attempt_gen"] --> work["Canonical effects<br/>no reporting statement"]
+    work --> tick["Best-effort tick batch in finally<br/>terminal tick and first warning or error"]
+    tick --> warn["Warning or error Event<br/>at the first observation"]
+    tick --> seal["Seal at confirmed idle or control stop<br/>one batch, frozen result"]
+    seal --> final["Final Event<br/>built from the episode row"]
+    warn --> pub["Shared D1 publisher<br/>Event insert and delivered mark in one batch"]
     final --> pub
+    pend["Reconcile delivers only owed rows<br/>indexed, oldest due first"] --> pub
     mon["Monitor recovery stays on the Monitor"]
 ```
 

@@ -1,0 +1,380 @@
+// AIR-833 (node P3 of ADR 0245, sections 5, 7, 14). The canonical model-input adapter of Predictions and the material basis.
+//
+// DORMANT: nothing in the Worker imports this module. The runner, the batch manifest and the queue builders still read the legacy film objects; P5 (planner), P6 (runner) and P10 (baseline) consume the
+// contract below. It reads D1 only, never R2, programme, admission payload, watchlist, ratings, EPG or a model, writes nothing, and calls no network. It never runs on a GET path.
+//
+// Identity and the retirement ledger come from the catalog identity seam (catalogFilmIdentityProofs: the predicates of catalogFilmIdentityBridge and catalogStartedFilm, in bulk), redirects from resolveRedirects, the
+// effective display title from displayTitles and Person names from displayPersonNames (src/canonical-read-model.js: owner evidence, reviewed and automatic precedence, owner_conflict). Nothing here re-implements that
+// policy. This module adds only the addressed facts those do not carry (synopsis, poster, per-field provenance rows), the paged credits and the material basis. It owns no metadata (AIR-769 / ADR 0244), assigns no basis
+// role (`generated_with` is written by the version that was generated, `observed_baseline` by P10) and persists nothing.
+//
+// Two guarantees, kept apart. (1) The MATERIAL basis (`stable`): the Film revision token (canonical_revision, bumped in the same atomic batch as every canonical Film write), the typed identity read-set (claims,
+// redirect, retirement ledger) and the authority marker are read at the start and again after the last read; any movement yields a typed `unknown` (`revision_moved`, `identity_moved`) with no basis, never eligible as
+// `generated_with` or `observed_baseline`. (2) The BATCH INPUT (`inputCoherent`, `modelInputDigest`): additionally the revisions of the credited Persons and the owner-review marker generation, because resolved names and the
+// title are display, not material. A stable material basis is therefore not by itself a coherent batch input; `assertBatchInput` is the guard for the second. Writers outside the canonical writers are not fenced.
+import {sha256Hex,valueDigest,normalizeValue} from './film-metadata-provenance.js';
+import {canonicalJson} from './catalog-enrichment-plan.js';
+import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
+import {CANONICAL_READ_CHUNK,displayPersonNames,displayTitles,resolveRedirects} from './canonical-read-model.js';
+import {catalogFilmIdentityProofs} from './canonical-catalog-reader.js';
+
+// ---- classification (ADR 0245 decision 7, verbatim; changing it needs an amendment) ------------------------------------------------------------------------------------------------------
+export const MATERIAL_FIELDS=Object.freeze(['genres','year','runtime','synopsis','directors','actors','originalTitle']);
+export const DISPLAY_ONLY_FIELDS=Object.freeze(['localizedTitle','poster','sourceUrls','searchAliases']);
+export const PRIORITY_ONLY_FIELDS=Object.freeze(['availability','shows','lanes','watchlistMembership','epgPublication']);
+export function classifyField(name){
+ if(MATERIAL_FIELDS.includes(name))return 'material'; // including an owner-tier change of any of them
+ if(DISPLAY_ONLY_FIELDS.includes(name))return 'display_only';
+ if(PRIORITY_ONLY_FIELDS.includes(name))return 'priority_only';
+ throw new Error('unclassified model input field: '+name); // a new field must be classified before it can reach the model input
+}
+
+// ---- the persisted basis: the versioned, lossless per-fact representation of the P1 persisted basis (P1 #1286, installed by migration 0064) ----------
+// Every material fact has a STATE (present | missing | unknown) and a value column that is NULL exactly when the state is not `present`, so NULL never stands for "equal". The four metadata facts carry the SHA-256 of the canonical
+// JSON of the STORED value (`valueDigest`, computed here, never in SQL) and its SOURCE: `field_row` when it is film_metadata_field.value_digest of a row that binds the stored value, `value` when no provenance row exists (the digest
+// is then computed from the stored value and asserts no authoritative provenance). The original title is stored raw. The credits are the signature of film_person_credit (role:person_id joined by '|' in (role, ordinal) order);
+// people_version is a diagnostic. `basis_version` is the contract version: a stored row of another version compares `unknown`, never equal.
+export const BASIS_VERSION=1;
+const SCALAR=Object.freeze(['year','runtime','synopsis','genres']);
+export const BASIS_FIELDS=Object.freeze([...SCALAR,'originalTitle','credits']);
+// the columns of P1 persisted basis that carry the basis (the rest of the row is ownership, role and timestamps, written by P2 and P10)
+export const BASIS_COLUMNS=Object.freeze(['basis_version',...SCALAR.flatMap(n=>[n+'_state',n+'_digest',n+'_digest_source']),'original_title_state','original_title','credits_state','credits_signature','credits_people_version']);
+
+// ---- field-by-field source mapping (ADR 0245 decision 5: "states per field which canonical source supplies it and what a missing field means") ---------------------------------------------
+// state of a field in a record:  present | missing (read, empty; NOT proof that the fact does not exist) | partial (credits only: some credited people have no usable name) | unknown (not readable, in conflict or contradicted)
+// proof of a basis field:        bound (a field row binds the stored value: digest source field_row) | unproven (a value is stored, no row binds it: digest source value) | missing | raw (original title, compared as text) | signature (credits) | unknown
+// `explicit_absent` (proven absence) is not produced: no canonical source records it today (gap G1), and the adapter never infers it from an empty value.
+export const FIELD_SOURCES=Object.freeze({
+ originalTitle:{shape:'original',material:true,source:'film.original_title',provenance:null,basis:'original_title_state and the raw text (original_title)',missing:'NULL or blank',coverage:'film row only; no provenance row or change time (gap G2)'},
+ year:{shape:'year',material:true,source:'film_metadata.year',provenance:'film_metadata_field(year)',basis:'year_state, year_digest (digest of the stored value) and year_digest_source (field_row when a row binds it, else value)',missing:'no film_metadata row or NULL',coverage:'bound when metadata provenance is enforced'},
+ runtime:{shape:'runtime',material:true,source:'film_metadata.runtime',provenance:'film_metadata_field(runtime)',basis:'runtime_state/_digest/_digest_source, as year',missing:'no film_metadata row or NULL',coverage:'as year'},
+ synopsis:{shape:'synopsis',material:true,source:'film_metadata.synopsis (addressed read)',provenance:'film_metadata_field(synopsis)',basis:'synopsis_state/_digest/_digest_source, as year',missing:'no film_metadata row, NULL or blank',coverage:'as year; the language of the synopsis is provenance, not basis'},
+ genres:{shape:'genres',material:true,source:'film_metadata.genres_json',provenance:'film_metadata_field(genres)',basis:'genres_state/_digest/_digest_source, as year',missing:'no film_metadata row or an empty array',coverage:'as year'},
+ directors:{shape:'directors',material:true,source:'film_person_credit (role director), paged by (role, ordinal); names are the resolved canonical Person name',provenance:null,basis:'credits_state and credits_signature over all credit rows (identity is person_id)',missing:'no director credit rows (identity) / no usable name (usable coverage)',coverage:'identity evidence and usable-name coverage are reported separately (gap G3: no credit change time)'},
+ actors:{shape:'actors',material:true,source:'film_person_credit (role actor)',provenance:null,basis:'credits_signature, as directors',missing:'as directors',coverage:'as directors'},
+ localizedTitle:{shape:'title',material:false,source:'effective localization of the canonical reader (owner evidence, reviewed, automatic), else the original title',provenance:null,basis:null,missing:'no usable localization and no original title; an owner conflict is `unknown` (title_conflict)',coverage:'presentation: never in the basis'},
+ poster:{shape:null,material:false,source:'film_metadata.poster (addressed read)',provenance:'film_metadata_field(poster)',basis:null,missing:'not part of the model input shape',coverage:'presentation: not in the shape, never in the basis'},
+ sourceUrls:{shape:'letterboxdUri,tmdbUri',material:false,source:'film_metadata.url (https://letterboxd.com/ only) and the typed TMDB external id of the canonical reader',provenance:'film_metadata_field(url)',basis:null,missing:'no URL / no trusted TMDB claim; a conflicting claim is `unknown` (external_id_conflict)',coverage:'navigation: never in the basis'},
+ searchAliases:{shape:null,material:false,source:'not read',provenance:null,basis:null,missing:'not part of the model input shape',coverage:'never read, never in the basis'},
+});
+// Known gaps recorded for the Enrichment owner (AIR-769) and the cutover (X2). None is closed by inventing a permanent projection here.
+export const KNOWN_GAPS=Object.freeze([
+ {id:'G1',text:'No canonical source records proven absence of a metadata field or of credits; an empty value is reported as `missing`, never as `explicit_absent`.'},
+ {id:'G2',text:'film.original_title has no film_metadata_field row: its basis is the raw text, and it has no recorded change time or tier.'},
+ {id:'G3',text:'Credits have no per-Film credit version or change time (film_metadata.people_version is a format stamp); the signature is computed from the credit rows of one canonical read.'},
+ {id:'G4',text:'film_metadata_field covers year, runtime, synopsis, poster, url and genres only and exists only when migration 0049 is applied; without a row binding the stored value the digest is computed from the stored value (source `value`) and asserts no authoritative provenance.'},
+ {id:'G5',text:'Display coherence. The material basis is fenced by the Film revision, the typed identity read-set and the marker. The display parts of a model input (resolved Person names and title) are fenced by the credited Persons\' revisions and the owner-review marker generation (`inputCoherent`); a writer outside the canonical writers is not fenced.'},
+]);
+
+export const FILM_CHUNK=50;               // films per canonical read: an engineering batch size inside CANONICAL_READ_MAX_IDS, never a limit
+const text=value=>typeof value==='string'&&value.trim()!==''?value:null;
+const uniq=list=>[...new Set(list)];
+
+// ---- pure builder -----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// snapshot: {filmId, view:{originalTitle}|null, metadata:{year,runtime,synopsis,poster,url,genres,peopleVersion}|null, fieldRows:{[field]:{valueDigest,tier,source,observedAt,updatedAt}}|null,
+//            credits:[{personId,role,ordinal,name,nameReason}]|null (null: not readable), title:{value,state,reason}, tmdb:{state:'present'|'missing'|'conflict',id}, unreadable:[names]}
+export function buildModelInput(snapshot){
+ const {filmId}=snapshot,unreadable=new Set(snapshot.unreadable||[]);
+ if(!snapshot.view)return {filmId,filmFound:false,state:'not_found',reason:'film_not_found',stable:true,modelMetadata:null,fields:{},coverage:null,basis:null,modelInputDigest:null};
+ const metadata=snapshot.metadata,rows=snapshot.fieldRows,fields={};
+ const scalar=name=>{
+  const raw=name==='synopsis'?metadata?.synopsis:metadata?.[name],row=rows?rows[name]:null,source=FIELD_SOURCES[name].source;
+  if(unreadable.has(name))return fields[name]={state:'unknown',proof:'unknown',value:null,digest:null,reason:'read_failed',source};
+  const stored=normalizeValue(name,raw);
+  if(row&&stored===null)return fields[name]={state:'unknown',proof:'unknown',value:null,digest:null,reason:'provenance_mismatch',source};
+  if(stored===null)return fields[name]={state:'missing',proof:'missing',value:null,digest:null,reason:metadata?'empty':'no_metadata_row',source};
+  const computed=valueDigest(stored);
+  if(row&&row.valueDigest!==computed)return fields[name]={state:'unknown',proof:'unknown',value:stored,digest:null,computedDigest:computed,reason:'provenance_mismatch',source,tier:row.tier??null};
+  // present: the digest is that of the stored value. A row that binds it is the source `field_row` (its value_digest, equal to the computed one); no row is the source `value` (computed here, no authoritative provenance claimed).
+  return fields[name]=row?{state:'present',proof:'bound',value:stored,digest:row.valueDigest,digestSource:'field_row',source,tier:row.tier??null,observedAt:row.observedAt??null,updatedAt:row.updatedAt??null}:{state:'present',proof:'unproven',value:stored,digest:computed,digestSource:'value',computedDigest:computed,source};
+ };
+ for(const name of SCALAR)scalar(name);
+ const original=text(snapshot.view.originalTitle);
+ fields.originalTitle=unreadable.has('originalTitle')?{state:'unknown',proof:'unknown',value:null,reason:'read_failed',source:FIELD_SOURCES.originalTitle.source}:original===null?{state:'missing',proof:'missing',value:null,reason:'empty',source:FIELD_SOURCES.originalTitle.source}:{state:'present',proof:'raw',value:snapshot.view.originalTitle,source:FIELD_SOURCES.originalTitle.source};
+
+ // credits: identity evidence (what the basis fingerprints) and usable-name coverage (what the model can be given) are two different facts
+ const credits=snapshot.credits,named={directors:[],actors:[]},unnamed={directors:0,actors:0},conflicts={directors:0,actors:0};
+ let signature=null;
+ const identity={directors:0,actors:0};
+ if(credits&&!unreadable.has('credits')){
+  const ordered=[...credits].sort((a,b)=>(a.role<b.role?-1:a.role>b.role?1:0)||a.ordinal-b.ordinal);
+  signature=ordered.length?ordered.map(c=>c.role+':'+c.personId).join('|'):null;
+  for(const c of [...credits].sort((a,b)=>a.ordinal-b.ordinal)){
+   const key=c.role==='director'?'directors':'actors';
+   identity[key]++;
+   const name=text(c.name);
+   if(name)named[key].push(name);else{unnamed[key]++;if(c.nameReason==='name_conflict')conflicts[key]++;}
+  }
+ }
+ const creditsField=(key)=>{
+  const source=FIELD_SOURCES[key].source;
+  if(!credits||unreadable.has('credits'))return fields[key]={state:'unknown',proof:'unknown',value:[],reason:'read_failed',source,identityCount:null,usable:null};
+  const usable={named:named[key].length,unnamed:unnamed[key],nameConflicts:conflicts[key]};
+  const state=identity[key]===0?'missing':'present';
+  return fields[key]={state,proof:identity[key]===0?'missing':'signature',value:named[key],reason:identity[key]===0?'no_credits':null,source,identityCount:identity[key],usable};
+ };
+ creditsField('directors');creditsField('actors');
+
+ const tmdbUri=snapshot.tmdb.state==='present'?'https://www.themoviedb.org/movie/'+snapshot.tmdb.id:null;
+ const url=text(metadata?.url),letterboxdUri=url&&url.startsWith('https://letterboxd.com/')?url:null;
+ const title=snapshot.title.state==='unknown'?null:(text(snapshot.title.value)??original);
+ const modelMetadata={
+  id:filmId,letterboxdUri,tmdbUri,title,original:original?snapshot.view.originalTitle:null,
+  year:fields.year.value??null,genres:fields.genres.value??[],synopsis:fields.synopsis.value??null,
+  directors:fields.directors.value,actors:fields.actors.value,runtime:fields.runtime.value??null,
+ };
+
+ // usable coverage of EVERY field of the shape (X2 reads this; it is not production coverage by itself): typed state and the reason
+ const usableOf=key=>{
+  const f=fields[key];
+  if(f.state==='unknown')return {state:'unknown',reason:f.reason};
+  if(f.identityCount===0)return {state:'missing',reason:'no_credits'};
+  if(f.usable.named===0)return {state:'missing',reason:f.usable.nameConflicts?'name_conflict':'no_usable_name'};
+  if(f.usable.unnamed>0)return {state:'partial',reason:f.usable.nameConflicts?'name_conflict':'some_names_unusable',named:f.usable.named,unnamed:f.usable.unnamed};
+  return {state:'present',reason:null};
+ };
+ const model={
+  id:{state:'present',reason:null},
+  title:snapshot.title.state==='unknown'?{state:'unknown',reason:snapshot.title.reason}:title?{state:'present',reason:snapshot.title.value?null:'original_fallback'}:{state:'missing',reason:'no_title'},
+  original:{state:fields.originalTitle.state,reason:fields.originalTitle.reason??null},
+  year:{state:fields.year.state,reason:fields.year.reason??null},genres:{state:fields.genres.state,reason:fields.genres.reason??null},
+  synopsis:{state:fields.synopsis.state,reason:fields.synopsis.reason??null},runtime:{state:fields.runtime.state,reason:fields.runtime.reason??null},
+  directors:usableOf('directors'),actors:usableOf('actors'),
+  letterboxdUri:letterboxdUri?{state:'present',reason:null}:{state:'missing',reason:url?'url_not_letterboxd':'no_url'},
+  tmdbUri:snapshot.tmdb.state==='present'?{state:'present',reason:null}:snapshot.tmdb.state==='conflict'?{state:'unknown',reason:'external_id_conflict'}:{state:'missing',reason:'no_tmdb_claim'},
+ };
+ const coverage={
+  material:{total:MATERIAL_FIELDS.length,present:MATERIAL_FIELDS.filter(n=>fields[n].state==='present').length,missing:MATERIAL_FIELDS.filter(n=>fields[n].state==='missing'),unknown:MATERIAL_FIELDS.filter(n=>fields[n].state==='unknown')},
+  identity:{directors:identity.directors,actors:identity.actors,peopleVersion:Number.isInteger(metadata?.peopleVersion)?metadata.peopleVersion:null},
+  model,
+  provenance:Object.fromEntries(SCALAR.map(n=>[n,fields[n].proof])),
+  gaps:KNOWN_GAPS.map(g=>g.id),
+ };
+ const creditsState=!credits||unreadable.has('credits')?'unknown':signature===null?'missing':'present';
+ const scalarColumns=Object.fromEntries(SCALAR.flatMap(n=>{const f=fields[n],has=f.state==='present';return [[n+'_state',f.state],[n+'_digest',has?f.digest:null],[n+'_digest_source',has?f.digestSource:null]];}));
+ const basis={
+  basis_version:BASIS_VERSION,...scalarColumns,
+  original_title_state:fields.originalTitle.state,original_title:fields.originalTitle.state==='present'?fields.originalTitle.value:null,
+  credits_state:creditsState,credits_signature:creditsState==='present'?signature:null,credits_people_version:Number.isInteger(metadata?.peopleVersion)?metadata.peopleVersion:null,
+ };
+ return {
+  filmId,filmFound:true,state:'ready',reason:null,stable:true,metadataRowPresent:!!metadata,modelMetadata,fields,coverage,basis,
+  // the batch-level input check (decision 7 level 1): everything the model is shown, display title included. It is NOT the committed-freshness key: that is the persisted basis.
+  modelInputDigest:sha256Hex(canonicalJson(modelMetadata)),
+ };
+}
+// The material part of the shape (what the model knows about the work, without presentation fields and without the id).
+export const materialShapeOf=m=>({original:m.original,year:m.year,genres:m.genres,synopsis:m.synopsis,directors:m.directors,actors:m.actors,runtime:m.runtime});
+
+// The columns P2 and P10 write: exactly the basis columns of P1 persisted basis (BASIS_COLUMNS), nothing derived. Only a stable, ready record has one.
+export function persistedBasisOf(record){
+ if(!record||record.state!=='ready'||record.stable!==true||!record.basis)return null;
+ return Object.fromEntries(BASIS_COLUMNS.map(column=>[column,record.basis[column]??null]));
+}
+// The stored side: the basis columns of a P1 persisted basis row (either role), or null for a legacy version that has none.
+export function basisFromRow(row){
+ return row?Object.fromEntries(BASIS_COLUMNS.map(column=>[column,row[column]??null])):null;
+}
+// A record may be recorded as `generated_with` or `observed_baseline` only if its material read was coherent. P2 and P10 call this before they write.
+export function assertCommittable(record){
+ if(!record||record.state!=='ready'||record.stable!==true||!record.basis)throw failed('prediction_model_input_not_committable');
+ return persistedBasisOf(record);
+}
+// The batch-level input check (`inputHash`, `filmInputHash`) is a different guarantee: it covers the display parts of the shape too (resolved Person names, the title), so it is usable only when those were coherent as well.
+export function assertBatchInput(record){
+ if(!record||record.state!=='ready'||record.inputCoherent!==true||!record.modelInputDigest)throw failed('prediction_model_input_not_coherent');
+ return record.modelInputDigest;
+}
+
+// ---- comparison (pure; the indexed comparison of decision 7) -------------------------------------------------------------------------------------------------------------------------------
+// stored: the basis columns of a P1 persisted basis row (any role; basisFromRow) or null (a legacy version without one). current: a record of buildModelInput / readModelInputs. Returns `same`, `changed` or `unknown`.
+// Per fact, from the two states: a stored or current `unknown` is unknown; present against missing (either way) is a change; missing against missing is the same; present against present compares the digests of the STORED value
+// (equal: same, different: changed), whatever the digest source: a value edited with no provenance row is detected, a value that lost its provenance row with the same value is the same. The original title compares as raw
+// text, the credits by signature. A proven change stands even where another fact is unknown; a row of another basis_version is unknown. The role of the stored basis does not change the comparison.
+export function compareBasis(stored,current){
+ const all=()=>[...BASIS_FIELDS];
+ if(!current||!current.basis||current.state!=='ready'||current.stable!==true)return {status:'unknown',changed:[],unknown:all(),reason:current&&current.state==='unknown'?current.reason:'current_unavailable'};
+ if(!stored||typeof stored!=='object')return {status:'unknown',changed:[],unknown:all(),reason:'no_recorded_basis'};
+ if(Number(stored.basis_version)!==BASIS_VERSION)return {status:'unknown',changed:[],unknown:all(),reason:'basis_version_differs'};
+ const changed=[],unknown=[],b=current.basis;
+ const fact=(name,state,value)=>{
+  const was=stored[state],now=b[state];
+  if(!['present','missing'].includes(was)||!['present','missing'].includes(now)){unknown.push(name);return;}
+  if(was!==now){changed.push(name);return;}
+  if(was==='present'){
+   if(stored[value]===null||stored[value]===undefined){unknown.push(name);return;}
+   if(stored[value]!==b[value])changed.push(name);
+  }
+ };
+ for(const name of SCALAR)fact(name,name+'_state',name+'_digest');
+ fact('originalTitle','original_title_state','original_title');
+ fact('credits','credits_state','credits_signature');
+ return {status:changed.length?'changed':unknown.length?'unknown':'same',changed,unknown,reason:null};
+}
+
+// ---- reader (bounded, addressed, by film.id; D1 only) -----------------------------------------------------------------------------------------------------------------------------------
+// Identity and the retirement ledger come from the catalog identity seam (catalogFilmIdentityProofs: the predicates of catalogFilmIdentityBridge and catalogStartedFilm, in bulk), redirects from resolveRedirects, the
+// display title from displayTitles and Person names from displayPersonNames: the same responsibilities the canonical reader serves, none re-implemented. The addressed statements below read only what those do not carry.
+const FILM_SQL='SELECT id,original_title FROM film WHERE id IN (SELECT value FROM json_each(?))';
+const META_SQL='SELECT film_id,year,runtime,genres_json,url,synopsis,poster,people_version FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
+const FIELD_SQL='SELECT film_id,field,tier,source,value_digest,observed_at,updated_at FROM film_metadata_field WHERE film_id IN (SELECT value FROM json_each(?))';
+const REVISION_SQL="SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?))";
+const PERSON_REVISION_SQL="SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN (SELECT value FROM json_each(?))";
+const OWNER_MARKER_SQL='SELECT mode,generation,writes FROM owner_review_authority WHERE id=1';
+// Credits are paged by (role, ordinal): the first page of every Film of the chunk in one statement, then keyset pages per Film while a page is full. No Film's cast is read in one statement and none is truncated.
+const FIRST_CREDITS_SQL='SELECT film_id,role,ordinal,person_id FROM (SELECT film_id,role,ordinal,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY role,ordinal) AS rn FROM film_person_credit WHERE film_id IN (SELECT value FROM json_each(?))) WHERE rn<=? ORDER BY film_id,role,ordinal';
+const NEXT_CREDITS_SQL='SELECT role,ordinal,person_id FROM film_person_credit WHERE film_id=? AND (role>? OR (role=? AND ordinal>?)) ORDER BY role,ordinal LIMIT ?';
+export const CREDIT_PAGE=200;
+export const READ_STATEMENTS=Object.freeze({film:FILM_SQL,metadata:META_SQL,fieldRows:FIELD_SQL,revision:REVISION_SQL,personRevision:PERSON_REVISION_SQL,ownerMarker:OWNER_MARKER_SQL,firstCredits:FIRST_CREDITS_SQL,nextCredits:NEXT_CREDITS_SQL});
+const noTable=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
+// Failures of the shared authority (the marker, the owner-evidence table) fail the whole call closed; every other failure of a read is isolated to the Film it belongs to.
+const GATE_ERRORS=new Set(['film_person_generation_moved','canonical_read_not_authoritative','film_person_held','film_person_unavailable','canonical_read_invalid','canonical_read_bounded','canonical_read_owner_unavailable']);
+const PERSON_ID=/^person:[a-z_]+\/.+/;
+
+const unknownRecord=(filmId,reason,error)=>({filmId,filmFound:true,state:'unknown',reason,stable:false,inputCoherent:false,modelMetadata:null,fields:{},coverage:null,basis:null,modelInputDigest:null,...(error?{error:error.code||String(error.message)}:{})});
+const refusedRecord=(filmId,reason,extra={})=>({filmId,filmFound:true,state:'refused',reason,stable:true,inputCoherent:false,modelMetadata:null,fields:{},coverage:null,basis:null,modelInputDigest:null,...extra});
+const revisionMap=rows=>new Map(rows.map(row=>[row.id,Number(row.revision)]));
+const batches=(list,size=CANONICAL_READ_CHUNK)=>{const out=[];for(let at=0;at<list.length;at+=size)out.push(list.slice(at,at+size));return out;};
+
+async function personRevisions(db,personIds){
+ const out=new Map();
+ for(const batch of batches(personIds))for(const [id,revision] of revisionMap(await many(db,PERSON_REVISION_SQL,[JSON.stringify(batch)])))out.set(id,revision);
+ return out;
+}
+async function ownerMarkerToken(db){
+ try{const row=(await many(db,OWNER_MARKER_SQL,[]))[0];return row?row.mode+':'+row.generation+':'+row.writes:'none';}catch(error){if(noTable(error))return 'none';throw error;}
+}
+// The credits of ONE Film, complete: first page from the chunk statement, then keyset pages while a page is full.
+async function creditsOf(db,id,first,page){
+ const rows=first.map(row=>({personId:row.person_id,role:row.role,ordinal:Number(row.ordinal)}));
+ while(rows.length&&rows.length%page===0){
+  const last=rows.at(-1),more=await many(db,NEXT_CREDITS_SQL,[id,last.role,last.role,last.ordinal,page]);
+  for(const row of more)rows.push({personId:row.person_id,role:row.role,ordinal:Number(row.ordinal)});
+  if(more.length<page)break;
+ }
+ return rows;
+}
+// Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
+async function namesOf(env,personIds){
+ const out=new Map(),wanted=personIds.filter(id=>PERSON_ID.test(id));
+ for(const batch of batches(wanted))for(const [id,name] of (await displayPersonNames(env,batch)).names)out.set(id,name);
+ return out;
+}
+async function titlesOf(env,ids){
+ const out=new Map();
+ if(!ids.length)return out;
+ try{for(const [id,title] of (await displayTitles(env,ids)).titles)out.set(id,title);return out;}
+ catch(error){if(GATE_ERRORS.has(error.code))throw error;}
+ // one Film's redirect ancestry (owner fan-in, an ambiguous chain) must not fail its neighbours: read the titles one Film at a time
+ for(const id of ids){
+  try{out.set(id,(await displayTitles(env,[id])).titles.get(id));}
+  catch(error){if(GATE_ERRORS.has(error.code))throw error;out.set(id,{unavailable:error.code||'title_unavailable'});}
+ }
+ return out;
+}
+
+async function readChunk(env,db,chunk,{creditPage}){
+ const gate=await readAuthority(env);
+ if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
+ const redirects=await resolveRedirects(env,chunk);
+ const direct=chunk.filter(id=>redirects.get(id).state==='direct');
+ // the opening witnesses come BEFORE the facts they fence: the revision token first (a writer that lands after it and before the Film row is read moves the closing token), then the typed identity read-set, then the owner-review marker
+ const revisionBefore=direct.length?revisionMap(await many(db,REVISION_SQL,[JSON.stringify(direct)])):new Map();
+ const films=direct.length?await many(db,FILM_SQL,[JSON.stringify(direct)]):[];
+ const filmBy=new Map(films.map(row=>[row.id,row])),existing=direct.filter(id=>filmBy.has(id));
+ const bind=JSON.stringify(existing);
+ const proofBefore=await catalogFilmIdentityProofs(env,existing);
+ const ready=existing.filter(id=>proofBefore.get(id).state==='ok'),readyBind=JSON.stringify(ready);
+ const ownerBefore=await ownerMarkerToken(db);
+ let provenanceSchema=true;
+ const meta=ready.length?await many(db,META_SQL,[readyBind]):[];
+ const fieldRows=ready.length?await many(db,FIELD_SQL,[readyBind]).catch(error=>{if(noTable(error)){provenanceSchema=false;return [];}throw error;}):[];
+ const firstCredits=ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
+ const titles=await titlesOf(env,ready);
+ const metaBy=new Map(meta.map(row=>[row.film_id,row])),fieldBy=new Map();
+ for(const row of fieldRows){if(!fieldBy.has(row.film_id))fieldBy.set(row.film_id,{});fieldBy.get(row.film_id)[row.field]={valueDigest:row.value_digest,tier:row.tier,source:row.source,observedAt:row.observed_at,updatedAt:row.updated_at};}
+ // per Film: the complete credits, the resolved names, and the revisions of the credited Persons (display witness)
+ const assembled=new Map(),failed1=new Map();
+ for(const id of ready){
+  try{
+   const credits=await creditsOf(db,id,firstCredits.get(id)||[],creditPage),people=uniq(credits.map(c=>c.personId));
+   // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
+   const witnessed=await personRevisions(db,people);
+   assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed});
+  }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
+ }
+ // the closing witnesses
+ const revisionAfter=existing.length?revisionMap(await many(db,REVISION_SQL,[bind])):new Map();
+ const proofAfter=await catalogFilmIdentityProofs(env,existing);
+ const ownerAfter=await ownerMarkerToken(db);
+ const end=await readAuthority(env);
+ if(end.state!=='open'||end.generation!==gate.generation)throw failed('film_person_generation_moved');
+ const out=new Map();
+ for(const id of chunk){
+  const redirect=redirects.get(id);
+  if(redirect.state==='cycle'||redirect.state==='too_deep'){out.set(id,refusedRecord(id,'redirect_'+redirect.state,{chain:redirect.chain}));continue;}
+  if(redirect.state==='redirected'){out.set(id,refusedRecord(id,'redirected',{to:redirect.id,chain:redirect.chain}));continue;}
+  if(!filmBy.has(id)){out.set(id,buildModelInput({filmId:id,view:null}));continue;}
+  const proof=proofBefore.get(id);
+  if(proof.state!=='ok'){out.set(id,refusedRecord(id,proof.state==='conflict'?'identity_conflict':proof.state,{detail:proof.reason}));continue;}
+  if(failed1.has(id)){out.set(id,unknownRecord(id,'read_failed',failed1.get(id)));continue;}
+  // material coherence: the Film revision, the typed identity read-set and the marker did not move between the first and the last read
+  const proofSame=JSON.stringify(proofBefore.get(id))===JSON.stringify(proofAfter.get(id));
+  if((revisionBefore.get(id)??0)!==(revisionAfter.get(id)??0)){out.set(id,unknownRecord(id,'revision_moved'));continue;}
+  if(!proofSame){out.set(id,unknownRecord(id,'identity_moved'));continue;}
+  const item=assembled.get(id),row=metaBy.get(id);
+  let genres=[];try{genres=JSON.parse(row?.genres_json||'[]');}catch{}
+  const title=titles.get(id);
+  const record=buildModelInput({
+   filmId:id,view:{originalTitle:filmBy.get(id).original_title??null},
+   metadata:row?{year:row.year??null,runtime:row.runtime??null,genres,url:row.url??null,synopsis:row.synopsis,poster:row.poster,peopleVersion:row.people_version}:null,
+   fieldRows:provenanceSchema?(fieldBy.get(id)||{}):null,
+   credits:item.credits.map(credit=>{const name=item.names.get(credit.personId);return {personId:credit.personId,role:credit.role,ordinal:credit.ordinal,name:name?.value??null,nameReason:name?.tier==='owner_conflict'?'name_conflict':null};}),
+   title:title?.unavailable?{value:null,state:'unknown',reason:title.unavailable}:title?.tier==='owner_conflict'?{value:null,state:'unknown',reason:'title_conflict'}:{value:title?.value??null,state:'ok'},
+   tmdb:proof.tmdb?{state:'present',id:proof.tmdb}:{state:'missing',id:null},
+   unreadable:[],
+  });
+  // display coherence: the credited Persons' revisions and the owner-review marker. The material basis does not depend on either; the batch input does (names and title).
+  const lateRevisions=await personRevisionsLater(db,item);
+  const displaySame=ownerBefore===ownerAfter&&lateRevisions;
+  record.revision=revisionBefore.get(id)??0;record.generation=gate.generation;
+  record.inputCoherent=displaySame;
+  if(!displaySame){record.modelInputDigest=null;record.inputReason='display_moved';}
+  out.set(id,record);
+ }
+ return out;
+}
+const group=rows=>{const out=new Map();for(const row of rows){if(!out.has(row.film_id))out.set(row.film_id,[]);out.get(row.film_id).push(row);}return out;};
+// true when no credited Person's revision moved since the Film's names were read (a Person name change goes through the canonical Person writers, which bump the Person revision)
+async function personRevisionsLater(db,item){
+ const now=await personRevisions(db,item.people);
+ for(const id of item.people)if((now.get(id)??0)!==(item.personRevisions.get(id)??0))return false;
+ return true;
+}
+
+// Returns a Map filmId -> record for every id asked. `env` is the Worker environment ({DB}) the canonical reader takes. A key that is not a film.id is refused whole (`prediction_model_input_invalid_id`: admission resolves
+// historical keys first). A failure of the shared authority (marker not open or moved, owner evidence unavailable) refuses the call with its typed code. A failure of a read that belongs to one Film is isolated to it: the
+// failing Film becomes `unknown` (`read_failed`, with its error code, an honest incomplete result) and its neighbours are served unchanged; a failing chunk statement is retried Film by Film. There is no cap on credits
+// and no truncation: a cast is read in pages. States: `ready` (stable: the material basis is coherent; inputCoherent: the batch input is too), `refused` (redirected, cycle, identity_conflict, retired), `unknown`
+// (revision_moved, identity_moved, read_failed), `not_found`.
+export async function readModelInputs(env,filmIds,options={}){
+ const creditPage=options.creditPage===undefined?CREDIT_PAGE:options.creditPage;
+ if(!Number.isInteger(creditPage)||creditPage<1||creditPage>1000)throw failed('prediction_model_input_invalid_option');
+ const ids=uniq((filmIds||[]).map(String));
+ for(const id of ids)if(!id.startsWith('film:'))throw failed('prediction_model_input_invalid_id');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const out=new Map();
+ for(const chunk of batches(ids,FILM_CHUNK)){
+  try{for(const [id,record] of await readChunk(env,db,chunk,{creditPage}))out.set(id,record);}
+  catch(error){
+   if(GATE_ERRORS.has(error.code))throw error;
+   if(chunk.length===1){out.set(chunk[0],unknownRecord(chunk[0],'read_failed',error));continue;}
+   for(const id of chunk){
+    try{for(const [key,record] of await readChunk(env,db,[id],{creditPage}))out.set(key,record);}
+    catch(single){if(GATE_ERRORS.has(single.code))throw single;out.set(id,unknownRecord(id,'read_failed',single));}
+   }
+  }
+ }
+ return out;
+}

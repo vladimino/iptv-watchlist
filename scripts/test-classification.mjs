@@ -471,6 +471,24 @@ export const FILES={
  "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "person-enrichment-ai.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-sources.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-store.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-producer.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-plan.mjs": {
+  "suite": "core"
+ },
+ "migration-0065-person-enrichment.mjs": {
+  "suite": "core"
+ },
  "migration-0058-canonical-person.mjs": {
   "suite": "core"
  },
@@ -495,7 +513,7 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
- "migration-0065-event-history-import.mjs": {
+ "migration-0066-event-history-import.mjs": {
   "suite": "core"
  },
  "event-history-import.mjs": {
@@ -1969,6 +1987,10 @@ export const FILES={
  "prediction-p0-harness.mjs": {
   "suite": "core",
   "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
+ },
+ "prediction-model-input.mjs": {
+  "suite": "core",
+  "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
  },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",

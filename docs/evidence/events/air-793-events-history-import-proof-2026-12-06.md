@@ -6,7 +6,7 @@
 
 | Question | Result | Test |
 | --- | --- | --- |
-| Is the manifest schema additive and inert, and does it refuse a wrong predecessor? | Yes: four empty STRICT tables, four indexes, eight triggers; every `0054`, `0057`, `0059` and `0062` object byte-identical; version 65 and never down; refuses anything but a complete 64 with the Event tables and the marker, and a second apply. The open-work and by-pass lookups are range reads (no scan, no temporary b-tree). | `tests/migration-0065-event-history-import.mjs` |
+| Is the manifest schema additive and inert, and does it refuse a wrong predecessor? | Yes: four empty STRICT tables, four indexes, eight triggers; every `0054`, `0057`, `0059` and `0062` object byte-identical; version 65 and never down; refuses anything but a complete 64 with the Event tables and the marker, and a second apply. The open-work and by-pass lookups are range reads (no scan, no temporary b-tree). | `tests/migration-0066-event-history-import.mjs` |
 | Does every legacy shape round-trip? | Yes, for `discovery` (hour, provisional, `report_failed`, other kinds), `epg`, `watchlist` (slot and EPG families), `ratings` (groups, empty group, null and dropped details), `started` / `unstarted` (object and string `film`), `enrichment`, `catalog_enrichment`, `canonical_producer`, `catalog_posters`: the Event reconstructed from the mapped body equals the stored object after three named normalizations. | `tests/event-history-import-mapper.mjs` |
 | Does anything go silently wrong? | No: an unknown film field, a reserved top-level field (`seq`, `rev`, `occurredAt`, `phase`, `refs`, `refsMore`, `origin`, `__proto__`), an `explainedBy` that is not a list, a tmdb the served text could not reproduce, a key outside the grammar, an id above 160, invalid UTF-8 or JSON, a body id or time that disagrees with the key, more than 1,000 references, details above 90,000 B, a field above 80,000 B are each an **exception with evidence** (field names, counts, digests; never a value). | same |
 | Complete, resumable passes; writes on both sides of the listing cursor | A pass resumes at the page after the last committed one; a write ahead of the cursor is listed by the same pass, a write behind it only by the next complete pass; a change behind the cursor is `changed`, a removed key is reported absent and never dropped; a lost page answer abandons the pass and the next pass is idempotent. | `tests/event-history-import.mjs` §1, §2, §8 |
@@ -35,7 +35,7 @@
 ## Reproduce
 
 ```bash
-node tests/migration-0065-event-history-import.mjs
+node tests/migration-0066-event-history-import.mjs
 node tests/event-history-import-mapper.mjs
 node tests/event-history-import.mjs
 node tests/event-history-import-transport.mjs
