@@ -318,17 +318,17 @@ export async function deferBlocked(env,{blocked,leaseId,generation,now}){
  return deferred;
 }
 // The earliest time a deferred item becomes runnable again, or null: the due time of a parked run.
-export async function earliestWake(env,{now,universal=false}){
+export async function earliestWake(env,{now,universal=false,strict=false}){
  // AIR-811: the SAME eligibility as the pick, with the retry reversed: a due row (part or anchor-check) that is not held, not locked, not blocked and not redirected and whose retry is in the future, and a runnable signal that
  // is waiting for its retry. Nothing that can never run is a wake time (a held, locked, disagreeing or `owner_blocked` row, a signal of a merged-away Film or of a disabled scope).
  const justified=justifiedFilms(universal),handle=database(env);
  const part=await one(handle,`SELECT MIN(s.retry_at) AS at FROM catalog_enrichment_state s WHERE ${justified} AND ${RUNNABLE_PART_WHERE} AND COALESCE(s.reason,'')<>'owner_blocked' AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES} AND s.retry_at>?`,[now]);
  const anchor=await one(handle,`SELECT MIN(s.retry_at) AS at FROM catalog_enrichment_state s WHERE ${justified} AND ${ANCHOR_WHERE} AND s.retry_at>?`,[now]);
  let signal=null;
- try{signal=(await runnableSignals(env,{now,limit:1,universal,backedOff:true}))[0]?.retryAt??null;}catch{signal=null;}
+ try{signal=(await runnableSignals(env,{now,limit:1,universal,backedOff:true}))[0]?.retryAt??null;}catch(error){if(strict)throw error;signal=null;}
  // an open catch-up that is waiting between passes is a due time too (the parked run wakes for it); an absent table or row is nothing.
  let pass=null;
- if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch{pass=null;}}
+ if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch(error){if(strict)throw error;pass=null;}}
  const times=[part?.at,anchor?.at,signal,pass?.at].filter(Boolean).sort();
  return times[0]??null;
 }
@@ -336,8 +336,8 @@ export async function earliestWake(env,{now,universal=false}){
 // RUNNABLE WORK for the wake, the reconcile cron and the park and retire re-checks: the SAME facts as the drain pick, in one function. A runnable signal (the universal predicate while the flag is on), a pending `present` of a
 // merged-away Film (moot work), a code-version repair wake, a due open catch-up page, a due Film (the universal predicate while on, the scoped one while off) or an addressed obligation of a known occurrence, or a stream that
 // stopped at its page budget (maybe runnable). An UNKNOWN capability (a partial schema, an unreadable control) is not runnable and never falls back to the scoped behaviour; the Monitor reports it. -> boolean
-export async function hasRunnableWork(env,{now,reader=undefined}){
- const state=await readUniversal(env);
+export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
+ state=state||await readUniversal(env);
  if(state.schema==='malformed'||state.schema==='unavailable')return false;
  const universal=state.enabled;
  if((await runnableSignals(env,{now,limit:1,universal})).length)return true;
@@ -358,8 +358,9 @@ export async function idleProof(env,{now,reader=undefined}){
  try{
   const state=await readUniversal(env);
   if(state.schema==='malformed'||state.schema==='unavailable')return 'unknown';
-  if(await hasRunnableWork(env,{now,reader}))return 'runnable';
-  if(await earliestWake(env,{now,universal:state.enabled}))return 'held';
+  if(await hasRunnableWork(env,{now,reader,state}))return 'runnable';
+  // STRICT: a failed future-retry read is unknown, never "nothing deferred" (the scheduling callers keep their best-effort reads)
+  if(await earliestWake(env,{now,universal:state.enabled,strict:true}))return 'held';
   return 'idle';
  }catch{return 'unknown';}
 }

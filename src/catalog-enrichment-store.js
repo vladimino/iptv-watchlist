@@ -106,10 +106,9 @@ export const activateControl=(env,input)=>changeControl(env,{...input,action:'ac
 
 // ---- lease (one `projection_run` row, a fresh random lease id per acquisition) ----
 // -> {acquired:true, leaseId, until} or {acquired:false}. The row is taken only when free or expired, by one conditional upsert, and read back to prove it is ours.
-// ADR 0247 decision 1: the SAME conditional statement that takes the lease advances `projection_run.attempt_gen`, so the generation exists exactly when the lease was taken. When the column is absent (migration 0068 not applied) the legacy statement runs
-// and no generation exists (`attemptGen: null`). A lost reply gives no generation: the caller reads none and reports a missing observation, never a guessed one.
-// SQLite words an unknown INSERT column as `table T has no column named C` and an unknown column elsewhere as `no such column: C`; both mean the schema has no generation.
-const NO_ATTEMPT_GEN=/(no such column|has no column named)[^]*attempt_gen|attempt_gen[^]*(no such column|has no column named)/i;
+// ADR 0247 decision 1: the SAME conditional statement that takes the lease advances `projection_run.attempt_gen`, so the generation exists exactly when the lease was taken. The statement is chosen BEFORE it is issued by a read-only
+// schema probe (a column check, not an attempted write), so a schema without the column runs the legacy statement and never produces an expected SQL failure that would be counted into the tick's failure telemetry; the legacy result
+// carries no generation (`attemptGen: null`). An unreadable probe fails the acquire (never a guess). A lost reply on the advancing statement gives no generation: the caller reads none and reports a missing observation.
 export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
  if(typeof leaseId!=='string'||leaseId.length<8||leaseId.length>100)throw failed('film_person_invalid');
  instant(now);
@@ -118,14 +117,15 @@ export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
  // The generation comes ONLY from this statement's own RETURNING row: a repeat with the same live lease id takes nothing (the WHERE is false), returns no row and so yields no generation.
  const advancing=["INSERT INTO projection_run (projection,lease_id,lease_until,started_at,attempt_gen) VALUES (?,?,?,?,1) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at,attempt_gen=COALESCE(projection_run.attempt_gen,0)+1 WHERE projection_run.lease_id IS NULL OR projection_run.lease_until<=? RETURNING attempt_gen",[LEASE_PROJECTION,leaseId,until,now,now]];
  let gen=null,ambiguous=null;
- try{
-  const handle=db(env);
-  const row0=await handle.prepare(advancing[0]).bind(...advancing[1]).first();
-  const value=row0?.attempt_gen;
-  gen=Number.isInteger(value)&&value>=1?value:null;
- }catch(error){
-  if(NO_ATTEMPT_GEN.test(String(error?.cause?.message||error?.message||error)))await batch(env,[legacy]);
-  else ambiguous=error; // the reply may be lost after a commit: the lease read-back below decides, and a lost reply is a missing generation, never a guess
+ const handle=db(env);
+ const hasGen=Number((await one(handle,"SELECT COUNT(*) AS n FROM pragma_table_info('projection_run') WHERE name='attempt_gen'",[]))?.n)>0;
+ if(!hasGen)await batch(env,[legacy]);
+ else{
+  try{
+   const row0=await handle.prepare(advancing[0]).bind(...advancing[1]).first();
+   const value=row0?.attempt_gen;
+   gen=Number.isInteger(value)&&value>=1?value:null;
+  }catch(error){ambiguous=error;} // the reply may be lost after a commit: the lease read-back below decides, and a lost reply is a missing generation, never a guess
  }
  let row;
  try{row=await one(db(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);}

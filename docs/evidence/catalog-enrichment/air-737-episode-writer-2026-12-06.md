@@ -15,6 +15,8 @@ Date: 6 Dec 2026 (UTC). Scope: [ADR 0247](../../adr/0247-catalog-enrichment-epis
 - A proven zero-work interval (`units`, `film_steps`, `errors`, `failed_statements` all 0) owes no final, in the owed query and in the episode owed index.
 - Transitions carry all counts null and the real observation (`failedStatements`/`errors`, generation) of the first positive tick, with `occurredAt` equal to that tick's `finished_at`.
 - Idle is PROVEN (`idleProof` in the drain): known capability, nothing runnable, nothing deferred to a future retry (`earliestWake`); runnable, held or unknown never seals. The generation is read before the recheck and bound to the seal CAS (`observedGen`), so a successor that took and released a lease in between is not folded in. A paused or inactive control closes as `stopped` with the successor kept (the published final says `stopped`); `openAdmission` computes `lower_gen = attempt_gen+1` in one statement.
+- A failed future-retry read (a persisted backed-off signal whose read fails, then recovers) is unknown and never seals: the capability is read once and shared, and `earliestWake` is strict only for the seal verdict.
+- Gate-off compatibility: `acquireLease` picks the statement by a read-only column probe, so a normal legacy acquire through the real drain adds no failed statement to the legacy tick (asserted through `W.run`).
 - One capability contract: the report, delivery, Monitor and episode functions use the same four-object probe (pinned equal by a test); `reportTick` refuses the terminal write on an invalid capability (a probe failing during the report, then recovering, never leaves a covered-generation tick published per tick).
 
 ## Limits

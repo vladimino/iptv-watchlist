@@ -300,6 +300,34 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
   await W.reconcile(broken,{clock:E_NOW});
   assert.deepEqual(closed(w.file),[[1,null,null]],'an unreadable capability seals nothing');
  }
+ // a persisted BACKED-OFF signal whose future-retry read fails is unknown, not idle: nothing is sealed while the read fails, nothing after recovery (the signal is still owed), and the final only after it is gone
+ {
+  const w=world({films:0});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
+  {const r=sqlite(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:901',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:901','tmdb','901',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:901','rated','${T}','k901');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:tmdb:901','film','*',0,'active','verified',0,'${T}','${T}');DELETE FROM enrichment_signal;INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,armed_at,attempts,retry_at) VALUES ('anchor_changed','film:tmdb:901','','',1,0,'pending','${T}',1,'2099-01-01T00:00:00.000Z');`);assert.equal(r.status,0,r.stderr);}
+  assert.equal(await W.hasRunnable(w.env,{now:E_NOW()}),false,'the backed-off signal is not runnable now');
+  let failRead=true;
+  const flaky={...w.env,DB:{...w.env.DB,prepare:text=>{if(failRead&&String(text).includes('s.retry_at IS NOT NULL AND s.retry_at>?'))throw new Error('retry read failed');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
+  await W.reconcile(flaky,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,null,null]],'a failed future-retry read is unknown: no premature seal');
+  failRead=false;
+  await W.reconcile(flaky,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,null,null]],'after recovery the backed-off signal is still owed: held, not idle');
+  sqlite(w.file,'DELETE FROM enrichment_signal;');
+  await W.reconcile(flaky,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,1,'quiescence'],[2,null,null]],'only when nothing is deferred is the episode sealed');
+ }
+ // gate-off compatibility: a NORMAL legacy acquire through the real drain issues no expected failing statement, so the legacy tick reports no artificial SQL failure
+ {
+  const w=world({films:0});
+  const legacyUp=upstream();
+  const out=await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(legacyUp));
+  assert.equal(out.stop,'idle');
+  const ticks=rows(w.file,'SELECT counts_json FROM catalog_enrichment_tick');
+  assert.equal(ticks.length>=1,true);
+  for(const t of ticks)assert.equal(JSON.parse(t.counts_json).failedStatements,0,'no artificial failed statement on the legacy schema');
+ }
  // the generation fence: a successor that takes and releases a lease after the generation was read is never folded into the verdict
  {
   const w=world({films:0});ep(w);
