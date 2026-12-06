@@ -71,14 +71,14 @@ export const operatorSha256=()=>sha256(fs.readFileSync(OPERATOR_PATH));
 export const stepOf=version=>MANIFEST.find(item=>item.version===version)||null;
 
 // The statements of one unchanged file, checked for their shape and position: guard first, version update last, nothing a schema-only file may not contain.
-export function stepStatements(item,bytes=fileBytes(item)){
+export function stepStatements(item,bytes=fileBytes(item),allowed=[]){
  if(!filePinned(item,bytes))throw new OperatorStop('file_not_pinned',3,{file:item.file});
  const statements=migrationStatements(bytes.toString('utf8'));
  const first=statements[0]||'',last=statements[statements.length-1]||'';
  const shaped=statements.length>=3
   &&/^INSERT INTO schema_contract \(id, version, note\)\s+SELECT [01], 0, 'refused'\s+WHERE NOT\b/i.test(first)
   &&new RegExp('^UPDATE schema_contract\\s+SET version = '+item.to+'\\b[\\s\\S]*\\bWHERE id = 1 AND version = '+item.from+'$','i').test(last)
-  &&statements.slice(1,-1).every(sql=>/^(CREATE|DROP|ALTER|INSERT)\b/i.test(sql))
+  &&statements.slice(1,-1).every(sql=>/^(CREATE|DROP|ALTER|INSERT)\b/i.test(sql)||allowed.some(pattern=>pattern.test(sql)))
   &&!statements.some(sql=>!/^CREATE TRIGGER\b/i.test(sql)&&/\b(COMMIT|ROLLBACK|ATTACH|DETACH|VACUUM|PRAGMA|SAVEPOINT|RELEASE|BEGIN)\b/i.test(sql.replace(/'(?:[^']|'')*'/g,"''")));
  if(!shaped)throw new OperatorStop('file_refused',3,{file:item.file});
  return statements;
@@ -361,6 +361,7 @@ async function write(binding,statements,ctx,before,item,{clock,root}){
 
 export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT}={}){
  if(params.window==='v56')return executeV56(command,{binding,ctx,params,clock,root});
+ if(params.window==='v58')return executeV58(command,{binding,ctx,params,clock,root});
  ctx.applied=ctx.applied||[];
  const done=ctx.applied;
  const startedMs=clock();
@@ -428,14 +429,16 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  const v56=parsed.window==='v56';
- if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:v56?{window:'v56'}:{}};}
+ if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
+ // The v58 window is status-only until its apply path exists (AIR-873 step 2): nothing may reach a write.
+ if(parsed.window==='v58')throw new OperatorStop('window_apply_not_enabled',2);
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
  const targets=v56?V56_TARGETS:TARGETS,base=v56?V56_BASE:BASE_VERSION,end=v56?V56_END:CHECKPOINT_B;
@@ -493,7 +496,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const details={...(stop.details||{})};delete details.applied;
@@ -746,6 +749,118 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
   observedMs=clock();
   current=await readV56(binding,{clock,root});
  }
+}
+
+// ---- AIR-873: one ordered window v58 -> v67 (checkpoints A..E). The 38..54 and v56 manifests above are not rewritten. ----
+// Step 1 (this section): the exact manifest of 0059..0067, its pinned reference and a strictly read-only `--status`. `--apply` of this window is refused (`window_apply_not_enabled`) until the per-file
+// guards and the apply path of the next step exist; merging this section authorizes nothing. 0068 and later belong to the schema delivery gate of docs/process/agent-workflow.md, never to this manifest.
+export const V58_BASE=58;
+export const V58_END=67;
+// Checkpoints (AIR-873): A 0059+0060 -> v60, B 0061+0062 -> v62, C 0063+0064 -> v64, D 0065+0066 -> v66, E 0067 -> v67. Every confirmed even version is a legal stop; the five checkpoints are not five required windows.
+export const V58_CHECKPOINTS={A:60,B:62,C:64,D:66,E:67};
+export const V58_TARGETS=Object.values(V58_CHECKPOINTS);
+export const V58_REFERENCE_FILE='scripts/d1-migration-window-v58-reference.json';
+export const V58_MANIFEST=[
+ step(59,'event_record','d77e6d7d61fd3dc6fd07a046ee68eea770405ef6','496ac17003aa8668cf3c54978f485b36f5fe0bb8291bbb099793184cd2757da9','AIR-794 / AIR-776'),
+ step(60,'film_search_index','bf54372e9f9bfc9182d0f0090b00828953e743c7','9e766e6e392a11ce685d9391453d96f9717e5a8337e19649b616ec8960a70d37','AIR-780'),
+ step(61,'typed_refusal_ledger','7e84dcef16ad4f43b22242df7054fe852cd7cb2d','4c791c0f86518a0887e2f058d185d814bcd2a9517816ffe420f812237f645b77','AIR-830'),
+ step(62,'event_authority','4ba9c8a2832e3c354bb57d4043dbc6c74bd9415f','863ba23964fe288f73ea8966c7e2d2d23f319c30ac8b8dc4f3409852fc2bbd2b','AIR-794 / AIR-796'),
+ step(63,'receipt_effect_measurement','42245dd717eb39a8746bbaa583c437a6ffefc130','ba767d3fedb1468a063fd929fa381194f5ebbe214c2650d442c79d7a26d9f544','AIR-726 / AIR-725'),
+ step(64,'film_predictions_relational','b66d2124735f7238f9f0883760f59b7ec14db9a8','13a57911be83460a8fe7ab4dd15672be4efa76094edcb58b6671d188b83782ad','AIR-832'),
+ step(65,'person_enrichment','05fe49b24a58b6ac62aa387cfa80dfe4dbb8563a','a9ac9330e2985abb4a7d4af65b1dd912e8798f48a8f205f2094ec9d221124308','AIR-761 / AIR-756'),
+ step(66,'catalog_enrichment_tick_pending_due','3fe26167de55046a53487d661b31af6db4655e2a','951432c46b2b89157fbd018eb3454b8e418649303e84092801998a3641e693c6','AIR-794 / AIR-737'),
+ step(67,'producer_progress_identity_ledger','bd92b7d112e6be3e42f6770ca097ef1e3e1a3abc','504c9e292c45d8f4ae7ceae4ac8052aa775a5656901f49e153ff2f203993f22d','AIR-772 stage 2'),
+];
+// The only statements of the v58 window that are not CREATE/DROP/ALTER/INSERT, each pinned to its exact text and file: the sqlite_sequence bookkeeping of the 0061 rebuild and the
+// intrinsic 0067 backfill (the only data change the AIR-873 GO covers). Anything else in any of the nine files is `file_refused`.
+export const V58_EXTRA_STATEMENTS={
+ 61:[/^DELETE FROM sqlite_sequence WHERE name = 'film_identity_evidence_v61'$/],
+ 67:[/^UPDATE canonical_producer_chain\s+SET identity_restarts = recovery_attempts,\s+revision = revision \+ 1\s+WHERE recovery_attempts > 0$/],
+};
+export const v58StepStatements=(item,bytes=fileBytes(item))=>stepStatements(item,bytes,V58_EXTRA_STATEMENTS[item.version]||[]);
+export const checkpointOf=version=>Object.entries(V58_CHECKPOINTS).find(([,to])=>version<=to)?.[0]||null;
+export const v58ManifestText=(root=ROOT)=>V58_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv58-reference '+v58ReferenceSha256(root)+'\n';
+export const v58ManifestSha256=(root=ROOT)=>sha256(v58ManifestText(root));
+export const v58ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V58_REFERENCE_FILE));
+export const v58ReferenceSha256=(root=ROOT)=>sha256(v58ReferenceBytes(root));
+const v58Cache=new Map();
+export function loadV58Reference(root=ROOT){
+ const bytes=v58ReferenceBytes(root),key=sha256(bytes);
+ if(v58Cache.has(key))return v58Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ // No accepted alternate is carried over from the older windows: a drift must be verified live and pinned here with its own decision first.
+ if(data.format!==1||data.window!=='v58'||data.baseVersion!==V58_BASE||data.endVersion!==V58_END||Object.keys(data.acceptedAlternates||{}).length)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V58_BASE,current);
+ for(let version=V58_BASE+1;version<=V58_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v58Cache.set(key,loaded);
+ return loaded;
+}
+// Same contract as chainReport/chainReportV56 over versions 58..67, with no alternate at all.
+export function chainReportV58(state,{root=ROOT}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[]};
+ if(version===null||version<V58_BASE||version>V58_END)return empty;
+ const {at,transient:transientNames}=loadV58Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V58_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V58_END;v++)if(at.get(v).has(name)&&!at.get(V58_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:[]};
+}
+// Counts only (never rows) of what each file must leave empty or unchanged; a table that does not exist yet is `{present:false}`, an unreadable one stops the read.
+const V58_EMPTY_TABLES=['event_record','event_ref','event_source','event_legacy_key','event_assert','film_search_term','film_search_sort','film_prediction_fingerprint','film_prediction_fingerprint_generation','film_prediction_version','film_prediction_basis','film_prediction_assessment','film_prediction_lineage','film_prediction_reconciliation','prediction_profile_record','prediction_profile_chunk','person_enrichment_state'];
+const V58_COUNTED_TABLES=['film_identity_evidence','canonical_write_receipt','canonical_revision','enrichment_signal','catalog_enrichment_scope','catalog_enrichment_tick','canonical_producer_chain','event_authority'];
+async function windowFactsV58(binding,state){
+ const tables=new Set(state.tables);
+ const counts={};
+ for(const name of [...V58_EMPTY_TABLES,...V58_COUNTED_TABLES]){
+  if(!tables.has(name)){counts[name]={present:false};continue;}
+  // COUNT only: several of these tables are WITHOUT ROWID, so no rowid is read
+  counts[name]={present:true,n:(await factOf(binding,'SELECT COUNT(*) AS n FROM '+name,'n')).n};
+ }
+ const facts={counts};
+ // 0067 baseline: terminal chains and chains that already carry attempts (the conservative backfill touches only the latter).
+ if(tables.has('canonical_producer_chain')){
+  facts.producerTerminal=(await factOf(binding,"SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state NOT IN ('pending','active')",'n')).n;
+  facts.producerWithAttempts=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE recovery_attempts > 0','n')).n;
+ }
+ return facts;
+}
+async function readV58(binding,opts){
+ const state=await readState(binding,opts);
+ state.windowFacts=await windowFactsV58(binding,state);
+ state.chain=chainReportV58(state,opts);
+ return state;
+}
+const v58View=state=>state?{...(({dormantBaseline,retired54,...rest})=>rest)(view(state)),window:'v58',baselineNote:'the 38-54 dormant baseline and the 0054 retirement facts do not apply to this window',facts:state.windowFacts}:null;
+async function executeV58(command,{binding,ctx,params,clock,root}){
+ ctx.window='v58';
+ if(command!=='status')throw new OperatorStop('window_apply_not_enabled',3);
+ const current=await readV58(binding,{clock,root});
+ const digest=v58ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V58_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V58_END).sort();
+ return {operation:'status',window:'v58',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v58ReferenceSha256(root),filesPinned:pins,
+  files:V58_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:checkpointOf(item.version),scope:item.scope})),
+  checkpoints:V58_CHECKPOINTS,treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v58View(current),
+  applyEnabled:false,
+  unobservable:['Workflow instances','Scheduled Tasks','EPG orchestration documents','deployed Worker version and which compatible code it carries','D1 account/UUID are checked by the transport, the deployed commit by the owner-approved preflight']};
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
