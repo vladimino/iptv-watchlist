@@ -195,30 +195,58 @@ export async function readHandoffSummary(source){
 // AIR-811 (ADR 0244 decisions 5 and 6, owner choice O-2a): the Films of KNOWN unsettled occurrences, read through the SAME schema probe and summary as the Discovery re-arm. Three outcomes, never conflated:
 //   {ok:true, present:false}        proven complete absence of the acknowledgement objects: inert, no occurrence exists;
 //   {ok:false, reason}              a partial (malformed) schema, an unreadable catalogue or a failed read: UNKNOWN, never absence and never success;
-//   {ok:true, present:true, films}  the pending acknowledgements (index `watchlist_discovery_ack_due`, oldest due first, at most `limit`) resolved to their Films through the trusted Letterboxd claim and the redirect
-//                                   survivor. `complete` is false when the limit truncated the list (a Film beyond it is unknown, not absent); `unresolved` counts occurrences whose identity is not yet resolved.
-// Capture `off` does not hide a recorded pending acknowledgement: it only stops new occurrences, so it is never an absence signal.
-export async function readUnsettledOccurrences(source,{limit=50}={}){
+//   {ok:true, present:true, films}  a PAGE of the pending acknowledgements (index `watchlist_discovery_ack_due`, oldest due first, keyset `after`, at most `limit`), each resolved to its surviving Film.
+// A Film is listed only when its identity is PROVEN: exactly one trusted, non-conflicting Letterboxd claim names it, and its redirect chain (bounded, cycle-free) ends at a Film that exists. An occurrence whose identity is not
+// resolved, is ambiguous, whose redirect chain cannot be followed or whose survivor is missing counts as `unresolved`: that is UNKNOWN, so `complete` is false and a Film not listed is unknown, never absent. `complete` is also
+// false when more pages remain (`next` is the keyset cursor of the next page) and when the acknowledgement materialization is behind (a handoff effect not yet done, or the Watchlist ahead of the watermark): an occurrence may
+// exist that no acknowledgement row records yet. Capture `off` does not hide a recorded pending acknowledgement: it only stops new occurrences, so it is never an absence signal.
+const REDIRECT_HOPS=5;
+export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
  const summary=await readHandoffSummary(source);
  if(!summary.ok)return {ok:false,reason:summary.reason};
  if(!summary.present)return {ok:true,present:false,films:[],complete:true,unresolved:0};
  const db=database(source),cap=Math.max(1,Math.min(100,Number(limit)||50));
  try{
-  const pending=await many(db,"SELECT a.lid AS lid, a.due_at AS due FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due WHERE a.state='pending' ORDER BY a.due_at LIMIT ?",[cap+1]);
-  const rows=pending.slice(0,cap);
+  const cursor=after&&typeof after==='object'?[String(after.due??''),String(after.snapshotId??''),String(after.kind??''),String(after.lid??'')]:['','','',''];
+  const pending=await many(db,"SELECT a.lid AS lid, a.due_at AS due, a.snapshot_id AS snapshot_id, a.kind AS kind FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due WHERE a.state='pending' AND (a.due_at,a.snapshot_id,a.kind,a.lid)>(?,?,?,?) ORDER BY a.due_at,a.snapshot_id,a.kind,a.lid LIMIT ?",[...cursor,cap+1]);
+  const rows=pending.slice(0,cap),more=pending.length>cap;
   const lids=[...new Set(rows.map(row=>row.lid))];
-  const films=new Map();
+  const claims=new Map();
   if(lids.length){
-   for(const row of await many(db,"SELECT e.value AS lid, COALESCE((SELECT r.to_film_id FROM film_redirect r WHERE r.from_id=e.film_id),e.film_id) AS film_id FROM film_external_id e WHERE e.scheme='letterboxd' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?))",[JSON.stringify(lids)]))films.set(row.lid,row.film_id);
+   for(const row of await many(db,"SELECT e.value AS lid, e.film_id AS film_id FROM film_external_id e WHERE e.scheme='letterboxd' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?))",[JSON.stringify(lids)])){
+    if(!claims.has(row.lid))claims.set(row.lid,new Set());
+    claims.get(row.lid).add(row.film_id);
+   }
   }
+  // the survivor of every claimed Film: follow `film_redirect` hop by hop (bounded, cycle-free) and prove the survivor exists
+  const survivors=new Map();
+  let frontier=[...new Set([...claims.values()].flatMap(set=>[...set]))];
+  const origin=new Map(frontier.map(id=>[id,id]));
+  for(let hop=0;hop<=REDIRECT_HOPS&&frontier.length;hop++){
+   const redirects=new Map((await many(db,"SELECT from_id, to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[JSON.stringify(frontier)])).map(row=>[row.from_id,row.to_film_id]));
+   const next=[];
+   for(const id of frontier){
+    const target=redirects.get(id);
+    if(!target){survivors.set(origin.get(id),id);continue;}
+    if(hop===REDIRECT_HOPS||origin.get(id)===target)continue; // too long or a cycle: unresolved
+    origin.set(target,origin.get(id));next.push(target);
+   }
+   frontier=next;
+  }
+  const existing=new Set();
+  const ends=[...new Set(survivors.values())];
+  if(ends.length)for(const row of await many(db,"SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))",[JSON.stringify(ends)]))existing.add(row.id);
   const out=[],seen=new Set();let unresolved=0;
   for(const row of rows){
-   const filmId=films.get(row.lid);
-   if(!filmId){unresolved++;continue;}
+   const claimed=claims.get(row.lid);
+   const filmId=claimed&&claimed.size===1?survivors.get([...claimed][0]):null;
+   if(!filmId||!existing.has(filmId)){unresolved++;continue;}
    if(seen.has(filmId))continue;
    seen.add(filmId);out.push({filmId,dueAt:row.due});
   }
-  return {ok:true,present:true,films:out,complete:pending.length<=cap,unresolved,capture:summary.capture};
+  const last=rows[rows.length-1];
+  const materialized=!summary.pendingHandoff&&!summary.sourceAhead;
+  return {ok:true,present:true,films:out,complete:!after&&!more&&unresolved===0&&materialized,unresolved,materialized,capture:summary.capture,next:more&&last?{due:last.due,snapshotId:last.snapshot_id,kind:last.kind,lid:last.lid}:null};
  }catch{return {ok:false,reason:'unavailable'};}
 }
 

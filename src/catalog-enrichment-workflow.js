@@ -8,8 +8,8 @@
 //     and a send that throws (the instance is not running) is read as "no live owner" and creates one. A lost kick is recovered by the reconcile.
 //   - A `waitForEvent` that times out THROWS and would fail the instance, so it is wrapped and the timeout is the due-time wake.
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
-import {drain,dueFilms,BUDGET,repairPending,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
-import {readControl,runnableSignals,deliverTicks} from './catalog-enrichment-store.js';
+import {drain,hasRunnableWork,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
+import {readControl,deliverTicks} from './catalog-enrichment-store.js';
 
 export const RUN_PROJECTION='catalog_enrichment_run';
 // The safety-net cron expression. `wrangler.jsonc` declares exactly this string (AIR-607, a reviewed, versioned configuration change delivered BEFORE the activation); the Worker dispatches it first and it is inert while the control is not active.
@@ -61,13 +61,11 @@ async function sendKick(env,id,now){
  catch{return false;} // the instance is not running: no live owner
 }
 
-// Is there RUNNABLE work now? A runnable signal, or a Film that is due. Held, unresolved, backed-off and deferred items are not runnable, so they can neither keep a run spinning nor cancel a park.
-export async function hasRunnable(env,{now}){
- if((await runnableSignals(env,{now,limit:1})).length)return true;
- if(await repairPending(env))return true; // a new code version has deferred items waiting for their wake
- const due=await dueFilms(env,{now});
- // a stream that stopped at its page budget without finding anything may still hide runnable work: that is "maybe runnable", and the run it starts laps the range
- return due.live.length+due.background.length>0||due.incomplete;
+// Is there RUNNABLE work now? ONE definition shared with the drain pick (`hasRunnableWork`): a runnable signal, a merged-away `present` row, a due catch-up page, a due Film (the universal predicate while the flag is on), an addressed
+// obligation or a code-version repair wake. Held, unresolved, backed-off and deferred items are not runnable, so they can neither keep a run spinning nor cancel a park. A stream that stopped at its page budget is "maybe runnable":
+// the run it starts laps the range. `reader` overrides the registered occurrence reader (offline tests only).
+export async function hasRunnable(env,{now,reader}){
+ return hasRunnableWork(env,{now,reader});
 }
 
 export const OWNER_GRACE_MS=120000;

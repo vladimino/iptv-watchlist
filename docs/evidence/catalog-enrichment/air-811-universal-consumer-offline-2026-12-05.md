@@ -9,13 +9,13 @@ Scope: ADR 0244 node D5a (decisions 4 to 9 for the code side). The run proves be
 | Area | Result |
 | --- | --- |
 | Staged objects | the `present` trigger fires; existing emitters still fire on the rebuilt inbox; inbox rows survive; unknown kind refused; flag default 0 and CHECK; catch-up CHECK (a NULL residual cannot close) and transition triggers |
-| Capability | `absent`, off, on, paused, unavailable |
+| Capability | `absent`, `present`, `malformed` (partial) and `unavailable` are distinct; unknown never selects legacy |
 | Consumer | LID-only Film without `tmdb` claim or member consumed with no membership row; flag off, paused, lost lease and cleared flag at commit apply nothing; moot rule for redirects |
 | Priority | all nine three-valued combinations; unknown stays `live`; stored cohort is not an input |
 | Selection | one predicate for pick, wake and Monitor; addressed selection behind a larger backlog; every negative case |
-| ADR 0232 reader | absent, malformed, unavailable, present with capture off, truncation |
+| ADR 0232 reader | absent, malformed, unavailable, present with capture off, keyset paging, redirect chain, cycle and missing survivor unresolved, `complete` only when whole |
 | Drain | end to end with no scope or member; flag off idle; addressed first then work-conserving; rollback and recovery |
-| Catch-up | keyset pages, seed, un-hold, reopen of a missing part, close, residual restart, witness, live tail, guards, bounded statements |
+| Catch-up | keyset pages, seed, un-hold, reopen, residual of marked / missing-part / held rows, restart after the pause, close only after the processor created the parts, witness, live tail, guards, bounded statements |
 | Usable core | rules U1 to U8 |
 
 ## Defect found by the proof
@@ -24,4 +24,4 @@ The first staged catch-up CHECK allowed `closed_at` with a NULL `last_residual` 
 
 ## Limits
 
-Real D1 behaviour (batch atomicity, binding change counts) is assumed from the stand-in; `seedAhead` reports a count only when the binding does. Production activation, the staged apply, the flag and the first pass remain owner-gated and are not claimed.
+Not yet covered by dedicated cases: some negative combinations listed in the owner review (for example marker-only interruption by the producer and every mixed-part addressed case); the shared predicates are exercised through the drain, workflow and Monitor suites. Real D1 behaviour (batch atomicity, binding change counts) is assumed from the stand-in; `seedAhead` reports a count only when the binding does. Production activation, the staged apply, the flag and the first pass remain owner-gated and are not claimed.

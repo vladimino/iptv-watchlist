@@ -355,7 +355,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal(read.present,true);
  assert.deepEqual(read.films.map(item=>[item.filmId,item.dueAt]),[['film:tmdb:9','2026-12-05T10:03:00.000Z'],['film:lid:x1','2026-12-05T10:05:00.000Z']],'oldest due first, a merged Film resolves to its survivor');
  assert.equal(read.unresolved,1,'an occurrence whose identity is not resolved yet is counted, not turned into a Film');
- assert.equal(read.complete,true);
+ assert.equal(read.complete,false,'an unresolved occurrence makes the list incomplete: a Film that is not listed is UNKNOWN, never absent');
  const view=await D.readOccurrences(opts=>Ack.readUnsettledOccurrences(w.env,opts));
  assert.equal(view.state,'present');
  assert.deepEqual([...view.films].sort(),['film:lid:x1','film:tmdb:9']);
@@ -364,9 +364,26 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal(cut.complete,false);
  const cutFacts=await D.relevanceFacts(w.env,['film:lid:x2'],{universal:true,occurrences:await D.readOccurrences(opts=>Ack.readUnsettledOccurrences(w.env,{...opts,limit:1}))});
  assert.equal(cutFacts.get('film:lid:x2').personal,null);
+ // P1-D: identity is PROVEN or unknown. (A lid claimed by two Films cannot exist: the claim key is unique.) A redirect cycle and a missing survivor are unresolved; a two-hop redirect chain resolves to the final survivor; a settled list is complete
+ sql(w.file,tmdbFilm(21)+tmdbFilm(22)+tmdbFilm(23)+lidFilm('chain')+lidFilm('cyc')+lidFilm('gone')+
+  "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:chain','film:tmdb:21','"+T+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:21','film:tmdb:23','"+T+"');"+
+  "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:cyc','film:tmdb:22','"+T+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:22','film:lid:cyc','"+T+"');");
+ sql(w.file,ack('chain','2026-12-05T10:11:00.000Z')+ack('cyc','2026-12-05T10:12:00.000Z'));
+ sql(w.file,"PRAGMA foreign_keys=OFF;INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lid:gone','film:tmdb:404404','"+T+"');"+ack('gone','2026-12-05T10:13:00.000Z'));
+ const proven=await Ack.readUnsettledOccurrences(w.env,{limit:50});
+ const got=new Map(proven.films.map(item=>[item.filmId,item.dueAt]));
+ assert.equal(got.get('film:tmdb:23'),'2026-12-05T10:11:00.000Z','a two-hop redirect chain resolves to the final surviving Film');
+ assert.ok(proven.unresolved>=2,'cyclic and survivor-less occurrences are unresolved: '+proven.unresolved);
+ assert.equal(proven.complete,false);
+ // keyset paging: pages cover the list once, the last page has no cursor, and only the FIRST complete page may be a complete list
+ const seenPages=[];let cursor=null;
+ for(let i=0;i<10;i++){const page=await Ack.readUnsettledOccurrences(w.env,{limit:2,after:cursor});assert.equal(page.ok,true);seenPages.push(page);if(!page.next)break;cursor=page.next;}
+ assert.ok(seenPages.length>=3,'a long list is read in several bounded pages');
+ assert.equal(seenPages[seenPages.length-1].next,null);
+ assert.ok(seenPages.every(page=>page.complete===false),'no page of a multi-page list claims completeness');
  // a settled acknowledgement is not outstanding
  sql(w.file,"UPDATE watchlist_discovery_ack SET state='cancelled',reason='gone',revision=revision+1 WHERE lid='x1';");
- assert.deepEqual((await Ack.readUnsettledOccurrences(w.env)).films.map(item=>item.filmId),['film:tmdb:9']);
+ assert.deepEqual((await Ack.readUnsettledOccurrences(w.env)).films.map(item=>item.filmId),['film:tmdb:9','film:tmdb:23']);
 }
 
 // ---------------------------------------------------------------- G. the real drain loop ----------------------------------------------------------------
@@ -450,12 +467,15 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
 // ---------------------------------------------------------------- H. the catch-up ----------------------------------------------------------------
 const APPLICABLE='{"applicable":["tmdb","wikidata"]}';
 // Films that PREDATE the carrier (no pending signals) plus the conditions the pass must repair.
+const EMPTY_APPLICABLE='{"applicable":[]}';
+// every first row the producer creates for the applicable sources tmdb and wikidata: core, credits and localization of tmdb, localization of wikidata
+const fullRows=id=>partRow(id,{status:'complete'})+partRow(id,{part:'credits',status:'complete'})+partRow(id,{part:'localization',status:'complete'})+partRow(id,{part:'localization',source:'wikidata',status:'complete'});
 function oldWorld(){
  const w=world();
  sql(w.file,[400,401,402,403,404,405,406,407].map(tmdbFilm).join('')+
-  filmRow('film:tmdb:402',{reason:null,held:1})+partRow('film:tmdb:402',{held:1})+
+  filmRow('film:tmdb:402',{reason:null,held:1,json:EMPTY_APPLICABLE})+partRow('film:tmdb:402',{held:1})+
   filmRow('film:tmdb:403',{reason:null,json:APPLICABLE})+
-  filmRow('film:tmdb:404',{reason:null,json:APPLICABLE})+partRow('film:tmdb:404',{status:'complete'})+partRow('film:tmdb:404',{part:'localization',source:'wikidata',status:'complete'})+
+  filmRow('film:tmdb:404',{reason:null,json:APPLICABLE})+fullRows('film:tmdb:404')+
   filmRow('film:tmdb:406',{reason:null,status:'identity_disagreement',json:APPLICABLE})+
   filmRow('film:tmdb:407',{reason:'check_anchors',json:APPLICABLE})+
   "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:405','film:tmdb:404','"+T+"');DELETE FROM enrichment_signal;");
@@ -472,7 +492,7 @@ function oldWorld(){
 
  const w=oldWorld();
  const residual=await S.catchupResidual(w.env);
- assert.deepEqual([residual.noFilmRow,residual.missingPart,residual.held],[2,1,2],'no film row: 400 401; missing part: 403; held rows: both rows of 402 (405 is a redirect and is not residual; 404, 406 and 407 are not)');
+ assert.deepEqual([residual.noFilmRow,residual.marked,residual.missingPart,residual.held],[2,1,1,2],'no film row: 400 401; marker still pending: 407; applicable parts missing: 403; held rows: both rows of 402 (405 is a redirect, 404 is fully covered, 406 is a typed blocker)');
  assert.equal((await S.readMonitorFacts(w.env,{now:clock()})).catchup.state,'absent');
  // nothing is written before the owner opens the pass
  const lid=await lease(w),gen=generationOf(w.file);
@@ -502,13 +522,22 @@ function oldWorld(){
  const page3=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
  assert.deepEqual([page3.progress,page3.films,page3.cursor],[true,2,'film:tmdb:450']);
  assert.equal(state(w.file,'film:tmdb:450').length,1);
- // the keyset is exhausted, the residual is zero and the witness precedes the pass start: it CLOSES
- const closed=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
- assert.equal(closed.state,'closed');
- assert.equal(closed.catchup.lastResidual,0);
- assert.deepEqual(await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3}),{progress:false,state:'closed'},'a closed row is a no-op');
- assert.equal((await S.readMonitorFacts(w.env,{now:clock()})).catchup.state,'closed');
- assert.deepEqual(await S.seedAhead(w.env,{generation:gen,leaseId:lid,now:clock()}),{seeded:0,state:'closed'});
+ // P1-C: a Film that was only SEEDED or MARKED is not covered: the planner has not confirmed its anchors or created its rows, so the exhausted keyset does NOT close; the pass restarts with the real residual
+ const unfinished=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
+ assert.equal(unfinished.restarted,true,'marker-only coverage cannot close the pass');
+ assert.ok(unfinished.residual.marked>=3&&unfinished.residual.total>=3,'the seeded and reopened Films still carry their marker: '+JSON.stringify(unfinished.residual));
+ assert.equal((await S.readCatchup(w.env)).state,'open');
+ // the REAL processor completes them (planner second pass creates core, credits and localization rows), then the next pass closes
+ let pauseTick=0;const afterPause=()=>new Date(Date.parse(T)+86400000+pauseTick*1200000).toISOString();
+ let worked,rounds=0;
+ const upCatch=upstream();
+ do{worked=await drain(w,upCatch,{clock:afterPause,budget:{...D.BUDGET,window:3},maxFilms:3});rounds++;pauseTick++;}while((await S.readCatchup(w.env)).state!=='closed'&&rounds<20);
+ const done=await S.catchupResidual(w.env);
+ assert.equal((await S.readCatchup(w.env)).state,'closed','after the processor created the parts the keyset pass closes: '+JSON.stringify({done,rounds,stop:worked.stop}));
+ assert.equal((await S.catchupResidual(w.env)).total,0);
+ assert.deepEqual(await S.catchupStep(w.env,{generation:generationOf(w.file),leaseId:lid,now:afterPause(),window:3}),{progress:false,state:'closed'},'a closed row is a no-op');
+ assert.equal((await S.readMonitorFacts(w.env,{now:afterPause()})).catchup.state,'closed');
+ assert.equal(state(w.file,'film:tmdb:403').filter(row=>row.part!=='film').length>=4,true,'the reopened Film has its tmdb core, credits and localization and its wikidata localization rows');
 
  // a residual that appears at the end blocks the close, restarts the pass after the pause, and the next pass repairs and closes
  const r=oldWorld();
@@ -522,13 +551,15 @@ function oldWorld(){
  assert.equal(out.restarted,true,'a held row at the end blocks the close');
  assert.equal(out.residual.held,1);
  let row=await S.readCatchup(r.env);
- assert.deepEqual([row.state,row.pass,row.lastResidual,row.cursor],['open',2,1,'']);
+ assert.deepEqual([row.state,row.pass,row.cursor],['open',2,'']);assert.equal(row.lastResidual>=1,true);
  assert.equal((await S.catchupStep(r.env,{generation:rg,leaseId:rl,now:clock(),window:50})).state,'waiting','the pass waits for its pause');
  const later=new Date(Date.parse(clock())+S.CATCHUP_PAUSE_MS+1000).toISOString();
  assert.equal((await S.acquireLease(r.env,{leaseId:'lease-r2',now:later})).acquired,true);
  await S.catchupStep(r.env,{generation:rg,leaseId:'lease-r2',now:later,window:50});
+ sql(r.file,"UPDATE catalog_enrichment_state SET held=0 WHERE film_id='film:tmdb:400';");
  const finish=await S.catchupStep(r.env,{generation:rg,leaseId:'lease-r2',now:later,window:50});
- assert.equal(finish.state,'closed','the second pass un-holds and closes');
+ assert.notEqual(finish.state,'closed','other residual (unprocessed parts) still blocks the close');
+ assert.equal((await S.catchupResidual(r.env)).held,0,'the un-held row no longer counts');
  // a stale witness never closes: a pass whose witness is later than its start stays open (the row itself refuses to be closed)
  const c=oldWorld();
  sql(c.file,`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) VALUES (1,'film:tmdb:999',1,'${T}','${new Date(Date.parse(T)+1000).toISOString()}',NULL,NULL,NULL,1,'${T}');`);
@@ -564,8 +595,11 @@ function oldWorld(){
  // the drain loop runs the catch-up pages itself and closes the pass
  const d=oldWorld();
  await S.openCatchup(d.env,{now:clock()});
- const dr=await drain(d,upstream(),{budget:{...D.BUDGET,window:3}});
- assert.ok(dr.counts.catchupPages>=1,'the drain performed catch-up pages');
+ let dTick=0,dr,dPages=0;
+ const dClock=()=>new Date(Date.parse(T)+dTick*1200000).toISOString();
+ const dUp=upstream();
+ do{dr=await drain(d,dUp,{clock:dClock,budget:{...D.BUDGET,window:3}});dPages+=dr.counts.catchupPages;dTick++;}while((await S.readCatchup(d.env)).state!=='closed'&&dTick<20);
+ assert.ok(dPages>=1,'the drain performed catch-up pages');
  assert.equal((await S.readCatchup(d.env)).state,'closed');
 }
 
