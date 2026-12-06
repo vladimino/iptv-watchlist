@@ -17,7 +17,7 @@ const verbOf = text => text.toUpperCase().replace(/\s+/g, ' ').replace(/^INSERT 
 
 const P = {S32: 'S3.2 fenced canonical writers (mutateFilm, writeFilmFacts, projection write, localization source writer)', S33: 'S3.3 both merge writers (mergeFilms, retireFilm)', S34: 'S3.4 legacy repository writers (canonical-repository)', S35: 'S3.5 admission writers (film-admission; ADR 0241 parallel)', S36: 'S3.6 owner apply, revoke and conflict (owner-review-d1)'};
 const pending = slice => ({disposition: 'pending', slice});
-// covered: the site's writer builds the index unit in its own fenced batch (AIR-808 S3.2b: mutateFilm and writeFilmFacts through the fenced unit planner); `test` names the test that proves the per-path fence.
+// covered: the site's writer builds the index unit in its own fenced batch (AIR-808 S3.2b: mutateFilm and writeFilmFacts; S3.2c: recordLocalizationSources and the projection write, through the fenced unit planner); `test` names the test that proves the per-path fence.
 const coveredBy = test => ({disposition: 'covered', test});
 const exempt = reason => ({disposition: 'exempt', reason});
 const SCRIPT = exempt('offline tooling: builds scratch or local databases for tests, benchmarks and local development; never a production runtime writer');
@@ -77,12 +77,26 @@ const INVENTORY = [
 ];
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [
-  ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, pending(P.S32)],
+  ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, coveredBy('tests/film-search-index-localization-writers.mjs')],
   ['src/canonical-repository.js', 'aliasTable', 'INSERT INTO', 1, pending(P.S34 + ': the Film or Person alias copy of a merge')],
   ['src/canonical-repository.js', 'table', 'INSERT INTO', 1, pending(P.S34 + ': the Film or Person localization dimension upsert')],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_CONTRACT_TABLE', 'INSERT INTO', 1, exempt('writes the offline import fence control table, a constant that is not a Film, alias, dimension or owner table')],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_SESSION_TABLE', 'INSERT INTO', 1, exempt('writes the offline import session control table, a constant that is not a Film, alias, dimension or owner table')],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_SESSION_TABLE', 'DELETE FROM', 1, exempt('deletes the offline import session control row, a constant that is not a Film, alias, dimension or owner table')],
+];
+
+// Indirect sites (AIR-808 S3.2c review): statements built from a SHARED SQL definition (src/canonical-film-writers.js LOCALIZATION_ROW, PROJECTION_UPSERT) and pushed by a file that holds no table-name literal.
+// The text scan above cannot see them, so each pushing site is listed with its shared definition, its count and the per-path test, and its file must call the fenced unit planner. A definition is
+// not a site: the definitions live in a covered file above (canonical-film-writers.js); only the pushes count here. A new push of a shared definition anywhere under src/ fails until it is listed.
+const INDIRECT_PUSH = /\.push\(\[\s*(ROW\.legacySourceInsert|ROW\.sourceUpsert|PROJECTION_UPSERT|LOCALIZATION_ROW\.(?:legacySourceInsert|sourceUpsert|upsert))\b/g;
+const WRITER_TEST = 'tests/film-search-index-localization-writers.mjs';
+const RECONCILER = exempt('the reconciler restores the localization PROJECTION row to the resolver output over the SAME inputs and, for a lossless legacy candidate, preserves the existing automatic dimension value as a source row the resolver already counted; the effective title is the resolver output, not a new input, and the index is derived from the authority. The index-only repair outcome of this reconciler is S3b');
+const INDIRECT_INVENTORY = [
+  ['src/film-localization-projection.js', 'ROW.legacySourceInsert', 1, coveredBy(WRITER_TEST)],
+  ['src/film-localization-projection.js', 'ROW.sourceUpsert', 1, coveredBy(WRITER_TEST)],
+  ['src/film-localization-projection.js', 'PROJECTION_UPSERT', 1, coveredBy(WRITER_TEST)],
+  ['src/film-localization-reconciler.js', 'ROW.legacySourceInsert', 1, RECONCILER],
+  ['src/film-localization-reconciler.js', 'PROJECTION_UPSERT', 1, RECONCILER],
 ];
 
 const files = [];
@@ -100,6 +114,18 @@ for (const file of files) {
   const text = fs.readFileSync(file, 'utf8');
   for (const m of text.matchAll(WRITE)) { const key = [file, m[2].toLowerCase(), verbOf(m[1])].join('|'); found.set(key, (found.get(key) || 0) + 1); }
   for (const m of text.matchAll(DYNAMIC)) { const key = [file, m[2], verbOf(m[1])].join('|'); foundDynamic.set(key, (foundDynamic.get(key) || 0) + 1); }
+}
+// Indirect pushes: found == listed, each file calls the planner, each test file exists and names the path.
+const indirectFound = new Map();
+for (const file of files.filter(f => f.startsWith('src/'))) for (const m of fs.readFileSync(file, 'utf8').matchAll(INDIRECT_PUSH)) { const key = file + '|' + m[1]; indirectFound.set(key, (indirectFound.get(key) || 0) + 1); }
+assert.deepEqual([...indirectFound].sort(), INDIRECT_INVENTORY.map(([file, symbol, count]) => [file + '|' + symbol, count]).sort(), 'every push of a shared localization statement definition is on the indirect inventory with its exact count');
+for (const [file, symbol, , disposition] of INDIRECT_INVENTORY) {
+  const text = fs.readFileSync(file, 'utf8');
+  if (disposition.disposition === 'exempt') { assert.ok(disposition.reason.length > 30, file + ' ' + symbol + ': an exemption needs its reason'); continue; }
+  assert.equal(disposition.disposition, 'covered', file + ' ' + symbol + ': covered or exempt');
+  assert.match(text, /planFilmSearchIndexUnit\(/, file + ' ' + symbol + ': an indirect writer calls the fenced unit planner');
+  assert.match(text, /fenced\.commit\([^)]*index\s*\?\s*index\.statements\s*:\s*\[\]\)/, file + ' ' + symbol + ': the unit is handed to the fenced commit (same batch, before the bump)');
+  assert.ok(fs.existsSync(disposition.test) && fs.readFileSync(disposition.test, 'utf8').includes('writeFilmLocalizationProjection'), symbol + ': the named test exercises the writer');
 }
 const listed = new Map(INVENTORY.map(([file, table, verb, count]) => [[file, table, verb].join('|'), count]));
 assert.equal(listed.size, INVENTORY.length, 'no duplicate inventory entry');
@@ -145,5 +171,5 @@ const sitesOf = list => list.reduce((sum, entry) => sum + entry[3], 0);
 const bySlice = {};
 for (const entry of open) bySlice[entry[4].slice] = (bySlice[entry[4].slice] || 0) + entry[3];
 console.log('film-search-writer-inventory: ' + ALL.length + ' entries / ' + sitesOf(ALL) + ' SQL sites; covered ' + covered + ' entries / ' + sitesOf(ALL.filter(entry => entry[4].disposition === 'covered')) + ' sites, exempt ' + (ALL.length - covered - open.length) + ' entries / '
-  + sitesOf(ALL.filter(entry => entry[4].disposition === 'exempt')) + ' sites, pending ' + open.length + ' entries / ' + sitesOf(open) + ' sites ' + JSON.stringify(bySlice) + '; inventory closed: ' + closed);
+  + sitesOf(ALL.filter(entry => entry[4].disposition === 'exempt')) + ' sites, pending ' + open.length + ' entries / ' + sitesOf(open) + ' sites ' + JSON.stringify(bySlice) + '; indirect (shared definition) sites ' + sitesOf(INDIRECT_INVENTORY.map(entry => [0, 0, 0, entry[2]])) + ' (covered ' + INDIRECT_INVENTORY.filter(entry => entry[3].disposition === 'covered').length + ', exempt ' + INDIRECT_INVENTORY.filter(entry => entry[3].disposition === 'exempt').length + ') in ' + new Set(INDIRECT_INVENTORY.map(entry => entry[0])).size + ' files, reported apart from the literal sites above; inventory closed: ' + closed);
 console.log('film-search-writer-inventory: ok');

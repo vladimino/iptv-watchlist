@@ -65,7 +65,7 @@ const AT='2026-11-11T10:00:00.000Z';
 const iso=ms=>new Date(Date.parse(AT)+ms).toISOString();
 const revision=(file,kind,id)=>Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='"+kind+"' AND id='"+id+"'")??0);
 const receipts=file=>rows(file,'SELECT request_id,operation,state,attempts,applied_revision,error_class FROM canonical_write_receipt ORDER BY request_id');
-const dump=file=>JSON.stringify(['film','film_external_id','film_alias','film_dimension','film_sync_state','film_metadata','watchlist_film','person','person_dimension','person_localization_source','film_localization_source','localization_conflict','film_rated_admission','film_retention','tmdb_retirement_decision','canonical_revision','canonical_write_receipt'].map(table=>rows(file,'SELECT * FROM '+table+' ORDER BY 1,2')));
+const dump=file=>JSON.stringify(['film','film_external_id','film_alias','film_dimension','film_sync_state','film_metadata','watchlist_film','person','person_dimension','person_localization_source','film_localization_source','film_search_term','film_search_sort','localization_conflict','film_rated_admission','film_retention','tmdb_retirement_decision','canonical_revision','canonical_write_receipt'].map(table=>rows(file,'SELECT * FROM '+table+' ORDER BY 1,2')));
 
 const PERSON='person:director/1';
 const [ODYSSEY]=CONFIRMED_RETIREMENTS;
