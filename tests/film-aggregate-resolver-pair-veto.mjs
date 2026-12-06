@@ -278,53 +278,111 @@ const range=(prefix,count,base=0)=>Array.from({length:count},(_,i)=>prefix+(base
  assert.equal(Number((await d1Standin(flood,{maxBinds:100}).prepare('SELECT CASE WHEN '+g.sql+' THEN 1 ELSE 0 END AS held').bind(...g.params).first()).held),0);
 }
 
-// 11b. A damaged or absent ledger projection fails closed. The legitimate empty ledger is `[]`; null, a missing column, a non-array or a malformed tuple is never "no veto".
+// 11b. A damaged or absent ledger projection fails closed. The legitimate empty ledger is `[]`; null, a missing column, a non-array, a malformed tuple or a row the schema could
+// not have stored is never "no veto". Every injection is CONDITIONAL: the first round (no pair queried yet) keeps `[]`, and the damaged projection is returned only once the
+// pair is part of the query, so the decoder is exercised on a queried pair, and the test proves that the injection ran.
 {
- const damage=expr=>({rewrite:sql=>sql.includes(' AS ledger')?sql.slice(0,sql.indexOf(',(SELECT json_group_array(json_array(seq,evidence_key'))+",(SELECT "+expr+" WHERE ?||?<>'x') AS ledger":sql});
- const goodRow=(extra={})=>({seq:1,key:key('ok'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('r'),scope:null,sup:null,origin:'live',lid:'AAA1',tmdb:'1',...extra});
- const tuple=o=>JSON.stringify([o.seq,o.key,o.polarity,o.route,o.method,o.root,o.scope,o.sup,o.origin,o.lid,o.tmdb]);
- const shapes={
-  'null':'NULL','a JSON null':"'null'",'an object':"'{}'",'a string':"'\"x\"'",'a scalar':"'5'",
-  'a short tuple':`'[["x"]]'`,
-  'a non-array row':`'[5]'`,
-  'seq 0':`'[${tuple(goodRow({seq:0}))}]'`,
-  'a text seq':`'[${tuple(goodRow({seq:'1'}))}]'`,
-  'a short evidence key':`'[${tuple(goodRow({key:'abc'}))}]'`,
-  'an upper-case evidence key':`'[${tuple(goodRow({key:key('ok').toUpperCase()}))}]'`,
-  'an unknown polarity':`'[${tuple(goodRow({polarity:'maybe'}))}]'`,
-  'a null route':`'[${tuple(goodRow({route:null}))}]'`,
-  'an empty method':`'[${tuple(goodRow({method:''}))}]'`,
-  'an unknown origin':`'[${tuple(goodRow({origin:'guess'}))}]'`,
-  'a bad scope key':`'[${tuple(goodRow({scope:'zz'}))}]'`,
-  'a bad supersedes key':`'[${tuple(goodRow({sup:'zz'}))}]'`,
-  'a pair that was not queried':`'[${tuple(goodRow({lid:'ZZZ9'}))}]'`,
-  'a numeric pair':`'[${tuple(goodRow({tmdb:1}))}]'`,
- };
+ const LEDGER_START=",(SELECT json_group_array(json_array(seq,evidence_key";
+ // `counter.ran` counts the statements that carried the injected projection with a NON-empty pair list (the first round keeps `[]` and is not counted).
+ const injecting=(expr,counter)=>({
+  rewrite:sql=>sql.includes(' AS ledger')?sql.slice(0,sql.indexOf(LEDGER_START))+",(SELECT CASE WHEN ?<>'[]' THEN "+expr+" ELSE '[]' END WHERE ?<>0) AS ledger":sql,
+  onQuery:text=>{if(counter&&text.includes("<>'[]' THEN ")&&!text.includes("CASE WHEN '[]'<>'[]'"))counter.ran++;},
+ });
+ const SQLTEXT=value=>"'"+String(value).replace(/'/g,"''")+"'";
  const file=database();film(file);
  pageRefutes(file,key('real-veto'));// a REAL active refutation: a damaged projection read as empty would let the Film through
  assert.deepEqual(short(await on(file,'AAA1')),['conflict','identity_evidence_refuted',409],'the veto is real on the undamaged read');
+ const real=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin FROM film_identity_evidence")[0];
+ const tupleOf=(o={})=>{const r={...real,...o};return JSON.stringify([r.seq,r.evidence_key,r.polarity,r.route,r.method,r.source_root,r.scope_evidence_key,r.supersedes_key,r.origin,r.lid??'AAA1',r.tmdb??'1']);};
+ const asArray=(...tuples)=>SQLTEXT('['+tuples.join(',')+']');
  const clean=database();film(clean);
  const resolved=await on(clean,'AAA1');
  assert.equal(resolved.verdict,'found');
- for(const [label,expr] of Object.entries(shapes)){
-  const options=damage(expr);
-  const single=await resolveFilmIdentity({DB:d1Standin(file,options),R2:noR2},'AAA1',{pairVeto:true});
-  assert.deepEqual(short(single),['unavailable','canonical_read_unavailable',503],'single, '+label);
-  const batch=await resolveFilmIdentityBatch({DB:d1Standin(file,options),R2:noR2},['AAA1','tmdb_1'],{pairVeto:true});
-  assert.deepEqual(batch.results.map(short),[['unavailable','canonical_read_unavailable',503],['unavailable','canonical_read_unavailable',503]],'batch, '+label);
-  const budget=createStatementBudget();budget.reserve(1);
-  assert.deepEqual(await fenceFilmIdentity({DB:d1Standin(clean,options),R2:noR2},resolved,budget),{ok:false,reason:'canonical_read_unavailable'},'fence, '+label);
+ // Control: the SAME injection pipeline with the UNMODIFIED real tuple is read as data and gives the real verdict.
+ {
+  const counter={ran:0};
+  const out=await resolveFilmIdentity({DB:d1Standin(clean,injecting(asArray(tupleOf()),counter)),R2:noR2},'AAA1',{pairVeto:true});
+  assert.deepEqual(short(out),['conflict','identity_evidence_refuted',409],'the injected real tuple is the veto');
+  assert.ok(counter.ran>=1,'the injection ran');
  }
- // A valid empty array is a valid empty ledger, and a well-formed row of a queried pair is read as data.
- const empty=damage("'[]'");
- const ok=await resolveFilmIdentity({DB:d1Standin(clean,empty),R2:noR2},'AAA1',{pairVeto:true});
- assert.equal(ok.verdict,'found');
- // (the row is returned only once its pair is part of the query, as the real statement does; the first round queries no pair)
- const conditional={rewrite:sql=>sql.includes(' AS ledger')?sql.slice(0,sql.indexOf(',(SELECT json_group_array(json_array(seq,evidence_key'))+",(SELECT CASE WHEN ?<>'[]' THEN '["+tuple(goodRow())+"]' ELSE '[]' END WHERE ?<>0) AS ledger":sql};
- const withRow=await resolveFilmIdentity({DB:d1Standin(clean,conditional),R2:noR2},'AAA1',{pairVeto:true});
- assert.deepEqual(short(withRow),['unverified','identity_evidence_restricted',409]);
+ const longRoot='r'.repeat(301);
+ const shapes={
+  'a null projection':'NULL','a JSON null':"'null'",'an object':"'{}'",'a string':"'\"x\"'",'a scalar':"'5'",
+  'a short tuple':SQLTEXT('[["x"]]'),'a non-array row':SQLTEXT('[5]'),
+  'seq 0':asArray(tupleOf({seq:0})),'a text seq':asArray(tupleOf({seq:'1'})),
+  'a short evidence key':asArray(tupleOf({evidence_key:'abc'})),'an upper-case evidence key':asArray(tupleOf({evidence_key:real.evidence_key.toUpperCase()})),
+  'an unknown polarity':asArray(tupleOf({polarity:'maybe'})),
+  // the real refutation with a closed-vocabulary field changed to a NON-EMPTY invalid value: the old decoder accepted these and the reduction then saw no contradiction
+  'the refutation with method bogus':asArray(tupleOf({method:'bogus'})),
+  'the refutation with route bogus':asArray(tupleOf({route:'bogus'})),
+  'an owner refutation with route bogus':asArray(tupleOf({route:'bogus',method:'owner_statement'})),
+  'an owner refutation with method bogus':asArray(tupleOf({route:'owner_action',method:'bogus'})),
+  'a refutation by an unproven method':asArray(tupleOf({method:'known_alias'})),
+  'title_year_search as a refutation':asArray(tupleOf({method:'title_year_search'})),
+  'title_year_search as an assert':asArray(tupleOf({polarity:'asserts',method:'title_year_search'})),
+  'a scope on a non-refutation':asArray(tupleOf({polarity:'asserts',scope_evidence_key:key('x')})),
+  'a self-scoped refutation':asArray(tupleOf({scope_evidence_key:real.evidence_key})),
+  'a self-superseding row':asArray(tupleOf({supersedes_key:real.evidence_key})),
+  'a bad scope key':asArray(tupleOf({scope_evidence_key:'zz'})),'a bad supersedes key':asArray(tupleOf({supersedes_key:'zz'})),
+  // live provenance: a live row needs a known route and the root its check produced
+  'a live row without a root':asArray(tupleOf({source_root:null})),
+  'a live row with route unknown':asArray(tupleOf({route:'unknown'})),
+  'a live row with an empty root':asArray(tupleOf({source_root:''})),
+  'a root longer than the schema allows':asArray(tupleOf({source_root:longRoot})),
+  'an unknown origin':asArray(tupleOf({origin:'guess'})),'a null route':asArray(tupleOf({route:null})),'an empty method':asArray(tupleOf({method:''})),
+  'a pair that was not queried':asArray(tupleOf({lid:'ZZZ9'})),'a numeric pair':asArray(tupleOf({tmdb:1})),
+ };
+ for(const [label,expr] of Object.entries(shapes)){
+  const counter={ran:0};
+  const out=await resolveFilmIdentity({DB:d1Standin(file,injecting(expr,counter)),R2:noR2},'AAA1',{pairVeto:true});
+  assert.deepEqual(short(out),['unavailable','canonical_read_unavailable',503],'single, '+label);
+  assert.ok(counter.ran>=1,'the injection ran on a queried pair for '+label);
+  const batchCounter={ran:0};
+  const batch=await resolveFilmIdentityBatch({DB:d1Standin(file,injecting(expr,batchCounter)),R2:noR2},['AAA1','tmdb_1'],{pairVeto:true});
+  assert.deepEqual(batch.results.map(short),[['unavailable','canonical_read_unavailable',503],['unavailable','canonical_read_unavailable',503]],'batch, '+label);
+  assert.ok(batchCounter.ran>=1,'the batch injection ran on a queried pair for '+label);
+  const budget=createStatementBudget();budget.reserve(1);
+  assert.deepEqual(await fenceFilmIdentity({DB:d1Standin(clean,injecting(expr)),R2:noR2},resolved,budget),{ok:false,reason:'canonical_read_unavailable'},'fence, '+label);
+ }
+ // Valid rows the stored contract allows stay valid (no broader schema validation): a reconstructed row with route unknown and no root, a known_alias row, an owner assert.
+ const recon={polarity:'asserts',route:'unknown',method:'page_check',source_root:null,origin:'reconstruction',evidence_key:key('rec')};
+ for(const [label,o] of [['a reconstructed row with route unknown and no root',recon],['a known_alias assert',{polarity:'asserts',route:'discovery_scan',method:'known_alias',evidence_key:key('ka')}],['an owner assert',{polarity:'asserts',route:'owner_action',method:'owner_statement',evidence_key:key('oa')}]]){
+  const out=await resolveFilmIdentity({DB:d1Standin(clean,injecting(asArray(tupleOf(o)))),R2:noR2},'AAA1',{pairVeto:true});
+  assert.equal(out.verdict,'found',label+' is read as data and refuses nothing');
+ }
+ // A valid empty array is a valid empty ledger, and a well-formed restricting row of a queried pair is read as data.
+ assert.equal((await resolveFilmIdentity({DB:d1Standin(clean,injecting(SQLTEXT('[]'))),R2:noR2},'AAA1',{pairVeto:true})).verdict,'found');
+ const restrictRow=tupleOf({polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',evidence_key:key('rs'),source_root:sha('rs')});
+ assert.deepEqual(short(await resolveFilmIdentity({DB:d1Standin(clean,injecting(asArray(restrictRow))),R2:noR2},'AAA1',{pairVeto:true})),['unverified','identity_evidence_restricted',409]);
  // The legacy default-off path does not read the column at all.
- assert.equal((await resolveFilmIdentity({DB:d1Standin(file,damage('NULL')),R2:noR2},'AAA1')).verdict,'found');
+ assert.equal((await resolveFilmIdentity({DB:d1Standin(file,injecting('NULL')),R2:noR2},'AAA1')).verdict,'found');
+}
+
+// 11c. One vocabulary: the writer re-exports the reader's pure lists, and both equal the shape trigger of the migrations (0042 widened it with known_alias) and the 0041 CHECKs.
+{
+ const vocabulary=await import('../src/identity-evidence-vocabulary.js');
+ const writer=await import('../src/identity-evidence.js');
+ for(const name of ['POLARITIES','ROUTES','METHODS','ORIGINS'])assert.deepEqual([...writer[name]],[...vocabulary[name]],name+' is the one list');
+ assert.ok(!/from '\.\/(identity-evidence|canonical-mutations|canonical-receipts|film-person-authority)\.js'/.test(fs.readFileSync('src/identity-evidence-vocabulary.js','utf8')),'the vocabulary imports no writer');
+ const quoted=(text,column)=>{const m=new RegExp('NEW\\.'+column+" NOT IN \\(([^)]*)\\)").exec(text);return m?[...m[1].matchAll(/'([^']+)'/g)].map(x=>x[1]).sort():null;};
+ const latest=column=>{let found=null;for(const name of chain){const t=fs.readFileSync('migrations/'+name,'utf8');if(!t.includes('film_identity_evidence_shape'))continue;const v=quoted(t,column);if(v)found=v;}return found;};
+ // 0061 widens the trigger by `upstream_lookup`, which the same trigger admits ONLY for the unary `lookup_answer` relation: a same_work row cannot carry it, so the reader's list
+ // for same_work rows is the newest list without it, and the validator rightly refuses it on a pair row.
+ const newest=fs.readFileSync('migrations/0061_typed_refusal_ledger.sql','utf8');
+ assert.match(newest,/NEW\.method = 'upstream_lookup' AND NEW\.relation <> 'lookup_answer'/,'upstream_lookup is lookup_answer only');
+ assert.deepEqual([...vocabulary.METHODS].sort(),latest('method').filter(m=>m!=='upstream_lookup'),'METHODS equals the newest shape trigger for same_work rows');
+ assert.equal(vocabulary.ledgerRowShapeValid({key:key('u'),polarity:'asserts',route:'ratings_diary',method:'upstream_lookup',sourceRoot:sha('u'),scopeKey:null,supersedesKey:null,origin:'live'}),false);
+ assert.deepEqual([...vocabulary.ROUTES].filter(r=>r!=='unknown').sort(),(latest('route')||[]).filter(r=>r!=='unknown').sort(),'ROUTES (live routes) equal the newest shape trigger');
+ assert.deepEqual([...vocabulary.POLARITIES].sort(),['asserts','refutes','restricts']);
+ // The schema itself refuses every row the validator refuses (a sample): the validator mirrors the stored contract, it does not invent one.
+ const file=database();film(file);
+ const refused=[{polarity:'refutes',route:'ratings_diary',method:'known_alias'},{polarity:'asserts',route:'ratings_diary',method:'title_year_search'}];
+ for(const o of refused)assert.throws(()=>evidence(file,{key:key('bad-'+o.method),...o}),'the schema refuses '+JSON.stringify(o));
+ const base={key:key('v'),polarity:'refutes',route:'ratings_diary',method:'page_check',sourceRoot:sha('v'),scopeKey:null,supersedesKey:null,origin:'live'};
+ assert.equal(vocabulary.ledgerRowShapeValid(base),true);
+ for(const o of [{method:'known_alias'},{route:'bogus'},{sourceRoot:null},{origin:'x'},{scopeKey:base.key},{polarity:'asserts',scopeKey:key('s')}])assert.equal(vocabulary.ledgerRowShapeValid({...base,...o}),false,JSON.stringify(o));
+ assert.equal(vocabulary.ledgerRowShapeValid({...base,route:'unknown',sourceRoot:null,origin:'reconstruction'}),true,'a valid historical row stays valid');
+ assert.equal(vocabulary.ledgerRowShapeValid(null),false);
 }
 
 // 12. Budgets: pair-veto mode adds at most one discovery round to the same request; the gate and the fence statements are the existing ones.

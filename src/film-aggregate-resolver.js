@@ -18,6 +18,7 @@
 import {sha256Hex} from './sha256-sync.js';
 import {database,many,readAuthority} from './film-person-authority.js';
 import {classifyClaimLedger} from './claim-ledger-veto.js';
+import {ledgerRowShapeValid} from './identity-evidence-vocabulary.js';
 
 export const FILM_AGGREGATE_CONTRACT='film-aggregate/v1';
 // ADR 0216 decision 7. Identity rows read in steps 0-5, per request.
@@ -132,11 +133,12 @@ async function readSnapshot(db,keys,{ledger=false}={}){
   const decision=r=>({seq:Number(r[0]),film:String(r[1]),kind:String(r[2]),movie:String(r[3]),tv:String(r[4]),supersedes:r[5]==null?null:Number(r[5])});
   // AIR-847: the ledger projection is validated, never defaulted. SQL always returns an array (`[]` for zero rows), so a missing, null or non-array column, a tuple of the wrong
   // shape or one naming a pair that was not queried is a damaged answer (canonical_read_unavailable), never an empty ledger and therefore never a missing veto.
-  const HEX64=/^[0-9a-f]{64}$/,text=v=>typeof v==='string'&&v.length>0,hexOrNull=v=>v===null||(typeof v==='string'&&HEX64.test(v));
+  const text=v=>typeof v==='string'&&v.length>0;
   const ledgerRow=r=>{
-   if(!Array.isArray(r)||r.length!==11||!Number.isSafeInteger(r[0])||r[0]<1||typeof r[1]!=='string'||!HEX64.test(r[1])||!['asserts','restricts','refutes'].includes(r[2])
-    ||!text(r[3])||!text(r[4])||!(r[5]===null||text(r[5]))||!hexOrNull(r[6])||!hexOrNull(r[7])||!['live','reconstruction'].includes(r[8])||!text(r[9])||!text(r[10])
-    ||!keys.ledger.has(ledgerPairKey(r[9],r[10])))throw new ReadFailed();
+   if(!Array.isArray(r)||r.length!==11||!Number.isSafeInteger(r[0])||r[0]<1||!text(r[9])||!text(r[10])||!keys.ledger.has(ledgerPairKey(r[9],r[10])))throw new ReadFailed();
+   // The closed vocabulary and the stored row invariants (src/identity-evidence-vocabulary.js, the lists of the 0041/0042 shape triggers): a row the schema could not have stored,
+   // for example a refutation with an unknown method or a live row without a root, would be classified as NOTHING by the reduction. It is a damaged projection, never an absent veto.
+   if(!ledgerRowShapeValid({key:r[1],polarity:r[2],route:r[3],method:r[4],sourceRoot:r[5],scopeKey:r[6],supersedesKey:r[7],origin:r[8]}))throw new ReadFailed();
    return {seq:r[0],evidence_key:r[1],polarity:r[2],route:r[3],method:r[4],source_root:r[5],scope_evidence_key:r[6],supersedes_key:r[7],origin:r[8],lid:r[9],tmdb:r[10]};
   };
   const ledgerColumn=()=>{
