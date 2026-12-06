@@ -11,6 +11,7 @@
 // The holder is DERIVED INSIDE THE BATCH from `person_record` (set-based statements), so there is no stale membership copy to fence; the holder's `canonical_revision` is BUMPED in the batch, so a merge or split that read it earlier fails closed.
 // Stored: ids, keys and ordinals the legacy write already carries; no new payload, name or personal data.
 import {database,failed,many,one} from './film-person-authority.js';
+import {canonicalPersons} from './domain/canonical-person.js';
 import {KEYS_PER_CLAIM_CHUNK,OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
@@ -92,28 +93,98 @@ function shadowRecordOf(id,person,at){
  }
  return {recordId:id,source,externalIds,aliases};
 }
-// Where a record belongs, decided identity-first, read outside the batch and PROVEN inside it, in this order: an existing membership; the holder of its NATIVE sibling (native identity wins over every bridge); the single holder that the CLAIMS of its trusted bridge keys
-// agree on, when that holder is COMPATIBLE (holds no record of the same native scheme with another native value: two different native identities are never one human by a bridge alone); else the record itself, a computed candidate whose raw evidence stays.
-// The claims join is the existing, bounded resolver (one indexed read of at most BRIDGE_KEYS_MAX keys): no second resolver. An authenticated owner decision cannot be consulted: it is not stored anywhere before card S5, so "the owner said these are different" is NOT
-// representable yet; the compatible-bridge admission never waives that constraint, it only omits what is not yet stored.
-const BRIDGE_KEYS_MAX=20;
+// Where a record belongs, decided identity-first, read outside the batch and PROVEN inside it, in this order: an existing membership; the holder of its NATIVE sibling (native identity wins over every bridge); else the decision of the SHARED resolver
+// (`canonicalPersons`, evidence mode) over the complete evidence neighborhood of the incoming record: every existing record that holds ANY key the incoming record carries (trusted or not, claimed or not; native records by id) together with ALL records and
+// evidence rows of their holders. The incoming record is admitted to a holder only when the resolver puts it in ONE human with records of exactly ONE holder and that human contains every record of that holder; a conflicting key (`conflicting_keys`), two holders or an
+// unresolved fact leave it its own record, a computed candidate whose raw evidence is kept. A claim is an effective mapping, not proof of compatibility, so claims take no part in the decision. The fence in the batch asserts the facts the decision stood on (the
+// revision of every holder read, and the count of evidence rows and native records of the keys read), so a competing fact written in between fails the whole batch and the writer replans. An authenticated owner decision cannot be consulted: it is not stored anywhere
+// before card S5, so it is neither waived nor faked. Bounds (exact): at most NEIGHBOR_HOLDERS_MAX holders, NEIGHBOR_RECORDS_MAX records and NEIGHBOR_ROWS_MAX evidence rows; a neighborhood that does not fit is NOT judged on a truncated sample, the record stays its own
+// candidate and a later reconciliation (S3) decides it.
+const NEIGHBOR_HOLDERS_MAX=8,NEIGHBOR_RECORDS_MAX=200,NEIGHBOR_ROWS_MAX=600,KEY_LOOKUP_CHUNK=40,NEIGHBOR_STATEMENT_ALLOWANCE=10;
+const stubRecord=id=>({id,original:null,aliases:[],localization:null});
 function incompatibleSql(recordId){
  const key=nativeKeyOf(recordId);
  if(!key||!validKey(key.scheme,key.value))return null;
  if(key.scheme==='tmdb_person')return {sql:"EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=? AND r.record_id GLOB 'person:tmdb_*/*' AND r.record_id NOT IN (?,?))",params:['person:tmdb_actor/'+key.value,'person:tmdb_director/'+key.value]};
  return {sql:"EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=? AND (r.record_id GLOB 'person:actor/*' OR r.record_id GLOB 'person:director/*') AND r.record_id NOT IN (?,?))",params:['person:actor/'+key.value,'person:director/'+key.value]};
 }
-export function bridgeKeysOf(id,person){
- const keys=new Map();
- for(const item of person?.externalIds||[]){
-  if(!item||!item.trusted||item.conflicting)continue;
-  const typed=typedLegacyKey(item.scheme,item.value);
-  if(!typed||isNativeRow(id,typed.scheme,typed.value))continue;
-  keys.set(typed.scheme+'\u0000'+typed.value,[typed.scheme,typed.value]);
- }
- return [...keys.values()];
+// The typed evidence the incoming record carries, as resolver rows (all of it: trusted or not, rejected rows too: what is rejected still constrains nothing but is part of the decision input).
+export function incomingRowsOf(id,person){
+ return shadowRecordOf(id,person||{},'').externalIds.map(item=>({recordId:id,scheme:item.scheme,value:item.value,trusted:Boolean(item.trusted),conflicting:Boolean(item.conflicting),obtained:item.obtained}));
 }
-export async function planRecord(db,recordId,bridgeKeys=[]){
+const nativeRecordIdsOf=([scheme,value])=>scheme==='tmdb_person'?['person:tmdb_actor/'+value,'person:tmdb_director/'+value]:scheme==='letterboxd_person'?['person:actor/'+value,'person:director/'+value]:[];
+const chunked=(list,size)=>{const out=[];for(let index=0;index<list.length;index+=size)out.push(list.slice(index,index+size));return out;};
+// The neighborhood of a set of incoming records: one bounded set of indexed reads, shared by all of them. {holders:[]} when no existing record holds any of their keys; {bounded:true} when it does not fit.
+async function readNeighborhood(db,keys){
+ const empty={holders:[],records:[],rows:[],revisions:new Map(),keyRows:0,keys,nativeIds:[],nativeCount:0};
+ if(!keys.length)return empty;
+ const found=new Map(); // record id -> holder
+ const keyRows=[];
+ for(const part of chunked(keys,KEY_LOOKUP_CHUNK)){
+  for(const row of await many(db,'SELECT record_id,person_id FROM person_record_external_id WHERE (scheme,value) IN (VALUES '+part.map(()=>'(?,?)').join(',')+')',part.flat()))keyRows.push(row);
+ }
+ for(const row of keyRows)found.set(row.record_id,row.person_id);
+ const nativeIds=sortedUnique(keys.flatMap(nativeRecordIdsOf));
+ let nativeCount=0;
+ for(const part of chunked(nativeIds,90)){
+  for(const row of await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+marks(part)+')',part)){nativeCount+=1;found.set(row.record_id,row.person_id);}
+ }
+ // an evidence row belongs to a record that may itself not be a member row yet: only member records count
+ const holders=sortedUnique([...found.values()].filter(Boolean));
+ if(!holders.length)return {...empty,keyRows:keyRows.length,nativeIds,nativeCount};
+ if(holders.length>NEIGHBOR_HOLDERS_MAX)return {bounded:true};
+ const records=await many(db,'SELECT record_id,person_id FROM person_record WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_RECORDS_MAX+1),holders);
+ if(records.length>NEIGHBOR_RECORDS_MAX)return {bounded:true};
+ const rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_ROWS_MAX+1),holders);
+ if(rows.length>NEIGHBOR_ROWS_MAX)return {bounded:true};
+ const revisions=new Map(holders.map(id=>[id,0]));
+ for(const row of await many(db,"SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN ("+marks(holders)+')',holders))revisions.set(row.id,Number(row.revision));
+ return {holders,records,rows,revisions,keyRows:keyRows.length,keys,nativeIds,nativeCount};
+}
+// The decision of the shared resolver for ONE incoming record over the neighborhood; the holder it joins, or null.
+function resolverHolder(id,incoming,nb){
+ if(!nb.holders.length)return null;
+ const holderOf=new Map(nb.records.map(row=>[row.record_id,row.person_id]));
+ const model=canonicalPersons({
+  persons:[...nb.records.map(row=>stubRecord(row.record_id)),stubRecord(id)],
+  externalIds:[...nb.rows.map(row=>({recordId:row.record_id,scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1,obtained:row.obtained})),...incoming],
+  credits:[],films:[],decisions:[]
+ });
+ const human=model.humans.find(item=>item.id===model.humanOf[id]);
+ if(!human)return null;
+ const members=human.memberIds.filter(member=>member!==id);
+ const heldBy=new Set(members.map(member=>holderOf.get(member)));
+ if(!members.length||heldBy.size!==1||heldBy.has(undefined))return null;
+ const holder=[...heldBy][0];
+ // the holder is wholly one human with the incoming record: a resolver that leaves any record of the holder outside it does not support the union
+ if(nb.records.some(row=>row.person_id===holder&&!human.memberIds.includes(row.record_id)))return null;
+ return holder;
+}
+// Decisions for a set of records that have no membership and no native sibling holder: Map id -> {holder,fence} for those admitted. One shared neighborhood read.
+export async function admitByResolver(db,items){
+ const pending=items.filter(item=>item.rows.length);
+ if(!pending.length)return new Map();
+ const keys=new Map();
+ for(const item of pending)for(const row of item.rows)keys.set(row.scheme+'\u0000'+row.value,[row.scheme,row.value]);
+ const nb=await readNeighborhood(db,[...keys.values()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0));
+ const out=new Map();
+ if(nb.bounded)return out;
+ for(const item of pending){
+  const holder=resolverHolder(item.id,item.rows,nb);
+  if(holder)out.set(item.id,{holder,fence:nb});
+ }
+ return out;
+}
+// The facts the decision stood on, asserted in the batch: the revision of every holder read (any shadow write to a holder bumps it) and the count of evidence rows and native records of the keys read.
+export function admissionFenceStatements(sql,nb){
+ const out=[];
+ if(nb.holders.length)out.push(assertion(sql,"(SELECT COUNT(*) FROM (VALUES "+nb.holders.map(()=>'(?,?)').join(',')+") v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=v.column1),0)=v.column2)=?",[...nb.holders.flatMap(id=>[id,nb.revisions.get(id)]),nb.holders.length]));
+ // the rows of ALL the keys read, asserted as one total
+ out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record_external_id e WHERE EXISTS (SELECT 1 FROM (VALUES '+nb.keys.map(()=>'(?,?)').join(',')+') k WHERE k.column1=e.scheme AND k.column2=e.value))=?',[...nb.keys.flat(),nb.keyRows]));
+ if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN ('+marks(nb.nativeIds)+'))=?',[...nb.nativeIds,nb.nativeCount]));
+ return out;
+}
+export async function planRecord(db,recordId,incoming=[]){
  const row=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[recordId]);
  if(row)return {existing:true,holder:row.person_id,sibling:null};
  const sibling=nativeSiblingOf(recordId);
@@ -122,21 +193,44 @@ export async function planRecord(db,recordId,bridgeKeys=[]){
   if(held)return {existing:false,holder:held.person_id,sibling,siblingHolder:held.person_id};
  }
  const plan={existing:false,holder:recordId,sibling};
- if(bridgeKeys.length&&bridgeKeys.length<=BRIDGE_KEYS_MAX){
-  const holders=await many(db,'SELECT DISTINCT person_id FROM person_key_claim WHERE (scheme,value) IN (VALUES '+bridgeKeys.map(()=>'(?,?)').join(',')+')',bridgeKeys.flat());
-  if(holders.length===1){
-   const candidate=holders[0].person_id;
-   const incompatible=incompatibleSql(recordId);
-   const clash=incompatible&&await one(db,'SELECT '+incompatible.sql+' AS x',[candidate,...incompatible.params]).then(row=>row&&Number(row.x)===1);
-   if(!clash)return {...plan,holder:candidate,bridge:{holder:candidate,keys:bridgeKeys}};
-  }
- }
- return plan;
+ const decided=(await admitByResolver(db,[{id:recordId,rows:incoming}])).get(recordId);
+ return decided?{...plan,holder:decided.holder,bridge:decided}:plan;
 }
 // The holder this legacy write is planned under, for the legacy identity veto (a trusted key another legacy Person owns is not a collision when that Person's record is held by the SAME holder). null before the schema exists or when it is not ready: the veto then stays exactly as it was.
 export async function plannedHolderOf(env,plan,id,person){
  if(plan.state!=='ready'||!PERSON_ID.test(id))return null;
- return planRecord(database(env),id,bridgeKeysOf(id,person));
+ return planRecord(database(env),id,incomingRowsOf(id,person));
+}
+// The same admission decision for the records a credit write or a Film merge admits: the credited Persons that have no record yet, no native sibling holder, and carry legacy bridge keys are judged by the SAME resolver over the same neighborhood
+// (one shared read). Returns Map id -> {holder,fence}; at most ADMIT_EXPLICIT_MAX per write get an explicit membership (the rest stay their own computed candidates, never wrongly joined, decided later by reconciliation).
+const ADMIT_EXPLICIT_MAX=20;
+export async function planCreditAdmissions(env,plan,personIds){
+ const ids=sortedUnique(personIds);
+ if(plan.state!=='ready'||!ids.length||ids.length>SHADOW_CREDIT_PERSONS_MAX)return new Map();
+ const db=database(env);
+ const absent=(await many(db,'SELECT p.id AS id FROM person p WHERE p.id IN ('+marks(ids)+') AND NOT EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=p.id)',ids)).map(row=>row.id);
+ if(!absent.length)return new Map();
+ const siblings=sortedUnique(absent.map(nativeSiblingOf).filter(Boolean));
+ const held=new Set(siblings.length?(await many(db,'SELECT record_id FROM person_record WHERE record_id IN ('+marks(siblings)+')',siblings)).map(row=>row.record_id):[]);
+ const open=absent.filter(id=>{const sibling=nativeSiblingOf(id);return !(sibling&&held.has(sibling));});
+ if(!open.length)return new Map();
+ const legacy=await many(db,'SELECT person_id,scheme,value,trusted,conflicting,provenance_json FROM person_external_id WHERE person_id IN ('+marks(open)+')',open);
+ const items=open.map(id=>({id,rows:incomingRowsOf(id,{externalIds:legacy.filter(row=>row.person_id===id).map(row=>({scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1}))})}));
+ const decided=await admitByResolver(db,items);
+ return new Map([...decided.entries()].sort((a,b)=>a[0]<b[0]?-1:1).slice(0,ADMIT_EXPLICIT_MAX));
+}
+// The explicit membership statements of those admissions, before the set-based admission (which then leaves them alone), with the shared fence once.
+function explicitAdmissionStatements(sql,admissions,at){
+ const out=[];
+ const fences=new Set();
+ for(const [id,{holder,fence}] of admissions){
+  out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?) AND EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)',[id,holder,holder]));
+  if(!fences.has(fence)){fences.add(fence);out.push(...admissionFenceStatements(sql,fence));}
+  const incompatible=incompatibleSql(id);
+  if(incompatible)out.push(assertion(sql,'NOT '+incompatible.sql,[holder,...incompatible.params]));
+  out.push(['INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(record_id) DO NOTHING',[id,holder,recordSourceOf(id),at,at]]);
+ }
+ return out;
 }
 // The shadow statements of ONE `mutatePerson` call, to be appended after the legacy Person statements and before the legacy BUMP (the record references the legacy row it was just upserted).
 // Returns the list; an absent schema returns only the proof.
@@ -145,15 +239,14 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
  if(plan.state==='absent')return out;
  if(!PERSON_ID.test(id))throw failed('film_person_invalid');
  const db=database(env);
- const where=planned||await planRecord(db,id,bridgeKeysOf(id,person));
+ const where=planned||await planRecord(db,id,incomingRowsOf(id,person));
  const holder=where.holder;
  if(where.existing)out.push(assertion(sql,'EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)',[id,holder]));
  else if(where.sibling&&where.siblingHolder)out.push(assertion(sql,'EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)',[where.sibling,where.siblingHolder]));
  else if(where.sibling)out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?)',[where.sibling]));
  if(where.bridge){
-  const marks2=where.bridge.keys.map(()=>'(?,?)').join(',');
-  const flat=where.bridge.keys.flat();
-  out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?) AND NOT EXISTS (SELECT 1 FROM person_key_claim WHERE (scheme,value) IN (VALUES '+marks2+') AND person_id<>?) AND EXISTS (SELECT 1 FROM person_key_claim WHERE (scheme,value) IN (VALUES '+marks2+') AND person_id=?)',[id,...flat,holder,...flat,holder]));
+  out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?)',[id]));
+  out.push(...admissionFenceStatements(sql,where.bridge.fence));
   const incompatible=incompatibleSql(id);
   if(incompatible)out.push(assertion(sql,'NOT '+incompatible.sql,[holder,...incompatible.params]));
  }
@@ -210,7 +303,7 @@ const LEGACY_ORIGIN='legacy';
 const mirrorStatement=(filmWhere,idWhere,params,at)=>["INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT l.film_id,l.person_id,r.person_id,l.role,'"+LEGACY_ORIGIN+"',l.ordinal,NULL,NULL,? FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE "+filmWhere+idWhere+" AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)",[at,...params]];
 
 // The shadow statements of the credit part of one `mutateFilm` call, appended after the legacy credit statements. upsert: [{personId,role}], remove: [{personId,role}].
-export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at}){
+export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at,admissions=new Map()}){
  const out=[...shadowProof(sql,plan)];
  if(plan.state==='absent')return out;
  const ids=sortedUnique(upsert.map(item=>item.personId));
@@ -223,6 +316,7 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
  }
  if(ids.length){
   const where='p.id IN ('+marks(ids)+')';
+  out.push(...explicitAdmissionStatements(sql,admissions,at));
   out.push(...admitStatements(where,ids,at));
   out.push(...legacyFactsStatements(where,ids,at));
   out.push(redirectStatement('r.record_id IN ('+marks(ids)+')',ids,at));
@@ -250,10 +344,11 @@ export async function assertNoCreditConflict(env,plan,{from,to}){
  if(plan.state!=='ready')return;
  if(await one(database(env),'SELECT '+CREDIT_CONFLICT_SQL+' AS conflict',[to,from]).then(row=>row&&Number(row.conflict)===1))throw failed('person_credit_conflict');
 }
-export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
+export function mergeFilmShadowStatements(sql,plan,{from,to,at,admissions=new Map()}){
  if(plan.state==='absent')return {proof:shadowProof(sql,plan),adopt:[],retire:[]};
  const credited='p.id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)';
  const adopt=[
+  ...explicitAdmissionStatements(sql,admissions,at),
   ...admitStatements(credited,[to],at),
   ...legacyFactsStatements(credited,[to],at),
   redirectStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],at),

@@ -150,6 +150,57 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   await writePerson(file3, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000999', trusted: true}]});
   assert.equal(holderOf(file3, LA), LA, 'no single holder: the record stays its own candidate');
   assert.equal(one(file3, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`), 1, 'its raw evidence is kept');
+  // (g) review P1.1 residual: the claims lookup is not the resolver's decision. A holds trusted Wikidata Q42 + IMDb nm0000142; L carries Q42 (claimed) and a DIFFERENT IMDb nm0000999 (unclaimed): the shared resolver calls that conflicting_keys, so L stays its own candidate and its raw evidence is kept.
+  const file4 = world();
+  const Q42 = {scheme: 'wikidata', value: 'Q42', trusted: true};
+  await writePerson(file4, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  await writePerson(file4, LA, {externalIds: [nativeKey(LA), Q42, {scheme: 'imdb', value: 'nm0000999', trusted: true}]});
+  assert.equal(holderOf(file4, LA), LA, 'a claimed key plus a conflicting unclaimed key never joins');
+  assert.equal(one(file4, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND ((scheme='wikidata' AND value='Q42') OR (scheme='imdb_nm' AND value='nm0000999'))`), 2, 'raw assertions are kept');
+  assert.equal(await code(uniqueWrite(file4, 'person:actor/someone-else', [nativeKey('person:actor/someone-else'), Q42, {scheme: 'imdb', value: 'nm0000888', trusted: true}])), 'film_person_precondition', 'the legacy veto stays for a non-joined holder');
+  // the same facts without the conflicting key DO join (a genuine compatible bridge through the same resolver)
+  const file5 = world();
+  await writePerson(file5, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  await writePerson(file5, LA, {externalIds: [nativeKey(LA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  assert.equal(holderOf(file5, LA), TA, 'consistent bridge keys admit the record');
+  // a key nobody claims yet, shared with an existing holder, still joins when nothing contradicts it (the lookup is evidence, not claims)
+  const file6 = world();
+  await writePerson(file6, TA, {externalIds: [nativeKey(TA), {scheme: 'imdb', value: 'nm0000142', trusted: false}]});
+  await writePerson(file6, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  assert.equal(holderOf(file6, LA), LA, 'a bridge asserted by only one side (the other untrusted) proposes nothing');
+  // (h) the SAME admission decision on the standing credit and merge paths (review P1.1): a credited Person without a record, whose legacy bridge keys the resolver accepts, is admitted to the holder; a conflicting one stays its own record.
+  const legacyPerson = (f, id, keys) => exec(f, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');` + keys.map(([scheme, value]) => `INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',1,0,NULL);`).join(''));
+  const creditFilm = (f, id, identity, personId) => mutateFilm(envOf(f), {id, expectedRevision: rev(f, 'film', id), at: AT, film: {contractVersion: 1, canonicalIdentity: identity, originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId, role: 'actor'}]}});
+  const file7 = world();
+  await writePerson(file7, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  legacyPerson(file7, LA, [['wikidata', 'Q42'], ['imdb', 'nm0000142']]);
+  await creditFilm(file7, 'film:tmdb:11', 'tmdb:11', LA);
+  assert.equal(holderOf(file7, LA), TA, 'credit path: the resolver-accepted bridge admits the record to the holder');
+  const file8 = world();
+  await writePerson(file8, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  legacyPerson(file8, LA, [['wikidata', 'Q42'], ['imdb', 'nm0000999']]);
+  await creditFilm(file8, 'film:tmdb:11', 'tmdb:11', LA);
+  assert.equal(holderOf(file8, LA), LA, 'credit path: conflicting bridge keys leave the record its own');
+  assert.equal(one(file8, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}'`), 2, 'its legacy evidence is mirrored raw');
+  // merge path: the legacy credit exists before the merge; the merge admits the credited record by the same decision.
+  const file9 = world();
+  await writePerson(file9, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  legacyPerson(file9, LA, [['wikidata', 'Q42'], ['imdb', 'nm0000142']]);
+  await mutateFilm(envOf(file9), {id: 'film:tmdb:21', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:21', originalTitle: 'F', externalIds: [], aliases: []}});
+  await mutateFilm(envOf(file9), {id: 'film:tmdb:22', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:22', originalTitle: 'F', externalIds: [], aliases: []}});
+  exec(file9, `INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:22','${LA}','actor',0);`);
+  await mergeFilms(envOf(file9), {from: 'film:tmdb:22', to: 'film:tmdb:21', expected: {from: rev(file9, 'film', 'film:tmdb:22'), to: rev(file9, 'film', 'film:tmdb:21')}, at: AT, evidence: {verified: true}});
+  assert.equal(holderOf(file9, LA), TA, 'merge path: the same decision admits the credited record');
+  // a competing fact written between the read and the commit fails the whole batch (the fence on the facts the decision stood on); the replan then sees both holders of the key and leaves the record its own
+  const file10 = world();
+  await writePerson(file10, TA, {externalIds: [nativeKey(TA), Q42]});
+  await writePerson(file10, 'person:tmdb_actor/555', {externalIds: [nativeKey('person:tmdb_actor/555')]});
+  const late = {done: false};
+  const racing = envOf(file10, {onBatch: async () => { if (!late.done) { late.done = true; exec(file10, `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('person:tmdb_actor/555','person:tmdb_actor/555','wikidata','Q42',1,0,'tmdb','bridge','${AT}','{}');`); } }});
+  assert.equal(await code(writePerson(file10, LA, {externalIds: [nativeKey(LA), Q42]}, racing)), 'film_person_precondition', 'a competing key row written after the read fails the batch');
+  assert.equal(holderOf(file10, LA) ?? null, null, 'nothing of the failed write is stored');
+  await writePerson(file10, LA, {externalIds: [nativeKey(LA), Q42]});
+  assert.equal(holderOf(file10, LA), LA, 'the replan sees two holders of the key: the record stays its own');
   // (f) before migration 0058 the veto is exactly the legacy one: the sibling collides.
   const legacy = legacyWorld();
   await writePerson(legacy, TA, {externalIds: [IMDB]});
