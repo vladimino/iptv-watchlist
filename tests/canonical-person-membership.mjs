@@ -526,6 +526,63 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(rev(file, TA), 2, 'the other Person is not bumped');
 }
 
+// 3.8b reversal of a mistaken rejection (ADR 0242, card S5): the same one-row command back; first-observation trust, provenance event, no whole-key state, replay and receipt proofs
+{
+  const file = world({enforce: true});
+  await seed(file, [TA]);
+  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [bridgeRow(TA)]}, {recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD)]}]});
+  const row = id => sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${id}' AND scheme='imdb_nm'`)[0];
+  const claim = () => sql(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'").map(item => item.person_id);
+  const events = () => sql(file, `SELECT json_extract(e.value,'$.type') t,json_extract(e.value,'$.observedAt') o FROM person_record_external_id r,json_each(r.provenance_json,'$.events') e WHERE r.record_id='${TD}' AND r.scheme='imdb_nm' ORDER BY e.key`);
+  const reject = (observedAt, extra = {}) => Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt, expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
+  const reverse = (observedAt, extra = {}) => Members.reverseKeyRowRejection(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt, provenance: {review: observedAt}, expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
+  const dump = () => JSON.stringify([evidenceDump(file), count(file, 'person_key_claim'), rev(file, TA)]);
+  // a row nobody rejected is never reversed, and a native row is fixed
+  assert.equal(await code(reverse('2026-12-06T10:00:00.000Z')), 'film_person_precondition', 'nothing to reverse');
+  assert.equal(await code(Members.reverseKeyRowRejection(envOf(file), {scheme: 'tmdb_person', value: '190', recordId: TA, source: 'owner', observedAt: AT, expectedRevisions: {[TA]: rev(file, TA)}, at: AT})), 'person_native_key_fixed');
+  await reject('2026-12-06T10:00:00.000Z');
+  assert.deepEqual([row(TD), claim()], [{trusted: 0, conflicting: 1}, [TA]]);
+  const frozen = dump();
+  assert.equal(await code(reverse('2026-12-07T10:00:00.000Z', {expectedRevisions: {[TA]: 99}})), 'film_person_revision_conflict');
+  assert.equal(await code(reverse('2026-12-07T10:00:00.000Z', {expectedRevisions: {[TD]: rev(file, TD)}})), 'film_person_precondition', 'the Person holding the row is the one fenced');
+  assert.equal(await code(reverse('2026-12-07T10:00:00.000Z', {recordId: 'person:tmdb_actor/404'})), 'film_person_precondition');
+  assert.equal(dump(), frozen, 'a refused reversal writes nothing');
+  // the reversal restores the trust of the row's FIRST observation and keeps both events
+  const done = await reverse('2026-12-07T10:00:00.000Z');
+  assert.equal(done.already, false);
+  assert.equal(done.restoredTrust, 1);
+  assert.deepEqual([row(TD), row(TA), claim()], [{trusted: 1, conflicting: 0}, {trusted: 1, conflicting: 0}, [TA]]);
+  assert.deepEqual(events(), [{t: 'conflict', o: '2026-12-06T10:00:00.000Z'}, {t: 'reversal', o: '2026-12-07T10:00:00.000Z'}]);
+  assert.deepEqual(plain(done.revisions), {[TA]: 4});
+  // replay of the same owner decision: a proven no-op whatever the time or revision; with a receipt it is refused
+  const after = dump();
+  const replay = await reverse('2026-12-07T10:00:00.000Z', {at: '2027-03-03T00:00:00.000Z', expectedRevisions: {[TA]: 123}});
+  assert.equal(replay.already, true);
+  assert.equal(dump(), after);
+  assert.equal(await code(reverse('2026-12-07T10:00:00.000Z', {receiptMark: {}})), 'person_decision_consumed');
+  // an ordinary re-observation keeps the restored row, and a LATER rejection wins over the consumed reversal: the old reversal is not applied twice
+  await reject('2026-12-08T10:00:00.000Z');
+  assert.deepEqual(row(TD), {trusted: 0, conflicting: 1});
+  const stale = await reverse('2026-12-07T10:00:00.000Z', {expectedRevisions: {[TA]: 321}});
+  assert.equal(stale.already, true);
+  assert.deepEqual(row(TD), {trusted: 0, conflicting: 1}, 'a consumed reversal never undoes a later rejection');
+  assert.equal((await reverse('2026-12-09T10:00:00.000Z')).already, false);
+  assert.deepEqual(events().map(item => item.t), ['conflict', 'reversal', 'conflict', 'reversal']);
+  assert.deepEqual([row(TD), claim()], [{trusted: 1, conflicting: 0}, [TA]]);
+}
+
+// 3.8c a rejected row that was UNTRUSTED when first observed is restored untrusted; reversal never invents trust
+{
+  const file = world({enforce: true});
+  await seed(file, [TA]);
+  await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value: IMDB, trusted: false, source: 'tmdb', obtained: 'bridge', observedAt: AT}]}]});
+  await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt: AT, expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
+  const done = await Members.reverseKeyRowRejection(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt: '2026-12-07T10:00:00.000Z', expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
+  assert.equal(done.restoredTrust, 0);
+  assert.deepEqual(sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`), [{trusted: 0, conflicting: 0}]);
+  assert.deepEqual(sql(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm'"), [], 'an untrusted row backs no claim');
+}
+
 // 3.9 the proofs travel INSIDE the batch: a concurrent writer that slips in between the plan and the commit (without a revision bump) is still refused
 {
   const file = world({enforce: true});
