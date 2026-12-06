@@ -71,8 +71,8 @@ const num=value=>{if(typeof value!=='number'||!Number.isSafeInteger(value)||valu
 const singleton=async(binding,sql)=>{const rows=await rowsOf(binding,sql);if(rows.length>1)throw new OperatorStop('not_singleton',3);return rows[0]??null;};
 const columnsOf=async(binding,table)=>new Set((await rowsOf(binding,'SELECT name FROM pragma_table_info(\''+table+'\')')).map(row=>row.name));
 
-// The bounded before-image: the numbers the readback compares. Receipt rows are never listed or copied (the table may be large and ordinary writers add receipts while the apply runs): the proof that no
-// receipt was rewritten is that every measure column of every receipt is NULL after the apply, together with the unchanged control row.
+// The bounded before-image: the numbers the readback compares. Receipt rows are never listed or copied (the table may be large and ordinary writers add receipts while the apply runs). These counts and the
+// all-NULL measurement columns are bounded live observations, NOT a proof that no legacy field was rewritten: that claim rests on the pinned DDL containing no receipt DML (static) and on the populated offline equality test.
 export async function readState(binding){
  try{
   const contract=(await rowsOf(binding,'SELECT id, version FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version)}));
@@ -238,7 +238,9 @@ export async function runReceiptEffectMeasurement0063Production({argv=process.ar
   const result=await execute(parsed.command,{binding,ctx,params:parsed.params});
   let after=null;
   if(parsed.command==='apply'&&target)try{after=await readBookmark(target,fetchImpl);}catch{after=null;}
-  return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})}};
+  // Recovery evidence on success too (same object as on failure). A status run records only the verified resource identity: it observes no bookmark and none is claimed.
+  const identity=ctx.evidence?.target??(target?{databaseId:PRODUCTION_DATABASE_ID,databaseName:PRODUCTION_DATABASE_NAME}:null);
+  return {exit:0,result:{...result,...(ctx.evidence?{evidence:ctx.evidence}:identity?{target:identity}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})}};
  }catch(error){
   const stop=normalize(error);
   const writeState=ctx.writeState==='committed'||ctx.writeState==='unknown'?ctx.writeState:'none';

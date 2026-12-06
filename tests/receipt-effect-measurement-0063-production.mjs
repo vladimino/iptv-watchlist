@@ -290,10 +290,19 @@ const evidenceOf=(out,label)=>{
  evidenceOf(out,'readback failure');
 }
 {
- // the happy path also reports the evidence limits
+ // the REAL REST-wired successful report carries the same evidence as a failure, plus the compatibility fields
  const {file}=populatedWorld();
  const out=await production(APPLY,file);
- assert.equal(out.exit,0);assert.match(out.result.rowsWritten,/^unavailable/);assert.match(out.result.bookmarkBefore,/^bookmark-/);
+ assert.equal(out.exit,0);assert.equal(out.result.writeState,'committed');assert.match(out.result.rowsWritten,/^unavailable/);assert.match(out.result.bookmarkBefore,/^bookmark-/);assert.match(out.result.bookmarkAfter,/^bookmark-/);
+ evidenceOf(out,'success');
+ assert.equal(out.result.evidence.bookmarkBefore,out.result.bookmarkBefore,'one bookmark, reported consistently');
+}
+{
+ // status names the verified resource and claims no bookmark it did not observe
+ const {file}=populatedWorld();
+ const out=await production(A('--target','iptv','--status'),file);
+ assert.equal(out.exit,0);assert.deepEqual(out.result.target,{databaseId:PRODUCTION_DATABASE_ID,databaseName:'iptv'});
+ assert.equal('bookmarkBefore' in out.result,false,'status observed no bookmark');assert.equal('evidence' in out.result,false);assert.equal(out.result.writes,false);
 }
 {
  // a column that exists under another shape is a mismatch (not success): the shape of the promised columns is checked, not only the names
