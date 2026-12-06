@@ -900,6 +900,10 @@ Nothing here authorizes a mint; the admission decision is exclusively S2's, with
 
 `person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record` and `person_key_claim` are written by the standing fenced writers in the same batch as the legacy rows (`src/canonical-person-shadow.js`), and by the S2 membership writers. `tests/canonical-person-writer-inventory.mjs` fails on any unclassified writer of the legacy tables. See the [canonical Person reference](../domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755).
 
+## Staged: universal Film enrichment objects (AIR-811, not applied)
+
+`migrations/staged/catalog-enrichment-universal.sql` is unnumbered and not part of the active chain; it is **not** an installed schema and no live cutover is implied. It adds the `present` signal kind, `catalog_enrichment_control.universal_enabled`, the one-row `catalog_enrichment_catchup` (CHECK: `closed_at` requires `last_residual = 0` and a trigger witness no later than `pass_started_at`; update and delete triggers) and the trigger `catalog_enrichment_film_present`. See the [domain contract](domain/catalog-enrichment.md#delivered-inert-universal-consumer-priority-and-catch-up-control-air-811-adr-0244-node-d5a) and [migrations/README.md](../../../migrations/README.md).
+
 ## Person Enrichment (inert schema, schema v65, not applied)
 
 Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/iptv-watchlist-roadmap), [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) sections 5-7 and 10 as refined by ADR 0242) extends the existing Catalog Enrichment; it adds no authority, queue or Workflow.

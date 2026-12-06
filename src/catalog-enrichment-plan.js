@@ -421,6 +421,12 @@ export function priorityClass({cohorts,personal=null,available=null}){
  if(!cohorts.has('live'))return 'background';
  return personal===false&&available===false?'background':'live';
 }
+// AIR-811 (ADR 0244 decision 5, owner choice O-1b; node D5a): the scope-independent class. personal / available are THREE-VALUED (true | false | null = unknown) and the stored cohort is NOT an input: it is a retained
+// historical index key, never membership and never a priority fact. A positive personal or availability fact is `live`; both authoritatively absent is `background`; any unknown fact is `live`.
+export function universalPriorityClass({personal=null,available=null}){
+ if(personal===true||available===true)return 'live';
+ return personal===false&&available===false?'background':'live';
+}
 // The share of background work is accounted in COMMITTED units, not starts: about one unit in eight. -> 'live' | 'background' | null
 export function nextClass({hasLive,hasBackground,committedLive=0,committedBackground=0}){
  if(!hasLive&&!hasBackground)return null;
@@ -434,4 +440,4 @@ export function examineWindow(rows,now,k=50){
 }
 
 // One namespace for the modules that use the planner as a whole (the Worker bundle strips named imports, so the producer takes `Plan` from the scope).
-export const Plan=Object.freeze({planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure});
+export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure});
