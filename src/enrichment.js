@@ -962,6 +962,8 @@ const INVOCATION_KEY_PATTERN=/^[A-Za-z0-9._:-]{16,128}$/;
 // fields it carries survive a renewal, its short TTL is kept and a readback of it stays pending instead of serving a half-prepared run.
 const READY_LEASE_TTL_MS=180000;
 const leaseTtlOf=old=>old?.prep&&!old?.clientAckAt?READY_LEASE_TTL_MS:RUNNER_LEASE_TTL;
+// A live legacy preparation is read-only until it expires: no renewal, heartbeat, hold, submit gate or complete may extend its expiry, clear `prep` or write for it, and no same-key join may serve it.
+const legacyPreparationRefusal=(old,runId)=>({status:'busy',reason:'preparation_pending',code:'manifest_pending',runId,retryAfterMs:START_POLL_MS});
 const START_POLL_MS=5000;
 // ADR 0195 / AIR-573. The four standing Scheduled Tasks carry a fixed, non-secret `taskId` in their installed prompt (`task00`, `task15`, `task30`, `task45`). It is a logical owner label stored beside the run id
 // and epoch of a run and its lease, never a security identity (Cloudflare Access and the JWT are unchanged) and never a replacement for the run id, the epoch or the compare-and-swap fencing.
@@ -1002,6 +1004,7 @@ async function runnerLease(env,runId,operation='renew',claim=null,expectEpoch=nu
   // `heartbeatAt` (the holder's last write) is carried for the refusal's own age note only (leaseAgeMs) and stripped from every answer (leaseRefusalAnswer).
   if(operation==='acquire'&&old?.expiresAt>now)return {status:'already_running',runId:old.runId,expiresAt:old.expiresAt,...(typeof old.heartbeatAt==='string'?{heartbeatAt:old.heartbeatAt}:{})};
   if(operation!=='acquire'&&(!old||old.runId!==runId||old.expiresAt<=now))return {status:'lease_lost',runId:old?.runId||null};
+  if(operation==='renew'&&old.prep)return legacyPreparationRefusal(old,runId);
   // A release that names its epoch never touches the lease of another epoch of the same run id.
   if(operation==='release'&&expectEpoch!==null&&previousEpochOf(old)!==expectEpoch)return {status:'lease_lost',runId:old?.runId||null,reason:'epoch'};
   const previousEpoch=previousEpochOf(old),epoch=operation==='acquire'?(previousEpoch??0)+1:previousEpoch;epochSeen=previousEpoch;
@@ -3263,7 +3266,7 @@ const claimConverted=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(o
 // A same-key repeat of the live run: the stored start answer if it exists, else a bounded wait and then `start_pending`. It writes nothing and never extends a TTL. The holder is read again
 // immediately before anything is returned: the current lease must still be live, still carry this key and argument hash, and no client submit may have closed the window (ADR 0188).
 async function batchJoin(env,live,tally,ids,refuse,envelope=false){
- const joinable=async()=>{const current=await loadJSON(env,RUNNER_LEASE_KEY);return current?.runId===live.runId&&Number(current.expiresAt)>Date.now()&&current.keyHash===ids.keyHash&&current.argsHash===ids.argsHash&&(ids.taskId?current.taskId===ids.taskId&&current.epoch===live.epoch:!current.clientSubmitAt);};
+ const joinable=async()=>{const current=await loadJSON(env,RUNNER_LEASE_KEY);return current?.runId===live.runId&&!current.prep&&Number(current.expiresAt)>Date.now()&&current.keyHash===ids.keyHash&&current.argsHash===ids.argsHash&&(ids.taskId?current.taskId===ids.taskId&&current.epoch===live.epoch:!current.clientSubmitAt);};
  const until=Date.now()+JOIN_WAIT_MS,key=ENRICHMENT_KEY+'batch-manifest/'+live.runId+'.json';
  for(;;){
   const stored=await loadJSON(env,key);
@@ -3662,6 +3665,7 @@ async function runnerLeaseEdit(env,runId,epoch,edit){
 // second acquisition succeeds, whatever its id or body; renew, clear and the D1 commit guard all compare the token, so a superseded handler can neither commit nor clear the
 // gate of its replacement.
 const batchGateSet=(env,runId,epoch,token,requestId,bodyHash,internal=false)=>runnerLeaseEdit(env,runId,epoch,(old,now)=>{
+ if(old.prep)return {refuse:legacyPreparationRefusal(old,runId)};
  const gate=old.submitGate;
  if(gate&&gate.expiresAt>now)return {refuse:{status:'in_flight',retryAfterMs:Math.max(1000,gate.expiresAt-now)}};
  const at=new Date(now).toISOString();
@@ -3669,6 +3673,7 @@ const batchGateSet=(env,runId,epoch,token,requestId,bodyHash,internal=false)=>ru
  return {value:{...old,...(internal||old.clientSubmitAt?{}:{clientSubmitAt:at}),heartbeatAt:at,expiresAt:now+leaseTtlOf(old),submitGate:{token,requestId:String(requestId||'').slice(0,100),bodyHash,startedAt:at,expiresAt:now+BATCH_GATE_TTL_MS}}};
 });
 const batchGateRenew=(env,runId,epoch,token)=>runnerLeaseEdit(env,runId,epoch,(old,now)=>{
+ if(old.prep)return {refuse:legacyPreparationRefusal(old,runId)};
  if(old.submitGate?.token!==token||old.submitGate.expiresAt<=now)return {refuse:{status:'gate_lost',runId}};
  return {value:{...old,heartbeatAt:new Date(now).toISOString(),expiresAt:now+leaseTtlOf(old),submitGate:{...old.submitGate,expiresAt:now+BATCH_GATE_TTL_MS}}};
 });

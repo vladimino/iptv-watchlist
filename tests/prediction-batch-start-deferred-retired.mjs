@@ -121,20 +121,35 @@ const asText=result=>JSON.stringify(result);
  receiptsIntact(w);
 }
 
-// 6. The legacy preparation mark is still respected on a run row: a readback stays pending while the mark is set and serves the manifest once it is gone, and a renewal keeps the mark.
+// 6. A live legacy preparation mark on a RUN row is read-only until its (short, existing) expiry: matching owner and epoch heartbeat, hold, submit and complete are refused at the lease boundary without extending
+// it, clearing the mark or writing anything; a readback stays pending; the lease is acquired normally once it has expired. Expiry is a real expiry (the stored time passes), never the mark removed by hand.
 {
  const w=await world();seedReceipts(w);watchBucket(w);
  const start=await w.api('batch/start',body());assert.equal(start.status,200,JSON.stringify(start.data).slice(0,300));
- const runId=start.data.runId,epoch=start.data.lease?.epoch??leaseDoc(w).epoch;
- const live=leaseDoc(w);
- sql(w.file,"UPDATE prediction_lease SET document_json='"+JSON.stringify({...live,deferred:true,prep:true}).replace(/'/g,"''")+"' WHERE name='runner'");
+ const runId=start.data.runId,live=leaseDoc(w),epoch=live.epoch,item={filmId:start.data.films[0].filmId,fingerprint:w.fingerprint,prediction:w.prediction};
+ const legacy={...live,deferred:true,prep:true,expiresAt:Date.now()+90000};
+ putLease(w,legacy);
+ const tables=()=>sql(w.file,"SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('prediction_lease') ORDER BY name").map(r=>r.name);
+ const snapshot=()=>JSON.stringify([tables().map(t=>[t,sql(w.file,'SELECT count(*) AS n FROM "'+t+'"')[0].n]),[...w.records.keys()].filter(k=>!k.startsWith('enrichment/run-diagnostics/')).sort().map(k=>[k,JSON.stringify(w.records.get(k)).length])]);
+ const before=snapshot(),lease0=JSON.stringify(leaseDoc(w));
  const pending=await w.tool('prediction_batch_manifest',{runId,part:'envelope'});
  assert.match(asText(pending),/manifest_pending/,asText(pending).slice(0,300));assert.equal(pending.result?.isError,undefined,'a wait, not an error');
- const beat=await w.api('heartbeat',{runId,epoch,taskId:'task00'});assert.equal(beat.status,200,JSON.stringify(beat.data).slice(0,200));
- const renewed=leaseDoc(w);assert.equal(renewed.prep,true,'a renewal keeps the legacy mark');assert.equal(renewed.deferred,true);
- sql(w.file,"UPDATE prediction_lease SET document_json='"+JSON.stringify((({prep,deferred,...rest})=>rest)(renewed)).replace(/'/g,"''")+"' WHERE name='runner'");
- const served=await w.tool('prediction_batch_manifest',{runId,part:'envelope'});
- assert.equal(JSON.parse(served.result.content[0].text).kind,'envelope');
+ const calls=[['heartbeat',{runId,epoch,taskId:'task00'}],['batch/hold',{runId,epoch,taskId:'task00',items:[item]}],['batch/submit',{runId,epoch,taskId:'task00',items:[item]}],['complete',{runId,epoch,taskId:'task00',reason:'manifest_spent'}]];
+ for(const [route,payload] of calls){
+  const out=await w.api(route,payload);
+  assert.equal(out.status,409,route+' '+JSON.stringify(out.data).slice(0,300));
+  assert.match(JSON.stringify(out.data),/preparation_pending|manifest_pending/,route);
+  assert.equal(JSON.stringify(leaseDoc(w)),lease0,route+' leaves the lease byte-identical (expiry not extended, mark kept)');
+ }
+ assert.ok(snapshot()===before,'no business write or event from any refused call (the diagnostics step record is the only thing a call may add)');
+ // a same-key repeat of the labelled start is not served the half-prepared manifest either
+ const repeat=await w.api('batch/start',body({taskId:'task00'}));
+ assert.notEqual(repeat.data.status,'running',JSON.stringify(repeat.data).slice(0,300));assert.ok(!repeat.data.films,'no half-prepared manifest');
+ assert.equal(JSON.stringify(leaseDoc(w)),lease0);
+ // real expiry: the stored time passes, then ordinary acquisition proceeds
+ putLease(w,{...legacy,expiresAt:Date.now()-1000});
+ const next=await w.api('batch/start',body({taskId:'task15'}));
+ assert.equal(next.status,200,JSON.stringify(next.data).slice(0,300));assert.equal(next.data.status,'running');
  receiptsIntact(w);
 }
 
