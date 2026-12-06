@@ -14,10 +14,10 @@
 --   film_prediction_version                 one prediction version, (film_id, version_id = canonical content hash), with its EXACT binding to a generation (id, hash and
 --                                           schema version, one composite foreign key). Immutable. The single payload_json replaces the pointer display copy.
 --   film_prediction_assessment              the optional assessment, child of one version, at most 3,000 bytes (ADR 0132). Immutable.
---   film_prediction_basis                   input basis, child of exactly one version OR one generation, role generated_with or observed_baseline. Immutable. It stores the
---                                           per-field values the Film domain already holds (film_metadata_field.value_digest, film_metadata.people_version, film.original_title)
---                                           so a material change is an indexed comparison with no hashing in SQL; no metadata projection is created. Credits are a content-sensitive
---                                           signature of film_person_credit (role, person_id, ordinal in order), NOT film_metadata.people_version, which is only a format stamp.
+--   film_prediction_basis                   input basis, child of exactly one version OR one generation, role generated_with or observed_baseline. Immutable. One versioned, lossless
+--                                           representation of the P3 material basis: a state (present, missing, unknown) per fact, the stored-value digest with its source for the four metadata
+--                                           facts, the raw original title and the SQL-comparable credits signature of film_person_credit (NOT film_metadata.people_version, a format stamp).
+--                                           No hashing in SQL and no metadata projection; see the comparison semantics above the table.
 --   film_prediction_pointer                 the current pointer, one row per Film: the current version and, independently, the current usable fingerprint generation.
 --   film_prediction_lineage                 append-only, a version that is no longer current, with the reason.
 --   film_prediction_reconciliation          append-only, one row per attributed historical holder version (evidence and parity).
@@ -43,6 +43,18 @@ WHERE NOT (
   'film_search_term_by_film', 'film_search_sort_order', 'film_person_credit_order'
  )) = 3
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ -- The defining objects of version 61 (0061_typed_refusal_ledger.sql): the rebuilt evidence ledger with its typed refusal columns, its five indexes, its eleven triggers and the two
+ -- commit fences, and no leftover of the rebuild. A version 60 shape that was only stamped 61 does not pass.
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'film_identity_evidence' AND sql LIKE '%answer_class%' AND sql LIKE '%rule_version%' AND sql LIKE '%source_order%')
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (
+  'film_identity_evidence_subject', 'film_identity_evidence_object', 'film_identity_evidence_scope', 'film_identity_evidence_superseded_once', 'film_identity_evidence_scope_ref'
+ )) = 5
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (
+  'film_identity_evidence_insert_open', 'film_identity_evidence_lookup_open', 'film_identity_evidence_insert_conflict', 'film_identity_evidence_no_update', 'film_identity_evidence_no_delete',
+  'film_identity_evidence_insert_shape', 'film_identity_evidence_source_order', 'film_identity_evidence_film_bound', 'film_identity_evidence_scope_target', 'film_identity_evidence_supersedes_target',
+  'film_identity_evidence_scope_arrival', 'discovery_decision_history_commit_fence', 'film_external_id_bridge_claim_commit_fence'
+ )) = 13
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'film_identity_evidence_v61')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'film_prediction\_%' ESCAPE '\' OR name LIKE 'prediction_profile\_record%' ESCAPE '\' OR name LIKE 'prediction_profile\_chunk%' ESCAPE '\')
 );
 
@@ -85,7 +97,9 @@ CREATE TABLE film_prediction_fingerprint_generation (
  -- The new-submit invariant: a submit occurrence has its run and input digest and a recorded stamp, and a partial one its fields. An import has no submit identity (none exists).
  CHECK (origin <> 'submit' OR (run_id IS NOT NULL AND input_digest IS NOT NULL AND prompt_version_source = 'recorded' AND legacy_record_json IS NULL AND (produced = 'generated' OR produced_fields_json IS NOT NULL))),
  CHECK (origin <> 'legacy_import' OR (run_id IS NULL AND input_digest IS NULL AND discriminator = 0)),
- CHECK (produced <> 'unknown' OR (prompt_version = 1 AND prompt_version_source = 'defaulted_absent' AND produced_fields_json IS NULL))
+ -- The prompt stamp and the produced value are independent facts (ADR 0035 defaults only an ABSENT stamp to 1). defaulted_absent therefore means version 1 whatever produced is, and an
+ -- occurrence whose produced value is unknown may still carry a proven recorded stamp.
+ CHECK (prompt_version_source <> 'defaulted_absent' OR prompt_version = 1)
 ) STRICT, WITHOUT ROWID;
 
 -- An exact submit replay reuses the occurrence: the submit idempotency identity (run, Film, input digest) plus the explicit discriminator is unique. An independent
@@ -125,6 +139,18 @@ CREATE TABLE film_prediction_assessment (
  FOREIGN KEY (film_id, version_id) REFERENCES film_prediction_version(film_id, version_id)
 ) STRICT, WITHOUT ROWID;
 
+-- The material input basis, one row per owner and role. ONE versioned, lossless representation of the P3 basis (src/prediction-model-input.js, AIR-833), agreed in parallel with it:
+--   * basis_version is the contract version; a row of another version is compared by the application as unknown, never as equal.
+--   * every material fact has a STATE (present, missing, unknown). 'missing' means the owning row was read and holds no value (not proof the fact does not exist); 'unknown' means the read
+--     failed or contradicted its provenance. A value column is NULL exactly when its state is not 'present', so NULL never stands for equal and never hides a change.
+--   * the four metadata facts (year, runtime, synopsis, genres) carry the digest of the stored value, SHA-256 of its canonical JSON, computed by the application (never in SQL), and the SOURCE
+--     of that digest: 'field_row' when it is film_metadata_field.value_digest, 'value' when it was computed from the stored value because no provenance row exists.
+--   * the original title is stored RAW (film.original_title), so it is compared as text with no hashing.
+--   * the credits are the SQL-comparable signature of film_person_credit (role:person_id joined by '|' in (role, ordinal) order). people_version is kept only as a diagnostic.
+-- Comparison semantics (the indexed read is a conservative prefilter that never declares equal what it cannot prove): a Film whose stored fact is unknown, whose digest source is 'value', whose
+-- current provenance row is absent, or whose stored and current value differ stays a CANDIDATE. Only 'field_row' digests equal to the current film_metadata_field.value_digest, an equal raw title and
+-- an equal credits signature are proven same in SQL. Candidates with source 'value' are decided by the application comparison (same, changed or unknown) with the same digest contract, so an
+-- unchanged value without a provenance row is not stale forever and a real edit without a provenance row is not missed.
 CREATE TABLE film_prediction_basis (
  id INTEGER PRIMARY KEY,
  film_id TEXT NOT NULL REFERENCES film(id),
@@ -133,17 +159,34 @@ CREATE TABLE film_prediction_basis (
  role TEXT NOT NULL CHECK (role IN ('generated_with', 'observed_baseline')),
  basis_status TEXT CHECK (basis_status IS NULL OR basis_status = 'observed_unproven_interval'),
  observed_at TEXT CHECK (observed_at IS NULL OR (length(observed_at) = 24 AND substr(observed_at, -1) = 'Z')),
+ basis_version INTEGER NOT NULL DEFAULT 1 CHECK (basis_version >= 1),
+ year_state TEXT NOT NULL DEFAULT 'unknown' CHECK (year_state IN ('present', 'missing', 'unknown')),
  year_digest TEXT CHECK (year_digest IS NULL OR (length(year_digest) = 64 AND year_digest NOT GLOB '*[^0-9a-f]*')),
+ year_digest_source TEXT CHECK (year_digest_source IS NULL OR year_digest_source IN ('field_row', 'value')),
+ runtime_state TEXT NOT NULL DEFAULT 'unknown' CHECK (runtime_state IN ('present', 'missing', 'unknown')),
  runtime_digest TEXT CHECK (runtime_digest IS NULL OR (length(runtime_digest) = 64 AND runtime_digest NOT GLOB '*[^0-9a-f]*')),
+ runtime_digest_source TEXT CHECK (runtime_digest_source IS NULL OR runtime_digest_source IN ('field_row', 'value')),
+ synopsis_state TEXT NOT NULL DEFAULT 'unknown' CHECK (synopsis_state IN ('present', 'missing', 'unknown')),
  synopsis_digest TEXT CHECK (synopsis_digest IS NULL OR (length(synopsis_digest) = 64 AND synopsis_digest NOT GLOB '*[^0-9a-f]*')),
+ synopsis_digest_source TEXT CHECK (synopsis_digest_source IS NULL OR synopsis_digest_source IN ('field_row', 'value')),
+ genres_state TEXT NOT NULL DEFAULT 'unknown' CHECK (genres_state IN ('present', 'missing', 'unknown')),
  genres_digest TEXT CHECK (genres_digest IS NULL OR (length(genres_digest) = 64 AND genres_digest NOT GLOB '*[^0-9a-f]*')),
- original_title TEXT,
- -- The ordered credits of the Film as the canonical credits hold them: role:person_id joined by '|' in (role, ordinal) order (the unique index film_person_credit_order).
- -- NOT film_metadata.people_version, which is a format stamp (1) that a credits replacement leaves unchanged. NULL when unknown.
- credits_signature TEXT,
+ genres_digest_source TEXT CHECK (genres_digest_source IS NULL OR genres_digest_source IN ('field_row', 'value')),
+ original_title_state TEXT NOT NULL DEFAULT 'unknown' CHECK (original_title_state IN ('present', 'missing', 'unknown')),
+ original_title TEXT CHECK (original_title IS NULL OR length(original_title) >= 1),
+ credits_state TEXT NOT NULL DEFAULT 'unknown' CHECK (credits_state IN ('present', 'missing', 'unknown')),
+ credits_signature TEXT CHECK (credits_signature IS NULL OR length(credits_signature) >= 1),
+ credits_people_version INTEGER,
  recorded_at TEXT NOT NULL CHECK (length(recorded_at) = 24 AND substr(recorded_at, -1) = 'Z'),
  CHECK ((version_id IS NULL) <> (generation_event_id IS NULL)),
  CHECK ((role = 'generated_with' AND basis_status IS NULL AND observed_at IS NULL) OR (role = 'observed_baseline' AND basis_status IS NOT NULL AND observed_at IS NOT NULL)),
+ -- A value exists exactly when its state is 'present'; a digest has its source exactly when it exists.
+ CHECK ((year_state = 'present') = (year_digest IS NOT NULL) AND (year_digest IS NULL) = (year_digest_source IS NULL)),
+ CHECK ((runtime_state = 'present') = (runtime_digest IS NOT NULL) AND (runtime_digest IS NULL) = (runtime_digest_source IS NULL)),
+ CHECK ((synopsis_state = 'present') = (synopsis_digest IS NOT NULL) AND (synopsis_digest IS NULL) = (synopsis_digest_source IS NULL)),
+ CHECK ((genres_state = 'present') = (genres_digest IS NOT NULL) AND (genres_digest IS NULL) = (genres_digest_source IS NULL)),
+ CHECK ((original_title_state = 'present') = (original_title IS NOT NULL)),
+ CHECK ((credits_state = 'present') = (credits_signature IS NOT NULL)),
  FOREIGN KEY (film_id, version_id) REFERENCES film_prediction_version(film_id, version_id),
  FOREIGN KEY (film_id, generation_event_id) REFERENCES film_prediction_fingerprint_generation(film_id, generation_event_id)
 ) STRICT;
