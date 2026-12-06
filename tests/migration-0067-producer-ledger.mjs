@@ -20,6 +20,12 @@ const AT = '2026-12-06T10:00:00.000Z';
 const insertChain = (id, attempts) => `INSERT INTO canonical_producer_chain (programme_run_id,input_generation,owner_epoch,owner_instance,owner_state,lease_expires_at,revision,created_at,updated_at) VALUES ('${id}',10,1,'pw_00000001_1','pending','${AT}',1,'${AT}','${AT}');` +
   (attempts ? `UPDATE canonical_producer_chain SET recovery_attempts=${attempts},revision=revision+1,updated_at='${AT}' WHERE programme_run_id='${id}';` : '');
 
+// A quiescent chain (stopped: no writer may hold it) and the writers the guard must refuse.
+const stop = (id) => `UPDATE canonical_producer_chain SET owner_state='stopped',stopped_by='producer_timeout',recovery_class='transient',revision=revision+1,updated_at='${AT}' WHERE programme_run_id='${id}';`;
+const stoppedChain = (id, attempts) => insertChain(id, attempts) + stop(id);
+const withLease = (id, lease) => `UPDATE canonical_producer_chain SET lease_expires_at='${lease}',revision=revision+1,updated_at='${AT}' WHERE programme_run_id='${id}';`;
+const activeChain = (id, attempts, lease) => insertChain(id, attempts) + `UPDATE canonical_producer_chain SET owner_state='active',claim_nonce='aabbccdd-aabb-ccdd-eeff-001122334455',lease_expires_at='${lease}',revision=revision+1,updated_at='${AT}' WHERE programme_run_id='${id}';`;
+
 const v66 = migrated(66);
 assert.equal(version(v66), 66);
 const base = copyOf(v66);
@@ -36,22 +42,27 @@ for (const [label, statement] of [
   ['the ledger column already present', 'ALTER TABLE canonical_producer_chain ADD COLUMN identity_restarts INTEGER NOT NULL DEFAULT 0;'],
   ['the trigger name taken', 'CREATE TRIGGER canonical_producer_chain_identity_ledger BEFORE DELETE ON film BEGIN SELECT 1; END;'],
   ['version 67 already', 'UPDATE schema_contract SET version=67 WHERE id=1;'],
-  ['a chain with attempts and a LIVE owner lease (pending)', insertChain('run-live', 2) + "UPDATE canonical_producer_chain SET lease_expires_at='2099-01-01T00:00:00.000Z',revision=revision+1,updated_at='" + AT + "' WHERE programme_run_id='run-live';"],
-  ['a chain with attempts while the marker is not open', insertChain('run-a', 2) + "UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"],
+  ['a pending chain with attempts and a LIVE lease', insertChain('run-live', 2) + withLease('run-live', '2099-01-01T00:00:00.000Z')],
+  ['a pending chain with attempts and an EXPIRED lease (an expired lease does not prove no writer)', insertChain('run-expired', 2)],
+  ['a pending chain WITHOUT attempts', insertChain('run-zero', 0)],
+  ['an active chain with attempts and an expired lease', activeChain('run-active-expired', 2, AT)],
+  ['an active chain without attempts and a live lease', activeChain('run-active-zero', 0, '2099-01-01T00:00:00.000Z')],
+  ['a stopped chain next to a pending one', stoppedChain('run-stopped', 3) + insertChain('run-pending', 0)],
+  ['a chain with attempts while the marker is not open', stoppedChain('run-a', 2) + "UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"],
 ]) { const file = copyOf(base); exec(file, statement); refuse(file, label); }
 
-// ---- quiescence is enforced inside the same atomic apply: an EXPIRED lease (no live owner) and a zero-attempt chain with a live lease do not refuse, a live one with attempts does ----
+// ---- quiescence is enforced inside the same atomic apply: only stopped chains (or none) pass, including stopped ones with attempts ----
 {
   const ok = copyOf(base);
-  exec(ok, insertChain('run-expired', 2) + insertChain('run-live-fresh', 0) + "UPDATE canonical_producer_chain SET lease_expires_at='2099-01-01T00:00:00.000Z',revision=revision+1,updated_at='" + AT + "' WHERE programme_run_id='run-live-fresh';");
+  exec(ok, stoppedChain('run-s1', 2) + stoppedChain('run-s2', 0));
   exec(ok, MIGRATION);
-  assert.equal(version(ok), 67, 'a dead owner and a live chain without attempts are not blockers');
+  assert.equal(version(ok), 67, 'a drained interval (only stopped chains) is applied');
 }
 
 // ---- an additive apply with the conservative backfill ------------------------------------------------------------------------
 const before = names(base);
 const full = copyOf(base);
-exec(full, insertChain('run-attempts', 3) + insertChain('run-fresh', 0));
+exec(full, stoppedChain('run-attempts', 3) + stoppedChain('run-fresh', 0));
 const rowBefore = sql(full, "SELECT * FROM canonical_producer_chain WHERE programme_run_id='run-attempts'")[0];
 const freshBefore = sql(full, "SELECT * FROM canonical_producer_chain WHERE programme_run_id='run-fresh'")[0];
 exec(full, MIGRATION);

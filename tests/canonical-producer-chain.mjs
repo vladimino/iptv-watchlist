@@ -666,6 +666,36 @@ for(const [label,setup,expected] of [
   assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='held'")),1,'the stop row was eligible, so the persisted held outcome exists once');
   assert.equal(sqlite(file,"UPDATE canonical_producer_chain SET recovery_attempts=0,revision=revision+1").status,0);
  }
+ // AIR-772 stage 2: the SAME real reconcile with the real proof on the NEW ledger schema (on a copy of this stopped chain, so the rest of this proof is untouched). The migration body after its guard is applied to the stopped
+ // chain (a drained interval). The trigger refuses the proof restart batch itself (a stricter body swapped in right before the batch): the reconcile reports identityCapped, creates nothing and moves neither counter;
+ // with the exact trigger restored the restart advances BOTH counters in one UPDATE.
+ {
+  const copy=file+'.ledger';
+  fs.copyFileSync(file,copy);
+  const ledgerSql=fs.readFileSync('migrations/0067_producer_progress_identity_ledger.sql','utf8');
+  const body=ledgerSql.slice(ledgerSql.indexOf('ALTER TABLE canonical_producer_chain ADD COLUMN progress_generation')).replace(/UPDATE schema_contract[^;]*;/,'');
+  const strict="DROP TRIGGER canonical_producer_chain_identity_ledger;CREATE TRIGGER canonical_producer_chain_identity_ledger BEFORE UPDATE ON canonical_producer_chain FOR EACH ROW WHEN NEW.identity_restarts > OLD.identity_restarts BEGIN SELECT RAISE(ABORT, 'producer_identity_ledger_refused'); END;";
+  assert.equal(sqlite(copy,body).status,0,'the ledger body applies to the stopped chain');
+  const cenv={...env,DB:d1Standin(copy)};
+  assert.equal(Fence.ledgerStateOf(await Chain.readChain(cenv,P)),'new');
+  const cstate=()=>[one(copy,'SELECT revision FROM canonical_producer_chain'),one(copy,'SELECT owner_state FROM canonical_producer_chain'),Number(one(copy,'SELECT recovery_attempts FROM canonical_producer_chain')),Number(one(copy,'SELECT identity_restarts FROM canonical_producer_chain'))];
+  const before=cstate();
+  const createdBefore=created.length;
+  let armed=true;
+  const refusingEnv={...cenv,DB:d1Standin(copy,{onBatch:async statements=>{if(armed&&statements.some(item=>/identity_restarts=identity_restarts\+1/.test(item.text))){armed=false;sqlite(copy,strict);}}})};
+  const refused=await tick(5,refusingEnv);
+  assert.equal(armed,false,'the refusal was injected at the real proof restart batch');
+  assert.equal(refused.identityCapped,1,JSON.stringify(refused));
+  assert.equal(created.length,createdBefore,'no instance created');
+  assert.deepEqual(cstate(),before,'nothing moved');
+  sqlite(copy,"DROP TRIGGER canonical_producer_chain_identity_ledger;"+Fence.LEDGER_TRIGGER_SQL+';');
+  const proof=await tick(5,cenv);
+  assert.equal(proof.identity,1,JSON.stringify(proof));
+  assert.deepEqual(cstate().slice(1),['pending',1,1],'both counters advanced together');
+  assert.equal(created.length,createdBefore+1);
+  // the created count moved by one for the copy; restore the counter the rest of this proof expects
+  created.pop();
+ }
  const out=await tick(5);
  assert.equal(out.identity,1);
  assert.deepEqual(state(),['pending',2,1]);

@@ -13,7 +13,7 @@
 --  3. One trigger, `canonical_producer_chain_identity_ledger`, BEFORE UPDATE: it aborts (`producer_identity_ledger_refused`) any UPDATE that (a) decreases `identity_restarts`; (b) is an identity restart (OLD stopped with
 --     `stopped_by = 'producer_identity_unresolved'`, NEW pending with `stopped_by` NULL) unless `OLD.identity_restarts < 5` and `NEW.identity_restarts = OLD.identity_restarts + 1`; or (c) increases `identity_restarts` and is not
 --     that identity restart. The literal 5 is part of this file (the cap of ADR 0226, `CHAIN_RECOVERY_ATTEMPT_CAP`); changing the cap needs a new migration.
--- It follows a complete version 66 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) forbids and so aborts the file. The version becomes 64 and never goes down.
+-- It follows a complete version 66 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) forbids and so aborts the file. The version becomes 67 and never goes down.
 -- Every GLOB pattern in the 0023 CHECKs is unchanged; nothing here adds a pattern.
 
 INSERT INTO schema_contract (id, version, note)
@@ -33,11 +33,12 @@ WHERE NOT (
   NOT EXISTS (SELECT 1 FROM canonical_producer_chain WHERE recovery_attempts > 0)
   OR EXISTS (SELECT 1 FROM film_person_authority WHERE id = 1 AND mode = 'd1' AND cutover = 'open')
  )
- -- Quiescence, enforced inside the same atomic apply: the backfill raises `revision` of every row with attempts, which fences an in-flight owner out. A chain with attempts whose owner holds a LIVE lease
- -- (pending or active, lease not yet expired) refuses the whole file; a chain with an expired lease has no live owner, so the revision bump only fences a dead one.
+ -- Quiescence, enforced inside the same atomic apply: NO chain may be `pending` or `active`, whatever its attempts or lease. An expired lease is not proof of no live writer (a D1 call already in flight cannot be
+ -- interrupted, and the backfill raises `revision`, not the epoch or the nonce), and a zero-attempt owner may hold a fence read under the old schema and later omit the baseline. Only stopped, complete or superseded
+ -- chains (or none) pass: the interval must be drained by the existing process, never forced by this file.
  AND NOT EXISTS (
   SELECT 1 FROM canonical_producer_chain
-  WHERE recovery_attempts > 0 AND owner_state IN ('pending', 'active') AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  WHERE owner_state IN ('pending', 'active')
  )
 );
 

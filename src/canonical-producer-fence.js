@@ -29,13 +29,21 @@ export const LEDGER_COLUMN_DEFS=Object.freeze([
  'identity_restarts INTEGER NOT NULL DEFAULT 0 CHECK (identity_restarts >= 0)']);
 export const LEDGER_TRIGGER_SQL="CREATE TRIGGER canonical_producer_chain_identity_ledger\nBEFORE UPDATE ON canonical_producer_chain\nFOR EACH ROW\nWHEN NEW.identity_restarts < OLD.identity_restarts\n OR (\n  OLD.owner_state = 'stopped' AND OLD.stopped_by = 'producer_identity_unresolved'\n  AND NEW.owner_state = 'pending' AND NEW.stopped_by IS NULL\n  AND NOT (OLD.identity_restarts < 5 AND NEW.identity_restarts = OLD.identity_restarts + 1)\n )\n OR (\n  NEW.identity_restarts > OLD.identity_restarts\n  AND NOT (\n   OLD.owner_state = 'stopped' AND OLD.stopped_by = 'producer_identity_unresolved'\n   AND NEW.owner_state = 'pending' AND NEW.stopped_by IS NULL\n  )\n )\nBEGIN\n SELECT RAISE(ABORT, 'producer_identity_ledger_refused');\nEND";
 const sqlLiteral=text=>"'"+String(text).replace(/'/g,"''")+"'";
-// One scalar subquery of an EXISTING chain read (no extra D1 call). `new`: all four exact column definitions AND the exact trigger bound to the chain table. `old`: none of the four names appears in the table text AND no
-// object of the trigger's name exists. Everything else (partial, malformed, a same-name object of another shape, a missing table giving NULL) is `invalid`.
-export const LEDGER_PROBE_SQL="(SELECT CASE WHEN c.defs=4 AND c.exact=1 THEN 'new' WHEN c.named=0 AND c.any=0 THEN 'old' ELSE 'invalid' END FROM (SELECT "
- +LEDGER_COLUMN_DEFS.map(def=>"(instr(m.sql,"+sqlLiteral(def)+")>0)").join('+')+" AS defs,"
- +['progress_generation','progress_pass','progress_mark','identity_restarts'].map(name=>"(instr(m.sql,'"+name+"')>0)").join('+')+" AS named,"
- +"(SELECT COUNT(*) FROM sqlite_master g WHERE g.type='trigger' AND g.name='"+LEDGER_TRIGGER+"' AND g.tbl_name='canonical_producer_chain' AND g.sql="+sqlLiteral(LEDGER_TRIGGER_SQL)+") AS exact,"
- +"(SELECT COUNT(*) FROM sqlite_master g WHERE g.name='"+LEDGER_TRIGGER+"') AS any "
+// One scalar subquery of an EXISTING chain read (no extra D1 call). `new` needs, together: (1) the REAL column metadata (`pragma_table_info`, names compared case-insensitively) shows exactly the four approved columns, each with its
+// exact name, type, nullability and default; (2) the stored table text holds the four approved definitions exactly once, contiguous and in order, right before the table constraints, exactly as `ALTER TABLE ... ADD COLUMN` leaves them, so the CHECK constraints are the approved ones and a comment
+// or a look-alike elsewhere cannot stand in for them; (3) the exact trigger bound to the chain table. `old` needs none of the four names in any letter case among the real columns, no look-alike token in the table text and no
+// object of the trigger's name. Everything else (partial, malformed, other case, a same-name object of another shape, a missing table giving NULL) is `invalid`.
+const LEDGER_TAIL=', '+LEDGER_COLUMN_DEFS.join(', ')+',\n PRIMARY KEY (programme_run_id)';
+const LEDGER_NAMES=['progress_generation','progress_pass','progress_mark','identity_restarts'];
+export const LEDGER_PROBE_SQL="(SELECT CASE WHEN c.exact_cols=4 AND c.named=4 AND c.tail=1 AND c.trigger_exact=1 THEN 'new' WHEN c.named=0 AND c.token=0 AND c.trigger_any=0 THEN 'old' ELSE 'invalid' END FROM (SELECT "
+ +"(SELECT COUNT(*) FROM pragma_table_info('canonical_producer_chain') p WHERE "
+ +"(p.name='progress_generation' AND p.type='INTEGER' AND p.\"notnull\"=0 AND p.dflt_value IS NULL) OR (p.name='progress_pass' AND p.type='INTEGER' AND p.\"notnull\"=0 AND p.dflt_value IS NULL) "
+ +"OR (p.name='progress_mark' AND p.type='INTEGER' AND p.\"notnull\"=0 AND p.dflt_value IS NULL) OR (p.name='identity_restarts' AND p.type='INTEGER' AND p.\"notnull\"=1 AND p.dflt_value='0')) AS exact_cols,"
+ +"(SELECT COUNT(*) FROM pragma_table_info('canonical_producer_chain') p WHERE lower(p.name) IN ("+LEDGER_NAMES.map(name=>"'"+name+"'").join(',')+")) AS named,"
+ +"((length(m.sql)-length(replace(m.sql,"+sqlLiteral(LEDGER_TAIL)+",'')))="+LEDGER_TAIL.length+") AS tail,"
+ +'('+LEDGER_NAMES.map(name=>"(instr(lower(m.sql),'"+name+"')>0)").join('+')+") AS token,"
+ +"(SELECT COUNT(*) FROM sqlite_master g WHERE g.type='trigger' AND g.name='"+LEDGER_TRIGGER+"' AND g.tbl_name='canonical_producer_chain' AND g.sql="+sqlLiteral(LEDGER_TRIGGER_SQL)+") AS trigger_exact,"
+ +"(SELECT COUNT(*) FROM sqlite_master g WHERE lower(g.name)='"+LEDGER_TRIGGER+"') AS trigger_any "
  +"FROM sqlite_master m WHERE m.type='table' AND m.name='canonical_producer_chain') c)";
 // The state of a stored chain row (snake_case). ONLY the exact probe values count: a missing probe field, a null, `{}`, or any other value is `invalid` (fail closed), never `old`.
 export function ledgerStateOf(chain){

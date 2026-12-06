@@ -21,7 +21,7 @@ const iso=ms=>new Date(ms).toISOString();
 const fence=gate=>[FENCE,[gate.generation]];
 const changesOne=()=>[assertSql('changes()=1'),[]];
 // ADR 0238 3.1-3.2 (stage 2, observation only). Under a PROVEN new schema the epoch-creating transitions maintain the plan-scoped baseline in the SAME UPDATE, decided on the OLD row; under old or invalid they add nothing.
-//  keep     claim: a valid reference of the SAME generation survives (the pending->active transition must not destroy what the handoff or restart just seeded); a moved generation, or an unseeded launch, becomes (g, NULL, NULL).
+//  keep     claim: a valid reference survives only while the OLD row's input_generation AND its baseline generation both equal the destination (an older writer may have moved input_generation without reseeding); a valid reference of the SAME generation survives (the pending->active transition must not destroy what the handoff or restart just seeded); a moved generation, or an unseeded launch, becomes (g, NULL, NULL).
 //  reset    rebase: the generation moved, so (g, NULL, NULL).
 //  observe  restart and handoff: the SAME generation as the old row seeds (g, run pass_no, U = n_applied+n_noop+n_kept of run `epg:<P:g>`); a MOVED generation (moved-generation restart or reopen) imports no counter of the
 //           destination generation: (g, NULL, NULL). The sub-selects are NULL while the run row is absent.
@@ -29,8 +29,8 @@ function baselineSql(ledger,programmeRunId,generation,mode){
  if(ledger!=='new')return {sql:'',params:[]};
  if(mode==='reset')return {sql:'progress_generation=?,progress_pass=NULL,progress_mark=NULL,',params:[generation]};
  if(mode==='keep'){
-  const same='progress_generation IS NOT NULL AND progress_generation=?';
-  return {sql:'progress_generation=CASE WHEN '+same+' THEN progress_generation ELSE ? END,progress_pass=CASE WHEN '+same+' THEN progress_pass ELSE NULL END,progress_mark=CASE WHEN '+same+' THEN progress_mark ELSE NULL END,',params:[generation,generation,generation,generation]};
+  const same='progress_generation IS NOT NULL AND progress_generation=? AND input_generation=?';
+  return {sql:'progress_generation=CASE WHEN '+same+' THEN progress_generation ELSE ? END,progress_pass=CASE WHEN '+same+' THEN progress_pass ELSE NULL END,progress_mark=CASE WHEN '+same+' THEN progress_mark ELSE NULL END,',params:[generation,generation,generation,generation,generation,generation,generation]};
  }
  const key='epg:'+snapshotLabel(programmeRunId,generation);
  const pick=column=>'CASE WHEN input_generation=? THEN (SELECT '+column+' FROM canonical_producer_run WHERE run_key=?) ELSE NULL END';
@@ -333,7 +333,7 @@ export async function supersedeChain(env,{chain,at,guards=[],outcome=false}={}){
  const inFlight=outcome===true&&IN_FLIGHT_STATES.includes(chain.owner_state);
  const pubMode=inFlight&&typeof admittedPubMode==='function'?await admittedPubMode(env):null;
  await commit(env,gate,[fence(gate),...guards,
-  ["UPDATE canonical_producer_chain SET owner_state='superseded',revision=revision+1,updated_at=? WHERE programme_run_id=? AND revision=? AND owner_state NOT IN ('superseded')",[at,chain.programme_run_id,chain.revision]],changesOne(),
+  ["UPDATE canonical_producer_chain SET owner_state='superseded',stopped_by=NULL,revision=revision+1,updated_at=? WHERE programme_run_id=? AND revision=? AND owner_state NOT IN ('superseded')",[at,chain.programme_run_id,chain.revision]],changesOne(),
   ...(inFlight?[outcomeInsert({id:outcomeId(chain.programme_run_id,'superseded',Number(chain.owner_epoch)),outcome:'superseded',at,recovery:'none',priorState:chain.owner_state,
    programmeRunId:chain.programme_run_id,epoch:Number(chain.owner_epoch),state:'superseded',revision:Number(chain.revision)+1,pubMode}),changesOne()]:[])]);
  return {state:'superseded',chain:await readChain(env,chain.programme_run_id)};

@@ -1,5 +1,5 @@
 // AIR-772 stage 2 compatibility (ADR 0238 decisions 1, 3.1-3.3, 7): the probe-aware, dual-writing chain code against the REAL migration chain, offline only (sqlite D1 stand-in).
-// Three schema states for every consumer: old (version 63: columns and trigger absent, behaviour unchanged), new (version 64) and invalid (partial or unreadable: fail closed, typed).
+// Three schema states for every consumer: old (version 66: columns and trigger absent, behaviour unchanged), new (version 67) and invalid (partial or unreadable: fail closed, typed).
 // Covers: baseline seeding at claim, rebase, handoff and restart; the atomic dual write of a proof restart; the veto at identity_restarts=5 in the SQL and JS predicates, stopRecovery, the operator and the
 // switch gate; the schema trigger refusing an old writer, a decrease and a sixth restart; a lost acknowledgement; a malformed or unreadable probe; and unchanged old behaviour.
 import assert from 'node:assert/strict';
@@ -202,8 +202,8 @@ async function stopIdentity(w,chain,i){
  assert.equal(stopped.state,'stopped');
  return stopped.chain;
 }
-async function claimNext(w,restarted,i){
- const claimed=await Chain.claimChain(w.env,{programmeRunId:P,epoch:restarted.epoch,instanceId:restarted.instanceId,nonce:NONCE+i,generation:G,revision:restarted.chain.revision,at:at(i),nowMs:Date.parse(at(i)),ledger:Fence.ledgerStateOf(restarted.chain)});
+async function claimNext(w,restarted,i,generation=G){
+ const claimed=await Chain.claimChain(w.env,{programmeRunId:P,epoch:restarted.epoch,instanceId:restarted.instanceId,nonce:NONCE+i,generation,revision:restarted.chain.revision,at:at(i),nowMs:Date.parse(at(i)),ledger:Fence.ledgerStateOf(restarted.chain)});
  assert.equal(claimed.state,'owned');
  return claimed.chain;
 }
@@ -323,6 +323,11 @@ async function claimNext(w,restarted,i){
  const stopped=await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'});
  const out=await Chain.recoverIdentityChain(w.env,{chain:stopped.chain,generation:G,at:at(2),nowMs:Date.parse(at(2))});
  assert.equal(out.state,'pending');
+ const refused=sqliteRaw(w.file,fs.readFileSync('migrations/'+LEDGER_FILE,'utf8'));
+ assert.notEqual(refused.status,0,'the apply is refused while the restarted chain is pending: no live-writer interval is assumed');
+ assert.equal(Fence.ledgerStateOf(await Chain.readChain(w.env,P)),'old','a refused apply changed nothing');
+ // the interval is drained (the chain stopped again, with its attempts), then the apply proceeds
+ sqlite(w.file,"UPDATE canonical_producer_chain SET owner_state='stopped',stopped_by='producer_timeout',recovery_class='transient',revision=revision+1");
  const revision=chainRow(w.file).revision;
  sqlite(w.file,fs.readFileSync('migrations/'+LEDGER_FILE,'utf8'));
  const row=chainRow(w.file);
@@ -354,6 +359,10 @@ for(const [label,base,mutate] of [
  ['the trigger name bound to another table',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+";CREATE TRIGGER "+Fence.LEDGER_TRIGGER+" BEFORE UPDATE ON canonical_producer_run BEGIN SELECT 1; END;"],
  ['the ledger column without NOT NULL, default and CHECK',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';ALTER TABLE canonical_producer_chain DROP COLUMN identity_restarts;ALTER TABLE canonical_producer_chain ADD COLUMN identity_restarts INTEGER;'+Fence.LEDGER_TRIGGER_SQL+';'],
  ['no columns and a malformed trigger of the ledger name',OLD,WEAK_TRIGGER],
+ ['an upper-case look-alike column on an old table, no trigger',OLD,'ALTER TABLE canonical_producer_chain ADD COLUMN IDENTITY_RESTARTS INTEGER;'],
+ ['a quoted mixed-case partial column on an old table',OLD,'ALTER TABLE canonical_producer_chain ADD COLUMN "Progress_Mark" INTEGER;'],
+ ['a ledger column with a wrong real definition while the exact text sits in a comment',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';ALTER TABLE canonical_producer_chain DROP COLUMN identity_restarts;ALTER TABLE canonical_producer_chain ADD COLUMN identity_restarts INTEGER NOT NULL DEFAULT 1;'+Fence.LEDGER_TRIGGER_SQL+';'],
+ ['all four columns of the right shape but a changed CHECK (no table text of the approved definitions)',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';ALTER TABLE canonical_producer_chain DROP COLUMN progress_mark;ALTER TABLE canonical_producer_chain ADD COLUMN progress_mark INTEGER CHECK (progress_mark >= -5);'+Fence.LEDGER_TRIGGER_SQL+';'],
 ]){
  const w=world(base,{mutate});
  const chain=await launchAndClaim(w,'invalid');
@@ -435,6 +444,55 @@ for(const [label,base,mutate] of [
   assert.deepEqual([chainRow(w.file).owner_state,chainRow(w.file).recovery_attempts,chainRow(w.file).identity_restarts],['stopped',1,5]);
   void chain;
  }
+ // the same proof-stop supersede on the OLD schema is delivered too (200, persisted superseded, stop evidence kept), and a ledger-capped stop under `new` is NOT listed eligible
+ {
+  const {w}=await make(OLD);
+  sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
+  const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000});
+  const item=(await operator(w.env,{mode:'status'})).body.chains.items.find(entry=>entry.programmeRunId===P);
+  assert.ok(item&&item.eligible===true,'old: the proof stop is listed eligible');
+  const evidence=rows(w.file,"SELECT id FROM canonical_producer_outcome WHERE outcome='stopped'");
+  const done=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
+  assert.equal(done.status,200,JSON.stringify(done.body));
+  assert.deepEqual([chainRow(w.file).owner_state,chainRow(w.file).stopped_by],['superseded',null]);
+  assert.deepEqual(rows(w.file,"SELECT id FROM canonical_producer_outcome WHERE outcome='stopped'"),evidence);
+  const capped=await make(NEW);
+  sqlite(capped.w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1;DROP TRIGGER "+Fence.LEDGER_TRIGGER+";UPDATE canonical_producer_chain SET identity_restarts=5,revision=revision+1;"+Fence.LEDGER_TRIGGER_SQL+';');
+  const status=await Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000})(capped.w.env,{mode:'status'});
+  const cappedItem=status.body.chains.items.find(entry=>entry.programmeRunId===P);
+  assert.ok(!cappedItem||cappedItem.eligible!==true,'a ledger-capped proof stop is not advertised as an eligible action: '+JSON.stringify(cappedItem));
+ }
+ // the REAL Monitor reader on new, invalid and capped: the proof-gated flag follows the proven state and the ledger count, never a synthetic old row
+ {
+  const {readProducerMonitorFacts}=await import('../src/canonical-producer-workflow.js');
+  const facts=async(w)=>readProducerMonitorFacts(w.env);
+  const ok=await make(NEW);
+  const good=await facts(ok.w);
+  assert.equal(good.chain.ledger_schema,'new');
+  assert.equal(good.proofGated,true,'new, count < 5: proof-gated');
+  const capped=await make(NEW);
+  sqlite(capped.w.file,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+";UPDATE canonical_producer_chain SET identity_restarts=5,revision=revision+1;"+Fence.LEDGER_TRIGGER_SQL+';');
+  const cap=await facts(capped.w);
+  assert.equal(cap.chain.identity_restarts,5);
+  assert.equal(cap.proofGated,false,'new, count 5: not proof-gated');
+  const bad=await make(NEW);
+  sqlite(bad.w.file,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';'+WEAK_TRIGGER);
+  const inv=await facts(bad.w);
+  assert.equal(inv.chain.ledger_schema,'invalid');
+  assert.equal(inv.proofGated,false,'invalid: not proof-gated');
+  const old=await make(OLD);
+  const legacy=await facts(old.w);
+  assert.equal(legacy.chain.ledger_schema,'old');
+  assert.equal(legacy.proofGated,true,'old: unchanged');
+ }
+ // the full membership switch gate with otherwise-valid pins: an invalid schema refuses even though every other pin holds
+ {
+  const {w}=await make(NEW);
+  sqlite(w.file,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';'+WEAK_TRIGGER);
+  const reads=operatorReads({held:()=>true});
+  const state=await reads.producerState(w.env);
+  assert.deepEqual([state.ok,state.reason],[false,'progress_schema_invalid'],'the switch gate reports the typed refusal');
+ }
  // the switch gate on a proven new schema counts an otherwise-open proof stop, and refuses on an unreadable probe
  {
   const {w}=await make(NEW);
@@ -455,11 +513,18 @@ for(const [label,base,mutate] of [
   assert.equal(status.body.ledgerSchema,'new');
   const item=status.body.chains.items.find(entry=>entry.programmeRunId===P);
   assert.ok(item&&item.eligible===true,'the proof stop is listed eligible under the proven new schema: '+JSON.stringify(status.body.chains));
-  // the revalidation re-read agrees with the listing: the same eligible proof stop is NOT refused as chain_not_open (its supersede is then stopped only by the stored CHECK that a `stopped_by` row stays `stopped`)
+  // the revalidation re-read agrees with the listing, and the actual proof-stop supersede is delivered: 200, persisted `superseded`, the stop evidence (outcome row) preserved
+  const stopOutcomes=()=>rows(w.file,"SELECT id,outcome FROM canonical_producer_outcome WHERE outcome='stopped' ORDER BY id");
+  const stopEvidence=stopOutcomes();
   const done=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
+  assert.equal(done.status,200,JSON.stringify(done.body));
   assert.notEqual(done.body.reason,'chain_not_open','listing and revalidation use one coherent read');
-  assert.notEqual(done.body.reason,'already_superseded');
-  assert.equal(chainRow(w.file).owner_state,'stopped','nothing was written');
+  const after=chainRow(w.file);
+  assert.equal(after.owner_state,'superseded','the proof stop is persisted as superseded');
+  assert.equal(after.stopped_by,null,'the stored CHECK holds: stopped_by is cleared with the state');
+  assert.deepEqual(stopOutcomes(),stopEvidence,'the immutable stop outcome evidence is preserved');
+  const again=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
+  assert.notEqual(again.status,200,'a second supersede is refused');
   // a positive supersede of an eligible non-current chain under the proven new schema (expired lease, owner pins)
   const pending=world(NEW);
   await Chain.launchChain(pending.env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
@@ -529,8 +594,24 @@ for(const [label,base,mutate] of [
   assert.equal(taken.state,'pending');
   assert.equal(chainRow(w.file).input_generation,11);
   assert.deepEqual(triple(w.file),[11,null,null],'a moved-generation restart clears pass and mark: no historical counter of generation 11 is imported');
-  const next=await claimNext(w,{...taken,chain:taken.chain},5).catch(()=>null);
-  void next;
+  // the real destination claim at the moved generation: owned, no swallowed failure, persisted triple still (11, NULL, NULL)
+  const next=await claimNext(w,taken,5,11);
+  assert.equal(next.input_generation,11);
+  assert.equal(next.owner_state,'active');
+  assert.deepEqual(triple(w.file),[11,null,null],'the destination claim keeps the cleared reference and never revives a historical counter');
+ }
+ // a genuine moved-generation claim whose stale baseline coincidentally equals the destination: the OLD input_generation (an older writer moved it without reseeding) must veto keep
+ {
+  const w=world(NEW);
+  const launched=await Chain.launchChain(w.env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+  sqlite(w.file,"UPDATE canonical_producer_chain SET progress_generation=11,progress_pass=7,progress_mark=7,revision=revision+1");
+  sqlite(w.file,"UPDATE published_epg_authority SET generation=11 WHERE id=1");
+  assert.equal(chainRow(w.file).input_generation,G,'the old row still carries the OLD input generation');
+  const row=await Chain.readChain(w.env,P);
+  const claimed=await Chain.claimChain(w.env,{programmeRunId:P,epoch:1,instanceId:launched.instanceId,nonce:NONCE,generation:11,revision:row.revision,at:AT,nowMs:Date.parse(AT),ledger:Fence.ledgerStateOf(row)});
+  assert.equal(claimed.state,'owned',JSON.stringify(claimed));
+  assert.equal(chainRow(w.file).input_generation,11);
+  assert.deepEqual(triple(w.file),[11,null,null],'a stale baseline equal to the destination is NOT kept when the generation moved');
  }
  // a claim at a changed generation, and a claim of a launch that was never seeded
  {
