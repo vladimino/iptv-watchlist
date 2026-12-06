@@ -355,7 +355,7 @@ export async function readMembers(env,programmeRunId,kind){
 }
 
 // AIR-846 (review P1): a chunk's identity (its hash and the chunk boundaries) is a function of the LEGACY row only. The typed references ride along with a row but never change the hash of a
-// stored chunk or where a chunk ends, so a stage that was loaded by old code, or with the setting off, or before migration 0068, resumes after the boundary (schema apply, activation or
+// stored chunk or where a chunk ends, so a stage that was loaded by old code, or with the setting off, or before the staged schema is applied, resumes after the boundary (schema apply, activation or
 // rollback) without a `published_epg_conflict`, and a lease takeover sees the same chunk count and hashes as the stage it takes over.
 function legacyRow(row){
  if(row?.kind!=='show'||!Object.prototype.hasOwnProperty.call(row,'sourceLid'))return row;
@@ -405,7 +405,7 @@ async function validate(db,stage,claim,now,ttl){
   [FENCE_SQL,[]],
  ]);
 }
-// AIR-846: the one rollout predicate of the typed source references. The Worker setting `AVAILABILITY_SOURCE_REFS` must be `on` AND the additive columns of migration 0068 must be
+// AIR-846: the one rollout predicate of the typed source references. The Worker setting `AVAILABILITY_SOURCE_REFS` must be `on` AND the additive columns of the staged availability-source-refs schema must be
 // present on both tables; either alone writes nothing. Absent or any other value is off. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
 export function sourceRefsRequested(env){return env?.AVAILABILITY_SOURCE_REFS==='on';}
@@ -505,7 +505,7 @@ async function stageCommit(db,spec,options){
  if(authority.mode!=='d1'||!authority.tables)throw failed('published_epg_not_authoritative');
  if(spec.expectedGeneration!=null&&authority.generation!==spec.expectedGeneration)throw failed('published_epg_fence');
  // AIR-846 (review P1): the mode of a stage is the mode it was begun in. A fresh stage uses the references when the setting is on and the columns exist. A stage that already has stored
- // chunks keeps them only if its stored rows really carry a reference; a stage begun by old code, with the setting off or before 0068 stays reference-less (never guessed, never half-filled),
+ // chunks keeps them only if its stored rows really carry a reference; a stage begun by old code, with the setting off or before the schema apply stays reference-less (never guessed, never half-filled),
  // and a stage begun with references continues with them only while the setting is still on (turning it off stops reference writes and the copy then drops them).
  let refs=spec.refsRequested===true&&await sourceRefsPresent(db);
  if(refs&&Number((await one(db,'SELECT COUNT(*) AS n FROM published_epg_stage_chunk WHERE programme_run_id=?',[spec.stageId]))?.n)>0){

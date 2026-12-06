@@ -1,4 +1,4 @@
-// AIR-846 (ADR 0248 decisions 2, 9 and 12; E1a): migration 0068 and the inert typed source references of published show rows.
+// AIR-846 (ADR 0248 decisions 2, 9 and 12; E1a): the STAGED migration (unnumbered, outside the active chain) and the inert typed source references of published show rows.
 // Offline scratch sqlite only. Nothing here calls Cloudflare, TMDB or production D1.
 // Proves: the migration refuses what it must and, over a populated database, leaves every existing reference NULL; the four partial indexes are the ones the probes seek;
 // the publisher and Discovery write references ONLY when the setting is `on` AND the columns exist, and every other combination is byte for byte today's behaviour.
@@ -12,7 +12,7 @@ import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import vm from 'node:vm';
 
-const M68 = fs.readFileSync('migrations/0068_availability_source_refs.sql', 'utf8');
+const STAGED = fs.readFileSync('migrations/staged/availability-source-refs.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const dump = file => { const r = sqliteSync([file, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 30}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
@@ -23,19 +23,24 @@ const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies
 const INDEXES = ['published_epg_show_by_film', 'published_epg_show_reference_less', 'published_epg_show_unbound_lid', 'published_epg_show_unbound_tmdb'];
 const SHOW_COLUMNS = ['source_lid', 'source_tmdb', 'canonical_film_id'];
 
-// ---- A. The migration ----
-const v67 = migrated(67);
-assert.equal(version(v67), 67);
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M68).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
-refuse(copyOf(migrated(66)), 'version 66');
+// ---- A. The staged migration (unnumbered; applied here on top of the whole active chain) ----
+// Under the global D1 schema delivery gate (from migration 0068) the file is not a numbered migration: no number, no predecessor version, no schema_contract bump. The structural guards remain.
+const activeChain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name));
+assert.equal(activeChain.some(name => /availability_source_refs/.test(name)), false, 'the staged file is outside the active chain');
+assert.equal(/^\d{4}_/.test('availability-source-refs.sql'), false, 'and carries no number');
+assert.ok(fs.existsSync('migrations/staged/availability-source-refs.sql'));
+assert.doesNotMatch(STAGED.replace(/^--.*$/gm, ''), /UPDATE schema_contract|version\s*=/i, 'no version bump and no predecessor version in the SQL');
+const base = migrated();
+const baseVersion = version(base);
+const chain = withColumns => { const file = copyOf(base); if (withColumns) exec(file, STAGED); return file; };
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, STAGED).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
   ['missing show table', 'DROP TABLE published_epg_show;'],
   ['column taken', 'ALTER TABLE published_epg_show ADD COLUMN source_lid TEXT;'],
   ['stage column taken', 'ALTER TABLE published_epg_stage_row ADD COLUMN source_tmdb TEXT;'],
   ['index name taken', 'CREATE INDEX published_epg_show_unbound_lid ON published_epg_show (channel_id);'],
-  ['version 68 already', 'UPDATE schema_contract SET version=68 WHERE id=1;'],
-]) { const file = copyOf(v67); exec(file, statement); refuse(file, label); }
+]) { const file = copyOf(base); exec(file, statement); refuse(file, label); }
 
 // A populated database: shows of two generations, one Discovery row, one stage row. Every pre-existing row must keep NULL in every new column.
 const seed = file => exec(file, `
@@ -44,12 +49,12 @@ INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms,
  ('run-new','abc1','c1',3000,4000,'One','New','title_year',NULL),
  ('run-new','tmdb_101','c2',5000,6000,'Two',NULL,'discovery','obs-1');
 INSERT INTO published_epg_stage_row (programme_run_id, chunk_index, ordinal, kind, item_ordinal, film_id, channel_id, start_ms) VALUES ('stage-1',0,0,'show',0,'abc1','c1',3000);`);
-const populated = copyOf(v67);
+const populated = copyOf(base);
 seed(populated);
 const showsBefore = sql(populated, 'SELECT * FROM published_epg_show ORDER BY programme_run_id, start_ms');
 const before = names(populated);
-exec(populated, M68);
-assert.equal(version(populated), 68);
+exec(populated, STAGED);
+assert.equal(version(populated), baseVersion, 'the staged apply does not move the schema version');
 assert.deepEqual(names(populated).filter(n => !before.includes(n)), INDEXES, 'only the four indexes are new objects');
 assert.deepEqual(before.filter(n => !names(populated).includes(n)), [], 'nothing removed');
 const showColumns = sql(populated, "SELECT name FROM pragma_table_info('published_epg_show')").map(r => r.name);
@@ -65,7 +70,6 @@ for (let i = 0; i < after.length; i++) {
 }
 assert.equal(sql(populated, 'SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL')[0].n, 0);
 assert.equal(sql(populated, "SELECT sql FROM sqlite_master WHERE name='published_epg_show'")[0].sql.includes('PRIMARY KEY (programme_run_id, film_id, channel_id, start_ms)'), true, 'the key and slot uniqueness are untouched');
-assert.notEqual(run(populated, 'UPDATE schema_contract SET version=67 WHERE id=1;').status, 0, 'no downgrade');
 refuse(copyOf(populated), 'second apply');
 
 // The four indexes are partial on exactly the ADR predicates.
@@ -99,9 +103,9 @@ assert.equal(flag('ON').effective, 'off', 'a malformed value is off'); assert.eq
 for (const value of [undefined, '', 'off', 'ON', 'true', 1, 'on ']) assert.equal(PublishedEpg.sourceRefsRequested({AVAILABILITY_SOURCE_REFS: value}), false, String(value) + ' does not request references');
 assert.equal(PublishedEpg.sourceRefsRequested({AVAILABILITY_SOURCE_REFS: 'on'}), true);
 assert.equal(PublishedEpg.SOURCE_REFS_PROBE_SQL, Authority.SOURCE_REFS_PROBE_SQL, 'both modules probe with the same text');
-assert.equal(Number(sql(v67, PublishedEpg.SOURCE_REFS_PROBE_SQL)[0].n), 0, 'the probe sees no columns before 0068');
+assert.equal(Number(sql(base, PublishedEpg.SOURCE_REFS_PROBE_SQL)[0].n), 0, 'the probe sees no columns before the staged apply');
 assert.equal(Number(sql(populated, PublishedEpg.SOURCE_REFS_PROBE_SQL)[0].n), 2, 'and both tables after');
-const half = copyOf(v67); exec(half, 'ALTER TABLE published_epg_show ADD COLUMN source_lid TEXT; ALTER TABLE published_epg_show ADD COLUMN source_tmdb TEXT; ALTER TABLE published_epg_show ADD COLUMN canonical_film_id TEXT;');
+const half = copyOf(base); exec(half, 'ALTER TABLE published_epg_show ADD COLUMN source_lid TEXT; ALTER TABLE published_epg_show ADD COLUMN source_tmdb TEXT; ALTER TABLE published_epg_show ADD COLUMN canonical_film_id TEXT;');
 assert.equal(Number(sql(half, PublishedEpg.SOURCE_REFS_PROBE_SQL)[0].n), 1, 'a partly installed schema is not active');
 
 // ---- C. The EPG publisher: setting x columns ----
@@ -115,7 +119,7 @@ assert.deepEqual(PublishedEpg.programmeShows([memberA]).map(s => Object.keys(s).
 const doc = (films, run) => ({runId: run, updatedAt: '2026-12-06T12:00:00.000Z', watchlistCount: films.length, films});
 const openAuthority = file => exec(file, "UPDATE published_epg_authority SET mode='d1', cutover='open'");
 const publishWith = async (schema, setting) => {
-  const file = migrated(schema); openAuthority(file);
+  const file = chain(schema === 'after'); openAuthority(file);
   const db = d1Standin(file);
   const env = {DB: db, BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})};
   const out = await PublishedEpg.publishGeneration(env, {programmeRunId: 'run-a', phase: 'published', expectedProgrammeRunId: null, programme: doc([memberA, memberB, memberC], 'run-a'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0});
@@ -123,16 +127,16 @@ const publishWith = async (schema, setting) => {
   return {file, out};
 };
 const legacyProjection = file => sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id');
-const baseline = await publishWith(67, undefined);
+const baseline = await publishWith('before', undefined);
 const baseShows = legacyProjection(baseline.file);
 assert.equal(baseShows.length, 3);
-for (const [schema, setting] of [[67, 'off'], [67, 'on'], [68, undefined], [68, 'off'], [68, 'ON']]) {
+for (const [schema, setting] of [['before', 'off'], ['before', 'on'], ['after', undefined], ['after', 'off'], ['after', 'ON']]) {
   const {file, out} = await publishWith(schema, setting);
   assert.deepEqual(legacyProjection(file), baseShows, `schema ${schema} setting ${setting}: the same published shows as today`);
   assert.equal(out.generation, baseline.out.generation, 'the generation moves exactly as before');
-  if (schema === 68) assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_show WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL OR canonical_film_id IS NOT NULL')[0].n, 0, `schema ${schema} setting ${setting}: no reference is written`);
+  if (schema === 'after') assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_show WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL OR canonical_film_id IS NOT NULL')[0].n, 0, `schema ${schema} setting ${setting}: no reference is written`);
 }
-const active = await publishWith(68, 'on');
+const active = await publishWith('after', 'on');
 assert.deepEqual(legacyProjection(active.file), baseShows, 'with references on, the legacy columns are identical');
 assert.deepEqual(sql(active.file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY film_id'), [
   {film_id: 'abc1', source_lid: 'abc1', source_tmdb: '101', canonical_film_id: null},
@@ -146,7 +150,7 @@ const RUN = 'run-d', MIN = 60000, START = Date.parse('2026-11-15T12:00:00Z');
 const slotShows = (...items) => items.map(([channelId, hours, minutes]) => ({channelId, channel: 'Channel ' + channelId, start: START + hours * 3600000, end: START + hours * 3600000 + minutes * MIN}));
 const obs = (key, extra = {}) => ({key, title: 'Film ' + key, normalizedTitle: 'film ' + key, year: 2001, durations: [90], shows: slotShows(['c', 1, 90]), seenInLatestSnapshot: true, lastAiring: START + 3600000, ...extra});
 async function discoveryWorld(schema, setting, items, memberId = 'mem1') {
-  const file = migrated(schema);
+  const file = chain(schema === 'after');
   // The full chain has the EPG priority pause (it holds Discovery back until the owed Madrid day is published); this test is not about it, so the table is dropped, which the code supports as 'no pause installed'.
   exec(file, "UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1; DROP TABLE discovery_epg_priority");
   const env = {DB: d1Standin(file), BUCKET: new MemoryBucket(), discoveryLease: null, ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})};
@@ -165,7 +169,7 @@ const refRows = file => sql(file, 'SELECT film_id, source_lid, source_tmdb, cano
 const memberItem = obs('a', {shows: slotShows(['c', 1, 90], ['d', 2, 90])});
 const catalogItem = obs('u', {shows: slotShows(['e', 5, 90])});
 let reference = null;
-for (const [schema, setting] of [[67, undefined], [67, 'on'], [68, undefined], [68, 'off'], [68, 'ON'], [68, 'on']]) {
+for (const [schema, setting] of [['before', undefined], ['before', 'on'], ['after', undefined], ['after', 'off'], ['after', 'ON'], ['after', 'on']]) {
   const label = `schema ${schema} setting ${setting}`;
   // member Film via the assignment
   const m = await discoveryWorld(schema, setting, [memberItem]);
@@ -174,8 +178,8 @@ for (const [schema, setting] of [[67, undefined], [67, 'on'], [68, undefined], [
   assert.equal(first.outcomes.assigned, 2, label + ': assigns as before');
   if (reference === null) reference = legacyRows(m.file);
   assert.deepEqual(legacyRows(m.file), reference, label + ': the same legacy columns');
-  const on = schema === 68 && setting === 'on';
-  assert.deepEqual(schema === 68 ? refRows(m.file) : null, schema === 68 ? [
+  const on = schema === 'after' && setting === 'on';
+  assert.deepEqual(schema === 'after' ? refRows(m.file) : null, schema === 'after' ? [
     {film_id: 'mem1', source_lid: on ? 'mem1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
     {film_id: 'mem1', source_lid: on ? 'mem1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
   ] : null, label + ': member references only when the setting is on and the columns exist');
@@ -187,14 +191,14 @@ for (const [schema, setting] of [[67, undefined], [67, 'on'], [68, undefined], [
   assert.equal((await Authority.assignObservationSlots(c.env, {observationKey: 'u'})).outcomes.film_absent, 1, label + ': an unadmitted Film is still film_absent');
   await Authority.upsertAdmissions(c.env, {tmdb_101: {id: 'tmdb_101', tmdbId: '101', canonicalIdentity: 'tmdb:101', title: 'Catalog Film'}}, {lease: c.env.discoveryLease});
   assert.equal((await Authority.assignObservationSlots(c.env, {observationKey: 'u'})).outcomes.assigned, 1);
-  if (schema === 68) assert.deepEqual(refRows(c.file), [{film_id: 'tmdb_101', source_lid: null, source_tmdb: on ? '101' : null, canonical_film_id: null}], label + ': a catalog row records source_tmdb only');
+  if (schema === 'after') assert.deepEqual(refRows(c.file), [{film_id: 'tmdb_101', source_lid: null, source_tmdb: on ? '101' : null, canonical_film_id: null}], label + ': a catalog row records source_tmdb only');
   // replay of an unassigned run
   const r = await discoveryWorld(schema, setting, [memberItem]);
   await Authority.writeDecisionDelta(r.env, {a: {previous: null, next: decision(memberItem)}});
   const replay = await Authority.replayUnassignedSlots(r.env, {}, {lease: r.env.discoveryLease});
   assert.equal(replay.outcomes.assigned, 2, label + ': replay assigns as before');
   assert.deepEqual(legacyRows(r.file), reference, label + ': replay writes the same legacy columns');
-  if (schema === 68) assert.deepEqual(refRows(r.file).map(x => [x.source_lid, x.source_tmdb]), [[on ? 'mem1' : null, on ? '101' : null], [on ? 'mem1' : null, on ? '101' : null]], label + ': replay references');
+  if (schema === 'after') assert.deepEqual(refRows(r.file).map(x => [x.source_lid, x.source_tmdb]), [[on ? 'mem1' : null, on ? '101' : null], [on ? 'mem1' : null, on ? '101' : null]], label + ': replay references');
 }
 assert.notEqual(Authority.SLOT_INSERT_REFS_SQL, Authority.SLOT_INSERT_SQL);
 assert.equal((Authority.SLOT_INSERT_REFS_SQL.match(/\?/g) || []).length, (Authority.SLOT_INSERT_SQL.match(/\?/g) || []).length + 2, 'two more bound values');
@@ -206,11 +210,11 @@ assert.equal(Authority.SOURCE_LID_GRAMMAR.source, '^[A-Za-z0-9]+$'); assert.equa
 for (const id of ['tmdb_101', 'member-1', 'a.b', '']) assert.equal(Authority.SOURCE_LID_GRAMMAR.test(id) || PublishedEpg.memberSourceRefs({id}).sourceLid !== null, false, JSON.stringify(id) + ' is not a LID at either write site');
 for (const id of ['tmdb_101', 'member-1']) {
   const item = obs('a', {shows: slotShows(['c', 1, 90], ['d', 2, 90])});
-  const assign = await discoveryWorld(68, 'on', [item], id);
+  const assign = await discoveryWorld('after', 'on', [item], id);
   await Authority.writeDecisionDelta(assign.env, {a: {previous: null, next: decision(item, {filmId: id})}});
   assert.equal((await Authority.assignObservationSlots(assign.env, {observationKey: 'a'})).outcomes.assigned, 2, id + ': the existing member assignment is unchanged');
   assert.deepEqual(refRows(assign.file).map(x => [x.film_id, x.source_lid, x.source_tmdb]), [[id, null, '101'], [id, null, '101']], id + ': assign records source_tmdb only');
-  const replay = await discoveryWorld(68, 'on', [item], id);
+  const replay = await discoveryWorld('after', 'on', [item], id);
   await Authority.writeDecisionDelta(replay.env, {a: {previous: null, next: decision(item, {filmId: id})}});
   assert.equal((await Authority.replayUnassignedSlots(replay.env, {}, {lease: replay.env.discoveryLease})).outcomes.assigned, 2);
   assert.deepEqual(refRows(replay.file).map(x => [x.film_id, x.source_lid, x.source_tmdb]), [[id, null, '101'], [id, null, '101']], id + ': replay records source_tmdb only');
@@ -222,7 +226,7 @@ const FILMS = many(14);
 const SMALL = {chunkStatements: 8};
 const input = {programmeRunId: 'run-r', phase: 'published', expectedProgrammeRunId: null, programme: doc(FILMS, 'run-r'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}};
 const interrupted = async (schema, setting, stopAtChunk) => {
-  const file = migrated(schema); openAuthority(file);
+  const file = chain(schema === 'after'); openAuthority(file);
   let armed = true;
   const standin = d1Standin(file, {onBatch: async batch => {
     if (!armed) return;
@@ -236,22 +240,22 @@ const stageState = file => { const chunks = Number(sql(file, 'SELECT COUNT(*) AS
 const resume = async (file, setting) => PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: PublishedEpg.CLAIM_TTL_MS + 10, owner: 'second'});
 const finalRows = file => sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY film_id');
 const referenceless = rows => rows.every(r => r.source_lid === null && r.source_tmdb === null && r.canonical_film_id === null);
-const uninterrupted = async () => { const file = migrated(67); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, now: 0}); return sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'); };
+const uninterrupted = async () => { const file = chain(false); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, now: 0}); return sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'); };
 const expectedLegacy = await uninterrupted();
 assert.equal(expectedLegacy.length, 14);
-// F1. Staged by old code (schema 67, no setting), interrupted, then 0068 applied and the setting turned on, then resumed: publishes reference-less, no conflict.
+// F1. Staged by old code (columns absent, no setting), interrupted, then the staged schema applied and the setting turned on, then resumed: publishes reference-less, no conflict.
 {
-  const {file} = await interrupted(67, undefined, 4);
+  const {file} = await interrupted('before', undefined, 4);
   const before = stageState(file); assert.ok(before.chunks >= 2, 'real chunks were stored before the interruption'); assert.equal(before.refs, 0);
-  exec(file, M68);
+  exec(file, STAGED);
   const out = await resume(file, 'on');
   assert.equal(out.authoritative, true); assert.equal(sql(file, 'SELECT programme_run_id AS p FROM published_epg_authority')[0].p, 'run-r', 'the pointer moved to the resumed run');
   assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy, 'the same published shows as an uninterrupted legacy publication');
   assert.ok(referenceless(finalRows(file)), 'a stage begun without references publishes reference-less, nothing is guessed or half-filled');
 }
-// F2. Begun with the setting on (schema 68), interrupted, resumed still on: the references are kept for every row, including the chunks written after the resume.
+// F2. Begun with the setting on (columns present), interrupted, resumed still on: the references are kept for every row, including the chunks written after the resume.
 {
-  const {file} = await interrupted(68, 'on', 4);
+  const {file} = await interrupted('after', 'on', 4);
   const before = stageState(file); assert.ok(before.chunks >= 2 && before.refs > 0, 'real chunks with real references were stored');
   const out = await resume(file, 'on');
   assert.equal(out.authoritative, true);
@@ -261,7 +265,7 @@ assert.equal(expectedLegacy.length, 14);
 }
 // F3. Begun with the setting on, interrupted, the setting turned OFF (rollback), resumed: no conflict, no reference is written or copied, same legacy shows.
 for (const off of [undefined, 'off']) {
-  const {file} = await interrupted(68, 'on', 4);
+  const {file} = await interrupted('after', 'on', 4);
   assert.ok(stageState(file).refs > 0);
   const out = await resume(file, off);
   assert.equal(out.authoritative, true);
@@ -270,14 +274,14 @@ for (const off of [undefined, 'off']) {
 }
 // F4. The chunk boundaries do not depend on the references: the same stage with and without them has the same chunk count and chunk hashes.
 {
-  const makeStage = async (schema, setting) => { const file = migrated(schema); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: 0}); return sql(file, 'SELECT chunk_index, content_sha256 FROM published_epg_stage_chunk ORDER BY chunk_index'); };
-  const without = await makeStage(67, undefined), withRefs = await makeStage(68, 'on');
+  const makeStage = async (schema, setting) => { const file = chain(schema === 'after'); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: 0}); return sql(file, 'SELECT chunk_index, content_sha256 FROM published_epg_stage_chunk ORDER BY chunk_index'); };
+  const without = await makeStage('before', undefined), withRefs = await makeStage('after', 'on');
   assert.ok(without.length > 2); assert.deepEqual(withRefs, without, 'same chunk count and hashes with and without references');
 }
 
 // ---- G. The same-run replacement is inert for references (review P2): a pre-activation run patched with the setting on gets none ----
 {
-  const file = migrated(68); openAuthority(file);
+  const file = chain(true); openAuthority(file);
   const plain = {DB: d1Standin(file), BUCKET: new MemoryBucket()};
   await PublishedEpg.publishGeneration(plain, {programmeRunId: 'run-p', phase: 'published', expectedProgrammeRunId: null, programme: doc([memberA, memberB], 'run-p'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0});
   assert.ok(referenceless(sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show')), 'published with the setting off: reference-less');
