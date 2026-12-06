@@ -356,9 +356,12 @@ async function runSlices(env,ctx){
   try{answer=await timed(params,'flush',()=>commitSlice(env,{run,next:{cursor_kind:pending.last.kind,cursor_id:pending.last.id,...strikeColumns(folded)},writes:pending.writes,counts:pending.counts,at:now()}));}
   catch(error){commitFailed=true;throw error;}
   if(answer.state==='skipped'){commitFailed=true;throw fail('film_person_not_open');}
+  const committedFrom=run;
   run=answer.run;
   for(const key of Object.keys(total))total[key]+=pending.counts[key];
   reset();
+  // AIR-772 stage 2 decision 9: the ACKNOWLEDGED run row before and after this slice commit (both already in hand; no read) for the telemetry. An observer failure is never part of the commit.
+  if(typeof params.onSlice==='function'){try{params.onSlice({before:committedFrom,after:answer.run});}catch{/* observation only */}}
   durable();
  };
  let failureKind=null;
@@ -472,6 +475,8 @@ async function runSlices(env,ctx){
    const answer=await timed(params,'complete',()=>commitPassComplete(env,{run,openAtCompletion:open,at:now()})).catch(error=>{diagnoseFailure(error,{phase:'complete',passNo:run?.pass_no,recorder:params.cause});throw error;});
    if(answer.state==='skipped')throw fail('film_person_not_open');
    run=answer.run;
+   // AIR-772 stage 2 decision 9: the acknowledged completion row (`completed_at` is the `at` of the same batch that completed the chain); observation only.
+   if(typeof params.onComplete==='function'){try{params.onComplete({run});}catch{/* observation only */}}
    durable();
    return {...base(),state:'complete',openAtCompletion:open,appliedGeneration:run.applied_generation,supersededEarlier:sweep.superseded,leftPlan:sweep.leftPlan};
   }

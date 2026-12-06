@@ -8,7 +8,9 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
+import crypto from 'node:crypto';
 import * as Tel from '../src/canonical-producer-telemetry.js';
+import * as RunLayer from '../src/canonical-producer-run.js';
 import {reconcileProducerChain} from '../src/canonical-producer-workflow.js';
 
 const AT='2026-12-06T10:00:00.000Z';
@@ -22,75 +24,134 @@ const iso=ms=>new Date(ms).toISOString();
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/timeout: 600000/,'the platform timeout constant is the workflow entry one');
  assert.match(build,/delay: \\'10 seconds\\'/,'the platform retry delay constant is the workflow entry one');
- assert.equal(Tel.correlationKey(P,3),Tel.correlationKey(P,3),'stable');
+ // The correlation key: wide (96 bit of SHA-256, checked against the platform digest), stable, epoch validated (Number(null) is not epoch 0).
+ for(const text of ['run-p','','x'.repeat(200),'schrödinger \u{1F600}','a'.repeat(55),'a'.repeat(56),'a'.repeat(64)]){
+  if(text==='')continue;
+  assert.equal(Tel.correlationKey(text,3),'p'+crypto.createHash('sha256').update(text).digest('hex').slice(0,24)+'e3','sha256 prefix for '+text.length+' chars');
+ }
+ assert.match(Tel.correlationKey(P,3),/^p[0-9a-f]{24}e3$/);
  assert.notEqual(Tel.correlationKey(P,3),Tel.correlationKey(P,4));
  assert.notEqual(Tel.correlationKey(P,3),Tel.correlationKey('run-q',3));
- assert.match(Tel.correlationKey(P,3),/^p[0-9a-f]{8}e3$/);
- const stopped={programme_run_id:P,owner_epoch:1,owner_state:'stopped',stopped_by:'producer_timeout',recovery_class:'transient',updated_at:'2026-12-06T10:00:00.000Z',next_attempt_at:'2026-12-06T10:02:00.000Z',recovery_attempts:0,ledger_schema:'old'};
- const pending={programme_run_id:P,owner_epoch:2,owner_state:'pending',recovery_class:'transient',recovery_attempts:1,ledger_schema:'old'};
- const e=Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:pending,at:'2026-12-06T11:00:00.000Z'});
- assert.deepEqual([e.event,e.transition,e.class,e.stoppedBy,e.onsetSource,e.epoch,e.recoveryAttempts],['canonical_producer_recovery_transition','recover','transient','producer_timeout','stop',2,1]);
+ for(const bad of [null,undefined,0,-1,1.5,'x','']) assert.equal(Tel.correlationKey(P,bad),null,'epoch '+String(bad)+' gives no key');
+ assert.equal(Tel.correlationKey(null,1),null);
+ assert.equal(Tel.correlationKey('',1),null);
+ assert.equal(Tel.correlationKey(P,'7'),Tel.correlationKey(P,7),'a stored numeric string epoch is the same epoch');
+ const stopped={programme_run_id:P,owner_epoch:1,owner_state:'stopped',stopped_by:'producer_timeout',recovery_class:'transient',updated_at:'2026-12-06T10:00:00.000Z',next_attempt_at:'2026-12-06T10:02:00.000Z',recovery_attempts:0,revision:5,ledger_schema:'old'};
+ const pending={programme_run_id:P,owner_epoch:2,owner_state:'pending',recovery_class:'transient',recovery_attempts:1,revision:6,updated_at:'2026-12-06T11:00:00.000Z',ledger_schema:'old'};
+ const e=Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:pending});
+ assert.deepEqual([e.event,e.transition,e.class,e.stoppedBy,e.onsetSource,e.epoch,e.recoveryAttempts,e.v],['canonical_producer_recovery_transition','recover','transient','producer_timeout','stop',2,1,Tel.TELEMETRY_SCHEMA_VERSION]);
+ assert.equal(e.eid,Tel.correlationKey(P,2)+':transition','a stable event identity');
  assert.equal(e.onsetAt,'2026-12-06T10:00:00.000Z','onset is the stop, not the attempt');
- assert.equal(e.attemptStartedAt,'2026-12-06T11:00:00.000Z');
+ assert.equal(e.transitionAt,'2026-12-06T11:00:00.000Z','the durable admission time of the row our CAS wrote');
+ assert.equal(e.transitionObserved,false);
  assert.equal(e.notBefore,'2026-12-06T10:02:00.000Z');
- assert.equal(e.dueDelayMs,58*60000,'how long after the stored gate the restart happened');
- assert.equal(e.onsetToAttemptMs,3600000);
+ assert.equal(e.dueDelayMs,58*60000,'how long after the stored gate the restart committed');
+ assert.equal(e.onsetToTransitionMs,3600000);
  assert.deepEqual([e.platformTimeoutMs,e.platformRetryMs],[600000,10000],'platform constants are reported apart from the latencies');
  assert.deepEqual([e.ledger,e.identityRestarts,e.progressGeneration,e.progressPass,e.progressMark],['old',null,null,null,null],'old schema: no ledger fact, null, not zero');
- // not confirmed: never an event
- assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...pending,owner_state:'stopped'},at:AT}),null);
- assert.equal(Tel.recoveryTransitionEvent({transition:'bogus',before:stopped,after:pending,at:AT}),null);
- assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:null,at:AT}),null);
- // unknown facts are null, never invented: no stored gate, a malformed timestamp, no margin
- const u=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,next_attempt_at:null,updated_at:'not a time'},after:pending,at:AT});
- assert.deepEqual([u.notBefore,u.dueDelayMs,u.onsetAt,u.onsetSource,u.onsetToAttemptMs],[null,null,null,null,null]);
- // takeover: the onset is the lease expiry plus the margin, never the attempt start
- const dead={programme_run_id:P,owner_epoch:1,owner_state:'active',lease_expires_at:'2026-12-06T10:10:00.000Z',recovery_class:null,updated_at:'2026-12-06T10:05:00.000Z',ledger_schema:'old'};
- const t=Tel.recoveryTransitionEvent({transition:'takeover',before:dead,after:pending,at:'2026-12-06T10:30:00.000Z',marginMs:30000});
- assert.deepEqual([t.onsetAt,t.onsetSource,t.onsetToAttemptMs,t.stoppedBy],['2026-12-06T10:10:30.000Z','lease_expiry',19*60000+30000,null]);
- assert.equal(Tel.recoveryTransitionEvent({transition:'takeover',before:dead,after:pending,at:AT}).onsetAt,null,'no margin: the onset is unknown, not the bare expiry');
- // new schema carries the ledger and the baseline; invalid and unknown carry none
+ assert.ok(!('attemptStartedAt' in e),'the transition event does not pretend to know when the work callback started');
+ // Exact expected transition only: the row read back must be OUR CAS (same run, pending at epoch + 1, exactly one revision past the row read).
+ assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...pending,owner_state:'stopped'}}),null);
+ assert.equal(Tel.recoveryTransitionEvent({transition:'bogus',before:stopped,after:pending}),null);
+ assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:null}),null);
+ assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...pending,programme_run_id:'run-q'}}),null,'another programme run is not attributed');
+ assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...pending,owner_epoch:5}}),null,'a pending row at another epoch is not attributed');
+ assert.equal(Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...pending,owner_epoch:null}}),null,'a null epoch is not epoch 0');
+ const moved=Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...pending,revision:9}});
+ assert.deepEqual([moved.transitionAt,moved.transitionObserved,moved.dueDelayMs,moved.onsetToTransitionMs],[null,true,null,null],'a row that is not exactly our revision is OBSERVED, with no invented timestamp');
+ // unknown facts are null, never invented: no stored gate, a malformed timestamp, no margin, a negative latency
+ const u=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,next_attempt_at:null,updated_at:'not a time'},after:pending});
+ assert.deepEqual([u.notBefore,u.dueDelayMs,u.onsetAt,u.onsetSource,u.onsetToTransitionMs],[null,null,null,null,null]);
+ const skew=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,updated_at:'2026-12-06T12:00:00.000Z'},after:pending});
+ assert.equal(skew.onsetToTransitionMs,null,'a negative latency is unknown, never reported');
+ const dead={programme_run_id:P,owner_epoch:1,owner_state:'active',lease_expires_at:'2026-12-06T10:10:00.000Z',recovery_class:null,updated_at:'2026-12-06T10:05:00.000Z',revision:5,ledger_schema:'old'};
+ const t=Tel.recoveryTransitionEvent({transition:'takeover',before:dead,after:{...pending,updated_at:'2026-12-06T10:30:00.000Z'},marginMs:30000});
+ assert.deepEqual([t.onsetAt,t.onsetSource,t.onsetToTransitionMs,t.stoppedBy],['2026-12-06T10:10:30.000Z','lease_expiry',19*60000+30000,null]);
+ assert.equal(Tel.recoveryTransitionEvent({transition:'takeover',before:dead,after:pending}).onsetAt,null,'no margin: the onset is unknown, not the bare expiry');
  const fresh={...pending,ledger_schema:'new',identity_restarts:2,progress_generation:10,progress_pass:3,progress_mark:7};
- const n=Tel.recoveryTransitionEvent({transition:'identity_restart',before:{...stopped,stopped_by:'producer_identity_unresolved',recovery_class:'fail_closed',next_attempt_at:null},after:fresh,at:AT});
+ const n=Tel.recoveryTransitionEvent({transition:'identity_restart',before:{...stopped,stopped_by:'producer_identity_unresolved',recovery_class:'fail_closed',next_attempt_at:null},after:fresh});
  assert.deepEqual([n.ledger,n.identityRestarts,n.progressGeneration,n.progressPass,n.progressMark,n.notBefore,n.dueDelayMs],['new',2,10,3,7,null,null]);
  for(const bad of ['invalid',undefined,'maybe']){
-  const x=Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...fresh,ledger_schema:bad},at:AT});
+  const x=Tel.recoveryTransitionEvent({transition:'recover',before:stopped,after:{...fresh,ledger_schema:bad}});
   assert.deepEqual([x.ledger,x.identityRestarts,x.progressMark],['invalid',null,null],'an unproven schema reports no ledger fact');
  }
- // the claim
- const c=Tel.claimEvent({pending:{...pending,updated_at:'2026-12-06T11:00:00.000Z'},claimed:{...fresh,owner_state:'active'},at:'2026-12-06T11:00:42.000Z'});
- assert.deepEqual([c.event,c.claimDelayMs,c.attemptStartedAt,c.claimedAt,c.progressMark],['canonical_producer_claimed',42000,'2026-12-06T11:00:00.000Z','2026-12-06T11:00:42.000Z',7]);
- assert.equal(Tel.claimEvent({pending,claimed:{...fresh,owner_state:'pending'},at:AT}),null);
- assert.equal(Tel.claimEvent({pending:{...pending,updated_at:null},claimed:{...fresh,owner_state:'active'},at:AT}).claimDelayMs,null,'no start: no latency');
- // epoch end and the streak notice: one at the onset, one on recovery, none per retry
- const claimedNoStreak={...fresh,owner_state:'active',streak_started_at:null};
- const claimedStreak={...fresh,owner_state:'active',streak_started_at:'2026-12-06T09:00:00.000Z'};
- assert.equal(Tel.streakNotice({result:'stopped',claimed:claimedNoStreak}),'onset');
- assert.equal(Tel.streakNotice({result:'stopped',claimed:claimedStreak}),null,'a retry inside the streak is not a new notice');
- assert.equal(Tel.streakNotice({result:'handoff',claimed:claimedStreak}),null);
- assert.equal(Tel.streakNotice({result:'complete',claimed:claimedStreak}),'recovery');
- assert.equal(Tel.streakNotice({result:'complete',claimed:claimedNoStreak}),null,'a completion with no streak is not a recovery');
- assert.equal(Tel.streakNotice({result:'dormant',claimed:claimedStreak}),null);
- const end=Tel.epochEndEvent({result:'handoff',claimed:claimedStreak,ended:{...fresh,progress_mark:12,progress_pass:3},at:'2026-12-06T11:09:00.000Z'});
- assert.deepEqual([end.transition,end.progressAdvanced,end.baselineMark,end.endMark,end.firstDurableProgressAt,end.notice],['handoff',true,7,12,null,null]);
- assert.equal(Tel.epochEndEvent({result:'handoff',claimed:claimedStreak,ended:{...fresh,progress_mark:7},at:AT}).progressAdvanced,false);
- assert.equal(Tel.epochEndEvent({result:'handoff',claimed:{...claimedStreak,ledger_schema:'old'},ended:{...fresh,ledger_schema:'old'},at:AT}).progressAdvanced,null,'unproven schema: unknown, never false');
- assert.equal(Tel.epochEndEvent({result:'handoff',claimed:claimedStreak,ended:null,at:AT}).progressAdvanced,null,'no end row: unknown');
- assert.equal(Tel.epochEndEvent({result:'dormant',claimed:claimedStreak,at:AT}),null);
- // bounded and privacy safe: every event is small, only typed scalars, never the programme run id
- for(const event of [e,t,n,c,end]){
+ // The claim: FRESH only when the claimed row is exactly one revision past a PENDING row; an existing claim is OBSERVED with no claimedAt.
+ const claimedRow={...fresh,owner_epoch:2,owner_state:'active',revision:7,updated_at:'2026-12-06T11:00:42.000Z',streak_started_at:null};
+ const c=Tel.claimEvent({pending:{...pending,revision:6},claimed:claimedRow});
+ assert.deepEqual([c.event,c.admittedAt,c.claimedAt,c.claimObserved,c.claimDelayMs,c.progressMark,c.eid],['canonical_producer_claimed','2026-12-06T11:00:00.000Z','2026-12-06T11:00:42.000Z',false,42000,7,Tel.correlationKey(P,2)+':claimed']);
+ const observedClaim=Tel.claimEvent({pending:{...claimedRow,revision:6},claimed:{...claimedRow,revision:11,updated_at:'2026-12-06T11:05:00.000Z'}});
+ assert.deepEqual([observedClaim.claimedAt,observedClaim.admittedAt,observedClaim.claimObserved,observedClaim.claimDelayMs],[null,null,true,null],'a replayed claim row is observed: no fresh clock and no pre-read mix-up');
+ assert.equal(Tel.claimEvent({pending,claimed:{...fresh,owner_state:'pending'}}),null);
+ assert.equal(Tel.claimEvent({pending:{...pending,updated_at:null},claimed:claimedRow}).claimDelayMs,null,'no start: no latency');
+ assert.equal(Tel.claimEvent({pending,claimed:{...claimedRow,owner_epoch:null}}),null);
+ // Raw streak FACTS only (no onset/recovery assertion: that is Stage 3 state), with a wide pseudonymous streak key.
+ const withStreak=Tel.claimEvent({pending:{...pending,revision:6},claimed:{...claimedRow,streak_started_at:'2026-12-06T09:00:00.000Z'}});
+ assert.deepEqual([withStreak.streakOpenAtClaim,withStreak.streakStartedAt],[true,'2026-12-06T09:00:00.000Z']);
+ assert.match(withStreak.streakKey,/^s[0-9a-f]{24}$/);
+ assert.deepEqual([c.streakOpenAtClaim,c.streakStartedAt,c.streakKey],[false,null,null]);
+ assert.ok(!('notice' in withStreak),'no onset/recovery notice is asserted by Stage 2');
+ // ---- progress observation: U = n_applied + n_noop + n_kept compared only inside ONE (run_key, pass_no) --------------------------------
+ const run=(o={})=>({run_key:'epg:run-p:10',pass_no:1,n_applied:0,n_noop:0,n_kept:0,n_failed:0,updated_at:'2026-12-06T11:00:00.000Z',...o});
+ const obs=(slices,extra={})=>{const p=Tel.newProgress();p.workObserved=true;p.attemptStartedAt='2026-12-06T11:00:50.000Z';for(const [before,after] of slices)Tel.noteSlice(p,{before,after});return {...p,...extra};};
+ const facts=p=>Tel.progressFacts(p);
+ {
+  const grew=facts(obs([[run(),run({n_applied:2,updated_at:'2026-12-06T11:01:00.000Z'})],[run({n_applied:2}),run({n_applied:2,n_noop:3,updated_at:'2026-12-06T11:02:00.000Z'})]]));
+  assert.deepEqual([grew.usefulProgress,grew.firstDurableProgressAt,grew.usefulStart,grew.usefulEnd,grew.sliceAcks,grew.progressPassNo],[true,'2026-12-06T11:01:00.000Z',0,5,2,1],'the FIRST acknowledged growth gives the timestamp; n_noop counts as useful');
+  const kept=facts(obs([[run(),run({n_kept:1,updated_at:'2026-12-06T11:03:00.000Z'})]]));
+  assert.deepEqual([kept.usefulProgress,kept.firstDurableProgressAt],[true,'2026-12-06T11:03:00.000Z'],'n_kept is useful');
+  const failedOnly=facts(obs([[run(),run({n_failed:2,updated_at:'2026-12-06T11:01:00.000Z'})]]));
+  assert.deepEqual([failedOnly.usefulProgress,failedOnly.firstDurableProgressAt,failedOnly.failedOnlySlices],[false,null,1],'a failed-only slice consumes but is never useful progress');
+  const passOnly=facts(obs([[run({pass_no:1}),run({pass_no:2,updated_at:'2026-12-06T11:01:00.000Z'})]]));
+  assert.deepEqual([passOnly.usefulProgress,passOnly.firstDurableProgressAt,passOnly.usefulEnd],[null,null,null],'a higher pass_no is NOT progress and its U is not compared with another pass');
+  const replan=facts(obs([[run(),run({n_applied:1,updated_at:'2026-12-06T11:01:00.000Z'})],[run({run_key:'epg:run-p:11',pass_no:1}),run({run_key:'epg:run-p:11',n_applied:4,updated_at:'2026-12-06T11:02:00.000Z'})]]));
+  assert.deepEqual([replan.usefulProgress,replan.firstDurableProgressAt],[null,null],'a rebase/replan inside the epoch is unknown, never a guessed advance');
+  const unknownCounters=facts(obs([[run({n_applied:null}),run({n_applied:3})]]));
+  assert.deepEqual([unknownCounters.usefulProgress,unknownCounters.firstDurableProgressAt],[null,null],'an unknown baseline is unknown, not zero');
+  assert.deepEqual([facts(obs([])).usefulProgress,facts(obs([])).sliceAcks],[false,0],'work observed from its start with no acknowledged slice: observed absence');
+  const unobserved=facts({...Tel.newProgress(),slices:2});
+  assert.deepEqual([unobserved.progressObserved,unobserved.usefulProgress,unobserved.firstDurableProgressAt,unobserved.sliceAcks],[false,null,null,null],'work that was not observed from its start (a replay) is unknown, not false');
+  const other=obs([[run(),run({n_applied:1,updated_at:'2026-12-06T11:01:00.000Z'})]]);other.durableAcks=4;
+  assert.deepEqual([facts(other).sliceAcks,facts(other).otherDurableAcks],[1,3],'receipt/sweep/completion acknowledgements are counted apart from slices');
+ }
+ // ---- epoch end: durable terminal facts only ---------------------------------------------------------------------------------------
+ const claimedStreak={...claimedRow,streak_started_at:'2026-12-06T09:00:00.000Z'};
+ const progress=obs([[run(),run({n_applied:2,updated_at:'2026-12-06T11:01:00.000Z'})]]);
+ const end=Tel.epochEndEvent({claimed:claimedStreak,obs:{claimedAt:'2026-12-06T11:00:42.000Z',progress,end:{result:'handoff',at:'2026-12-06T11:09:00.000Z',observed:false}}});
+ assert.deepEqual([end.event,end.transition,end.at,end.endObserved,end.class,end.stoppedBy,end.claimedAt,end.attemptStartedAt,end.workStartDelayMs],
+  ['canonical_producer_epoch_end','handoff','2026-12-06T11:09:00.000Z',false,null,null,'2026-12-06T11:00:42.000Z','2026-12-06T11:00:50.000Z',8000]);
+ assert.deepEqual([end.usefulProgress,end.firstDurableProgressAt,end.eid],[true,'2026-12-06T11:01:00.000Z',Tel.correlationKey(P,2)+':epoch_end']);
+ assert.equal(end.streakOpenAtClaim,true);
+ assert.ok(!('notice' in end)&&!('progressAdvanced' in end)&&!('endMark' in end),'no asserted notice, no "upper bound" progress, no end mark taken from a row the workflow never read');
+ const stopEnd=Tel.epochEndEvent({claimed:claimedStreak,obs:{progress,end:{result:'stopped',at:'2026-12-06T11:09:00.000Z',class:'transient',stoppedBy:'producer_timeout',observed:true}}});
+ assert.deepEqual([stopEnd.class,stopEnd.stoppedBy,stopEnd.endObserved,stopEnd.workStartDelayMs],['transient','producer_timeout',true,null],'the class and cause are those of the certifying row, not the claim');
+ for(const result of ['dormant','not_owner','error',undefined]) assert.equal(Tel.epochEndEvent({claimed:claimedStreak,obs:{end:{result}}}),null,'no confirmed durable end, no event');
+ assert.equal(Tel.epochEndEvent({claimed:claimedStreak,obs:{end:null}}),null);
+ assert.equal(Tel.epochEndEvent({claimed:{...claimedStreak,owner_epoch:null},obs:{end:{result:'handoff'}}}),null);
+ assert.equal(Tel.epochEndEvent({claimed:claimedStreak,obs:{end:{result:'handoff_unverified',at:null}}}).at,null,'a hand-off with an unknown durable time has no invented one');
+ // bounded and privacy safe, schema and size, and actual redaction of well-formed unknown values
+ const hostile=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,stopped_by:'secret_customer_value_123',recovery_class:'film:1234'},after:pending});
+ assert.equal(hostile.stoppedBy,null,'a regex-valid but unknown cause is dropped (an allowlist, not a pattern)');
+ assert.equal(hostile.class,null,'an unknown class is dropped to unknown, never copied');
+ const hostileEnd=Tel.epochEndEvent({claimed:claimedStreak,obs:{end:{result:'stopped',class:'weird',stoppedBy:'film_title_the_godfather',at:'2026-12-06T11:09:00.000Z'}}});
+ assert.deepEqual([hostileEnd.class,hostileEnd.stoppedBy],[null,null]);
+ const known=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,stopped_by:'film_person_unavailable'},after:pending});
+ assert.equal(known.stoppedBy,'film_person_unavailable','a classified run code is an allowed cause');
+ for(const event of [e,t,n,c,end,stopEnd,withStreak]){
   const text=JSON.stringify(event);
-  assert.ok(text.length<700,'bounded: '+text.length);
+  assert.ok(text.length<1100,'bounded: '+text.length);
   assert.ok(!text.includes(P),'no raw programme run id');
   for(const value of Object.values(event))assert.ok(value===null||['string','number','boolean'].includes(typeof value),'typed scalar fields only');
  }
- // an untrusted cause or class is dropped, never copied
- const hostile=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,stopped_by:"x'; DROP TABLE film;--",recovery_class:'film:1234'},after:pending,at:AT});
- assert.equal(hostile.stoppedBy,null,'a hostile cause is dropped');
- assert.equal(hostile.class,null,'an unknown class is dropped to unknown, never copied');
  assert.equal(Tel.emitTelemetry(null),false);
  const lines=[];assert.equal(Tel.emitTelemetry(e,l=>lines.push(l)),true);assert.equal(JSON.parse(lines[0]).event,'canonical_producer_recovery_transition');
  assert.equal(Tel.emitTelemetry(e,()=>{throw new Error('sink down');}),false,'a failing sink is never an exception');
+ // The allowlist is the stop codes the Producer can store: every literal chain stop code in the sources is in it.
+ const sources=['workflow','chain','events','fence','run','driver','store'].map(name=>fs.readFileSync('src/canonical-producer-'+name+'.js','utf8')).join('\n');
+ for(const literal of new Set(sources.match(/'producer_[a-z_0-9]+'/g))){
+  const codeName=literal.slice(1,-1);
+  if(codeName.endsWith('_'))continue;
+  assert.ok(Tel.CHAIN_STOP_CODES.includes(codeName)||codeName in RunLayer.ERROR_CLASSES,'stop code '+codeName+' is allow-listed');
+ }
 }
 
 // ---- the real reconcile on a real schema -----------------------------------------------------------------------------------------------
@@ -142,7 +203,7 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   assert.deepEqual([e.transition,e.class,e.stoppedBy,e.onsetSource,e.onsetAt,e.ledger],['recover','transient','producer_timeout','stop',stopped.updated_at,label]);
   assert.equal(e.notBefore,stopped.next_attempt_at);
   assert.equal(e.dueDelayMs,tick-Date.parse(stopped.next_attempt_at));
-  assert.equal(e.attemptStartedAt,iso(tick));
+  assert.equal(e.transitionAt,iso(tick));
   assert.equal(e.recoveryAttempts,1);
   assert.equal(label==='new'?e.identityRestarts:null,label==='new'?0:null,label+': the ledger count only under the proven new schema');
   assert.ok(!JSON.stringify(e).includes(P));
@@ -160,7 +221,7 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   const events=await capture(()=>reconcileProducerChain(w.env,{now:tick,hold:false}));
   assert.equal(events.length,1,label+': one takeover event');
   assert.deepEqual([events[0].transition,events[0].onsetSource,events[0].onsetAt],['takeover','lease_expiry',iso(expiry+Fence.CHAIN_BOUNDARY_MARGIN_MS)]);
-  assert.equal(events[0].onsetToAttemptMs,tick-(expiry+Fence.CHAIN_BOUNDARY_MARGIN_MS));
+  assert.equal(events[0].onsetToTransitionMs,tick-(expiry+Fence.CHAIN_BOUNDARY_MARGIN_MS));
   assert.equal(events[0].stoppedBy,null);
  }
  // relaunch: a released chain
@@ -175,7 +236,7 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   const tick=Date.parse(AT)+3*3600000;
   const events=await capture(()=>reconcileProducerChain(w.env,{now:tick,hold:false}));
   assert.equal(events.length,1,label+': one relaunch event: '+JSON.stringify(events));
-  assert.deepEqual([events[0].transition,events[0].onsetSource,events[0].onsetAt,events[0].attemptStartedAt],['relaunch','release',at(2),iso(tick)]);
+  assert.deepEqual([events[0].transition,events[0].onsetSource,events[0].onsetAt,events[0].transitionAt],['relaunch','release',at(2),iso(tick)]);
  }
  // held: a capped transient chain is held, no transition, no event; an unrecoverable class is not restarted
  {
@@ -228,6 +289,146 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   counts.push(seen.length);
  }
  assert.equal(counts[0],counts[1],'the telemetry adds no statement and the schema state adds none to the recovery tick');
+}
+
+// ---- the REAL Workflow (real slices, hand-offs, replays) ---------------------------------------------------------------------------------
+{
+ const {producerWorld,driveChain,P:WP,AT:WAT,one:wone,rows:wrows,sqlite:wsqlite}=await import('./canonical-producer-budget-lib.mjs');
+ const {runProducerWorkflow}=await import('../src/canonical-producer-workflow.js');
+ const TELE=['canonical_producer_claimed','canonical_producer_epoch_end','canonical_producer_recovery_transition'];
+ const grab=async fn=>{
+  const out=[],log=console.log;
+  console.log=line=>{try{const o=JSON.parse(line);if(TELE.includes(o?.event))out.push(o);}catch{}};
+  try{await fn();}finally{console.log=log;}
+  return out;
+ };
+ const cachedSteps=()=>{const cache=new Map();return {cache,do:async(name,fn)=>{if(cache.has(name))return cache.get(name);const value=name==='nonce'?crypto.randomUUID():await fn();cache.set(name,value);return value;}};};
+ const checkShape=events=>{
+  for(const event of events){
+   const text=JSON.stringify(event);
+   assert.ok(text.length<1100,'bounded '+text.length);
+   assert.ok(!text.includes(WP),'no raw programme run id');
+   for(const value of Object.values(event))assert.ok(value===null||['string','number','boolean'].includes(typeof value),'typed scalars only');
+   assert.equal(event.v,Tel.TELEMETRY_SCHEMA_VERSION);
+  }
+ };
+
+ // 1. A whole chain over several instances: committed useful slices then hand-offs then the completion. Exact first useful timestamp, durable end times, one claim and one end per epoch, unique eids.
+ {
+  const world=producerWorld();
+  const events=await grab(async()=>{const out=await driveChain(world,{generation:10});assert.equal(out.last.state,'complete');});
+  checkShape(events);
+  const claims=events.filter(x=>x.event==='canonical_producer_claimed'),ends=events.filter(x=>x.event==='canonical_producer_epoch_end');
+  assert.ok(claims.length>1&&claims.length===ends.length,'one claim and one end per epoch: '+claims.length+'/'+ends.length);
+  assert.equal(new Set(events.map(x=>x.eid)).size,events.length,'every event identity is unique within the chain');
+  assert.deepEqual(ends.map(x=>x.epoch),claims.map(x=>x.epoch));
+  assert.deepEqual(ends.slice(0,-1).map(x=>x.transition),ends.slice(0,-1).map(()=>'handoff'));
+  assert.equal(ends.at(-1).transition,'complete');
+  const first=ends[0];
+  assert.equal(first.progressObserved,true);
+  assert.equal(first.usefulProgress,true,'the first epoch committed useful slices');
+  assert.match(first.firstDurableProgressAt,/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+  assert.ok(first.usefulEnd>first.usefulStart&&first.usefulStart===0,'U grew inside one (run, pass_no)');
+  assert.equal(first.progressPassNo,1);
+  assert.ok(first.sliceAcks>=1);
+  assert.ok(Date.parse(first.firstDurableProgressAt)>=Date.parse(first.claimedAt)&&Date.parse(first.firstDurableProgressAt)<=Date.parse(first.at),'first progress lies between the claim and the hand-off');
+  assert.ok(first.attemptStartedAt&&first.claimedAt&&first.workStartDelayMs>=0);
+  // the durable end of the chain equals the stored completion row
+  assert.equal(ends.at(-1).at,wone(world.file,'SELECT updated_at FROM canonical_producer_chain'),'the completion time is the stored one, not the summary clock');
+  assert.equal(ends.at(-1).endObserved,false);
+  for(const claim of claims)assert.deepEqual([claim.claimObserved,typeof claim.claimedAt],[false,'string'],'a fresh commit of the claim');
+  // epoch 1's hand-off time is the stored time of the pending successor row (never the clock at the end)
+  assert.equal(claims[1].admittedAt,ends[0].at,'the successor was admitted at the durable hand-off time the previous epoch reported');
+  assert.ok(ends.every(x=>x.streakOpenAtClaim===false),'no streak on a clean chain');
+  assert.ok(claims.every(x=>x.ledger==='new')&&ends.every(x=>x.ledger==='new'),'the fixture schema is the proven new one');
+  assert.ok(ends.slice(1).every(x=>Number.isInteger(x.baselinePass)&&Number.isInteger(x.baselineMark)&&x.baselineGeneration===10),'a later epoch claims with the seeded baseline of 3.1');
+  assert.ok(!events.some(x=>'notice' in x));
+ }
+
+ // 2. Fresh-memory replay: the instance dies at its hand-off write; the platform replays with the cached nonce and claim and fresh memory. The claim event is BYTE-IDENTICAL on re-emission (cached, no new clock),
+ // the replayed work is an observed stop with unknown progress, and no event is built from a transition that was not confirmed.
+ {
+  const world=producerWorld();
+  const {env}=world;
+  const launched=await Chain.launchChain(env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  const steps=cachedSteps();
+  world.dieOn=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
+  const firstEvents=await grab(async()=>{const quiet=await runProducerWorkflow(env,{programmeRunId:WP,epoch:launched.epoch},steps,{hold:false});assert.deepEqual(quiet,{state:'dormant',code:'producer_stop_unverified'});});
+  assert.deepEqual(firstEvents.map(x=>x.event),['canonical_producer_claimed'],'a dormant instance confirmed no durable end: a claim and nothing else');
+  steps.cache.delete('work');world.dead=false;
+  const second=await grab(async()=>{assert.deepEqual(await runProducerWorkflow(env,{programmeRunId:WP,epoch:1},steps,{hold:false}),{state:'stopped',code:'producer_work_replayed'});});
+  checkShape(second);
+  assert.equal(JSON.stringify(second[0]),JSON.stringify(firstEvents[0]),'the replayed claim is re-emitted byte-identical (same eid, same durable timestamps)');
+  const end=second.find(x=>x.event==='canonical_producer_epoch_end');
+  const stored=wrows(world.file,'SELECT stopped_by,recovery_class,updated_at FROM canonical_producer_chain')[0];
+  assert.deepEqual([end.transition,end.stoppedBy,end.class,end.at,end.endObserved],['stopped','producer_work_replayed',stored.recovery_class,stored.updated_at,false],'the stop certified by the stored row: its cause, class and durable time');
+  assert.deepEqual([end.progressObserved,end.usefulProgress,end.firstDurableProgressAt,end.sliceAcks],[false,null,null,null],'a replay did not observe the work: progress unknown, never false');
+ }
+
+ // 3. Same-memory step retry: the callback runs twice in one execution; ONE claim and ONE epoch end.
+ {
+  const world=producerWorld();
+  const {env}=world;
+  const launched=await Chain.launchChain(env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  const steps=cachedSteps();
+  world.dieOn=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
+  let retried=false;
+  const retrying={cache:steps.cache,do:async(name,fn)=>{if(name!=='work'||retried)return steps.do(name,fn);retried=true;await fn();world.dead=false;return steps.do(name,fn);}};
+  const events=await grab(async()=>{assert.deepEqual(await runProducerWorkflow(env,{programmeRunId:WP,epoch:launched.epoch},retrying,{hold:false}),{state:'stopped',code:'producer_work_replayed'});});
+  assert.deepEqual(events.map(x=>x.event),['canonical_producer_claimed','canonical_producer_epoch_end'],'one claim, one end');
+  assert.equal(events[1].stoppedBy,'producer_work_replayed');
+ }
+
+ // 4. A lost acknowledgement of the STOP: the stop commits and its reply is lost; the readback certifies it and the event is OBSERVED with the stored durable time and class.
+ {
+  const world=producerWorld();
+  const launched=await Chain.launchChain(world.env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  const steps=cachedSteps();
+  world.dieOn=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
+  await runProducerWorkflow(world.env,{programmeRunId:WP,epoch:launched.epoch},steps,{hold:false});
+  steps.cache.delete('work');world.dead=false;
+  let lose=true;
+  const lossy={...world.env,DB:new Proxy(world.env.DB,{get(db,prop){
+   if(prop==='batch')return async list=>{const out=await db.batch(list);if(lose&&list.some(item=>/owner_state='stopped'/.test(item?.text||''))){lose=false;throw Object.assign(new Error('Network connection lost.'),{code:'producer_transport'});}return out;};
+   const v=Reflect.get(db,prop,db);return typeof v==='function'?v.bind(db):v;}})};
+  const events=await grab(async()=>{await runProducerWorkflow(lossy,{programmeRunId:WP,epoch:1},steps,{hold:false});});
+  assert.equal(lose,false,'the stop reply was lost after its commit');
+  const end=events.find(x=>x.event==='canonical_producer_epoch_end');
+  const stored=wrows(world.file,'SELECT stopped_by,recovery_class,updated_at,owner_state FROM canonical_producer_chain')[0];
+  assert.equal(stored.owner_state,'stopped');
+  assert.deepEqual([end.transition,end.endObserved,end.at,end.class,end.stoppedBy],['stopped',true,stored.updated_at,stored.recovery_class,stored.stopped_by],'a stop certified by readback is observed, with the stored facts');
+ }
+
+ // 5. The hand-off whose successor cannot be created: the hand-off CAS is durable, the create fails -> `handoff_unverified`, with the stored durable time; a later replay of the predecessor attaches
+ // (the read-only ensure branch) and emits nothing new.
+ {
+  const world=producerWorld();
+  world.env.PRODUCER_WORKFLOW={create:async()=>{throw Object.assign(new Error('workflow unavailable'),{code:'workflow_unavailable'});}};
+  const out={};
+  const events=await grab(async()=>{out.value=await driveChain(world,{generation:10,maxInstances:1});});
+  const end=events.find(x=>x.event==='canonical_producer_epoch_end');
+  assert.ok(end,'the durable hand-off is observed even when the create failed');
+  assert.equal(end.transition,'handoff_unverified');
+  const row=wrows(world.file,'SELECT owner_epoch,owner_state,updated_at FROM canonical_producer_chain')[0];
+  assert.deepEqual([row.owner_epoch,row.owner_state],[2,'pending'],'the hand-off committed');
+  assert.equal(end.at,row.updated_at,'the stored time of the pending successor, not the clock at the end');
+  checkShape(events);
+  const replay=await grab(async()=>{await runProducerWorkflow(world.env,{programmeRunId:WP,epoch:1},{do:(name,fn)=>name==='nonce'?Promise.resolve(crypto.randomUUID()):fn()},{hold:false});});
+  assert.deepEqual(replay,[],'a predecessor replayed after its hand-off only attaches: no claim, no end event');
+ }
+
+ // 6. Receipt backlog (transport losses): stops and recoveries across epochs; every stop event carries an allowed cause and class, receipt/sweep acknowledgements are counted apart from slices.
+ {
+  const world=producerWorld({loseReceiptResponses:3});
+  const events=await grab(async()=>{const out=await driveChain(world,{generation:10,recover:true});assert.equal(out.last.state,'complete');});
+  checkShape(events);
+  const stops=events.filter(x=>x.event==='canonical_producer_epoch_end'&&x.transition==='stopped');
+  assert.ok(stops.length>=1,'the transport losses produced durable stops');
+  for(const stop of stops){assert.ok(Tel.CHAIN_STOP_CODES.includes(stop.stoppedBy)||stop.stoppedBy in RunLayer.ERROR_CLASSES,'allowed cause '+stop.stoppedBy);assert.ok(['transient','receipt','authority','terminal','fail_closed','exhausted'].includes(stop.class));}
+  for(const end of events.filter(x=>x.event==='canonical_producer_epoch_end'&&x.progressObserved))assert.ok(Number.isInteger(end.otherDurableAcks)&&end.otherDurableAcks>=0&&Number.isInteger(end.sliceAcks));
+  assert.ok(new Set(events.map(x=>x.eid)).size<=events.length);
+ }
+ void wsqlite;
 }
 
 console.log('canonical-producer-telemetry: typed bounded events at confirmed transitions only (recover, takeover, claim, epoch end, streak notice), unknown is null, no raw id, no new statement, no event for a replay, a held chain, a lost CAS or a failing sink, old and new schema');
