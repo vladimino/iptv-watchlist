@@ -361,5 +361,5 @@ BEGIN SELECT RAISE(ABORT, 'film_prediction_pointer_owner_fixed'); END;
 
 UPDATE schema_contract
 SET version = 64,
-    note = 'Schema v64: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 61.'
+    note = 'Schema v64: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 63.'
 WHERE id = 1 AND version = 63;
