@@ -10,6 +10,7 @@
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
 import {drain,dueFilms,BUDGET,repairPending,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,runnableSignals,deliverTicks} from './catalog-enrichment-store.js';
+import {reportEpisodes} from './catalog-enrichment-episode-d1.js';
 
 export const RUN_PROJECTION='catalog_enrichment_run';
 // The safety-net cron expression. `wrangler.jsonc` declares exactly this string (AIR-607, a reviewed, versioned configuration change delivered BEFORE the activation); the Worker dispatches it first and it is inert while the control is not active.
@@ -107,6 +108,8 @@ export async function reconcile(env,{clock}={}){
  const control=await readControl(env);
  // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered, ALSO while the control is paused or not active (an owed event is a past fact, not new work). It starts no producer.
  try{await deliverTicks(env,{nowMs:Date.parse(now)});}catch{/* delivery is retried */}
+ // ADR 0247: an interrupted invocation never seals itself; the safety net does, before the not-active return (a confirmed paused or inactive control is quiescence), and delivers the owed episode Events. Inert without the schema.
+ try{await reportEpisodes(env,{now,nowMs:Date.parse(now)});}catch{/* retried by the next run or reconcile */}
  if(control.state!=='active')return {reconciled:false,reason:'not_active'};
  if(!await hasRunnable(env,{now}))return {reconciled:true,created:false,reason:'nothing_runnable'};
  return {reconciled:true,...await kick(env,{clock})};
@@ -155,6 +158,8 @@ export async function run(rawEnv,payload,step,deps={}){
   if(result.stop==='handover'&&!result.instance&&spentNow()<base.handoverAt&&base.statements-spentNow()-base.reserve>=(base.stepEstimate||150)){last='step';continue;}
   // the terminal outbox entry of the run reaches the Events Log best effort: delivery never blocks a run and a failure is retried by the next run or the reconcile
   try{await deliverTicks(env,{nowMs:Date.parse(nowIso(clock))});}catch{/* delivery is retried */}
+  // ADR 0247: the workflow's existing idle verdict (not a deliberate hold, backoff or handover) is the quiescence point: seal what is closed and deliver what is owed; the seal itself refuses while a lease is live.
+  if(result.stop==='idle'){try{const at=nowIso(clock);await reportEpisodes(env,{now:at,nowMs:Date.parse(at)});}catch{/* retried by reconcile */}}
   last=result.stop;
   if(result.stop==='handover'){
    // the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor re-checks the runnable work in full

@@ -6,6 +6,7 @@
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
+import {reportTick} from './catalog-enrichment-episode-d1.js';
 import {acquireLease,consumeSignal,readControl,releaseLease,renewLease,runnableSignals} from './catalog-enrichment-store.js';
 import {nextClass,priorityClass} from './catalog-enrichment-plan.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
@@ -230,7 +231,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  try{
   result=await loop();
  }finally{
-  try{await handle.prepare("UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?").bind(result?.stop==='handover'||result?.stop==='idle'||result?.stop==='parked'?'finished':'stopped',clock(),JSON.stringify({...(result?.counts||counts),stop:result?.stop||'error',budget:{statements:budget.statements,handoverAt:budget.handoverAt}}),tickId).run();}catch{/* best effort */}
+  // ADR 0247: the terminal tick and the first-positive pointer of the open episode are ONE best-effort reporting batch, separate from the effects (a failed batch is an honest partial observation).
+  await reportTick(env,{tickId,attemptGen,state:result?.stop==='handover'||result?.stop==='idle'||result?.stop==='parked'?'finished':'stopped',finishedAt:clock(),counts:result?.counts||counts,stop:result?.stop||'error',budget:{statements:budget.statements,handoverAt:budget.handoverAt}}).catch(()=>false);
   try{await releaseLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
  }
  return result;

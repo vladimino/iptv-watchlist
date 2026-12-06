@@ -74,7 +74,8 @@ export const activateControl=(env,input)=>changeControl(env,{...input,action:'ac
 // -> {acquired:true, leaseId, until} or {acquired:false}. The row is taken only when free or expired, by one conditional upsert, and read back to prove it is ours.
 // ADR 0247 decision 1: the SAME conditional statement that takes the lease advances `projection_run.attempt_gen`, so the generation exists exactly when the lease was taken. When the column is absent (migration 0067 not applied) the legacy statement runs
 // and no generation exists (`attemptGen: null`). A lost reply gives no generation: the caller reads none and reports a missing observation, never a guessed one.
-const NO_ATTEMPT_GEN=/no such column[^]*attempt_gen|attempt_gen[^]*no such column/i;
+// SQLite words an unknown INSERT column as `table T has no column named C` and an unknown column elsewhere as `no such column: C`; both mean the schema has no generation.
+const NO_ATTEMPT_GEN=/(no such column|has no column named)[^]*attempt_gen|attempt_gen[^]*(no such column|has no column named)/i;
 export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
  if(typeof leaseId!=='string'||leaseId.length<8||leaseId.length>100)throw failed('film_person_invalid');
  instant(now);
