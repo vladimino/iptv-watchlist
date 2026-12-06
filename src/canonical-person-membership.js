@@ -198,17 +198,19 @@ const nativeOf = alias => {
 
 // scope: {column: 'person_id' | 'record_id', values: [...]} selects the decided records; outsideSql excludes them from the neighbours (it names the column `person_id` unqualified).
 async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots}) {
-  const decided = scope.column + ' IN (' + marks(scope.values) + ')';
-  const explicit = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', scope.values);
+  // The decided records are one bound JSON list (a split separates any number of records; one bind per record would hit D1's 100-parameter limit at 101 records).
+  const decided = scope.column + ' IN (SELECT value FROM json_each(?))';
+  const decidedList = boundedJson(scope.values);
+  const explicit = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', [decidedList]);
   // ADR 0242: the native key of every decided STORED record is evidence whether or not an explicit row exists, so it joins the candidate keys, and the records whose own id carries a candidate native key are holders too (indexed primary-key lookups).
-  const decidedRecords = await many(db, 'SELECT record_id FROM person_record WHERE ' + decided + ' ORDER BY record_id', scope.values);
+  const decidedRecords = await many(db, 'SELECT record_id FROM person_record WHERE ' + decided + ' ORDER BY record_id', [decidedList]);
   const keySet = new Map(explicit.map(row => [row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value}]));
   for (const row of decidedRecords) {
     const key = nativeKeyOf(row.record_id);
     if (key) keySet.set(key.scheme + '\n' + key.value, key);
   }
   const keys = [...keySet.values()].sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
-  const slots = withSlots ? await many(db, 'SELECT DISTINCT film_id,role FROM film_person_credit_record WHERE ' + decided + ' ORDER BY film_id,role', scope.values) : [];
+  const slots = withSlots ? await many(db, 'SELECT DISTINCT film_id,role FROM film_person_credit_record WHERE ' + decided + ' ORDER BY film_id,role', [decidedList]) : [];
   const keyList = JSON.stringify(keys.map(row => [row.scheme, row.value]));
   const slotList = JSON.stringify(slots.map(row => [row.film_id, row.role]));
   const keyHolders = keys.length ? await many(db, 'SELECT DISTINCT e.scheme,e.value,e.record_id,e.person_id FROM ' + KEY_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'e.person_id') + ' ORDER BY e.scheme,e.value,e.record_id', [keyList, ...outsideParams]) : [];

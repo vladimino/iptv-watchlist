@@ -681,6 +681,46 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
   assert.equal(refusal, 'person_merge_unproven');
 }
 
+// ---- 9e. P1.1 (review): a split part of more than 100 records needs no per-record bind (D1: 100 bound parameters per statement) ----
+{
+  const orig = RL('aa-orig');
+  const ids = [orig, ...Array.from({length: 101}, (_, index) => RL('big-' + String(index).padStart(3, '0')))];
+  const f = copyOf(chain);
+  exec(f, `
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
+  for (const id of ids) await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q7101'}]});
+  const strict = {DB: d1Standin(f, {maxBinds: 100})};
+  const step = unit => (unit.kind === 'merge'
+    ? Members.mergePersons(strict, R.mergeInput(unit, {revisions: Object.fromEntries(unit.personIds.map(id => [id, rev(f, id)])), at: AT}))
+    : Members.splitPerson(strict, R.splitInput(unit, {revision: rev(f, unit.personId), at: AT})));
+  for (let round = 0; ; round++) {
+    const unit = (await R.planReconciliation(readInput(f), {membership: readMembership(f)})).units.find(item => item.kind === 'merge' && item.status === 'ready');
+    if (!unit) break;
+    await step(unit);
+    assert.ok(round < 40);
+  }
+  assert.equal(new Set(ids.map(id => readMembership(f)[id])).size, 1);
+  // The erroneous bridge of the ORIGINAL record is rejected: one part keeps the original, the other part holds 101 records that stay one human through the still valid key.
+  await Members.rejectKeyRow(strict, {scheme: 'wikidata', value: 'Q7101', recordId: orig, source: 'owner', observedAt: AT, expectedRevisions: {[readMembership(f)[orig]]: rev(f, readMembership(f)[orig])}, at: AT});
+  const plan = await R.planReconciliation(readInput(f), {membership: readMembership(f)});
+  const split = plan.units.find(item => item.kind === 'split');
+  assert.ok(split && split.status === 'ready', JSON.stringify(split));
+  const separated = split.separate.length;
+  assert.ok(separated >= 101 || split.parts.some(part => part.length >= 101), 'a part of more than 100 records is moved by one command');
+  const before = readFacts(f);
+  const done = await step(split);
+  assert.equal(done.already, false);
+  const replay = await Members.splitPerson(strict, R.splitInput(split, {revision: rev(f, split.personId) - 1, at: '2027-01-01T00:00:00.000Z'}));
+  assert.equal(replay.already, true, 'restart is a proven no-op');
+  const m = readMembership(f);
+  assert.notEqual(m[orig], m[ids[1]]);
+  assert.equal(new Set(ids.slice(1).map(id => m[id])).size, 1, 'the 101 records stay one human');
+  const v = await R.validateReconciliation(readInput(f), m, {storedClaims: storedClaims(f), facts: {before, after: readFacts(f)}});
+  assert.equal(v.ok, true, JSON.stringify(v.checks.filter(check => !check.ok)));
+}
+
 // ---- 9c. cursor, stale plan, claims parity, compareFacts (pure) ----
 {
   const ids = [TA(1), TD(1), TA(2), TD(2), TA(3), TD(3)];
