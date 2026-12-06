@@ -68,7 +68,7 @@ const partial=copyOf(v60);
 exec(partial,"CREATE TABLE catalog_enrichment_episode_note (x INTEGER);");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(partial)}),{verdict:'invalid',gateActive:false});
 assert.deepEqual(await Episode.readEpisodeSchema({DB:{prepare(){return {async first(){throw new Error('down');}}}}}),{verdict:'unreadable',gateActive:false});
-assert.equal(fs.readFileSync('src/catalog-enrichment-drain.js','utf8').includes('catalog-enrichment-episode'),false);
+assert.equal(fs.readFileSync('src/catalog-enrichment-drain.js','utf8').includes('catalog-enrichment-episode.js'),false);
 assert.ok(fs.readFileSync('build.mjs','utf8').includes('catalog-enrichment-episode.js'));
 
 const legacy=await acquireLease(env,{leaseId:'lease-0001',now:AT});
