@@ -15,6 +15,8 @@ The GitHub environment `Cloudflare Prod` identifies deployment credentials. It d
 
 `EVENTS_PUBLICATION` ([ADR 0230](../adr/0230-events-publication-index-in-d1.md), [AIR-716](https://trello.com/c/Y5KMzQrh)) is unset by a deploy. Absent is off: new Events stay on the legacy key. Applying migration `0057` and turning the flag on are separate owner operations. A rollback of this code does not delete publication rows, payload objects or a `pub_mode` already stored.
 
+`AVAILABILITY_SOURCE_REFS` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) decision 12, [AIR-846](https://trello.com/c/W8bNBEmt)) is unset by a deploy. Absent is off: the EPG publisher and Discovery's slot insert write exactly what they wrote before. Applying the staged availability-source-refs migration (numbered and applied by the Controller under the schema delivery gate) and turning the setting on are separate owner operations, in that order; the setting without the columns and the columns without the setting each write nothing, and the references come only with the next normal EPG publication and Discovery replay (no backfill, no forced run; the same-run replacement `patchProgramme` never writes references). Turning it off stops reference writes; a code revert leaves the additive columns unread; no schema rollback is implied. The setting is temporary: its removal card is [E6d](https://trello.com/c/yucHCReo).
+
 ## Data cutover (19 October 2026)
 
 Cutover base SHA: `58737738275fca182afd8afbdd035870db63315e`.
