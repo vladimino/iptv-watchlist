@@ -8,7 +8,7 @@ export const TEST_TASK_ID='task00';
 export function withTaskId(name,args){
  if(!args||typeof args!=='object'||Array.isArray(args)||args.taskId!==undefined)return args;
  if(RUN_SCOPED.has(name)&&args.dryRun!==true)return {...args,taskId:TEST_TASK_ID};
- if(name==='prediction_batch_start'&&args.trigger==='scheduled'&&args.dryRun!==true&&args.invocationKey===undefined&&args.deferred===undefined)return {...args,taskId:TEST_TASK_ID};
+ if(name==='prediction_batch_start'&&args.trigger==='scheduled'&&args.dryRun!==true&&args.invocationKey===undefined)return {...args,taskId:TEST_TASK_ID};
  return args;
 }
 // HTTP calls on a run that carries a label send that label, as the Task does through the MCP. A run without a label is called without one.
