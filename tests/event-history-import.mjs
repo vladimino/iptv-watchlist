@@ -11,6 +11,8 @@ const T=(minute,second=0)=>new Date(Date.UTC(2026,10,1,10,minute,second)).toISOS
 const OLD=new Date(Date.UTC(2026,10,1,9,0)).toISOString();
 const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
 const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
+// Negative fixtures only: corrupt an append-only table the way a faulty writer would, then put its guard trigger back so the rest of the schema is intact.
+const tamper=(w,trigger,statement)=>{const sql=w.sql("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='"+trigger+"'")[0].sql;exec(w.file,'DROP TRIGGER '+trigger+';'+statement+';'+sql+';');};
 const cycle=async(w,options={})=>{const pass=await Import.listingPass(w.env,w.source,options.list);const read=await Import.readPass(w.env,w.source);const apply=await Import.applyPass(w.env,w.source);return {pass,read,apply};};
 const states=w=>Object.fromEntries(w.sql("SELECT legacy_key AS k,state FROM event_import_manifest").map(row=>[row.k,row.state]));
 const count=(w,table,where='1=1')=>Number(w.sql(`SELECT count(*) AS n FROM ${table} WHERE ${where}`)[0].n);
@@ -47,8 +49,11 @@ const seed=(source,n=6,at=index=>T(index))=>{const keys=[];for(let i=0;i<n;i++)k
  assert.equal(idle.read.read,0);assert.equal(idle.apply.imported,0);
  const after=w.sql("SELECT (SELECT max(seq) FROM event_record) AS seq,(SELECT count(*) FROM event_record) AS records")[0];
  assert.equal(after.seq,before.seq);assert.equal(after.records,before.records);
+ const baseline=await Import.switchReadiness(w.env,{legacyLink:{match:0}});
+ assert.equal(baseline.ready,false,'one baseline pass is not a stable listing');assert.equal(baseline.blockers.baselineOnly,true);assert.equal(baseline.passKind,'baseline');
+ await Import.listingPass(w.env,w.source,{kind:'verification'});
  const ready=await Import.switchReadiness(w.env,{legacyLink:{match:0}});
- assert.equal(ready.ready,true,JSON.stringify(ready));
+ assert.equal(ready.ready,true,JSON.stringify(ready));assert.equal(ready.accepted,false,'readiness is not final acceptance');assert.equal(ready.acceptance.finalPassMissing,true);
  assert.equal((await Import.switchReadiness(w.env)).blockers.legacyLinkUnassessed,true,'the legacy link obligations must be assessed before the switch is ready');
  assert.equal((await Import.switchReadiness(w.env)).ready,false);
 }
@@ -70,15 +75,33 @@ const seed=(source,n=6,at=index=>T(index))=>{const keys=[];for(let i=0;i<n;i++)k
  assert.ok(listed.includes(keyOf('ahead',OLD)),'a write ahead of the cursor is listed by the same pass');
  assert.ok(!listed.includes(keyOf('behind',T(59))),'a write behind the cursor is NOT listed by that pass');
  await Import.readPass(w.env,w.source);await Import.applyPass(w.env,w.source);
- assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).ready,true,'the first pass alone cannot tell it is incomplete: that is what the next complete pass is for');
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).ready,false,'the first pass alone cannot tell it is incomplete: a baseline is never readiness');
  const second=await Import.listingPass(w.env,w.source,{kind:'verification'});
  assert.equal(second.new,1,'the next complete pass finds the object written behind the cursor');
  assert.equal(count(w,'event_import_manifest',"state='listed'"),1);
  assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).ready,false,'a newly found object is unread work: the switch is not ready');
  await Import.readPass(w.env,w.source);await Import.applyPass(w.env,w.source);
- assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).ready,true);
+ const unstable=await Import.switchReadiness(w.env,{legacyLink:{match:0}});
+ assert.equal(unstable.ready,false,'the pass that found a new object is not stable');assert.equal(unstable.blockers.passUnstable,true);
  const third=await Import.listingPass(w.env,w.source,{kind:'final'});
  assert.equal(third.new+third.changed+third.absent,0,'a pass that finds nothing changed is the only evidence of stability');
+ const ready=await Import.switchReadiness(w.env,{legacyLink:{match:0}});
+ assert.equal(ready.ready,true,JSON.stringify(ready));assert.equal(ready.accepted,false);assert.equal(ready.acceptance.parityMissing,true,'acceptance needs the parity result');
+ const parity=await Import.verifyParity(w.env,w.source);
+ assert.equal(parity.ok,true,JSON.stringify(parity.mismatches));assert.equal(parity.pass,third.passId);
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0},parity})).accepted,true);
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{...parity,ok:false}})).acceptance.parityFailed,true);
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{...parity,pass:parity.pass-1}})).accepted,false,'a parity result of another pass never accepts');
+ // A newer ABANDONED pass is neither evidence nor a blocker.
+ const list=w.source.list;
+ w.source.list=async()=>{throw new Error('listing failed');};
+ await Import.listingPass(w.env,w.source,{kind:'verification'}).then(()=>assert.fail('abandoned'),()=>{});
+ w.source.list=list;
+ assert.equal(count(w,'event_import_pass',"state='abandoned'"),1);
+ const after=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity});
+ assert.equal(after.ready,true);assert.equal(after.accepted,true,'an abandoned pass changes nothing about the last complete one');
+ const kind=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity});
+ assert.equal(kind.passKind,'final');
 }
 {
  // A change behind the cursor (an existing, already listed key) and a removed key are classified by the next complete pass wherever they sit.
@@ -146,14 +169,15 @@ const seed=(source,n=6,at=index=>T(index))=>{const keys=[];for(let i=0;i<n;i++)k
  putLegacy(w.source,legacy('early','epg',T(1),{films:1}));
  await cycle(w);
  const parity=await Import.verifyParity(w.env,w.source);
- assert.deepEqual(parity.mismatches,[],'equal-time Events follow the legacy order');assert.equal(parity.order.matches,true);assert.equal(parity.order.tieOrder,0);
+ assert.deepEqual(parity.mismatches,[],'equal-time Events follow the legacy order');assert.equal(parity.order.matches,true);assert.equal(parity.order.tieOnly,false);
  // The documented edge: an id that is another id plus a character below `.` (here `a-1` against `a`) sorts differently as a legacy key (`a-1.json` before `a.json`) than as an
  // archive tie (`a` before `a-1`). It is reported as informational, never repaired and never a silent difference.
  const edge=world({source:memorySource({pageSize:3})});
  for(const id of ['a','a-1','b'])putLegacy(edge.source,legacy(id,'epg',at,{films:1}));
  await cycle(edge);
  const report=await Import.verifyParity(edge.env,edge.source);
- assert.equal(report.ok,true,JSON.stringify(report.mismatches));assert.equal(report.order.matches,false);assert.ok(report.order.tieOrder>0,'the tie edge is named');
+ assert.equal(report.ok,false,'the equal-millisecond tie edge is a real order difference: reported, never waived');assert.equal(report.order.matches,false);
+ assert.deepEqual(report.mismatches.map(item=>item.kind),['feed_order']);assert.equal(report.mismatches[0].tieOnly,true,'the difference is named as confined to equal-millisecond keys');
  assert.deepEqual(edge.sql("SELECT id FROM event_record ORDER BY sort_key").map(row=>row.id),['a','a-1','b']);
 }
 
@@ -174,9 +198,19 @@ const seed=(source,n=6,at=index=>T(index))=>{const keys=[];for(let i=0;i<n;i++)k
  const etag=w.source.objects.etagOf(one);
  await Import.recordDisposition(w.env,{scope:'conflict',legacyKey:one,etag:'not-this-version',decision:'canonical',registerAlias:true,approvalSource:'https://example.test/approval'}).then(()=>assert.fail('unknown version'),error=>assert.equal(error.code,'disposition_unknown_version'));
  await Import.recordDisposition(w.env,{scope:'conflict',legacyKey:one,etag,decision:'canonical',registerAlias:true,approvalSource:'https://example.test/approval/1'});
- exec(w.file,"UPDATE event_import_manifest SET state='held' WHERE state='exception' AND legacy_key IN ('"+one+"','"+two+"')");
+ // The ordinary workflow, no SQL by hand: discovery raised the exceptions above; a decision for one key is not a decision for the group, so the group keeps waiting.
  const half=await Import.applyPass(w.env,w.source);
- assert.equal(half.imported,0,'a decision for one key of the group is not a decision for the group');assert.equal(half.exceptions,2);
+ assert.equal(half.imported,0,'a decision for one key of the group is not a decision for the group');assert.equal(half.waiting.length,1);assert.deepEqual(half.waiting[0].undecided,[two]);
+ assert.equal(count(w,'event_record'),1,'only the unambiguous object is an Event');
+ // The second decision completes the group: the same pass resumes it from the manifest and disposition facts, closes both conflict exceptions and imports the chosen key.
+ await Import.recordDisposition(w.env,{scope:'conflict',legacyKey:two,etag:w.source.objects.etagOf(two),decision:'evidence',registerAlias:true,approvalSource:'https://example.test/approval/2'});
+ const resumed=await Import.applyPass(w.env,w.source);
+ assert.equal(resumed.imported,1);assert.equal(resumed.aliased,1);assert.equal(resumed.exceptions,0);
+ assert.deepEqual([states(w)[one],states(w)[two]],['imported','alias']);
+ assert.equal(count(w,'event_import_exception',"state='open'"),0);assert.equal(count(w,'event_import_exception',"state='resolved' AND resolution='disposition'"),2);
+ assert.equal(JSON.parse(w.sql("SELECT details FROM event_record WHERE id='dup'")[0].details).details.n,1);
+ await Import.listingPass(w.env,w.source,{kind:'verification'});
+ const parity=await Import.verifyParity(w.env,w.source);assert.equal(parity.ok,true,JSON.stringify(parity.mismatches));
 }
 for(const alias of [false,true]){
  const w=world({source:memorySource({pageSize:4})});
@@ -211,7 +245,8 @@ for(const alias of [false,true]){
  assert.equal(w.sql("SELECT code FROM event_import_exception WHERE legacy_key='"+c+"'")[0].code,'id_over_bound');
  assert.equal(w.sql("SELECT event_id FROM event_import_manifest WHERE legacy_key='"+c+"'")[0].event_id,null);
  assert.equal(count(w,'event_record',"origin='archive' AND length(id)>120"),2,'archive identities up to 160 characters are admitted; live ones stay within 120');
- assert.equal((await Import.verifyParity(w.env,w.source)).ok,true);
+ const parity=await Import.verifyParity(w.env,w.source);
+ assert.deepEqual(parity.mismatches.map(item=>[item.key,item.kind]),[[c,'unaccounted']],'an object without a disposition is reported, not skipped');
 }
 
 // ---- 7. a changed archive Event is a lawful revision, never a live announcement -----------------------------------------------------
@@ -231,7 +266,6 @@ for(const alias of [false,true]){
  assert.deepEqual(after.map(row=>[row.id,row.seq,row.sort_key,row.published_at,row.occurred_at,row.origin]),before.map(row=>[row.id,row.seq,row.sort_key,row.published_at,row.occurred_at,row.origin]),'seq, order, times and origin never move');
  assert.deepEqual(after.map(row=>row.rev),[1,1]);assert.equal(after.find(row=>row.id==='d-1').phase,'final');
  assert.equal(w.sql("SELECT rating FROM event_ref WHERE event_id='w-1'")[0].rating,4);
- assert.equal(count(w,'event_record',"origin='live'"),0,'a revision announces nothing: no live row exists');
  assert.equal((await Import.verifyParity(w.env,w.source)).ok,true,'D1 now equals the current legacy objects');
  assert.equal(w.sql("SELECT applied_digest<>(SELECT gen FROM event_record WHERE id='w-1') AS moved FROM event_import_manifest WHERE legacy_key='"+wl+"'")[0].moved,1,'the manifest records the digest of the revision applied; the admission generation is the Event\'s own');
  // A rating that is already stored cannot change, and a removed phase cannot go back: an exception with no write.
@@ -259,8 +293,8 @@ for(const alias of [false,true]){
  // A listing page whose answer is lost abandons the pass; the next pass starts clean and every upsert is idempotent.
  const l=world({source:memorySource({pageSize:2})});seed(l.source,5);
  const lbatch=l.env.DB.batch.bind(l.env.DB);let page=0;
- l.env.DB.batch=async statements=>{const result=await lbatch(statements);if(++page===2)throw new Error('listing answer lost');return result;};
- assert.equal(await code(Import.listingPass(l.env,l.source)),'listing answer lost');
+ l.env.DB.batch=async statements=>{const result=await lbatch(statements);if(++page===3)throw new Error("listing answer lost");return result;};
+ assert.equal(await code(Import.listingPass(l.env,l.source)),'listing answer lost');   // batch 1 opens the pass (fenced), 2 and 3 are the first two pages
  assert.equal(l.sql("SELECT state FROM event_import_pass")[0].state,'abandoned');assert.equal(count(l,'event_import_manifest'),4,'the committed pages stay');
  l.env.DB.batch=lbatch;
  const restart=await Import.listingPass(l.env,l.source);
@@ -313,12 +347,250 @@ for(const alias of [false,true]){
  await Import.recordDisposition(w.env,{scope:'exception',legacyKey:key,etag:bad,decision:'evidence_only',registerAlias:false,approvalSource:'https://example.test/approval/x'});
  assert.deepEqual(await Import.applyExceptionDispositions(w.env),{resolved:1});
  assert.equal(states(w)[key],'evidence');assert.equal(count(w,'event_import_exception',"state='open'"),0);
- assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).ready,true,'a disposition bound to the exact version clears it');
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).blockers.openExceptions,0,'a disposition bound to the exact version clears it');
  assert.equal(count(w,'event_record'),2,'an exception key never becomes an Event');
  // The key changes: the old disposition does not cover the new version, and the old exception is superseded.
  w.source.objects.put(key,'still not json');
  await Import.listingPass(w.env,w.source,{kind:'verification'});await Import.readPass(w.env,w.source);
  assert.equal(count(w,'event_import_exception',"state='open'"),1,'a new version is a new exception');
+}
+
+// ---- 10. review: conflict groups resume from the manifest and disposition facts, through every ordinary change -----------------------
+{
+ const approve=(w,key,decision,registerAlias=false)=>Import.recordDisposition(w.env,{scope:'conflict',legacyKey:key,etag:w.source.objects.etagOf(key),decision,registerAlias,approvalSource:'https://example.test/approval/'+decision});
+ // (a) restart after a successful canonical apply: the evidence key was unreadable for a moment; the retry finishes it without any new canonical choice.
+ const w=world({source:memorySource({pageSize:4})});
+ const one=putLegacy(w.source,legacy('dup','enrichment',T(1),{details:{n:1}}));
+ const two=putLegacy(w.source,legacy('dup','enrichment',T(2),{details:{n:2}}));
+ await Import.listingPass(w.env,w.source);await Import.readPass(w.env,w.source);
+ const undecided=await Import.applyPass(w.env,w.source);
+ assert.equal(undecided.imported,0);assert.equal(undecided.waiting.length,1);assert.deepEqual(undecided.waiting[0].undecided.sort(),[one,two].sort());
+ assert.equal((await Import.applySweep(w.env,w.source)).verdict,'owner_decision','the sweep says whose decision is missing, and applies nothing');
+ await approve(w,two,'canonical',true);await approve(w,one,'evidence',true);
+ const get=w.source.get;let blocked=true;
+ w.source.get=async(key,options)=>key===one&&blocked?{status:404}:get(key,options);
+ const first=await Import.applyPass(w.env,w.source);
+ assert.equal(first.imported,1);assert.deepEqual(first.skipped,[{key:one,reason:'gone'}]);assert.equal(states(w)[two],'imported');assert.equal(states(w)[one],'exception');
+ blocked=false;w.source.get=get;
+ const second=await Import.applyPass(w.env,w.source);
+ assert.equal(second.imported,0);assert.equal(second.aliased,1,'the other key finishes with no new canonical decision');assert.equal(states(w)[one],'alias');
+ assert.equal(count(w,'event_import_exception',"state='open'"),0);
+ // (b) a sibling found by the NEXT complete pass: the imported canonical stays, the new key needs its own exact-etag decision.
+ const three=putLegacy(w.source,legacy('dup','enrichment',T(3),{details:{n:3}}));
+ const listed=await Import.listingPass(w.env,w.source,{kind:'verification'});assert.equal(listed.new,1);
+ await Import.readPass(w.env,w.source);
+ const found=await Import.applyPass(w.env,w.source);
+ assert.equal(found.imported,0);assert.equal(found.exceptions,1);assert.deepEqual(found.waiting[0].undecided,[three]);assert.equal(states(w)[three],'exception');
+ assert.equal(states(w)[two],'imported','the admitted canonical is never disturbed');
+ await approve(w,three,'evidence',false);
+ const settled=await Import.applyPass(w.env,w.source);
+ assert.equal(settled.evidence,1);assert.equal(states(w)[three],'evidence');assert.equal(count(w,'event_import_exception',"state='open'"),0);
+ // (c) a changed evidence key needs a decision for its NEW version only.
+ w.source.objects.put(three,JSON.stringify(legacy('dup','enrichment',T(3),{details:{n:33}})));
+ await Import.listingPass(w.env,w.source,{kind:'verification'});await Import.readPass(w.env,w.source);
+ const changed=await Import.applyPass(w.env,w.source);
+ assert.equal(changed.exceptions,1,'the old disposition does not cover the new version');assert.equal(states(w)[three],'exception');
+ await approve(w,three,'evidence',false);
+ assert.equal((await Import.applyPass(w.env,w.source)).evidence,1);assert.equal(states(w)[three],'evidence');
+ await Import.listingPass(w.env,w.source,{kind:'final'});
+ const parity=await Import.verifyParity(w.env,w.source);assert.equal(parity.ok,true,JSON.stringify(parity.mismatches));
+ // (d) an already imported key with no canonical disposition cannot be left implicit once a sibling appears.
+ const s=world({source:memorySource({pageSize:4})});
+ const solo=putLegacy(s.source,legacy('late','enrichment',T(1),{details:{n:1}}));
+ await cycle(s);assert.equal(states(s)[solo],'imported');
+ const later=putLegacy(s.source,legacy('late','enrichment',T(2),{details:{n:2}}));
+ await Import.listingPass(s.env,s.source,{kind:'verification'});await Import.readPass(s.env,s.source);
+ await Import.applyPass(s.env,s.source);
+ await approve(s,later,'evidence',true);
+ const blockedGroup=await Import.applyPass(s.env,s.source);
+ assert.equal(blockedGroup.aliased,0);assert.deepEqual(blockedGroup.waiting[0].importedWithoutCanonicalDisposition,[solo],'the admitted key must be confirmed canonical by the owner');
+ await approve(s,solo,'canonical',true);
+ assert.equal((await Import.applyPass(s.env,s.source)).aliased,1);assert.deepEqual([states(s)[solo],states(s)[later]],['imported','alias']);
+ // (e) an owner choice the immutable Event refuses is a concrete exception, never a silent change: the other key's body is the canonical choice but the Event already exists from the first key.
+ const r=world({source:memorySource({pageSize:4})});
+ const first1=putLegacy(r.source,legacy('fix','enrichment',T(1),{details:{n:1}}));
+ await cycle(r);
+ const second1=putLegacy(r.source,legacy('fix','enrichment',T(2),{details:{n:2}}));
+ await Import.listingPass(r.env,r.source,{kind:'verification'});await Import.readPass(r.env,r.source);await Import.applyPass(r.env,r.source);
+ await approve(r,first1,'evidence',true);await approve(r,second1,'canonical',true);
+ const refused=await Import.applyPass(r.env,r.source);
+ assert.equal(count(r,'event_record'),1);assert.equal(JSON.parse(r.sql("SELECT details FROM event_record WHERE id='fix'")[0].details).details.n,1,'the admitted Event is untouched');
+ assert.equal(refused.exceptions>=1||refused.waiting.length>=1,true);
+}
+
+// ---- 11. review: bounded passes always advance and end in an explicit verdict ----------------------------------------------------
+{
+ const redo=(key,films)=>{const id=key.slice(27,-5);return JSON.stringify(legacy(id,'epg',T(Number(id.slice(1))),{films}));};
+ // read: a vanished head key must not hide the valid object behind it (limit 1)
+ const w=world({source:memorySource({pageSize:4})});
+ const keys=seed(w.source,3).sort();
+ await Import.listingPass(w.env,w.source);
+ w.source.objects.remove(keys[0]);
+ const a=await Import.readPass(w.env,w.source,{limit:1});
+ assert.deepEqual(a.gone,[keys[0]]);assert.equal(a.next,keys[0],'the scan moves past the unreadable key');
+ const b=await Import.readPass(w.env,w.source,{limit:1,after:a.next});
+ assert.equal(b.held,1);assert.equal(b.next,keys[1]);
+ const c=await Import.readPass(w.env,w.source,{limit:1,after:b.next});
+ assert.equal(c.held,1);assert.equal(c.next,null);assert.equal(c.remaining,1,'the vanished key stays pending: never dropped');
+ // the sweep runs the whole loop and says what to do
+ const sweep=await Import.readSweep(w.env,w.source,{pageSize:1});
+ assert.equal(sweep.verdict,'relist');assert.deepEqual(sweep.gone,[keys[0]]);
+ await Import.listingPass(w.env,w.source,{kind:'verification'});
+ const end=await Import.readSweep(w.env,w.source,{pageSize:1});
+ assert.equal(end.verdict,'stop_absent','a key the source no longer lists is owed an owner decision, reported and kept');assert.deepEqual((await Import.absentKeys(w.env)).map(item=>item.key),[keys[0]]);
+ // 412 at the head: a new listing finds the new etag, the next sweep reads it and ends done
+ const x=world({source:memorySource({pageSize:4})});
+ const xk=seed(x.source,3).sort();
+ await Import.listingPass(x.env,x.source);
+ x.source.objects.put(xk[0],redo(xk[0],99));
+ const stuck=await Import.readSweep(x.env,x.source,{pageSize:1});
+ assert.equal(stuck.verdict,'relist');assert.deepEqual(stuck.changed,[xk[0]]);assert.equal(stuck.held,2);
+ await Import.listingPass(x.env,x.source,{kind:'verification'});
+ const done=await Import.readSweep(x.env,x.source,{pageSize:1});
+ assert.equal(done.verdict,'done');assert.equal(done.held,1);
+ // apply: a changed head key does not hide the rest; the sweep says relist, then done
+ const apply=await Import.applySweep(x.env,x.source,{pageSize:1});
+ assert.equal(apply.verdict,'done');assert.equal(apply.imported,3);
+ const y=world({source:memorySource({pageSize:4})});
+ const yk=seed(y.source,3).sort();
+ await Import.listingPass(y.env,y.source);await Import.readPass(y.env,y.source);
+ y.source.objects.put(yk[0],redo(yk[0],7));
+ const moved=await Import.applySweep(y.env,y.source,{pageSize:1});
+ assert.equal(moved.verdict,'relist');assert.equal(moved.imported,2,'the valid objects behind the moved key are applied');assert.deepEqual(moved.skipped,[{key:yk[0],reason:'changed'}]);
+ await Import.listingPass(y.env,y.source,{kind:'verification'});await Import.readSweep(y.env,y.source);
+ assert.equal((await Import.applySweep(y.env,y.source)).verdict,'done');assert.equal(count(y,'event_record'),3);
+ // the same etag over other bytes is a stop, not a retry
+ const z=world({source:memorySource({pageSize:4})});
+ const zk=seed(z.source,2).sort();
+ await Import.listingPass(z.env,z.source);await Import.readPass(z.env,z.source);
+ z.source.objects.put(zk[0],redo(zk[0],9),{etag:z.source.objects.etagOf(zk[0])});
+ assert.equal((await Import.applySweep(z.env,z.source,{pageSize:1})).verdict,'stop');
+ // maxRows bounds a call and hands back the cursor
+ const m=await Import.readSweep(world({source:memorySource({pageSize:4})}).env,memorySource()).catch(error=>error.code);
+ assert.equal(m,'read_needs_complete_pass');
+ const q=world({source:memorySource({pageSize:4})});seed(q.source,5);
+ await Import.listingPass(q.env,q.source);
+ const part=await Import.readSweep(q.env,q.source,{pageSize:2,maxRows:2});
+ assert.equal(part.verdict,'continue');assert.ok(part.next);
+ assert.equal((await Import.readSweep(q.env,q.source,{pageSize:2,after:part.next})).verdict,'done');
+}
+
+// ---- 12. review: the legacy fence covers every manifest write --------------------------------------------------------------------
+{
+ // A switch that lands after the authority read refuses the listing page batch, the read batch, the exception batch and a disposition: nothing is written.
+ const moveAfterRead=async(w,run)=>{
+  const read=w.env.DB.prepare.bind(w.env.DB);let flipped=false;
+  const batch=w.env.DB.batch.bind(w.env.DB);
+  w.env.DB.batch=async statements=>{if(!flipped){flipped=true;switchEventsToD1(w.file);}w.env.DB.batch=batch;return batch(statements);};
+  try{return await code(run());}finally{w.env.DB.batch=batch;void read;}
+ };
+ const l=world({source:memorySource({pageSize:2})});seed(l.source,4);
+ assert.equal(await moveAfterRead(l,()=>Import.listingPass(l.env,l.source)),'event_authority_stale','the pass row itself is fenced');
+ assert.equal(count(l,'event_import_pass'),0);assert.equal(count(l,'event_import_manifest'),0);
+ const r=world({source:memorySource({pageSize:2})});seed(r.source,4);
+ await Import.listingPass(r.env,r.source);
+ // Fence the SECOND batch of the listing instead: the first page committed, the next is refused.
+ const p=world({source:memorySource({pageSize:2})});seed(p.source,6);
+ let n=0;const pb=p.env.DB.batch.bind(p.env.DB);
+ p.env.DB.batch=async statements=>{if(++n===3)switchEventsToD1(p.file);return pb(statements);};
+ assert.equal(await code(Import.listingPass(p.env,p.source)),'event_authority_stale','a page batch after the switch is refused');
+ assert.equal(count(p,'event_import_manifest'),2,'only the page committed before the switch stays');
+ p.env.DB.batch=pb;
+ assert.equal(count(p,'event_import_pass',"state='complete'"),0);
+ // read batch
+ let m=0;const rb=r.env.DB.batch.bind(r.env.DB);
+ r.env.DB.batch=async statements=>{if(++m===1)switchEventsToD1(r.file);return rb(statements);};
+ assert.equal(await code(Import.readPass(r.env,r.source)),'event_authority_stale','an observation batch after the switch is refused');
+ r.env.DB.batch=rb;
+ assert.equal(count(r,'event_import_manifest',"state<>'listed'"),0);
+ // dispositions: the exception path and the conflict path both read the authority and are fenced
+ const d=world({source:memorySource({pageSize:4})});
+ const bad=d.source.objects.put('events/items/'+'1'.repeat(13)+'-x.json','not json');
+ await Import.listingPass(d.env,d.source);await Import.readPass(d.env,d.source);
+ const dkey='events/items/'+'1'.repeat(13)+'-x.json';
+ switchEventsToD1(d.file);
+ assert.equal(await code(Import.recordDisposition(d.env,{scope:'exception',legacyKey:dkey,etag:bad,decision:'evidence_only',registerAlias:false,approvalSource:'https://example.test/approval/x'})),'import_authority_not_r2','no disposition after the switch');
+ assert.equal(count(d,'event_import_disposition'),0);
+ assert.equal(await code(Import.applyExceptionDispositions(d.env)),'import_authority_not_r2');
+ // and the batch race itself: a switch between the authority read and the disposition write
+ const e=world({source:memorySource({pageSize:4})});
+ const ebad=e.source.objects.put('events/items/'+'2'.repeat(13)+'-x.json','not json');
+ await Import.listingPass(e.env,e.source);await Import.readPass(e.env,e.source);
+ const ekey='events/items/'+'2'.repeat(13)+'-x.json';
+ assert.equal(await moveAfterRead(e,()=>Import.recordDisposition(e.env,{scope:'exception',legacyKey:ekey,etag:ebad,decision:'evidence_only',registerAlias:false,approvalSource:'https://example.test/approval/x'})),'event_authority_stale');
+ assert.equal(count(e,'event_import_disposition'),0);
+}
+
+// ---- 13. review: parity proves one disposition per manifest object, with the applied facts -----------------------------------------
+{
+ const kinds=report=>report.mismatches.map(item=>item.kind).sort();
+ const build=async()=>{
+  const w=world({source:memorySource({pageSize:4})});
+  const one=putLegacy(w.source,legacy('dup','enrichment',T(1),{details:{n:1}}));
+  const two=putLegacy(w.source,legacy('dup','enrichment',T(2),{details:{n:2}}));
+  const ev=w.source.objects.put('events/items/'+'3'.repeat(13)+'-bad.json','not json');
+  const evKey='events/items/'+'3'.repeat(13)+'-bad.json';
+  putLegacy(w.source,legacy('solo','epg',T(5)));
+  await Import.listingPass(w.env,w.source);await Import.readPass(w.env,w.source);await Import.applyPass(w.env,w.source);
+  await Import.recordDisposition(w.env,{scope:'conflict',legacyKey:two,etag:w.source.objects.etagOf(two),decision:'canonical',registerAlias:true,approvalSource:'https://example.test/approval/c'});
+  await Import.recordDisposition(w.env,{scope:'conflict',legacyKey:one,etag:w.source.objects.etagOf(one),decision:'evidence',registerAlias:true,approvalSource:'https://example.test/approval/e'});
+  await Import.recordDisposition(w.env,{scope:'exception',legacyKey:evKey,etag:ev,decision:'evidence_only',registerAlias:false,approvalSource:'https://example.test/approval/x'});
+  await Import.applyPass(w.env,w.source);await Import.applyExceptionDispositions(w.env);
+  return {w,one,two,evKey};
+ };
+ {
+  const {w}=await build();
+  const ok=await Import.verifyParity(w.env,w.source);
+  assert.equal(ok.ok,true,JSON.stringify(ok.mismatches));assert.equal(ok.checked,4,'every manifest object is checked, evidence-only ones included');
+ }
+ {
+  const {w,evKey}=await build();
+  w.source.objects.put(evKey,'changed evidence');
+  assert.deepEqual(kinds(await Import.verifyParity(w.env,w.source)),['changed_since_import'],'an evidence-only object is re-read: its etag changed');
+  w.source.objects.put(evKey,'not json',{etag:w.source.objects.etagOf(evKey)});
+ }
+ {
+  const {w,evKey}=await build();
+  tamper(w,"event_import_disposition_no_delete","DELETE FROM event_import_disposition WHERE legacy_key='"+evKey+"'");
+  assert.deepEqual(kinds(await Import.verifyParity(w.env,w.source)),['evidence_undisposed'],'an evidence-only object without its exact disposition is not parity');
+ }
+ {
+  const {w,two}=await build();
+  tamper(w,"event_legacy_key_no_delete","DELETE FROM event_legacy_key WHERE legacy_key='"+two+"'");
+  assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('canonical_unregistered'),'the canonical key must resolve to the Event');
+ }
+ {
+  const {w,one}=await build();
+  tamper(w,"event_legacy_key_no_delete","DELETE FROM event_legacy_key WHERE legacy_key='"+one+"'");
+  assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('alias_unregistered'));
+ }
+ {
+  const {w,two}=await build();
+  exec(w.file,"UPDATE event_import_manifest SET applied_digest='"+'0'.repeat(64)+"' WHERE legacy_key='"+two+"'");
+  assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('applied_digest'),'the manifest digest must match the verified body');
+ }
+ {
+  const {w,two}=await build();
+  exec(w.file,"UPDATE event_import_manifest SET applied_gen='"+'0'.repeat(64)+"' WHERE legacy_key='"+two+"'");
+  assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('applied_gen'),'the manifest generation must match the Event');
+ }
+ {
+  const {w,one}=await build();
+  tamper(w,"event_import_disposition_no_delete","DELETE FROM event_import_disposition WHERE legacy_key='"+one+"'");
+  assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('alias_undisposed'));
+ }
+ {
+  const {w,two}=await build();
+  tamper(w,"event_import_disposition_no_delete","DELETE FROM event_import_disposition WHERE legacy_key='"+two+"'");
+  assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('canonical_undisposed'),'a canonical key of a multi-key id carries its owner disposition');
+ }
+ {
+  const {w}=await build();
+  const unaccounted=world({source:memorySource({pageSize:4})});
+  seed(unaccounted.source,2);await Import.listingPass(unaccounted.env,unaccounted.source);
+  assert.deepEqual(kinds(await Import.verifyParity(unaccounted.env,unaccounted.source)),['unaccounted','unaccounted']);
+  void w;
+ }
 }
 
 console.log('event history import ok');

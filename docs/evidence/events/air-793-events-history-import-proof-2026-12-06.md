@@ -1,6 +1,6 @@
 # AIR-793: offline proof of the Events history import tool
 
-6 December 2026 (UTC). [AIR-793](https://trello.com/c/AIR-793), [ADR 0240](../../adr/0240-events-are-d1-owned-relational-facts.md) decision 8 (H1 and H2), follow-up 5. **Offline only:** fixtures, an in-memory stand-in for the read-only R2 listing and conditional read, and scratch sqlite over every real migration behind the D1 stand-in that refuses more than 100 bound parameters per statement. No production R2 or D1 read or write, no apply, no switch, no flag, no Scheduled Task. Nothing below describes the production corpus beyond what [AIR-792](air-792-events-items-inventory-2026-12-05.md) measured.
+6 December 2026 (UTC). [AIR-793](https://trello.com/c/0otIw9S9), [ADR 0240](../../adr/0240-events-are-d1-owned-relational-facts.md) decision 8 (H1 and H2), follow-up 5. **Offline only:** fixtures, an in-memory stand-in for the read-only R2 listing and conditional read, and scratch sqlite over every real migration behind the D1 stand-in that refuses more than 100 bound parameters per statement. No production R2 or D1 read or write, no apply, no switch, no flag, no Scheduled Task. Nothing below describes the production corpus beyond what [AIR-792](air-792-events-items-inventory-2026-12-05.md) measured.
 
 ## What was proven, and by which test
 
@@ -11,7 +11,7 @@
 | Does anything go silently wrong? | No: an unknown film field, a reserved top-level field (`seq`, `rev`, `occurredAt`, `phase`, `refs`, `refsMore`, `origin`, `__proto__`), an `explainedBy` that is not a list, a tmdb the served text could not reproduce, a key outside the grammar, an id above 160, invalid UTF-8 or JSON, a body id or time that disagrees with the key, more than 1,000 references, details above 90,000 B, a field above 80,000 B are each an **exception with evidence** (field names, counts, digests; never a value). | same |
 | Complete, resumable passes; writes on both sides of the listing cursor | A pass resumes at the page after the last committed one; a write ahead of the cursor is listed by the same pass, a write behind it only by the next complete pass; a change behind the cursor is `changed`, a removed key is reported absent and never dropped; a lost page answer abandons the pass and the next pass is idempotent. | `tests/event-history-import.mjs` §1, §2, §8 |
 | Etag race and the actual body | A 412, a 404, a contradicting etag or size are recorded as nothing and re-listed; the digest and size of the bytes actually read are bound to the response etag; the apply re-reads and refuses bytes that do not reproduce the digest. | §3 |
-| Equal time and order | Equal-millisecond Events follow the legacy order; the one edge (`a-1` against `a`) is reported as informational `tieOrder`, never repaired. | §4 |
+| Equal time and order | Equal-millisecond Events follow the legacy order; the one edge (`a-1` against `a`) is a hard `feed_order` mismatch flagged `tieOnly`, never waived or repaired. | §4 |
 | Duplicate and conflicting keys | Never guessed: each key is a `conflict_multi_key` exception; a decision for one key does not decide the group; a decision for another etag is refused; a `canonical` key plus `evidence` keys with an explicit alias flag import exactly as decided and a changed evidence key needs a new decision. | §5 |
 | Ids above 120 and above 160 | 121 and 160 characters import as archive identities (live stays within 120); 161 is `id_over_bound`. | §6 |
 | A changed archive Event | A lawful revision (rating fill-once, `report_failed` to `final`) bumps `rev` only: same `seq`, order, times and origin, no live row, no announcement; a changed rating or any other rewrite is refused and nothing is overwritten. | §7 |
@@ -24,7 +24,7 @@
 
 ## What this does not show (limits)
 
-- **The real corpus is not measured.** Normalized references, sources, details and field sizes of the actual 2,102 objects, the named normalizations and the exception and conflict counts come only from `scripts/events-history-map.mjs map --r2` under the L3 plan ([AIR-794](https://trello.com/c/AIR-794)); AIR-792 measured raw bytes. The mapper adds no source (the measured source count of every legacy shape is 0), so `INLINE_MAX_SOURCES` is not approached; the references of the largest known shape are far below 1,000.
+- **The real corpus is not measured.** Normalized references, sources, details and field sizes of the actual 2,102 objects, the named normalizations and the exception and conflict counts come only from `scripts/events-history-map.mjs map --r2` under the L3 plan ([AIR-794](https://trello.com/c/LJzpZTIT)); AIR-792 measured raw bytes. The mapper adds no source (the measured source count of every legacy shape is 0), so `INLINE_MAX_SOURCES` is not approached; the references of the largest known shape are far below 1,000.
 - **A source reference's kind is a classification of its spelling** (`tmdb_<n>` is `tmdb`, ratings and the slot watchlist family are `letterboxd`, anything else is `other`), not an identity proof; `film_id` stays NULL and resolution is another writer's.
 - **Duplicate JSON keys inside one object** are not detectable after `JSON.parse`; the digest of the bytes read is recorded, and the R2 writers use `JSON.stringify`, which never produces them.
 - **The tie edge** above is documented, not repaired; whether any pair of the real corpus has it is a parity result.
@@ -44,3 +44,7 @@ node tests/events-history-map.mjs
 ```
 
 Verdict: the tool, schema and proofs are complete and inert; the production run, its owner dispositions and the real-corpus measurements are the next, separately authorized step.
+
+## Review round (independent review of 0edd42a)
+
+Four findings were fixed and proven offline in `tests/event-history-import.mjs` §10-13: conflict groups resume from owner dispositions (discovery, decisions, retry, parity; imported canonical plus a later sibling, changed etag, restart after the canonical apply, an owner choice the immutable Event refuses); bounded passes advance with `after`/`next` and the sweeps end in an explicit verdict (404, 412 and same-etag digest moves at the head with `limit` 1); `switchReadiness` separates readiness from acceptance and `verifyParity` proves one disposition per manifest object; every manifest write batch carries the legacy fence (listing pages, observations, exceptions, dispositions). No production operation was run.

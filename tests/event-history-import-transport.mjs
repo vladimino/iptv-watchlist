@@ -89,6 +89,8 @@ for(const [name,body] of classes){
  // No candidate at all: nothing to replace, the obligation is settled.
  const none=await Import.legacyLinkDisposition(w.env,{schemaVersion:2,films:{lidD:{legacy:true,state:'rated',rating:4,legacyLink:{done:true}}}});
  assert.deepEqual([none.candidates,none.match,none.settled],[0,0,true]);
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:none})).ready,false,'a baseline pass is not a stable listing');
+ await Import.listingPass(w.env,w.source,{kind:'verification'});
  assert.equal((await Import.switchReadiness(w.env,{legacyLink:none})).ready,true);
  assert.equal(await Import.legacyLinkDisposition(w.env,{}).catch(error=>error.code),'legacy_link_queue_unreadable');
  // No index and no DDL: the lookup is one query per 90 candidates over the imported references, and the schema is unchanged.

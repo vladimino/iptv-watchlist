@@ -145,4 +145,4 @@ const manifest = (file, over = {}) => {
   const byPass = plan('SELECT legacy_key FROM event_import_manifest WHERE last_pass < 5');
   assert.match(byPass, /event_import_manifest_by_pass/, byPass);
 }
-console.log('migration 0068 ok');
+console.log('event history import schema ok');
