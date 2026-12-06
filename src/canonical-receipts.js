@@ -42,6 +42,7 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {fenced} from './canonical-mutations.js';
 import {canonicalJson,digestOf} from './canonical-digest.js';
 export {canonicalJson,digestOf};
+import {isMeasuredScope,settledMeasure} from './canonical-receipt-measure.js';
 
 export const RECEIPT_MIN_VERSION=19;
 export const RECEIPT_STATES=Object.freeze(['pending','applied','failed','unknown','abandoned']);
@@ -474,7 +475,8 @@ export async function recordBaseline(env,{now=()=>new Date().toISOString(),cap=B
 async function transition(env,gate,row,change,now){
  const where=[row.requestId,row.state,row.attempts];
  const statements={
-  applied:()=>[["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.revision,now,now,...where]]],
+  // ADR 0244 (node D1): `settle` writes the exact-proof `settled` measurement with the applied move, for a scoped receipt only. Without it the statement is unchanged (the columns need the receipt measurement migration, applied by node D2).
+  applied:()=>{const measure=change.settle===true&&isMeasuredScope(row.origin,row.operation)?settledMeasure():null;return [["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=?"+(measure?','+measure.sets:'')+" "+FROM,[change.revision,now,now,...(measure?measure.values:[]),...where]]];},
   failed:()=>[["UPDATE canonical_write_receipt SET state=?,error_class=?,next_attempt_at=?,updated_at=? "+FROM,[change.state,change.errorClass,change.nextAttemptAt,now,...where]]],
   abandoned:()=>[["UPDATE canonical_write_receipt SET state='abandoned',error_class=?,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.errorClass,now,now,...where]]],
   retry:()=>[["UPDATE canonical_write_receipt SET state='pending',planned_revision=?,marker_generation=?,attempts=attempts+1,next_attempt_at=?,updated_at=? "+FROM,[change.plannedRevision,gate.generation,change.nextAttemptAt,now,...where]]],
@@ -525,9 +527,37 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
 
 // Applies one planned action to a due receipt. A `replay` first reads the CURRENT revision: unchanged since planning, the retry proceeds; moved by an unrelated writer, it proceeds only when the
 // operation's `revalidate` says so (the writer re-checked its preconditions), otherwise the receipt is abandoned for repair or as superseded. Returns {state,...} or {retry:{currentRevision}}.
-async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy}){
+async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy,settle=false}){
  const now=clock();
- if(action.action==='mark_applied'){await transition(env,gate,row,{kind:'applied',revision:action.revision},now);return {state:'applied',settled:'readback'};}
+ if(action.action==='mark_applied'){
+  // Default (every caller before node D3, and every receipt outside the measured scope): ONE transition, exactly as before ADR 0244 node D1, on a pre-apply and on a migrated gate-off schema alike.
+  if(!(settle===true&&isMeasuredScope(row.origin,row.operation))){
+   await transition(env,gate,row,{kind:'applied',revision:action.revision,settle},now);
+   return {state:'applied',settled:'readback'};
+  }
+  // OPT-IN scoped settle (node D3 enables it; ADR 0244 decision 15, D0 finding F1), for EVERY state a settle can start from. Each transition is decided from a RE-READ of the actual receipt, never from a copy of the row held across a
+  // CAS: a lost race, a new attempt (the proof belongs to ONE attempt and is never reused for another), an independent actor that already settled this attempt (confirmed by the readback, never by a second write) or a lost reply
+  // after a commit is classified by what the database now holds. Only a stale `pending` receipt needs the separator: it first moves to `unknown` through the existing `atomic_mark_missing` path, so a settle is never a move
+  // from `pending` (the transition table is not widened). A receipt that is already `failed` or `unknown` (the normal historical exact-proof settle) goes straight to the final transition.
+  const sameAttempt=back=>back!==null&&back.requestId===row.requestId&&back.attempts===row.attempts&&back.plannedRevision===row.plannedRevision&&back.target.kind===row.target.kind&&back.target.id===row.target.id;
+  const appliedAs=back=>sameAttempt(back)&&back.state==='applied'&&back.appliedRevision===action.revision;
+  let current=row;
+  if(row.state==='pending'){
+   try{await transition(env,gate,row,{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(row.attempts,policy))},now);}catch{/* the reply may be lost after a commit, or the CAS was lost: the re-read decides */}
+   const middle=await readReceipt(env,row.requestId);
+   if(appliedAs(middle))return {state:'applied',settled:'readback'};
+   if(!sameAttempt(middle)||middle.state!=='unknown')throw failed('film_person_transition');
+   current=middle;
+  }
+  try{await transition(env,gate,current,{kind:'applied',revision:action.revision,settle},now);}
+  catch(error){
+   let after=null;
+   try{after=await readReceipt(env,row.requestId);}catch{throw error;}
+   if(appliedAs(after))return {state:'applied',settled:'readback'};
+   throw error;
+  }
+  return {state:'applied',settled:'readback'};
+ }
  if(action.action==='needs_review'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);return {state:'abandoned',reason:action.reason,needsReview:true};}
  if(action.action==='abandon'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);return {state:'abandoned',reason:action.reason};}
  const currentRevision=await currentRevisionOf(env,row.target);
@@ -613,7 +643,7 @@ export async function receiptedWrite(env,input,hooks){
   const observed=(await hooks.readback(env,row.target,row))??null;
   const declared=abandonOf(observed);
   const action=declared?{action:'abandon',reason:declared}:reconcilePlan({receipts:[row],observed:{[row.requestId]:observed},marker:gate,now,policy}).actions[0];
-  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy});
+  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy,settle:input.settle===true});
   if(!outcome.retry)return {ran:false,...outcome};
   attempt=row.attempts+1;currentRevision=outcome.retry.currentRevision;
  }
@@ -626,7 +656,7 @@ export async function receiptedWrite(env,input,hooks){
 // registered operation, applies the pure plan (mark applied on proof, needs review, abandon, replay with the same request id after the stale-revision check) and returns what it did. `now` is
 // passed in; there is no timer.
 // `origin` (P3-0b) restricts the pass to the receipts of ONE producer (a producer reconciles only what it created, inline, after its own run); without it the pass covers every origin.
-export async function reconcileReceipts(env,{operations,now=()=>new Date().toISOString(),limit=20,policy=RETRY_POLICY,origin=null}={}){
+export async function reconcileReceipts(env,{operations,now=()=>new Date().toISOString(),limit=20,policy=RETRY_POLICY,origin=null,settle=false}={}){
  if(origin!==null&&!IDENT.test(origin||''))throw failed('film_person_invalid');
  await assertReceiptsAvailable(env);
  const clock=typeof now==='function'?now:()=>now;
@@ -663,7 +693,7 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
   const row=byId.get(action.requestId);
   const operation=operations.get(row.operation);
   try{
-   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy});
+   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy,settle:settle===true});
    if(outcome.retry){
     const run=ctx=>operation.replay(env,row,ctx);
     const finished=await finishAttempt(env,{gate,row,attempt:row.attempts+1,run,clock,policy,atomic:operation.atomic,currentRevision:outcome.retry.currentRevision});
