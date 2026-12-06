@@ -59,7 +59,7 @@ The owner's target (ADR 0237) is one contract for showings and computed availabi
 | ADR 0245 / 0154 | Rows by `film.id` satisfy X3; Hot rank, `expiresInMs` and the 36-hour carry stay Predictions' own functions (decision 11) |
 | ADR 0246 | No coupling |
 | ADR 0232 | Acknowledgement and positive absence stay on the addressed candidate path; the reader is not that proof (decision 7) |
-| ADR 0142 | Slot address, uniqueness, generation ownership (the publish commit moves the generation), replay and evidence rules unchanged; decisions 3 and 4 amended additively by decisions 4 and 5 here if D-A is accepted |
+| ADR 0142 | Slot address, uniqueness, generation ownership (the publish commit moves the generation), replay and evidence rules unchanged; decisions 3 and 4 amended additively by decisions 4 and 5 here (owner decision D-A: A, approved; cross-referenced in ADR 0142) |
 | ADR 0114, 0079 | Unchanged |
 
 ## Alternatives considered
@@ -82,7 +82,7 @@ The owner's target (ADR 0237) is one contract for showings and computed availabi
 - A Film admitted from any source can receive a showing without a catalog admission row.
 - A small additive schema change (three nullable columns on the show row, two on the stage row, four partial indexes) on a table the publish batch writes; the publisher and Discovery call the resolver, so there is one predicate.
 - An unattached, stale, reference-less or capped Film is `incomplete`, not `unavailable`, and sorts in the missing phase; the UI must show it as unknown when it adopts the contract.
-- Without option A of D-A a Film admitted after publication has no showing until the next generation. Correction and split call the named correction statement from the owner-gated identity route; until it runs the stale rows are excluded for every consumer, never shown on the wrong Film.
+- Had the owner chosen not to attach late (option C), a Film admitted after publication would have no showing until the next generation; option A, the approved choice, removes that wait. Correction and split call the named correction statement from the owner-gated identity route; until it runs the stale rows are excluded for every consumer, never shown on the wrong Film.
 - The generation current at activation stays reference-less and `incomplete`; consumers switch on the first post-activation generation that passes parity. Earlier generations are not backfilled; a history read by `film.id` sees the relation as published and resolves redirects only.
 
 ## Recovery and migration boundary
