@@ -32,7 +32,7 @@ import {assertWritable, database, failed, many, one, readWriterGate} from './fil
 import {fenced} from './canonical-mutations.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
-import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerClosure, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
+import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, openOwnerSnapshot} from './canonical-person-owner.js';
 import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
@@ -209,13 +209,19 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
     const key = nativeKeyOf(row.record_id);
     if (key) keySet.set(key.scheme + '\n' + key.value, key);
   }
-  // AIR-756: records an owner edge reaches (`extra`) are candidate evidence like any neighbour: their holders, native and explicit keys join the candidate keys and their holding Persons are read and fenced.
-  const extraTuples = extra.length ? await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (' + marks(extra) + ') AND ' + outsideSql + ' ORDER BY record_id', [...extra, ...outsideParams]) : [];
+  // AIR-756: `extra` are records OUTSIDE the decided set whose own evidence is expanded too (records an owner edge reaches and the neighbours already found): their native and explicit keys join the candidate keys, so their
+  // holders enter the evidence (the closure over owner AND key edges is closed by the caller until stable). Every addressed id is fenced directly (it need not carry a native key: `person:role/<text>` has none):
+  // a stored one by its exact holder, an unstored one by absence, and their key rows by count and tuple, so a key introduced after the candidate list was read fails the batch.
+  let extraTuples = [], extraKeyRows = [];
+  const extraList = JSON.stringify(extra);
   if (extra.length) {
-    const reachedKeys = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE record_id IN (' + marks(extra) + ') ORDER BY scheme,value', extra);
-    for (const row of reachedKeys) keySet.set(row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value});
+    extraTuples = await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ' ORDER BY record_id', [extraList, ...outsideParams]);
+    extraKeyRows = await many(db, 'SELECT record_id,scheme,value FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?)) ORDER BY record_id,scheme,value', [extraList]);
+    for (const row of extraKeyRows) keySet.set(row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value});
     for (const id of extra) { const key = nativeKeyOf(id); if (key) keySet.set(key.scheme + '\n' + key.value, key); }
   }
+  const extraStored = new Set(extraTuples.map(row => row.record_id));
+  const extraAbsent = extra.filter(id => !extraStored.has(id));
   const keys = [...keySet.values()].sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   const slots = withSlots ? await many(db, 'SELECT DISTINCT film_id,role FROM film_person_credit_record WHERE ' + decided + ' ORDER BY film_id,role', scope.values) : [];
   if (keys.length > KEY_ROWS_CAP || slots.length > PAIR_ROWS_CAP) throw failed('film_person_bounded');
@@ -242,7 +248,8 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
   }
   return {
     persons, externalIds, credits, revisions, personIds, keyList, slotList, nativeList,
-    extraTuples: JSON.stringify(extraTuples.map(row => [row.record_id, row.person_id])), extraCount: extraTuples.length, storedExtra: extraTuples.map(row => row.record_id),
+    extra, extraList, extraAbsent, extraTuples: JSON.stringify(extraTuples.map(row => [row.record_id, row.person_id])), extraCount: extraTuples.length,
+    extraKeyRows: JSON.stringify(extraKeyRows.map(row => [row.record_id, row.scheme, row.value])), extraKeyCount: extraKeyRows.length,
     nativeTuples: JSON.stringify(nativeHolders.map(row => [row.record_id, row.person_id])), nativeCount: nativeHolders.length,
     keyTuples: JSON.stringify(keyHolders.map(row => [row.scheme, row.value, row.record_id, row.person_id])), keyCount: keyHolders.length,
     slotTuples: JSON.stringify(slotHolders.map(row => [row.film_id, row.role, row.record_id, row.person_id])), slotCount: slotHolders.length,
@@ -262,6 +269,11 @@ const outsideFence = (outsideSql, outsideParams, nb) => {
     out.push(assertion('(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ')=? AND '
       + "(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=json_extract(x.value,'$[0]') AND r.person_id=json_extract(x.value,'$[1]')))=?",
       [nb.nativeList, ...outsideParams, nb.nativeCount, nb.nativeTuples, nb.nativeCount]));
+  }
+  if (nb.extra.length) {
+    if (nb.extraCount) out.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=json_extract(x.value,'$[0]') AND r.person_id=json_extract(x.value,'$[1]')))=? AND (SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND " + outsideSql + ')=?', [nb.extraTuples, nb.extraCount, nb.extraList, ...outsideParams, nb.extraCount]));
+    if (nb.extraAbsent.length) out.push(assertion('NOT EXISTS (SELECT 1 FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id IN (SELECT value FROM json_each(?)))', [JSON.stringify(nb.extraAbsent), nb.extraList]));
+    out.push(assertion("(SELECT COUNT(*) FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?)))=? AND (SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.record_id=json_extract(x.value,'$[0]') AND e.scheme=json_extract(x.value,'$[1]') AND e.value=json_extract(x.value,'$[2]')))=?", [nb.extraList, nb.extraKeyCount, nb.extraKeyRows, nb.extraKeyCount]));
   }
   if (JSON.parse(nb.slotList).length) {
     out.push(assertion('(SELECT COUNT(*) FROM (SELECT DISTINCT c.film_id,c.role,c.record_id,c.person_id FROM ' + SLOT_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'c.person_id') + '))=? AND '
@@ -342,35 +354,33 @@ export async function mergePersons(env, input) {
   if (basis === OWNER_MERGE_BASIS) {
     // The owner edges are candidate evidence, never filtered by the proposed set: read the whole stored `person` row set, take the closure of the set and its neighbours over the edges in both directions, and bring
     // every STORED record the closure reaches into the evidence (holders, keys, revisions: fixpoint). A reached record that is not stored is explicit: it is pinned absent in the batch, so its later admission replans.
-    const snapshot = await readOwnerPersonSnapshot(env);
+    const snapshot = await openOwnerSnapshot(env);
     let extra = [];
-    const tried = new Set();
     for (let round = 0; ; round++) {
-      if (round > 6) throw failed('film_person_bounded');
-      const covered = new Set([...recordIds, ...nb.persons.map(person => person.id)]);
-      const closure = ownerClosure(snapshot, [...covered]);
-      const reached = closure.ids.filter(id => !covered.has(id));
-      const fresh = reached.filter(id => !tried.has(id));
-      if (!fresh.length) { owner = {snapshot, closure}; pending = reached; break; }
-      for (const id of fresh) tried.add(id);
-      extra = sortedUnique([...extra, ...fresh]);
+      if (round > 8) throw failed('film_person_bounded');
+      const known = new Set([...recordIds, ...nb.persons.map(person => person.id)]);
+      const closure = await snapshot.closure([...known]);
+      // Every record outside the set whose evidence can still change the decision is expanded: the owner-reached records AND the key neighbours already found (a neighbour's own keys have holders too).
+      const wanted = sortedUnique([...closure.ids.filter(id => !setRecords.has(id)), ...nb.persons.map(person => person.id).filter(id => !setRecords.has(id))]);
+      if (wanted.length === extra.length && wanted.every((id, index) => id === extra[index])) { owner = {snapshot, closure}; pending = nb.extraAbsent; break; }
+      extra = wanted;
       nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit', extra});
     }
+    await snapshot.seal();
     for (const person of owner.closure.persons) ownerLinks.set(person.id, person.roleLinks);
   }
   const human = humanOf(resolve(nb));
   if (!human || human.memberIds.some(id => !setRecords.has(id)) || !human.links.some(link => link.basis === basis)) throw failed('person_merge_unproven');
   const parent = await latestMerge(db, ids);
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
-  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples, nb.extraTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowCount, links: owner.closure.links, pending}} : {})});
+  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples, nb.extraTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowsRead(), links: owner.closure.links, pending}} : {})});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: survivor});
   const expected = new Map(entities.map(entity => [entity.id, entity.expected]));
   const moving = plan.moving;
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
   statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
-  // A record the owner edges reach is evidence like a key holder: its native key joins the candidate keys, so the holder fence pins where it is stored AND that a not-yet-stored target stays absent (its admission replans).
-  if (owner) statements.push(...ownerSnapshotStatements(owner.snapshot, assertion));
+  if (owner) statements.push(...owner.snapshot.statements(assertion));
   // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).
   const na = nativeOf('a'), nb2 = nativeOf('b');
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
