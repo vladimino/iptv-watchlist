@@ -584,6 +584,9 @@ export const FILES={
  "catalog-enrichment-drain.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-universal.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },
@@ -1906,7 +1909,7 @@ export const FILES={
  "prediction-no-progress-series.mjs": {
   "suite": "core"
  },
- "prediction-batch-start-deferred.mjs": {
+ "prediction-batch-start-deferred-retired.mjs": {
   "suite": "core"
  },
  "prediction-task-id-lib.mjs": {
