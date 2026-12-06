@@ -29,7 +29,7 @@ export function classifyField(name){
  throw new Error('unclassified model input field: '+name); // a new field must be classified before it can reach the model input
 }
 
-// ---- the persisted basis: the versioned, lossless per-fact representation of film_prediction_basis (P1 #1286, migration 0063, pinned at f0a070b; tests/fixtures/prediction-basis-p1-0063.sql is its exact DDL) ----------
+// ---- the persisted basis: the versioned, lossless per-fact representation of the P1 persisted basis (P1 #1286, installed by migration 0064) ----------
 // Every material fact has a STATE (present | missing | unknown) and a value column that is NULL exactly when the state is not `present`, so NULL never stands for "equal". The four metadata facts carry the SHA-256 of the canonical
 // JSON of the STORED value (`valueDigest`, computed here, never in SQL) and its SOURCE: `field_row` when it is film_metadata_field.value_digest of a row that binds the stored value, `value` when no provenance row exists (the digest
 // is then computed from the stored value and asserts no authoritative provenance). The original title is stored raw. The credits are the signature of film_person_credit (role:person_id joined by '|' in (role, ordinal) order);
@@ -37,7 +37,7 @@ export function classifyField(name){
 export const BASIS_VERSION=1;
 const SCALAR=Object.freeze(['year','runtime','synopsis','genres']);
 export const BASIS_FIELDS=Object.freeze([...SCALAR,'originalTitle','credits']);
-// the columns of film_prediction_basis that carry the basis (the rest of the row is ownership, role and timestamps, written by P2 and P10)
+// the columns of P1 persisted basis that carry the basis (the rest of the row is ownership, role and timestamps, written by P2 and P10)
 export const BASIS_COLUMNS=Object.freeze(['basis_version',...SCALAR.flatMap(n=>[n+'_state',n+'_digest',n+'_digest_source']),'original_title_state','original_title','credits_state','credits_signature','credits_people_version']);
 
 // ---- field-by-field source mapping (ADR 0245 decision 5: "states per field which canonical source supplies it and what a missing field means") ---------------------------------------------
@@ -166,12 +166,12 @@ export function buildModelInput(snapshot){
 // The material part of the shape (what the model knows about the work, without presentation fields and without the id).
 export const materialShapeOf=m=>({original:m.original,year:m.year,genres:m.genres,synopsis:m.synopsis,directors:m.directors,actors:m.actors,runtime:m.runtime});
 
-// The columns P2 and P10 write: exactly the basis columns of film_prediction_basis (BASIS_COLUMNS), nothing derived. Only a stable, ready record has one.
+// The columns P2 and P10 write: exactly the basis columns of P1 persisted basis (BASIS_COLUMNS), nothing derived. Only a stable, ready record has one.
 export function persistedBasisOf(record){
  if(!record||record.state!=='ready'||record.stable!==true||!record.basis)return null;
  return Object.fromEntries(BASIS_COLUMNS.map(column=>[column,record.basis[column]??null]));
 }
-// The stored side: the basis columns of a film_prediction_basis row (either role), or null for a legacy version that has none.
+// The stored side: the basis columns of a P1 persisted basis row (either role), or null for a legacy version that has none.
 export function basisFromRow(row){
  return row?Object.fromEntries(BASIS_COLUMNS.map(column=>[column,row[column]??null])):null;
 }
@@ -187,7 +187,7 @@ export function assertBatchInput(record){
 }
 
 // ---- comparison (pure; the indexed comparison of decision 7) -------------------------------------------------------------------------------------------------------------------------------
-// stored: the basis columns of a film_prediction_basis row (any role; basisFromRow) or null (a legacy version without one). current: a record of buildModelInput / readModelInputs. Returns `same`, `changed` or `unknown`.
+// stored: the basis columns of a P1 persisted basis row (any role; basisFromRow) or null (a legacy version without one). current: a record of buildModelInput / readModelInputs. Returns `same`, `changed` or `unknown`.
 // Per fact, from the two states: a stored or current `unknown` is unknown; present against missing (either way) is a change; missing against missing is the same; present against present compares the digests of the STORED value
 // (equal: same, different: changed), whatever the digest source: a value edited with no provenance row is detected, a value that lost its provenance row with the same value is the same. The original title compares as raw
 // text, the credits by signature. A proven change stands even where another fact is unknown; a row of another basis_version is unknown. The role of the stored basis does not change the comparison.
