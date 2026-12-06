@@ -483,7 +483,7 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
- "migration-0063-person-enrichment.mjs": {
+ "migration-0064-person-enrichment.mjs": {
   "suite": "core"
  },
  "migration-0058-canonical-person.mjs": {
@@ -668,6 +668,9 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d0-boundary.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d1-measurement.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {
