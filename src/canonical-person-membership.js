@@ -32,9 +32,12 @@ import {assertWritable, database, failed, many, one, readWriterGate} from './fil
 import {fenced} from './canonical-mutations.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
+import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerTokenStatements, readOwnerPersonToken} from './canonical-person-owner.js';
 import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
+// `owner` is not a basis a caller can claim on its own word: it is accepted only when the owner-review authority STORED an owner `same` between the decided records (src/canonical-person-owner.js).
+export const OWNER_MERGE_BASIS = 'owner';
 const CREDIT_ROWS_CAP = 400;
 const ASSERT_BINDS = 80;
 const PERSON_ID = /^person:.+/;
@@ -272,7 +275,7 @@ const filmFence = films => {
   return [assertion('(SELECT COUNT(*) FROM json_each(?) v WHERE ' + verified('v.value') + ')=? AND (SELECT COUNT(*) FROM json_each(?) v WHERE ' + verified('v.value') + ')=0', [JSON.stringify(yes), yes.length, JSON.stringify(no)])];
 };
 
-const OWNER_UNAVAILABLE = 'person_owner_authority_unavailable';
+const OWNER_UNAVAILABLE = OWNER_AUTHORITY_UNAVAILABLE;
 
 // MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
 // input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
@@ -285,7 +288,8 @@ const OWNER_UNAVAILABLE = 'person_owner_authority_unavailable';
 export async function mergePersons(env, input) {
   const mergeId = text(input?.mergeId, 200), at = text(input?.at, 32);
   const basis = input?.basis;
-  if (!MERGE_BASES.includes(basis) || !Array.isArray(input.personIds)) throw failed('film_person_invalid');
+  if (!(MERGE_BASES.includes(basis) || basis === OWNER_MERGE_BASIS) || !Array.isArray(input.personIds)) throw failed('film_person_invalid');
+  // A caller never supplies a decision, whatever the basis: an owner decision is what the owner-review authority stored (readOwnerPersonToken below).
   if (input.decisions !== undefined) throw failed(OWNER_UNAVAILABLE);
   const ids = sortedUnique(input.personIds.map(personId));
   if (ids.length !== input.personIds.length) throw failed('film_person_invalid');
@@ -316,24 +320,33 @@ export async function mergePersons(env, input) {
   const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
   const recordIds = facts.flatMap(item => item.recordIds);
   const setRecords = new Set(recordIds);
-  const resolve = nb => canonicalPersons({persons: [...identity.persons, ...(nb ? nb.persons : [])], externalIds: [...identity.externalIds, ...(nb ? nb.externalIds : [])], credits: [...identity.credits, ...(nb ? nb.credits : [])], films: identity.films, decisions: []});
+  // The owner `same` decisions: the stored links of the owner-review rows of the decided records and of their neighbours (read below, after the neighbourhood is known). Other bases judge no owner decision.
+  let owner = null;
+  const ownerLinks = new Map();
+  const withLinks = person => (ownerLinks.has(person.id) ? {...person, roleLinks: ownerLinks.get(person.id)} : person);
+  const resolve = nb => canonicalPersons({persons: [...identity.persons, ...(nb ? nb.persons : [])].map(withLinks), externalIds: [...identity.externalIds, ...(nb ? nb.externalIds : [])], credits: [...identity.credits, ...(nb ? nb.credits : [])], films: identity.films, decisions: []});
   const humanOf = model => {
     const humans = new Set(recordIds.map(id => model.humanOf[id] ?? null));
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
   };
   const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
   const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit'});
+  if (basis === OWNER_MERGE_BASIS) {
+    owner = await readOwnerPersonToken(env, sortedUnique([...recordIds, ...nb.persons.map(person => person.id)]));
+    for (const person of owner.persons) ownerLinks.set(person.id, person.roleLinks);
+  }
   const human = humanOf(resolve(nb));
   if (!human || human.memberIds.some(id => !setRecords.has(id)) || !human.links.some(link => link.basis === basis)) throw failed('person_merge_unproven');
   const parent = await latestMerge(db, ids);
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
-  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions});
+  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.generation, links: owner.links, counts: owner.counts}} : {})});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: survivor});
   const expected = new Map(entities.map(entity => [entity.id, entity.expected]));
   const moving = plan.moving;
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
   statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
+  if (owner) statements.push(...ownerTokenStatements(owner, assertion));
   // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).
   const na = nativeOf('a'), nb2 = nativeOf('b');
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
@@ -491,8 +504,9 @@ function legitimateTrust(history, rejectedNow) {
   let trust = history.observation.trusted, rejected = false;
   for (const event of history.events) {
     if (!event || typeof event !== 'object' || Array.isArray(event)) return null;
-    if (event.type === 'observation') { if (!bit(event.trusted)) return null; trust = event.trusted; }
-    else if (event.type === 'conflict') rejected = true;
+    // The current writer never appends an observation to a rejected row (the upsert changes trust only on a non-conflicting row) and every rejection carries trust 0: an event that says otherwise is an impossible history, not evidence.
+    if (event.type === 'observation') { if (!bit(event.trusted) || rejected) return null; trust = event.trusted; }
+    else if (event.type === 'conflict') { if (event.trusted !== 0) return null; rejected = true; }
     else if (event.type === 'reversal') { if (!rejected || event.trusted !== trust) return null; rejected = false; }
     else return null;
   }
