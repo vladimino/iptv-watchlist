@@ -25,6 +25,9 @@
 import {assertWritable,database,failed,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {RETRY_POLICY,defineOperation,digestOf,receiptedWrite,requestIdOf} from './canonical-receipts.js';
+import {POLARITIES,ROUTES,METHODS,ORIGINS} from './identity-evidence-vocabulary.js';
+// AIR-847: the closed vocabulary lives in one pure module the readers share; this writer re-exports it unchanged.
+export {POLARITIES,ROUTES,METHODS,ORIGINS};
 
 export const IDENTITY_EVIDENCE_SCHEMA=41;
 export const IDENTITY_EVIDENCE_TABLE='film_identity_evidence';
@@ -39,10 +42,6 @@ export const SOURCE_CHANGED='producer_source_changed';
 export const SOURCE_ENTITY_KINDS=Object.freeze(['letterboxd_lid','letterboxd_short_code','tmdb_movie','tmdb_tv']);
 export const SUBJECT_KINDS=Object.freeze([...SOURCE_ENTITY_KINDS,'discovery_observation','film']);
 export const RELATIONS=Object.freeze(['same_work','film_has_id','candidate_for','exists']);
-export const POLARITIES=Object.freeze(['asserts','restricts','refutes']);
-export const ROUTES=Object.freeze(['epg_programme','discovery_scan','letterboxd_export_import','letterboxd_rated_archive','ratings_diary','watchlist_admission','ratings_alias_bridge','owner_action','unknown']);
-export const METHODS=Object.freeze(['title_only','title_year','title_year_search','tmdb_detail_check','page_check','alias_bridge','owner_statement','known_alias']);
-export const ORIGINS=Object.freeze(['live','reconstruction']);
 // The routes of the page check in the initial slice (ADR 0213 decision 7): one method, three routes.
 export const PAGE_CHECK_ROUTES=Object.freeze(['ratings_diary','watchlist_admission','letterboxd_rated_archive']);
 // AIR-831 / ADR 0241 S3c: the typed REFUSAL family, `lookup_answer` (migration 0061). A unary relation on one source proposition `(tmdb_movie | letterboxd_lid, id)`: what upstream answered for an id. It has no object and no Film.
