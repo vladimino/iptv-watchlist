@@ -177,7 +177,12 @@ export function createReverseAcquire(options={}){
   const observe=async operation=>{
    const refused=await gates();
    if(refused)return {skipped:refused};
-   if(operation==='resolveOrImport'){calls.import++;importAt=clock();}else calls.read++;
+   if(operation==='resolveOrImport'){
+    // the timestamp that WILL be recorded is validated before the send (a retry record must be reusable) and before the sent count grows
+    const stamp=clock();
+    if(typeof stamp!=='string'||!Number.isFinite(Date.parse(stamp)))return {skipped:stop('clock_invalid',{retry:'transport',answerClass:'import_pending'})};
+    importAt=stamp;calls.import++;
+   }else calls.read++;
    let answer;
    try{answer=await transport[operation]({tmdb});}catch{answer={kind:'failure',cause:'network'};}
    // a response that WAS sent is recorded once in the shared cooldown (it writes only for 429, a challenge or a 403)
@@ -220,7 +225,7 @@ export function createReverseAcquire(options={}){
     if(!Number.isFinite(now))return stop('clock_invalid',{retry:'transport',answerClass:'import_pending'});
     const due=at+reverseRetryDelayMs('transport',streak);
     if(now<due)return stop('import_backoff',{retry:'transport',until:new Date(due).toISOString(),answerClass:'import_pending'});
-   }else if(prior!==undefined&&prior!==null&&!plain(prior))return stop('prior_import_invalid',{retry:'transport',answerClass:'import_pending'});
+   }else if(prior!==undefined&&prior!==null)return stop('prior_import_invalid',{retry:'transport',answerClass:'import_pending'});
    // 3. the ONE import of this call
    const imported=await observe('resolveOrImport');
    if(imported.skipped)return imported.skipped;

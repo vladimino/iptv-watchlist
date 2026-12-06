@@ -13,7 +13,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
-import {admitUnified} from '../src/film-admission-unified.js';
+import {admitUnified,admitUnifiedEach} from '../src/film-admission-unified.js';
 import * as REVERSE from '../src/letterboxd-reverse-resolve.js';
 import {REVERSE_RULE_VERSION,classifyReverseAnswer,createReverseAcquire,reverseEvidence,reverseRetryDelayMs} from '../src/letterboxd-reverse-resolve.js';
 
@@ -262,7 +262,7 @@ const run=async(transport,over={})=>createReverseAcquire(baseOptions({transport,
   assert.deepEqual([out.ok,out.reason,out.calls,t.calls],[false,'cooldown_invalid',{read:1,import:0},['readState']],'a malformed answer before the import does not authorize it');
  }
  // a caller's prior import state that is invalid can never authorize an import; a landing that the read finds still verifies
- for(const bad of [{sent:true,at:'garbage',streak:1},{sent:true,streak:1},{sent:true,at:AT,streak:0},{sent:true,at:AT,streak:1.5},{sent:true,at:AT},'sent',[]]){
+ for(const bad of [{sent:'true',at:AT,streak:1},{at:AT,streak:1},{sent:false,at:AT,streak:1},{},{sent:1,at:AT,streak:1},{sent:true,at:'garbage',streak:1},{sent:true,streak:1},{sent:true,at:AT,streak:0},{sent:true,at:AT,streak:1.5},{sent:true,at:AT},'sent',[]]){
   const t=script([{kind:'not_imported'}],[]);
   const out=await run(t,{priorImport:bad});
   assert.deepEqual([out.ok,out.reason,out.calls.import,t.calls],[false,'prior_import_invalid',0,['readState']],JSON.stringify(bad)+' '+JSON.stringify(out));
@@ -270,6 +270,12 @@ const run=async(transport,over={})=>createReverseAcquire(baseOptions({transport,
   assert.equal(seen.ok,true,'read-only reconciliation of a verified landing is still allowed: '+JSON.stringify(bad));
  }
  {const t=script([{kind:'not_imported'}],[]);const out=await run(t,{priorImport:{sent:true,at:AT,streak:1},now:()=>'garbage'});assert.deepEqual([out.ok,out.reason,out.calls.import],[false,'clock_invalid',0]);}
+ // the FIRST import (no prior record) validates the timestamp it will record before the send and before the count grows; a verified landing stays allowed
+ for(const bad of ['garbage',undefined,null,42,'']){
+  const t=script([{kind:'not_imported'}],[status(503)]);
+  const out=await run(t,{now:()=>bad});
+  assert.deepEqual([out.ok,out.reason,out.calls.import,out.importSent,t.calls],[false,'clock_invalid',0,false,['readState']],String(bad)+' '+JSON.stringify(out));
+ }
  // a failure of the handling AFTER the send keeps the handoff: typed and non-terminal, or (systemic) rethrown carrying it
  {
   const t=script([{kind:'not_imported'}],[status(503)]);
@@ -490,5 +496,18 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
  const refused=await admit(g.env,bad,{priorImport:{sent:true,at:'garbage',streak:1}});
  assert.deepEqual([refused.outcome,refused.detail.reason,bad.calls],['source_unavailable','prior_import_invalid',['readState']]);
  assert.deepEqual([films(g.file),ledger(g.file)],[[],[]]);
+}
+// a systemic stop of the pass keeps the sent-import handoff (like pendingPair), through the real coordinator and admitUnifiedEach
+{
+ const f=fresh();
+ const t=script([{kind:'not_imported'}],[status(503)]);
+ const out=await admitUnifiedEach(f.env,[{tmdb:'10750',now:nowIso,acquire:reverse(t,{cooldown:{async peek(){return {mode:'enforce',skip:false};},async after(){throw Object.assign(new Error('x'),{code:'film_person_fence'});}}})}]);
+ assert.equal(out.stopped?.code,'film_person_fence',JSON.stringify(out));
+ assert.deepEqual([out.stopped.importSent,out.stopped.priorImport.sent,out.stopped.priorImport.streak,Number.isFinite(Date.parse(out.stopped.priorImport.at))],[true,true,1,true],JSON.stringify(out));
+ assert.deepEqual([films(f.file),ledger(f.file)],[[],[]]);
+ // no send, no handoff invented
+ const g=fresh();
+ const n=await admitUnifiedEach(g.env,[{tmdb:'10750',now:nowIso,acquire:async()=>{throw Object.assign(new Error('x'),{code:'film_person_fence'});}}]);
+ assert.equal('importSent' in n.stopped||'priorImport' in n.stopped,false);
 }
 console.log('letterboxd-reverse-resolve: ok');

@@ -552,6 +552,12 @@ function withPending(error,kept){
  return error;
 }
 
+// A sent-import handoff an acquire adapter attached to its error (retry state of an import that may have been sent); kept like pendingPair, never invented here.
+function sentHandoff(error){
+ if(!error||typeof error!=='object'||error.importSent!==true)return {};
+ return {importSent:true,...(error.priorImport?{priorImport:error.priorImport}:{})};
+}
+
 // A pass over independent items, in order: one Film's typed refusal never blocks the others (ADR 0228, AIR-711); a systemic failure (the marker, the fence, the database) stops the pass and is reported with the current item's
 // retained pair, every later item untouched. There is no fixed item count: the number of items per call belongs to the caller's own execution budget (a demonstrated platform limit is a product decision for the adopting slice),
 // not to this helper. -> {results:[{index, ...outcome}], stopped:null|{index, code, pendingPair?, pendingEvidence?}}
@@ -562,8 +568,8 @@ export async function admitUnifiedEach(env,items,options={}){
   try{results.push({index,...await admitUnified(env,{...options,...items[index]})});}
   catch(error){
    const code=String(error?.code||'unclassified');
-   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})}};
-   results.push({index,...result('failed',{errorClass:code}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})});
+   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{}),...sentHandoff(error)}};
+   results.push({index,...result('failed',{errorClass:code}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{}),...sentHandoff(error)});
   }
  }
  return {results,stopped:null};
