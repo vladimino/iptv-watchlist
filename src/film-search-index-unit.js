@@ -16,7 +16,7 @@
 // Resolution: the owner decision is the verified `owner_review_entry` evidence of the Film and its redirect ancestors (more than one distinct value is an OWNER CONFLICT: the
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
-import {database,failed,many,one} from './film-person-authority.js';
+import {database,failed,many} from './film-person-authority.js';
 import {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
 import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
 import {ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
@@ -143,10 +143,10 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
  };
 }
 
-// The typed refusal of a merge batch the database rolled back. The whole-row guard of a preserved alias fails as a plain precondition (the row it measured no longer exists after the rollback),
-// so the cause is classified from the stored provenance and the contribution the batch appended: when the composed row would exceed the provider row limit it is `film_search_index_row_too_large`.
-// This estimate only NAMES the refusal; the refusal itself is the guard inside the transaction, never a JS model of the serialization. Any other error is returned as it is.
-export async function mergeIndexRefusal(db,error,index){
+// The typed refusal of a merge batch the database rolled back. The whole-row guard of the merged alias rows (src/film-search-index-writer.js) measures the composed row inside the
+// transaction and fails with the SQLite overflow of its own statement; only that rollback is `film_search_index_row_too_large`. A lost fence, revision or owner proof keeps its own
+// refusal. Nothing here models the row in JS.
+export async function mergeIndexRefusal(error,index){
  // Only the guard's own rollback is a row-size refusal; a lost fence, revision or owner proof keeps its real refusal (the database measured the composed row in the transaction).
  return index&&isMergedRowOverflow(error)?failed('film_search_index_row_too_large',error):error;
 }

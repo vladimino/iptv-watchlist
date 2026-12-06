@@ -82,14 +82,20 @@ async function wakeEnrichment(env,statements){
   if(await CatalogEnrichmentRunner.hasRunnable(env,{now}))await CatalogEnrichmentRunner.kick(env);
  }catch{}
 }
-// The copy of the generated merged-name aliases: a new row is copied as it is; on a collision the retired row's contributions are appended to the stored array, each only when it is not
-// already there (lossless, replay-safe); any stored value that is not a JSON array is converted like the preserved-name upsert does.
+// The copy of the generated merged-name aliases (used only while the search index exists; ADR 0243). A new row is copied as it is. On a collision the retired row's contributions are
+// appended to the stored value with the SAME lossless textual semantics as the preserved-name upsert (src/film-search-index-writer.js): the stored text is kept verbatim, a stored
+// non-array (object, scalar, text) is converted to a list that keeps it, a retired contribution is added only when it is not already there (booleans and nulls keep their type), and
+// a replay changes nothing. `OLDT`/`NEWT` are the two sides as list text.
+const WS_TRIM=" '||char(9)||char(10)||char(13)||'";
+const LIST=value=>"(CASE WHEN "+value+" IS NULL THEN '[]' WHEN json_valid("+value+") AND json_type("+value+")='array' THEN "+value+" WHEN json_valid("+value+") THEN '['||trim("+value+",'"+WS_TRIM+"')||']' ELSE '['||json_object('legacy_text',"+value+")||']' END)";
+const OLDT=LIST('film_alias.provenance_json'),NEWT=LIST('excluded.provenance_json');
+const ELEMENT="(CASE n.type WHEN 'object' THEN json(n.value) WHEN 'array' THEN json(n.value) WHEN 'text' THEN json_quote(n.value) WHEN 'null' THEN 'null' WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(n.value AS TEXT) END)";
+const MISSING="(SELECT group_concat(e,',') FROM (SELECT "+ELEMENT+" AS e FROM json_each("+NEWT+") n WHERE NOT EXISTS (SELECT 1 FROM json_each("+OLDT+") o WHERE o.type=n.type AND o.value IS n.value)))";
 const MERGED_ALIAS_COPY="INSERT INTO film_alias (film_id,kind,value,provenance_json) SELECT ?,kind,value,provenance_json FROM film_alias WHERE film_id=? AND kind IN ('merged_title','merged_owner_candidate') ON CONFLICT(film_id,kind,value) DO UPDATE SET provenance_json=CASE"
  +" WHEN film_alias.provenance_json IS NULL THEN excluded.provenance_json"
- +" WHEN excluded.provenance_json IS NULL THEN film_alias.provenance_json"
- +" WHEN json_valid(film_alias.provenance_json) AND json_type(film_alias.provenance_json)='array' AND json_valid(excluded.provenance_json) AND json_type(excluded.provenance_json)='array' THEN"
- +" (SELECT json_group_array(json(v)) FROM (SELECT o.value AS v FROM json_each(film_alias.provenance_json) o UNION ALL SELECT n.value FROM json_each(excluded.provenance_json) n WHERE NOT EXISTS (SELECT 1 FROM json_each(film_alias.provenance_json) o2 WHERE o2.type=n.type AND o2.value=n.value)))"
- +" ELSE film_alias.provenance_json END";
+ +" WHEN "+MISSING+" IS NULL THEN film_alias.provenance_json"
+ +" WHEN json_array_length("+OLDT+")=0 THEN '['||"+MISSING+"||']'"
+ +" ELSE substr(rtrim("+OLDT+",'"+WS_TRIM+"'),1,length(rtrim("+OLDT+",'"+WS_TRIM+"'))-1)||','||"+MISSING+"||']' END";
 async function commit(env,gate,statements,entities,tail=[],index=[]){
  const db=database(env);
  if(!db||typeof db.batch!=='function')throw failed('film_person_unavailable');
@@ -326,10 +332,8 @@ export async function mergeFilms(env,input){
  s.push(['INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) SELECT ?,scheme,value,0,conflicting,provenance_json FROM film_external_id WHERE film_id=? ON CONFLICT(film_id,scheme,value) DO NOTHING',[to,from]]);
  s.push(['DELETE FROM film_external_id WHERE film_id=?',[from]]);
  for(const item of fromIds)s.push(['UPDATE film_external_id SET trusted=1 WHERE film_id=? AND scheme=? AND value=? AND conflicting=0',[to,item.scheme,String(item.value)]]);
- // Ordinary aliases keep their contract (the survivor's row wins on a collision). The GENERATED merged-name aliases (ADR 0243) are authoritative history: on a collision their stored
- // contributions are appended, deduplicated, never dropped, and the composed row is guarded with the preserved names.
- s.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) SELECT ?,kind,value,provenance_json FROM film_alias WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT(film_id,kind,value) DO NOTHING",[to,from]]);
- s.push([MERGED_ALIAS_COPY,[to,from]]);
+ const copyAt=s.length;
+ s.push(['INSERT INTO film_alias (film_id,kind,value,provenance_json) SELECT ?,kind,value,provenance_json FROM film_alias WHERE film_id=? ON CONFLICT(film_id,kind,value) DO NOTHING',[to,from]]);
  const namesAt=s.length;
  // The survivor's own credits keep their ordinals; the retired Film's credits follow them in their own order (their ordinal plus the survivor's next free one), so no ordinal collides however the statement is evaluated.
  s.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,c.person_id,c.role,c.ordinal+(SELECT COALESCE(MAX(s.ordinal),-1)+1 FROM film_person_credit s WHERE s.film_id=? AND s.role=c.role) FROM film_person_credit c WHERE c.film_id=? AND NOT EXISTS (SELECT 1 FROM film_person_credit s WHERE s.film_id=? AND s.person_id=c.person_id AND s.role=c.role)',[to,to,from,to]]);
@@ -402,8 +406,11 @@ export async function mergeFilms(env,input){
  // names of the retired Film with their row-size guard after the alias copy, the retired Film's index rows before its Film delete, and the survivor's replacement before the revision bumps. `null` while the index tables are absent.
  const index=await planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow:trace.localization??null});
  if(index){
-  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt,index.names],[filmDeleteAt,index.removal],[unitAt,index.unit]]});}
-  catch(error){throw await mergeIndexRefusal(db,error,index);}
+  // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the
+  // original single copy above is the whole behavior (no unapproved change of the legacy path).
+  s.splice(copyAt,1,[s[copyAt][0].replace('WHERE film_id=? ON CONFLICT',"WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT"),s[copyAt][1]],[MERGED_ALIAS_COPY,[to,from]]);
+  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]});}
+  catch(error){throw await mergeIndexRefusal(error,index);}
  }else await commit(env,gate,s,entities);
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }

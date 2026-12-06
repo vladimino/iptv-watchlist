@@ -135,28 +135,29 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  assert.equal(await exact(env,{displayTitle:null,originalTitle:'The Matrix',aliases:aliasValues(file).map(row=>row.value)}),'exact','survivor index: null display title, candidates and retired original as aliases');
 }
 
-// 5. Row-size overflow measured by the database on the composed row (valid contribution arrays, escaped JSON): over the limit refuses with the typed code and writes nothing; just under succeeds.
+// 5. Row-size overflow measured by the database on the composed row. The stored row is built by EXACT byte count (escaped JSON) to sit just under the limit: remaining room r satisfies
+// 0 <= r < the bytes the merge appends (overflow case), or r is well above them (passing case).
+const EDGE=2000000;
+const bytesOf=text=>Buffer.byteLength(text);
+// a valid contribution array of exactly `length` bytes: escaped quote/backslash/é fragments (6 bytes encoded) padded with ASCII
+const exactArray=length=>{const prefix='[{"f":"',suffix='"}]';const unit=JSON.stringify('"\\é').slice(1,-1);const fixed=bytesOf(prefix+suffix);const count=Math.floor((length-fixed)/bytesOf(unit));let body=unit.repeat(count);body+='y'.repeat(length-fixed-bytesOf(body));const out=prefix+body+suffix;assert.equal(bytesOf(out),length);JSON.parse(out);return out;};
+const putAlias=(file,film,kind,value,provenance)=>sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${film}','${kind}','${value}','${provenance.replace(/'/g,"''")}')`);
+const rowBytes=(file,film,kind,value)=>Number(rows(file,`SELECT LENGTH(CAST(film_id AS BLOB))+LENGTH(CAST(kind AS BLOB))+LENGTH(CAST(value AS BLOB))+LENGTH(CAST(provenance_json AS BLOB)) n FROM film_alias WHERE film_id='${film}' AND kind='${kind}' AND value='${value}'`)[0].n);
 {
- const pad=size=>JSON.stringify([{source:'merge',fromFilmId:'film:tmdb:900',at:T,names:['original_title'],note:'"\\é'.repeat(Math.max(1,Math.floor(size/5)))}]);
- const seedRow=(file,provenance)=>sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID}','merged_title','Reloaded','${provenance.replace(/'/g,"''")}')`);
- const base=Buffer.byteLength(ID)+Buffer.byteLength('merged_title')+Buffer.byteLength('Reloaded');
- const room=file=>2000000-base-Number(rows(file,`SELECT LENGTH(CAST(provenance_json AS BLOB)) n FROM film_alias WHERE film_id='${ID}' AND value='Reloaded'`)[0].n);
- {
+ // preserved-name path: the merge appends ',' + one contribution to the survivor's merged_title 'Reloaded'
+ const contribution=JSON.stringify({source:'merge',fromFilmId:ID2,at:T,names:['original_title']});
+ const append=bytesOf(','+contribution);
+ const base=bytesOf(ID)+bytesOf('merged_title')+bytesOf('Reloaded');
+ for(const [label,room,passes] of [['over',append-10,false],['edge-over',0,false],['under',append+50,true],['exact-fit',append,true]]){
   const {file,env}=fresh();
   await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});
-  seedRow(file,pad(1999000));
-  assert.ok(room(file)<400,'the stored row is within a contribution of the limit');
+  putAlias(file,ID,'merged_title','Reloaded',exactArray(EDGE-base-room));
+  const remaining=EDGE-rowBytes(file,ID,'merged_title','Reloaded');
+  assert.equal(remaining,room,label+': the stored row sits exactly '+room+' bytes under the limit');
+  assert.ok(remaining>=0&&(passes?remaining>=append:remaining<append),label+': the append '+(passes?'fits':'does not fit')+' ('+append+' bytes)');
   const before=stateOf(file);
-  await assert.rejects(()=>merge(env,file),code('film_search_index_row_too_large'));
-  assert.equal(stateOf(file),before,'nothing was written');
- }
- {
-  const {file,env}=fresh();
-  await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});
-  seedRow(file,pad(1000000));
-  await merge(env,file);
-  assert.ok(room(file)>=0,'a row well under the limit takes the contribution');
-  assert.equal(rows(file,`SELECT COUNT(*) c FROM film_redirect`)[0].c,1);
+  if(passes){await merge(env,file);assert.ok(rowBytes(file,ID,'merged_title','Reloaded')<=EDGE,label+': the composed row is within the limit');}
+  else{await assert.rejects(()=>merge(env,file),code('film_search_index_row_too_large'),label);assert.equal(stateOf(file),before,label+': nothing was written');}
  }
 }
 
@@ -188,16 +189,54 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  assert.equal(stateOf(file),before);
 }
 {
- // cumulative overflow through the COPY: the survivor already holds the alias near the limit, the retired Film's contribution would not fit
+ // cumulative overflow through the COPY: the survivor holds the alias just under the limit, the retired Film's contribution would not fit (exact byte count)
  const X='film:tmdb:605';
+ const edge=async(room)=>{
+  const {file,env}=fresh();
+  await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});await seedB(env,X,'605',{originalTitle:'Shared name'});
+  await merge(env,file,{from:X,to:ID});
+  const element=JSON.parse(rows(file,`SELECT provenance_json p FROM film_alias WHERE film_id='${ID}' AND kind='merged_title' AND value='Shared name'`)[0].p).map(item=>JSON.stringify(item))[0];
+  const append=bytesOf(','+element);
+  const base=bytesOf(ID2)+bytesOf('merged_title')+bytesOf('Shared name');
+  putAlias(file,ID2,'merged_title','Shared name',exactArray(EDGE-base-room(append)));
+  return {file,env,append};
+ };
+ {
+  const {file,env,append}=await edge(size=>size-10);
+  const remaining=EDGE-rowBytes(file,ID2,'merged_title','Shared name');
+  assert.ok(remaining>=0&&remaining<append,'the stored row is just under the limit and the copied contribution does not fit');
+  const before=stateOf(file);
+  await assert.rejects(()=>merge(env,file,{from:ID,to:ID2}),code('film_search_index_row_too_large'));
+  assert.equal(stateOf(file),before,'the copy overflow rolls the whole merge back');
+ }
+ {
+  const {file,env,append}=await edge(size=>size+200);
+  assert.ok(EDGE-rowBytes(file,ID2,'merged_title','Shared name')>append);
+  await merge(env,file,{from:ID,to:ID2});
+  assert.ok(rowBytes(file,ID2,'merged_title','Shared name')<=EDGE,'a nearby row that fits is merged');
+ }
+}
+
+// 5c. The copy keeps the S3.1 lossless textual semantics for every supported stored shape.
+{
+ const X='film:X';
+ const cases=[
+  ['object','{"legacy":"keep"}','[{"fromFilmId":"film:X"}]','[{"legacy":"keep"},{"fromFilmId":"film:X"}]'],
+  ['bools','[true,false,{"legacy":true}]','[{"fromFilmId":"film:X"}]','[true,false,{"legacy":true},{"fromFilmId":"film:X"}]'],
+  ['text','["legacy text"]','[{"fromFilmId":"film:X"}]','["legacy text",{"fromFilmId":"film:X"}]'],
+  ['invalid','plain text','[{"fromFilmId":"film:X"}]','[{"legacy_text":"plain text"},{"fromFilmId":"film:X"}]'],
+  ['source-object','[{"a":1}]','{"s":1}','[{"a":1},{"s":1}]'],
+  ['replay','[{"fromFilmId":"film:X"}]','[{"fromFilmId":"film:X"}]','[{"fromFilmId":"film:X"}]'],
+  ['mixed-source','[{"a":1}]','[1,{"a":1},null,"t"]','[{"a":1},1,null,"t"]'],
+ ];
  const {file,env}=fresh();
- await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});await seedB(env,X,'605',{originalTitle:'Shared name'});
- await merge(env,file,{from:X,to:ID});
- const filler=JSON.stringify([{f:'"\\é'.repeat(390000)},{source:'merge',fromFilmId:'film:tmdb:777',at:T,names:['original_title']}]);
- sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID2}','merged_title','Shared name','${filler.replace(/'/g,"''")}')`);
- const before=stateOf(file);
- await assert.rejects(()=>merge(env,file,{from:ID,to:ID2}),code('film_search_index_row_too_large'));
- assert.equal(stateOf(file),before,'the copy overflow rolls the whole merge back');
+ await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});
+ for(const [name,survivor,source] of cases){putAlias(file,ID2,'merged_title',name,survivor);putAlias(file,ID,'merged_title',name,source);}
+ sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID}','merged_title','null-survivor','[{"s":2}]'),('${ID2}','merged_title','null-survivor',NULL)`);
+ await merge(env,file,{from:ID,to:ID2});
+ for(const [name,,,want] of cases)assert.equal(rows(file,`SELECT provenance_json p FROM film_alias WHERE film_id='${ID2}' AND kind='merged_title' AND value='${name}'`)[0].p,want,name);
+ assert.equal(rows(file,`SELECT provenance_json p FROM film_alias WHERE film_id='${ID2}' AND value='null-survivor'`)[0].p,'[{"s":2}]','a NULL survivor takes the retired value');
+ void X;
 }
 
 // 6. Race: an owner commit between plan and commit refuses the whole batch and leaves state unchanged.
