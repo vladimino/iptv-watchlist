@@ -20,7 +20,6 @@
 //   platformTimeoutMs/RetryMs  platform constants, reported apart and never added to a latency
 // No Film, id list, raw programme run id, SQL or payload is ever included.
 import {ledgerStateOf} from './canonical-producer-fence.js';
-import {ERROR_CLASSES} from './canonical-producer-run.js';
 
 export const TELEMETRY_SCHEMA_VERSION=2;
 // The Workflow entry runs the `work` step with `timeout: 600000` and `retries: {limit: 5, delay: '10 seconds', backoff: 'exponential'}` (build.mjs); tests/canonical-producer-telemetry.mjs asserts both constants against it.
@@ -35,7 +34,23 @@ export const CHAIN_STOP_CODES=Object.freeze(['producer_budget_infeasible','produ
  'producer_membership_marker_unreadable','producer_membership_unreadable','producer_no_progress','producer_not_held','producer_not_owner','producer_outcome_schema_invalid','producer_outcome_schema_unreadable','producer_outcome_unreadable',
  'producer_replan_unavailable','producer_run_unreadable','producer_slice_commit_failed','producer_source_generation_mismatch','producer_stop_unverified','producer_storage','producer_store_missing','producer_strike_commit_failed',
  'producer_timeout','producer_transport','producer_work_replayed']);
-const STOP_CODES=new Set([...CHAIN_STOP_CODES,...Object.keys(ERROR_CLASSES)]);
+// The classified run codes (the keys of the run layer classification table, whose module only the store and the driver may import). A drift guard in
+// tests/canonical-producer-telemetry.mjs asserts this list equals the module's keys.
+export const RUN_STOP_CODES=Object.freeze([
+ 'absent','baseline_over_capacity','canonical_producer_invalid','credit_ordinal_conflict','credits_absent_from_source','dictionary_identity_ambiguous','dictionary_source_ambiguous',
+ 'film_metadata_attributed','film_metadata_hold','film_metadata_locked','film_metadata_rejected','film_person_baseline_not_verified','film_person_bounded','film_person_data_conflict',
+ 'film_person_fence','film_person_held','film_person_identity_conflict','film_person_invalid','film_person_membership_closed','film_person_membership_owned','film_person_metadata_locked',
+ 'film_person_not_open','film_person_not_projector','film_person_precondition','film_person_redirect','film_person_redirect_conflict','film_person_reference',
+ 'film_person_retirement_history','film_person_revision_conflict','film_person_run_mismatch','film_person_transition','film_person_unavailable','identity_collision','identity_mismatch',
+ 'letterboxd_epoch_fence','localization_inputs_moved','localization_invalid','localization_owner_moved','localization_owner_unavailable','localization_replay_mismatch',
+ 'localization_source_unavailable','needs_trusted_tmdb_id','no_identity_row','operation_key_history_exhausted','operation_key_history_oversized','operation_key_in_flight',
+ 'operation_key_moved','operation_key_validation_required','owner_kept','owner_review_check_failed','owner_review_inconsistent','person_role_collision','producer_cas_lost',
+ 'producer_marker_unreadable','producer_replan_unavailable','producer_run_unreadable','producer_slice_commit_failed','producer_source_generation_mismatch','producer_storage',
+ 'producer_store_missing','producer_strike_commit_failed','producer_timeout','producer_transport','receipt_atomic_required','receipt_baseline_exists','receipt_baseline_missing',
+ 'receipt_conflict','receipt_exists','receipt_operation_key_invalid','receipt_operation_key_missing','receipt_prior_attempt','receipt_readback_required','receipt_schema_missing',
+ 'receipt_state_conflict','reviewed_kept','snapshot_already_applied','unclassified','unranked_kept'
+]);
+const STOP_CODES=new Set([...CHAIN_STOP_CODES,...RUN_STOP_CODES]);
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 
 const stamp=value=>{

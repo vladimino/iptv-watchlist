@@ -145,6 +145,7 @@ const iso=ms=>new Date(ms).toISOString();
  assert.equal(Tel.emitTelemetry(null),false);
  const lines=[];assert.equal(Tel.emitTelemetry(e,l=>lines.push(l)),true);assert.equal(JSON.parse(lines[0]).event,'canonical_producer_recovery_transition');
  assert.equal(Tel.emitTelemetry(e,()=>{throw new Error('sink down');}),false,'a failing sink is never an exception');
+ assert.deepEqual([...Tel.RUN_STOP_CODES],Object.keys(RunLayer.ERROR_CLASSES).sort(),'the embedded run code list equals ERROR_CLASSES (drift guard)');
  // The allowlist is the stop codes the Producer can store: every literal chain stop code in the sources is in it.
  const sources=['workflow','chain','events','fence','run','driver','store'].map(name=>fs.readFileSync('src/canonical-producer-'+name+'.js','utf8')).join('\n');
  for(const literal of new Set(sources.match(/'producer_[a-z_0-9]+'/g))){
