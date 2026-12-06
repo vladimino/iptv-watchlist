@@ -9,6 +9,7 @@ import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
+import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
@@ -317,17 +318,17 @@ export async function deferBlocked(env,{blocked,leaseId,generation,now}){
  return deferred;
 }
 // The earliest time a deferred item becomes runnable again, or null: the due time of a parked run.
-export async function earliestWake(env,{now,universal=false}){
+export async function earliestWake(env,{now,universal=false,strict=false}){
  // AIR-811: the SAME eligibility as the pick, with the retry reversed: a due row (part or anchor-check) that is not held, not locked, not blocked and not redirected and whose retry is in the future, and a runnable signal that
  // is waiting for its retry. Nothing that can never run is a wake time (a held, locked, disagreeing or `owner_blocked` row, a signal of a merged-away Film or of a disabled scope).
  const justified=justifiedFilms(universal),handle=database(env);
  const part=await one(handle,`SELECT MIN(s.retry_at) AS at FROM catalog_enrichment_state s WHERE ${justified} AND ${RUNNABLE_PART_WHERE} AND COALESCE(s.reason,'')<>'owner_blocked' AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES} AND s.retry_at>?`,[now]);
  const anchor=await one(handle,`SELECT MIN(s.retry_at) AS at FROM catalog_enrichment_state s WHERE ${justified} AND ${ANCHOR_WHERE} AND s.retry_at>?`,[now]);
  let signal=null;
- try{signal=(await runnableSignals(env,{now,limit:1,universal,backedOff:true}))[0]?.retryAt??null;}catch{signal=null;}
+ try{signal=(await runnableSignals(env,{now,limit:1,universal,backedOff:true}))[0]?.retryAt??null;}catch(error){if(strict)throw error;signal=null;}
  // an open catch-up that is waiting between passes is a due time too (the parked run wakes for it); an absent table or row is nothing.
  let pass=null;
- if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch{pass=null;}}
+ if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch(error){if(strict)throw error;pass=null;}}
  const times=[part?.at,anchor?.at,signal,pass?.at].filter(Boolean).sort();
  return times[0]??null;
 }
@@ -335,8 +336,8 @@ export async function earliestWake(env,{now,universal=false}){
 // RUNNABLE WORK for the wake, the reconcile cron and the park and retire re-checks: the SAME facts as the drain pick, in one function. A runnable signal (the universal predicate while the flag is on), a pending `present` of a
 // merged-away Film (moot work), a code-version repair wake, a due open catch-up page, a due Film (the universal predicate while on, the scoped one while off) or an addressed obligation of a known occurrence, or a stream that
 // stopped at its page budget (maybe runnable). An UNKNOWN capability (a partial schema, an unreadable control) is not runnable and never falls back to the scoped behaviour; the Monitor reports it. -> boolean
-export async function hasRunnableWork(env,{now,reader=undefined}){
- const state=await readUniversal(env);
+export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
+ state=state||await readUniversal(env);
  if(state.schema==='malformed'||state.schema==='unavailable')return false;
  const universal=state.enabled;
  if((await runnableSignals(env,{now,limit:1,universal})).length)return true;
@@ -349,6 +350,19 @@ export async function hasRunnableWork(env,{now,reader=undefined}){
  const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
  const due=await dueFilms(env,{now,universal,occurrences});
  return due.live.length+due.background.length+due.addressed.length>0||due.incomplete;
+}
+
+// The PROVEN idle verdict of ADR 0247 decision 4: 'idle' only when the capability is known, nothing is runnable (the drain's own eligibility) AND nothing is deferred to a future retry (`earliestWake`).
+// 'runnable' | 'held' (a retry, backoff or catch-up pass is due later) | 'unknown' (an unreadable or partial capability, or a failed read) are never idle, so an episode is never sealed over work still owed.
+export async function idleProof(env,{now,reader=undefined}){
+ try{
+  const state=await readUniversal(env);
+  if(state.schema==='malformed'||state.schema==='unavailable')return 'unknown';
+  if(await hasRunnableWork(env,{now,reader,state}))return 'runnable';
+  // STRICT: a failed future-retry read is unknown, never "nothing deferred" (the scheduling callers keep their best-effort reads)
+  if(await earliestWake(env,{now,universal:state.enabled,strict:true}))return 'held';
+  return 'idle';
+ }catch{return 'unknown';}
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
@@ -374,9 +388,19 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const leaseId='lease-'+runId;
  const lease=await acquireLease(env,{leaseId,now:clock()});
  if(!lease.acquired)return finish('lease_held');
- const tickId=runId;
+ // ADR 0247: the tick id carries the observed generation (`<runId>-g<gen>`) and the row stores it; without a generation (schema absent) the legacy id and row stay.
+ const attemptGen=lease.attemptGen??null;
+ // In admission mode (an open episode row) a run without an observed generation writes NO tick: a missing observation, never a legacy tick that would owe its own per-tick Event inside an episode.
+ const tickId=attemptGen?`${runId}-g${attemptGen}`:(await admissionOpen(env))?null:runId;
  const handle=database(env);
- try{const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const sql=mode===2?"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,pub_mode) VALUES (?,?,'started','{}',2) ON CONFLICT(tick_id) DO NOTHING":"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES (?,?,'started','{}') ON CONFLICT(tick_id) DO NOTHING";await handle.prepare(sql).bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
+ try{
+  if(tickId===null)throw new Error('no tick');
+  const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
+  const cols=['tick_id','started_at','state','counts_json'],marks=['?','?',"'started'","'{}'"],params=[tickId,clock()];
+  if(mode===2){cols.push('pub_mode');marks.push('2');}
+  if(attemptGen){cols.push('attempt_gen');marks.push('?');params.push(attemptGen);}
+  await handle.prepare(`INSERT INTO catalog_enrichment_tick (${cols.join(',')}) VALUES (${marks.join(',')}) ON CONFLICT(tick_id) DO NOTHING`).bind(...params).run();
+ }catch{/* the outbox never blocks the work */}
  // A NEW CODE VERSION is a repair event (ADR 0219 decision 7): a deploy is not a causal change the Worker can hook, so the first run of a new version makes every deferred repairable item runnable at once, whatever its old retry_at.
  try{
   const lease=(await repairGuard(handle,leaseId,generation,clock()));
@@ -388,7 +412,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  try{
   result=await loop();
  }finally{
-  try{await handle.prepare("UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?").bind(result?.stop==='handover'||result?.stop==='idle'||result?.stop==='parked'?'finished':'stopped',clock(),JSON.stringify({...(result?.counts||counts),stop:result?.stop||'error',budget:{statements:budget.statements,handoverAt:budget.handoverAt}}),tickId).run();}catch{/* best effort */}
+  // ADR 0247: the terminal tick and the first-positive pointer of the open episode are ONE best-effort reporting batch, separate from the effects (a failed batch is an honest partial observation).
+  await reportTick(env,{tickId,attemptGen,state:result?.stop==='handover'||result?.stop==='idle'||result?.stop==='parked'?'finished':'stopped',finishedAt:clock(),counts:result?.counts||counts,stop:result?.stop||'error',budget:{statements:budget.statements,handoverAt:budget.handoverAt}}).catch(()=>false);
   try{await releaseLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
  }
  return result;
