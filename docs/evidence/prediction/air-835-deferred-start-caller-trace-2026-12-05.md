@@ -48,7 +48,9 @@ Read by the Coordinator through the Scheduled Tasks registry (read-only lookup a
 - The returned set is an accessible slice: the completed counter exceeds the finished definitions received.
 - Another MCP client (an ad hoc agent session or a script holding an Access token) is not proven absent. The 7-day Worker log window in section 2 is weak evidence only.
 
-**Still needed to close P14:** the remaining read-only registry export (Drift and any other IPTV or MCP definitions outside the accessible slice) and the owner's confirmation of any known external callers.
+**Owner statement, 6 December 2026 (chat):** the Drift, legacy hourly and retired EPG Tasks are all disabled. This is the owner's word, not a registry readback; it removes them as live callers of a deferred start, and no external MCP client is known to the owner. The unreadable definitions are not re-read.
+
+**Remaining (previously: still needed to close P14):** the remaining read-only registry export (Drift and any other IPTV or MCP definitions outside the accessible slice) and the owner's confirmation of any known external callers.
 
 ## 4. Disposition
 
