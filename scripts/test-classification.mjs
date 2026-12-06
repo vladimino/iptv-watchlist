@@ -347,6 +347,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-reader.mjs": {
+  "suite": "core"
+ },
  "canonical-person-state-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -381,6 +384,12 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-ensure-successor.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-lease-boundary.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-first-cause.mjs": {
   "suite": "core"
  },
  "canonical-producer-attempt-prevention.mjs": {
@@ -471,7 +480,19 @@ export const FILES={
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
+ "migration-0061-refusal-ledger.mjs": {
+  "suite": "core"
+ },
  "event-record-publisher.mjs": {
+  "suite": "core"
+ },
+ "event-authority.mjs": {
+  "suite": "core"
+ },
+ "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -632,6 +653,9 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d0-boundary.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d1-measurement.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {
@@ -1197,6 +1221,9 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-reference-d1.mjs": {
+  "suite": "core"
+ },
  "event-publication-adapters.mjs": {
   "suite": "core"
  },
@@ -1267,6 +1294,15 @@ export const FILES={
   "suite": "core"
  },
  "migration-0060-film-search-index.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-writer.mjs": {
+  "suite": "core"
+ },
+ "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
+ "migration-0064-film-predictions.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {
@@ -1911,6 +1947,10 @@ export const FILES={
  "prediction-p0-harness.mjs": {
   "suite": "core",
   "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
+ },
+ "prediction-model-input.mjs": {
+  "suite": "core",
+  "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
  },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
