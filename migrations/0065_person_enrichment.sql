@@ -1,4 +1,4 @@
--- Schema v64: the inert Person Enrichment scope, state and signals of the Catalog Enrichment producer (ADR 0236 decisions 5 to 7, Accepted; AIR-756, card S5).
+-- Schema v65: the inert Person Enrichment scope, state and signals of the Catalog Enrichment producer (ADR 0236 decisions 5 to 7, Accepted; AIR-756, card S5).
 -- INERT. A deploy does not apply this file. Applying it is card O1b (AIR-761), a separate owner GO. It writes no Person state row, no signal and no scope row: the only rows it
 -- writes are the copies of the existing scope and inbox rows into their rebuilt tables, and the schema_contract version. The `person` scope row is NOT inserted: an absent row is a scope
 -- that is not activated (as the scope table is created empty by 0047), so the gated emitters below write nothing and the producer reads "no Person scope" until a separate owner
@@ -15,15 +15,15 @@
 --  4. Gated emitters. Five triggers write ONLY the coalesced inbox `enrichment_signal` inside the causal statement's transaction, and only when the `person` scope row exists with
 --     `activated = 1`: a Person created (`person_admitted`), a trusted external id added (`person_changed`), a Person redirect, a merge or split ledger row and a record that changes Person (`person_changed`, which raises
 --     the plan epoch when consumed). While the scope is not activated none of them writes a row. The producer's own writes emit no signal.
--- It follows a complete version 63 and refuses anything else before it creates an object or touches a table: the first statement inserts a row that CHECK (id = 1) forbids and so
--- aborts the file. The version becomes 64 and never goes down. If another change takes 64 first, this file is renumbered at merge.
+-- It follows a complete version 64 and refuses anything else before it creates an object or touches a table: the first statement inserts a row that CHECK (id = 1) forbids and so
+-- aborts the file. The version becomes 65 and never goes down. If another change takes 65 first, this file is renumbered at merge.
 -- Identifiers only; every GLOB or LIKE pattern is far below the 50-byte D1 limit (see 0021; tests/migration-pattern-limit.mjs scans this file).
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 63)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 64)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
   'person', 'person_external_id', 'person_alias', 'person_dimension', 'person_redirect', 'person_merge', 'film_search_term',
   'catalog_enrichment_scope', 'catalog_enrichment_member', 'catalog_enrichment_state', 'catalog_enrichment_control', 'enrichment_signal'
@@ -196,6 +196,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 64,
-    note = 'Schema v64: the Person Enrichment scope, state and signals of the Catalog Enrichment producer (dormant). Version 64 follows a complete version 63.'
-WHERE id = 1 AND version = 63;
+SET version = 65,
+    note = 'Schema v65: the Person Enrichment scope, state and signals of the Catalog Enrichment producer (dormant). Version 65 follows a complete version 64.'
+WHERE id = 1 AND version = 64;

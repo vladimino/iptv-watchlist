@@ -486,7 +486,7 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
- "migration-0064-person-enrichment.mjs": {
+ "migration-0065-person-enrichment.mjs": {
   "suite": "core"
  },
  "migration-0058-canonical-person.mjs": {
@@ -1239,6 +1239,9 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-reference-d1.mjs": {
+  "suite": "core"
+ },
  "event-publication-adapters.mjs": {
   "suite": "core"
  },
@@ -1315,6 +1318,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
+ "migration-0064-film-predictions.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {

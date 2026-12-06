@@ -1,10 +1,10 @@
-// AIR-756 (ADR 0236 card S5): migration 0064, the inert Person Enrichment scope, state and signals. Offline scratch sqlite only: nothing here calls Cloudflare, TMDB, Workers AI or production.
+// AIR-756 (ADR 0236 card S5): migration 0065, the inert Person Enrichment scope, state and signals. Offline scratch sqlite only: nothing here calls Cloudflare, TMDB, Workers AI or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const M63=fs.readFileSync('migrations/0064_person_enrichment.sql','utf8');
+const M63=fs.readFileSync('migrations/0065_person_enrichment.sql','utf8');
 const run=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});
 const exec=(file,text)=>{const result=run(file,text);if(result.status!==0)throw new Error(result.stderr);return String(result.stdout);};
 const dump=file=>{const result=sqliteSync([file,'.dump'],{encoding:'utf8',maxBuffer:1<<30});if(result.status!==0)throw new Error(result.stderr);return String(result.stdout);};
@@ -16,8 +16,8 @@ const AT='2026-12-05T10:00:00.000Z';
 const NOW="strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 // ---- refusals leave the database unchanged ----
-const v63=migrated(63);
-assert.equal(version(v63),63);
+const v64=migrated(64);
+assert.equal(version(v64),64);
 const refuse=(file,label)=>{const before=dump(file),result=run(file,M63);assert.notEqual(result.status,0,label+' aborts');assert.equal(dump(file),before,label+' leaves the database unchanged');};
 refuse(copyOf(migrated(61)),'version 61');
 for(const [label,statement] of [
@@ -25,11 +25,11 @@ for(const [label,statement] of [
  ['state table name taken','CREATE TABLE person_enrichment_state (x INTEGER);'],
  ['trigger name taken','CREATE TRIGGER person_enrichment_merge BEFORE INSERT ON film FOR EACH ROW BEGIN SELECT 1; END;'],
  ['scratch name taken','CREATE TABLE enrichment_signal_old (x INTEGER);'],
- ['version 63 already','DROP TRIGGER schema_contract_no_downgrade;UPDATE schema_contract SET version=63 WHERE id=1;'],
-]){const file=copyOf(v63);exec(file,statement);refuse(file,label);}
+ ['version 64 already','DROP TRIGGER schema_contract_no_downgrade;UPDATE schema_contract SET version=64 WHERE id=1;'],
+]){const file=copyOf(v64);exec(file,statement);refuse(file,label);}
 
-// ---- a populated v63 -> v64 step: every row, order and trigger of the rebuilt tables is kept ----
-const seeded=copyOf(v63);
+// ---- a populated v64 -> v65 step: every row, order and trigger of the rebuilt tables is kept ----
+const seeded=copyOf(v64);
 exec(seeded,`
 INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:1',1,'${AT}'),('film:tmdb:2',1,'${AT}');
 INSERT INTO catalog_enrichment_scope (scope,activated,enabled,cutoff_at,bootstrap_state,bootstrap_cursor,revision,updated_at) VALUES
@@ -46,7 +46,7 @@ INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,st
 const rowsOf=(file,table,order)=>sql(file,'SELECT * FROM '+table+' ORDER BY '+order);
 const before={scope:rowsOf(seeded,'catalog_enrichment_scope','scope'),signal:rowsOf(seeded,'enrichment_signal','kind,subject,source,part'),control:rowsOf(seeded,'catalog_enrichment_control','id'),member:rowsOf(seeded,'catalog_enrichment_member','film_id,scope'),state:rowsOf(seeded,'catalog_enrichment_state','film_id,part,source,slot')};
 exec(seeded,M63);
-assert.equal(version(seeded),64);
+assert.equal(version(seeded),65);
 assert.deepEqual(rowsOf(seeded,'catalog_enrichment_scope','scope'),before.scope,'scope rows are copied as they were');
 assert.deepEqual(rowsOf(seeded,'enrichment_signal','kind,subject,source,part'),before.signal,'every inbox row (state, versions, retry, error, digest) is copied as it was');
 assert.deepEqual(rowsOf(seeded,'catalog_enrichment_control','id'),before.control,'the copy does not move the control generation or revision');
@@ -54,7 +54,7 @@ assert.deepEqual(rowsOf(seeded,'catalog_enrichment_member','film_id,scope'),befo
 assert.deepEqual(rowsOf(seeded,'catalog_enrichment_state','film_id,part,source,slot'),before.state,'the copy releases or holds no Film row');
 assert.equal(sql(seeded,'SELECT COUNT(*) n FROM person_enrichment_state')[0].n,0,'the Person state is created empty');
 assert.equal(sql(seeded,"SELECT COUNT(*) n FROM catalog_enrichment_scope WHERE scope='person'")[0].n,0,'no person scope row exists: the scope is not activated');
-assert.notEqual(run(seeded,'UPDATE schema_contract SET version=63 WHERE id=1;').status,0,'no downgrade');
+assert.notEqual(run(seeded,'UPDATE schema_contract SET version=64 WHERE id=1;').status,0,'no downgrade');
 refuse(copyOf(seeded),'second apply');
 
 // ---- the rebuilt CHECKs ----
@@ -149,7 +149,7 @@ const signals=file=>sql(file,"SELECT kind,subject,version,state,cause_ref FROM e
 
 // ---- the chain: the Person schema does not depend on a held migration, and a later migration moves the version, not these objects ----
 const chain=migrated();
-assert.ok(version(chain)>=64);
+assert.ok(version(chain)>=65);
 assert.deepEqual(sql(chain,"SELECT name FROM sqlite_master WHERE name IN ('catalog_enrichment_episode_report','catalog_enrichment_episode_note')"),[],'no held episode object exists');
 assert.deepEqual(sql(chain,"SELECT name FROM pragma_table_info('person_enrichment_state') WHERE name='film_id'"),[],'no film_id is overloaded');
-console.log('migration 0064 person enrichment: ok');
+console.log('migration 0065 person enrichment: ok');
