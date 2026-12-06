@@ -221,15 +221,17 @@ export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
   // the survivor of every claimed Film: follow `film_redirect` hop by hop (bounded, cycle-free) and prove the survivor exists
   const survivors=new Map();
   let frontier=[...new Set([...claims.values()].flatMap(set=>[...set]))];
-  const origin=new Map(frontier.map(id=>[id,id]));
+  const origins=new Map(frontier.map(id=>[id,new Set([id])])); // every claimed Film that reaches a node: converging paths keep all their origins
   for(let hop=0;hop<=REDIRECT_HOPS&&frontier.length;hop++){
    const redirects=new Map((await many(db,"SELECT from_id, to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[JSON.stringify(frontier)])).map(row=>[row.from_id,row.to_film_id]));
    const next=[];
    for(const id of frontier){
     const target=redirects.get(id);
-    if(!target){survivors.set(origin.get(id),id);continue;}
-    if(hop===REDIRECT_HOPS||origin.get(id)===target)continue; // too long or a cycle: unresolved
-    origin.set(target,origin.get(id));next.push(target);
+    const from=origins.get(id);
+    if(!target){for(const o of from)survivors.set(o,id);continue;}
+    if(hop===REDIRECT_HOPS||from.has(target))continue; // too long or a cycle: unresolved
+    if(!origins.has(target)){origins.set(target,new Set());next.push(target);}
+    for(const o of from)origins.get(target).add(o);
    }
    frontier=next;
   }

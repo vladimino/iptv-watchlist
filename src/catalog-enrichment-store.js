@@ -243,12 +243,16 @@ export function ackStatement({signal,guard}){
 }
 // Consumes one signal. `plan` carries what the planner read: {generation, leaseId, now}. -> {consumed:true} or {consumed:false, reason}. The batch is one transaction; a failed batch changes nothing, records the failure
 // with the next retry and never blocks another signal.
-export async function consumeSignal(env,{signal,generation,leaseId,now}){
+export async function consumeSignal(env,{signal,generation,leaseId,now,universal:selected=null}){
  instant(now);
  const scopes=signal.kind==='admitted'?signalScopes(signal):null;
  if(signal.kind==='admitted'&&!scopes.length)return {consumed:false,reason:'no_scope'};
  // AIR-811: the universal flag is read once here for the guard; `present` is consumed only while it is on (the guard repeats it at commit)
- const universal=(await readUniversal(env)).enabled;
+ const capability=await readUniversal(env);
+ // an unknown capability never selects the legacy guard; a mode that differs from the one the pick selected is refused, never silently switched
+ if(capability.schema==='malformed'||capability.schema==='unavailable')return {consumed:false,reason:'universal_'+capability.schema};
+ const universal=capability.enabled;
+ if(selected!==null&&selected!==universal)return {consumed:false,reason:'mode_mismatch'};
  if(signal.kind==='present'&&!universal)return {consumed:false,reason:'universal_off'};
  const seen=await one(db(env),'SELECT acked_version FROM enrichment_signal WHERE kind=? AND subject=? AND source=? AND part=?',[signal.kind,signal.subject,signal.source??'',signal.part??'']);
  if(seen&&Number(seen.acked_version)>=signal.version)return {consumed:false,reason:'already_consumed'};

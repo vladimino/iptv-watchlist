@@ -335,7 +335,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    for(const signal of await runnableSignals(env,{now:clock(),limit:50,universal})){
     // the inbox is budgeted like every other statement: what the budget cannot cover stays pending for the successor (it is durable and re-armed by nothing)
     if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt)break;
-    const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock()});
+    const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock(),universal:capability.enabled===true});
     if(outcome.consumed){consumed++;counts.signals++;}
    }
    if(universal&&counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt){

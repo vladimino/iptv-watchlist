@@ -75,3 +75,15 @@ BEGIN
  VALUES ('present', NEW.id, '', '', 1, 0, 'pending', 'film_insert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 0)
  ON CONFLICT (kind, subject, source, part) DO UPDATE SET version = version + 1, state = 'pending', cause_ref = excluded.cause_ref, armed_at = excluded.armed_at, attempts = 0, last_error = NULL, retry_at = NULL;
 END;
+
+-- ADR 0244 decision 4: `held` is no longer maintained by scope triggers once the universal flag is on. The 0047 trigger is replaced by one that holds a Film's rows
+-- only while the flag is off, so disabling the last enabled scope after the catch-up closed cannot exclude a Film from the universal due indexes. With the flag off (or rolled back)
+-- the legacy behaviour is unchanged.
+DROP TRIGGER catalog_enrichment_scope_disabled;
+CREATE TRIGGER catalog_enrichment_scope_disabled AFTER UPDATE OF enabled ON catalog_enrichment_scope
+WHEN OLD.enabled = 1 AND NEW.enabled = 0 AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id = 1 AND universal_enabled = 1)
+BEGIN
+ UPDATE catalog_enrichment_state SET held = 1
+ WHERE held = 0 AND film_id IN (SELECT film_id FROM catalog_enrichment_member WHERE scope = NEW.scope)
+ AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope = m.scope AND c.enabled = 1 WHERE m.film_id = catalog_enrichment_state.film_id);
+END;
