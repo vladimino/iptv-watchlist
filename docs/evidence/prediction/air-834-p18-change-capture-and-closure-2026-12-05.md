@@ -56,3 +56,7 @@ One full pass over a table of 900 pointer rows (page size 200), from the test ru
 ## Verification
 
 Commands run on the final checkout are in the pull request body (`npm ci`, `npm run test:all`, `npm run build`) with the tested SHA. Documentation impact: this evidence, the reference, the runbook and their indexes. No Mermaid diagram changed, so no rendered diagram QA applies.
+
+## Update 6 Dec 2026 (UTC): independent review, HOLD
+
+The review of PR 1289 withdrew two conclusions of this record: that no marker on an old writer is needed, and that a lower bound for fingerprint occurrences is sufficient. G1-G3 are proven prerequisites. The rework adds the [migration-control contract](../../reference/data/prediction-migration-control-contract.md), the dormant consumer `src/prediction-migration-control.js` and `tests/prediction-migration-control.mjs` (L0, contract fixture, no production), and the task split S1-S6. P18 is **not** Done until S1-S3 are delivered.

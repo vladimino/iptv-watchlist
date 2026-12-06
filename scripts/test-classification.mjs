@@ -1920,6 +1920,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-834 (ADR 0245 P18): the dormant change capture and old-writer closure mechanism on the real old-authority writers. Statement, row and decode counts are measured and asserted as relations; no wall-clock or ceiling."
  },
+ "prediction-migration-control.mjs": {
+  "suite": "core",
+  "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
+ },
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
