@@ -425,6 +425,10 @@ The target keeps the Producer's actual targets (listed Watchlist ids); unresolve
 
 Current: predictions are keyed by a legacy storage key and read through Ratings coverage; model input comes from the EPG programme copy or admission payload. Accepted target (not delivered): one current prediction per `film.id`, model input read from canonical metadata and credits, no Ratings or EPG dependency for a prediction read or write, historical holders reconciled into lineage evidence. This is the accepted target, not a live runtime claim; the [current prediction diagrams](prediction-pipeline.md) describe the current behavior until the delivery cards change it.
 
+### S4: identity-first writers and the causal shadow (AIR-755, dormant)
+
+The fenced writers `mutatePerson`, `mutateFilm` (credits) and `mergeFilms` append the Person shadow (record, trusted key evidence, aliases, credits, native-first claims) to their own batch, derived from the legacy write, with the schema verdict and the authority generation proven in the batch. Legacy stays authority before O3; an absent schema leaves the legacy write unchanged. Details, errors, the statement allowance and the O3 rollback boundary: [canonical Person reference](../reference/domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755). No production activation is part of S4.
+
 ## Person name enrichment (AIR-756, inert)
 
 Person name enrichment is designed to run inside the existing Catalog Enrichment orchestrator: typed Person signals, a partial-index due selection per cohort and guarded outcomes. In this slice only the pure planner, stores and a producer with an injected atomic writer port exist; they are not in the Worker bundle and the drain is not wired. With the `person` scope off the runtime topology is unchanged, so no diagram changes; the contract and its deferred scope are in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).

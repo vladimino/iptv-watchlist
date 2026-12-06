@@ -27,7 +27,7 @@ export function scopePersonIdentity(files=['src/domain/canonical-person.js','src
   if(/^\s*import\s/m.test(source))throw new Error(file+' cannot be bundled: it imports');
   body+=source.replace(/^export\s+/gm,'')+'\n';
  }
- return 'const PersonIdentity=(()=>{\n'+body+'return {projectPersonIdentity,resolvePersonReference,filmsForPerson,personSurfaces,personFold};\n})();\n';
+ return 'const PersonIdentity=(()=>{\n'+body+'return {projectPersonIdentity,resolvePersonReference,filmsForPerson,personSurfaces,personFold,canonicalPersons};\n})();\n';
 }
 
 // AIR-374 P3c: a canonical producer module that imports several already-scoped bindings. EVERY single-line import is removed and `preamble` (destructuring of the scopes already in the Worker) takes its place, so the module sees the same
@@ -87,7 +87,10 @@ export function loadDiscoveryAuthority(run){
  leaf('FilmSearchIndex',scopedImports('src/domain/film-search-index.js','FilmSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'));
  leaf('FilmSearchIndexWriter',scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,planFilmSearchReplace,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {FILM_TITLE_POLICY}=FilmTitlePolicy;'));
  leaf('FilmSearchIndexUnit',scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many}=FilmPersonAuthority;\nconst {filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs}=FilmSearchIndexWriter;\nconst {localizationInputsFromRows,resolveLocalization}=LocalizationResolution;\nconst {ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'));
- run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;'));
+ if(run('typeof PersonIdentity')==='undefined')run(scopePersonIdentity());
+ run(scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one}=FilmPersonAuthority;'));
+ run(scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\nconst canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\nconst {KEYS_PER_CLAIM_CHUNK,OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;'));
+ run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,planCreditAdmissions,plannedHolderOf,readShadowPlan}=PersonShadow;'));
  run(scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'));
  run(scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {isMeasuredScope,settledMeasure}=CanonicalReceiptMeasure;\nconst {canonicalJson,digestOf}=CanonicalDigest;'));
  run(scopedIdentityEvidence());

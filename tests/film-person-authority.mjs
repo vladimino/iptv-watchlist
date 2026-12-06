@@ -251,7 +251,7 @@ const filmInput=(id,expectedRevision,extra={})=>({id,expectedRevision,at:AT,film
  assert.deepEqual(rows(file,'SELECT * FROM film_alias ORDER BY value'),content);assert.equal(revision(file,'film','film:tmdb:603'),5);
  // Bounded work: the number of reads does not grow with the roster.
  const queries=db.calls.queries;
- await mutateFilm(env,filmInput('film:tmdb:603',5));
+ await mutateFilm(env,filmInput('film:tmdb:603',5,{credits:{upsert:[{personId:'person:actor/a1',role:'actor'}]}})); // a credit write reads the Person shadow plan once (AIR-755), so the baseline writes one credit too
  const small=db.calls.queries-queries;
  const many=Array.from({length:30},(_,index)=>({personId:'person:actor/a1',role:'actor'}));
  const q2=db.calls.queries;

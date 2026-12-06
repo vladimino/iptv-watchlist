@@ -20,6 +20,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm,mergeFilms as mergeIndexedFilms,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 // AIR-808 S3.2b: the merge writers keep the derived search index consistent in slice S3.3; until then a merge of an INDEXED Film fails closed on the Film foreign key. These tests are about the metadata merge rules, so every merge starts without index rows.
 const mergeFilms=async(env,input)=>{for(const table of ['film_search_term','film_search_sort'])await env.DB.prepare('DELETE FROM '+table).run();return mergeIndexedFilms(env,input);};
+import {SHADOW_STATEMENT_ALLOWANCE} from '../src/canonical-person-shadow.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from '../src/canonical-film-writers.js';
 import {filmFactsOf} from '../src/canonical-producer-workflow.js';
 import {sha256Hex,valueDigest} from '../src/film-metadata-provenance.js';
@@ -567,7 +568,7 @@ const signals=file=>rows(file,"SELECT kind,subject,part FROM enrichment_signal W
   await declare(w.env,all(1999));await declare(w.env,all(1998),{id:B});
   const probe=batchSize(w.env);
   const done=await mergeFilms(probe.env,{...(await mergeInput(w)),resolve:{metadata:'retired'}});
-  assert.equal(done.merged,true);assert.ok(probe.seen.size<=MUTATION_STATEMENT_CAP,'the merge batch of six differing fields is '+probe.seen.size+' statements (cap '+MUTATION_STATEMENT_CAP+')');
+  assert.equal(done.merged,true);assert.ok(probe.seen.size<=MUTATION_STATEMENT_CAP+SHADOW_STATEMENT_ALLOWANCE,'the merge batch of six differing fields is '+probe.seen.size+' statements (cap '+MUTATION_STATEMENT_CAP+' plus the Person shadow allowance '+SHADOW_STATEMENT_ALLOWANCE+')');
   console.log('measured: merge of six differing fields = '+probe.seen.size+' statements');
  }
  void merged;

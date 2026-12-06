@@ -896,6 +896,10 @@ Nothing here authorizes a mint; the admission decision is exclusively S2's, with
 
 [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) fixes the logical model for a `film.id`-keyed Predictions domain (prediction and fingerprint versions, current pointer, lineage, input basis, reconciliation record, retry or hold) and the retirement of `prediction_queue`. Table names are fixed by its schema card. **No migration is registered, applied or installed by this accepted design;** the Prediction domain schema v7 section above is the live contract.
 
+### Writers of the shadow tables (AIR-755, S4)
+
+`person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record` and `person_key_claim` are written by the standing fenced writers in the same batch as the legacy rows (`src/canonical-person-shadow.js`), and by the S2 membership writers. `tests/canonical-person-writer-inventory.mjs` fails on any unclassified writer of the legacy tables. See the [canonical Person reference](../domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755).
+
 ## Staged: universal Film enrichment objects (AIR-811, not applied)
 
 `migrations/staged/catalog-enrichment-universal.sql` is unnumbered and not part of the active chain; it is **not** an installed schema and no live cutover is implied. It adds the `present` signal kind, `catalog_enrichment_control.universal_enabled`, the one-row `catalog_enrichment_catchup` (CHECK: `closed_at` requires `last_residual = 0` and a trigger witness no later than `pass_started_at`; update and delete triggers) and the trigger `catalog_enrichment_film_present`. See the [domain contract](domain/catalog-enrichment.md#delivered-inert-universal-consumer-priority-and-catch-up-control-air-811-adr-0244-node-d5a) and [migrations/README.md](../../../migrations/README.md).

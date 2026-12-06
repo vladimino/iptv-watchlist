@@ -66,9 +66,9 @@ const DIGEST=/^[0-9a-f]{64}$/;
 // Definite refusals that retrying the same content cannot fix: the receipt is abandoned at once (it needs a person or a repair, and says so).
 // `identity_evidence_present` (ADR 0213): the evidence-only batch rolled back because ANOTHER request recorded the same evidence key; nothing of this receipt landed and a replay
 // could never land it, so the receipt is abandoned with that class, never applied.
-const PERMANENT=new Set(['film_person_invalid','film_person_redirect','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_reference','film_person_bounded','identity_evidence_present']);
+const PERMANENT=new Set(['film_person_invalid','film_person_redirect','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_reference','film_person_bounded','identity_evidence_present','person_key_claim_conflict','person_credit_conflict']);
 // Definite not-applied refusals that a re-read and a replay can fix (the batch rolled back whole).
-const RETRYABLE=new Set(['film_person_fence','film_person_revision_conflict','film_person_precondition','film_person_held','film_person_not_open','localization_owner_moved','localization_owner_unavailable','localization_inputs_moved']);
+const RETRYABLE=new Set(['film_person_fence','film_person_revision_conflict','film_person_precondition','film_person_held','film_person_not_open','localization_owner_moved','localization_owner_unavailable','localization_inputs_moved','canonical_person_schema']);
 
 // ---- pure helpers ----
 
