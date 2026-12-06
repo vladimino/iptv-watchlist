@@ -103,9 +103,9 @@ export async function kick(env,{clock}={}){
 export async function reconcile(env,{clock}={}){
  const now=nowIso(clock);
  const control=await readControl(env);
- if(control.state!=='active')return {reconciled:false,reason:'not_active'};
- // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered
+ // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered, ALSO while the control is paused or not active (an owed event is a past fact, not new work). It starts no producer.
  try{await deliverTicks(env,{nowMs:Date.parse(now)});}catch{/* delivery is retried */}
+ if(control.state!=='active')return {reconciled:false,reason:'not_active'};
  if(!await hasRunnable(env,{now}))return {reconciled:true,created:false,reason:'nothing_runnable'};
  return {reconciled:true,...await kick(env,{clock})};
 }
