@@ -352,6 +352,18 @@ export async function hasRunnableWork(env,{now,reader=undefined}){
  return due.live.length+due.background.length+due.addressed.length>0||due.incomplete;
 }
 
+// The PROVEN idle verdict of ADR 0247 decision 4: 'idle' only when the capability is known, nothing is runnable (the drain's own eligibility) AND nothing is deferred to a future retry (`earliestWake`).
+// 'runnable' | 'held' (a retry, backoff or catch-up pass is due later) | 'unknown' (an unreadable or partial capability, or a failed read) are never idle, so an episode is never sealed over work still owed.
+export async function idleProof(env,{now,reader=undefined}){
+ try{
+  const state=await readUniversal(env);
+  if(state.schema==='malformed'||state.schema==='unavailable')return 'unknown';
+  if(await hasRunnableWork(env,{now,reader}))return 'runnable';
+  if(await earliestWake(env,{now,universal:state.enabled}))return 'held';
+  return 'idle';
+ }catch{return 'unknown';}
+}
+
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
 export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)

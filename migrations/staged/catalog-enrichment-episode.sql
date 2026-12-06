@@ -1,8 +1,8 @@
--- Schema v68: the inert Catalog Enrichment episode (AIR-737 slice (b), ADR 0247 Accepted, M2). It REPLACES the physical shape of the held migration 0061 (migrations/on-hold, history only): no lease baseline and boundary
+-- STAGED, UNNUMBERED, NOT IN THE ACTIVE CHAIN (global D1 schema delivery policy from 0068). Schema carrier of the inert Catalog Enrichment episode (AIR-737 slice (b), ADR 0247 Accepted, M2). It REPLACES the physical shape of the held migration 0061 (migrations/on-hold, history only): no lease baseline and boundary
 -- columns, no note table, no immutable report table, no stored cutoff, no `emission`. One nullable generation counter, one nullable observation column and one small episode row.
 -- INERT: this file is in the repository and is NOT applied to any database by a deploy. Applying it to production D1 is a separate owner GO. It follows a complete version 67 and refuses anything else before it creates an
--- object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 68 and never goes down. The number is the next free one on main at the time of
--- writing; an open file that also uses 0068 is renumbered by whichever lands second.
+-- object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 68 and never goes down. This file reserves no number: it enters the numbered chain only through the cross-stream schema delivery Controller, after every earlier
+-- migration is reconciled and the exact apply is owner-approved; the guard below (predecessor 67, version 68) is then re-pinned to the then-actual predecessor.
 --
 --  1. projection_run.attempt_gen (nullable INTEGER >= 1): the one operational generation of ADR 0247 decision 1 and the `measure_gen` of ADR 0244 decision 20. Only the `catalog_enrichment` lease row ever holds a value.
 --  2. catalog_enrichment_tick.attempt_gen (nullable INTEGER >= 1) with the unique partial index catalog_enrichment_tick_gen: the tick row is the best-effort observation of its generation (ADR 0247 decision 2).

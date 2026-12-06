@@ -18,7 +18,7 @@ const active=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(na
 assert.deepEqual(active.map(name=>Number(name.slice(0,4))),active.map((_,i)=>i+1),'the active chain is contiguous from 0001 with one file per number');
 assert.equal(active[56],'0057_event_publication.sql','the active chain reaches 0057; a later legitimate migration (Person S1 takes 0058) may extend it');
 assert.ok(active.length>=57);
-assert.ok(!active.some(name=>/^0061_catalog_enrichment_episode/.test(name)),'the HELD episode migration (0061) is on hold; the ADR 0247 episode migration is a separate, active file, not in the active chain');
+assert.ok(!active.some(name=>/catalog_enrichment_episode/.test(name)),'the episode migration is on hold, not in the active chain');
 
 // 0057 is byte-identical to the file applied and pinned by the window manifest
 const pin57=Op.V56_MANIFEST.find(item=>item.version===57);

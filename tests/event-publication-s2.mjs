@@ -109,7 +109,7 @@ const delivery=(env,ms)=>S.deliverTicks(env,{nowMs:Date.parse(T)+ms});
  let tick=tickState(file);
  assert.equal(tick.pub_mode,2,'the mode is frozen on the row when the tick starts');
  assert.equal(tick.delivered_at,null,'a failed put is not acknowledged');
- assert.equal(pubObject('ce-00000001-0-g1'),undefined);assert.equal(pubRow(file,'ce-00000001-0-g1'),undefined,'no index row without the payload');
+ assert.equal(pubObject('ce-00000001-0'),undefined);assert.equal(pubRow(file,'ce-00000001-0'),undefined,'no index row without the payload');
  // The flag is turned off before the retry: the frozen row still delivers as pub 2.
  env.EVENTS_PUBLICATION='off';
  // D1 insert failure after the payload is stored: the row stays owed, the payload is kept.
@@ -118,24 +118,24 @@ const delivery=(env,ms)=>S.deliverTicks(env,{nowMs:Date.parse(T)+ms});
  assert.deepEqual([stats.delivered,stats.failed],[0,1]);
  tick=tickState(file);
  assert.equal(tick.delivered_at,null,'an insert failure leaves the tick owed');
- assert.equal(pubObject('ce-00000001-0-g1').pub,2);assert.equal(pubRow(file,'ce-00000001-0-g1'),undefined);
- assert.equal(legacyObject('ce-00000001-0-g1'),false,'no legacy twin is written for a frozen row');
+ assert.equal(pubObject('ce-00000001-0').pub,2);assert.equal(pubRow(file,'ce-00000001-0'),undefined);
+ assert.equal(legacyObject('ce-00000001-0'),false,'no legacy twin is written for a frozen row');
  // The insert now succeeds: the stored payload is read, one row is written and the tick is acknowledged.
  stats=await delivery(env,6*HOUR);
  assert.equal(stats.delivered,1);
- const first=pubRow(file,'ce-00000001-0-g1');
- assert.equal(first.type,'catalog_enrichment');assert.equal(first.payload_key,'events/pub/ce-00000001-0-g1.json');
+ const first=pubRow(file,'ce-00000001-0');
+ assert.equal(first.type,'catalog_enrichment');assert.equal(first.payload_key,'events/pub/ce-00000001-0.json');
  assert.equal(tickState(file).delivered_at!==null,true);
- assert.equal(first.occurred_at,pubObject('ce-00000001-0-g1').at,'the occurrence is the stored event time');
+ assert.equal(first.occurred_at,pubObject('ce-00000001-0').at,'the occurrence is the stored event time');
  // Replay of a delivered tick writes nothing and keeps the seq.
  assert.equal((await delivery(env,9*HOUR)).taken,0);
- assert.equal(pubRow(file,'ce-00000001-0-g1').seq,first.seq);
+ assert.equal(pubRow(file,'ce-00000001-0').seq,first.seq);
 }
 {
  // Lost reply: the put stores the object and then throws. The tick stays owed with the object kept and no index row.
  lostReplies=1;
  const {file,env}=await tickWorld('on');
- assert.ok(pubObject('ce-00000001-0-g1'),'the payload landed although the reply was lost');
+ assert.ok(pubObject('ce-00000001-0'),'the payload landed although the reply was lost');
  assert.equal(tickState(file).delivered_at,null,'a lost reply is not an acknowledgement');
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0,'no index row before the retry reads the object');
  const stats=await delivery(env,3*HOUR);
@@ -149,7 +149,7 @@ for(const fault of ['lost_insert_reply','readback_failure','ack_failure']){
  if(fault==='readback_failure')failReadbacks=1;
  if(fault==='ack_failure')failAcks=1;
  const {file,env}=await tickWorld('on');
- const committed=rowFull(file,'ce-00000001-0-g1');
+ const committed=rowFull(file,'ce-00000001-0');
  assert.ok(committed,fault+': the index row is committed');
  assert.equal(tickState(file).delivered_at,null,fault+': the durable marker stays owed');
  assert.equal(tickState(file).pub_mode,2);
@@ -157,7 +157,7 @@ for(const fault of ['lost_insert_reply','readback_failure','ack_failure']){
  const stats=await delivery(env,3*HOUR);
  assert.equal(stats.delivered,1,fault);
  assert.notEqual(tickState(file).delivered_at,null);
- assert.deepEqual(rowFull(file,'ce-00000001-0-g1'),committed,fault+': seq, occurred_at and published_at are the original ones');
+ assert.deepEqual(rowFull(file,'ce-00000001-0'),committed,fault+': seq, occurred_at and published_at are the original ones');
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
 }
 {
@@ -167,11 +167,11 @@ for(const fault of ['lost_insert_reply','readback_failure','ack_failure']){
  failPuts=0;
  assert.equal(tickState(file).pub_mode,null);
  assert.equal(tickState(file).delivered_at,null,'a failed legacy delivery stays owed');
- assert.equal(legacyObject('ce-00000001-0-g1'),false);
+ assert.equal(legacyObject('ce-00000001-0'),false);
  env.EVENTS_PUBLICATION='on';
  assert.equal((await delivery(env,3*HOUR)).delivered,1);
  assert.equal(tickState(file).pub_mode,null,'turning the flag on never re-modes a legacy row');
- assert.equal(legacyObject('ce-00000001-0-g1'),true);assert.equal(pubObject('ce-00000001-0-g1'),undefined);
+ assert.equal(legacyObject('ce-00000001-0'),true);assert.equal(pubObject('ce-00000001-0'),undefined);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 console.log('tick ok');

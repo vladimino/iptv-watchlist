@@ -2,8 +2,8 @@
 // the REAL acquireLease / reportTick / seal / delivery / reconcile. INERT: nothing here activates admission in production; `openAdmission` is called by the test only.
 import assert from 'node:assert/strict';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {migratedEpisode,migratedEpisodeD1} from './catalog-enrichment-episode-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {migratedD1} from './event-authority-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as E from '../src/catalog-enrichment-episode-d1.js';
@@ -32,7 +32,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- acquire: the generation comes from the acquiring statement's own RETURNING row ----
 {
- const file=migrated();const env=run(file);
+ const file=migratedEpisode();const env=run(file);
  const a=await S.acquireLease(env,{leaseId:'lease-aaaaaaaa',now:iso(T0)});
  assert.deepEqual([a.acquired,a.attemptGen],[true,1],'first acquire = generation 1');
  const held=await S.acquireLease(env,{leaseId:'lease-bbbbbbbb',now:iso(T0+1000)});
@@ -46,7 +46,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 }
 // ---- a lost acquire reply: the lease is ours, the generation is missing, never guessed ----
 {
- const file=migrated();const real=d1Standin(file);let armed=true;
+ const file=migratedEpisode();const real=d1Standin(file);let armed=true;
  const lossy=new Proxy(real,{get(target,key){
   if(key==='prepare')return sqlText=>{const statement=target.prepare(sqlText);if(!/RETURNING attempt_gen/.test(sqlText))return statement;return {bind:(...params)=>{const bound=statement.bind(...params);return {...bound,first:async()=>{const row=await bound.first();if(armed){armed=false;throw new Error('reply lost');}return row;}};}};};
   const value=target[key];return typeof value==='function'?value.bind(target):value;}});
@@ -68,7 +68,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- reportTick: coverage fixed at the terminal write, pointers only from a persisted tick ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  setRun(file,2);
  await E.openAdmission(env,{now:NOW});               // lower_gen = 3
  sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,attempt_gen) VALUES ('r-g3','${iso(T0)}','started','{}',3)`);
@@ -91,7 +91,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- seal: frozen result in the producer's real counter shape, next open row, final delivered ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  setRun(file,3);
  assert.deepEqual(await E.sealEpisode(env,{now:NOW}),{sealed:false,reason:'no_open'});
  assert.deepEqual(await E.openAdmission(env,{now:NOW}),{opened:true,lowerGen:4},'the first row starts at attempt_gen+1');
@@ -124,7 +124,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- transitions are delivered at the tick boundary, BEFORE any seal (a multi-step episode) ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  setRun(file,1);await E.openAdmission(env,{now:NOW});    // lower_gen 2
  sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,attempt_gen) VALUES ('s-g2','${iso(T0)}','started','{}',2)`);
  await E.reportTick(env,{tickId:'s-g2',attemptGen:2,state:'stopped',finishedAt:iso(T0+60000),counts:{units:1,steps:1,errors:2,failedStatements:1,bySource:SOURCE},stop:'error',budget:{}});
@@ -137,7 +137,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- a taken generation with no persisted observation is UNKNOWN, not empty ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  await E.openAdmission(env,{now:NOW});setRun(file,3);     // generations 1..3 taken, no tick stored at all
  assert.deepEqual(await E.sealEpisode(env,{now:NOW}),{sealed:true,lowerGen:1,closedThrough:3},'missing observations still close the episode');
  const row=episodes(file)[0];
@@ -147,7 +147,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.deepEqual(final.counts,{units:null,filmSteps:null,errors:null,failedStatements:null},'an unknown final is published');
 }
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  await E.openAdmission(env,{now:NOW});
  tick(file,1);tick(file,3,{counts:{errors:2}});setRun(file,3);   // generation 2 has no tick
  await E.sealEpisode(env,{now:NOW});
@@ -156,7 +156,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(row.first_error_gen,3,'a stored positive is still the first error');
 }
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  await E.openAdmission(env,{now:NOW});
  tick(file,1,{stop:'error',state:'stopped',counts:{units:5}});setRun(file,1);
  await E.sealEpisode(env,{now:NOW});
@@ -164,7 +164,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 }
 // ---- a proven zero-work interval publishes nothing and keeps its history ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  await E.openAdmission(env,{now:NOW});
  tick(file,1,{counts:{units:0,steps:0}});tick(file,2,{counts:{units:0,steps:0}});setRun(file,2);
  assert.equal((await E.sealEpisode(env,{now:NOW})).sealed,true);
@@ -178,7 +178,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- stop: an unused open row is removed at a confirmed stop; an observed one is sealed without a successor ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  setRun(file,2);await E.openAdmission(env,{now:NOW});     // lower_gen 3, no generation taken since
  control(file,'active');
  assert.deepEqual(await E.stopAdmission(env,{now:NOW}),{stopped:false,sealed:false},'an active control refuses to remove the row');
@@ -188,7 +188,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(episodes(file).length,0,'the truly unused open row is removed');
 }
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  await E.openAdmission(env,{now:NOW});
  tick(file,1);setRun(file,1);control(file,'active');
  assert.deepEqual(await E.stopAdmission(env,{now:NOW}),{stopped:false,reason:'moved'},'an active control: the seal refuses');
@@ -199,14 +199,14 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.deepEqual(await E.openAdmission(env,{now:NOW}),{opened:true,lowerGen:5},'restart opens at the current attempt_gen+1');
 }
 {
- const file=migrated();setRun(file,1);
+ const file=migratedEpisode();setRun(file,1);
  assert.deepEqual(await E.openAdmission(run(file),{now:NOW}),{opened:false,reason:'authority_not_d1'});
  assert.equal(episodes(file).length,0);
 }
 
 // ---- owed ticks: covered ticks leave the pending index for good; uncovered and legacy ticks still owe ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  sql(file,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('legacy-null','2026-12-06T09:00:00.000Z','2026-12-06T09:00:01.000Z','finished','{}')");
  setRun(file,1);await E.openAdmission(env,{now:NOW});    // lower_gen 2
  // a growing covered history: every one of these is terminal, undelivered and covered
@@ -226,7 +226,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 }
 // ---- a partial or unreadable coverage schema is never read as the legacy one ----
 {
- const file=migratedD1();
+ const file=migratedEpisodeD1();
  sql(file,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen,covered) VALUES ('c-g1','2026-12-06T09:00:00.000Z','2026-12-06T09:00:02.000Z','finished','{}',1,1)");
  control(file,'active');
  const real=d1Standin(file);
@@ -242,7 +242,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- publication: a lost reply is settled by the delivered marker; failure backs off per row ----
 {
- const file=migratedD1();const real=d1Standin(file);
+ const file=migratedEpisodeD1();const real=d1Standin(file);
  await E.openAdmission({DB:real},{now:NOW});
  tick(file,1,{counts:{errors:1}});setRun(file,1);
  await E.sealEpisode({DB:real},{now:NOW});
@@ -254,7 +254,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(episodes(file)[0].attempts,0);
 }
 {
- const file=migratedD1();const real=d1Standin(file);
+ const file=migratedEpisodeD1();const real=d1Standin(file);
  await E.openAdmission({DB:real},{now:NOW});
  tick(file,1);tick(file,2,{counts:{units:1}});setRun(file,2);
  await E.sealEpisode({DB:real},{now:NOW});
@@ -268,7 +268,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 }
 // an unreadable first tick is never replaced by the current time
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  await E.openAdmission(env,{now:NOW});
  sql(file,`UPDATE catalog_enrichment_episode SET first_error_gen=1 WHERE lower_gen=1`);
  // no tick of generation 1 exists
@@ -279,7 +279,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 
 // ---- reconcile: seal only at a CONFIRMED stopped control or a retired (idle) instance; never while parked or live ----
 {
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  control(file,'paused');
  await E.openAdmission(env,{now:NOW});
  tick(file,1,{counts:{failedStatements:1}});setRun(file,1);
@@ -293,7 +293,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 }
 {
  // an ACTIVE control with nothing runnable: a PARKED instance (waiting on a retry) never seals; a retired one does
- const file=migratedD1();const env=run(file);
+ const file=migratedEpisodeD1();const env=run(file);
  control(file,'active');
  await E.openAdmission(env,{now:NOW});
  tick(file,1);setRun(file,1);
@@ -306,5 +306,21 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  record(file,'retired');
  await W.reconcile(env,{clock:()=>iso(T0+6*HOUR)});
  assert.equal(episodes(file)[0].closed_through,1,'a retired (idle) instance: sealed');
+}
+
+// ---- ONE capability contract; the report refuses on an invalid capability and never leaves a covered-generation tick terminal with covered NULL ----
+{
+ assert.equal(S.EPISODE_CAPABILITY_PROBE,E.EPISODE_PROBE,'store, report, delivery and Monitor use one probe');
+ const file=migratedEpisodeD1();const real=d1Standin(file);let failProbe=false;
+ const env={DB:{prepare:text=>{if(failProbe&&/pragma_table_info/.test(String(text)))throw new Error('probe down');return real.prepare(text);},batch:real.batch.bind(real)}};
+ await E.openAdmission({DB:real},{now:NOW});
+ sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,attempt_gen) VALUES ('p-g1','${iso(T0)}','started','{}',1)`);
+ failProbe=true;
+ assert.equal(await E.reportTick(env,{tickId:'p-g1',attemptGen:1,state:'finished',finishedAt:iso(T0+1000),counts:{units:1,steps:1,errors:0,failedStatements:0,bySource:SOURCE},stop:'idle',budget:{}}),false,'an invalid capability refuses the terminal report');
+ failProbe=false;
+ assert.deepEqual(sql(file,"SELECT state,finished_at,covered FROM catalog_enrichment_tick WHERE tick_id='p-g1'"),[{state:'started',finished_at:null,covered:null}],'an honest partial observation: no terminal write');
+ const stats=await S.deliverTicks({DB:real},{nowMs:T0+HOUR});
+ assert.equal(stats.delivered,0,'after recovery the unreported tick is never published per tick');
+ assert.equal(events(file).length,0);
 }
 console.log('catalog-enrichment-episode-d1: ok');

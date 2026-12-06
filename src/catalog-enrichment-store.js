@@ -603,11 +603,13 @@ const DUE_MS="(CAST(strftime('%s',finished_at) AS INTEGER)*1000+CAST(substr(fini
 // pending index at once and the owed read stays bounded however long the covered history grows. A tick without a generation is never covered.
 export const owedWhere=coverage=>"state IN ('finished','stopped') AND delivered_at IS NULL"+(coverage==='active'?" AND covered IS NULL":"");
 // -> 'active' (the tick has attempt_gen and covered), 'absent' (neither), 'invalid' (one of them, or the probe failed: an unreadable or partial schema is never read as the legacy one).
+// ONE capability contract with the episode writer (`EPISODE_PROBE` in src/catalog-enrichment-episode-d1.js, pinned equal by tests): all four objects, the generation on projection_run and on the tick, `covered` and the episode table.
+export const EPISODE_CAPABILITY_PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='covered') AS covered,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
 export async function tickCoverageSchema(handle){
  try{
-  const row=await one(handle,"SELECT (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS g,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='covered') AS c",[]);
-  const g=Number(row?.g)>0,c=Number(row?.c)>0;
-  return g&&c?'active':!g&&!c?'absent':'invalid';
+  const row=await one(handle,EPISODE_CAPABILITY_PROBE,[]);
+  const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.covered)>0,Number(row?.episode)>0];
+  return parts.every(Boolean)?'active':parts.some(Boolean)?'invalid':'absent';
  }catch{return 'invalid';}
 }
 export const dueQuery=(columns,coverage='absent')=>"SELECT "+columns+" FROM catalog_enrichment_tick WHERE "+owedWhere(coverage)+" AND finished_at IS NOT NULL AND "+DUE_MS+"<=? ORDER BY "+DUE_MS+",tick_id LIMIT ?";

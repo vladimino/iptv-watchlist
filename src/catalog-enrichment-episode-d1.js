@@ -1,4 +1,4 @@
-// AIR-737 slice (b), ADR 0247 (Accepted): the Catalog Enrichment EPISODE as a small domain entity on D1. INERT: nothing here runs until migration 0068 is applied AND an owner-gated activation inserts the first open episode row
+// AIR-737 slice (b), ADR 0247 (Accepted): the Catalog Enrichment EPISODE as a small domain entity on D1. INERT: nothing here runs until the staged episode schema is applied AND an owner-gated activation inserts the first open episode row
 // (`openAdmission`, called by no code path in this change). Without the schema every function reports `absent` and writes nothing; per-tick delivery of slice (a) stays the only reporting path.
 //   - reportTick: the terminal tick update and the first-positive pointer in ONE best-effort reporting batch, separate from the effects. A failed batch is an honest partial observation, never recovered from memory.
 //   - sealEpisode: ONE guarded batch. It refuses unless `projection_run.attempt_gen` is the generation it read and no lease is live, freezes the result from the ticks of [lower_gen, closed_through] (unknown stays NULL),
@@ -14,12 +14,12 @@ export const EPISODE_RETRY_MS=3600000;
 const PROJECTION='catalog_enrichment';
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const whole=value=>Number.isInteger(value)&&value>=0?value:null;
-const PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='covered') AS covered,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
+export const EPISODE_PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='covered') AS covered,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
 
-// -> 'active' (the schema of 0068 is complete), 'absent' (none of it), 'invalid' (a part is missing: fail closed, write nothing). The probe pins the objects, not a version number.
+// -> 'active' (the staged episode schema is complete), 'absent' (none of it), 'invalid' (a part is missing: fail closed, write nothing). The probe pins the objects, not a version number.
 export async function episodeSchema(handle){
  try{
-  const row=await one(handle,PROBE,[]);
+  const row=await one(handle,EPISODE_PROBE,[]);
   const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.covered)>0,Number(row?.episode)>0];
   if(parts.every(Boolean))return 'active';
   return parts.some(Boolean)?'invalid':'absent';
@@ -37,6 +37,10 @@ export async function admissionOpen(env){
 }
 const openRow=handle=>one(handle,'SELECT lower_gen,first_warning_gen,first_error_gen FROM catalog_enrichment_episode WHERE closed_through IS NULL',[]);
 const runRow=handle=>one(handle,'SELECT attempt_gen,lease_id,lease_until FROM projection_run WHERE projection=?',[PROJECTION]);
+// The current operational generation (NULL schema or row: null). A caller reads it BEFORE its idle recheck and passes it to the seal, which never rereads a newer one.
+export async function readAttemptGen(env){
+ try{const n=Number((await runRow(database(env)))?.attempt_gen);return Number.isInteger(n)&&n>=1?n:null;}catch{return null;}
+}
 const leaseLive=(run,now)=>!!run?.lease_id&&!!run?.lease_until&&run.lease_until>now;
 const stopOf=json=>{try{const c=JSON.parse(json);return c&&typeof c==='object'?c:null;}catch{return null;}};
 
@@ -49,6 +53,8 @@ export async function reportTick(env,{tickId,attemptGen,state,finishedAt,counts,
  const body=JSON.stringify({...counts,stop,budget});
  const gen=Number.isInteger(attemptGen)&&attemptGen>=1?attemptGen:null;
  const schema=gen?await episodeSchema(handle):'absent';
+ // an unreadable or partial capability is an honest partial observation: no terminal write, so a covered-generation tick can never be left terminal with covered NULL and later delivered per tick
+ if(schema==='invalid')return false;
  const statements=[schema==='active'
   ?handle.prepare('UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=?,covered=CASE WHEN EXISTS (SELECT 1 FROM catalog_enrichment_episode e WHERE e.lower_gen<=? AND (e.closed_through IS NULL OR ?<=e.closed_through)) THEN 1 END WHERE tick_id=?').bind(state,finishedAt,body,gen,gen,tickId)
   :handle.prepare('UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?').bind(state,finishedAt,body,tickId)];
@@ -110,7 +116,7 @@ export function freeze(ticks,lower,upper){
 // delivered together with AIR-769, and a receipt count is not measured provenance.
 // -> {sealed:true,lowerGen,closedThrough} | {sealed:false,reason}. Reasons: absent | no_open | not_ready (no generation taken inside the interval) | lease_live | moved (a guard failed or the readback differs) | unavailable.
 const STOPPED_GUARD="NOT EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active')";
-export async function sealEpisode(env,{now,reason='quiescence',stopping=false,requireStopped=false}={}){
+export async function sealEpisode(env,{now,reason='quiescence',stopping=false,requireStopped=false,observedGen=undefined}={}){
  if(typeof now!=='string'||!ISO.test(now))return {sealed:false,reason:'unavailable'};
  const handle=database(env);
  let schema;
@@ -121,7 +127,10 @@ export async function sealEpisode(env,{now,reason='quiescence',stopping=false,re
   const open=await openRow(handle);
   if(!open)return {sealed:false,reason:'no_open'};
   const run=await runRow(handle);
-  const gen=Number(run?.attempt_gen);
+  const current=Number(run?.attempt_gen);
+  // with `observedGen` the verdict was taken at THAT generation: a successor that took and released a lease since is never folded into it (the batch guard also asserts it)
+  if(observedGen!==undefined&&current!==observedGen)return {sealed:false,reason:'moved'};
+  const gen=observedGen!==undefined?observedGen:current;
   if(!Number.isInteger(gen)||gen<open.lower_gen)return {sealed:false,reason:'not_ready'};
   if(leaseLive(run,now))return {sealed:false,reason:'lease_live'};
   const ticks=await many(handle,'SELECT attempt_gen,state,counts_json FROM catalog_enrichment_tick WHERE attempt_gen BETWEEN ? AND ?',[open.lower_gen,gen]);
@@ -146,9 +155,8 @@ export async function openAdmission(env,{now}){
  let route;
  try{route=eventRoute(await readEventAuthority(env));}catch{return {opened:false,reason:'authority_unavailable'};}
  if(route!=='d1')return {opened:false,reason:'authority_not_d1'};
- const run=await runRow(handle);
- const next=(Number.isInteger(Number(run?.attempt_gen))?Number(run.attempt_gen):0)+1;
- try{await handle.prepare('INSERT INTO catalog_enrichment_episode (lower_gen) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM catalog_enrichment_episode WHERE closed_through IS NULL)').bind(next).run();}catch{return {opened:false,reason:'unavailable'};}
+ // ONE statement: lower_gen = attempt_gen+1 is computed inside the insert, so a lease taken between a read and the write can never leave the row below the generation
+ try{await handle.prepare('INSERT INTO catalog_enrichment_episode (lower_gen) SELECT COALESCE((SELECT attempt_gen FROM projection_run WHERE projection=?),0)+1 WHERE NOT EXISTS (SELECT 1 FROM catalog_enrichment_episode WHERE closed_through IS NULL)').bind(PROJECTION).run();}catch{return {opened:false,reason:'unavailable'};}
  const open=await openRow(handle);
  return open?{opened:true,lowerGen:open.lower_gen}:{opened:false,reason:'unavailable'};
 }
@@ -189,7 +197,7 @@ export function finalEventInput(row){
   details:{report:'final',episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through},counts:{units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements},
    stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:null},refs:[],sources:[]};
 }
-// The owed predicate, the same text as the partial index of migration 0068: a proven zero-work interval owes no final (its row stays as history).
+// The owed predicate, the same text as the partial index of the staged episode schema: a proven zero-work interval owes no final (its row stays as history).
 const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0)))";
 export const OWED_EPISODES_QUERY=`SELECT lower_gen,closed_through,closed_at,close_reason,units,film_steps,errors,failed_statements,by_source_json,provenance_json,first_warning_gen,first_error_gen,warning_delivered_at,error_delivered_at,final_delivered_at,attempts,next_attempt_at FROM catalog_enrichment_episode WHERE ${OWED_WHERE} AND next_attempt_at<=? ORDER BY next_attempt_at,lower_gen LIMIT ?`;
 const readTick=(handle,gen)=>one(handle,'SELECT attempt_gen,finished_at,counts_json FROM catalog_enrichment_tick WHERE attempt_gen=?',[gen]);

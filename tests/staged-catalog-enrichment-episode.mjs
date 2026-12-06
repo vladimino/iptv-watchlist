@@ -1,4 +1,4 @@
-// AIR-737 slice (b) / ADR 0247: migration 0068, the inert Catalog Enrichment episode. Offline scratch sqlite only: refusals, an additive and inert apply (no row written), the closed constraints of the episode row,
+// AIR-737 slice (b) / ADR 0247: the staged (unnumbered) episode schema, the inert Catalog Enrichment episode. Offline scratch sqlite only: refusals, an additive and inert apply (no row written), the closed constraints of the episode row,
 // the open-once index, the sealed and keep triggers, the unique generation of a tick, and the owed index reached by the owed query (SEARCH, no scan).
 import {OWED_EPISODES_QUERY} from '../src/catalog-enrichment-episode-d1.js';
 import assert from 'node:assert/strict';
@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const M68 = fs.readFileSync('migrations/0068_catalog_enrichment_episode.sql', 'utf8');
+const M68 = fs.readFileSync('migrations/staged/catalog-enrichment-episode.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const fails = (file, text, label, pattern) => { const r = run(file, text); assert.notEqual(r.status, 0, label); if (pattern) assert.match(String(r.stderr), pattern, label); };
@@ -122,4 +122,4 @@ const open = (file, lower) => exec(file, `INSERT INTO catalog_enrichment_episode
  exec(file, "INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen,covered) VALUES ('c1','2026-12-06T10:00:00.000Z','2026-12-06T10:00:01.000Z','finished','{}',1,1);");
  assert.throws(() => exec(file, "INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,covered) VALUES ('c2','2026-12-06T10:00:00.000Z','finished','{}',0);"), /CHECK|constraint/i, 'covered is 1 or NULL');
 }
-console.log('migration 0068 catalog enrichment episode: refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH');
+console.log('staged catalog enrichment episode schema: refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH');

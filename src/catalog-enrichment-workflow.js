@@ -8,9 +8,9 @@
 //     and a send that throws (the instance is not running) is read as "no live owner" and creates one. A lost kick is recovered by the reconcile.
 //   - A `waitForEvent` that times out THROWS and would fail the instance, so it is wrapped and the timeout is the due-time wake.
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
-import {drain,hasRunnableWork,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
+import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,deliverTicks} from './catalog-enrichment-store.js';
-import {deliverEpisodes,sealEpisode} from './catalog-enrichment-episode-d1.js';
+import {deliverEpisodes,sealEpisode,readAttemptGen} from './catalog-enrichment-episode-d1.js';
 
 // Delivery is separate from sealing (ADR 0247 D4): owed per-tick and owed episode Events (warning and error transitions at every terminal tick boundary, finals once sealed) reach the Events Log best effort; none of it blocks a run.
 async function deliverOwed(env,nowMs){
@@ -19,11 +19,20 @@ async function deliverOwed(env,nowMs){
 }
 // A seal is attempted only at an actual idle recheck or a confirmed stopped control. It carries its own guards (observed generation, no live lease, and for a stopped control the control itself); inert without the schema.
 // A seal that closed an episode makes its final owed at once, so it is delivered in the same breath; a refused seal delivers nothing more.
-async function sealAt(env,{now,requireStopped}){
+async function sealAt(env,{now,requireStopped,observedGen}){
  try{
-  const out=await sealEpisode(env,{now,reason:'quiescence',requireStopped});
+  // a confirmed paused or inactive control closes as `stopped` (the successor is kept: this is an ordinary pause, distinct from stopAdmission); an idle verdict closes as `quiescence`
+  const out=await sealEpisode(env,{now,reason:requireStopped?'stopped':'quiescence',requireStopped,observedGen});
   if(out?.sealed)await deliverOwed(env,Date.parse(now));
  }catch{/* retried by the next idle recheck or reconcile */}
+}
+// The idle verdict: the generation is read FIRST, then the proven-idle check, and the seal is bound to that generation, so a successor that takes and releases a lease in between is never folded in.
+async function sealAtProvenIdle(env,{now,requireRetired}){
+ const observedGen=await readAttemptGen(env);
+ if(observedGen===null)return;
+ if(await idleProof(env,{now})!=='idle')return;
+ if(requireRetired){const {record}=await readRunRecord(env);if(!(record.phase==='retired'&&!record.successor))return;}
+ await sealAt(env,{now,requireStopped:false,observedGen});
 }
 
 export const RUN_PROJECTION='catalog_enrichment_run';
@@ -124,8 +133,8 @@ export async function reconcile(env,{clock}={}){
  if(control.state!=='active'){await sealAt(env,{now,requireStopped:true});}
  if(control.state!=='active')return {reconciled:false,reason:'not_active'};
  if(!await hasRunnable(env,{now})){
-  // nothing runnable: seal only when the run record shows a retired (idle) instance, never a parked one waiting on a retry and never an instance that is still running
-  try{const {record}=await readRunRecord(env);if(record.phase==='retired'&&!record.successor){await sealAt(env,{now,requireStopped:false});}}catch{/* retried by the next reconcile */}
+  // nothing runnable: seal only on a PROVEN idle verdict (capability known, nothing runnable, nothing deferred to a future retry) AND a retired instance; never a parked, running, held or unknown state
+  try{await sealAtProvenIdle(env,{now,requireRetired:true});}catch{/* retried by the next reconcile */}
   return {reconciled:true,created:false,reason:'nothing_runnable'};
  }
  return {reconciled:true,...await kick(env,{clock})};
@@ -202,10 +211,11 @@ export async function run(rawEnv,payload,step,deps={}){
   }
   if(result.stop==='idle'){
    await settle(env,id,'retired');
-   // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check
+   // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check. The generation is captured BEFORE the re-check and bound to the seal.
+   const observedGen=await readAttemptGen(env);
    if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
-   // the actual idle verdict: intent durable, runnable re-check empty (a hold, park or backoff never reaches here). Only now is the episode sealed, at the generation the seal itself reads.
-   await sealAt(env,{now:nowIso(clock),requireStopped:false});
+   // the actual idle verdict: intent durable, runnable re-check empty, and a PROVEN idle (nothing deferred, capability known); otherwise nothing is sealed
+   if(observedGen!==null&&await idleProof(env,{now:nowIso(clock)})==='idle')await sealAt(env,{now:nowIso(clock),requireStopped:false,observedGen});
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated

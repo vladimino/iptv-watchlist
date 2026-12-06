@@ -11,6 +11,9 @@ import * as W from '../src/catalog-enrichment-workflow.js';
 import * as S from '../src/catalog-enrichment-store.js';
 import {BUDGET,registerOccurrenceReader} from '../src/catalog-enrichment-drain.js';
 import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
+import * as E from '../src/catalog-enrichment-episode-d1.js';
+import {EPISODE_SQL} from './catalog-enrichment-episode-lib.mjs';
+import {SWITCH_SQL} from './event-authority-lib.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-wf-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -260,4 +263,65 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  assert.ok(attempts>=1&&attempts<=4,'the instance stopped attempting once its accounting was spent: '+attempts);
  assert.deepEqual(w.created.length,1);
 }
+
+// ---- ADR 0247 D4: the PROVEN idle verdict, the stopped close reason and the generation fence, through the real W.run / W.reconcile ----
+{
+ const ep=(w)=>{assert.equal(sqlite(w.file,EPISODE_SQL).status,0);assert.equal(sqlite(w.file,SWITCH_SQL).status,0);return w;};
+ const E_NOW=()=>new Date(Date.parse(T)+3600000).toISOString();
+ const tickRow=(file,gen)=>sqlite(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen) VALUES ('t-g${gen}','${T}','${T}','finished','${JSON.stringify({units:1,steps:1,errors:0,failedStatements:0,bySource:{},stop:'idle'})}',${gen})`);
+ const gen=(file)=>rows(file,"SELECT attempt_gen AS g FROM projection_run WHERE projection='catalog_enrichment'")[0]?.g;
+ const closed=(file)=>rows(file,'SELECT lower_gen,closed_through,close_reason FROM catalog_enrichment_episode ORDER BY lower_gen').map(r=>[r.lower_gen,r.closed_through,r.close_reason]);
+ const retired=(file)=>sqlite(file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','${JSON.stringify({phase:'retired',instance:null,seq:1,wakeAt:null,successor:null,at:T})}') ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json`);
+ const base=(w)=>{ep(w);assert.equal(sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',1) ON CONFLICT(projection) DO UPDATE SET attempt_gen=1`).status,0);tickRow(w.file,1);retired(w.file);return w;};
+ const open=async w=>assert.equal((await E.openAdmission(w.env,{now:E_NOW()})).opened,true);
+ // a retry due in the FUTURE is held work, never idle: the reconcile seals nothing, the run record being retired notwithstanding
+ {
+  const w=world({films:0});
+  const w2=ep(w);
+  sqlite(w2.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w2);
+  sqlite(w2.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w2.file,1);retired(w2.file);
+  {const r=sqlite(w2.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:900','tmdb','900',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:900','rated','${T}','k900');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:tmdb:900','film','*',0,'active','verified',0,'${T}','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failures,code_version,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','tmdb',0,'deferred_repair','repairable',7,'${CODE_VERSION}','2099-01-01T00:00:00.000Z','${T}','${T}');`);assert.equal(r.status,0,r.stderr);assert.equal(sqlite(w2.file,'DELETE FROM enrichment_signal').status,0);}
+  assert.equal(await W.hasRunnable(w2.env,{now:E_NOW()}),false,'the fixture is held, not runnable');
+  const out=await W.reconcile(w2.env,{clock:E_NOW});
+  assert.deepEqual(closed(w2.file),[[1,null,null]],'work deferred to a future retry is not quiescence: nothing is sealed ('+JSON.stringify(out)+')');
+  // the retry is removed: the proven idle verdict seals
+  sqlite(w2.file,"DELETE FROM catalog_enrichment_state;DELETE FROM catalog_enrichment_member;DELETE FROM film_external_id;DELETE FROM film;");
+  await W.reconcile(w2.env,{clock:E_NOW});
+  assert.deepEqual(closed(w2.file),[[1,1,'quiescence'],[2,null,null]],'proven idle: sealed as quiescence with a successor');
+ }
+ // an unknown universal capability is not idle
+ {
+  const w=world({films:0});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
+  const broken={...w.env,DB:{...w.env.DB,prepare:text=>{if(/catalog_enrichment_catchup|universal_enabled/.test(String(text)))throw new Error('capability unreadable');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
+  assert.equal((await (await import('../src/catalog-enrichment-drain.js')).idleProof(broken,{now:E_NOW()})),'unknown');
+  await W.reconcile(broken,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,null,null]],'an unreadable capability seals nothing');
+ }
+ // the generation fence: a successor that takes and releases a lease after the generation was read is never folded into the verdict
+ {
+  const w=world({films:0});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);
+  const observed=await E.readAttemptGen(w.env);assert.equal(observed,1);
+  sqlite(w.file,`UPDATE projection_run SET attempt_gen=2 WHERE projection='catalog_enrichment'`);tickRow(w.file,2);
+  const out=await E.sealEpisode(w.env,{now:E_NOW(),reason:'quiescence',observedGen:observed});
+  assert.deepEqual([out.sealed,out.reason],[false,'moved']);
+  assert.deepEqual(closed(w.file),[[1,null,null]]);
+ }
+ // a paused control closes as STOPPED with the successor kept (an ordinary pause is not stopAdmission), and the published final says so
+ {
+  const w=world({films:0});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);
+  sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+  await W.reconcile(w.env,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,1,'stopped'],[2,null,null]]);
+  const final=rows(w.file,"SELECT details FROM event_record WHERE id='ceep-1-final'");
+  assert.equal(JSON.parse(final[0].details).stop,'stopped','the published final carries stop=stopped');
+ }
+}
+
 console.log('catalog enrichment workflow: ok');
