@@ -118,6 +118,9 @@ async function scenario(id,{setup,projector,canonical,accepts=[],expects=accepts
  }
  if(process.env.DIFFERENTIAL_DEBUG)console.log(id,JSON.stringify(seen));
  let diffs=diffDatabases(left,right);
+ // ADR 0243 (Accepted) S3.3: the fenced merge keeps the retired Film names as survivor alias rows of the search-support kinds below, which exist only to feed the derived Film search
+ // index (dark, schema 0060). They are not a projector-parity fact and the projector path never writes them, so they are excluded the same way the derived index tables are, and only these kinds.
+ diffs=diffs.filter(d=>!(d.table==='film_alias'&&d.kind==='only_canonical'&&['merged_title','merged_owner_candidate'].includes(d.row?.kind)));
  if(process.env.DIFFERENTIAL_INJECT===id)diffs.push({table:'film_metadata',key:'film:injected',kind:'only_canonical',row:{injected:true}});
  const klass=value=>value==='ok'?'ok':'refused';
  if(outcome&&klass(seen.projector)!==klass(seen.canonical))diffs.push({table:'(outcome)',key:id,kind:'outcome',projector:seen.projector,canonical:seen.canonical});
