@@ -185,7 +185,7 @@ const touches=(log,re)=>log.filter(sqlText=>re.test(sqlText)).length;
  const world=producerWorld();
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  // chain reads: the claim step reads twice (before and after its fenced write); the entry read is the third
- const hook={pattern:/^SELECT[^;]*FROM canonical_producer_chain/,ms:EXPIRE,armedBy:null,done:false,skip:2};
+ const hook={pattern:/^SELECT[\s\S]*FROM canonical_producer_chain/,ms:EXPIRE,armedBy:null,done:false,skip:2};
  const out=await runTimed(world,launched.epoch,{hooks:[hook]});
  assert.ok(hook.done,'the delay happened at the entry read');
  assert.deepEqual(out.result,{state:'stopped',code:'producer_timeout'},JSON.stringify(out.result));
