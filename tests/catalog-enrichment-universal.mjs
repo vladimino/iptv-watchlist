@@ -21,7 +21,7 @@ import * as D from '../src/catalog-enrichment-drain.js';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
-import {universalPriorityClass,priorityClass} from '../src/catalog-enrichment-plan.js';
+import {universalPriorityClass,priorityClass,computeAnchors,anchorDigest} from '../src/catalog-enrichment-plan.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-universal-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -37,6 +37,10 @@ const base=path.join(root,'base.sqlite');           // the active chain, no stag
 sql(base,ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 const full=path.join(root,'full.sqlite');           // the active chain plus the staged objects (the "after D5c" schema)
 fs.copyFileSync(base,full);sql(full,STAGED);
+// the held acknowledgement objects (0058 and 0059) applied to the CURRENT chain without their version guards and bumps (the held files refuse any chain that is not at version 58): the DDL is the frozen one, the data path is the real one
+const heldDdl=name=>fs.readFileSync('migrations/on-hold/'+name,'utf8').replace(/INSERT INTO schema_contract.*?\n\);\n/s,'').replace(/UPDATE schema_contract.*?;\n/s,'');
+const fullAck=path.join(root,'full-ack.sqlite');      // the CURRENT chain plus the staged objects plus the frozen acknowledgement objects: the real producer and the real reader on one database
+fs.copyFileSync(full,fullAck);sql(fullAck,heldDdl('0058_watchlist_discovery_handoff.sql')+'\n'+heldDdl('0059_watchlist_discovery_ack.sql'));
 const holdBase=holdMigrated(59);                    // the historical chain with the ADR 0232 acknowledgement objects (on hold), for the occurrence reader
 const hold=path.join(root,'hold.sqlite');
 fs.copyFileSync(holdBase,hold);sql(hold,STAGED);
@@ -52,10 +56,12 @@ let counter=0;
 const tmdbFilm=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`;
 const lidFilm=lid=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:lid:${lid}',2,NULL,'L${lid}','${T}');INSERT INTO film_external_id VALUES ('film:lid:${lid}','letterboxd','${lid}',1,0,NULL);`;
 // A world: a copy of a template with the canonical authority opened for the writers, the control ACTIVE and, optionally, the universal flag on. No scope and no member row exist unless a test adds them.
-function world({template=full,universal=true,control=true,authority=true}={}){
+function world({template=full,universal=true,control=true,authority=true,baseline=true}={}){
  const file=path.join(root,'w-'+(counter++)+'.sqlite');
  fs.copyFileSync(template,file);
  if(authority)for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])sql(file,text);
+ if(authority)sql(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ if(baseline&&(template===hold||template===fullAck))sql(file,"INSERT OR IGNORE INTO watchlist_discovery_watermark (id,version,updated_at) SELECT 1,version,'"+T+"' FROM watchlist_current WHERE id=1"); // the acknowledgement materialization baseline is installed
  if(control){
   sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
   if(universal&&template!==base)flag(file,true);
@@ -377,6 +383,27 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
   const occ2={...occ,films:new Set([...occ.films,'film:tmdb:322']),ordered:[...occ.ordered,{filmId:'film:tmdb:322',dueAt:T}]};
   assert.deepEqual((await D.dueFilms(x.env,{now:clock(),window:3,universal:true,occurrences:occ2})).addressed.map(item=>item.filmId),['film:tmdb:320','film:tmdb:322'],'no terminal core yet: first readiness is outstanding even with usable fields');
  }
+ // B2: typed source absence from the producer's persisted coverage note (ADR 0244 decision 7). Raw NULL stays unknown; a terminal core row whose note matches the CURRENT anchor digest and reports every field `absent` is truthful absence
+ {
+  const x=world();
+  const LATE='2026-12-04T00:00:00.000Z';
+  const ALL=['year','runtime','synopsis','poster','url','genres'];
+  const digest=await anchorDigest(computeAnchors([{scheme:'tmdb',value:'340',trusted:1,conflicting:0,otherOwner:false,retired:false}]));
+  const film=(id,note)=>tmdbFilm(id).replace(/'K\d+'/,"'K"+id+"'")+filmRow('film:tmdb:'+id,{reason:null,due:LATE})+partRow('film:tmdb:'+id,{status:'complete',due:LATE})+partRow('film:tmdb:'+id,{source:'letterboxd',status:'due',due:LATE})
+   +(note===null?'':"UPDATE catalog_enrichment_state SET film_json='"+JSON.stringify({coverage:note})+"' WHERE film_id='film:tmdb:"+id+"' AND part='core' AND source='tmdb';");
+  const digestOf=id=>anchorDigest(computeAnchors([{scheme:'tmdb',value:String(id),trusted:1,conflicting:0,otherOwner:false,retired:false}]));
+  let more='';
+  more+=film(340,{anchorDigest:digest,absent:ALL});                                   // truthful absence under the current anchors
+  more+=film(341,{anchorDigest:await digestOf(999),absent:ALL});                      // stale note: another anchor set
+  more+=film(342,null);                                                               // no coverage evidence at all
+  more+=film(343,{anchorDigest:await digestOf(343),absent:ALL.slice(0,5)});          // genres not covered
+  sql(x.file,more+"DELETE FROM enrichment_signal;");
+  const ids=[340,341,342,343].map(n=>'film:tmdb:'+n);
+  // 343's note matches ITS digest but not every field is absent; 340 is the only complete truthful absence
+  const occ={state:'present',complete:true,films:new Set(ids),ordered:ids.map(filmId=>({filmId,dueAt:T}))};
+  const got=await D.dueFilms(x.env,{now:clock(),window:6,universal:true,occurrences:occ});
+  assert.deepEqual(got.addressed.map(item=>item.filmId).sort(),['film:tmdb:341','film:tmdb:342','film:tmdb:343'],'only the Film whose current-anchor coverage proves every field absent is ready (typed absence); stale, missing and partial coverage stay obligations (unknown is never absence)');
+ }
  // without the reader (no occurrence summary) nothing is addressed and the pick is the ordinary one
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'unknown'}})).addressed,[]);
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'absent'}})).addressed,[]);
@@ -485,6 +512,19 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
   const verdict=await Ack.readOccurrencesFor(v.env,{filmIds:['film:tmdb:40','film:tmdb:41','film:lid:k2']});
   assert.deepEqual(verdict.films.map(item=>item.filmId).sort(),['film:lid:k2','film:tmdb:40'],'positives among the asked Films, a redirected claim landing on its survivor');
   assert.deepEqual([verdict.unresolved,verdict.complete],[0,true],'nothing unresolved: the absence of film:tmdb:41 is proven');
+  {
+   // a MISSING baseline is not proof of absence: nothing proves every capture was recorded as an acknowledgement
+   const nb=world({template:hold,baseline:false});
+   sql(nb.file,tmdbFilm(45)+lidFilm('nb1')+ack('nb1','2026-12-05T10:45:00.000Z'));
+   const missing=await Ack.readOccurrencesFor(nb.env,{filmIds:['film:tmdb:45','film:tmdb:46']});
+   assert.equal(missing.complete,false,'baseline missing: absence of the other Films is unproven');
+   assert.equal(missing.materialized,false);
+   assert.equal((await Ack.readUnsettledOccurrences(nb.env,{limit:50})).complete,false,'the whole-list read is not complete either');
+   // more candidates than one statement serves: omitted ids are never silently proven absent
+   const many=Array.from({length:Ack.CANDIDATE_CAP+3},(_,i)=>'film:tmdb:9'+i);
+   const wide=await Ack.readOccurrencesFor(v.env,{filmIds:many});
+   assert.equal(wide.omitted,3);assert.equal(wide.complete,false,'omitted candidates make the verdict incomplete');
+  }
   sql(v.file,ack('ghost','2026-12-05T10:43:00.000Z'));
   const open=await Ack.readOccurrencesFor(v.env,{filmIds:['film:tmdb:41']});
   assert.deepEqual([open.unresolved,open.complete],[1,false],'an unresolved occurrence anywhere keeps every absence unknown');
@@ -529,6 +569,37 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  assert.equal(up.calls.length,0,'nothing backed off is fetched');
  assert.equal(result.counts.addressed,0);
  assert.ok(reads.length<=2,'the occurrence list is read once per run, not once per spin: '+reads.length);
+}
+{
+ // REALISTIC OVERSIZED BACKLOG through the real reader: 1500 distinct pending lids (200 of them redirected to a survivor), far beyond the bounded read (2 pages of 3)
+ const big=world({template:fullAck});
+ const N=1500,at=i=>`printf('2026-12-05T10:%02d:%02d.000Z',(${i}/60)%60,${i}%60)`;
+ sql(big.file,`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${N}) INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) SELECT 'film:lid:b'||i,2,NULL,'B'||i,'${T}' FROM n;`
+  +`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${N}) INSERT INTO film_external_id SELECT 'film:lid:b'||i,'letterboxd','b'||i,1,0,NULL FROM n;`
+  +`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${N}) INSERT INTO watchlist_discovery_ack (snapshot_id,kind,lid,watchlist_version,slot_key,committed_at,closed_at,slot_status,identity,programme_generation,state,due_at,reason,breach,metadata_state,serving_state,revision,updated_at) SELECT 's-b'||i,'added','b'||i,1,'2026-12-05T1000','${T}',NULL,'open',NULL,'g1','pending',${at('i')},NULL,NULL,NULL,NULL,1,'${T}' FROM n;`
+  +tmdbFilm(700)+"INSERT INTO film_redirect (from_id,to_film_id,at) SELECT 'film:lid:b'||i,'film:tmdb:700','"+T+"' FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200) SELECT i FROM n);");
+ sql(big.file,'DELETE FROM enrichment_signal;'); // the Films of the fixture are not themselves due for enrichment: only the occurrence list is oversized
+ // the query plan: the pending set from its index, claims through the unique trusted-claim index, redirects through the primary key; no scan of any other table
+ const plan=sqliteSync([big.file],{input:'EXPLAIN QUERY PLAN '+Ack.WALK+" SELECT 'u',NULL,COUNT(*),NULL FROM pend p WHERE NOT EXISTS (SELECT 1 FROM landed l WHERE l.lid=p.lid) UNION ALL SELECT 'f',l.node,COUNT(*),MIN(l.due) FROM landed l WHERE l.node IN (SELECT value FROM json_each('[\"x\"]')) GROUP BY l.node;",encoding:'utf8',maxBuffer:1<<24}).stdout;
+ assert.match(plan,/watchlist_discovery_ack_due/,'the pending set is read through its index');
+ assert.doesNotMatch(plan,/SCAN (film_external_id|film_redirect|film)\b(?! USING)/,'no table scan of claims, redirects or Films: '+plan);
+ const reader=(page,src)=>page.filmIds?Ack.readOccurrencesFor(src,page):Ack.readUnsettledOccurrences(src,page);
+ const bounded=await D.readAllOccurrences(reader,{limit:3,source:big.env,maxPages:2});
+ assert.equal(bounded.state,'present');assert.equal(bounded.complete,false,'a list far longer than the bound is incomplete');assert.ok(bounded.next);
+ // the candidate lookup of a Film FAR beyond the bounded read: a positive for a tail lid's Film, a redirected survivor, and a PROVEN absence for a Film no pending lid names
+ const tail=await bounded.lookup(['film:lid:b1400','film:tmdb:700','film:tmdb:701']);
+ assert.deepEqual(tail.films&&[...tail.films].sort(),['film:lid:b1400','film:tmdb:700'],'positives found beyond the bounded pages');
+ assert.equal(tail.complete,true,'nothing unresolved and the baseline installed: the absence of film:tmdb:701 is proven');
+ // background progress: ordinary Films are enriched while the oversized clean list has nothing addressable
+ sql(big.file,tmdbFilm(801)+tmdbFilm(802));
+ const up=upstream();
+ const run=after=>D.drain(big.env,{runId:'big-'+(tick++),clock,tools:{},fetchImpl:up,handoff:reader,occurrenceAfter:after??null});
+ let result=await run();
+ let hops=0;for(;hops<80&&result.stop==='handover';hops++)result=await run(result.occurrenceAfter);
+ assert.ok(hops<80,'the cursor walks the whole oversized list and the run ends: '+hops);
+ assert.equal(result.occurrenceAfter,null,'the forward cursor reached the end of the oversized list (a finished walk restarts from the head next time)');
+ assert.ok(['idle','parked'].includes(result.stop),'drain finishes: '+result.stop);
+ assert.ok(['film:tmdb:801','film:tmdb:802'].every(id=>rows(big.file,'SELECT film_id FROM film_metadata').map(row=>row.film_id).includes(id)),'ordinary Films progress in the background beside an oversized clean occurrence list');
 }
 {
  // universal consumption end to end: Films with NO scope and NO member are enriched through the present signal and their anchor signal

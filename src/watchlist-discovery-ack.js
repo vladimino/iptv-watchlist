@@ -204,20 +204,26 @@ const REDIRECT_HOPS=5;
 // CANDIDATE-SPECIFIC verdict (ADR 0244 decision 6): for the given Film ids, which of them hold a known unsettled occurrence, and is the ABSENCE of the others proven? Two statements over the pending acknowledgements, no paging of the list:
 // every pending lid is walked to its survivor in SQL (one trusted non-conflicting Letterboxd claim, a redirect chain of at most REDIRECT_HOPS hops, an existing survivor); the lids that do not resolve are counted (`unresolved`).
 // `complete` (absence proven for every id that is not a positive) is true only with nothing unresolved and the acknowledgement materialization not behind, the same conditions as the whole-list read.
-const WALK=`WITH RECURSIVE pend(lid) AS (SELECT DISTINCT a.lid FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due WHERE a.state='pending'),
- walk(lid,node,hop) AS (SELECT p.lid,e.film_id,0 FROM pend p JOIN film_external_id e ON e.scheme='letterboxd' AND e.value=p.lid AND e.trusted=1 AND e.conflicting=0 UNION ALL SELECT w.lid,r.to_film_id,w.hop+1 FROM walk w JOIN film_redirect r ON r.from_id=w.node WHERE w.hop<${REDIRECT_HOPS}),
- landed(lid,node) AS (SELECT w.lid,w.node FROM walk w WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=w.node) AND EXISTS (SELECT 1 FROM film f WHERE f.id=w.node))`;
+// ONE traversal of the pending set serves both statements (the pending rows come from the `(state, due_at)` index, each lid is resolved through the unique trusted-claim index and the redirect primary key: roughly P x (1 + hops) indexed
+// probes for P pending lids, no scan of any other table, and nothing proportional to the candidate count). The nearest `due` of each lid is carried in the CTE, so the positives need no second pass over the acknowledgements.
+export const WALK=`WITH RECURSIVE pend(lid,due) AS (SELECT a.lid,MIN(a.due_at) FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due WHERE a.state='pending' GROUP BY a.lid),
+ walk(lid,due,node,hop) AS (SELECT p.lid,p.due,e.film_id,0 FROM pend p JOIN film_external_id e ON e.scheme='letterboxd' AND e.value=p.lid AND e.trusted=1 AND e.conflicting=0 UNION ALL SELECT w.lid,w.due,r.to_film_id,w.hop+1 FROM walk w JOIN film_redirect r ON r.from_id=w.node WHERE w.hop<${REDIRECT_HOPS}),
+ landed(lid,due,node) AS (SELECT w.lid,w.due,w.node FROM walk w WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=w.node) AND EXISTS (SELECT 1 FROM film f WHERE f.id=w.node))`;
+export const CANDIDATE_CAP=500;
 export async function readOccurrencesFor(source,{filmIds=[]}={}){
  const summary=await readHandoffSummary(source);
  if(!summary.ok)return {ok:false,reason:summary.reason};
  if(!summary.present)return {ok:true,present:false,films:[],complete:true,unresolved:0};
  const db=database(source);
  try{
-  const ids=[...new Set(filmIds)].slice(0,500);
-  const unresolved=Number((await one(db,`${WALK} SELECT COUNT(*) AS n FROM pend p WHERE NOT EXISTS (SELECT 1 FROM landed l WHERE l.lid=p.lid)`))?.n??0);
-  const rows=ids.length?await many(db,`${WALK} SELECT l.node AS film_id, MIN(a.due_at) AS due FROM landed l JOIN watchlist_discovery_ack a ON a.lid=l.lid AND a.state='pending' WHERE l.node IN (SELECT value FROM json_each(?)) GROUP BY l.node ORDER BY due,l.node`,[JSON.stringify(ids)]):[];
-  const materialized=!summary.pendingHandoff&&!summary.sourceAhead;
-  return {ok:true,present:true,films:rows.map(row=>({filmId:row.film_id,dueAt:row.due})),complete:unresolved===0&&materialized,unresolved,materialized,capture:summary.capture,next:null};
+  const unique=[...new Set(filmIds)];
+  // more candidates than one statement serves is not silently complete: the omitted ones are not looked up, so absence is not proven for anything (`complete` false, `omitted` counts them)
+  const ids=unique.slice(0,CANDIDATE_CAP),omitted=unique.length-ids.length;
+  const rows=await many(db,`${WALK} SELECT 'u' AS k,NULL AS film_id,COUNT(*) AS n,NULL AS due FROM pend p WHERE NOT EXISTS (SELECT 1 FROM landed l WHERE l.lid=p.lid) UNION ALL SELECT 'f',l.node,COUNT(*),MIN(l.due) FROM landed l WHERE l.node IN (SELECT value FROM json_each(?)) GROUP BY l.node`,[JSON.stringify(ids)]);
+  const unresolved=Number(rows.find(row=>row.k==='u')?.n??0);
+  const films=rows.filter(row=>row.k==='f').map(row=>({filmId:row.film_id,dueAt:row.due})).sort((x,y)=>x.dueAt<y.dueAt?-1:x.dueAt>y.dueAt?1:x.filmId<y.filmId?-1:1);
+  const materialized=summary.baseline==='installed'&&!summary.pendingHandoff&&!summary.sourceAhead;
+  return {ok:true,present:true,films,complete:unresolved===0&&materialized&&omitted===0,unresolved,materialized,omitted,capture:summary.capture,next:null};
  }catch{return {ok:false,reason:'unavailable'};}
 }
 export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
@@ -265,7 +271,7 @@ export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
    seen.add(filmId);out.push({filmId,dueAt:row.due});
   }
   const last=rows[rows.length-1];
-  const materialized=!summary.pendingHandoff&&!summary.sourceAhead;
+  const materialized=summary.baseline==='installed'&&!summary.pendingHandoff&&!summary.sourceAhead; // a MISSING baseline is not proof that nothing is waiting to be recorded
   return {ok:true,present:true,films:out,complete:!after&&!more&&unresolved===0&&materialized,unresolved,materialized,capture:summary.capture,next:more&&last?{due:last.due,snapshotId:last.snapshot_id,kind:last.kind,lid:last.lid}:null};
  }catch{return {ok:false,reason:'unavailable'};}
 }

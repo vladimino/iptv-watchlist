@@ -7,7 +7,7 @@
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
-import {nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
+import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -122,28 +122,52 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  if(candidates.length){
   try{
    const json=JSON.stringify(candidates);
-   const [claims,coreRows,metadata]=await Promise.all([
+   const [claims,coreRows,metadata,anchorRows]=await Promise.all([
     many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[json]),
-    many(handle,"SELECT film_id,status FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
+    many(handle,"SELECT film_id,source,status,json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest,json_extract(film_json,'$.coverage.absent') AS coverage_absent FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
     many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
+    many(handle,"SELECT e.film_id,e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1",[json]),
    ]);
    const aliased=new Set(claims.map(row=>row.film_id)),metaOf=new Map(metadata.map(row=>[row.film_id,row]));
    const coreOf=new Map();
-   for(const row of coreRows){if(!coreOf.has(row.film_id))coreOf.set(row.film_id,[]);coreOf.get(row.film_id).push({status:row.status});}
-   const fieldOf=meta=>{
+   for(const row of coreRows){if(!coreOf.has(row.film_id))coreOf.set(row.film_id,[]);coreOf.get(row.film_id).push({status:row.status,source:row.source,digest:row.coverage_digest,absent:row.coverage_absent});}
+   const anchorsOf=new Map();
+   for(const row of anchorRows){if(!anchorsOf.has(row.film_id))anchorsOf.set(row.film_id,[]);anchorsOf.get(row.film_id).push({scheme:row.scheme,value:row.value,trusted:row.trusted,conflicting:row.conflicting,otherOwner:!!row.other_owner,retired:!!row.retired});}
+   // TYPED SOURCE ABSENCE (ADR 0244 decision 7) from the evidence the producer already persists: each settled core row carries `coverage:{anchorDigest, absent:[field]}` in its film_json. A raw NULL is typed absence of a field only when
+   // EVERY applicable core source (the sources of the CURRENT anchors) settled terminally under the CURRENT anchor digest AND reported that field `absent`. A missing, stale (other digest), unsupported or unreadable note is unknown.
+   const typedAbsent=async(rows,anchors)=>{
+    try{
+     const computed=computeAnchors(anchors||[]);
+     const sources=applicableSources(computed).filter(source=>source!=='wikidata');
+     if(!sources.length)return new Set();
+     const digest=await anchorDigest(computed);
+     let common=null;
+     for(const source of sources){
+      const row=rows.find(item=>item.source===source&&(item.status==='complete'||item.status==='complete_with_gaps'));
+      if(!row||row.digest!==digest)return new Set();
+      let absent;try{absent=typeof row.absent==='string'?JSON.parse(row.absent):row.absent;}catch{return new Set();}
+      if(!Array.isArray(absent))return new Set();
+      common=common===null?new Set(absent):new Set([...common].filter(name=>absent.includes(name)));
+     }
+     return common||new Set();
+    }catch{return new Set();}
+   };
+   const fieldOf=(meta,absent)=>{
     const out={};
-    for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?{status:'unknown'}:{status:'present',value};} // a raw NULL is NOT explicit-null provenance (ADR 0214): it is unknown, never a proven absence
+    const unproved=name=>absent.has(name)?{status:'absent',typedAbsence:true}:{status:'unknown'}; // a raw NULL is NOT explicit-null provenance (ADR 0214): unknown unless the producer's current-anchor coverage proves the absence
+    for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?unproved(name):{status:'present',value};}
     let genres=null;try{genres=meta?JSON.parse(meta.genres_json):null;}catch{genres=undefined;}
-    out.genres=genres===undefined||genres===null?{status:'unknown'}:{status:'present',value:genres};
+    out.genres=genres===undefined?{status:'unknown'}:genres===null?unproved('genres'):{status:'present',value:genres};
     return out;
    };
    for(const id of candidates){
-    const rows=coreOf.get(id)||[],fields=fieldOf(metaOf.get(id));
+    const rows=coreOf.get(id)||[],fields=fieldOf(metaOf.get(id),await typedAbsent(rows,anchorsOf.get(id)));
     // FIRST readiness versus REFRESH: a Film that already earned a terminal core with usable canonical fields is ready; another due core row is a refresh and earns no precedence. An incomplete initial core (no terminal core, or
     // terminal but unusable fields with core still due) stays an obligation. The verdict is the canonical derivation's; the only choice here is which core rows speak for readiness.
     const terminal=rows.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
+    const typedAll=['year','runtime','synopsis','poster','url','genres'].every(name=>fields[name]?.typedAbsence===true);
     const usable=['year','runtime','synopsis','poster','url','genres'].some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
-    const state=usableCoreReadiness({stableAlias:aliased.has(id),core:{rows:usable&&terminal.length?terminal:rows},fields}).state;
+    const state=usableCoreReadiness({stableAlias:aliased.has(id),core:{rows:(usable||typedAll)&&terminal.length?terminal:rows},fields}).state;
     if(state==='not_ready')due.add(id);
    }
   }catch{return [];}
