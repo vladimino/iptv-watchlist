@@ -347,6 +347,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-reader.mjs": {
+  "suite": "core"
+ },
  "canonical-person-state-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -647,6 +650,9 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d0-boundary.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d1-measurement.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {
@@ -1290,7 +1296,7 @@ export const FILES={
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
- "migration-0063-film-predictions.mjs": {
+ "migration-0064-film-predictions.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {

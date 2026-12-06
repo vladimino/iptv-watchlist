@@ -1,4 +1,4 @@
-// AIR-832 (ADR 0245 node P1): migration 0063, the inert relational Predictions model keyed by film.id. Offline scratch sqlite only: refusals (wrong predecessor, partial schema),
+// AIR-832 (ADR 0245 node P1): migration 0064, the inert relational Predictions model keyed by film.id. Offline scratch sqlite only: refusals (wrong predecessor, partial schema),
 // additive and inert apply, FK / unique / immutability constraints, content-vs-generation, exact binding, pointer / lineage / basis semantics, the P0 identity and ledger
 // fixtures loaded into the real tables (parity by version and generation), real query plans of ADR 0245 section 3, and the measured profile body bound (decision 11).
 // No oracle result is runtime conformance: nothing in src/ reads or writes these tables (asserted below); P2 delivers the repository.
@@ -10,7 +10,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as P0 from './prediction-p0/index.mjs';
 import {valueDigest, storedValue} from '../src/film-metadata-provenance.js';
 
-const M63 = fs.readFileSync('migrations/0063_film_predictions_relational.sql', 'utf8');
+const M64 = fs.readFileSync('migrations/0064_film_predictions_relational.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const dump = file => { const r = sqliteSync([file, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 30}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
@@ -37,15 +37,15 @@ const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_gene
 }
 
 // ---- Refusals and an additive, inert apply -------------------------------------------------------------------------------------------------------------------
-const v62 = migrated(62);
-assert.equal(version(v62), 62);
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M63).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
-refuse(copyOf(migrated(61)), 'version 61');
+const v63 = migrated(63);
+assert.equal(version(v63), 63);
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M64).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+refuse(copyOf(migrated(62)), 'version 62');
 {
-  // A version 61 database whose stamp was only raised to 62 has no Events authority marker; a version 60 shape stamped 62 also has the old ledger shape. The guard checks the contract, not the number.
-  for (const [from, label] of [[61, 'a version 61 shape stamped 62'], [60, 'a version 60 shape stamped 62']]) {
+  // An older database whose stamp was only raised to 63 lacks the receipt measurement columns (v62 shape), the Events authority marker (v61) or the typed refusal ledger (v60). The guard checks the contract, not the number.
+  for (const [from, label] of [[62, 'a version 62 shape stamped 63'], [61, 'a version 61 shape stamped 63'], [60, 'a version 60 shape stamped 63']]) {
     const stamped = copyOf(migrated(from));
-    exec(stamped, "UPDATE schema_contract SET version=62 WHERE id=1;");
+    exec(stamped, "UPDATE schema_contract SET version=63 WHERE id=1;");
     refuse(stamped, label);
   }
 }
@@ -62,13 +62,16 @@ for (const [label, statement] of [
   ['missing prediction_pointer', 'DROP TABLE prediction_pointer;'],
   ['missing prediction_fingerprint', 'DROP TABLE prediction_fingerprint;'],
   ['missing prediction_lineage', 'DROP TABLE prediction_lineage;'],
-  // The predecessor guard names the indexes it depends on: a v62 whose index is gone is refused, not silently completed.
+  // The predecessor guard names the indexes it depends on: a v63 whose index is gone is refused, not silently completed.
   ['missing index film_search_term_by_film', 'DROP INDEX film_search_term_by_film;'],
   // The defining objects of version 61 (the typed refusal ledger): each one missing is refused, the database unchanged.
   ...['film_identity_evidence_insert_open', 'film_identity_evidence_lookup_open', 'film_identity_evidence_insert_conflict', 'film_identity_evidence_no_update', 'film_identity_evidence_no_delete', 'film_identity_evidence_insert_shape',
     'film_identity_evidence_source_order', 'film_identity_evidence_film_bound', 'film_identity_evidence_scope_target', 'film_identity_evidence_supersedes_target', 'film_identity_evidence_scope_arrival',
     'discovery_decision_history_commit_fence', 'film_external_id_bridge_claim_commit_fence'].map(n => ['missing v61 trigger ' + n, `DROP TRIGGER ${n};`]),
   ...['film_identity_evidence_subject', 'film_identity_evidence_object', 'film_identity_evidence_scope', 'film_identity_evidence_superseded_once', 'film_identity_evidence_scope_ref'].map(n => ['missing v61 index ' + n, `DROP INDEX ${n};`]),
+  // The defining objects of version 63 (the receipt effect measurement): each trigger and index missing is refused, the database unchanged; the measurement columns are covered by the stamped older shapes below.
+  ...['canonical_write_receipt_measure_insert', 'canonical_write_receipt_measure_shape', 'canonical_write_receipt_measure_witness', 'film_metadata_provenance_measure_gate'].map(n => ['missing v63 trigger ' + n, `DROP TRIGGER ${n};`]),
+  ...['canonical_write_receipt_measure_run', 'canonical_write_receipt_measure_gen'].map(n => ['missing v63 index ' + n, `DROP INDEX ${n};`]),
   // The defining objects of version 62 (the Events authority marker): each one missing is refused, the database unchanged.
   ...['event_authority', 'event_authority_assert'].map(n => ['missing v62 table ' + n, `PRAGMA foreign_keys=OFF; DROP TABLE ${n};`]),
   ...['event_authority_assert_insert', 'event_authority_one_way', 'event_authority_chain', 'event_authority_no_replace', 'event_authority_keep'].map(n => ['missing v62 trigger ' + n, `DROP TRIGGER ${n};`]),
@@ -76,7 +79,7 @@ for (const [label, statement] of [
   ['missing index film_search_sort_order', 'DROP INDEX film_search_sort_order;'],
   ['missing index film_person_credit_order', 'DROP INDEX film_person_credit_order;'],
   ['missing film_metadata_field', 'DROP TABLE film_metadata_field;'],
-  ['version 63 already', 'UPDATE schema_contract SET version=63 WHERE id=1;'],
+  ['version 64 already', 'UPDATE schema_contract SET version=64 WHERE id=1;'],
   ['no downgrade guard', 'DROP TRIGGER schema_contract_no_downgrade;'],
   ...NEW_OBJECTS.filter(n => TABLES.includes(n)).map(n => ['partial schema: table ' + n, `CREATE TABLE ${n} (x INTEGER);`]),
   ['partial schema: index name taken', 'CREATE INDEX film_prediction_retry_by_time ON film (updated_at);'],
@@ -84,7 +87,7 @@ for (const [label, statement] of [
   ['partial schema: profile record name pattern', 'CREATE TABLE prediction_profile_record_extra (x INTEGER);'],
   ['partial schema: profile chunk name pattern', 'CREATE INDEX prediction_profile_chunk_stray ON film (updated_at);'],
   ['partial schema: trigger name pattern', 'CREATE TRIGGER film_prediction_stray BEFORE DELETE ON film BEGIN SELECT 1; END;'],
-]) { const file = copyOf(v62); exec(file, statement); refuse(file, label); }
+]) { const file = copyOf(v63); exec(file, statement); refuse(file, label); }
 
 // Seed legacy rows of every authority the new model must not touch, then apply.
 const SEED = `
@@ -92,28 +95,28 @@ INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:1
 INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json)
  VALUES ('tmdb_1',1,'${P0.hashOf('legacy-profile')}','${P0.hashOf('legacy-fp')}',1,1,3.5,'predictions/tmdb_1.json','${P0.hashOf('legacy-body')}','2026-12-05T00:00:00.000Z','{"predictedRating":3.5}');
 INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,'${P0.hashOf('legacy-profile')}',1,'2026-12-05T00:00:00.000Z','enrichment/profile/versions/1.json','${P0.hashOf('legacy-record')}',NULL);`;
-const before = names(v62);
-const legacyObjects = sql(v62, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
-const full = copyOf(v62);
+const before = names(v63);
+const legacyObjects = sql(v63, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
+const full = copyOf(v63);
 exec(full, 'PRAGMA foreign_keys=ON;\n' + SEED);
 const legacyRows = Object.fromEntries(['film', 'prediction_pointer', 'prediction_profile', 'prediction_fingerprint', 'prediction_lineage', 'prediction_queue', 'prediction_domain_authority'].map(t => [t, sql(full, `SELECT * FROM ${t}`)]));
-exec(full, M63);
-assert.equal(version(full), 63);
+exec(full, M64);
+assert.equal(version(full), 64);
 const added = names(full).filter(n => !before.includes(n));
 assert.deepEqual(added.filter(n => !/_no_(update|delete)$|_invalidate_only$|_baseline_never|_lineage_not_current$|_owner_fixed$|_active_only$|_within_count$/.test(n)).sort(), [...NEW_OBJECTS].sort(), 'exactly the tables and indexes of the card, plus guard triggers');
 assert.deepEqual(before.filter(n => !names(full).includes(n)), [], 'nothing removed');
 assert.deepEqual(sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name IN (" + legacyObjects.map(o => "'" + o.name + "'").join(',') + ') ORDER BY name'), legacyObjects, 'no existing object definition changed');
 for (const [table, rows] of Object.entries(legacyRows)) assert.deepEqual(sql(full, `SELECT * FROM ${table}`), rows, `${table}: legacy rows are byte-identical after the apply`);
 for (const table of TABLES) assert.equal(count(full, table), 0, `${table} is empty: no backfill, no writer`);
-assert.notEqual(run(full, 'UPDATE schema_contract SET version=62 WHERE id=1;').status, 0, 'no downgrade');
+assert.notEqual(run(full, 'UPDATE schema_contract SET version=63 WHERE id=1;').status, 0, 'no downgrade');
 refuse(copyOf(full), 'second apply');
 {
   const terminal = Math.max(...fs.readdirSync('migrations').filter(n => /^\d{4}_.*\.sql$/.test(n)).map(n => Number(n.slice(0, 4))));
-  assert.ok(terminal >= 63);
-  assert.equal(version(migrated(63)), 63, 'the chain through 0063 ends at 63');
+  assert.ok(terminal >= 64);
+  assert.equal(version(migrated(64)), 64, 'the chain through 0064 ends at 64');
   const chain = migrated();
   assert.equal(version(chain), terminal, 'the full discovered chain ends at the discovered terminal version');
-  assert.ok(NEW_OBJECTS.every(n => names(chain).includes(n)), 'the objects of 0063 are in every later chain');
+  assert.ok(NEW_OBJECTS.every(n => names(chain).includes(n)), 'the objects of 0064 are in every later chain');
 }
 
 // ---- Constraints ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -830,4 +833,4 @@ function loadScenario(file, scenario) {
   assert.ok(results['3-byte'].chunks <= 6 && results.ascii.chunks <= 2, 'a profile at the validator bound needs a handful of rows: ' + JSON.stringify(results));
   console.log('profile body measurement ' + JSON.stringify({validatorBoundCharacters: CAP, chunkBytes: CHUNK, ...results}));
 }
-console.log('migration 0063 film predictions relational ok');
+console.log('migration 0064 film predictions relational ok');
