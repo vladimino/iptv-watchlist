@@ -68,6 +68,37 @@ async function hold(env,proposition,body,{policy=RETRY_POLICY,key=keyFor(proposi
  });
  return {ran,mark,requestId:mark?.requestId};
 }
+// A hold whose negative body can NEVER swallow an assertion: an error of the body is rethrown after the hold settles, and a sentinel proves the body ran to its end (so no assertion was skipped).
+async function scoped(env,proposition,body,{released=true}={}){
+ let ran=false,thrown=null;
+ const held=await hold(env,proposition,async mark=>{try{await body(mark);ran=true;}catch(error){thrown=error;}return REFUSAL_RELEASE;});
+ if(thrown)throw thrown;
+ assert.ok(ran,'the negative body ran to its end');
+ // a moved Film/Person fence also moves the hold's own release (it may stay unconfirmed): only the cases that move a fence skip this check
+ if(released)assert.ok(refusalReleasedOk(held.ran.outcome),'the hold settled by its typed release: '+JSON.stringify(held.ran));
+ return held;
+}
+// A hold whose attempt window REALLY elapses on the database clock (a 1 ms window and a pause): the body runs after the deadline. The hold's own settlement may be refused for that expired attempt; only a typed refusal is accepted there.
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function expiring(env,proposition,body){
+ let ran=false,thrown=null,settle=null;
+ try{await hold(env,proposition,async mark=>{try{await sleep(40);await body(mark);ran=true;}catch(error){thrown=error;}return REFUSAL_RELEASE;},{policy:{...RETRY_POLICY,attemptWindowMs:1}});}
+ catch(error){settle=error;}
+ if(thrown)throw thrown;
+ assert.ok(ran,'the expired-attempt body ran to its end');
+ if(settle)assert.ok(typeof settle.code==='string','the expired hold settles with a typed refusal only: '+String(settle?.stack||settle));
+ return settle;
+}
+// The next submitted batch that carries the refusal insert runs `before()` (a real state transition) and then either is lost (the reply never arrives, nothing ran) or runs.
+const intercept=(f,{before=()=>{},lose=true}={})=>{
+ const real=f.db.batch.bind(f.db);const seen={sent:0,batches:0,moved:0};
+ f.db.batch=async statements=>{
+  seen.batches++;
+  if(statements.some(item=>/INSERT INTO film_identity_evidence/i.test(item.text))){seen.sent++;before();seen.moved++;if(lose)throw new Error('connection lost');}
+  return real(statements);
+ };
+ return seen;
+};
 const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposition||input.subject||TMDB,async mark=>{result=await recordRefusal(f.env,{...input,mark:{...mark,...over},now});return REFUSAL_RELEASE;}).then(held=>({...held,result}));};
 
 // ===== 1. pure: the key is the ledger's own, v1 keys are frozen, every key input matters =====
@@ -302,12 +333,19 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
  }
  // the Film/Person marker not open: the fenced head refuses, and the trigger would
  const k=fresh();
+ let kRan=false,kBody=null;
  await hold(k.env,TMDB,async mark=>{
-  sqlite(k.file,"UPDATE film_person_authority SET cutover='held' WHERE id=1");
-  await assert.rejects(()=>recordRefusal(k.env,{...REFUSED(),mark,now}),error=>['film_person_fence','film_person_not_open','film_person_held'].includes(error.code),'a Film/Person marker that is not open');
-  assert.equal(families(k.file).length,0);
+  try{
+   sqlite(k.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
+   await assert.rejects(()=>recordRefusal(k.env,{...REFUSED(),mark,now}),error=>['film_person_fence','film_person_not_open','film_person_held'].includes(error.code),'a Film/Person marker that is not open');
+   assert.equal(families(k.file).length,0);
+   sqlite(k.file,"UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1");
+   kRan=true;
+  }catch(error){kBody=error;}
   return REFUSAL_RELEASE;
- }).catch(()=>{});
+ });
+ if(kBody)throw kBody;
+ assert.ok(kRan,'the held-marker assertions ran');
  // the statements ARE the fence: forged inputs to the statement builder cannot skip an assertion
  const statements=refusalStatements({plan,at:now(),mark:{requestId:'r',attempt:1,operationKey:keyFor(TMDB)},admissionCondition:{sql:'1=1',params:[]}});
  assert.equal(statements.length,4);assert.ok(/film_person_cas|CHECK|assert/i.test(JSON.stringify(statements[0]))||statements[0].length===2);
@@ -319,18 +357,21 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
 
 // ===== 7b. AIR-831 review: the database clock, the sealed plan, and systemic failures are never masked by stored evidence =====
 {
+ // `d1` is terminal and its generation fixed for the real triggers, so a moved admission generation is SIMULATED by dropping those two triggers in this scratch database (the writer's fence is what is under test, not the chain)
+ const movedAdmission=file=>sqlite(file,"DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1");
+ // a REAL close/reopen of the Film/Person marker: open -> held -> open, two generations on (the real transition trigger)
+ const reopenedFilmPerson=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1");
  // P1.1: a REALLY expired pending receipt, a backdated mark or a backdated batch clock: nothing is written
  const f=fresh();
  const before=JSON.stringify([ledger(f.file),others(f.file)]);
- await hold(f.env,TMDB,async mark=>{
-  sqlite(f.file,"UPDATE canonical_write_receipt SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE request_id='"+mark.requestId+"'");
+ await expiring(f.env,TMDB,async mark=>{
   await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark,now}),code('film_person_precondition'),'the receipt deadline elapsed on the database clock');
   await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark,now:'2000-01-01T00:00:00.000Z'}),code('film_person_precondition'),'a backdated batch clock does not revive it');
   await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,now:'2000-01-01T00:00:00.000Z'},now}),code('identity_evidence_state_invalid'),'a backdated mark clock is refused');
   assert.equal(families(f.file).length,0);assert.equal(JSON.stringify([ledger(f.file),others(f.file)]),before);
   assert.equal((await reconcileRefusal(f.env,REFUSED())).state,'absent');
-  return REFUSAL_RELEASE;
- }).catch(()=>{});
+ });
+ assert.equal(families(f.file).length,0);
  // P1.2: a plan whose proposition, key, row or shape was replaced is refused at the write boundary: zero writes
  const g=fresh();
  const plan604=await planRefusalRow(REFUSED({proposition:{scheme:'tmdb_movie',id:'604'}}));
@@ -348,7 +389,7 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
   ['a lid row under a tmdb proposition',{...lidPlan,proposition:propositionOf(TMDB)}],
   ['a literal plan',{kind:'answer',proposition:propositionOf(TMDB),row:{...plan603.row},evidenceKey:plan603.evidenceKey}],
  ];
- await hold(g.env,TMDB,async mark=>{
+ await scoped(g.env,TMDB,async mark=>{
   const before603=JSON.stringify([ledger(g.file),others(g.file)]);
   for(const [label,bad] of forged){
    await assert.rejects(()=>commitRefusal(g.env,{plan:bad,at:now(),mark}),code('identity_evidence_state_invalid'),'commit: '+label);
@@ -359,54 +400,89 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
   assert.equal(JSON.stringify([ledger(g.file),others(g.file)]),before603,'zero writes');assert.equal(families(g.file).length,0);
   // the genuine plan still commits under the same attempt
   assert.deepEqual((await commitRefusal(g.env,{plan:plan603,at:now(),mark})).evidenceKey,plan603.evidenceKey);
-  return REFUSAL_RELEASE;
  });
  assert.equal(families(g.file).length,1);
 
  // P1.3: an identical row of request A is stored; request B then fails a SYSTEMIC fence: the failure is propagated, never reported as recorded
  const h=fresh();
  const first=await write(h,REFUSED());assert.equal(first.result.state,'recorded');
- assert.equal(families(h.file).length,1);
- // (a) a stale admission pin while the marker is d1 at a NEW generation
- // the marker only ever moves on: a pin one generation behind it is the stale pin
+ const one603=JSON.stringify(families(h.file));assert.equal(families(h.file).length,1);
+ // (a) a stale admission pin (the marker is past it)
  const stalePin={...await readAdmissionAuthority(h.env)};stalePin.generation-=1;
- await hold(h.env,TMDB,async mark=>{
+ await scoped(h.env,TMDB,async mark=>{
   await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark,now,authority:stalePin}),code('film_person_precondition'),'a stale admission pin is not masked by the earlier row');
   // (b) a stale, foreign or expired attempt with the row stored
   await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark:{...mark,attempt:mark.attempt+1},now}),code('film_person_precondition'),'a stale attempt with a stored row');
   await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark:{...mark,requestId:'someone-else'},now}),code('film_person_precondition'),'a foreign attempt with a stored row');
-  sqlite(h.file,"UPDATE canonical_write_receipt SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE request_id='"+mark.requestId+"'");
+ });
+ await expiring(h.env,TMDB,async mark=>{
   await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark,now}),code('film_person_precondition'),'an expired attempt with a stored row');
-  return REFUSAL_RELEASE;
- }).catch(()=>{});
- assert.equal(families(h.file).length,1,'still the one row of A');
+ });
+ assert.equal(JSON.stringify(families(h.file)),one603,'still exactly the row of A');
  // (c) valid keep-first replay under a fresh owned attempt and valid fences: recorded, not own
  const replay=await write(h,REFUSED());
  assert.deepEqual([replay.result.state,replay.result.own,replay.result.written],['recorded',false,false]);
- assert.equal(families(h.file).length,1);
- // (d) a close/reopen race between the read and the batch: the marker is past the pin the writer holds
+ assert.equal(JSON.stringify(families(h.file)),one603);
+ // (d) a REAL close/reopen of the Film/Person marker between the writer's preflight and its batch: it transitions inside the batch wrapper, the batch runs and fails its own fence
  const r=fresh();
  await write(r,REFUSED());
- const pinned={...await readAdmissionAuthority(r.env)};pinned.generation-=1;
- await hold(r.env,TMDB,async mark=>{
-  await assert.rejects(()=>recordRefusal(r.env,{...REFUSED(),mark,now,authority:pinned}),code('film_person_precondition'),'close/reopen between pin and batch');
-  return REFUSAL_RELEASE;
- }).catch(()=>{});
- // (e) a genuine lost reply of a keep-first replay (another request's row, fences intact): settled by readback, not retried; with a moved generation it is NOT settled
- const k=fresh();
- await write(k,REFUSED());
- const realK=k.db.batch.bind(k.db);let sent=0;
- k.db.batch=async statements=>{const out=await realK(statements);if(statements.some(item=>/INSERT INTO film_identity_evidence/i.test(item.text))){sent++;throw new Error('connection lost after commit');}return out;};
- const lostReplay=await write(k,REFUSED());
- assert.deepEqual([lostReplay.result.state,lostReplay.result.reconciled,lostReplay.result.own,sent],['recorded',true,false,1]);
+ const rStored=JSON.stringify(families(r.file));
+ const raced=intercept(r,{before:()=>reopenedFilmPerson(r.file),lose:false});
+ await scoped(r.env,TMDB,async mark=>{
+  await assert.rejects(()=>recordRefusal(r.env,{...REFUSED(),mark,now}),code('film_person_fence'),'a real close/reopen between preflight and batch');
+ },{released:false});
+ assert.deepEqual([raced.sent,raced.moved],[1,1],'the close/reopen really ran before the batch');assert.equal(JSON.stringify(families(r.file)),rStored,'nothing new recorded');
+
+ // P1.3 residual (1): a PREFLIGHT failure (the gate cannot be read) sends no batch and is never settled from a stored exact row
+ const pf=fresh();
+ await write(pf,REFUSED());
+ const pfRows=JSON.stringify(families(pf.file));
+ const realPrepare=pf.db.prepare.bind(pf.db);let broken=false;const pfSeen=intercept(pf,{lose:false});
+ pf.db.prepare=text=>{if(broken&&/FROM film_person_authority/i.test(text))throw new Error('gate read failed');return realPrepare(text);};
+ await scoped(pf.env,TMDB,async mark=>{
+  broken=true;
+  try{await assert.rejects(()=>recordRefusal(pf.env,{...REFUSED(),mark,now}),code('film_person_unavailable'),'a failed preflight is not recorded');}
+  finally{broken=false;}
+ });
+ assert.equal(pfSeen.sent,0,'no batch carrying the refusal was ever sent');assert.equal(JSON.stringify(families(pf.file)),pfRows);
+
+ // P1.3 residual (2): an UNKNOWN outcome of the submitted batch while a captured fence moves: another request's exact row never settles it
+ const moves=[
+  ['Film/Person generation held then reopened at a new generation',file=>reopenedFilmPerson(file),null],
+  ['the admission generation moved',file=>movedAdmission(file),null],
+  ['a bound Letterboxd producer epoch moved',file=>sqlite(file,"UPDATE letterboxd_sync_mode SET mode='switching',target='external',epoch=6,revision=2 WHERE id=1"),{kind:'letterboxd',epoch:5}],
+ ];
+ for(const [label,move,producerFence] of moves){
+  const u=fresh();
+  if(producerFence)sqlite(u.file,"INSERT INTO letterboxd_sync_mode (id,mode,target,from_mode,epoch,drain,quarantine_reason,quarantined_at,changed_at,revision,write_id) VALUES (1,'cloudflare',NULL,'switching',5,NULL,NULL,NULL,'"+STAMP+"',1,'w')");
+  const env={...u.env,...(producerFence?{producerFence}:{})};
+  const bound={...u,env};
+  await write(bound,REFUSED());
+  const stored=JSON.stringify(families(u.file));
+  const seen=intercept(u,{before:()=>move(u.file),lose:true});
+  await scoped(env,TMDB,async mark=>{
+   await assert.rejects(()=>recordRefusal(env,{...REFUSED(),mark,now}),code('film_person_unavailable'),label+': the original uncertainty stands');
+  },{released:false});
+  assert.deepEqual([seen.sent,seen.moved],[1,1],label+': the transition really ran inside the lost batch');assert.equal(JSON.stringify(families(u.file)),stored,label+': nothing new');
+ }
+ // positive: the same unknown outcome with every fence UNCHANGED settles a keep-first replay by readback (no retry); with a bound producer fence that still holds too
+ for(const producerFence of [null,{kind:'letterboxd',epoch:5}]){
+  const k=fresh();
+  if(producerFence)sqlite(k.file,"INSERT INTO letterboxd_sync_mode (id,mode,target,from_mode,epoch,drain,quarantine_reason,quarantined_at,changed_at,revision,write_id) VALUES (1,'cloudflare',NULL,'switching',5,NULL,NULL,NULL,'"+STAMP+"',1,'w')");
+  const env={...k.env,...(producerFence?{producerFence}:{})};
+  await write({...k,env},REFUSED());
+  const seen=intercept(k,{lose:true});
+  const lostReplay=await write({...k,env},REFUSED());
+  assert.deepEqual([lostReplay.result.state,lostReplay.result.reconciled,lostReplay.result.own,seen.sent],['recorded',true,false,1],'unchanged fences '+JSON.stringify(producerFence));
+  assert.equal(families(k.file).length,1);
+ }
+ // a pin that no longer matches the marker, with only another request's row: not settled (the captured admission pin is part of the batch)
  const m=fresh();
  await write(m,REFUSED());
- const realM=m.db.batch.bind(m.db);
- m.db.batch=async statements=>{if(statements.some(item=>/INSERT INTO film_identity_evidence/i.test(item.text)))throw new Error('connection lost');return realM(statements);};
  const behind={...await readAdmissionAuthority(m.env)};behind.generation-=1;
- await hold(m.env,TMDB,async mark=>{
-  await assert.rejects(()=>recordRefusal(m.env,{...REFUSED(),mark,now,authority:behind}),code('film_person_unavailable'),'a lost reply with a pin that no longer matches and only another request\'s row is not settled');
-  return REFUSAL_RELEASE;
+ intercept(m,{lose:true});
+ await scoped(m.env,TMDB,async mark=>{
+  await assert.rejects(()=>recordRefusal(m.env,{...REFUSED(),mark,now,authority:behind}),code('film_person_unavailable'),'a lost reply with a pin that no longer matches is not settled by another request\'s row');
  });
 }
 
