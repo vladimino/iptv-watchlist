@@ -327,13 +327,15 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
 // `outcome` (ADR 0208, the hourly reconcile only, when its schema probe proved the outcome table active): a chain read in flight (pending, active, released) gets its
 // `superseded` row LAST in the same batch, read from the row the update just wrote at exactly the guarded revision + 1, with the pre-state of the caller's guarded read.
 // A complete or stopped chain adds no row. The owner path (`producer_chain_operator`) never passes it.
-export async function supersedeChain(env,{chain,at,guards=[],outcome=false}={}){
+// `clearStop` is set ONLY by the operator supersede of a stopped chain: the stored CHECK `stopped_by IS NULL OR owner_state='stopped'` refuses a `superseded` row that still names its stop, so the operator clears `stopped_by`
+// with the state (the immutable `stopped` outcome row keeps the evidence). The hourly reconcile does not pass it and stays exactly as before (its pinned pre-existing behaviour for a stopped chain of an older run).
+export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clearStop=false}={}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const inFlight=outcome===true&&IN_FLIGHT_STATES.includes(chain.owner_state);
  const pubMode=inFlight&&typeof admittedPubMode==='function'?await admittedPubMode(env):null;
  await commit(env,gate,[fence(gate),...guards,
-  ["UPDATE canonical_producer_chain SET owner_state='superseded',stopped_by=NULL,revision=revision+1,updated_at=? WHERE programme_run_id=? AND revision=? AND owner_state NOT IN ('superseded')",[at,chain.programme_run_id,chain.revision]],changesOne(),
+  ["UPDATE canonical_producer_chain SET owner_state='superseded',"+(clearStop===true?'stopped_by=NULL,':'')+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND revision=? AND owner_state NOT IN ('superseded')",[at,chain.programme_run_id,chain.revision]],changesOne(),
   ...(inFlight?[outcomeInsert({id:outcomeId(chain.programme_run_id,'superseded',Number(chain.owner_epoch)),outcome:'superseded',at,recovery:'none',priorState:chain.owner_state,
    programmeRunId:chain.programme_run_id,epoch:Number(chain.owner_epoch),state:'superseded',revision:Number(chain.revision)+1,pubMode}),changesOne()]:[])]);
  return {state:'superseded',chain:await readChain(env,chain.programme_run_id)};
@@ -439,7 +441,7 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
   const pins={expectedProgrammeRunId:args.expectedProgrammeRunId,expectedRevision:args.expectedRevision};
   const P=s.published.programmeRunId,g=s.published.generation;
   let out;
-  try{out=await supersede(env,{chain,at:new Date(s.nowMs).toISOString(),guards:publishedGuards(P,g,chain.programme_run_id)});}
+  try{out=await supersede(env,{chain,at:new Date(s.nowMs).toISOString(),guards:publishedGuards(P,g,chain.programme_run_id),clearStop:true});}
   catch(error){
    const code=error?.code||'producer_transport';
    // Refused before the batch, or a statement of the batch failed and D1 rolled it back: proven zero writes. Name a publication that moved under the read.
