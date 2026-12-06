@@ -12,7 +12,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {evidenceKeyOf,planIdentityEvidence} from '../src/identity-evidence.js';
-import {ANSWER_CLASSES,REFUSAL_RELEASE,commitRefusal,planRefusalRow,planRefusalWithdrawal,reconcileRefusal,recordRefusal,refusalFamilyStatus,refusalReleasedOk,readRefusalRow,refusalStatements} from '../src/identity-evidence-refusal.js';
+import {ANSWER_CLASSES,REFUSAL_RELEASE,commitRefusal,propositionOf,refusalInsertStatement,planRefusalRow,planRefusalWithdrawal,reconcileRefusal,recordRefusal,refusalFamilyStatus,refusalReleasedOk,readRefusalRow,refusalStatements} from '../src/identity-evidence-refusal.js';
 import {PROVEN_ABSENT_RULES,planRefusalWrite,readClaimState,readRefusalState,readRelationProof} from '../src/identity-evidence-state.js';
 import {claimLedgerReasonSql,readClaimLedgerLookup,readClaimLedgerVeto} from '../src/claim-ledger-veto.js';
 import {planUnifiedAdmission,UNIFIED_ADMISSION_ORIGIN,keyOfScheme} from '../src/film-admission-unified.js';
@@ -276,8 +276,9 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
  await hold(f.env,TMDB,async mark=>{
   await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,attempt:mark.attempt+1},now}),code('film_person_precondition'),'a stale attempt');
   await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,requestId:'someone-else'},now}),code('film_person_precondition'),'a foreign request');
-  // (b) an expired window: the attempt is judged against the clock the caller states
-  await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,now:'2099-01-01T00:00:00.000Z'},now}),code('film_person_precondition'),'an expired attempt');
+  // (b) the caller can never state the attempt's clock: a `now` on the mark is refused outright (the deadline is the database's)
+  await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,now:'2000-01-01T00:00:00.000Z'},now}),code('identity_evidence_state_invalid'),'a mark clock');
+  untouched();
   // (c) the attempt of ANOTHER proposition is never accepted (a refusal of tmdb 603 under the key of 604, or of the lid)
   for(const key of [keyFor({scheme:'tmdb_movie',id:'604'}),keyFor(LID)])await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,operationKey:key},now}),code('identity_evidence_state_invalid'),'key '+key);
   untouched();
@@ -314,6 +315,99 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
  assert.ok(!statements.some(([sql])=>/canonical_write_receipt\s+SET|UPDATE canonical_write_receipt/i.test(sql)),'no receipt tail');
  assert.throws(()=>refusalStatements({plan,at:now(),mark:{requestId:'r',attempt:1,operationKey:keyFor(LID)},admissionCondition:{sql:'1=1',params:[]}}),code('identity_evidence_state_invalid'));
  assert.throws(()=>refusalStatements({plan:{...plan,row:{...plan.row,relation:'same_work'}},at:now(),mark:{requestId:'r',attempt:1,operationKey:keyFor(TMDB)},admissionCondition:{sql:'1=1',params:[]}}),code('identity_evidence_state_invalid'));
+}
+
+// ===== 7b. AIR-831 review: the database clock, the sealed plan, and systemic failures are never masked by stored evidence =====
+{
+ // P1.1: a REALLY expired pending receipt, a backdated mark or a backdated batch clock: nothing is written
+ const f=fresh();
+ const before=JSON.stringify([ledger(f.file),others(f.file)]);
+ await hold(f.env,TMDB,async mark=>{
+  sqlite(f.file,"UPDATE canonical_write_receipt SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE request_id='"+mark.requestId+"'");
+  await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark,now}),code('film_person_precondition'),'the receipt deadline elapsed on the database clock');
+  await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark,now:'2000-01-01T00:00:00.000Z'}),code('film_person_precondition'),'a backdated batch clock does not revive it');
+  await assert.rejects(()=>recordRefusal(f.env,{...REFUSED(),mark:{...mark,now:'2000-01-01T00:00:00.000Z'},now}),code('identity_evidence_state_invalid'),'a backdated mark clock is refused');
+  assert.equal(families(f.file).length,0);assert.equal(JSON.stringify([ledger(f.file),others(f.file)]),before);
+  assert.equal((await reconcileRefusal(f.env,REFUSED())).state,'absent');
+  return REFUSAL_RELEASE;
+ }).catch(()=>{});
+ // P1.2: a plan whose proposition, key, row or shape was replaced is refused at the write boundary: zero writes
+ const g=fresh();
+ const plan604=await planRefusalRow(REFUSED({proposition:{scheme:'tmdb_movie',id:'604'}}));
+ const plan603=await planRefusalRow(REFUSED());
+ const wd=await planRefusalWithdrawal({proposition:TMDB,withdrawsKey:plan603.evidenceKey,method:'owner_statement',route:'owner_action',digest:sha('wd'),observedAt:'2026-12-05T11:00:00.000Z'});
+ const lidPlan=await planRefusalRow(REFUSED({proposition:LID}));
+ const forged=[
+  ['604 row under a 603 proposition',{...plan604,proposition:propositionOf(TMDB)}],
+  ['603 row under a 604 proposition',{...plan603,proposition:propositionOf({scheme:'tmdb_movie',id:'604'})}],
+  ['an arbitrary well-shaped key',{...plan603,evidenceKey:sha('arbitrary')}],
+  ['the key of another row',{...plan603,evidenceKey:plan604.evidenceKey}],
+  ['a row of another kind',{...plan603,row:{...plan603.row,subjectKind:'letterboxd_lid',subjectValue:'Ab1'}}],
+  ['an answer shape under a withdrawal kind',{...plan603,kind:'withdrawal'}],
+  ['a withdrawal shape under an answer kind',{...wd,kind:'answer'}],
+  ['a lid row under a tmdb proposition',{...lidPlan,proposition:propositionOf(TMDB)}],
+  ['a literal plan',{kind:'answer',proposition:propositionOf(TMDB),row:{...plan603.row},evidenceKey:plan603.evidenceKey}],
+ ];
+ await hold(g.env,TMDB,async mark=>{
+  const before603=JSON.stringify([ledger(g.file),others(g.file)]);
+  for(const [label,bad] of forged){
+   await assert.rejects(()=>commitRefusal(g.env,{plan:bad,at:now(),mark}),code('identity_evidence_state_invalid'),'commit: '+label);
+   await assert.rejects(()=>readRefusalRow(g.env,bad),code('identity_evidence_state_invalid'),'read: '+label);
+   assert.throws(()=>refusalInsertStatement(bad,{requestId:mark.requestId,at:now()}),code('identity_evidence_state_invalid'),'insert: '+label);
+  }
+  assert.throws(()=>{plan603.row.subjectValue='999';},TypeError,'a sealed row cannot be mutated');
+  assert.equal(JSON.stringify([ledger(g.file),others(g.file)]),before603,'zero writes');assert.equal(families(g.file).length,0);
+  // the genuine plan still commits under the same attempt
+  assert.deepEqual((await commitRefusal(g.env,{plan:plan603,at:now(),mark})).evidenceKey,plan603.evidenceKey);
+  return REFUSAL_RELEASE;
+ });
+ assert.equal(families(g.file).length,1);
+
+ // P1.3: an identical row of request A is stored; request B then fails a SYSTEMIC fence: the failure is propagated, never reported as recorded
+ const h=fresh();
+ const first=await write(h,REFUSED());assert.equal(first.result.state,'recorded');
+ assert.equal(families(h.file).length,1);
+ // (a) a stale admission pin while the marker is d1 at a NEW generation
+ // the marker only ever moves on: a pin one generation behind it is the stale pin
+ const stalePin={...await readAdmissionAuthority(h.env)};stalePin.generation-=1;
+ await hold(h.env,TMDB,async mark=>{
+  await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark,now,authority:stalePin}),code('film_person_precondition'),'a stale admission pin is not masked by the earlier row');
+  // (b) a stale, foreign or expired attempt with the row stored
+  await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark:{...mark,attempt:mark.attempt+1},now}),code('film_person_precondition'),'a stale attempt with a stored row');
+  await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark:{...mark,requestId:'someone-else'},now}),code('film_person_precondition'),'a foreign attempt with a stored row');
+  sqlite(h.file,"UPDATE canonical_write_receipt SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE request_id='"+mark.requestId+"'");
+  await assert.rejects(()=>recordRefusal(h.env,{...REFUSED(),mark,now}),code('film_person_precondition'),'an expired attempt with a stored row');
+  return REFUSAL_RELEASE;
+ }).catch(()=>{});
+ assert.equal(families(h.file).length,1,'still the one row of A');
+ // (c) valid keep-first replay under a fresh owned attempt and valid fences: recorded, not own
+ const replay=await write(h,REFUSED());
+ assert.deepEqual([replay.result.state,replay.result.own,replay.result.written],['recorded',false,false]);
+ assert.equal(families(h.file).length,1);
+ // (d) a close/reopen race between the read and the batch: the marker is past the pin the writer holds
+ const r=fresh();
+ await write(r,REFUSED());
+ const pinned={...await readAdmissionAuthority(r.env)};pinned.generation-=1;
+ await hold(r.env,TMDB,async mark=>{
+  await assert.rejects(()=>recordRefusal(r.env,{...REFUSED(),mark,now,authority:pinned}),code('film_person_precondition'),'close/reopen between pin and batch');
+  return REFUSAL_RELEASE;
+ }).catch(()=>{});
+ // (e) a genuine lost reply of a keep-first replay (another request's row, fences intact): settled by readback, not retried; with a moved generation it is NOT settled
+ const k=fresh();
+ await write(k,REFUSED());
+ const realK=k.db.batch.bind(k.db);let sent=0;
+ k.db.batch=async statements=>{const out=await realK(statements);if(statements.some(item=>/INSERT INTO film_identity_evidence/i.test(item.text))){sent++;throw new Error('connection lost after commit');}return out;};
+ const lostReplay=await write(k,REFUSED());
+ assert.deepEqual([lostReplay.result.state,lostReplay.result.reconciled,lostReplay.result.own,sent],['recorded',true,false,1]);
+ const m=fresh();
+ await write(m,REFUSED());
+ const realM=m.db.batch.bind(m.db);
+ m.db.batch=async statements=>{if(statements.some(item=>/INSERT INTO film_identity_evidence/i.test(item.text)))throw new Error('connection lost');return realM(statements);};
+ const behind={...await readAdmissionAuthority(m.env)};behind.generation-=1;
+ await hold(m.env,TMDB,async mark=>{
+  await assert.rejects(()=>recordRefusal(m.env,{...REFUSED(),mark,now,authority:behind}),code('film_person_unavailable'),'a lost reply with a pin that no longer matches and only another request\'s row is not settled');
+  return REFUSAL_RELEASE;
+ });
 }
 
 // ===== 8. a lost reply is settled by READBACK, never by a retry; a lost reply after the attempt ended is reconciled read-only =====

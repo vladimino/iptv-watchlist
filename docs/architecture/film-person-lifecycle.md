@@ -410,7 +410,7 @@ The target keeps the Producer's actual targets (listed Watchlist ids); unresolve
 **Current:** `src/identity-evidence-refusal.js` and `readRefusalState` are imported by no route, job, cron, Producer, Discovery, Watchlist, Diary, rated or Admin path, are not bundled, apply no migration and make no external call; the schema they need is migration 0061, which is not applied by a deploy. **Target (not delivered here):** the S4 transport that observes an upstream answer, the S5 to S8 source adoptions that call the writer, and any enabled absence rule.
 
 - **The writer sits under the attempt that already exists.** The caller (S4's adapter, later) holds the S2 reservation of the proposition's key and passes its own attempt; the writer's one fenced batch asserts the Film/Person marker, the admission marker `d1` at its generation, that attempt (pending, this request and attempt, inside its window) and the exact stored row. It writes no Film, claim, admission row, alias, revision bump or receipt, so no Film receipt is fabricated; the caller settles its hold with the existing typed release.
-- **A refusal is evidence, not an outcome.** Only an explicit policy refusal is stored (keep-first, one key per proposition, class, rule version, digest and coverage epoch); a temporary or unclassified answer is `not_recorded` and spends no attempt. A stale or foreign attempt, an expired window or a moved marker rolls the batch back; a lost reply is settled by readback, never by a retry.
+- **A refusal is evidence, not an outcome.** Only an explicit policy refusal is stored (keep-first, one key per proposition, class, rule version, digest and coverage epoch); a temporary or unclassified answer is `not_recorded` and spends no attempt. A stale or foreign attempt, an attempt past its deadline on the **database** clock (the caller can never state it), a moved admission generation or a moved marker rolls the whole batch back and always propagates as a typed failure, even when an earlier request already stored the same row. Only an uncertain outcome (a lost reply) is settled by readback, never by a retry: this request's own row, or another request's identical row only while the admission pin, the marker and the own attempt still hold. A plan is sealed by the ledger's own normalizer and key; a plan with a replaced proposition, key or row is refused at the write boundary.
 - **The reader is the AIR-624 walk.** `readRefusalState` projects the one reduction over the proposition: withdrawal and reinstatement (including a lower `seq`) settle as for a proof, a cycle fails closed as `conflict`, and a recorded refusal is never current without a proven validity. `readClaimState` and `readRelationProof` are unchanged and distinct.
 
 ```mermaid
@@ -420,8 +420,8 @@ flowchart TD
     rec -->|"family not installed"| un["unavailable: nothing written"]
     rec -->|"explicit policy refusal"| batch["one fenced batch: marker + admission d1 + own attempt + insert + exact row"]
     batch -->|"landed"| rel["caller returns typed release admission_released"]
-    batch -->|"lost reply or attempt gone"| rb["readback of the exact key: recorded or absent, never retried"]
-    batch -->|"stale attempt or moved marker"| rbk["whole batch rolled back, typed failure"]
+    batch -->|"lost reply only"| rb["readback of the exact key under the same fences: recorded or typed failure, never retried"]
+    batch -->|"stale, foreign or expired attempt, moved generation or marker"| rbk["whole batch rolled back, typed failure, even if the row exists"]
     rd["readRefusalState"] --> walk["AIR-624 reduction over the proposition"]
     walk --> st["none_recorded, recorded (current false), conflict"]
 ```

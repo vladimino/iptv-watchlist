@@ -15,7 +15,9 @@
 // writer read, and (2) that the caller's OWN attempt of the proposition's admission key (`admission:lid:<lid>` or `admission:tmdb:<n>`, the existing S2 hold) is still the request's pending attempt inside its window. A stale or foreign attempt,
 // an expired window or a moved marker fails the whole batch and nothing is recorded. The batch bumps no Film revision and writes no receipt: a refusal has no Film, so no Film receipt is fabricated and the attempt is settled by the caller
 // returning `REFUSAL_RELEASE` (the existing typed intentional release `admission_released`, which the receipt protocol verifies by readback; `releasedOk`). The batch's own post-condition is the exact stored proposition.
-// LOST REPLY: a batch whose outcome is unknown (or whose attempt is already gone) is settled by READBACK of the exact key, never by retry: `recorded` (reconciled) if the exact row is stored, otherwise the typed failure and nothing recorded.
+// LOST REPLY: ONLY a batch whose outcome is unknown (`film_person_unavailable`) is settled by READBACK of the exact key, never by retry: `recorded` (reconciled) if this request's own row is stored, or another request's identical row while every fence
+// (admission pin, Film/Person marker, own attempt on the database clock) still holds; otherwise the typed failure. A definite fence or precondition failure always propagates, even when evidence of the key is stored.
+// The attempt's deadline is always the DATABASE clock; the caller's `now` only stamps observation and recording.
 import {assertWritable,database,failed,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {ownedAttemptCondition} from './receipt-operation-key.js';
@@ -37,6 +39,10 @@ const REQUEST=/^[\x21-\x7e]{1,200}$/;
 const HEX64=/^[0-9a-f]{64}$/;
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const invalid=reason=>{const error=failed('identity_evidence_state_invalid');error.reason=reason;return error;};
+// Plans are SEALED: only `planRefusalRow` / `planRefusalWithdrawal` mint one (the ledger's own normalizer and key), and every write-boundary function accepts only a sealed plan. A plan whose proposition, key or row was replaced
+// (a copy, a literal, a row of another proposition) is not in the set and is refused before any statement is built.
+const SEALED=new WeakSet();
+const seal=plan=>{Object.freeze(plan.row);const sealed=Object.freeze(plan);SEALED.add(sealed);return sealed;};
 const clockOf=now=>typeof now==='function'?now:()=>now||new Date().toISOString();
 
 // Pure. The deterministic proposition of a scheme and a source id: one per (scheme, id), never "not checked" (ADR 0215 decision 8).
@@ -68,7 +74,7 @@ export async function planRefusalRow(input){
  if(input.answerClass!==LOOKUP_ANSWER_CLASS)throw invalid('answer_class_is_not_a_refusal');
  const plan=await normalized({subject:{kind:proposition.scheme,value:proposition.id},relation:LOOKUP_RELATION,polarity:'restricts',route:input.route,method:LOOKUP_METHOD,sourceRoot:input.digest,sourceRef:input.sourceRef,
   sourceScope:input.sourceScope,supersedesKey:input.supersedesKey,observedAt:input.observedAt,answerClass:input.answerClass,ruleVersion:input.ruleVersion},'refusal');
- return Object.freeze({kind:'answer',proposition,...plan});
+ return seal({kind:'answer',proposition,...plan});
 }
 
 // Pure (async only for SHA-256). The plan of a scoped WITHDRAWAL row of ONE earlier row of the proposition (an answer, or a withdrawal: withdrawing a withdrawal restores what it withdrew; the walk is the AIR-624 one).
@@ -79,7 +85,7 @@ export async function planRefusalWithdrawal(input){
  if(typeof input.withdrawsKey!=='string'||!HEX64.test(input.withdrawsKey))throw invalid('withdraws_key');
  const plan=await normalized({subject:{kind:proposition.scheme,value:proposition.id},relation:LOOKUP_RELATION,polarity:'refutes',route:input.route,method:input.method,sourceRoot:input.digest,sourceRef:input.sourceRef,
   scopeEvidenceKey:input.withdrawsKey,observedAt:input.observedAt},'withdrawal');
- return Object.freeze({kind:'withdrawal',proposition,...plan});
+ return seal({kind:'withdrawal',proposition,...plan});
 }
 
 // `ledger_absent` (no ledger at this schema), `refusal_family_not_installed` (the ledger exists below version 61) or `ready`. Anything else (a version at or above 61 without the family, the family below 61, a missing lookup trigger or a shape
@@ -111,8 +117,18 @@ function stamp(value,reason){
  return new Date(Date.parse(value)).toISOString();
 }
 function planOf(plan){
- if(!plan||!plain(plan.row)||!HEX64.test(plan.evidenceKey||'')||plan.row.relation!==LOOKUP_RELATION||!['answer','withdrawal'].includes(plan.kind))throw invalid('plan');
+ if(!plan||!SEALED.has(plan)||!plain(plan.row)||!HEX64.test(plan.evidenceKey||'')||plan.row.relation!==LOOKUP_RELATION||!['answer','withdrawal'].includes(plan.kind))throw invalid('plan');
+ const r=plan.row,p=plan.proposition;
+ if(!p||p.scheme!==r.subjectKind||p.id!==r.subjectValue||r.polarity!==(plan.kind==='answer'?'restricts':'refutes')||(plan.kind==='answer')!==(r.answerClass!==undefined&&r.answerClass!==null))throw invalid('plan_row_is_not_the_proposition');
  return plan;
+}
+// The write boundary also re-derives the v2 key from the row itself: a key that is not the ledger's key of THIS row is never persisted.
+async function verifiedPlan(plan){
+ const p=planOf(plan);
+ let key;
+ try{key=await evidenceKeyOf(p.row);}catch{throw invalid('plan_key');}
+ if(key!==p.evidenceKey)throw invalid('plan_key_is_not_the_row_key');
+ return p;
 }
 
 // The ONE insert of a planned row. `Film` is always NULL; `requestId` is the caller's own attempt's request id; `at` the batch clock.
@@ -128,14 +144,15 @@ export function refusalPropositionCondition(plan){
   params:[p.evidenceKey,r.subjectKind,r.subjectValue,r.relation,r.polarity,r.route,r.method,r.sourceRoot,r.sourceScope,r.scopeEvidenceKey,r.supersedesKey,r.answerClass,r.ruleVersion,'live']};
 }
 
-// The caller's owned attempt, validated: the key MUST be the admission key of THIS proposition (a refusal of tmdb 603 is never written under another id's attempt).
+// The caller's owned attempt, validated: the key MUST be the admission key of THIS proposition (a refusal of tmdb 603 is never written under another id's attempt). `now` is rejected, see below.
 function markOf(mark,plan){
  if(!plain(mark)||typeof mark.requestId!=='string'||!REQUEST.test(mark.requestId)||!Number.isInteger(mark.attempt)||mark.attempt<1||typeof mark.operationKey!=='string')throw invalid('mark');
  const p=plan.proposition;
  const expected=keyOfScheme(p.scheme==='letterboxd_lid'?'lid':'tmdb',p.id);
  if(mark.operationKey!==expected)throw invalid('mark_is_not_the_proposition_key');
- if(mark.now!==undefined&&(typeof mark.now!=='string'||!mark.now))throw invalid('mark');
- return Object.freeze({requestId:mark.requestId,attempt:mark.attempt,operationKey:mark.operationKey,...(mark.now===undefined?{}:{now:mark.now})});
+ // The attempt's deadline is ALWAYS judged by the database clock (as S2 does). A caller-supplied instant never stands in for it; `input.now` only stamps the observation and recording times.
+ if(mark.now!==undefined)throw invalid('mark_now_is_not_accepted');
+ return Object.freeze({requestId:mark.requestId,attempt:mark.attempt,operationKey:mark.operationKey});
 }
 
 // The statements of the writer's batch AFTER the fenced head: the admission marker, the caller's own pending attempt, the insert and the exact proposition. Nothing else: no Film, claim, admission row, revision bump or receipt tail.
@@ -143,7 +160,7 @@ export function refusalStatements({plan,at,mark,admissionCondition}={}){
  const p=planOf(plan);
  const m=markOf(mark,p);
  const A=fenced.assertSql;
- const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:m.operationKey,requestId:m.requestId,attempt:m.attempt,...(m.now===undefined?{}:{now:m.now})});
+ const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:m.operationKey,requestId:m.requestId,attempt:m.attempt});
  const proposition=refusalPropositionCondition(p);
  return [
   authorityAssertion(A,admissionCondition),
@@ -156,7 +173,7 @@ export function refusalStatements({plan,at,mark,admissionCondition}={}){
 const TRIGGER=/film_identity_evidence_[a-z_]+/;
 // The fenced commit of one planned row. Throws the typed errors of the fenced writer; a lost fence, a stale attempt or a failed assertion rolls the whole batch back.
 export async function commitRefusal(env,{plan,at,mark,authority=null}={}){
- const p=planOf(plan);
+ const p=await verifiedPlan(plan);
  const m=markOf(mark,p);
  const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
  const admission=authority||await readAdmissionAuthority(env);
@@ -175,7 +192,7 @@ export async function commitRefusal(env,{plan,at,mark,authority=null}={}){
 // Read-only. The stored state of ONE planned row by its key: `absent`, `recorded` (the EXACT proposition is stored: key, subject, polarity, route, method, digest, epoch, withdrawal, supersession, class, rule), or a key that
 // holds something else, which is a damaged ledger and throws (never read as recorded or as absent).
 export async function readRefusalRow(env,plan){
- const p=planOf(plan);
+ const p=await verifiedPlan(plan);
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  const condition=refusalPropositionCondition(p);
@@ -188,8 +205,20 @@ export async function readRefusalRow(env,plan){
  return Object.freeze({state:'recorded',evidenceKey:p.evidenceKey,seq:Number(row.seq),requestId:row.request_id,observedAt:row.observed_at});
 }
 
+// Read-only. Do the admission pin, the Film/Person marker and the caller's own attempt (database clock) all still hold? Any doubt is false.
+async function fencesHold(env,{mark,pin}){
+ try{
+  const current=await readAdmissionAuthority(env);
+  if(admissionRoute(current)!=='d1'||current.generation!==pin.generation)return false;
+  assertWritable(await readAuthority(env));
+  const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:mark.operationKey,requestId:mark.requestId,attempt:mark.attempt});
+  const row=await one(database(env),'SELECT ('+owned.sql+') AS ok',owned.params);
+  return Number(row?.ok)===1;
+ }catch{return false;}
+}
+
 // The entry point. input: the plan input of `planRefusalRow` (an answer) or of `planRefusalWithdrawal` (`withdrawsKey` present), plus `mark` = the caller's OWN pending attempt of the proposition's admission key
-// `{operationKey, requestId, attempt, now?}` (the S2 hold) and `now?`/`authority?`.
+// `{operationKey, requestId, attempt}` (the S2 hold; a `now` on the mark is refused) and `now?`/`authority?` (the admission pin).
 // -> {kind:'refusal_write', state, written, ...}
 //   not_recorded   the answer class is not an explicit policy refusal: no read, no write, the attempt is untouched and not spent (the caller keeps its retry state);
 //   unavailable    the ledger or the family is not installed at this schema (`reason`): nothing written;
@@ -210,14 +239,17 @@ export async function recordRefusal(env,input={}){
  if(family!=='ready')return Object.freeze({kind:'refusal_write',state:'unavailable',reason:family,proposition:plan.proposition.key,written:false});
  const clock=clockOf(input.now);
  const mark=input.mark;
+ // the admission pin is read ONCE, here, and is the pin of the batch and of any later settlement check
+ const pin=input.authority||await readAdmissionAuthority(env);
  const done=(found,extra={})=>Object.freeze({kind:'refusal_write',state:'recorded',rowKind:plan.kind,proposition:plan.proposition.key,evidenceKey:plan.evidenceKey,seq:found.seq,own:found.requestId===mark.requestId,written:found.requestId===mark.requestId,...extra});
- try{await commitRefusal(env,{plan,at:clock(),mark,authority:input.authority||null});}
+ try{await commitRefusal(env,{plan,at:clock(),mark,authority:pin});}
  catch(error){
-  // An outcome that may have landed (the reply was lost) or whose attempt is already gone is settled by READBACK of the exact key, never by a retry of the write. Systemic failures (a moved marker, a closed marker, a failed fence) stop here.
-  if(['film_person_unavailable','film_person_precondition','film_person_revision_conflict'].includes(error?.code)){
+  // ONLY an uncertain outcome (the reply was lost: `film_person_unavailable`) is settled by READBACK of the exact key, never by a retry. A fence or precondition failure (a stale, foreign or expired attempt, a moved admission
+  // generation, a revision conflict) is a definite rollback and always propagates, whether or not an earlier row of this key is stored. A row of ANOTHER request settles this one (keep-first replay) only while every fence still holds now.
+  if(error?.code==='film_person_unavailable'){
    let found=null;
    try{found=await readRefusalRow(env,plan);}catch{/* the original error stands */}
-   if(found&&found.state==='recorded')return done(found,{reconciled:true});
+   if(found&&found.state==='recorded'&&(found.requestId===mark.requestId||await fencesHold(env,{mark,pin})))return done(found,{reconciled:true});
   }
   throw error;
  }
