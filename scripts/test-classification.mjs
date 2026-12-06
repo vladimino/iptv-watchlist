@@ -395,6 +395,9 @@ export const FILES={
  "canonical-producer-lease-boundary.mjs": {
   "suite": "core"
  },
+ "canonical-producer-first-cause.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -656,6 +659,9 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d0-boundary.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d1-measurement.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {

@@ -27,6 +27,10 @@ const assertSql=(condition)=>'INSERT INTO film_person_cas (id,ok) VALUES (1,(SEL
 const FENCE=assertSql("EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)");
 const REVISION=assertSql('COALESCE((SELECT revision FROM canonical_revision WHERE kind=? AND id=?),0)=?');
 const BUMP='INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES (?,?,1,?) ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at';
+// ADR 0244 decision 15 (AIR-725, node D1): the WITNESS BUMP of a scoped receipt-carrying write. It is the plain BUMP plus the request id and the exact revision it produced (`last_request_revision` is the NEW revision), so a witness is valid only
+// for the revision it was written with and a later plain bump leaves it unusable. It needs migration 0061 (columns `last_request_id`, `last_request_revision`); no writer uses it before node D3, and the plain BUMP is unchanged.
+const WITNESS_BUMP='INSERT INTO canonical_revision (kind,id,revision,updated_at,last_request_id,last_request_revision) VALUES (?,?,1,?,?,1) ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at, last_request_id=excluded.last_request_id, last_request_revision=revision+1';
+const witnessBump=(kind,id,at,requestId)=>[WITNESS_BUMP,[kind,id,at,requestId]];
 
 // AIR-374 P3-0a. The two statements that mark a receipt applied INSIDE a writer's own fenced batch (the SQL is owned here so the writers need no import of the receipt module, which imports this one;
 // the receipt module's `appliedStatements` delegates to it). They read the entity revision AFTER the writer's BUMP, so they come last, and the changes()>=1 assertion rolls the whole batch back when the
@@ -36,7 +40,10 @@ export const RECEIPT_TAIL_STATEMENTS=2;
 // (planned_revision + 1 must equal the entity revision AFTER the writer's BUMP, i.e. the revision this batch just proved with REVISION and produced) and the stored marker generation (it must equal the live marker generation,
 // which the batch's own FENCE statement already proved equals the generation the writer read). Any mismatch updates no row, changes()>=1 fails and the whole batch (entity data, revision and receipt) rolls back.
 const APPLIED="UPDATE canonical_write_receipt SET state='applied',applied_revision=COALESCE((SELECT revision FROM canonical_revision WHERE kind=? AND id=?),0),error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=? WHERE request_id=? AND state=? AND attempts=? AND target_kind=? AND target_id=? AND planned_revision+1=COALESCE((SELECT revision FROM canonical_revision WHERE kind=? AND id=?),0) AND marker_generation=COALESCE((SELECT generation FROM film_person_authority WHERE id=1),-1)";
-const appliedTail=({requestId,attempt,target,now})=>[[APPLIED,[target.kind,target.id,now,now,requestId,'pending',attempt,target.kind,target.id,target.kind,target.id]],[assertSql('changes()>=1'),[]]];
+// ADR 0244 (AIR-725, node D1): `measure` = {sets:'measure_state=?,...',values:[...]} appends the receipt measurement columns to the SAME applied UPDATE. Without it the statement is the constant above, byte for byte.
+// The columns exist only after migration 0061 is applied (node D2); nothing calls this with a measurement before node D3.
+const appliedUpdate=measure=>measure?APPLIED.replace('settled_at=? WHERE','settled_at=?,'+measure.sets+' WHERE'):APPLIED;
+const appliedTail=({requestId,attempt,target,now,measure})=>[[appliedUpdate(measure),measure?[target.kind,target.id,now,now,...measure.values,requestId,'pending',attempt,target.kind,target.id,target.kind,target.id]:[target.kind,target.id,now,now,requestId,'pending',attempt,target.kind,target.id,target.kind,target.id]],[assertSql('changes()>=1'),[]]];
 // What a writer appends when its caller passes `receiptMark` = {requestId,attempt,now,target:{kind,id}} (the values `receiptedWrite` hands to `run`, plus the clock reading). The mark's target must be exactly
 // the entity the writer bumps: any other shape is refused with film_person_invalid before the database is touched. Without a mark the tail is empty and the writer behaves exactly as before.
 function receiptTail(mark,entity){
@@ -111,7 +118,7 @@ async function commit(env,gate,statements,entities,tail=[],cap=MUTATION_STATEMEN
 }
 
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
-export const fenced={assertSql,FENCE,REVISION,BUMP,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,cap)=>commit(env,gate,statements,entities,tail,cap),filmId,personId,revisionOf,text,json};
+export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,cap)=>commit(env,gate,statements,entities,tail,cap),filmId,personId,revisionOf,text,json};
 
 // AIR-599 / ADR 0207 decision 4b: ONLY the Letterboxd producer fence (kind `letterboxd`, the Sync epoch) is bound by the writers that did not bind a producer fence before
 // (the rated admission and the receipt transitions). Any other fence kind on the env is left alone there, so no other producer's batches change.
