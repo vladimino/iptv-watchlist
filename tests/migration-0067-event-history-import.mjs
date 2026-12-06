@@ -1,11 +1,11 @@
-// AIR-793 (ADR 0240 decision 8, H1): migration 0066, the inert Events history import manifest. Offline scratch sqlite only: refusals, an additive and
+// AIR-793 (ADR 0240 decision 8, H1): migration 0067, the inert Events history import manifest. Offline scratch sqlite only: refusals, an additive and
 // inert apply, the constraints and triggers of the four tables, and that the guards of 0059 and the authority marker of 0062 are untouched.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const M66 = fs.readFileSync('migrations/0066_event_history_import.sql', 'utf8');
+const M67 = fs.readFileSync('migrations/0067_event_history_import.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const fails = (file, text, message) => { const r = run(file, text); assert.notEqual(r.status, 0, message + ' must fail'); return String(r.stderr); };
@@ -17,9 +17,9 @@ let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 
 // ---- Refusals leave the database unchanged ---------------------------------------------------------------------------------
-const v65 = migrated(65);
-assert.equal(version(v65), 65);
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M66).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+const v66 = migrated(66);
+assert.equal(version(v66), 66);
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M67).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 refuse(copyOf(migrated(63)), 'version 63');
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
@@ -31,16 +31,16 @@ for (const [label, statement] of [
   ['manifest name taken', 'CREATE TABLE event_import_manifest (x INTEGER);'],
   ['index name taken', 'CREATE INDEX event_import_manifest_open ON film (updated_at);'],
   ['trigger name taken', 'CREATE TRIGGER event_import_pass_guard BEFORE DELETE ON film BEGIN SELECT 1; END;'],
-  ['version 66 already', 'UPDATE schema_contract SET version=66 WHERE id=1;'],
-]) { const file = copyOf(v65); exec(file, statement); refuse(file, label); }
+  ['version 67 already', 'UPDATE schema_contract SET version=67 WHERE id=1;'],
+]) { const file = copyOf(v66); exec(file, statement); refuse(file, label); }
 
 // ---- Additive and inert -----------------------------------------------------------------------------------------------------
-const before = names(v65);
-const full = copyOf(v65);
+const before = names(v66);
+const full = copyOf(v66);
 const existing = sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND (name LIKE 'event_record%' OR name LIKE 'event_ref%' OR name LIKE 'event_source%' OR name LIKE 'event_legacy_key%' OR name LIKE 'event_assert%' OR name LIKE 'event_authority%' OR name LIKE 'event_publication%') ORDER BY name");
 const authorityRow = sql(full, 'SELECT * FROM event_authority');
-exec(full, M66);
-assert.equal(version(full), 66);
+exec(full, M67);
+assert.equal(version(full), 67);
 assert.deepEqual(names(full).filter(name => !before.includes(name)), [
   'event_import_disposition', 'event_import_disposition_no_delete', 'event_import_disposition_no_update', 'event_import_exception', 'event_import_exception_guard',
   'event_import_exception_no_delete', 'event_import_exception_open', 'event_import_manifest', 'event_import_manifest_by_event', 'event_import_manifest_by_pass',
@@ -50,7 +50,7 @@ assert.deepEqual(before.filter(name => !names(full).includes(name)), [], 'nothin
 assert.deepEqual(sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND (name LIKE 'event_record%' OR name LIKE 'event_ref%' OR name LIKE 'event_source%' OR name LIKE 'event_legacy_key%' OR name LIKE 'event_assert%' OR name LIKE 'event_authority%' OR name LIKE 'event_publication%') ORDER BY name"), existing, 'the Event, authority and 0057 objects are byte-identical');
 assert.deepEqual(sql(full, 'SELECT * FROM event_authority'), authorityRow, 'the authority marker is untouched');
 for (const table of ['event_import_pass', 'event_import_manifest', 'event_import_exception', 'event_import_disposition', 'event_record', 'event_ref', 'event_source', 'event_legacy_key']) assert.equal(count(full, table), 0, table + ' is empty');
-assert.notEqual(run(full, 'UPDATE schema_contract SET version=65 WHERE id=1;').status, 0, 'no downgrade');
+assert.notEqual(run(full, 'UPDATE schema_contract SET version=66 WHERE id=1;').status, 0, 'no downgrade');
 refuse(copyOf(full), 'second apply');
 assert.deepEqual(names(migrated()), names(full), 'the discovered chain ends at the same objects');
 
@@ -145,4 +145,4 @@ const manifest = (file, over = {}) => {
   const byPass = plan('SELECT legacy_key FROM event_import_manifest WHERE last_pass < 5');
   assert.match(byPass, /event_import_manifest_by_pass/, byPass);
 }
-console.log('migration 0066 ok');
+console.log('migration 0067 ok');

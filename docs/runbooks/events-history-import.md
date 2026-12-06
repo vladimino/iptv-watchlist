@@ -8,7 +8,7 @@ Status: **prepared, not executed.** [AIR-793](https://trello.com/c/AIR-793) deli
 | --- | --- | --- |
 | Tool | `events-history-import/1` | `TOOL_VERSION` in `src/event-history-import.js`; `node scripts/events-history-map.mjs version` prints it |
 | Mapping | 1 | `MAPPING_VERSION`; recorded in every manifest row it applied |
-| Schema | `0066_event_history_import.sql`, schema 66 | follows a complete 65; the number is the next free one on `main` at the time of the L3 plan and may be renumbered at merge |
+| Schema | `0067_event_history_import.sql`, schema 67 | follows a complete 66; the number is the next free one on `main` at the time of the L3 plan and may be renumbered at merge |
 | Publisher | `src/event-record-store.js`, the shared archive admission (`archive` option) | the same statements and assertions as the live publisher, under the legacy fence |
 
 A pass records its `tool_version`; an open pass of another version is abandoned, never continued. The L3 plan must restate these pins and refuse to run if any differs.
@@ -22,7 +22,7 @@ Delivered with this card: the library, the migration and the offline measurement
 ## Preconditions (all owner-gated)
 
 1. Accepted ADR 0240 and this tool merged with green exact-head CI (no further implementation GO is needed). The L3 plan, its holdpoints and its operator are approved by the owner ([AIR-794](https://trello.com/c/AIR-794)); this page grants nothing.
-2. Migration `0066` applied by the migration window procedure of [deployment](deployment.md) (a separate owner GO; a deploy never applies it) and verified: schema version, the four tables, the triggers and the indexes by name, all tables empty.
+2. Migration `0067` applied by the migration window procedure of [deployment](deployment.md) (a separate owner GO; a deploy never applies it) and verified: schema version, the four tables, the triggers and the indexes by name, all tables empty.
 3. The Events authority marker read live as `r2` with its integrity contract intact. Read the live state, never this page.
 4. The removal queue document read (read-only) for the legacy link disposition.
 
@@ -49,7 +49,7 @@ Before the switch the import is invisible, so there is nothing to roll back for 
 ## Verification of the tool itself (offline)
 
 ```bash
-node tests/migration-0066-event-history-import.mjs
+node tests/migration-0067-event-history-import.mjs
 node tests/event-history-import-mapper.mjs
 node tests/event-history-import.mjs
 node tests/event-history-import-transport.mjs
