@@ -44,6 +44,7 @@ if(process.env.RECEIPTED_TEMPLATE)fs.copyFileSync(process.env.RECEIPTED_TEMPLATE
 else{
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
  assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -202,7 +203,9 @@ if(section('6')){
  const call=(env,id,count,mark)=>mutateFilm(env,{id,expectedRevision:0,at:AT,receiptMark:mark,film:{contractVersion:1,originalTitle:'Cap',aliases:aliases(count)}});
  const sizes=[];
  const file=database('open');
- const env=envOf(file,{onBatch:async statements=>{sizes.push(statements.length);}});
+ // AIR-808 S3.2b: the derived search index unit (and its owner-review predicates) rides in the same batch OUTSIDE the project cap, which bounds the writer's own statements: count those only.
+ const own=statements=>statements.filter(item=>!/film_search_|owner_review_|to_film_id IN/.test(item.text??item.sql??'')).length;
+ const env=envOf(file,{onBatch:async statements=>{sizes.push(own(statements));}});
  await call(env,'film:tmdb:10',body);
  assert.equal(sizes.at(-1),MUTATION_STATEMENT_CAP,'a body at the cap is one batch of exactly the cap');
  sqlite(file,pendingFor('film:tmdb:11'));

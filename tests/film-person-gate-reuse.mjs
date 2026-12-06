@@ -19,9 +19,11 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 const template=path.join(root,'template.sqlite');
 sqlite(template,chain);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 sqlite(template,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
 const preparedTemplate=path.join(root,'prepared.sqlite');
 sqlite(preparedTemplate,chain);
+sqlite(preparedTemplate,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 sqlite(preparedTemplate,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;");
 let worlds=0;
 function world(reuse,source=template){
