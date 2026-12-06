@@ -215,11 +215,13 @@ export function admissionFenceStatements(sql,nb){
  return out;
 }
 export async function planRecord(db,recordId,incoming=[]){
- const row=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[recordId]);
- if(row)return {existing:true,holder:row.person_id,sibling:null};
+ // ONE read for the record's own membership and its native sibling's (a role sibling of one native identity is one holder): a new record costs one read, not two.
  const sibling=nativeSiblingOf(recordId);
+ const rows=await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+(sibling?'?,?':'?')+')',sibling?[recordId,sibling]:[recordId]);
+ const own=rows.find(row=>row.record_id===recordId);
+ if(own)return {existing:true,holder:own.person_id,sibling:null};
  if(sibling){
-  const held=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[sibling]);
+  const held=rows.find(row=>row.record_id===sibling);
   if(held)return {existing:false,holder:held.person_id,sibling,siblingHolder:held.person_id};
  }
  const plan={existing:false,holder:recordId,sibling};
@@ -295,7 +297,18 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
 // The shadow of the Person STATE writer (`recordPersonState`): its localization alias and held-value alias are legacy `person_alias` rows, so the same batch admits the record where needed, mirrors EVERY legacy alias of the Person into the record's shadow aliases
 // (set-based, idempotent, the source from the alias provenance or the record source, never overwriting a stored shadow alias), and revises the current holder, which is not the legacy Person id once the record joined another Person or was merged away.
 export async function stateShadowStatements(env,sql,plan,{id,at}){
- const out=await personShadowStatements(env,sql,plan,{id,person:{externalIds:[],aliases:[]},at});
+ // A FIRST admission through this path (the Person has no record yet) carries the legacy keys the Person already holds, judged by the SAME shared resolver as the other standing paths (compatible bridge, native sibling, conflict). A record that already has
+ // its shadow keeps its evidence as it is: a held localization alias is the only fact this write adds.
+ let person={externalIds:[],aliases:[]},planned;
+ if(plan.state==='ready'&&PERSON_ID.test(id)){
+  const db=database(env);
+  if(!(await one(db,'SELECT 1 AS ok FROM person_record WHERE record_id=?',[id]))){
+   const legacy=await many(db,'SELECT scheme,value,trusted,conflicting FROM person_external_id WHERE person_id=? ORDER BY scheme,value LIMIT 200',[id]);
+   person={externalIds:legacy.map(row=>({scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1})),aliases:[]};
+   planned=await plannedHolderOf(env,plan,id,person);
+  }
+ }
+ const out=await personShadowStatements(env,sql,plan,{id,person,at,planned});
  if(plan.state==='absent')return out;
  out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
  if(out.length>SHADOW_STATEMENT_ALLOWANCE)throw failed('film_person_bounded');

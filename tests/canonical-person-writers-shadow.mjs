@@ -474,6 +474,60 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(legacy, `SELECT COUNT(*) FROM person_alias WHERE person_id='${TA}'`), 0, 'no legacy alias without its shadow');
 }
 
+// ---- 5d. integrated parity: every fact the standing writers commit to the legacy authority has its shadow, across ALL writer paths (review P1 #2 and #3) ----
+// Behavioral inventory, not a file scan: one world is driven through every standing writer entry point (the Person writer, credit upsert and removal, a Film merge, the receipted person_state path, and a credit-only and a state-only FIRST admission of a legacy Person
+// that has no record yet), then the legacy authority is compared with the shadow fact by fact: no legacy key, alias, credit or touched Person may lack its shadow, and each writer's record is a seed of the S3 delta through the manifest alone.
+{
+  const R = await import('../src/domain/canonical-person-reconciliation.js');
+  const {typedLegacyKey} = await import('../src/canonical-person-key.js');
+  const file = world();
+  const Q = {scheme: 'wikidata', value: 'Q42', trusted: true};
+  const legacyOnly = (id, keys) => exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');` + keys.map(([scheme, value]) => `INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',1,0,NULL);`).join('') + `INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${id}','name','Alias of ${id.slice(7)}',NULL);`);
+  const membershipOf = () => Object.fromEntries(sql(file, 'SELECT record_id,person_id FROM person_record ORDER BY record_id').map(row => [row.record_id, row.person_id]));
+  const revisionsOf = () => Object.fromEntries([...new Set(Object.values(membershipOf()))].map(id => [id, rev(file, 'person', id)]));
+  const inputOf = () => ({
+    persons: sql(file, 'SELECT record_id FROM person_record ORDER BY record_id').map(row => ({id: row.record_id, original: null, aliases: [], localization: null})),
+    externalIds: sql(file, 'SELECT record_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id ORDER BY record_id,scheme,value').map(row => ({recordId: row.record_id, scheme: row.scheme, value: row.value, trusted: row.trusted === 1, conflicting: row.conflicting === 1, obtained: row.obtained})),
+    credits: sql(file, 'SELECT DISTINCT film_id,record_id,role FROM film_person_credit_record ORDER BY film_id,record_id,role').map(row => ({filmId: row.film_id, personId: row.record_id, role: row.role})),
+    films: sql(file, 'SELECT id,canonical_identity FROM film ORDER BY id').map(row => ({id: row.id, verified: /^tmdb(_tv)?:[0-9]+$/.test(row.canonical_identity ?? '')})),
+    decisions: []
+  });
+  await writePerson(file, TA, {externalIds: [nativeKey(TA), Q], aliases: [{kind: 'name', value: 'Clint Eastwood'}]});
+  await writePerson(file, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000142', trusted: true}], aliases: [{kind: 'name', value: 'Клинт Иствуд'}]});
+  await writePerson(file, TD, {externalIds: [nativeKey(TD)]});
+  const baseline = await R.planReconciliation(inputOf(), {membership: membershipOf(), revisions: revisionsOf()});
+  const F1 = 'film:tmdb:51', F2 = 'film:tmdb:52';
+  await filmWrite(file, F1, {upsert: [{personId: TA, role: 'actor'}, {personId: LA, role: 'actor'}, {personId: TD, role: 'director'}]});
+  await filmWrite(file, F1, {remove: [{personId: LA, role: 'actor'}]});
+  await filmWrite(file, F1, {upsert: [{personId: LA, role: 'actor'}]});
+  // a credit-only FIRST admission: legacy Persons that have no record yet are credited
+  const CO = 'person:role/credit-only', ST = 'person:role/state-only';
+  legacyOnly(CO, [['imdb', 'nm0000777']]);
+  legacyOnly(ST, [['imdb', 'nm0000888']]);
+  await filmWrite(file, F2, {upsert: [{personId: CO, role: 'actor'}]});
+  // a state-only FIRST admission: the receipted person_state path on a legacy Person that has no record
+  const loc = {dimension: 'localization', status: 'provisional', updatedAt: AT, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Стейт'}, value: 'Стейт', nextAction: 'keep_provisional'};
+  const reviewed = {...loc, status: 'reviewed', source: 'owner', sourceVersion: 'owner', value: 'Стейт Овнер', provenance: {authority: 'owner', value: 'Стейт Овнер'}, nextAction: 'keep_reviewed'};
+  await recordPersonState(envOf(file), {id: ST, expectedRevision: rev(file, 'person', ST), at: AT, requestId: 'r-parity-0', person: {localization: reviewed}});
+  await recordPersonState(envOf(file), {id: ST, expectedRevision: rev(file, 'person', ST), at: AT, requestId: 'r-parity-1', person: {localization: loc}});
+  // a Film merge moving credits
+  await filmWrite(file, 'film:tmdb:53', {upsert: [{personId: TA, role: 'actor'}]});
+  exec(file, 'DELETE FROM film_search_term; DELETE FROM film_search_sort;');
+  await mergeFilms(envOf(file), {from: 'film:tmdb:53', to: F1, expected: {from: rev(file, 'film', 'film:tmdb:53'), to: rev(file, 'film', F1)}, at: AT, evidence: {verified: true}});
+  // parity, fact by fact
+  for (const person of sql(file, 'SELECT id FROM person ORDER BY id')) assert.ok(one(file, `SELECT COUNT(*) FROM person_record WHERE record_id='${person.id}'`) >= 1 || one(file, `SELECT COUNT(*) FROM person_redirect WHERE from_id='${person.id}'`) >= 1, person.id + ' has no record (a standing writer committed it without its shadow)');
+  for (const row of sql(file, 'SELECT person_id,scheme,value FROM person_external_id ORDER BY person_id,scheme,value')) {
+    const typed = typedLegacyKey(row.scheme, row.value);
+    if (!typed) continue;
+    assert.equal(one(file, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${row.person_id}' AND scheme='${typed.scheme}' AND value='${typed.value}'`), 1, row.person_id + ' legacy key ' + row.scheme + ':' + row.value + ' has no shadow evidence row');
+  }
+  for (const row of sql(file, 'SELECT person_id,value FROM person_alias ORDER BY person_id,value')) assert.ok(one(file, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${row.person_id}' AND value='${row.value.replace(/'/g, "''")}'`) >= 1, row.person_id + ' legacy alias ' + row.value + ' has no shadow alias');
+  for (const row of sql(file, 'SELECT film_id,person_id,role FROM film_person_credit ORDER BY film_id,person_id,role')) assert.ok(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${row.film_id}' AND record_id='${row.person_id}' AND role='${row.role}'`) >= 1, row.film_id + ' ' + row.person_id + ' ' + row.role + ' legacy credit has no shadow credit');
+  // every record the writers touched is a seed of the S3 delta through the manifest alone (no explicit ids)
+  const delta = await R.planDelta(baseline, inputOf(), {membership: membershipOf(), revisions: revisionsOf()});
+  for (const id of [TA, LA, TD, CO, ST]) assert.ok(delta.seeds.includes(id), id + ' is not a seed of the causal delta');
+}
+
 // ---- 6. the shadow stays within its statement allowance ----
 {
   const file = world();

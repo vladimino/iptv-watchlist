@@ -36,4 +36,6 @@ assert.ok(fs.readFileSync('src/canonical-person-state.js', 'utf8').includes('sta
 // The operator script that can still write credits refuses to run its apply while the person schema exists (it has no shadow).
 const script = fs.readFileSync('scripts/tmdb-watchlist-credits.mjs', 'utf8');
 assert.ok(/canonical_person_schema/.test(script), 'tmdb-watchlist-credits --apply must fail closed once the person schema exists');
+// The behavioral inventory (every standing entry point driven and the legacy authority compared with the shadow fact by fact) lives in the shadow test.
+assert.ok(fs.readFileSync('tests/canonical-person-writers-shadow.mjs', 'utf8').includes('5d. integrated parity'), 'the behavioral parity proof must exist next to the file inventory');
 console.log('canonical person writer inventory (AIR-755): every standing writer is shadowed or classified: ' + [...found].map(([file, n]) => file + '=' + n).join(', '));
