@@ -568,7 +568,7 @@ export const FILES={
  "catalog-enrichment-d1-delivery.mjs": {
   "suite": "core"
  },
- "migration-0064-tick-pending-due.mjs": {
+ "migration-0065-tick-pending-due.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {
@@ -1227,6 +1227,9 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-reference-d1.mjs": {
+  "suite": "core"
+ },
  "event-publication-adapters.mjs": {
   "suite": "core"
  },
@@ -1303,6 +1306,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
+ "migration-0064-film-predictions.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {
