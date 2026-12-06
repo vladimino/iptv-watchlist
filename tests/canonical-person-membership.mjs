@@ -583,6 +583,123 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.deepEqual(sql(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm'"), [], 'an untrusted row backs no claim');
 }
 
+// 3.8d the reversal is the INVERSE of the rejected transition: the last legitimate trust before the active rejection, derived from the ordered history (independent review of the first slice)
+{
+  const T = n => `2026-12-0${n}T10:00:00.000Z`;
+  const fresh = async trusted => {
+    const file = world({enforce: true});
+    await seed(file, [TA]);
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD, {trusted, observedAt: T(1)})]}]});
+    return file;
+  };
+  const row = (file, id = TD) => sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${id}' AND scheme='imdb_nm'`)[0];
+  const claim = file => sql(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'").map(item => item.person_id);
+  const types = file => sql(file, `SELECT json_extract(e.value,'$.type') t FROM person_record_external_id r,json_each(r.provenance_json,'$.events') e WHERE r.record_id='${TD}' AND r.scheme='imdb_nm' ORDER BY e.key`).map(item => item.t);
+  const observe = (file, trusted, at) => write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD, {trusted, observedAt: at})]}]});
+  const reject = (file, at, extra = {}) => Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt: at, expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
+  const reverse = (file, at, extra = {}) => Members.reverseKeyRowRejection(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt: at, provenance: {review: at}, expectedRevisions: {[TA]: rev(file, TA)}, at: AT, ...extra});
+  const dump = file => JSON.stringify([evidenceDump(file), count(file, 'person_key_claim'), rev(file, TA)]);
+
+  // A. trusted -> disproved by the source -> rejected -> reversed: the disproved trust is NOT resurrected and no claim is recreated
+  {
+    const file = await fresh(true);
+    assert.deepEqual([row(file), claim(file)], [{trusted: 1, conflicting: 0}, [TA]]);
+    await observe(file, false, T(2));
+    assert.deepEqual([row(file), claim(file)], [{trusted: 0, conflicting: 0}, []]);
+    await reject(file, T(3));
+    const done = await reverse(file, T(4));
+    assert.equal(done.restoredTrust, 0);
+    assert.deepEqual([row(file), claim(file)], [{trusted: 0, conflicting: 0}, []], 'a bridge the source disproved stays disproved');
+    assert.deepEqual(types(file), ['observation', 'conflict', 'reversal']);
+  }
+  // B. untrusted -> verified by the source -> rejected -> reversed: the verified assertion is restored and backs the claim again
+  {
+    const file = await fresh(false);
+    assert.deepEqual([row(file), claim(file)], [{trusted: 0, conflicting: 0}, []]);
+    await observe(file, true, T(2));
+    assert.deepEqual([row(file), claim(file)], [{trusted: 1, conflicting: 0}, [TA]]);
+    await reject(file, T(3));
+    assert.deepEqual([row(file), claim(file)], [{trusted: 0, conflicting: 1}, []]);
+    const done = await reverse(file, T(4));
+    assert.equal(done.restoredTrust, 1, 'the later verification is kept, not the first observation');
+    assert.deepEqual([row(file), claim(file)], [{trusted: 1, conflicting: 0}, [TA]]);
+  }
+  // C. repeated and consecutive rejections: one reversal undoes the active rejection state, and the trust follows the history through every cycle
+  {
+    const file = await fresh(true);
+    await reject(file, T(2));
+    await reject(file, T(3));
+    assert.equal((await reverse(file, T(4))).restoredTrust, 1, 'two consecutive rejections, one reversal');
+    await observe(file, false, T(5));
+    await reject(file, T(6));
+    assert.equal((await reverse(file, T(7))).restoredTrust, 0, 'the second cycle starts from the disproved trust');
+    await observe(file, true, T(8));
+    await reject(file, T(9));
+    assert.equal((await reverse(file, '2026-12-10T10:00:00.000Z')).restoredTrust, 1);
+    assert.deepEqual([row(file), claim(file)], [{trusted: 1, conflicting: 0}, [TA]]);
+    assert.deepEqual(types(file), ['conflict', 'conflict', 'reversal', 'observation', 'conflict', 'reversal', 'observation', 'conflict', 'reversal']);
+  }
+  // D. a late first execution of an old reversal cannot clear a newer rejection: the revision the owner read is gone
+  {
+    const file = await fresh(true);
+    await reject(file, T(2));
+    const read = rev(file, TA);
+    await reject(file, T(3));
+    const frozen = dump(file);
+    assert.equal(await code(reverse(file, T(4), {expectedRevisions: {[TA]: read}})), 'film_person_revision_conflict');
+    assert.equal(dump(file), frozen);
+    assert.deepEqual(row(file), {trusted: 0, conflicting: 1});
+  }
+  // E. a history that cannot prove the trust fails closed and writes nothing
+  {
+    const damage = async (label, mutate) => {
+      const file = await fresh(true);
+      await reject(file, T(2));
+      const stored = JSON.parse(sql(file, `SELECT provenance_json p FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].p);
+      mutate(stored);
+      exec(file, `UPDATE person_record_external_id SET provenance_json='${JSON.stringify(stored).replace(/'/g, "''")}' WHERE record_id='${TD}' AND scheme='imdb_nm';`);
+      const frozen = dump(file);
+      assert.equal(await code(reverse(file, T(5))), 'film_person_precondition', label);
+      assert.equal(dump(file), frozen, label + ': nothing written');
+    };
+    await damage('an unknown event type', stored => stored.events.push({type: 'wat', trusted: 1}));
+    await damage('an observation with no trust bit', stored => stored.events.unshift({type: 'observation', trusted: 2}));
+    await damage('a reversal with no rejection before it', stored => stored.events.unshift({type: 'reversal', trusted: 1}));
+    await damage('a reversal whose recorded trust disagrees with the history', stored => stored.events.push({type: 'reversal', trusted: 0}, {type: 'conflict', trusted: 0}));
+    await damage('no active rejection in the history', stored => { stored.events = []; });
+    await damage('a missing first observation', stored => { delete stored.observation; });
+    await damage('an event that is not an object', stored => stored.events.push('conflict'));
+    await damage('a null event', stored => stored.events.push(null));
+    await damage('an array event', stored => stored.events.push([]));
+  }
+  // F. a reversal is identified by its decision, not by the trust it restored: after the history changed, the old decision is consumed and never clears the newer rejection
+  {
+    const file = await fresh(true);
+    await reject(file, T(2));
+    await reverse(file, T(3));
+    await observe(file, false, T(4));
+    await reject(file, T(5));
+    assert.deepEqual(row(file), {trusted: 0, conflicting: 1});
+    const frozen = dump(file);
+    assert.equal((await reverse(file, T(3), {expectedRevisions: {[TA]: 4242}})).already, true);
+    assert.equal(dump(file), frozen, 'the consumed reversal changed nothing');
+    assert.equal(await code(reverse(file, T(3), {receiptMark: {}})), 'person_decision_consumed');
+  }
+  // G. in canonical mode a reversal that would make a second owner of a bridge-only key aborts and writes nothing
+  {
+    const file = world();
+    await seed(file, [TA, LA]);
+    await addBridge(file, TA, TA);
+    await addBridge(file, LA, LA);
+    await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: LA, source: 'owner', observedAt: T(2), expectedRevisions: {[LA]: rev(file, LA)}, at: AT});
+    exec(file, "UPDATE canonical_person_authority SET mode='canonical',generation=generation+1;");
+    const frozen = JSON.stringify([evidenceDump(file), count(file, 'person_key_claim'), rev(file, LA), rev(file, TA)]);
+    const failure = await code(Members.reverseKeyRowRejection(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: LA, source: 'owner', observedAt: T(3), expectedRevisions: {[LA]: rev(file, LA)}, at: AT}));
+    assert.ok(/person_key_claim_conflict/.test(String(failure)), String(failure));
+    assert.equal(JSON.stringify([evidenceDump(file), count(file, 'person_key_claim'), rev(file, LA), rev(file, TA)]), frozen, 'the aborted batch is atomic');
+  }
+}
+
 // 3.9 the proofs travel INSIDE the batch: a concurrent writer that slips in between the plan and the commit (without a revision bump) is still refused
 {
   const file = world({enforce: true});
