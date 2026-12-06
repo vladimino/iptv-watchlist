@@ -6,7 +6,7 @@
 //   in `personal_displaced`, never discarded. Every moved fact records the `rev` it has at `to` after the move.
 //  split (reverses a merge): restores exactly the ledger's items and RESPECTS post-merge writes. A fact the surviving Film wrote after the merge is kept. A post-merge write whose source identity belongs to the moved
 //   Film is not guessed: the whole split is refused with `needs_owner` and nothing changes.
-import {compareObservations,rowObservation,markerState,STAGE_OPEN_SQL,KINDS,PersonalFactsError} from './personal-facts.js';
+import {compareObservations,applyObservation,rowObservation,historyStatement,markerState,STAGE_OPEN_SQL,KINDS,PersonalFactsError} from './personal-facts.js';
 import {database} from './film-person-authority.js';
 
 const refuse=(code,detail,cause)=>new PersonalFactsError(code,detail,cause);
@@ -40,16 +40,21 @@ async function readSides(db,from,to,stage){
  return {marker:out[0].results?.[0]??null,facts:out[1].results||[],floors:out[2].results||[],history:Number(out[3].results?.[0]?.n),lineage:Number(out[4].results?.[0]?.n),observations:Number(out[5].results?.[0]?.n)};
 }
 const rowAt=(rows,film,kind)=>rows.find(row=>row.film_id===film&&row.kind===kind)??null;
-const sumRev=rows=>rows.reduce((total,row)=>total+Number(row.rev),0);
 
-// The guard of both operations: the stage is open at its flip generation and the rows read are exactly the rows that are there (counts and the revision sum of the facts of both Films).
-function guard(stage,marker,from,to,sides){
- return ['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL
-  +' AND (SELECT COUNT(*) FROM personal_fact WHERE film_id IN (?,?))=? AND (SELECT COALESCE(SUM(rev),0) FROM personal_fact WHERE film_id IN (?,?))=?'
-  +' AND (SELECT COUNT(*) FROM personal_floor WHERE film_id IN (?,?))=?'
-  +' AND (SELECT COUNT(*) FROM personal_rating_history WHERE film_id=?)=? AND (SELECT COUNT(*) FROM personal_lineage WHERE film_id=?)=?'
-  +" AND (SELECT COUNT(*) FROM personal_source_observation WHERE film_id=? AND status IN ('attributed','duplicate'))=? THEN 1 ELSE 0 END WHERE id=1",
-  [stage,marker.generation,from,to,sides.facts.length,from,to,sumRev(sides.facts),from,to,sides.floors.length,from,sides.history,from,sides.lineage,from,sides.observations]];
+// The guard of both operations: the stage is open at its flip generation and the rows read are EXACTLY the rows that are there, per Film and kind: a fact with its rev and observation id, a floor with its observation id,
+// or the proven absence of either. Aggregates (counts, rev sums) would miss a floor republished in between, which changes neither. History, lineage and observations of the holder `a` stay count-guarded.
+function guard(stage,marker,a,b,sides){
+ const clauses=[STAGE_OPEN_SQL],params=[stage,marker.generation];
+ for(const film of [a,b])for(const kind of KINDS){
+  const fact=rowAt(sides.facts,film,kind),floor=rowAt(sides.floors,film,kind);
+  if(fact){clauses.push('(SELECT COUNT(*) FROM personal_fact WHERE film_id=? AND kind=? AND rev=? AND observation_id=?)=1');params.push(film,kind,Number(fact.rev),fact.observation_id);}
+  else{clauses.push('NOT EXISTS (SELECT 1 FROM personal_fact WHERE film_id=? AND kind=?)');params.push(film,kind);}
+  if(floor){clauses.push('(SELECT COUNT(*) FROM personal_floor WHERE film_id=? AND kind=? AND observation_id=?)=1');params.push(film,kind,floor.observation_id);}
+  else{clauses.push('NOT EXISTS (SELECT 1 FROM personal_floor WHERE film_id=? AND kind=?)');params.push(film,kind);}
+ }
+ clauses.push('(SELECT COUNT(*) FROM personal_rating_history WHERE film_id=?)=?','(SELECT COUNT(*) FROM personal_lineage WHERE film_id=?)=?',"(SELECT COUNT(*) FROM personal_source_observation WHERE film_id=? AND status IN ('attributed','duplicate'))=?");
+ params.push(a,sides.history,a,sides.lineage,a,sides.observations);
+ return ['UPDATE personal_guard SET ok=CASE WHEN '+clauses.join(' AND ')+' THEN 1 ELSE 0 END WHERE id=1',params];
 }
 
 export async function mergePersonalRows(env,{reassignmentId,fromFilmId,toFilmId,stage='A',now=nowIso}){
@@ -128,7 +133,7 @@ function mapped(error,reassignmentId){
 export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',now=nowIso}){
  identity(reassignmentId);identity(reverses);
  const db=handle(env);
- let merge,items,displaced,sides,lineageRows;
+ let merge,items,displaced,sides;
  try{
   const head=await db.batch([
    db.prepare("SELECT reassignment_id,from_film_id,to_film_id,state,kind FROM personal_reassignment WHERE reassignment_id=?").bind(reverses),
@@ -136,7 +141,6 @@ export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',n
    db.prepare('SELECT item_kind,item_key,film_id,row_json FROM personal_displaced WHERE reassignment_id=?').bind(reverses)]);
   merge=head[0].results?.[0]??null;items=head[1].results||[];displaced=head[2].results||[];
   if(merge)sides=await readSides(db,merge.to_film_id,merge.from_film_id,stage);
-  if(merge)lineageRows=items.filter(item=>item.item_kind==='lineage').map(item=>item.item_key);
  }catch(error){throw refuse('personal_unavailable','read',error);}
  if(!merge||merge.kind!=='merge')throw refuse('reassignment_unknown',reverses);
  if(merge.state!=='applied')throw refuse('reassignment_reversed',reverses);
@@ -144,43 +148,73 @@ export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',n
  const marker=markerState(sides.marker);
  if(!marker.open)throw refuse(marker.reason,marker.detail);
  const at=now();
- const keys=new Set((lineageRows||[]).map(sourceKeyOfLineage));
+ // The identity evidence of the moved Film: its lineage keys and the source keys of the rows it held.
+ const keys=new Set(items.filter(item=>item.item_kind==='lineage').map(item=>sourceKeyOfLineage(item.item_key)));
  for(const item of items)if(item.item_kind==='fact'||item.item_kind==='floor')keys.add(JSON.parse(item.snapshot_json).row.source_key);
- const statements=[];
+ const itemOf=(table,kind)=>items.find(item=>item.item_kind===table&&item.item_key===kind)??null;
+ const infoOf=item=>item?JSON.parse(item.snapshot_json):null;
+ const tables={fact:sides.facts,floor:sides.floors};
+ const isUnchanged=(table,kind)=>{
+  const item=itemOf(table,kind),current=rowAt(tables[table],to,kind);
+  if(!item||!current)return false;
+  return table==='fact'?Number(current.rev)===Number(item.moved_rev)&&current.observation_id===infoOf(item).after:current.observation_id===infoOf(item).after;
+ };
+ // Decide everything BEFORE writing anything; one needs_owner refuses the whole split. Ownership is checked for EVERY current survivor row of every kind (also a kind the merge did not move): a row the merge left
+ // does not explain, whose source identity is the moved Film's, is not guessed.
+ for(const table of ['fact','floor'])for(const kind of KINDS){
+  const current=rowAt(tables[table],to,kind);
+  if(current&&!isUnchanged(table,kind)&&keys.has(current.source_key))throw refuse('needs_owner',table+':'+kind);
+  if(itemOf(table,kind)&&rowAt(tables[table],from,kind))throw refuse('needs_owner','occupied:'+table+':'+kind);
+ }
  const kept=[];
- // Decide every fact and floor BEFORE writing anything: one needs_owner refuses the whole split.
- const decisions=[];
- // Facts before floors: the schema refuses a floor without the fact of its key.
- for(const item of items.filter(entry=>entry.item_kind==='fact'||entry.item_kind==='floor').sort((a,b)=>a.item_kind<b.item_kind?-1:a.item_kind>b.item_kind?1:a.item_key<b.item_key?-1:1)){
-  const kind=item.item_key,info=JSON.parse(item.snapshot_json);
-  const table=item.item_kind==='fact'?sides.facts:sides.floors;
-  const current=rowAt(table,to,kind);          // the survivor's row right now (`sides` was read with the merge target first)
-  decisions.push({item,kind,info,current});
+ const final={fact:{},floor:{}};           // the survivor's rows after the split: null (none) or the row
+ const replaced={};                         // a survivor fact replaced by the reconciliation (kept whole in `personal_displaced`)
+ const survivorDisplaced=(table,kind)=>{const row=displaced.find(entry=>entry.item_kind===table&&entry.item_key===kind&&entry.film_id===to);return row?JSON.parse(row.row_json):null;};
+ for(const table of ['fact','floor'])for(const kind of KINDS){
+  const item=itemOf(table,kind),current=rowAt(tables[table],to,kind);
+  if(item&&infoOf(item).mode==='moved'&&isUnchanged(table,kind))final[table][kind]=survivorDisplaced(table,kind);
+  else final[table][kind]=current;
+  if(item&&infoOf(item).mode==='moved'&&!isUnchanged(table,kind))kept.push(table+':'+kind);
  }
- for(const decision of decisions){
-  const {item,kind,info,current}=decision;
-  const unchanged=current&&(item.item_kind==='fact'?Number(current.rev)===Number(item.moved_rev)&&current.observation_id===info.after:current.observation_id===info.after);
-  decision.unchanged=!!unchanged;
-  if(current&&!unchanged&&keys.has(current.source_key))throw refuse('needs_owner',item.item_kind+':'+kind);
+ // The fact and the floor of one key must agree on the survivor too: a floor that a post-merge write advanced (or that has no fact left once the moved fact went home) is MATERIALIZED into the fact, as the floor
+ // publication does, with its history entry; the older fact is kept whole, never discarded.
+ const reconcile={};
+ for(const kind of KINDS){
+  if(!itemOf('fact',kind)&&!itemOf('floor',kind))continue;
+  const floor=final.floor[kind],fact=final.fact[kind];
+  if(!floor)continue;
+  const incoming=rowObservation(kind,floor);
+  if(fact&&compareObservations(rowObservation(kind,fact),incoming)>=0)continue;
+  const record={};
+  if(fact)record[kind]=rowObservation(kind,fact);
+  if(kind==='rating')record.ratingHistory=[];
+  const result=applyObservation(record,kind,incoming,{floor:null});
+  if(result.outcome!=='new'&&result.outcome!=='replaces')throw refuse('needs_owner','floor_conflict:'+kind);
+  reconcile[kind]={entry:kind==='rating'?(record.ratingHistory[0]??null):null,before:fact,row:{film_id:to,kind,value:floor.value,observed_at:floor.observed_at,source:floor.source,source_ref:floor.source_ref??null,source_key:floor.source_key,ingested_at:null,observation_id:floor.observation_id,effective_on:null,rev:(fact?Number(fact.rev):0)+1}};
+  final.fact[kind]=reconcile[kind].row;
  }
- // The ledger of the split: merge.to -> merge.from.
- statements.push(guard(stage,marker,to,from,sides));
+ const statements=[guard(stage,marker,to,from,sides)];
  statements.push(['INSERT INTO personal_reassignment (reassignment_id,kind,from_film_id,to_film_id,reverses,state,created_at) VALUES (?,?,?,?,?,?,?)',[reassignmentId,'split',to,from,reverses,'applied',at]]);
- for(const {item,kind,info,current,unchanged} of decisions){
-  const survivorDisplaced=displaced.find(row=>row.item_kind===item.item_kind&&row.item_key===kind&&row.film_id===to);
-  const restore=item.item_kind==='fact'?[insertFact,factParams(info.row,from,Number(info.row.rev),at)]:[insertFloor,floorParams(info.row,from,at)];
-  statements.push(['INSERT INTO personal_reassignment_item (reassignment_id,item_kind,item_key,moved_rev,snapshot_json) VALUES (?,?,?,NULL,NULL)',[reassignmentId,item.item_kind,kind]]);
-  if(info.mode==='moved'&&unchanged){
-   // the moved row is still exactly what the merge left: it goes home, and the survivor's displaced row (if any) returns
-   if(current)statements.push(item.item_kind==='fact'?['DELETE FROM personal_fact WHERE film_id=? AND kind=? AND rev=?',[to,kind,Number(current.rev)]]:['DELETE FROM personal_floor WHERE film_id=? AND kind=?',[to,kind]]);
-   if(survivorDisplaced){
-    const row=JSON.parse(survivorDisplaced.row_json);
-    statements.push(item.item_kind==='fact'?[insertFact,factParams(row,to,Number(row.rev),at)]:[insertFloor,floorParams(row,to,at)]);
+ const ledger=(table,kind)=>statements.push(['INSERT INTO personal_reassignment_item (reassignment_id,item_kind,item_key,moved_rev,snapshot_json) VALUES (?,?,?,NULL,NULL)',[reassignmentId,table,kind]]);
+ // Facts before floors: the schema refuses a floor without the fact of its key.
+ for(const table of ['fact','floor'])for(const kind of KINDS){
+  const item=itemOf(table,kind),current=rowAt(tables[table],to,kind),target=final[table][kind];
+  if(item)ledger(table,kind);
+  if(current!==target){
+   if(current)statements.push(table==='fact'?['DELETE FROM personal_fact WHERE film_id=? AND kind=? AND rev=?',[to,kind,Number(current.rev)]]:['DELETE FROM personal_floor WHERE film_id=? AND kind=?',[to,kind]]);
+   if(target){
+    if(table==='fact')statements.push([insertFact,factParams(target,to,Number(target.rev),at)]);
+    else statements.push([insertFloor,floorParams(target,to,at)]);
    }
   }
-  // a post-merge write of the survivor is kept as it is; the other Film's own row returns in every case
-  statements.push(restore);
-  if(!unchanged&&info.mode==='moved')kept.push(item.item_kind+':'+kind);
+  if(table==='fact'&&reconcile[kind]){
+   if(reconcile[kind].before)statements.push(['INSERT INTO personal_displaced (reassignment_id,item_kind,item_key,film_id,row_json) VALUES (?,?,?,?,?)',[reassignmentId,'fact',kind,to,JSON.stringify(reconcile[kind].before)]]);
+   if(reconcile[kind].entry)statements.push(historyStatement(to,reconcile[kind].entry,at));
+  }
+  if(item){
+   const row=infoOf(item).row;
+   statements.push(table==='fact'?[insertFact,factParams(row,from,Number(row.rev),at)]:[insertFloor,floorParams(row,from,at)]);
+  }
  }
  // history, lineage and source observations of the ledger go back to their original holder (the schema trigger checks each against the split's ledger)
  for(const [itemKind,table,keyExpr,column] of [['history','personal_rating_history','event_id','film_id'],['lineage','personal_lineage','legacy_key','film_id'],['source_observation','personal_source_observation',"source_key||'|'||kind||'|'||observation_id",'film_id']]){
@@ -190,5 +224,5 @@ export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',n
  statements.push(["UPDATE personal_reassignment SET state='reversed' WHERE reassignment_id=? AND state='applied'",[reverses]]);
  statements.push([COMPAT_BUMP_SQL,[]]);
  try{await run(db,statements);}catch(error){throw mapped(error,reassignmentId);}
- return {outcome:'split',reassignmentId,reverses,keptPostMergeWrites:kept};
+ return {outcome:'split',reassignmentId,reverses,keptPostMergeWrites:kept,reconciled:Object.keys(reconcile)};
 }

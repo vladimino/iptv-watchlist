@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';
 import {world,obs,clock,rows,one,sql,run,factRow,floorRow,history,generation,markerSql,claimSql} from './personal-facts-support.mjs';
-import {writeObservation,publishFloor,readFilm,recordLineage,recordSourceObservation,settleSourceObservation,PersonalFactsError} from '../src/personal-facts.js';
+import {writeObservation,publishFloor,floorParity,readFilm,recordLineage,recordSourceObservation,settleSourceObservation,PersonalFactsError} from '../src/personal-facts.js';
 import {mergePersonalRows,splitPersonalRows} from '../src/personal-reassignment.js';
 
 const tick=clock();
@@ -223,5 +223,62 @@ async function scenario({survivorRating=null}={}){
  assert.equal(rows(w.file,"SELECT * FROM personal_reassignment WHERE reassignment_id='s7-split'").length,0);
  sql(w.file,"UPDATE personal_stage SET state='closed',generation=0,flip_generation=NULL WHERE stage='A'");
  await rejects(splitPersonalRows(w.env,{reassignmentId:'s7-split2',reverses:'s7'}),'stage_not_open','closed');
+}
+// ---- E  review findings (exact guards, fact/floor pair, kinds absent at merge) ----
+const parity=async file=>{const out=await floorParity({DB:d1Standin(file)});assert.deepEqual([out.missing,out.older],[0,0],JSON.stringify(out.bad));};
+{
+ // P1.1: a floor published at the source between the read and the batch changes neither the fact rev nor any count; the exact guard still refuses, nothing moves, the new floor survives
+ const w=await scenario();
+ let injected=false;
+ const env={DB:d1Standin(w.file,{onBatch:async statements=>{if(!injected&&statements.some(item=>/personal_guard/.test(item.text))){injected=true;await floor(w.env,'film:one','rating',await R('lb-lidOne',3.5,'2026-12-01T12:00:00.000Z','letterboxd_films_list',{sourceRef:'scan-2'}),'letterboxd:lidOne');}}})};
+ await rejects(mergePersonalRows(env,{reassignmentId:'e1',fromFilmId:'film:one',toFilmId:'film:two'}),'write_contention');
+ assert.ok(injected);
+ assert.equal(floorRow(w.file,'film:one','rating').source_ref,'scan-2','the newly published floor is preserved');
+ assert.equal(rows(w.file,"SELECT * FROM personal_reassignment").length,0);assert.equal(rows(w.file,"SELECT * FROM personal_floor WHERE film_id='film:two'").length,0);
+ // the same race against a split
+ const v=await scenario();
+ await mergePersonalRows(v.env,{reassignmentId:'e2',fromFilmId:'film:one',toFilmId:'film:two',now:tick});
+ let again=false;
+ const splitEnv={DB:d1Standin(v.file,{onBatch:async statements=>{if(!again&&statements.some(item=>/personal_guard/.test(item.text))){again=true;await floor(v.env,'film:two','rating',await R('lb-lidOne',3.5,'2026-12-01T12:00:00.000Z','letterboxd_films_list',{sourceRef:'scan-3'}),'letterboxd:lidOne');}}})};
+ await rejects(splitPersonalRows(splitEnv,{reassignmentId:'e2-split',reverses:'e2'}),'write_contention');
+ assert.ok(again);assert.equal(floorRow(v.file,'film:two','rating').source_ref,'scan-3');assert.equal(rows(v.file,"SELECT * FROM personal_reassignment WHERE reassignment_id='e2-split'").length,0);
+}
+{
+ // P1.2: the survivor's own floor advances after the merge; the split must not restore an older fact under a newer floor
+ const older=await R('lb-lidTwo',1,'2026-11-01T10:00:00.000Z','owner',{sourceRef:'old'});
+ const w=await scenario({survivorRating:older});
+ await mergePersonalRows(w.env,{reassignmentId:'e3',fromFilmId:'film:one',toFilmId:'film:two',now:tick});
+ await floor(w.env,'film:two','rating',await R('lb-lidTwo',3,'2026-12-01T12:00:00.000Z','letterboxd_films_list',{sourceRef:'own-scan'}),'letterboxd:lidTwo');
+ const out=await splitPersonalRows(w.env,{reassignmentId:'e3-split',reverses:'e3',now:tick});
+ assert.deepEqual(out.reconciled,['rating']);
+ await parity(w.file);
+ assert.deepEqual((await readFilm(w.env,'film:two')).rating,{state:'known',value:3},'the newer floor is materialized, not discarded');
+ assert.equal(floorRow(w.file,'film:two','rating').source_ref,'own-scan');
+ assert.equal((await readFilm(w.env,'film:one')).rating.value,4.5);
+ const replaced=rows(w.file,"SELECT row_json FROM personal_displaced WHERE reassignment_id='e3-split'");assert.equal(replaced.length,1);assert.equal(JSON.parse(replaced[0].row_json).observation_id,older.observationId,'the older fact is kept whole');
+ const own=history(w.file,'film:two').filter(e=>e.origin_film_id==='film:two');assert.equal(own.at(-1).value,3);assert.equal(own.at(-1).prev_observation_id,older.observationId);
+ // a survivor that had NO fact before the merge: no floor is left without a fact
+ const bare=await scenario();
+ await mergePersonalRows(bare.env,{reassignmentId:'e4',fromFilmId:'film:one',toFilmId:'film:two',now:tick});
+ await floor(bare.env,'film:two','rating',await R('lb-lidTwo',3,'2026-12-01T12:00:00.000Z','letterboxd_films_list',{sourceRef:'own-scan'}),'letterboxd:lidTwo');
+ await splitPersonalRows(bare.env,{reassignmentId:'e4-split',reverses:'e4',now:tick});
+ await parity(bare.file);
+ assert.deepEqual((await readFilm(bare.env,'film:two')).rating,{state:'known',value:3});assert.equal(factRow(bare.file,'film:two','rating').rev,1);
+ assert.equal(one(bare.file,'SELECT COUNT(*) AS n FROM personal_displaced WHERE reassignment_id=\'e4-split\'').n,0);
+}
+{
+ // P1.3: a kind the merge did not move (no row at merge) is checked against the moved identity too
+ const make=async()=>{const w=await scenario();sql(w.file,"DELETE FROM personal_fact WHERE film_id='film:one' AND kind='watched'");await mergePersonalRows(w.env,{reassignmentId:'e5',fromFilmId:'film:one',toFilmId:'film:two',now:tick});return w;};
+ const w=await make();
+ await write(w.env,'film:two','watched',await W('lb-lidOne',true,'2026-12-27T10:00:00.000Z','owner',{sourceRef:'w3'}),'letterboxd:lidOne');
+ const snapshot=dump(w.file,{stamps:true}),gen=generation(w.file);
+ await rejects(splitPersonalRows(w.env,{reassignmentId:'e5-split',reverses:'e5'}),'needs_owner','fact:watched');
+ assert.deepEqual(dump(w.file,{stamps:true}),snapshot);assert.equal(generation(w.file),gen);
+ // a survivor-owned new kind is legitimate and stays
+ const v=await make();
+ await write(v.env,'film:two','watched',await W('lb-lidTwo',true,'2026-12-27T10:00:00.000Z','owner',{sourceRef:'w4'}),'letterboxd:lidTwo');
+ await splitPersonalRows(v.env,{reassignmentId:'e5-split',reverses:'e5',now:tick});
+ assert.equal(factRow(v.file,'film:two','watched').value,1);assert.equal(factRow(v.file,'film:one','rating').observation_id,v.r2.observationId);
+ await parity(v.file);
 }
 console.log('personal-reassignment: ok');

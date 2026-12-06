@@ -21,6 +21,9 @@ Every test builds a scratch SQLite database from the real active migration chain
 | Provenance triggers, ledgered holder change, append-only | `tests/personal-reassignment.mjs` A |
 | Merge, collision both ways, displaced rows, rev travel, refusals | reassignment B, C |
 | Split: exact restore, post-merge survivor write kept, `needs_owner` fail-closed, stale refusal | reassignment D |
+| Exact per-key guard: a floor republished between read and batch refuses merge and split and is preserved | reassignment E (P1.1) |
+| Split reconciles the fact/floor pair on the survivor (the newer floor is materialized with its history entry, the older fact kept in `personal_displaced`, never a floor without a fact; `floorParity` zero) | reassignment E (P1.2) |
+| Ownership of post-merge writes is checked for every kind, also one the merge did not move; a survivor-owned new kind stays | reassignment E (P1.3) |
 
 ## Limits
 
