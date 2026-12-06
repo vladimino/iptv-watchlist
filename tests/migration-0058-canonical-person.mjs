@@ -432,7 +432,7 @@ for(const name of workerModules)for(const target of importsOf(name)){
  assert.notEqual(target,'canonical-person-store.js',name+' must not import the store');
  assert.notEqual(target,'canonical-person-membership.js',name+' must not import the membership writers');
 }
-assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-shadow.js')),['canonical-mutations.js','canonical-person-state.js'],'only the fenced writers import the writer hook');
+assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-shadow.js')),['canonical-mutations.js','canonical-person-mutation-producer.js','canonical-person-state.js'],'only the fenced writers and the Person producer (its identity veto reads the planned holder from the one resolver) import the writer hook');
 assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-key.js')).sort(),['canonical-person-shadow.js'],'the leaf is imported by the hook only (the store and the domain module re-export it)');
 assert.deepEqual(importsOf('canonical-person-key.js'),['film-person-authority.js'],'the leaf imports nothing but the authority helpers');
 assert.deepEqual(importsOf('canonical-person-shadow.js').sort(),['canonical-person-key.js','film-person-authority.js'],'the hook imports the leaf and the authority helpers only (it never imports the fenced writers it serves)');
