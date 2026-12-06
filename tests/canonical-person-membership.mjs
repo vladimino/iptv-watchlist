@@ -817,7 +817,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     const base = await digestOf({});
     assert.equal(base, await digestOf({}), 'the digest is deterministic');
     assert.notEqual(base, await digestOf({generation: 6}), 'the digest binds the owner-review generation');
-    assert.notEqual(base, await digestOf({rows: [[LA, {roleLinks: [{id: TA, roleId: 'tmdb_actor/190', reason: 'owner_same_person', requestId: 'r1', at: T}, {id: LD, at: T}]}]]}), 'an owner edge to a record that is not stored is explicit pending evidence, not erased');
+    { const file = await owned({rows: [[LA, {roleLinks: [{id: TA, roleId: 'tmdb_actor/190', reason: 'owner_same_person', requestId: 'r1', at: T}, {id: LD, at: T}]}]]}); assert.equal(await code(mergeOwner(file)), 'person_merge_unproven', 'a relevant link that leaves the set refuses'); }
   }
   // 10. a marker that moves while the rows are read is not a consistent read
   {
@@ -827,112 +827,49 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.equal(await code(Members.mergePersons(env, {mergeId: 'm:moving', personIds: [TA, LA], expectedRevisions: revisions(file, [TA, LA]), basis: 'owner', at: AT})), 'person_owner_authority_unavailable');
     assert.equal(count(file, 'person_merge'), 0);
   }
-  // 11. the owner edges are candidate evidence the proposed set may not filter (PR #1311 P1.2): the writer judges the closure over the stored edges, in both directions and transitively, with the full resolver
+  // 11. relevant owner links are never dropped (PR #1311): a stored link that leaves the decided set refuses the command with nothing written; the owner corrects it explicitly, the writer never picks a winner
   {
     const B = 'person:actor/zed', C = 'person:actor/abe', C2 = 'person:director/zed';
     const link = (id, extra = {}) => ({roleLinks: [{id, at: T, reason: 'owner_same_person', ...extra}]});
     const person = (file, id) => exec(file, `INSERT OR IGNORE INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');`);
     const graph = async (rows, ids) => { const file = ownerWorld({rows}); ids.forEach(id => person(file, id)); await seed(file, ids); return file; };
-    // competing slugs: A is linked to both B and C (two native Letterboxd values); the resolver accepts the pair C/A first and refuses B/A, so A+B is NOT the human the full resolver would make
+    // contradictory owner evidence (A is linked to two Letterboxd records): whichever pair is proposed, a relevant link leaves it, and the full set joins two native values
     for (const [label, rows] of [
       ['links stored on A', [[TA, {roleLinks: [{id: B, at: T}, {id: C, at: T}]}]]],
       ['links stored on the other side', [[B, link(TA)], [C, link(TA)]]],
     ]) {
       const file = await graph(rows, [TA, B, C]);
       const frozen = dumpAll(file);
-      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven', label + ': A+B accepts the alternative the full resolver refuses');
+      for (const set of [[TA, B], [TA, C], [TA, B, C]]) assert.equal(await code(merge(file, set, {basis: 'owner'})), 'person_merge_unproven', label + ': ' + set.length + ' records');
       assert.equal(dumpAll(file), frozen, label + ': nothing written');
-      assert.equal((await merge(file, [TA, C], {basis: 'owner'})).already, false, label + ': A+C is what the resolver makes');
-      assert.deepEqual(members(file, TA).includes(C) || members(file, C).includes(TA), true);
     }
-    // a transitive owner edge: A-B and B-C2 (the same Letterboxd value as B; every stored record carries a native key, so a compatible third record is always also a key holder) make ONE human of three records; A+B alone is incomplete, A+B+C2 is the human
+    // incomplete evidence: A-B and B-C2; the pair is refused, the complete set is applied
     {
       const file = await graph([[TA, link(B)], [B, link(C2)]], [TA, B, C2]);
       const frozen = dumpAll(file);
-      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven', 'a transitive owner edge is part of the group');
+      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven', 'a relevant link leaves the set');
       assert.equal(dumpAll(file), frozen);
       assert.equal((await merge(file, [TA, B, C2], {basis: 'owner'})).already, false);
     }
-    // an owner edge to a record that is not stored is pinned absent: its later admission replans instead of merging on a stale closure
+    // a link to a record that is not stored is a relevant link too: refused
     {
-      const file = await graph([[TA, link(B)], [B, link(C2)]], [TA, B]);
-      assert.equal(sql(file, "SELECT COUNT(*) n FROM person_record WHERE record_id='" + C2 + "'")[0].n, 0);
-      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; person(file, C2); await seed(file, [C2]); } }})};
-      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:late-holder', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition', 'a target admitted after the read');
-      assert.equal(count(file, 'person_merge'), 0);
-    }
-    // an owner edge to a record that is stored only AFTER the read, and that no key or credit connects: pinned absent, so the admission replans
-    {
-      const G = 'person:actor/ghost';
-      const file = await graph([[TA, link(B)], [B, link(G)]], [TA, B]);
-      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; person(file, G); try { exec(file, `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${G}','${G}','letterboxd','${AT}','${AT}');`); } catch (error) { console.error('GHOSTERR', error.message); throw error; } } }})};
-      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:ghost', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition', 'a pending target admitted after the read');
-      assert.equal(count(file, 'person_merge'), 0);
-    }
-    // a stored record reached ONLY through an owner edge moves to another Person after the read: its holder is fenced
-    {
-      const file = await graph([[TA, {roleLinks: [{id: B, at: T}, {id: C, at: T}]}]], [TA, B, C]);
-      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file, `UPDATE person_record SET person_id='${LD}' WHERE record_id='${B}';`); } }})};
-      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:moved', personIds: [TA, C], expectedRevisions: revisions(file, [TA, C]), basis: 'owner', at: AT})), 'film_person_precondition', 'a reached record moved after the read');
-      assert.equal(count(file, 'person_merge'), 0);
-    }
-    // unrelated owner rows never block a merge (the bound is per work unit, not per table), and a chunk over the per-chunk row bound is a technical refusal, not an identity verdict
-    {
-      const file = ownerWorld({rows: [[LA, link(TA)]]});
-      await seed(file, [TA, LA]);
-      exec(file, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2100) INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT 'person','person:actor/bulk'||i,'{}',NULL,'unlinked',5 FROM n;");
-      assert.equal((await merge(file, [TA, LA], {basis: 'owner'})).already, false, 'unrelated owner rows do not block');
-      const hub = ownerWorld({rows: [[LA, link(TA)]]});
-      await seed(hub, [TA, LA]);
-      exec(hub, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<260) INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT 'person','person:actor/hub'||i,'{"roleLinks":[{"id":"${TA}"}]}',NULL,'held',5 FROM n;`);
-      assert.equal(await code(merge(hub, [TA, LA], {basis: 'owner'})), 'film_person_bounded', 'a chunk over the row bound is a technical refusal');
-    }
-    // PR #1311 re-review P1.2a: the closure is a fixed point over owner AND key edges. A=TMDB190, B=LB zed, C=LB abe, D=TMDB191, E=LB other; owner A-B and A-C; C bridges to TMDB 191; D and E share wikidata Q42.
-    // The full model refuses both competing Letterboxd slugs for A (C+D+E hold two TMDB values and two LB values), so A+B must not be accepted on a truncated proof.
-    {
-      const D = 'person:tmdb_actor/191', E = 'person:actor/other';
-      const file = await graph([[TA, {roleLinks: [{id: B, at: T}, {id: C, at: T}]}]], [TA, B, C, D, E]);
-      const trusted = (scheme, value) => ({scheme, value, trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT});
-      await write(file, {personId: C, expectedRevision: rev(file, C), records: [{recordId: C, source: 'letterboxd', externalIds: [trusted('tmdb_person', '191')]}]});
-      await write(file, {personId: D, expectedRevision: rev(file, D), records: [{recordId: D, source: 'tmdb', externalIds: [trusted('wikidata', 'Q42')]}]});
-      await write(file, {personId: E, expectedRevision: rev(file, E), records: [{recordId: E, source: 'letterboxd', externalIds: [trusted('wikidata', 'Q42')]}]});
+      const file = await graph([[TA, link(B)], [B, link('person:role/ghost')]], [TA, B]);
       const frozen = dumpAll(file);
-      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven', 'a truncated closure accepted A+B');
+      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven');
       assert.equal(dumpAll(file), frozen);
-      // a key introduced on a reached record AFTER its keys were read: the key rows of the expanded records are fenced
-      const X = 'person:actor/xtra';
-      const file2 = await graph([[TA, link(B)], [B, link(X)]], [TA, B, X]);
-      assert.equal((await merge(await graph([[TA, link(B)], [B, link(X)]], [TA, B, X]), [TA, B], {basis: 'owner', mergeId: 'm:plan'})).already, false, 'the fixture plans: A+B is proven, B-X is refused as incompatible');
-      const racing = {DB: d1Standin(file2, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file2, `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,obtained,source,observed_at,provenance_json) SELECT '${X}','${X}','wikidata','Q99',trusted,conflicting,obtained,source,observed_at,provenance_json FROM person_record_external_id WHERE record_id='${X}' LIMIT 1;`); } }})};
-      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:newkey', personIds: [TA, B], expectedRevisions: revisions(file2, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition', 'a key row introduced after the candidate keys were read');
     }
-    // PR #1311 re-review P1.2b: a record with NO native key (`person:role/<text>`) is fenced directly: an absent one stays absent and a stored keyless holder cannot move
-    {
-      const R = 'person:role/ghost';
-      const store = (file, id) => Store.writeRecordEvidence(envOf(file), {at: AT, personId: id, expectedRevision: 0, records: [{recordId: id, source: 'role', externalIds: []}]});
-      const file = await graph([[TA, link(B)], [B, link(R)]], [TA, B]);
-      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; person(file, R); await store(file, R); } }})};
-      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:role-ghost', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition', 'a keyless target admitted after the read');
-      assert.equal(count(file, 'person_merge'), 0);
-      const file2 = await graph([[TA, link(B)], [B, link(R)]], [TA, B]);
-      person(file2, R);
-      await store(file2, R);
-      // a stored keyless record reached by an owner edge joins the human (nothing keeps it out), so the set without it is incomplete; with it the merge is proven
-      assert.equal(await code(merge(file2, [TA, B], {basis: 'owner', mergeId: 'm:role-incomplete'})), 'person_merge_unproven', 'a keyless reached holder is part of the group');
-      assert.equal((await merge(file2, [TA, B, R], {basis: 'owner', mergeId: 'm:role-complete'})).already, false);
-    }
-    // a late owner change (a new row for the third record) after the read fails the batch
+    // a late owner row (a new decision about a decided record) after the read fails the batch
     {
       const file = await graph([[TA, link(B)]], [TA, B, C]);
       const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${C}','${JSON.stringify(link(TA))}',NULL,'unlinked',5);`); } }})};
       assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:late-owner', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition');
       assert.equal(count(file, 'person_merge'), 0);
     }
-    // a closure over the cap is a TECHNICAL refusal, never an identity verdict
+    // more owner rows than the safety bound is a technical refusal, not an identity verdict
     {
-      const rows = Array.from({length: 70}, (_, index) => ['person:actor/chain' + index, link('person:actor/chain' + (index + 1))]);
-      const file = ownerWorld({rows: [[TA, link('person:actor/chain0')], ...rows]});
+      const file = ownerWorld({rows: [[LA, link(TA)]]});
       await seed(file, [TA, LA]);
+      exec(file, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2100) INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT 'person','person:actor/bulk'||i,'{}',NULL,'unlinked',5 FROM n;");
       assert.equal(await code(merge(file, [TA, LA], {basis: 'owner'})), 'film_person_bounded');
     }
   }
