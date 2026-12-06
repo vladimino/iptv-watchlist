@@ -1,4 +1,4 @@
-// AIR-737 slice (b), ADR 0247 (Accepted): the Catalog Enrichment EPISODE as a small domain entity on D1. INERT: nothing here runs until migration 0067 is applied AND an owner-gated activation inserts the first open episode row
+// AIR-737 slice (b), ADR 0247 (Accepted): the Catalog Enrichment EPISODE as a small domain entity on D1. INERT: nothing here runs until migration 0068 is applied AND an owner-gated activation inserts the first open episode row
 // (`openAdmission`, called by no code path in this change). Without the schema every function reports `absent` and writes nothing; per-tick delivery of slice (a) stays the only reporting path.
 //   - reportTick: the terminal tick update and the first-positive pointer in ONE best-effort reporting batch, separate from the effects. A failed batch is an honest partial observation, never recovered from memory.
 //   - sealEpisode: ONE guarded batch. It refuses unless `projection_run.attempt_gen` is the generation it read and no lease is live, freezes the result from the ticks of [lower_gen, closed_through] (unknown stays NULL),
@@ -20,7 +20,7 @@ const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const whole=value=>Number.isInteger(value)&&value>=0?value:null;
 const PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
 
-// -> 'active' (the schema of 0067 is complete), 'absent' (none of it), 'invalid' (a part is missing: fail closed, write nothing). The probe pins the objects, not a version number.
+// -> 'active' (the schema of 0068 is complete), 'absent' (none of it), 'invalid' (a part is missing: fail closed, write nothing). The probe pins the objects, not a version number.
 export async function episodeSchema(handle){
  try{
   const row=await one(handle,PROBE,[]);

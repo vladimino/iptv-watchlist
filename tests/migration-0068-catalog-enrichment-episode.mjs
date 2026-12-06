@@ -1,11 +1,11 @@
-// AIR-737 slice (b) / ADR 0247: migration 0067, the inert Catalog Enrichment episode. Offline scratch sqlite only: refusals, an additive and inert apply (no row written), the closed constraints of the episode row,
+// AIR-737 slice (b) / ADR 0247: migration 0068, the inert Catalog Enrichment episode. Offline scratch sqlite only: refusals, an additive and inert apply (no row written), the closed constraints of the episode row,
 // the open-once index, the sealed and keep triggers, the unique generation of a tick, and the owed index reached by the owed query (SEARCH, no scan).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const M67 = fs.readFileSync('migrations/0067_catalog_enrichment_episode.sql', 'utf8');
+const M68 = fs.readFileSync('migrations/0068_catalog_enrichment_episode.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const fails = (file, text, label, pattern) => { const r = run(file, text); assert.notEqual(r.status, 0, label); if (pattern) assert.match(String(r.stderr), pattern, label); };
@@ -16,9 +16,9 @@ let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 const AT = '2026-12-06T10:00:00.000Z';
 
-const v66 = migrated(66);
-assert.equal(version(v66), 66);
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M67).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+const v67 = migrated(67);
+assert.equal(version(v67), 67);
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M68).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 refuse(copyOf(migrated(65)), 'version 65');
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
@@ -28,16 +28,17 @@ for (const [label, statement] of [
   ['tick column already there', 'ALTER TABLE catalog_enrichment_tick ADD COLUMN attempt_gen INTEGER;'],
   ['episode name taken', 'CREATE TABLE catalog_enrichment_episode (x INTEGER);'],
   ['generation index name taken', 'CREATE INDEX catalog_enrichment_tick_gen ON catalog_enrichment_tick (tick_id);'],
-  ['version 67 already', 'UPDATE schema_contract SET version=67 WHERE id=1;'],
-]) { const file = copyOf(v66); exec(file, statement); refuse(file, label); }
+  ['version 68 already', 'UPDATE schema_contract SET version=68 WHERE id=1;'],
+]) { const file = copyOf(v67); exec(file, statement); refuse(file, label); }
+const v66 = migrated(66); refuse(copyOf(v66), 'the previous version 66 (the producer ledger 0067 is missing)');
 
-// An additive, inert apply: no row written anywhere, nothing removed, the version moves to 67 and never goes down.
-const full = copyOf(v66);
-const before = names(v66);
+// An additive, inert apply: no row written anywhere, nothing removed, the version moves to 68 and never goes down.
+const full = copyOf(v67);
+const before = names(v67);
 const counts = file => ({ticks: sql(file, 'SELECT COUNT(*) AS n FROM catalog_enrichment_tick')[0].n, runs: sql(file, 'SELECT COUNT(*) AS n FROM projection_run')[0].n});
 const seen = counts(full);
-exec(full, M67);
-assert.equal(version(full), 67);
+exec(full, M68);
+assert.equal(version(full), 68);
 assert.deepEqual(names(full).filter(n => !before.includes(n)), ['catalog_enrichment_episode', 'catalog_enrichment_episode_keep', 'catalog_enrichment_episode_open', 'catalog_enrichment_episode_owed', 'catalog_enrichment_episode_sealed', 'catalog_enrichment_tick_gen']);
 assert.deepEqual(before.filter(n => !names(full).includes(n)), [], 'nothing removed');
 assert.deepEqual(counts(full), seen, 'no row written');
@@ -104,4 +105,4 @@ const open = (file, lower) => exec(file, `INSERT INTO catalog_enrichment_episode
  exec(file, `UPDATE catalog_enrichment_episode SET warning_delivered_at='${AT}',final_delivered_at='${AT}' WHERE lower_gen=1;`);
  assert.deepEqual(sql(file, owed), [], 'a delivered episode leaves the owed set');
 }
-console.log('migration 0067 catalog enrichment episode: refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH');
+console.log('migration 0068 catalog enrichment episode: refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH');

@@ -1,4 +1,4 @@
-// AIR-737 slice (b) / ADR 0247 (Accepted): the Catalog Enrichment episode as a D1 domain entity. Offline: the REAL migrations (through 0067) on scratch sqlite, the REAL shared publisher, the REAL Events authority marker,
+// AIR-737 slice (b) / ADR 0247 (Accepted): the Catalog Enrichment episode as a D1 domain entity. Offline: the REAL migrations (through 0068) on scratch sqlite, the REAL shared publisher, the REAL Events authority marker,
 // the REAL acquireLease / drain tick bookkeeping / seal / delivery. INERT: nothing here activates admission in production; `openAdmission` is called by the test only.
 import assert from 'node:assert/strict';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
@@ -30,9 +30,9 @@ const NOW=iso(T0+5*HOUR);
  const b=await S.acquireLease(env,{leaseId:'lease-cccccccc',now:iso(T0+3000)});
  assert.deepEqual([b.acquired,b.attemptGen],[true,2],'every acquisition advances the generation by one');
 }
-// ---- schema without 0067: legacy statement, no generation ----
+// ---- schema without 0068: legacy statement, no generation ----
 {
- const file=migrated(66);const env=run(file);
+ const file=migrated(67);const env=run(file);
  const a=await S.acquireLease(env,{leaseId:'lease-aaaaaaaa',now:iso(T0)});
  assert.deepEqual([a.acquired,a.attemptGen],[true,null],'no attempt_gen column: the legacy acquire, no generation, nothing guessed');
  assert.equal(await E.episodeSchema(d1Standin(file)),'absent');

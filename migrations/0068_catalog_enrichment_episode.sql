@@ -1,8 +1,8 @@
--- Schema v67: the inert Catalog Enrichment episode (AIR-737 slice (b), ADR 0247 Accepted, M2). It REPLACES the physical shape of the held migration 0061 (migrations/on-hold, history only): no lease baseline and boundary
+-- Schema v68: the inert Catalog Enrichment episode (AIR-737 slice (b), ADR 0247 Accepted, M2). It REPLACES the physical shape of the held migration 0061 (migrations/on-hold, history only): no lease baseline and boundary
 -- columns, no note table, no immutable report table, no stored cutoff, no `emission`. One nullable generation counter, one nullable observation column and one small episode row.
--- INERT: this file is in the repository and is NOT applied to any database by a deploy. Applying it to production D1 is a separate owner GO. It follows a complete version 66 and refuses anything else before it creates an
--- object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 67 and never goes down. The number is the next free one on main at the time of
--- writing; an open file that also uses 0067 is renumbered by whichever lands second.
+-- INERT: this file is in the repository and is NOT applied to any database by a deploy. Applying it to production D1 is a separate owner GO. It follows a complete version 67 and refuses anything else before it creates an
+-- object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 68 and never goes down. The number is the next free one on main at the time of
+-- writing; an open file that also uses 0068 is renumbered by whichever lands second.
 --
 --  1. projection_run.attempt_gen (nullable INTEGER >= 1): the one operational generation of ADR 0247 decision 1 and the `measure_gen` of ADR 0244 decision 20. Only the `catalog_enrichment` lease row ever holds a value.
 --  2. catalog_enrichment_tick.attempt_gen (nullable INTEGER >= 1) with the unique partial index catalog_enrichment_tick_gen: the tick row is the best-effort observation of its generation (ADR 0247 decision 2).
@@ -19,7 +19,7 @@ INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 66)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 67)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('projection_run', 'catalog_enrichment_tick')) = 2
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'catalog_enrichment_tick_pending_due' AND tbl_name = 'catalog_enrichment_tick')
@@ -84,6 +84,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 67,
-    note = 'Schema v67: projection_run.attempt_gen, catalog_enrichment_tick.attempt_gen with a unique partial index, the catalog_enrichment_episode row with its open-once and owed indexes and two triggers; inert, no row written. Version 67 follows a complete version 66.'
-WHERE id = 1 AND version = 66;
+SET version = 68,
+    note = 'Schema v68: projection_run.attempt_gen, catalog_enrichment_tick.attempt_gen with a unique partial index, the catalog_enrichment_episode row with its open-once and owed indexes and two triggers; inert, no row written. Version 67 follows a complete version 67.'
+WHERE id = 1 AND version = 67;
