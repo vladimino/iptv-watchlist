@@ -392,6 +392,9 @@ export const FILES={
  "canonical-producer-first-cause.mjs": {
   "suite": "core"
  },
+ "canonical-producer-ledger.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -511,6 +514,9 @@ export const FILES={
   "suite": "core"
  },
  "migration-0062-event-authority.mjs": {
+  "suite": "core"
+ },
+ "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
