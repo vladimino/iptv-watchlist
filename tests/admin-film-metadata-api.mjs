@@ -57,6 +57,7 @@ function template(stage){
  const file=path.join(root,'tpl-'+stage+'.sqlite');
  const upTo=stage==='v48'?chain.findIndex(name=>name.startsWith('0049_')):chain.length;
  assert.equal(sqlite(file,chain.slice(0,upTo).map(sqlText).join('\n')).status,0);
+ if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  return templates[stage]=file;
