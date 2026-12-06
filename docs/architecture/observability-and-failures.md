@@ -145,7 +145,7 @@ flowchart LR
 
 ## Catalog Enrichment user events (AIR-733)
 
-The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Accepted and not deployed. Migration `0061` is the inert carrier for that target and is not applied. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. Choice R-T is selected. A missing note does not erase the owed final.
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Accepted and not deployed. Migration `0061` is the inert carrier for that target and is not applied. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. Choice R-T is selected. A missing note does not erase the owed final. **Proposed, not deployed:** [ADR 0247](../adr/0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md) (AIR-737) replaces the physical shape of that episode report with one episode row sealed once (frozen result, minimum pending state) and publishes through the shared D1 publisher; the product semantics are unchanged and the activation is separate.
 
 ```mermaid
 flowchart LR
