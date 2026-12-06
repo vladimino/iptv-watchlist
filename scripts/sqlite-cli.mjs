@@ -23,7 +23,8 @@ const version=command=>{const result=spawnSync(command,['-version'],{encoding:'u
 export function sqliteCliProblem(command='sqlite3'){
  const result=spawnSync(command,['-bail',':memory:'],{input:PROBE,encoding:'utf8',timeout:30000});
  const name=()=>`sqlite3 shell ${command} (${version(command)})`;
- if(result.error)return `${name()} could not be run: ${result.error.message}`;
+ // EPIPE: the shell exited without reading its input, a race with the write of the probe; that is the "did not run its standard input" verdict below, not a missing binary.
+ if(result.error&&result.error.code!=='EPIPE')return `${name()} could not be run: ${result.error.message}`;
  const stdout=String(result.stdout||''),stderr=String(result.stderr||'').trim();
  if(!stdout.startsWith(START+'\n')||!stdout.includes('\n'+RAN+'\n'))return `${name()} did not run its standard input (exit ${result.status}, stdout ${JSON.stringify(stdout.slice(0,200))}, stderr ${JSON.stringify(stderr.slice(0,200))}). ${SQLITE_FIX}`;
  if(stdout.includes(LEAKED)||stdout.includes(END))return `${name()} kept running statements after one failed under -bail (stdout ${JSON.stringify(stdout.slice(0,200))}), so a refused write could leave rows behind. ${SQLITE_FIX}`;

@@ -106,3 +106,7 @@ AIR-811 delivered the universal consumer, priority and catch-up control **inert*
 3. Read the Monitor (`universal`, `catchup`) and close the pass only through the exit proof.
 
 Rollback: clear `universal_enabled`. The scoped behaviour returns at once, pending `present` signals wait, and nothing legacy is damaged. Setting the flag again picks up exactly what waited. A closed catch-up reopens with `openCatchup`. Code rollback does not revert D1 data.
+
+## Person Enrichment (AIR-756, inert)
+
+Nothing to operate yet: migration 0065 is not applied, no `person` scope row exists and the Person modules are not wired into the Worker. Activation (apply, scope row, bundle wiring, `AI` binding, model choice) is a separate owner-gated operation. Before it, re-read the live scope, control and flags; the model lifecycle in the [evidence](../evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md) must be re-checked.

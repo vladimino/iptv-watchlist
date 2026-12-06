@@ -494,10 +494,16 @@ const walk = async (env, input) => {
 // ---- 3. dormant: nothing in the Worker imports the reader and it is not bundled ----
 {
   const importers = [];
-  const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
+  const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
   assert.deepEqual(importers, [], 'no Worker module imports the Canonical Person reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
   assert.ok(!/canonical-person-read(er|-model)|person-name-policy/.test(build), 'the build does not bundle it');
+  // the Person Enrichment modules (AIR-756) are the intended writer-side consumers of the shared name policy and are themselves dormant: no other module imports them and the build does not bundle them
+  const enrichmentImporters = [];
+  const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
+  walkEnrichment('src');
+  assert.deepEqual(enrichmentImporters, [], 'no module outside the Person Enrichment modules imports them');
+  assert.ok(!/person-enrichment/.test(build), 'the build does not bundle the Person Enrichment modules');
 }
 console.log('canonical-person-reader: ok');
