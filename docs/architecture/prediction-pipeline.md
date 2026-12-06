@@ -128,40 +128,9 @@ The diagram above is one invocation. Four independent hourly Tasks run it (`:00`
 
 The four hourly Tasks carry a fixed label (`task00`, `task15`, `task30`, `task45`) that the Worker stores on the runner lease and the run next to `runId` and `epoch`. A start by a Task claims the lease before the heavy work (the early claim of ADR 0188). A repeat of the **same** label within its live lease and with the same arguments returns the same stored manifest (or `start_pending` while the first start prepares it) and creates no run; another label is `already_running`; a labelled run is operated, read back and completed only by its own label (`wrong_owner` otherwise, before any write). `runId`, the epoch and the compare-and-swap still fence every write; an expired or released lease starts a new run, never the old one. The start sequence above shows the early claim and the three Task outcomes; the Mermaid rendering of this page is checked on GitHub itself (see the PR). The deferred start below and ADR 0188's per-invocation key remain in code but are no longer the target of the Tasks.
 
-### Deferred start ([ADR 0193](../adr/0193-deferred-batch-start-with-server-issued-key.md), Accepted 2026-11-30; superseded in part by [ADR 0195](../adr/0195-scheduled-task-id-as-run-owner-label.md) as the Tasks' protocol)
+### Deferred start (ADR 0193): retired
 
-**Historical protocol, reachable code.** ADR 0195 (Accepted) is the protocol of the four Tasks. This deferred start is not that protocol. The code stays reachable: `writeCreateOnly` still puts `enrichment/batch-start/` attempt and outcome receipts, and those objects are not a second prediction authority. The manifest of a deferred run is D1. The diagram's store is that D1 manifest plus the R2 create-only receipts. No Task is on this protocol. The synchronous start of the diagram above takes 75–90 s in production, longer than a Scheduled Task reliably waits, so this design moved the Tasks to a **deferred start**. The Task first asks the Worker for a key (`prediction_batch_key`, stateless: no lease, no run, no storage). The start then answers a receipt within seconds after taking the ADR 0188 claim and creating a Workflow instance; the preparation (the same keyed start of ADR 0188, with its fencing) runs in that instance and ends in an immutable stored manifest or a typed final outcome; the Task reads the manifest through the existing `prediction_batch_manifest` parts and heartbeats at once, because the preparation holds only a 180 s lease until the client's first heartbeat or submit. The run id is derived from the issued key and one attempt per key is enforced by a create-only marker written before the Workflow instance is created, so a retry whose receipt was lost finds its attempt, its terminal outcome or its live claim and never starts a second preparation (a claim that finds the marker already written releases itself and dispatches nothing); the manifest is stored before, but served only after, one owner-fenced readiness edit of the lease.
-
-```mermaid
-sequenceDiagram
-    actor Task as Scheduled Task
-    participant MCP as Worker MCP tools
-    participant Lease as Runner lease (claim, then run)
-    participant WF as Workflow iptv-prediction-start
-    participant Store as D1 manifest plus R2 create-only receipts
-    Task->>MCP: prediction_batch_key
-    MCP-->>Task: dk1 key (nothing stored)
-    Task->>MCP: prediction_batch_start deferred with the key
-    MCP->>Lease: Take the 180 s claim (key hash, argument hash)
-    alt A live holder exists
-        MCP-->>Task: same key and arguments: the same receipt. Otherwise already_running
-    else Claim taken
-        MCP->>Store: Write the create-only attempt marker first
-        MCP->>WF: Create the instance (id is the run id)
-        MCP-->>Task: accepted receipt (runId, epoch, preparing)
-        WF->>Lease: Renew the claim at each stage, convert under the same epoch
-        WF->>Store: Fenced persist, then the manifest or a terminal outcome
-        WF->>Lease: Hold the 180 s lease throughout, then one fenced readiness edit
-    end
-    loop Until ready, refused or failed
-        Task->>MCP: prediction_batch_manifest runId
-        MCP-->>Task: manifest_pending, the envelope, start_refused or start_failed
-    end
-    Task->>MCP: prediction_heartbeat renews to the full TTL, then generate and submit as before
-```
-
-A caller that disappears after the receipt blocks the runner for about 3 minutes, not a whole runner lease (15 minutes when this was designed, 12 since AIR-588), and the next start recovers the abandoned run through the existing `recovered_stale_lease` path. The synchronous start, the keyed synchronous start and `dryRun` stay for the transition. Offline cost (see [the evidence](../evidence/prediction/air-573-deferred-start-offline-2026-11-21.md)): the key 0 D1 and 0 R2 operations, the receipt 5 D1 and 4 R2, readback 4 D1 and 2 R2; the preparation is off the caller's path.
-
+Removed in runtime by AIR-835 (P14, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 10) after the live Scheduled Task registry read of 6 December 2026 found no user ([evidence](../evidence/prediction/air-835-deferred-start-caller-trace-2026-12-05.md)). The issued key, the receipt, the Workflow preparation and the `enrichment/batch-start/` records are gone from the ordinary runtime; the standing protocol is the Task label start above. The earlier sequence diagram of this path is deleted with it.
 
 ### Auxiliary state: stage, sources, manifest and outbox ([ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md), Accepted; D1 is the only authority and the legacy R2 code is retired)
 
