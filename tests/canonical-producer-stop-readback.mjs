@@ -16,7 +16,7 @@ async function stopRun({limitCalls=1300,stopBatch=()=>{},readFail=()=>false,read
  const launched=await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const log={stopWrites:0,reads:0};
  const inner=world.env.DB;
- const isRead=text=>/^SELECT[^;]*FROM canonical_producer_chain/.test(text)&&!/FROM published_epg/.test(text);
+ const isRead=text=>/^SELECT[\s\S]*FROM canonical_producer_chain/.test(text)&&!/FROM published_epg/.test(text);
  world.env.DB=new Proxy(inner,{get(d,p){
   if(p==='prepare')return text=>{
    const wrap=stmt=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);

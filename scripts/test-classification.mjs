@@ -392,6 +392,9 @@ export const FILES={
  "canonical-producer-first-cause.mjs": {
   "suite": "core"
  },
+ "canonical-producer-ledger.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -511,6 +514,9 @@ export const FILES={
   "suite": "core"
  },
  "migration-0062-event-authority.mjs": {
+  "suite": "core"
+ },
+ "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -1538,6 +1544,9 @@ export const FILES={
  "identity-evidence-state.mjs": {
   "suite": "core"
  },
+ "identity-evidence-refusal.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-fence-paths.mjs": {
   "suite": "core"
  },
@@ -1991,6 +2000,14 @@ export const FILES={
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
   "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
+ },
+ "prediction-change-capture.mjs": {
+  "suite": "core",
+  "note": "AIR-834 (ADR 0245 P18): the dormant change capture and old-writer closure mechanism on the real old-authority writers. Statement, row and decode counts are measured and asserted as relations; no wall-clock or ceiling."
+ },
+ "prediction-migration-control.mjs": {
+  "suite": "core",
+  "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-overlay-index.mjs": {
   "suite": "core",
