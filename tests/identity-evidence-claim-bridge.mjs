@@ -12,7 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mergeFilms,mutateFilm} from '../src/canonical-mutations.js';
+import {mergeFilms as mergeIndexedFilms,mutateFilm} from '../src/canonical-mutations.js';
+// AIR-808 S3.2b: the merge writers keep the derived search index consistent in slice S3.3; until then a merge of an INDEXED Film fails closed on the Film foreign key. This test is about another rule, so the merge starts without index rows.
+const mergeFilms=async(env,input)=>{for(const table of ['film_search_term','film_search_sort'])await env.DB.prepare('DELETE FROM '+table).run();return mergeIndexedFilms(env,input);};
 import {filmExternalIdsDigest} from '../src/canonical-film-external-ids-producer.js';
 import {applyLetterboxdClaim,ensureLetterboxdClaims,replanLetterboxdClaim,planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {evidenceKeyOf} from '../src/identity-evidence.js';
@@ -30,6 +32,7 @@ assert.ok(chain.includes(WRITER_FILE));
 // The full chain (schema 42 or later: the control tables exist) and the chain up to 0041 (the ledger without the control tables: the writer reads as `off`, ABSENT guard).
 const full=path.join(root,'full.sqlite'),before=path.join(root,'before.sqlite');
 assert.equal(sqlite(full,chain.map(read).join('\n')).status,0);
+sqlite(full,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 assert.equal(sqlite(before,chain.slice(0,chain.indexOf(WRITER_FILE)).map(read).join('\n')).status,0);
 
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";

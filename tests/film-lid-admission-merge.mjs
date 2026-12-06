@@ -16,6 +16,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');"
@@ -30,7 +31,8 @@ const fresh=(mode='d1')=>{
 };
 const T0=Date.parse('2026-11-25T12:00:00.000Z');
 const clock=(offsetMs=0)=>{let n=0;return ()=>new Date(T0+offsetMs+(n++)*10).toISOString();};
-const envOf=(file,options)=>({DB:d1Standin(file,options)});
+// AIR-808 S3.2b: the derived search index rows of a Film are written by the canonical writers once the index tables exist; the merge writers keep them consistent in slice S3.3 (until then a merge of an INDEXED Film fails closed on the Film foreign key). This test is about the admission merge rules, so every env starts without index rows.
+const envOf=(file,options)=>{sqlite(file,'DELETE FROM film_search_term;DELETE FROM film_search_sort;');return {DB:d1Standin(file,options)};};
 const code=expected=>error=>{assert.equal(error.code,expected,String(error?.stack||error));return true;};
 const receipts=file=>rows(file,'SELECT request_id,state,operation_key,target_id,error_class FROM canonical_write_receipt ORDER BY created_at,request_id');
 const snapshot=file=>JSON.stringify([rows(file,'SELECT * FROM film ORDER BY id'),rows(file,'SELECT * FROM film_external_id ORDER BY film_id,scheme,value'),rows(file,'SELECT * FROM film_lid_admission'),rows(file,'SELECT * FROM film_rated_admission'),rows(file,'SELECT * FROM film_identity_evidence'),receipts(file),rows(file,'SELECT kind,id,revision FROM canonical_revision ORDER BY kind,id')]);

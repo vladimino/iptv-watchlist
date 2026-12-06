@@ -487,4 +487,67 @@ export async function rejectKeyRow(env, input) {
   return {scheme, value, recordId, already: false, revisions: Object.fromEntries(entities.map(entity => [entity.id, entity.expected + 1]))};
 }
 
+// REVERSAL of a mistaken rejection (ADR 0242 decision 2 and the S5 scenario table): the SAME one-row command in the other direction, the INVERSE of the rejected state transition and not a reset to historical input. The rejected
+// evidence row of one record leaves `conflicting` and gets back the LAST LEGITIMATE trust it had before the active rejection, derived from the ordered provenance history: the immutable first observation, then every
+// `observation` event (a later source observation that disproved or verified the bridge changes the trust, `writeRecordEvidence`), where `conflict` events (a rejection, consecutive ones included) change nothing and a
+// `reversal` event restores the trust it recorded. Trust is never taken from a caller. A history that cannot prove that trust (not JSON, an unknown or malformed event, a reversal with no rejection before it, a reversal whose
+// recorded trust disagrees with the history, or no active rejection) fails closed as `film_person_precondition`. One `reversal` event is appended; the rejection event and every earlier event stay. Nothing else is touched:
+// not the other rows of the key, not a native row (fixed, `person_native_key_fixed`), and there is no whole-key state. The claim of the key is re-derived in the same batch, native first.
+// A reversal is identified by its decision (source, observedAt, provenance), NOT by the trust it restored: a redelivery of the same owner decision (whatever the execution time, revision or key order, and whatever the history
+// has become since) is a proven no-op, a redelivery with a receipt is refused (`person_decision_consumed`), and an old reversal never undoes a LATER rejection. A first execution that arrives late is stopped by the Person
+// revision the caller read when it decided: any later rejection bumped that revision (`film_person_revision_conflict`). Binding the decision to the intended rejection is the authenticated owner slice. In `canonical` mode a
+// reversal that would make a second owner of a bridge-only key another Person already claims aborts in the batch (`person_key_claim_conflict`) and writes nothing.
+// input: {scheme, value, recordId, source, observedAt (the owner decision's time), provenance?, expectedRevisions: {[the Person holding the row]: revision}, guards?, at, receiptMark?}
+function legitimateTrust(history, rejectedNow) {
+  const bit = value => value === 0 || value === 1;
+  if (!history || typeof history !== 'object' || !bit(history.observation?.trusted) || !Array.isArray(history.events)) return null;
+  let trust = history.observation.trusted, rejected = false;
+  for (const event of history.events) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return null;
+    if (event.type === 'observation') { if (!bit(event.trusted)) return null; trust = event.trusted; }
+    else if (event.type === 'conflict') rejected = true;
+    else if (event.type === 'reversal') { if (!rejected || event.trusted !== trust) return null; rejected = false; }
+    else return null;
+  }
+  return rejected && rejectedNow ? trust : null;
+}
+export async function reverseKeyRowRejection(env, input) {
+  const scheme = input?.scheme, value = text(input?.value, 200), at = text(input?.at, 32), recordId = personId(input?.recordId);
+  if (!KEY_SCHEMES.has(scheme)) throw failed('film_person_invalid');
+  if (isNativeRow(recordId, scheme, value)) throw failed('person_native_key_fixed');
+  const guards = guardsOf(input);
+  const authority = await readyAuthority(env);
+  const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
+  const db = database(env);
+  const row = await one(db, 'SELECT person_id,provenance_json,conflicting FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=?', [recordId, scheme, value]);
+  if (!row) throw failed('film_person_precondition');
+  let history;
+  try { history = JSON.parse(row.provenance_json || ''); } catch { throw failed('film_person_precondition'); }
+  const decision = {source: text(input.source, 64), observedAt: text(input.observedAt, 32), provenance: input.provenance === undefined ? null : input.provenance};
+  const identity = item => stableJson({type: 'reversal', source: item?.source, obtained: item?.obtained, observedAt: item?.observedAt, provenance: item?.provenance});
+  const wanted = identity({...decision, obtained: 'owner'});
+  const consumed = Array.isArray(history?.events) ? history.events.find(item => item?.type === 'reversal' && identity(item) === wanted) : undefined;
+  if (consumed) {
+    if (input.receiptMark !== undefined) throw failed('person_decision_consumed');
+    const statements = prefix(gate, [], authority, []);
+    statements.push(...guards, assertion('EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND ' + EVENT_STORED + ')', [recordId, scheme, value, stableJson(consumed)]));
+    await commit(env, gate, statements, [], []);
+    return {scheme, value, recordId, already: true};
+  }
+  const restored = legitimateTrust(history, row.conflicting === 1);
+  if (restored === null) throw failed('film_person_precondition');
+  const event = stableJson({type: 'reversal', source: decision.source, obtained: 'owner', observedAt: decision.observedAt, trusted: restored, provenance: decision.provenance});
+  const ids = [row.person_id];
+  const entities = expectedOf(input, ids);
+  const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: row.person_id});
+  const statements = prefix(gate, entities, authority, ids);
+  statements.push(...guards, assertion('EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND person_id=? AND conflicting=1 AND provenance_json=?)', [recordId, scheme, value, row.person_id, row.provenance_json]));
+  statements.push(assertion(HISTORY_OK, [recordId, scheme, value]));
+  statements.push(['UPDATE person_record_external_id SET conflicting=0,trusted=?,provenance_json=json_insert(provenance_json,\'$.events[#]\',json(?)) WHERE record_id=? AND scheme=? AND value=? AND conflicting=1 AND provenance_json=?', [restored, event, recordId, scheme, value, row.provenance_json]]);
+  statements.push(...claimStatements(scheme, value, ids));
+  for (const entity of entities) statements.push([fenced.BUMP, ['person', entity.id, at]]);
+  await commit(env, gate, statements, entities, tail);
+  return {scheme, value, recordId, already: false, restoredTrust: restored, revisions: Object.fromEntries(entities.map(entity => [entity.id, entity.expected + 1]))};
+}
+
 export {MERGE_PERSON_CAP, SPLIT_GROUP_CAP};

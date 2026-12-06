@@ -9,13 +9,16 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const SOURCE='src/film-localization-projection.js';
+const LEAF_SOURCE='src/film-owner-evidence.js';
+const LEAF='leaf';
 const source=fs.readFileSync(SOURCE,'utf8');
+const leafSource=fs.readFileSync(LEAF_SOURCE,'utf8');
 const MUTANTS=[
  ['the owner-review token is not asserted in the batch',' statements.push(...ownerTokenStatements(token));\n',''],
  ['a moved owner token is not named',"if(again.digest!==token.digest)throw failed('localization_owner_moved',error);",''],
- ['the generation of a consumed row is not asserted',"AND generation<>?)`),[...token.links,token.generation]]);","AND 0)`),[...token.links,token.generation]]);"],
- ['the redirect closure is not asserted',"out.push([fenced.assertSql(`NOT EXISTS (SELECT 1 FROM film_redirect WHERE to_film_id IN (${marks(token.links)}) AND from_id NOT IN (${marks(token.links)}))`),[...token.links,...token.links]]);",''],
- ['an ancestor leaving the closure is not asserted',"if(ancestors.length)out.push(","if(false)out.push("],
+ ['the generation of a consumed row is not asserted',"AND generation<>?)`),[...token.links,token.generation]]);","AND 0)`),[...token.links,token.generation]]);",LEAF],
+ ['the redirect closure is not asserted',"out.push([assertSql(`NOT EXISTS (SELECT 1 FROM film_redirect WHERE to_film_id IN (${marks(token.links)}) AND from_id NOT IN (${marks(token.links)}))`),[...token.links,...token.links]]);",'',LEAF],
+ ['an ancestor leaving the closure is not asserted',"if(ancestors.length)out.push(","if(false)out.push(",LEAF],
  ['conflicting owner values choose one',"if(owners.length>1)return {kind:'held'","if(false)return {kind:'held'"],
  ['an owner value is not materialized',"return wanted({dimension:'localization',status:'reviewed',source:'owner'","return {kind:'match',effective};wanted({dimension:'localization',status:'reviewed',source:'owner'"],
  ['a protected row of another owner value is overwritten',"if(ROW.strong(row))return row.value===value?{kind:'match',effective}:{kind:'held',reason:'protected_row_differs',effective};","if(false)return {kind:'match',effective};"],
@@ -41,9 +44,9 @@ const MUTANTS=[
  ['a legacy candidate that cannot be recorded is replaced anyway',"if(legacy&&!legacy.lossless)return {...base,state:'held',held:{reason:'legacy_candidate_not_preservable'}};",""],
  ['a legacy candidate without a version is recorded',"if(!observedAt||!version)return {lossless:false,source:row.source};","if(!observedAt)return {lossless:false,source:row.source};"],
  ['an owner projection is the only thing the writer replaces only when marked',"const projected=isOwnerProjection(stored);","const projected=false;"],
- ['a non-authoritative owner domain is trusted',"if(!marker||marker.mode!=='d1'||(marker.writes!=='open'&&marker.writes!=='held'))","if(!marker)"],
+ ['a non-authoritative owner domain is trusted',"if(!marker||marker.mode!=='d1'||(marker.writes!=='open'&&marker.writes!=='held'))","if(!marker)",LEAF],
 ];
-for(const [name,from] of MUTANTS)assert.equal(source.split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in '+SOURCE);
+for(const [name,from,,where] of MUTANTS)assert.equal((where===LEAF?leafSource:source).split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in '+(where===LEAF?LEAF_SOURCE:SOURCE));
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'film-projection-mutants-'));
 const absolute=text=>text.replace(/from '\.\/([^']+)'/g,(_,file)=>"from '"+pathToFileURL(path.resolve('src',file)).href+"'");
 const run=env=>new Promise(resolve=>{
@@ -56,9 +59,14 @@ try{
  const control=path.join(dir,'control.mjs');
  fs.writeFileSync(control,absolute(source));
  assert.equal(await run({FILM_PROJECTION_MODULE:control}),0,'the unmutated copy passes');
- const queue=MUTANTS.map(([name,from,to],index)=>{
+ const queue=MUTANTS.map(([name,from,to,where],index)=>{
   const file=path.join(dir,'mutant'+index+'.mjs');
-  fs.writeFileSync(file,absolute(source).replace(from,()=>to));
+  if(where===LEAF){
+   // a mutant of the owner-evidence leaf: the projection copy imports the mutated leaf copy instead of the real one
+   const leaf=path.join(dir,'leaf'+index+'.mjs');
+   fs.writeFileSync(leaf,absolute(leafSource).replace(from,()=>to));
+   fs.writeFileSync(file,absolute(source).replace(pathToFileURL(path.resolve('src','film-owner-evidence.js')).href,pathToFileURL(leaf).href));
+  }else fs.writeFileSync(file,absolute(source).replace(from,()=>to));
   return {name,env:{FILM_PROJECTION_MODULE:file}};
  });
  const survivors=[];
