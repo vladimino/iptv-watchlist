@@ -975,6 +975,18 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   const result=await inPhase('replay_assignment',()=>guarded(()=>DiscoveryAuthority.replayUnassignedSlots(env,{programmeRunId:source.programmeRunId,after:replayAfter,shouldStop:replayStop,beforePage:heartbeat,timedCommit:timedWrite},{lease})));
   if(result)replayRun=result;else{replayRun={...replayRun,complete:false,refused:true};}
  }else if(replayResting)replayRun={...replayRun,skipped:true};
+ // AIR-848 (ADR 0248 decision 5): the NULL-to-survivor binder shares this cheap pass, the pinned run and the replay time slice. Inert (no field in the summary, no statement) unless the setting is on, the staged columns are present and
+ // the binding module is in scope. It has its own keyset cursor and lap clock; it never reassigns, unbinds, schedules or creates a Film.
+ const bindAfter=sameRun&&typeof last?.bindAfter==='string'?last.bindAfter:'';
+ const bindLapAt=sameRun&&typeof last?.bindLapAt==='string'&&Number.isFinite(Date.parse(last.bindLapAt))?last.bindLapAt:null;
+ const bindResting=!bindAfter&&!!bindLapAt&&Date.now()-Date.parse(bindLapAt)<PAGED_REPLAY_RELAP_MS;
+ let bindRun=null;
+ if(source.programmeRunId&&!bindResting&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof DiscoveryAuthority.bindUnattachedRows==='function'){
+  const bindStop=()=>Date.now()+Math.min(writeCostMs||PAGED_DEFAULT_WRITE_MS,3000)>=t0+PAGED_REPLAY_BUDGET_MS;
+  const out=await inPhase('availability_binding',()=>guarded(()=>DiscoveryAuthority.bindUnattachedRows(env,{programmeRunId:source.programmeRunId,after:bindAfter,shouldStop:bindStop,beforePage:heartbeat,timedCommit:timedWrite},{lease})));
+  if(out&&!out.inert)bindRun=out;
+ }
+ const nextBindLapAt=bindRun&&bindRun.complete===true&&!bindRun.stale?new Date().toISOString():bindLapAt;
  const nextReplayLapAt=!replayRun.skipped&&source.programmeRunId&&replayRun.complete===true&&!replayRun.stale&&!replayRun.refused?new Date().toISOString():replayLapAt;
  timings.replayMs=Date.now()-replayStarted;
  // AIR-535: measured, per generation, carried in the status; nothing here is an estimate. The clock is the generation-matched completion receipt of `sync.json` (the contract of
@@ -1414,7 +1426,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindRun?{bindAfter:bindRun.after||'',bindLapAt:nextBindLapAt,binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,written:bindRun.written,complete:bindRun.complete===true}}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -1663,7 +1675,7 @@ function diagnosticTime(value){return typeof value==='string'&&value.length<=40&
 function diagnosticCount(value){return typeof value==='number'&&Number.isFinite(value)?value:null;}
 // Allowlisted Discovery codes first (typed `error.code` / `Error(code)` message). Never copy cause text.
 const TYPED_DISCOVERY_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
-const DIAGNOSTIC_FAILED_AT=new Set(['cheap_decision','cheap_admission','replay_assignment','candidate_admission','candidate_decision','candidate_assignment','revalidation','revalidation_assignment','final_checkpoint','preview']);
+const DIAGNOSTIC_FAILED_AT=new Set(['cheap_decision','cheap_admission','replay_assignment','availability_binding','candidate_admission','candidate_decision','candidate_assignment','revalidation','revalidation_assignment','final_checkpoint','preview']);
 const DIAGNOSTIC_FAILURE_KIND=new Set(['unique_constraint','input_invariant','fence','other']);
 function diagnosticErrorCode(error){
  const typed=typeof error?.code==='string'&&TYPED_DISCOVERY_CODES.has(error.code)?error.code:(typeof error?.message==='string'&&TYPED_DISCOVERY_CODES.has(error.message)?error.message:null);

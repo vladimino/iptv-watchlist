@@ -604,6 +604,12 @@ export const FILES={
  "availability-source-refs.mjs": {
   "suite": "core"
  },
+ "availability-binding.mjs": {
+  "suite": "core"
+ },
+ "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
