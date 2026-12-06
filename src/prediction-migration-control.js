@@ -332,7 +332,7 @@ export function completionFence(token){
   for(const name of ['intents','cohorts']){
   const def=PAGED[name];
   for(const pg of c[name])out.push(cas('(SELECT v FROM ('+pageSql(def,pg.after)+'))=?',[...(pg.after||[]),pg.json]));
-  const last=c[name].at(-1)?.key;
+  const lp=c[name].at(-1),last=lp?(lp.key||lp.after||null):null; // an empty terminal page (exact page multiple) has key:null: the suffix starts after ITS cursor, never over all rows
   out.push(cas('(SELECT COUNT(*) FROM '+def.from+(last?' AND ('+def.key.join(',')+') > ('+def.key.map(()=>'?').join(',')+')':'')+')=0',last||[]));
  }
  for(const chunk of [c.identity,...(c.identityChunks||[])])identityStatements(chunk.films).forEach(([sql,params],i)=>out.push(cas('(SELECT v FROM ('+sql+'))=?',[...params,chunk.facts[IDENTITY_NAMES[i]]])));
