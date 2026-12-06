@@ -313,6 +313,8 @@ The same `catalog_enrichment` type also draws a payload that carries `report`. P
 
 Ids such as `ceep-<lower>-final`, `ceep-<lower>-sql_warning-1` and `ceep-<lower>-enrichment_error-1` are ordinary event ids: each appears once in the journal and at most once in the toast stack. A later publication of an older occurrence is ordered by its `at` among legacy run cards.
 
+**Producer (AIR-737 slice (b), inert).** `src/catalog-enrichment-episode-d1.js` builds these payloads (`report` `final` or `transition`, `counts` with `units`, `filmSteps`, `errors`, `failedStatements` where NULL is unknown, `stop`, `bySource`, `provenance`) and publishes them through the shared D1 publisher, with the episode's delivered mark in the same batch. Nothing publishes them until migration 0067 is applied and the owner-gated activation inserts the first open episode row.
+
 ## In-app toasts for new events (AIR-707)
 
 The client shows a compact toast (top right, over the page) for each event that first appears after the first successful read of `GET /api/events` in the page's lifetime. `noteEventsForToasts` runs inside `loadEvents`, so it follows the existing live refresh: an ordinary refresh is exactly one request, with no new endpoint, poller or producer call.
