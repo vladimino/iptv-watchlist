@@ -45,6 +45,16 @@ export const METHODS=Object.freeze(['title_only','title_year','title_year_search
 export const ORIGINS=Object.freeze(['live','reconstruction']);
 // The routes of the page check in the initial slice (ADR 0213 decision 7): one method, three routes.
 export const PAGE_CHECK_ROUTES=Object.freeze(['ratings_diary','watchlist_admission','letterboxd_rated_archive']);
+// AIR-831 / ADR 0241 S3c: the typed REFUSAL family, `lookup_answer` (migration 0061). A unary relation on one source proposition `(tmdb_movie | letterboxd_lid, id)`: what upstream answered for an id. It has no object and no Film.
+// RELATIONS and METHODS above are unchanged (the v1 families and their keys are untouched); the family has its own closed sets. Two row kinds: an ANSWER (`restricts` by `upstream_lookup`, class `refused`, with a rule version, a
+// digest as the source root, an observation time and a coverage epoch as the source scope, by one of the six admission routes) and a scoped WITHDRAWAL of an answer (`refutes` by `owner_statement` or `page_check`).
+export const LOOKUP_RELATION='lookup_answer';
+export const LOOKUP_METHOD='upstream_lookup';
+export const LOOKUP_SUBJECT_KINDS=Object.freeze(['tmdb_movie','letterboxd_lid']);
+export const LOOKUP_ANSWER_ROUTES=Object.freeze(['epg_programme','discovery_scan','letterboxd_export_import','letterboxd_rated_archive','ratings_diary','watchlist_admission']);
+export const LOOKUP_WITHDRAWAL_ROUTES=Object.freeze([...LOOKUP_ANSWER_ROUTES,'owner_action']);
+export const LOOKUP_ANSWER_CLASS='refused';
+const RULE=/^[\x21-\x7e]{1,80}$/;
 
 const LETTERBOXD=new Set(['letterboxd_lid','letterboxd_short_code']);
 const TMDB_KINDS=new Set(['tmdb_movie','tmdb_tv']);
@@ -93,10 +103,12 @@ const sortKey=item=>item.kind+':'+item.value;
 export function normalizeEvidence(input){
  if(!plain(input))throw invalid('not_an_object');
  const relation=input.relation;
- if(!RELATIONS.includes(relation))throw invalid('relation');
+ const lookup=relation===LOOKUP_RELATION;
+ if(!RELATIONS.includes(relation)&&!lookup)throw invalid('relation');
  let subject=entity(input.subject,'subject');
  let object=input.object===undefined||input.object===null?null:entity(input.object,'object');
- if((relation==='exists')!==(object===null))throw invalid('object');
+ if((relation==='exists'||lookup)!==(object===null))throw invalid('object');
+ if(lookup&&!LOOKUP_SUBJECT_KINDS.includes(subject.kind))throw invalid('subject');
  if(object&&!SOURCE_ENTITY_KINDS.includes(object.kind))throw invalid('object');
  if(relation==='same_work'){
   if(!SOURCE_ENTITY_KINDS.includes(subject.kind))throw invalid('subject');
@@ -109,7 +121,7 @@ export function normalizeEvidence(input){
  const polarity=input.polarity,route=input.route,method=input.method;
  if(!POLARITIES.includes(polarity))throw invalid('polarity');
  if(!ROUTES.includes(route))throw invalid('route');
- if(!METHODS.includes(method))throw invalid('method');
+ if(!METHODS.includes(method)&&!(lookup&&method===LOOKUP_METHOD))throw invalid('method');
  if(method==='title_year_search'&&polarity!=='restricts')throw invalid('title_year_search_is_never_proof');
  if(polarity==='refutes'&&method!=='owner_statement'&&method!=='page_check')throw invalid('refutes_method');
  const origin=input.origin===undefined?'live':input.origin;
@@ -121,6 +133,29 @@ export function normalizeEvidence(input){
  const scopeEvidenceKey=optional(input.scopeEvidenceKey,HEX64,'scope_evidence_key');
  const supersedesKey=optional(input.supersedesKey,HEX64,'supersedes_key');
  if(scopeEvidenceKey!==null&&polarity!=='refutes')throw invalid('scope_evidence_key');
+ // The refusal family's own fields. They exist for `lookup_answer` only; any other relation carrying one is refused rather than dropped (the v1 key never sees them).
+ let answerClass=null,ruleVersion=null;
+ if(lookup){
+  if(polarity==='restricts'){
+   if(method!==LOOKUP_METHOD||!LOOKUP_ANSWER_ROUTES.includes(route))throw invalid('lookup_answer_shape');
+   // a timeout, 429, 403, challenge, 5xx, transport, import-pending or unclassified answer is NOT a row (ADR 0241 decision 4): only an explicit, documented policy refusal
+   if(input.answerClass!==LOOKUP_ANSWER_CLASS)throw invalid('answer_class');
+   answerClass=input.answerClass;
+   ruleVersion=optional(input.ruleVersion,RULE,'rule_version');
+   if(ruleVersion===null)throw invalid('rule_version');
+   if(sourceRoot===null||!HEX64.test(sourceRoot))throw invalid('lookup_digest');
+   if(sourceScope===null)throw invalid('lookup_source_scope');
+   if(scopeEvidenceKey!==null)throw invalid('scope_evidence_key');
+  }else if(polarity==='refutes'){
+   // a scoped withdrawal of an answer: names the answer it withdraws, carries no class, version or supersession of its own
+   if(!LOOKUP_WITHDRAWAL_ROUTES.includes(route))throw invalid('lookup_withdrawal_shape');
+   if(scopeEvidenceKey===null)throw invalid('lookup_withdrawal_target');
+   if(input.answerClass!==undefined&&input.answerClass!==null)throw invalid('answer_class');
+   if(input.ruleVersion!==undefined&&input.ruleVersion!==null)throw invalid('rule_version');
+   if(supersedesKey!==null)throw invalid('supersedes_key');
+  }else throw invalid('polarity');
+  if(input.origin!==undefined&&input.origin!=='live')throw invalid('lookup_answer_is_live_only');
+ }else if((input.answerClass!==undefined&&input.answerClass!==null)||(input.ruleVersion!==undefined&&input.ruleVersion!==null))throw invalid('lookup_fields_on_another_relation');
  const observedAt=input.observedAt===undefined||input.observedAt===null?null:instant(input.observedAt,'observed_at');
  const reconstructionRun=optional(input.reconstructionRun,RUN,'reconstruction_run');
  const reconstructedFrom=optional(input.reconstructedFrom,TOKEN,'reconstructed_from');
@@ -136,7 +171,7 @@ export function normalizeEvidence(input){
   if(observedAt===null)throw invalid('unchecked_no_observed_at');
  }else if(reconstructionRun===null||reconstructedFrom===null)throw invalid('reconstruction_provenance');
  return Object.freeze({subjectKind:subject.kind,subjectValue:subject.value,relation,objectKind:object?object.kind:null,objectValue:object?object.value:null,
-  polarity,route,method,sourceRoot,sourceRef,sourceScope,scopeEvidenceKey,supersedesKey,observedAt,origin,reconstructionRun,reconstructedFrom,sourceOrder});
+  polarity,route,method,sourceRoot,sourceRef,sourceScope,scopeEvidenceKey,supersedesKey,observedAt,origin,reconstructionRun,reconstructedFrom,sourceOrder,...(lookup?{answerClass,ruleVersion}:{})});
 }
 
 // Pure (async only for SHA-256). The evidence key of a normalized row (ADR 0213 decisions 4-6): sha256 over the canonical JSON of the normalized proposition, polarity,
@@ -145,6 +180,9 @@ export function normalizeEvidence(input){
 // time and the bound Film are not part of it: the same route checking the same root is the same row.
 export async function evidenceKeyOf(row){
  const r=normalizeEvidence(denormalize(row));
+ // AIR-831: the refusal family has its OWN key version, over the proposition, answer class, rule version, source digest, coverage epoch, scoped withdrawal and supersession. A v1 row never reaches this branch, so every
+ // v1 key is unchanged. The observation time, the route's `source_ref` and the request are not in it: the same refusal of the same digest under the same rule and epoch is the same row (keep-first).
+ if(r.relation===LOOKUP_RELATION)return digestOf({v:2,family:LOOKUP_RELATION,subject:[r.subjectKind,r.subjectValue],polarity:r.polarity,route:r.route,method:r.method,root:r.sourceRoot,scope:r.sourceScope,scopeEvidenceKey:r.scopeEvidenceKey,supersedesKey:r.supersedesKey,answerClass:r.answerClass,ruleVersion:r.ruleVersion});
  return digestOf({v:1,subject:[r.subjectKind,r.subjectValue],relation:r.relation,object:r.objectKind===null?null:[r.objectKind,r.objectValue],polarity:r.polarity,route:r.route,method:r.method,
   root:r.sourceRoot,reconstructedFrom:r.sourceRoot===null?r.reconstructedFrom:null,scope:r.sourceScope,scopeEvidenceKey:r.scopeEvidenceKey,supersedesKey:r.supersedesKey});
 }
@@ -153,7 +191,7 @@ function denormalize(row){
  if(!plain(row)||row.subjectKind===undefined)return row;
  return {subject:{kind:row.subjectKind,value:row.subjectValue},relation:row.relation,object:row.objectKind===null?null:{kind:row.objectKind,value:row.objectValue},polarity:row.polarity,route:row.route,method:row.method,
   sourceRoot:row.sourceRoot,sourceRef:row.sourceRef,sourceScope:row.sourceScope,scopeEvidenceKey:row.scopeEvidenceKey,supersedesKey:row.supersedesKey,observedAt:row.observedAt,origin:row.origin,
-  reconstructionRun:row.reconstructionRun,reconstructedFrom:row.reconstructedFrom,sourceOrder:row.sourceOrder};
+  reconstructionRun:row.reconstructionRun,reconstructedFrom:row.reconstructedFrom,sourceOrder:row.sourceOrder,...(row.relation===LOOKUP_RELATION?{answerClass:row.answerClass,ruleVersion:row.ruleVersion}:{})};
 }
 
 // Pure. The strength a reader derives from a row (ADR 0213 decision 3, amended by ADR 0215 Q1-a): the ledger stores none. `known_alias` is ranked by method AND
