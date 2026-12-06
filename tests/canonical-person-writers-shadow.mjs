@@ -87,6 +87,73 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   await mutateFilm(envOf(other), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:1', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: TA, role: 'actor'}]}});
   assert.equal(one(other, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${TA}' AND ((scheme='tmdb_person' AND value='190' AND trusted=1 AND conflicting=0) OR (scheme='imdb_nm' AND value='nm0000142'))`), 2, 'the credit-path record carries its legacy keys');
   assert.equal(one(other, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TA}' AND value='Clint Eastwood'`), 1, 'and its legacy name');
+  // review P1 #4 (2): the bridge key admitted with the record is CLAIMED, through the shared holder derivation, and its legacy provenance is kept as the observation's provenance (the import time is not an observation time).
+  assert.equal(one(other, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'"), TA, 'a credit-admitted bridge key has its claim');
+  assert.equal(one(other, "SELECT person_id FROM person_key_claim WHERE scheme='tmdb_person' AND value='190'"), TA, 'and the native-equivalent key');
+  const prov = JSON.parse(one(other, `SELECT provenance_json FROM person_record_external_id WHERE record_id='${TA}' AND scheme='imdb_nm'`));
+  assert.ok(prov.observation.importedAt && !('observedAt' in prov.observation), 'import time is recorded as import time, no observation time is invented');
+  // two legacy Persons holding the same bridge key, credited together: ambiguous, no claim for either
+  const TB = 'person:tmdb_actor/191';
+  exec(other, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${TB}','${TB.slice(7)}',1,'${AT}');INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${TB}','imdb','nm0000999',1,0,'{"source":"manual"}'),('${TA}','imdb','nm0000999',1,0,NULL);`);
+  await mutateFilm(envOf(other), {id: 'film:tmdb:2', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:2', originalTitle: 'G', externalIds: [], aliases: []}, credits: {upsert: [{personId: TA, role: 'actor'}, {personId: TB, role: 'actor'}]}});
+  assert.equal(one(other, "SELECT COUNT(*) FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000999'"), 0, 'a bridge key two Persons hold has no claim');
+  assert.equal(one(other, `SELECT json_extract(provenance_json,'$.observation.source') FROM person_record_external_id WHERE record_id='${TB}' AND scheme='imdb_nm'`), 'manual', 'the legacy provenance source is kept');
+  // review P1 #4 (1): the legacy writer deletes BEFORE it upserts, so removing and upserting the same key in one call is a replacement, not a rejection; alias schemes collapse onto the same typed key.
+  const rep = world();
+  await writePerson(rep, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  await writePerson(rep, LA, {externalIds: [{scheme: 'imdb', value: 'nm0000142', trusted: true}], removeExternalIds: [{scheme: 'imdb', value: 'nm0000142'}]});
+  assert.deepEqual(sql(rep, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`), [{trusted: 1, conflicting: 0}], 'remove + upsert of one key is a replacement');
+  await writePerson(rep, LA, {externalIds: [{scheme: 'imdb_nm', value: 'nm0000142', trusted: true}], removeExternalIds: [{scheme: 'imdb', value: 'nm0000142'}]});
+  assert.deepEqual(sql(rep, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`), [{trusted: 1, conflicting: 0}], 'alias schemes that collapse to one typed key are one fact');
+  assert.equal(one(rep, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'"), LA, 'its claim stays');
+  // a genuine separate retraction rejects; a later observation does NOT un-reject it (no correction input, ADR 0242)
+  await writePerson(rep, LA, {removeExternalIds: [{scheme: 'imdb', value: 'nm0000142'}]});
+  await writePerson(rep, LA, {externalIds: [{scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  assert.deepEqual(sql(rep, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`), [{trusted: 0, conflicting: 1}], 'a later observation never clears a rejection');
+}
+
+// ---- 1c. the legacy identity veto and bridge admission through the claims join (review P1 #1) ----
+{
+  const unique = (file, id, person) => writePerson(file, id, person, envOf(file)) ;
+  const uniqueWrite = (file, id, externalIds) => mutatePerson(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT, uniqueTrusted: true, person: {contractVersion: 1, roleId: id.slice(7), externalIds, aliases: []}});
+  const IMDB = {scheme: 'imdb', value: 'nm0000142', trusted: true};
+  const holderOf = (file, id) => one(file, `SELECT person_id FROM person_record WHERE record_id='${id}'`);
+  // (a) role siblings of one native identity are ONE holder: the second record may carry the same trusted bridge key; a different human still collides.
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA), IMDB]});
+  await uniqueWrite(file, TD, [nativeKey(TD), IMDB]);
+  assert.equal(holderOf(file, TD), TA, 'the director record joins its native sibling');
+  assert.equal(one(file, "SELECT COUNT(*) FROM person_external_id WHERE scheme='imdb' AND value='nm0000142' AND trusted=1"), 2, 'both legacy Persons carry the key (legacy stays authority)');
+  assert.equal(one(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'"), TA, 'one holder, one claim');
+  const stranger = 'person:tmdb_actor/777';
+  assert.equal(await code(uniqueWrite(file, stranger, [nativeKey(stranger), IMDB])), 'film_person_precondition', 'another human holding no relation still collides');
+  // (b) a compatible bridge: a record with a DIFFERENT native scheme names a key the holder's claim covers: it joins that holder; the legacy veto is relaxed under the same proof.
+  await uniqueWrite(file, LA, [nativeKey(LA), IMDB]);
+  assert.equal(holderOf(file, LA), TA, 'a compatible bridge admits the letterboxd record into the claim holder');
+  assert.equal(one(file, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'"), TA, 'the claim stays with the holder');
+  assert.equal(one(file, "SELECT person_id FROM person_key_claim WHERE scheme='letterboxd_person' AND value='clint-eastwood'"), TA, 'and the native key of the new record is the holder\'s');
+  // (c) an INCOMPATIBLE bridge (the holder already holds another native identity of the same scheme) never joins; the record stays its own candidate and the legacy veto stays.
+  const other = 'person:tmdb_actor/191';
+  assert.equal(await code(uniqueWrite(file, other, [nativeKey(other), IMDB])), 'film_person_precondition', 'incompatible bridge: veto stays');
+  await writePerson(file, other, {externalIds: [nativeKey(other), {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
+  assert.equal(holderOf(file, other), other, 'an incompatible bridge candidate stays its own record');
+  // (d) native wins: a record whose native sibling has a holder joins THAT holder whatever its bridge key says.
+  const file2 = world();
+  await writePerson(file2, TA, {externalIds: [nativeKey(TA)]});
+  await writePerson(file2, 'person:tmdb_actor/555', {externalIds: [nativeKey('person:tmdb_actor/555'), {scheme: 'imdb', value: 'nm0000555', trusted: true}]});
+  await writePerson(file2, TD, {externalIds: [nativeKey(TD), {scheme: 'imdb', value: 'nm0000555', trusted: true}]});
+  assert.equal(holderOf(file2, TD), TA, 'native sibling holder wins over a bridge claim');
+  // (e) two holders claim the key (never one): nothing joins, the record is a computed candidate with its raw evidence.
+  const file3 = world();
+  await writePerson(file3, TA, {externalIds: [nativeKey(TA), {scheme: 'imdb', value: 'nm0000999', trusted: false}]});
+  await writePerson(file3, 'person:tmdb_actor/555', {externalIds: [nativeKey('person:tmdb_actor/555'), {scheme: 'imdb', value: 'nm0000999', trusted: false}]});
+  await writePerson(file3, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000999', trusted: true}]});
+  assert.equal(holderOf(file3, LA), LA, 'no single holder: the record stays its own candidate');
+  assert.equal(one(file3, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm'`), 1, 'its raw evidence is kept');
+  // (f) before migration 0058 the veto is exactly the legacy one: the sibling collides.
+  const legacy = legacyWorld();
+  await writePerson(legacy, TA, {externalIds: [IMDB]});
+  assert.equal(await code(uniqueWrite(legacy, TD, [IMDB])), 'film_person_precondition', 'legacy world keeps the unconditional veto');
 }
 
 // ---- 2. legacy compatibility: without the migration the writer is byte-for-byte the legacy writer ----

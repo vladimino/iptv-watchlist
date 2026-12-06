@@ -11,7 +11,7 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
-import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,readShadowPlan} from './canonical-person-shadow.js';
+import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 
 export const MUTATION_STATEMENT_CAP=60;
 const FILM_ID=/^film:.+/;
@@ -256,6 +256,7 @@ export async function mutatePerson(env,input){
  const tail=receiptTail(input.receiptMark,{kind:'person',id});
  const gate=bindProducerFence(env,assertWritable(await readWriterGate(env)));
  const shadowPlan=await readShadowPlan(env);
+ const plannedHolder=await plannedHolderOf(env,shadowPlan,id,person);
  const entities=[{kind:'person',id,expected}];
  const statements=head(gate,entities);
  // ADR 0211 decision 3 (AIR-605): optional caller guards, the same bounded shape as mutateFilm's, asserted INSIDE the batch (an invalidated Film plan, a stale epoch, a lost lease or a moved control generation refuse the Person unit).
@@ -265,14 +266,16 @@ export async function mutatePerson(env,input){
  if(input.uniqueTrusted===true){
   const trusted=(person.externalIds||[]).filter(item=>trustedFlag(item)===1);
   if(trusted.length>40)throw failed('film_person_bounded');
-  if(trusted.length)statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person_external_id WHERE trusted=1 AND conflicting=0 AND person_id<>? AND (scheme,value) IN (VALUES '+trusted.map(()=>'(?,?)').join(',')+'))'),[id,...trusted.flatMap(item=>[text(item.scheme),String(item.value)])]]);
+  // AIR-755 (review P1 #1): with the schema ready, another legacy Person that holds the key is not a collision when ITS record is held by the same holder as this record (role siblings and compatible bridges are one human); the holder is proven in this batch. Without the schema nothing changes.
+  const relax=plannedHolder?plannedHolder.holder:null;
+  if(trusted.length)statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person_external_id e WHERE e.trusted=1 AND e.conflicting=0 AND e.person_id<>? AND (e.scheme,e.value) IN (VALUES '+trusted.map(()=>'(?,?)').join(',')+')'+(relax?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':'')+')'),[id,...trusted.flatMap(item=>[text(item.scheme),String(item.value)]),...(relax?[relax]:[])]]);
  }
  statements.push(['INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET role_id=excluded.role_id,contract_version=excluded.contract_version,updated_at=excluded.updated_at',[id,roleId,person.contractVersion,at]]);
  for(const item of person.removeExternalIds||[])statements.push(['DELETE FROM person_external_id WHERE person_id=? AND scheme=? AND value=?',[id,text(item.scheme),String(item.value)]]);
  for(const item of person.externalIds||[])statements.push(['INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(person_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
  for(const item of person.aliases||[])statements.push(['INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO NOTHING',[id,item.kind||'name',text(item.value),json(item.provenance)]]);
  // AIR-755: the shadow of this write (record, evidence, aliases, claims), identity first, in the same batch; before the legacy BUMP.
- const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at});
+ const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at,planned:plannedHolder});
  statements.push(...shadow);
  statements.push([BUMP,['person',id,at]]);
  await commit(env,gate,statements,entities,tail,MUTATION_STATEMENT_CAP+shadow.length);

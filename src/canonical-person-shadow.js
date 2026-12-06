@@ -10,8 +10,8 @@
 // tmdb_person on a Letterboxd record) is stored as per-record evidence and never decides membership here: a union it proposes is decided by `mergePersons` (card S2) over the stored evidence.
 // The holder is DERIVED INSIDE THE BATCH from `person_record` (set-based statements), so there is no stale membership copy to fence; the holder's `canonical_revision` is BUMPED in the batch, so a merge or split that read it earlier fails closed.
 // Stored: ids, keys and ordinals the legacy write already carries; no new payload, name or personal data.
-import {database,failed,one} from './film-person-authority.js';
-import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
+import {database,failed,many,one} from './film-person-authority.js';
+import {KEYS_PER_CLAIM_CHUNK,OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
 // The shadow adds statements to the writer's own batch (legacy statements are capped at MUTATION_STATEMENT_CAP). The shadow of one writer call is at most this many more; a call that needs more is refused `film_person_bounded` before the database is touched.
@@ -77,9 +77,11 @@ function shadowRecordOf(id,person,at){
   externalIds.push({scheme,value,trusted:native?true:(item.trusted&&!conflicting?true:false),conflicting,source:typeof prov?.source==='string'&&prov.source?prov.source.slice(0,64):source,obtained:OBTAINED.includes(prov?.obtained)?prov.obtained:'legacy',observedAt:at,provenance:item.provenance??null});
  }
  // A committed legacy removal is a RETRACTION, not a deletion: the shadow row becomes a rejected assertion with its event (raw evidence stays), so the claim no longer counts it. A native key is never revoked by a bridge removal.
+ // The legacy writer deletes BEFORE it upserts, so a removal of a key that the same call upserts (under the same typed key, whatever alias scheme either used) is a replacement: the final fact is the upsert, never a rejection.
+ const upserted=new Set(externalIds.map(item=>item.scheme+'\u0000'+item.value));
  for(const item of person.removeExternalIds||[]){
   const typed=typedLegacyKey(item?.scheme,item?.value);
-  if(!typed||isNativeRow(id,typed.scheme,typed.value))continue;
+  if(!typed||isNativeRow(id,typed.scheme,typed.value)||upserted.has(typed.scheme+'\u0000'+typed.value))continue;
   externalIds.push({scheme:typed.scheme,value:typed.value,trusted:false,conflicting:true,source,obtained:'legacy',observedAt:at,provenance:{reason:'legacy_retraction'}});
  }
  const aliases=[];
@@ -90,27 +92,71 @@ function shadowRecordOf(id,person,at){
  }
  return {recordId:id,source,externalIds,aliases};
 }
-// Where a record belongs, decided identity-first, read outside the batch and PROVEN inside it: an existing membership, else the holder of its native sibling, else the record itself.
-async function planRecord(db,recordId){
+// Where a record belongs, decided identity-first, read outside the batch and PROVEN inside it, in this order: an existing membership; the holder of its NATIVE sibling (native identity wins over every bridge); the single holder that the CLAIMS of its trusted bridge keys
+// agree on, when that holder is COMPATIBLE (holds no record of the same native scheme with another native value: two different native identities are never one human by a bridge alone); else the record itself, a computed candidate whose raw evidence stays.
+// The claims join is the existing, bounded resolver (one indexed read of at most BRIDGE_KEYS_MAX keys): no second resolver. An authenticated owner decision cannot be consulted: it is not stored anywhere before card S5, so "the owner said these are different" is NOT
+// representable yet; the compatible-bridge admission never waives that constraint, it only omits what is not yet stored.
+const BRIDGE_KEYS_MAX=20;
+function incompatibleSql(recordId){
+ const key=nativeKeyOf(recordId);
+ if(!key||!validKey(key.scheme,key.value))return null;
+ if(key.scheme==='tmdb_person')return {sql:"EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=? AND r.record_id GLOB 'person:tmdb_*/*' AND r.record_id NOT IN (?,?))",params:['person:tmdb_actor/'+key.value,'person:tmdb_director/'+key.value]};
+ return {sql:"EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=? AND (r.record_id GLOB 'person:actor/*' OR r.record_id GLOB 'person:director/*') AND r.record_id NOT IN (?,?))",params:['person:actor/'+key.value,'person:director/'+key.value]};
+}
+export function bridgeKeysOf(id,person){
+ const keys=new Map();
+ for(const item of person?.externalIds||[]){
+  if(!item||!item.trusted||item.conflicting)continue;
+  const typed=typedLegacyKey(item.scheme,item.value);
+  if(!typed||isNativeRow(id,typed.scheme,typed.value))continue;
+  keys.set(typed.scheme+'\u0000'+typed.value,[typed.scheme,typed.value]);
+ }
+ return [...keys.values()];
+}
+export async function planRecord(db,recordId,bridgeKeys=[]){
  const row=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[recordId]);
  if(row)return {existing:true,holder:row.person_id,sibling:null};
  const sibling=nativeSiblingOf(recordId);
- if(!sibling)return {existing:false,holder:recordId,sibling:null};
- const held=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[sibling]);
- return held?{existing:false,holder:held.person_id,sibling,siblingHolder:held.person_id}:{existing:false,holder:recordId,sibling};
+ if(sibling){
+  const held=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[sibling]);
+  if(held)return {existing:false,holder:held.person_id,sibling,siblingHolder:held.person_id};
+ }
+ const plan={existing:false,holder:recordId,sibling};
+ if(bridgeKeys.length&&bridgeKeys.length<=BRIDGE_KEYS_MAX){
+  const holders=await many(db,'SELECT DISTINCT person_id FROM person_key_claim WHERE (scheme,value) IN (VALUES '+bridgeKeys.map(()=>'(?,?)').join(',')+')',bridgeKeys.flat());
+  if(holders.length===1){
+   const candidate=holders[0].person_id;
+   const incompatible=incompatibleSql(recordId);
+   const clash=incompatible&&await one(db,'SELECT '+incompatible.sql+' AS x',[candidate,...incompatible.params]).then(row=>row&&Number(row.x)===1);
+   if(!clash)return {...plan,holder:candidate,bridge:{holder:candidate,keys:bridgeKeys}};
+  }
+ }
+ return plan;
+}
+// The holder this legacy write is planned under, for the legacy identity veto (a trusted key another legacy Person owns is not a collision when that Person's record is held by the SAME holder). null before the schema exists or when it is not ready: the veto then stays exactly as it was.
+export async function plannedHolderOf(env,plan,id,person){
+ if(plan.state!=='ready'||!PERSON_ID.test(id))return null;
+ return planRecord(database(env),id,bridgeKeysOf(id,person));
 }
 // The shadow statements of ONE `mutatePerson` call, to be appended after the legacy Person statements and before the legacy BUMP (the record references the legacy row it was just upserted).
 // Returns the list; an absent schema returns only the proof.
-export async function personShadowStatements(env,sql,plan,{id,person,at}){
+export async function personShadowStatements(env,sql,plan,{id,person,at,planned}){
  const out=[...shadowProof(sql,plan)];
  if(plan.state==='absent')return out;
  if(!PERSON_ID.test(id))throw failed('film_person_invalid');
  const db=database(env);
- const where=await planRecord(db,id);
+ const where=planned||await planRecord(db,id,bridgeKeysOf(id,person));
  const holder=where.holder;
  if(where.existing)out.push(assertion(sql,'EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)',[id,holder]));
  else if(where.sibling&&where.siblingHolder)out.push(assertion(sql,'EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)',[where.sibling,where.siblingHolder]));
  else if(where.sibling)out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?)',[where.sibling]));
+ if(where.bridge){
+  const marks2=where.bridge.keys.map(()=>'(?,?)').join(',');
+  const flat=where.bridge.keys.flat();
+  out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?) AND NOT EXISTS (SELECT 1 FROM person_key_claim WHERE (scheme,value) IN (VALUES '+marks2+') AND person_id<>?) AND EXISTS (SELECT 1 FROM person_key_claim WHERE (scheme,value) IN (VALUES '+marks2+') AND person_id=?)',[id,...flat,holder,...flat,holder]));
+  const incompatible=incompatibleSql(id);
+  if(incompatible)out.push(assertion(sql,'NOT '+incompatible.sql,[holder,...incompatible.params]));
+ }
  // The holder is a live Person and not a retired id.
  out.push(assertion(sql,'EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)',[holder,holder]));
  const records=normalizeShadowRecords([shadowRecordOf(id,person,at)],at);
@@ -146,7 +192,7 @@ function legacyFactsStatements(where,params,at){
  const typed=TYPED_SCHEME_SQL;
  const native="(("+typed+"='tmdb_person' AND (r.record_id='person:tmdb_actor/'||e.value OR r.record_id='person:tmdb_director/'||e.value)) OR ("+typed+"='letterboxd_person' AND (r.record_id='person:actor/'||e.value OR r.record_id='person:director/'||e.value)))";
  return [
-  ["INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) SELECT r.record_id,r.person_id,"+typed+",e.value,CASE WHEN "+native+" THEN 1 WHEN e.conflicting=1 THEN 0 ELSE e.trusted END,CASE WHEN "+native+" THEN 0 ELSE e.conflicting END,"+sourceSql('r.record_id')+",'legacy',?,'{\"observation\":{\"source\":\"legacy\"},\"events\":[]}' FROM person_external_id e JOIN person_record r ON r.record_id=e.person_id WHERE "+typed+" IS NOT NULL AND r.record_id IN (SELECT p.id FROM person p WHERE "+where+") ON CONFLICT(record_id,scheme,value) DO NOTHING",[at,...params]],
+  ["INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) SELECT r.record_id,r.person_id,"+typed+",e.value,CASE WHEN "+native+" THEN 1 WHEN e.conflicting=1 THEN 0 ELSE e.trusted END,CASE WHEN "+native+" THEN 0 ELSE e.conflicting END,"+sourceSql('r.record_id')+",'legacy',?,json_object('observation',json_object('source',COALESCE(NULLIF(json_extract(CASE WHEN json_valid(e.provenance_json) THEN e.provenance_json END,'$.source'),''),'legacy'),'obtained','legacy','trusted',CASE WHEN "+native+" THEN 1 WHEN e.conflicting=1 THEN 0 ELSE e.trusted END,'provenance',CASE WHEN json_valid(e.provenance_json) THEN json(e.provenance_json) END,'importedAt',?),'events',json('[]')) FROM person_external_id e JOIN person_record r ON r.record_id=e.person_id WHERE "+typed+" IS NOT NULL AND r.record_id IN (SELECT p.id FROM person p WHERE "+where+") ON CONFLICT(record_id,scheme,value) DO NOTHING",[at,at,...params]],
   ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]],
  ];
 }
@@ -184,7 +230,12 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
  }
  if(touched.length){
   out.push(bumpStatement('r.record_id IN ('+marks(touched)+')',touched,at));
+  // every typed key the credited records now carry: their native keys AND the bridge keys admitted with them (legacy facts), through the shared holder derivation.
   out.push(...claimsOfList(nativeKeysOf(ids)));
+  for(let index=0;index<ids.length;index+=KEYS_PER_CLAIM_CHUNK){
+   const part=ids.slice(index,index+KEYS_PER_CLAIM_CHUNK);
+   out.push(...claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id IN ('+marks(part)+')',part,[]));
+  }
  }
  if(out.length>SHADOW_STATEMENT_ALLOWANCE)throw failed('film_person_bounded');
  return out;
@@ -213,6 +264,8 @@ export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
   bumpStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?) OR r.record_id IN (SELECT record_id FROM film_person_credit_record WHERE film_id=?)',[to,from],at),
   // the native keys of the records the survivor credits: a record admitted just now gives its key to its holder
   ...claimsOfKeys("SELECT 'tmdb_person' AS scheme,substr(c.person_id,19) AS value FROM film_person_credit c WHERE c.film_id=? AND c.person_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(c.person_id,22) FROM film_person_credit c WHERE c.film_id=? AND c.person_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(c.person_id,14) FROM film_person_credit c WHERE c.film_id=? AND c.person_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(c.person_id,17) FROM film_person_credit c WHERE c.film_id=? AND c.person_id GLOB 'person:director/*'",[to,to,to,to],[]),
+  // and the bridge keys of those records (admitted with them from the legacy facts)
+  ...claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],[]),
  ];
  return {proof:shadowProof(sql,plan),adopt,retire:[['DELETE FROM film_person_credit_record WHERE film_id=?',[from]]]};
 }

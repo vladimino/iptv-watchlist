@@ -20,6 +20,7 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY,defineOperation,digestOf,receiptedWrite} from './canonical-receipts.js';
 import {mutatePerson} from './canonical-mutations.js';
+import {plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js';
 import {CONTENT_REFUSALS} from './canonical-person-adapters.js';
 
@@ -68,11 +69,13 @@ export async function personMutationDigest(input){
 // ---- read-only plan: {absent, noop, action, revision, ...} ----
 const revisionOf=async(db,id)=>Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='person' AND id=?",[id]))?.revision??0);
 // A trusted, non-conflicting (scheme, value) owned by ANOTHER Person is refused `identity_collision` (schema v1 has no unique index for person_external_id; the same check runs in the write batch as `uniqueTrusted`).
-async function assertNoOtherOwner(db,id,items){
+// AIR-755 (review P1 #1): with the Person schema ready, an owner whose record is held by the SAME holder as this Person's record is not another human (role siblings, compatible bridges): the veto is relaxed only then, with the same proof the write batch asserts. Before the schema exists it is exactly the legacy veto.
+async function assertNoOtherOwner(db,id,items,holder=null){
  for(const item of items){
-  if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0 AND person_id<>?',[item.scheme,item.value,id]))throw failed('identity_collision');
+  if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND e.person_id<>?'+(holder?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':''),[item.scheme,item.value,id,...(holder?[holder]:[])]))throw failed('identity_collision');
  }
 }
+const holderOf=async(env,id,items)=>(await plannedHolderOf(env,await readShadowPlan(env),id,{externalIds:items}))?.holder??null;
 // Throws before any receipt: person_role_collision (the role id belongs to another Person, or differs from the stored row), identity_collision (a trusted id against a different stored trusted value of its scheme).
 // action: 'create' (absent, mode ensure), 'update' (the row exists and something is missing) or 'none'; `absent` is true only for an absent Person of a mode `existing` unit (nothing to create).
 export async function planPersonMutation(env,input){
@@ -83,7 +86,7 @@ export async function planPersonMutation(env,input){
  if(!row){
   if(content.mode==='existing')return {absent:true,noop:false,action:'none',revision,externalIds:[],aliases:[]};
   if(await one(db,'SELECT 1 AS x FROM person WHERE role_id=?',[content.roleId]))throw failed('person_role_collision');
-  await assertNoOtherOwner(db,input.id,content.externalIds);
+  await assertNoOtherOwner(db,input.id,content.externalIds,await holderOf(env,input.id,content.externalIds));
   return {absent:false,noop:false,action:'create',revision,roleId:content.roleId,contractVersion:content.contractVersion,externalIds:content.externalIds,aliases:content.aliases};
  }
  if(row.role_id!==content.roleId)throw failed('person_role_collision');
@@ -91,7 +94,7 @@ export async function planPersonMutation(env,input){
  const haveIds=new Set(stored.map(item=>JSON.stringify([item.scheme,item.value])));
  const externalIds=content.externalIds.filter(item=>!haveIds.has(JSON.stringify([item.scheme,item.value])));
  for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');
- await assertNoOtherOwner(db,input.id,externalIds);
+ await assertNoOtherOwner(db,input.id,externalIds,await holderOf(env,input.id,externalIds));
  const haveAliases=new Set((await many(db,'SELECT kind,value FROM person_alias WHERE person_id=?',[input.id])).map(item=>JSON.stringify([item.kind,item.value])));
  const aliases=content.aliases.filter(item=>!haveAliases.has(JSON.stringify([item.kind,item.value])));
  const noop=externalIds.length===0&&aliases.length===0;
