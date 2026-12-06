@@ -1,8 +1,8 @@
 # Producer progress baseline and identity ledger: migration 0065 preflight and apply plan
 
-Status: **not applied**. This runbook is the exact plan for applying `migrations/0065_producer_progress_identity_ledger.sql` ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), decisions 1, 3.1 and 7; AIR-772 stage 2 compatibility). Applying it to production D1 is a separate owner-gated operation (L3: an owner-approved plan with holdpoints). Nothing in the Worker applies it, a deploy never applies it, and this document grants no production permission.
+Status: **not applied**. This runbook is the exact plan for applying `migrations/0066_producer_progress_identity_ledger.sql` ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), decisions 1, 3.1 and 7; AIR-772 stage 2 compatibility). Applying it to production D1 is a separate owner-gated operation (L3: an owner-approved plan with holdpoints). Nothing in the Worker applies it, a deploy never applies it, and this document grants no production permission.
 
-The migration number is the next free one on `main` at implementation. `0064` was taken on `main` by the relational Predictions migration while this was in review, so this file is `0065`; it is renumbered at merge again if another migration lands first, and its predecessor check then names the new predecessor. Read the [migration registry](../../migrations/README.md) for the live number before using this runbook.
+The migration number is the next free one on `main` at implementation. `0064` and `0065` were taken on `main` (relational Predictions, Person enrichment) while this was in review, so this file is `0066`; it is renumbered at merge again if another migration lands first, and its predecessor check then names the new predecessor. Read the [migration registry](../../migrations/README.md) for the live number before using this runbook.
 
 ## What changes
 
@@ -35,7 +35,7 @@ The count `identity_restarts` is read only under `new` and only for the proof-ga
 
 Run each against the live D1 through the authorized read path and record the answers in the evidence note. Do not infer them from this repository.
 
-1. `SELECT version FROM schema_contract WHERE id = 1` is exactly the predecessor version (64 at implementation) and the table has one row.
+1. `SELECT version FROM schema_contract WHERE id = 1` is exactly the predecessor version (65 at implementation) and the table has one row.
 2. `canonical_producer_chain` text contains none of `progress_generation`, `progress_pass`, `progress_mark`, `identity_restarts`; the seven 0023 triggers, `schema_contract_no_downgrade` and the `canonical_producer_run` table exist; `canonical_producer_chain_identity_ledger` does not.
 3. `SELECT COUNT(*), SUM(recovery_attempts > 0) FROM canonical_producer_chain` and the Film/Person marker (`mode = 'd1'`, `cutover = 'open'`): the guard refuses attempts while the marker is not open.
 4. The deployed Worker is the stage-2 code (its read-only status shows the probe-aware build). If it is older, stop.
@@ -48,7 +48,7 @@ One owner-approved operation, one file, in order, with the guard as its first st
 
 ## Readback (after the apply)
 
-1. `version` is 65 and `schema_contract_no_downgrade` is present.
+1. `version` is 66 and `schema_contract_no_downgrade` is present.
 2. `pragma_table_info('canonical_producer_chain')` shows the four columns with the expected nullability and default.
 3. For every pre-existing chain, `identity_restarts = recovery_attempts` and `revision` is the old revision plus one (rows with attempts only); epochs, owner states and leases are unchanged.
 4. The ledger trigger exists with `tbl_name = 'canonical_producer_chain'` and its body names `identity_restarts` and `producer_identity_ledger_refused`.
@@ -75,4 +75,4 @@ ADR 0238 decision 9 asks for observation before stage 3. This section is a **pla
 
 ## Offline proof
 
-`tests/migration-0065-producer-ledger.mjs` (guard refusals, additive apply, backfill under the 0023 triggers, CHECKs, no downgrade, no second apply, terminal chain) and `tests/canonical-producer-ledger.mjs` (three-state probe, seeding values, atomic dual write, veto at 5 in the SQL and JavaScript predicates, `stopRecovery`, operator and switch gate, old-writer refusal by the schema trigger, a decrease, a sixth restart, lost acknowledgement and unchanged `old` behaviour).
+`tests/migration-0066-producer-ledger.mjs` (guard refusals, additive apply, backfill under the 0023 triggers, CHECKs, no downgrade, no second apply, terminal chain) and `tests/canonical-producer-ledger.mjs` (three-state probe, seeding values, atomic dual write, veto at 5 in the SQL and JavaScript predicates, `stopRecovery`, operator and switch gate, old-writer refusal by the schema trigger, a decrease, a sixth restart, lost acknowledgement and unchanged `old` behaviour).
