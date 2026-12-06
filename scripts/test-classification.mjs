@@ -498,7 +498,7 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
- "migration-0064-producer-ledger.mjs": {
+ "migration-0065-producer-ledger.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -1303,6 +1303,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
+ "migration-0064-film-predictions.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {

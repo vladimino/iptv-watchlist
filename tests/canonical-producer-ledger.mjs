@@ -27,12 +27,12 @@ function template(label,files){
  sqlite(file,OPEN);
  return file;
 }
-const LEDGER_FILE='0064_producer_progress_identity_ledger.sql';
+const LEDGER_FILE='0065_producer_progress_identity_ledger.sql';
 assert.ok(names.includes(LEDGER_FILE),'the migration file is part of the chain');
 const NEW=template('new',names);
 const OLD=template('old',names.filter(name=>name<LEDGER_FILE));
-assert.equal(Number(rows(OLD,'SELECT version FROM schema_contract WHERE id=1')[0].version),63);
-assert.ok(Number(rows(NEW,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=64);
+assert.equal(Number(rows(OLD,'SELECT version FROM schema_contract WHERE id=1')[0].version),64);
+assert.ok(Number(rows(NEW,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=65);
 
 let copies=0;
 const AT='2026-12-06T10:00:00.000Z';

@@ -1,4 +1,4 @@
--- Schema v64: the additive Producer progress baseline and the proof-restart ledger on `canonical_producer_chain` (ADR 0238 decisions 1, 3.1 and 7; AIR-772 stage 2 compatibility; Accepted 2026-12-05, option A).
+-- Schema v65: the additive Producer progress baseline and the proof-restart ledger on `canonical_producer_chain` (ADR 0238 decisions 1, 3.1 and 7; AIR-772 stage 2 compatibility; Accepted 2026-12-05, option A).
 -- INERT. A deploy does not apply this file; applying it to production D1 is a separate owner-gated operation with its own preflight and readback (docs/runbooks/producer-progress-ledger-migration.md). Nothing in the Worker applies it.
 -- The number is the next free one on `main` at implementation and is renumbered at merge if another migration lands first (the predecessor check below then names the new predecessor).
 -- Order of ADR 0238 decision 1: the stage-2 CODE (probe-aware, dual-writing) is deployed FIRST, this file is applied SECOND, stage-3 activation comes last. The trigger below refuses an identity restart that does not advance
@@ -13,14 +13,14 @@
 --  3. One trigger, `canonical_producer_chain_identity_ledger`, BEFORE UPDATE: it aborts (`producer_identity_ledger_refused`) any UPDATE that (a) decreases `identity_restarts`; (b) is an identity restart (OLD stopped with
 --     `stopped_by = 'producer_identity_unresolved'`, NEW pending with `stopped_by` NULL) unless `OLD.identity_restarts < 5` and `NEW.identity_restarts = OLD.identity_restarts + 1`; or (c) increases `identity_restarts` and is not
 --     that identity restart. The literal 5 is part of this file (the cap of ADR 0226, `CHAIN_RECOVERY_ATTEMPT_CAP`); changing the cap needs a new migration.
--- It follows a complete version 63 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) forbids and so aborts the file. The version becomes 64 and never goes down.
+-- It follows a complete version 64 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) forbids and so aborts the file. The version becomes 64 and never goes down.
 -- Every GLOB pattern in the 0023 CHECKs is unchanged; nothing here adds a pattern.
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 63)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 64)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_producer_chain' AND sql NOT LIKE '%progress_generation%' AND sql NOT LIKE '%progress_pass%' AND sql NOT LIKE '%progress_mark%' AND sql NOT LIKE '%identity_restarts%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_producer_run')
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'canonical_producer_chain' AND name IN (
@@ -77,6 +77,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 64,
-    note = 'Schema v64: the additive Producer progress baseline columns and the proof-restart ledger with its schema trigger (stage-2 compatibility, ADR 0238). Follows a complete version 63.'
-WHERE id = 1 AND version = 63;
+SET version = 65,
+    note = 'Schema v65: the additive Producer progress baseline columns and the proof-restart ledger with its schema trigger (stage-2 compatibility, ADR 0238). Follows a complete version 64.'
+WHERE id = 1 AND version = 64;
