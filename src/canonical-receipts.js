@@ -551,7 +551,7 @@ async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy
   try{await transition(env,gate,row,{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(row.attempts,policy))},now);}catch{/* the reply may be lost after a commit, or the CAS was lost: the re-read decides */}
   const middle=await readReceipt(env,row.requestId);
   if(appliedAs(middle))return {state:'applied',settled:'readback'};
-  if(!sameAttempt(middle)||middle.state!=='unknown')throw failed('receipt_settle_race');
+  if(!sameAttempt(middle)||middle.state!=='unknown')throw failed('film_person_transition');
   try{await transition(env,gate,middle,{kind:'applied',revision:action.revision,settle},now);}
   catch(error){
    let after=null;
