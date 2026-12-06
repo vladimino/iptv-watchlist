@@ -217,7 +217,7 @@ flowchart TD
     class legacy,retire future
 ```
 
-**Availability (proposed, [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), not current behavior).** The published generation stays the one availability authority. The proposal relates each show row to `film.id` at write with one additive nullable column, no new table, marker or stored state, and retires the key bridges and whole-document decoding for showings after a parity gate; the diagrams are on the [EPG and availability page](epg-and-availability.md). Dropping the programme document or the R2 mirrors is not part of it.
+**Availability (proposed, [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), not current behavior).** The published generation stays the one availability authority. The proposal relates each show row to `film.id` at write with typed source references and one nullable relation column, bound by the accepted resolver predicate, with no new table, marker or stored availability state; offline code is delivered separately from an owner-authorized activation, and the key bridges and whole-document decoding for showings retire after a pinned parity gate. The diagrams are on the [EPG and availability page](epg-and-availability.md). Dropping the programme document or the R2 mirrors is not part of it.
 
 ## Events: actual storage versus the accepted target (not current behavior)
 
