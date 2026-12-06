@@ -73,7 +73,7 @@ assert.ok(fs.readFileSync('build.mjs','utf8').includes('catalog-enrichment-episo
 
 const legacy=await acquireLease(env,{leaseId:'lease-0001',now:AT});
 assert.equal(legacy.acquired,true);
-assert.equal(sql(seeded,"SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].attempt_gen,null,'legacy acquire does not allocate a generation');
+assert.equal(sql(seeded,"SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].attempt_gen,1,'ADR 0247: the lease acquire itself advances attempt_gen (the held 0061 trigger admits exactly this step)');
 assert.equal(await renewLease(env,{leaseId:'lease-0001',now:'2026-11-30T01:01:00.000Z'}),true);
 exec(seeded,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('tick-new','"+AT+"','finished','{}');");
 assert.equal(sql(seeded,"SELECT emission FROM catalog_enrichment_tick WHERE tick_id='tick-new'")[0].emission,null);
