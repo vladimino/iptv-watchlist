@@ -430,7 +430,7 @@ async function admitPair(env,input,state){
 // target and content digest are immutable and the pair's Film and digest exist only after `acquire`, so the hold is RELEASED and the pair is reserved anew (lid then tmdb). That is a concrete exception with a gap in protection: between the
 // release and the re-reservation another source can reserve the key and run its own `acquire`; the commit stays safe (every assertion runs in SQL) but that duplicate upstream work is not prevented. The acquired pair is never acquired twice
 // by one call: a wait or a replan reuses it, and it is handed back (`pendingPair`/`pendingEvidence`) on every outcome and failure that did not commit. A release that readback cannot confirm is `unknown`, never a clean wait.
-// `acquire` is `async () => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (an authorized transport arrives with S4). No identity is invented.
+// `acquire` is `async (ctx) => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (the reverse adapter of S4a, `src/letterboxd-reverse-resolve.js`, is an `acquire` over an injected transport that stays disabled until S4b). No identity is invented.
 async function admitHeldFirst(env,input,state){
  const hasLid=input.lid!==undefined&&input.lid!==null,hasTmdb=input.tmdb!==undefined&&input.tmdb!==null;
  if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
@@ -461,9 +461,9 @@ async function admitHeldFirst(env,input,state){
  let outcome=null;
  const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
   target,expectedRevision:revision,digest,
-  run:async()=>{
-   // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired
-   const got=await input.acquire();
+  run:async ctx=>{
+   // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired. It receives the hold's own attempt context ({requestId, attempt}) so a typed refusal (S3c) can be bound to THIS attempt (AIR-824)
+   const got=await input.acquire(ctx);
    if(!got||got.ok!==true)outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});
    else{
     // the acquired answer must name what was asked: a contradictory proof field is refused, never replaced. A valid answer is RETAINED before the release is attempted
