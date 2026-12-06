@@ -297,15 +297,17 @@ export async function readPredictionCoverage(env,observations){
  if(linkState==='ok')await closeChunk(plans.filter(plan=>!plan.defer&&!plan.bad&&!plan.deep));
  const readyIds=plans.filter(plan=>!plan.defer).map(plan=>plan.item.queueId);
  let again=null;
+ // The closing identity answers are looked up by queue id in one map; a per-plan `indexOf` over the ready list is quadratic in the batch.
+ const closing=new Map();
  if(readyIds.length){
-  try{again=await readPredictionIdentityObservations(counted,readyIds);}catch{again=null;}
+  try{again=await readPredictionIdentityObservations(counted,readyIds);for(let at=0;at<readyIds.length;at++)closing.set(readyIds[at],again?.results?.[at]);}catch{again=null;}
  }
  return {results:plans.map(plan=>{
   const base={identity:plan.item?.token??null};
   if(linkState==='held')return defer(plan.item,'ratings_held');
   if(linkState!=='ok')return defer(plan.item,linkState==='over_cap'?'discovery_cap':'ratings_unavailable');
   if(plan.defer)return defer(plan.item,plan.defer);
-  const fresh=again?.results?.[readyIds.indexOf(plan.item.queueId)];
+  const fresh=again?closing.get(plan.item.queueId):undefined;
   if(!fresh||proofOf(fresh)!==proofOf(plan.item))return {...defer(plan.item,'identity_moved'),token:{...base,coverage:null}};
   const found=plan.settlement;
   const token={...base,generation:marker.generation,mode:marker.mode,cutover:marker.cutover,linkEtag,seedAbsent:plan.absent,seedPresent:plan.present,seedRoots:Object.fromEntries(plan.present.map(seed=>[seed,index[seed]])),records:plan.reached.map(key=>({key,etag:edges.get(key)?.etag??null,hop:typeof edges.get(key)?.hop==='string'?edges.get(key).hop:null,aliases:[...(reverse.get(key)||[])].sort()})),candidates:plan.candidates,pairs:plan.pairs,settlement:found?{claims:found.claims,retired:found.retired}:null};
