@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {migratedD1} from './event-authority-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
 import {d1Standin} from './d1-standin.mjs';
@@ -85,12 +86,14 @@ const filmIndex=plan(db,"SELECT event_id,gen FROM event_ref WHERE film_id='film:
 assert.equal(Store.REF_COLUMNS,14,'the column count the statements bind');
 assert.ok(Store.REF_COLUMNS*Store.REFS_PER_STATEMENT<=100);
 assert.ok(Store.REF_COLUMNS*(Store.REFS_PER_STATEMENT+1)>100,'the statement is as full as the parameter limit allows');
-const world=d1Standin(full,{maxBinds:100});
+// AIR-796: the publisher runs only under the Events authority `d1` (migration 0061), so the transport-bound proof uses the full chain with the marker switched.
+const bound=migratedD1();
+const world=d1Standin(bound,{maxBinds:100});
 const env={DB:world};
 const many=Array.from({length:Store.INLINE_MAX_REFS},(_,i)=>({role:i%2?'added':'removed',ord:Math.floor(i/2),sourceKind:'letterboxd',sourceRef:'r'+i,title:'Ж'.repeat(200),tmdb:'9'.repeat(20),ratingObservedAt:'😀'.repeat(40)}));
 const out=await Store.publishEvent(env,{id:'bound-1',type:'watchlist',occurredAt:'2026-12-05T10:00:00Z',details:{n:many.length},refs:many});
 assert.equal(out.outcome,'published');
-assert.equal(Number(sql(full,"SELECT COUNT(*) AS n FROM event_ref WHERE event_id='bound-1'")[0].n),Store.INLINE_MAX_REFS);
+assert.equal(Number(sql(bound,"SELECT COUNT(*) AS n FROM event_ref WHERE event_id='bound-1'")[0].n),Store.INLINE_MAX_REFS);
 const statementBytes=Math.max(...[...Array(Store.REFS_PER_STATEMENT)].map(()=>Buffer.byteLength('INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,rating_observed_at,explained_by,film_id) VALUES '+Array(Store.REFS_PER_STATEMENT).fill('(?,?,?,?,?,?,?,?,?,?,?,?,?)').join(','))));
 assert.ok(statementBytes<100000);
 // Row size: one child row of the largest caps is far below the 2,000,000 byte row limit; details are bounded by the CHECK at 2,000,000 bytes.
