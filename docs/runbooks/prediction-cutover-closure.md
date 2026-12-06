@@ -1,6 +1,6 @@
 # Predictions cutover closure (ADR 0245, P18 contract; executed by P11)
 
-**Not executable today.** It needs the schema (S1, applied and read back), the writer integration (S2) and the journal enabled before the first P8 snapshot ([migration-control contract](../reference/data/prediction-migration-control-contract.md)). Executing any step is an L3 operation under the owner-approved P11 plan; this page authorizes none and nothing here was run against production. The scan-based `catchUp` in [change capture](../reference/data/prediction-change-capture.md) is **historical only**.
+**Not executable today.** It needs the schema (S1, applied and read back as the separate S1_APPLY operation), the writer integration (S2, deployed after it) and the journal enabled (ENABLE) before the first P8 snapshot ([migration-control contract](../reference/data/prediction-migration-control-contract.md)). Executing any step is an L3 operation under the owner-approved P11 plan; this page authorizes none and nothing here was run against production. The scan-based `catchUp` in [change capture](../reference/data/prediction-change-capture.md) is **historical only**.
 
 ## Before anything: read the present state live
 
@@ -16,10 +16,10 @@ Schema version, the domain, aux and recovery markers, the control row and the jo
 
 1. **Stop issuance and drain or preserve**: take the runner lease so no new work starts, let in-flight submits and the held stage settle or preserve them by evidence (never discarded).
 2. **Bump the lease epoch and close the commit gate** with the existing mechanisms.
-3. **Fence** with `fenceStatements()` (S1's version also moves the domain, aux and recovery modes in the same batch, which is what refuses already-running uninstrumented old code).
+3. **Fence** with `fenceStatements(E)`, naming the epoch read just before (S1's version also moves the domain and aux modes in the same batch, which is what refuses already-running uninstrumented old code).
 4. Drain the journal to the high-water with persisted acknowledgements; `verifyCoverage` until `complete` with no problem; run final parity over the material baseline and stamp the result with `parityBinding(control)`; baseline coverage (P10).
 5. `completion(...)` with the acknowledgement, the bound coverage, the bound final parity, the whole parity scope's Films and `identityScope`. No token means no flip; fix the named reason (`stale_coverage` and `stale_parity` mean something moved: redo from the fence read).
-6. The flip batch starts with `completionFence(token)`. A refusal means something moved: do not flip around it; `reopenStatements()` if parity cannot be restored (allowed only while `new_commits=0`), then restart from step 1.
-7. After the flip the new authority's first commit runs `newAuthorityCommitStatements()`: from then the closure is irreversible and the ADR 0245 rollback boundary applies.
+6. The flip batch starts with `completionFence(token)`. A refusal means something moved: do not flip around it; `reopenStatements(E)` with the epoch of that fence if parity cannot be restored (allowed only while `new_commits=0`), then restart from step 1.
+7. After the flip the new authority's first commit runs `newAuthorityCommitStatements(E)` with the fence epoch it was prepared under: from then the closure is irreversible and the ADR 0245 rollback boundary applies.
 
 Unknown receipt does not prove no side effect: read the target before deciding on a retry.

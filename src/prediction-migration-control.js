@@ -9,7 +9,6 @@ export const MIGRATION_CONTROL_VERSION=2;
 export const STREAMS=Object.freeze(['main','aux','recovery']);
 export const MAX_PAGE=500;
 export const MAX_ADDRESSED_FILMS=200;
-export const MAX_ACTIVE_INTENTS=200;
 const MAX_STAGE=10;
 
 // Per-family typed event identity: the fields a producer MUST persist atomically at commit (never reconstructed later). `eventKey` = digest of these fields, so two identical-content
@@ -42,7 +41,7 @@ export const CONTRACT_DDL=Object.freeze([
  `CREATE TRIGGER prediction_migration_control_no_second_insert BEFORE INSERT ON prediction_migration_control WHEN EXISTS (SELECT 1 FROM prediction_migration_control) BEGIN SELECT RAISE(ABORT,'control_row_is_permanent'); END`,
  `CREATE TRIGGER prediction_migration_control_monotone BEFORE UPDATE ON prediction_migration_control WHEN NEW.fence_epoch<OLD.fence_epoch OR NEW.new_commits<OLD.new_commits OR NEW.id<>OLD.id BEGIN SELECT RAISE(ABORT,'control_counters_are_monotone'); END`,
  `CREATE TRIGGER prediction_migration_control_one_way BEFORE UPDATE ON prediction_migration_control WHEN OLD.new_commits>0 AND (NEW.state<>'fenced' OR NEW.new_commits<OLD.new_commits OR NEW.journal_active<>OLD.journal_active) BEGIN SELECT RAISE(ABORT,'closed_after_new_authority_commit'); END`,
- `CREATE TRIGGER prediction_migration_control_activation_fixed BEFORE UPDATE ON prediction_migration_control WHEN OLD.journal_active=1 AND (NEW.activated_seq<>OLD.activated_seq OR NEW.main_gen0<>OLD.main_gen0 OR NEW.aux_gen0<>OLD.aux_gen0 OR NEW.recovery_rev0<>OLD.recovery_rev0) BEGIN SELECT RAISE(ABORT,'activation_is_fixed'); END`,
+ `CREATE TRIGGER prediction_migration_control_activation_fixed BEFORE UPDATE ON prediction_migration_control WHEN OLD.journal_active=1 AND (NEW.journal_active<>1 OR NEW.activated_seq<>OLD.activated_seq OR NEW.main_gen0<>OLD.main_gen0 OR NEW.aux_gen0<>OLD.aux_gen0 OR NEW.recovery_rev0<>OLD.recovery_rev0) BEGIN SELECT RAISE(ABORT,'activation_is_fixed'); END`,
  `CREATE TABLE prediction_change_commit (commit_id TEXT PRIMARY KEY, stream TEXT NOT NULL CHECK (stream IN ('main','aux','recovery')), generation INTEGER NOT NULL, group_digest TEXT NOT NULL,
    event_count INTEGER NOT NULL CHECK (event_count>=0), writer TEXT NOT NULL, committed_at TEXT NOT NULL, UNIQUE (stream, generation)) STRICT`,
  `CREATE TABLE prediction_change_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, commit_id TEXT NOT NULL REFERENCES prediction_change_commit(commit_id), family TEXT NOT NULL, event_key TEXT NOT NULL,
@@ -99,9 +98,23 @@ export function eventStatements({commitId,events}){
 // 4. closure transitions. `fence` and `reopen` change only `state` and `fence_epoch` (invalidating every earlier completion token); the trigger refuses any reopen after the first
 //    new-authority commit. Each is followed by a CAS that fails the batch when the transition did not happen.
 const cas=(sql,params=[])=>['UPDATE prediction_domain_cas SET ok=(SELECT '+sql+') WHERE id=1',params];
-export const fenceStatements=()=>[['UPDATE prediction_migration_control SET state=\'fenced\', fence_epoch=fence_epoch+1 WHERE id=1 AND state=\'open\' AND new_commits=0',[]],cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'fenced\'')];
-export const reopenStatements=()=>[['UPDATE prediction_migration_control SET state=\'open\', fence_epoch=fence_epoch+1 WHERE id=1 AND state=\'fenced\' AND new_commits=0',[]],cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\'')];
-export const newAuthorityCommitStatements=()=>[['UPDATE prediction_migration_control SET new_commits=new_commits+1 WHERE id=1 AND state=\'fenced\'',[]],cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'fenced\' AND new_commits>0')];
+// Every transition names the epoch it expects and checks, in the same batch, that THAT transition happened (state and the exact resulting epoch), so a delayed or repeated statement
+// from an earlier fence cannot act on a later one (the expected-generation pattern of the Film/Person authority, not a new token system).
+export const fenceStatements=(expectedEpoch)=>{
+ if(!Number.isInteger(expectedEpoch))throw failed('expected_epoch');
+ return [['UPDATE prediction_migration_control SET state=\'fenced\', fence_epoch=fence_epoch+1 WHERE id=1 AND state=\'open\' AND fence_epoch=? AND new_commits=0',[expectedEpoch]],
+  cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'fenced\' AND fence_epoch=? AND new_commits=0',[expectedEpoch+1])];
+};
+export const reopenStatements=(expectedEpoch)=>{
+ if(!Number.isInteger(expectedEpoch))throw failed('expected_epoch');
+ return [['UPDATE prediction_migration_control SET state=\'open\', fence_epoch=fence_epoch+1 WHERE id=1 AND state=\'fenced\' AND fence_epoch=? AND new_commits=0',[expectedEpoch]],
+  cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\' AND fence_epoch=? AND new_commits=0',[expectedEpoch+1])];
+};
+export const newAuthorityCommitStatements=(expectedEpoch)=>{
+ if(!Number.isInteger(expectedEpoch))throw failed('expected_epoch');
+ return [['UPDATE prediction_migration_control SET new_commits=new_commits+1 WHERE id=1 AND state=\'fenced\' AND fence_epoch=?',[expectedEpoch]],
+  cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'fenced\' AND fence_epoch=? AND new_commits>0',[expectedEpoch])];
+};
 
 // ---- Consumer ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 async function run(db,statements,meter){
@@ -113,10 +126,8 @@ async function run(db,statements,meter){
 }
 // Exact facts, not proxies. Active intents and held stage rows by payload; the addressed Films by their film row, redirect, canonical revision and external-id claims (the rows of
 // the identity snapshot of the Film resolver that decide ownership), bounded by the addressed set. All of it is read in one batch.
-const INTENTS_SQL='SELECT COALESCE(json_group_array(json_array(cohort_id,film_id,canonical_film_id,mode,prediction_token,fingerprint_token,expires_at)),\'[]\') AS v,COUNT(*) AS n FROM (SELECT * FROM prediction_recovery_intent WHERE state=\'active\' ORDER BY cohort_id,film_id LIMIT '+(MAX_ACTIVE_INTENTS+1)+')';
 const STAGE_SQL='SELECT COALESCE(json_group_array(json_array(film_id,position,item_digest,held_by_run_id)),\'[]\') AS v,COUNT(*) AS n FROM (SELECT * FROM prediction_batch_stage ORDER BY position LIMIT '+(MAX_STAGE+1)+')';
 const IDENT=(inner)=>'SELECT COALESCE(json_group_array(json_array('+inner.cols+')),\'[]\') AS v FROM (SELECT '+inner.cols+' FROM '+inner.from+' ORDER BY '+inner.order+')';
-const COHORTS_SQL='SELECT COALESCE(json_group_array(json_array(cohort_id,mode,film_count,request_digest,expires_at)),\'[]\') AS v FROM (SELECT * FROM prediction_recovery_cohort WHERE state=\'active\' ORDER BY cohort_id LIMIT '+(MAX_ACTIVE_INTENTS+1)+')';
 // The existing canonical identity read-set (the Film resolver's snapshot): the Film/Person authority marker, the Films' own rows, redirects, canonical revisions and claims, the COMPETING
 // claims on the same typed (scheme, value) held by ANY Film, and the retirement/restore ledger of the movie ids the addressed Films claim; absence is part of each value.
 const IDENTITY_PARTS=Object.freeze({
@@ -132,6 +143,28 @@ const IDENTITY_NAMES=Object.keys(IDENTITY_PARTS);
 const partSql=p=>p.sql||IDENT(p);
 const partParams=(p,j)=>p.params?p.params():p.twice?[j,j]:[j];
 const identityStatements=ids=>{const j=JSON.stringify(ids);return IDENTITY_NAMES.map(n=>[partSql(IDENTITY_PARTS[n]),partParams(IDENTITY_PARTS[n],j)]);};
+// Active recovery intents and cohorts are NOT capped by this module: the retained state is whatever the lifecycle holds (RECOVERY_LIMITS allows 300 active intents, and 275 live ones are on
+// record), including expired-but-still-active rows. They are read and fenced in keyset PAGES of PAGE_ROWS rows; each page is one bounded statement and an absence statement closes the tail.
+const PAGE_ROWS=100;
+const PAGED={
+ intents:{from:'prediction_recovery_intent WHERE state=\'active\'',cols:'cohort_id,film_id,canonical_film_id,mode,prediction_token,fingerprint_token,expires_at',key:['cohort_id','film_id']},
+ cohorts:{from:'prediction_recovery_cohort WHERE state=\'active\'',cols:'cohort_id,mode,film_count,request_digest,expires_at',key:['cohort_id']},
+};
+const pageSql=(def,after)=>'SELECT COALESCE(json_group_array(json_array('+def.cols+')),\'[]\') AS v,COUNT(*) AS n,MAX('+def.key.join('||char(31)||')+') AS last FROM (SELECT '+def.cols+' FROM '+def.from+(after?' AND ('+def.key.join(',')+') > ('+def.key.map(()=>'?').join(',')+')':'')+' ORDER BY '+def.key.join(',')+' LIMIT '+PAGE_ROWS+')';
+export async function readPaged(db,name,{meter}={}){
+ const def=PAGED[name],pages=[];let after=null;
+ for(;;){
+  const [rows]=await run(db,[[pageSql(def,after),after||[]],...(after?[]:[])],meter);
+  const r=rows[0];if(!r)throw failed('migration_control_unavailable','page');
+  // the last key as its columns: read it with one more bounded statement, never by parsing the JSON
+  const n=num(r.n);
+  const lastRow=n?JSON.parse(r.v).at(-1):null;
+  const key=n?def.key.map(k=>lastRow[def.cols.split(',').indexOf(k)]):null;
+  pages.push({after,json:r.v,n,key});
+  if(n<PAGE_ROWS)break;after=key;
+ }
+ return pages;
+}
 export async function readIdentity(db,ids,{meter}={}){
  if(!Array.isArray(ids)||ids.length>MAX_ADDRESSED_FILMS)throw failed('addressed_films','at most '+MAX_ADDRESSED_FILMS+' per chunk');
  const sorted=[...new Set(ids)].sort();
@@ -148,17 +181,18 @@ export async function readControl(db,{films=[],meter}={}){
   ['SELECT mode,generation FROM prediction_aux_authority WHERE id=1'],
   ['SELECT revision FROM prediction_recovery_revision WHERE id=1'],
   ['SELECT COALESCE(MAX(seq),0) AS hi FROM prediction_change_journal'],
-  [INTENTS_SQL],[STAGE_SQL],[COHORTS_SQL],...identityStatements(ids),
+  [STAGE_SQL],...identityStatements(ids),
  ],meter);
- const [control,main,aux,rec,journal,intents,stage,cohorts]=res,ident=res.slice(8);
+ const [control,main,aux,rec,journal,stage]=res,ident=res.slice(6);
+ const intents=await readPaged(db,'intents',{meter}),cohorts=await readPaged(db,'cohorts',{meter});
  if(!control[0])throw failed('control_marker_missing','fail closed: the journal contract is not installed');
  if(!main[0]||!aux[0]||!rec[0])throw failed('counter_missing','fail closed: a stream counter row is missing');
- if(intents[0].n>MAX_ACTIVE_INTENTS||stage[0].n>MAX_STAGE)throw failed('evidence_overflow','active intents or held stage exceed the bounded evidence');
+ if(stage[0].n>MAX_STAGE)throw failed('evidence_overflow','held stage exceeds the 10-row table bound');
  const c=control[0];
  return {version:MIGRATION_CONTROL_VERSION,state:c.state,journalActive:c.journal_active===1,activatedSeq:num(c.activated_seq),fenceEpoch:num(c.fence_epoch),newCommits:num(c.new_commits),
   baselines:{main:num(c.main_gen0),aux:num(c.aux_gen0),recovery:num(c.recovery_rev0)},
   counters:{main:num(main[0].generation),aux:num(aux[0].generation),recovery:num(rec[0].revision)},modes:{main:main[0].mode,aux:aux[0].mode},
-  journalHigh:num(journal[0].hi),intents:intents[0].v,stage:stage[0].v,cohorts:cohorts[0].v,
+  journalHigh:num(journal[0].hi),intents,stage:stage[0].v,cohorts,
   identity:{films:ids,facts:Object.fromEntries(IDENTITY_NAMES.map((n,i)=>[n,ident[i][0].v]))},identityChunks:[]};
 }
 
@@ -293,10 +327,14 @@ export function completionFence(token){
   cas('COUNT(*) FROM prediction_domain_authority WHERE id=1 AND mode=? AND generation=?',[c.modes.main,c.counters.main]),
   cas('COUNT(*) FROM prediction_aux_authority WHERE id=1 AND mode=? AND generation=?',[c.modes.aux,c.counters.aux]),
   cas('COUNT(*) FROM prediction_recovery_revision WHERE id=1 AND revision=?',[c.counters.recovery]),
-  cas('(SELECT v FROM ('+INTENTS_SQL+'))=?',[c.intents]),
-  cas('(SELECT v FROM ('+COHORTS_SQL+'))=?',[c.cohorts]),
   cas('(SELECT v FROM ('+STAGE_SQL+'))=?',[c.stage]),
  ];
+  for(const name of ['intents','cohorts']){
+  const def=PAGED[name];
+  for(const pg of c[name])out.push(cas('(SELECT v FROM ('+pageSql(def,pg.after)+'))=?',[...(pg.after||[]),pg.json]));
+  const last=c[name].at(-1)?.key;
+  out.push(cas('(SELECT COUNT(*) FROM '+def.from+(last?' AND ('+def.key.join(',')+') > ('+def.key.map(()=>'?').join(',')+')':'')+')=0',last||[]));
+ }
  for(const chunk of [c.identity,...(c.identityChunks||[])])identityStatements(chunk.films).forEach(([sql,params],i)=>out.push(cas('(SELECT v FROM ('+sql+'))=?',[...params,chunk.facts[IDENTITY_NAMES[i]]])));
  return out;
 }
@@ -323,10 +361,11 @@ export async function boundedParityPage({oldRange,ledgerRange,after,limit}){
 
 // ---- The delivery split (boundaries the Coordinator registers as cards) ---------------------------------------------------------------------------------------------------------------------
 export const TASK_SPLIT=Object.freeze([
- {id:'S1',name:'Inert schema: migration-control row, commit and journal tables, triggers, the domain/aux/recovery mode widening; apply-ready migration and contract tests',dependsOn:[],gate:'schema apply is a separate L2 operation'},
- {id:'S2',name:'Inert writer integration: guard first, commit head before the source mutation, events last, in every old writer (main submit/run, retry settle, queue rebuild, profile, aux, recovery)',dependsOn:['S1'],gate:'deploy only AFTER S1 is applied and read back (a guard against an absent schema fails closed); inert while journal_active=0'},
+ {id:'S1',name:'Inert schema: migration-control row, commit and journal tables, triggers, the domain and aux mode widening; apply-ready migration and contract tests',dependsOn:[],gate:'schema apply is a separate L2 operation'},
+ {id:'S1_APPLY',name:'Authorized apply of the S1 schema with read-back (a separate owner-gated operation)',dependsOn:['S1'],gate:'separate L2 schema apply'},
+ {id:'S2',name:'Inert writer integration: guard first, commit head before the source mutation, events last, in every old writer (main submit/run, retry settle, queue rebuild, profile, aux, recovery)',dependsOn:['S1'],gate:'deploy only AFTER S1_APPLY is read back (a guard against an absent schema fails closed); inert while journal_active=0'},
  {id:'P18',name:'Consumer, checkpoint, acknowledged completion and fence (this module); verified against the S1/S2 contracts before Done',dependsOn:[],gate:'dormant; Done only after S1/S2 contracts are verified'},
- {id:'ENABLE',name:'Authorized schema apply and journal enable with read-back, before the first P8 snapshot',dependsOn:['S1','S2'],gate:'separate L2 operations; prerequisite of P8, not of P18 Done'},
+ {id:'ENABLE',name:'Authorized journal enable with read-back, before the first P8 snapshot',dependsOn:['S1_APPLY','S2'],gate:'separate L2 operation; prerequisite of P8, not of P18 Done'},
  {id:'P11',name:'Fence and closure, reversible until the first new-authority commit',dependsOn:['P18','ENABLE'],gate:'P11 L3'},
  {id:'RETIRE',name:'Retire the journal, the control table and the writer guards',dependsOn:['P11'],gate:'P12/P13 after acceptance'},
 ]);
