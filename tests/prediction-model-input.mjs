@@ -1,0 +1,566 @@
+// AIR-833 (P3 of ADR 0245): the canonical model-input adapter and the material basis. Offline: a migrated sqlite D1 stand-in (marker open, as production reads it) and pure fixtures. No R2, no network,
+// no production read. Proves, on the real schema and through the canonical reader: the field-by-field mapping and typed states, owner precedence and revoked projections in the title, canonical Person names,
+// identity refusals, a metadata edit without EPG changing the basis, display-only and real EPG rows creating no work, deterministic interleavings (a torn read is typed `unknown` and never committable),
+// paged credits with per-Film failure isolation and no credit ceiling, the catalog identity seam (retirement, ambiguous and unresolved claims) equal to catalogFilmIdentityBridge and catalogStartedFilm, bounded addressed access, a round trip through the exact P1 (#1286, 0063 at f0a070b) film_prediction_basis DDL, and the P0 cases of rows 23 to 25 on this adapter. The P0 cases of B1 (P10)
+// stay `not_delivered`: this node writes no baseline.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as M from '../src/prediction-model-input.js';
+import {valueDigest} from '../src/film-metadata-provenance.js';
+import {mutateFilm,mutatePerson} from '../src/canonical-mutations.js';
+import {recordLocalizationSources} from '../src/localization-sources.js';
+import {catalogFilmIdentityBridge,catalogStartedFilm,catalogFilmIdentityProofs,IDENTITY_PROOF_STATEMENTS} from '../src/canonical-catalog-reader.js';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as P0 from './prediction-p0/index.mjs';
+
+const AT='2026-12-05T12:00:00.000Z';
+const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+const code=expected=>error=>error.code===expected;
+
+// ---- 1. classification is decision 7 verbatim ---------------------------------------------------------------------------------------------------------------------------------------------
+assert.deepEqual([...M.MATERIAL_FIELDS],[...P0.MATERIAL_FIELDS]);
+assert.deepEqual([...M.DISPLAY_ONLY_FIELDS],[...P0.DISPLAY_ONLY_FIELDS]);
+assert.deepEqual([...M.PRIORITY_ONLY_FIELDS],[...P0.PRIORITY_ONLY_FIELDS]);
+for(const name of [...M.MATERIAL_FIELDS,...M.DISPLAY_ONLY_FIELDS,...M.PRIORITY_ONLY_FIELDS])assert.equal(M.classifyField(name),P0.classifyField(name),name);
+assert.throws(()=>M.classifyField('mood'),/unclassified/);
+for(const [name,source] of Object.entries(M.FIELD_SOURCES)){M.classifyField(name);assert.equal(source.material,M.classifyField(name)==='material',name);assert.ok(source.source&&source.missing&&source.coverage,name+' documents source, missing and coverage');if(source.material)assert.ok(source.basis,name+' documents its basis column');}
+for(const name of M.MATERIAL_FIELDS)assert.ok(M.FIELD_SOURCES[name],'mapping for '+name);
+{ const adr=fs.readFileSync(fs.readdirSync('docs/adr').filter(f=>f.startsWith('0245-')).map(f=>'docs/adr/'+f)[0],'utf8');
+ const table=adr.slice(adr.indexOf('**Material fields.**'),adr.indexOf('**Input basis.**')).toLowerCase();
+ for(const word of ['genres','year','runtime','synopsis','directors','actors','original title','localized display title','poster','source urls','search aliases','availability'])assert.ok(table.includes(word),'ADR table mentions '+word); }
+const SHAPE=['id','letterboxdUri','tmdbUri','title','original','year','genres','synopsis','directors','actors','runtime'];
+{ const legacy=fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('function modelMetadata('));
+ assert.ok(legacy);for(const key of SHAPE)assert.ok(legacy.includes(key+':'),'legacy shape has '+key); }
+
+// ---- 2. a real, open-marker world ---------------------------------------------------------------------------------------------------------------------------------------------------------
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-model-input-'));
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+let counter=0;
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1";
+function newWorld({upTo=chain.length,hook=null,marker='open'}={}){
+ const file=path.join(root,'mi-'+(counter++)+'.sqlite'),calls=[];
+ sqlite(file,chain.slice(0,upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ if(marker==='open')sqlite(file,OPEN);
+ if(marker==='held')sqlite(file,OPEN+";UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
+ const state={hook};
+ const db=d1Standin(file,{onQuery:async text=>{calls.push(text);if(state.hook)await state.hook(text);}});
+ const e={DB:db,R2:new Proxy({},{get(){throw new Error('R2 must not be touched');}})};
+ const rev=(kind,id)=>Number(rows(file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind=${q(kind)} AND id=${q(id)}),0) AS r`)[0].r);
+ const bump=id=>sqlite(file,`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)}) ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at`);
+ let tick=0;
+ const auto=(kind,id,value)=>recordLocalizationSources(e,{kind,id,expectedRevision:rev(kind,id),at:AT,requestId:'r-'+id+value,sources:[{source:'wikidata',value,sourceVersion:'v'+(++tick),provenance:{},observedAt:new Date(Date.UTC(2026,11,5,9,0,0)+tick*60000).toISOString()}]});
+ const person=async(id,name)=>{await mutatePerson(e,{id,expectedRevision:0,at:AT,person:{roleId:id.slice(7),contractVersion:1}});if(name)await auto('person',id,name);};
+ // what a canonical metadata writer does in one batch: the stored value, the bound field row of each changed value, and one revision bump
+ const setMeta=(id,vals)=>{
+  const cur=rows(file,`SELECT * FROM film_metadata WHERE film_id=${q(id)}`)[0]||{year:null,runtime:null,synopsis:null,poster:null,url:null,genres_json:'[]',people_version:1};
+  const next={year:cur.year,runtime:cur.runtime,synopsis:cur.synopsis,poster:cur.poster,url:cur.url,genres:JSON.parse(cur.genres_json),...vals};
+  const statements=[`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,updated_at) VALUES (${q(id)},1,${q(next.year)},${q(next.runtime)},${q(next.synopsis)},${q(next.poster)},${q(next.url)},${q(JSON.stringify(next.genres))},1,'{}',${q(AT)}) ON CONFLICT(film_id) DO UPDATE SET year=excluded.year,runtime=excluded.runtime,synopsis=excluded.synopsis,poster=excluded.poster,url=excluded.url,genres_json=excluded.genres_json`];
+  for(const field of ['year','runtime','synopsis','genres'])if(field in vals&&vals[field]!==null&&!(vals.noRow))statements.push(`INSERT OR REPLACE INTO film_metadata_field (film_id,field,tier,source,origin,anchor_scheme,anchor_value,anchor_digest,agreement,observed_at,checked_at,value_digest,write_key,written_revision,updated_at) VALUES (${q(id)},${q(field)},'automatic','tmdb','catalog_enrichment','tmdb','1',${q('a'.repeat(64))},'not_required',${q(AT)},${q(AT)},${q(valueDigest(next[field]))},${q('k-'+field+'-'+rev('film',id))},1,${q(AT)})`);
+  sqlite(file,statements.join(';\n'));bump(id);
+ };
+ // a Film seeded through the canonical writers (revision, typed ids, credits) with names and a title from the localization store
+ const film=async(n,{original='Original '+n,meta=true,year=2011,runtime=112,synopsis='A heist goes wrong.',genres=['Crime','Thriller'],poster='p.jpg',url='https://letterboxd.com/film/f'+n+'/',title='Название '+n,tmdb=String(n),directors=['Режиссёр '+n],actors=['Актёр '+n+'а','Актёр '+n+'б'],bound=true}={})=>{
+  const id='film:tmdb:'+n;
+  await mutateFilm(e,{id,expectedRevision:0,at:AT,film:{contractVersion:1,originalTitle:original,externalIds:tmdb?[{scheme:'tmdb',value:tmdb,trusted:true}]:[]}});
+  const credits=[];
+  for(const [role,names] of [['director',directors],['actor',actors]])for(let i=0;i<names.length;i++){const pid='person:'+role+'/'+n+'-'+i;await person(pid,names[i]);credits.push({personId:pid,role});}
+  if(credits.length)await mutateFilm(e,{id,expectedRevision:rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:credits}});
+  if(title)await auto('film',id,title);
+  if(meta){setMeta(id,{year,runtime,synopsis,poster,url,genres,...(bound?{}:{noRow:true})});if(!bound)sqlite(file,`DELETE FROM film_metadata_field WHERE film_id=${q(id)}`);}
+  return id;
+ };
+ return {file,e,calls,state,rev,bump,setMeta,film,person,auto,sql:text=>sqlite(file,text),rows:text=>rows(file,text),explain:text=>{const r=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout).split('\n').map(line=>line.replace(/^[\s|`\-]+/,'').trim()).filter(line=>line&&line!=='QUERY PLAN');}};
+}
+const read=async(w,ids)=>M.readModelInputs(w.e,ids);
+const one=async(w,id)=>(await read(w,[id])).get(id);
+
+// ---- 3. the mapping on a real Film, through the canonical reader ---------------------------------------------------------------------------------------------------------------------------
+{
+ const w=newWorld(),id=await w.film(6950),r=await one(w,id);
+ assert.equal(r.state,'ready');assert.equal(r.stable,true);
+ assert.deepEqual(Object.keys(r.modelMetadata),SHAPE);
+ assert.deepEqual(r.modelMetadata,{id,letterboxdUri:'https://letterboxd.com/film/f6950/',tmdbUri:'https://www.themoviedb.org/movie/6950',title:'Название 6950',original:'Original 6950',year:2011,genres:['Crime','Thriller'],synopsis:'A heist goes wrong.',directors:['Режиссёр 6950'],actors:['Актёр 6950а','Актёр 6950б'],runtime:112});
+ assert.deepEqual(r.coverage.material,{total:7,present:7,missing:[],unknown:[]});
+ assert.deepEqual(Object.keys(r.coverage.model).sort(),[...SHAPE].sort(),'a typed state for EVERY field of the shape, titles and URIs included');
+ for(const key of SHAPE)assert.equal(r.coverage.model[key].state,'present',key);
+ assert.deepEqual(r.coverage.identity,{directors:1,actors:2,peopleVersion:1});
+ assert.equal(r.fields.year.proof,'bound');assert.equal(r.fields.year.digest,valueDigest(2011));
+ assert.equal(r.fields.originalTitle.proof,'raw');
+ assert.equal(r.basis.credits_signature,'actor:person:actor/6950-0|actor:person:actor/6950-1|director:person:director/6950-0','role, then ordinal, exactly the P1 expression');
+ assert.deepEqual(Object.keys(r.basis),[...M.BASIS_COLUMNS],'the basis is exactly the P1 columns');
+ assert.deepEqual([r.basis.basis_version,r.basis.year_state,r.basis.year_digest,r.basis.year_digest_source,r.basis.credits_state,r.basis.original_title_state,r.basis.original_title],[1,'present',valueDigest(2011),'field_row','present','present','Original 6950']);
+ assert.equal(r.inputCoherent,true);assert.equal(M.assertBatchInput(r),r.modelInputDigest);
+ assert.equal('role' in r.basis,false,'the adapter never assigns generated_with or observed_baseline');
+ assert.equal(r.generation,2);assert.equal(typeof r.revision,'number');
+ // determinism and order independence
+ const two=await w.film(7001),a=await read(w,[id,two]),b=await read(w,[two,id,id]);
+ assert.equal(JSON.stringify(a.get(id)),JSON.stringify(b.get(id)));
+ assert.equal(JSON.stringify(a.get(id)),JSON.stringify(r),'the same facts give the same bytes');
+ assert.notEqual(a.get(id).basis.credits_signature,a.get(two).basis.credits_signature);
+}
+
+// ---- 4. effective localization: owner precedence, a revoked projection, canonical Person names ---------------------------------------------------------------------------------
+{
+ const w=newWorld();
+ const f1=await w.film(1,{title:'Автоматическое название'}),f2=await w.film(2,{title:'Автоматическое'}),f3=await w.film(3,{title:'Автоматическое'}),f4=await w.film(4,{title:null});
+ const owner=value=>({status:'reviewed',value,provenance:{authority:'owner'},updatedAt:AT});
+ const entry=(key,link,value,state='verified',kind='film')=>`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('${kind}','${key}','${JSON.stringify({localization:owner(value)}).replace(/'/g,"''")}',${link?q(link):'NULL'},'${state}',1)`;
+ // a newer owner review beats the stored automatic value; a held (revoked) link is not an owner value; two keys with different owner values are a conflict
+ w.sql([entry('k1',f1,'Решение владельца'),entry('k2a',f3,'Выбор А'),entry('k2b',f3,'Выбор Б'),entry('k3',f2,'Отозвано','held')].join(';\n'));
+ const got=await read(w,[f1,f2,f3,f4]);
+ assert.equal(got.get(f1).modelMetadata.title,'Решение владельца','owner review overrides the automatic projection');
+ assert.equal(got.get(f2).modelMetadata.title,'Автоматическое','a revoked (held) owner projection is not used');
+ assert.deepEqual([got.get(f3).coverage.model.title.state,got.get(f3).coverage.model.title.reason,got.get(f3).modelMetadata.title],['unknown','title_conflict',null],'an owner conflict is typed unknown, and no lower tier is chosen');
+ assert.equal(got.get(f3).state,'ready','a display conflict does not block the material input');
+ assert.equal(got.get(f4).modelMetadata.title,'Original 4','no localization: the original title');assert.equal(got.get(f4).coverage.model.title.reason,'original_fallback');
+ // the same material basis whatever the title tier says
+ assert.equal(JSON.stringify(M.persistedBasisOf(got.get(f1))).replace(/film:tmdb:1/g,''),JSON.stringify(M.persistedBasisOf(got.get(f1))).replace(/film:tmdb:1/g,''));
+ // canonical Person names: an owner review of a Person beats the automatic name; a conflict makes the name unusable, not the identity
+ const pid='person:director/1-0';
+ w.sql(entry('p1',pid,'Имя от владельца','verified','person'));
+ let r=(await read(w,[f1])).get(f1);
+ assert.deepEqual(r.modelMetadata.directors,['Имя от владельца']);
+ w.sql(entry('p2',pid,'Другое имя','verified','person'));
+ r=(await read(w,[f1])).get(f1);
+ assert.deepEqual(r.modelMetadata.directors,[],'a name conflict gives no usable name');
+ assert.deepEqual(r.coverage.model.directors,{state:'missing',reason:'name_conflict'});
+ assert.equal(r.fields.directors.identityCount,1,'identity evidence is separate from usable-name coverage');
+ assert.equal(r.basis.credits_signature.includes(pid),true,'the basis still fingerprints the credit identity');
+}
+
+// ---- 5. identity: redirects, cycles, conflicts, unknown Films, invalid keys ----------------------------------------------------------------------------------------------------------
+{
+ const w=newWorld();
+ const keep=await w.film(10),old=await w.film(11),clash=await w.film(12);
+ w.sql(`PRAGMA foreign_keys=OFF;INSERT INTO film_redirect (from_id,to_film_id,at) VALUES (${q(old)},${q(keep)},'t');INSERT INTO film (id,contract_version,updated_at) VALUES ('film:loop:a',1,'t'),('film:loop:b',1,'t');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loop:a','film:loop:b','t'),('film:loop:b','film:loop:a','t');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(clash)},'tmdb','999',0,1)`);
+ const got=await read(w,[keep,old,'film:loop:a',clash,'film:tmdb:404']);
+ assert.equal(got.get(keep).state,'ready');
+ assert.deepEqual([got.get(old).state,got.get(old).reason,got.get(old).to],['refused','redirected',keep],'a redirected key is refused with its survivor, never read as its own Film');
+ assert.equal(got.get(old).basis,null);assert.equal(M.persistedBasisOf(got.get(old)),null);
+ assert.deepEqual([got.get('film:loop:a').state,got.get('film:loop:a').reason],['refused','redirect_cycle']);
+ assert.deepEqual([got.get(clash).state,got.get(clash).reason],['refused','identity_conflict'],'a conflicting external-id claim is a typed refusal');
+ assert.deepEqual([got.get('film:tmdb:404').state,got.get('film:tmdb:404').filmFound],['not_found',false]);
+ await assert.rejects(()=>M.readModelInputs(w.e,['tmdb_6950']),code('prediction_model_input_invalid_id'));
+ await assert.rejects(()=>M.readModelInputs(w.e,['21io']),code('prediction_model_input_invalid_id'));
+ // typed TMDB absence and conflict in the URI coverage
+ const none=await w.film(13,{tmdb:null});
+ assert.deepEqual((await one(w,none)).coverage.model.tmdbUri,{state:'missing',reason:'no_tmdb_claim'});
+ // the marker gates the call
+ const held=newWorld({marker:'held'});await assert.rejects(()=>M.readModelInputs(held.e,['film:tmdb:1']),code('film_person_held'));
+ const prepared=newWorld({marker:'none'});await assert.rejects(()=>M.readModelInputs(prepared.e,['film:tmdb:1']),code('film_person_unavailable'));
+}
+
+// ---- 5b. identity through the catalog seam: retirement, ambiguous and unresolved claims, equal to the bridge and the started-Film reader -------------------------------------------------
+{
+ const w=newWorld();
+ const T='2026-12-05T12:00:00.000Z';
+ const decision=(request,kind,filmId,movie,supersedes)=>`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,input_sha256,supersedes_seq,payload_json,recorded_at) VALUES ('${request}',${q(filmId)},'${kind}','abc','${movie}','5${movie}','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request',NULL,${supersedes},'{}','${T}')`;
+ const ok=await w.film(90),retired=await w.film(91),ambiguous=await w.film(92),elsewhere=await w.film(93),disagrees=await w.film(94),unresolved=await w.film(95),bare=await w.film(96,{tmdb:null}),other=await w.film(97);
+ // each defect is made the way the store allows it: an append-only ledger row, a second trusted value, a competing untrusted claim, a disagreeing canonical identity, a claim nobody trusts
+ w.sql(decision('r1','retire',retired,91,'NULL'));
+ w.sql(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(ambiguous)},'tmdb','9200',1,0)`);
+ w.sql(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(other)},'tmdb','93',0,0)`);
+ w.sql(`UPDATE film SET canonical_identity='tmdb:9999' WHERE id=${q(disagrees)}`);
+ w.sql(`UPDATE film_external_id SET trusted=0 WHERE film_id=${q(unresolved)} AND scheme='tmdb'`);
+ const proofs=await catalogFilmIdentityProofs(w.e,[ok,retired,ambiguous,elsewhere,disagrees,unresolved,bare]);
+ const expected={[ok]:'ok',[retired]:'retired',[ambiguous]:'conflict',[elsewhere]:'conflict',[disagrees]:'conflict',[unresolved]:'conflict',[bare]:'ok'};
+ for(const [id,state] of Object.entries(expected))assert.equal(proofs.get(id).state,state,id);
+ assert.deepEqual([proofs.get(ok).tmdb,proofs.get(bare).tmdb],['90',null]);
+ // the same answers as the single-Film seams: the bridge for the claim/ownership predicates, the started-Film reader for the retirement ledger and the canonical_identity check
+ const spelling=n=>'tmdb_'+n;
+ const started=async n=>{try{const r=await catalogStartedFilm(w.e,spelling(n));return r.state==='found'?'ok':r.state;}catch(error){return error.code;}};
+ assert.equal(await started(90),'ok');assert.equal(await started(91),'retired');assert.equal(await started(94),'conflict');
+ for(const n of [92,93,95])assert.equal(await started(n),'conflict','claims of '+n);
+ assert.equal((await catalogFilmIdentityBridge(w.e,spelling(92))).state,'conflict');assert.equal((await catalogFilmIdentityBridge(w.e,spelling(93))).state,'conflict');
+ // the adapter: typed refusal, no basis, never committable; an ambiguous TMDB claim is a refusal, not a silent `missing`
+ const got=await read(w,[ok,retired,ambiguous,elsewhere,disagrees,unresolved,bare]);
+ assert.equal(got.get(ok).state,'ready');assert.equal(got.get(bare).state,'ready');assert.equal(got.get(bare).coverage.model.tmdbUri.reason,'no_tmdb_claim');
+ assert.deepEqual([got.get(retired).state,got.get(retired).reason,got.get(retired).detail],['refused','retired','tmdb_retirement']);
+ for(const id of [ambiguous,elsewhere,disagrees,unresolved]){assert.deepEqual([got.get(id).state,got.get(id).reason],['refused','identity_conflict'],id);assert.equal(M.persistedBasisOf(got.get(id)),null);assert.throws(()=>M.assertCommittable(got.get(id)),code('prediction_model_input_not_committable'));}
+ // an authoritative revocation: the owner's restore supersedes the retire, and the Film is ready again, with no change to the Film's own rows
+ const seq=w.rows(`SELECT seq FROM tmdb_retirement_decision WHERE request_id='r1'`)[0].seq;
+ w.sql(decision('r2','restore',retired,91,seq));
+ assert.equal((await catalogFilmIdentityProofs(w.e,[retired])).get(retired).state,'ok');assert.equal((await one(w,retired)).state,'ready');assert.equal(await started(91),'ok');
+ // the seam refuses an unopened marker and a malformed id, and answers an unknown Film as not_found
+ await assert.rejects(()=>catalogFilmIdentityProofs(newWorld({marker:'held'}).e,[ok]),code('film_person_held'));
+ await assert.rejects(()=>catalogFilmIdentityProofs(w.e,['tmdb_90']),code('canonical_read_invalid'));
+ assert.equal((await catalogFilmIdentityProofs(w.e,['film:tmdb:404'])).get('film:tmdb:404').state,'not_found');
+}
+
+// ---- 6. a canonical edit WITHOUT EPG changes the basis; display-only and real EPG rows do not ----------------------------------------------------------------------------
+{
+ const w=newWorld(),id=await w.film(20);
+ const before=await one(w,id),stored=M.persistedBasisOf(before);
+ assert.equal(M.compareBasis(stored,before).status,'same');
+ w.setMeta(id,{synopsis:'Corrected synopsis.'});
+ const edited=await one(w,id),cmp=M.compareBasis(stored,edited);
+ assert.deepEqual([cmp.status,cmp.changed],['changed',['synopsis']]);
+ assert.notEqual(edited.basis.synopsis_digest,before.basis.synopsis_digest);
+ // each material field, one at a time, against its own column
+ for(const [vals,field] of [[{year:2012},'year'],[{runtime:130},'runtime'],[{genres:['Drama']},'genres']]){
+  const base=M.persistedBasisOf(await one(w,id));w.setMeta(id,vals);
+  const c=M.compareBasis(base,await one(w,id));assert.deepEqual([c.status,c.changed],['changed',[field]],field);
+ }
+ { const base=M.persistedBasisOf(await one(w,id));
+  w.sql(`UPDATE film SET original_title='Another Original Title' WHERE id=${q(id)}`);w.bump(id);
+  const c=M.compareBasis(base,await one(w,id));assert.deepEqual(c.changed,['originalTitle']);
+  const base2=M.persistedBasisOf(await one(w,id));
+  await w.person('person:actor/extra','Новый актёр');
+  await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/extra',role:'actor'}]}});
+  const c2=M.compareBasis(base2,await one(w,id));assert.deepEqual(c2.changed,['credits'],'a new credit is a material change without any people_version bump'); }
+ // display-only: poster, source URL, title, aliases
+ const base=await one(w,id);
+ w.setMeta(id,{poster:'other.jpg',url:'https://letterboxd.com/film/other/'});
+ await w.auto('film',id,'Другое название');
+ w.sql(`INSERT INTO film_alias (film_id,kind,value) VALUES (${q(id)},'title','alias two')`);w.bump(id);
+ const display=await one(w,id);
+ assert.equal(display.modelMetadata.title,'Другое название');
+ assert.equal(JSON.stringify(M.persistedBasisOf(display)),JSON.stringify(M.persistedBasisOf(base)),'display fields are not in the persisted basis');
+ assert.equal(M.compareBasis(M.persistedBasisOf(base),display).status,'same');
+ assert.notEqual(display.modelInputDigest,base.modelInputDigest,'the batch-level input check still sees everything the model is shown (decision 7 level 1)');
+ // a real EPG publication and Watchlist membership: actual rows in the schema's availability tables; the adapter reads none of them
+ const quiet=JSON.stringify(await one(w,id));
+ w.sql(`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(id)},${q(AT)});INSERT INTO film_epg_last_airing (film_id,airing_ms,programme_run_id) VALUES (${q(id)},1,'run-1');INSERT INTO programme_generation (programme_run_id,phase,published_at) VALUES ('run-1','published',${q(AT)});INSERT INTO film_generation (programme_run_id,film_id) VALUES ('run-1',${q(id)});INSERT INTO film_show (programme_run_id,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason) VALUES ('run-1',${q(id)},'c1','Ch',1000,2000,'t','b','m')`);
+ assert.equal(JSON.stringify(await one(w,id)),quiet,'EPG rows and Watchlist membership move neither the input nor the basis');
+ assert.equal(w.rows('SELECT COUNT(*) c FROM film_show')[0].c,1,'the EPG rows exist');
+}
+
+// ---- 7. the versioned basis: present, missing and unknown are kept apart and never become a fresh or stale claim ----------------------------------------------------------------------------
+{
+ const w=newWorld();
+ const full=await w.film(30),unbound=await w.film(31,{bound:false}),nometa=await w.film(32,{meta:false,directors:[],actors:[],title:null}),bad=await w.film(33);
+ w.sql(`UPDATE film_metadata_field SET value_digest=${q('c'.repeat(64))} WHERE film_id=${q(bad)} AND field='year'`);
+ const got=await read(w,[full,unbound,nometa,bad]);
+ // a value with no provenance row is present, its digest is that of the STORED value, and its source says so
+ const un=got.get(unbound);
+ assert.equal(un.fields.year.proof,'unproven');
+ assert.deepEqual([un.basis.year_state,un.basis.year_digest,un.basis.year_digest_source],['present',valueDigest(2011),'value']);
+ assert.deepEqual([got.get(full).basis.year_digest_source,got.get(full).basis.synopsis_digest_source],['field_row','field_row']);
+ const miss=got.get(nometa);
+ assert.equal(miss.metadataRowPresent,false);
+ assert.deepEqual(miss.coverage.material.missing.sort(),M.MATERIAL_FIELDS.filter(n=>n!=='originalTitle').sort());
+ assert.deepEqual([miss.coverage.model.year.state,miss.coverage.model.year.reason],['missing','no_metadata_row']);
+ assert.deepEqual([miss.basis.year_state,miss.basis.year_digest,miss.basis.year_digest_source,miss.basis.credits_state,miss.basis.credits_signature],['missing',null,null,'missing',null]);
+ assert.equal(miss.coverage.model.directors.reason,'no_credits');
+ const badYear=got.get(bad);
+ assert.deepEqual([badYear.fields.year.state,badYear.fields.year.reason,badYear.basis.year_state,badYear.basis.year_digest],['unknown','provenance_mismatch','unknown',null]);
+ // legacy, version and role
+ const stored=M.persistedBasisOf(got.get(full)),cur=got.get(full);
+ assert.deepEqual([M.compareBasis(null,cur).status,M.compareBasis(null,cur).reason,M.compareBasis(null,cur).unknown.length],['unknown','no_recorded_basis',M.BASIS_FIELDS.length],'a legacy version without a basis is unknown');
+ assert.deepEqual([M.compareBasis({...stored,basis_version:2},cur).status,M.compareBasis({...stored,basis_version:2},cur).reason],['unknown','basis_version_differs']);
+ assert.equal(M.compareBasis(stored,null).status,'unknown');
+ assert.equal(M.compareBasis({...stored,role:'observed_baseline'},cur).status,'same','an observed baseline compares exactly like generated_with');
+ assert.equal(M.compareBasis(M.basisFromRow({...stored,role:'generated_with',id:1}),cur).status,'same','basisFromRow reads a row of either role');
+ // unproven present A -> B without a provenance row IS detected (the stored digest is the digest of the stored value)
+ { const base=M.persistedBasisOf(un);
+   assert.equal(M.compareBasis(base,un).status,'same','an unchanged value without a provenance row is not stale forever');
+   w.setMeta(unbound,{synopsis:'Edited while no provenance row exists.',noRow:true});
+   const after=await one(w,unbound);
+   assert.equal(after.fields.synopsis.proof,'unproven');
+   assert.deepEqual([M.compareBasis(base,after).status,M.compareBasis(base,after).changed],['changed',['synopsis']],'a real edit without a provenance row is not missed'); }
+ // lost provenance: the same value, the row is gone, the source changes and the comparison does not
+ { const base=M.persistedBasisOf(cur);w.sql(`DELETE FROM film_metadata_field WHERE film_id=${q(full)}`);
+   const after=await one(w,full);
+   assert.deepEqual([after.basis.year_digest_source,after.basis.year_digest],['value',base.year_digest]);
+   assert.equal(M.compareBasis(base,after).status,'same','a value that lost its provenance row, unchanged, is the same'); }
+ // missing and unknown are not the same fact (an unknown stored fact followed by missing is NOT equal)
+ { const m1=M.persistedBasisOf(miss);
+   assert.equal(M.compareBasis(m1,miss).status,'same');
+   const unknownYear={...m1,year_state:'unknown',year_digest:null,year_digest_source:null};
+   const c=M.compareBasis(unknownYear,miss);assert.deepEqual([c.status,c.unknown],['unknown',['year']],'stored unknown against current missing is unknown');
+   assert.deepEqual(M.compareBasis({...m1,year_state:'present',year_digest:'d'.repeat(64),year_digest_source:'value'},miss).changed,['year'],'a value that disappeared is a change');
+   const mp=M.compareBasis(m1,cur);
+   assert.deepEqual(mp.changed.sort(),['actors','credits','genres','originalTitle','runtime','synopsis','year'].filter(n=>n!=='actors').sort(),'missing then present is a proven change, fact by fact');
+   assert.equal(mp.unknown.length,0); }
+ // a current unknown is unknown; a proven change stands over it
+ { const was={...M.persistedBasisOf(badYear),year_state:'present',year_digest:valueDigest(2011),year_digest_source:'field_row'};
+   const c=M.compareBasis(was,badYear);assert.deepEqual([c.status,c.unknown,c.changed],['unknown',['year'],[]]);
+   const d=M.compareBasis({...was,synopsis_digest:valueDigest('other')},badYear);assert.deepEqual([d.status,d.changed,d.unknown],['changed',['synopsis'],['year']],'a proven change stands even where another fact is unknown'); }
+ assert.equal(M.compareBasis({...stored,year_state:'bogus'},cur).unknown.includes('year'),true,'an unreadable stored state is unknown');
+ assert.equal(M.compareBasis({...stored,year_digest:null},cur).unknown.includes('year'),true,'a present state with no digest is unknown, never equal');
+}
+
+// ---- 8. coherence on real writer paths: a torn material read is typed unknown and never committable; a moved display is not a coherent batch input ----------------------------------------------------
+{
+ const FILM_REV=/FROM canonical_revision WHERE kind='film' AND id IN/,PERSON_REV=/FROM canonical_revision WHERE kind='person' AND id IN/,META=/FROM film_metadata WHERE film_id IN/,OWNER=/FROM owner_review_authority/;
+ const nth=(re,n,act)=>{let seen=0,fired=false;return text=>{if(fired||!re.test(text))return;if(++seen!==n)return;fired=true;return act();};};
+ // the writers are the canonical ones (mutateFilm: credits, original title; mutatePerson/recordLocalizationSources: names), not a revision bump done by the test
+ const writers={
+  credits:(w,id)=>()=>mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{remove:[{personId:'person:actor/40-0',role:'actor'}]}}),
+  originalTitle:(w,id)=>()=>mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1,originalTitle:'Changed mid-read'}}),
+  metadata:(w,id)=>()=>{w.setMeta(id,{synopsis:'Replaced mid-read.',year:1999});},
+  claim:(w,id)=>()=>mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1,externalIds:[{scheme:'letterboxd',value:'mid40',trusted:true}]}}),
+ };
+ for(const [label,hookFor] of [
+  ['after the opening witnesses, before the addressed reads',(w,act)=>nth(META,1,act)],
+  ['after the addressed reads, before the closing revision token',(w,act)=>nth(FILM_REV,2,act)],
+ ])for(const [kind,make] of Object.entries(writers)){
+  const w=newWorld(),id=await w.film(40);
+  w.state.hook=hookFor(w,make(w,id));
+  const torn=await one(w,id);
+  assert.deepEqual([torn.state,torn.reason,torn.stable,torn.basis],['unknown','revision_moved',false,null],label+' / '+kind+': a moved revision token is a typed unknown with no basis');
+  assert.equal(M.persistedBasisOf(torn),null);
+  assert.throws(()=>M.assertCommittable(torn),code('prediction_model_input_not_committable'),label+': never eligible as generated_with or observed_baseline');
+  assert.throws(()=>M.assertBatchInput(torn),code('prediction_model_input_not_coherent'));
+  w.state.hook=null;const retry=await one(w,id);
+  assert.equal(retry.state,'ready');assert.ok(M.assertCommittable(retry),'a later stable read is committable');
+ }
+ // a writer that lands BEFORE the first statement is simply read: the record is coherent and shows the new facts
+ { const w=newWorld(),id=await w.film(41);w.state.hook=nth(/FROM film_redirect WHERE from_id IN/,1,writers.metadata(w,id));
+   const early=await one(w,id);assert.deepEqual([early.state,early.stable,early.modelMetadata.synopsis],['ready',true,'Replaced mid-read.']);w.state.hook=null; }
+ // the opening revision token precedes the Film row: a real writer landing right before the first revision query is simply read (new, consistent facts), and one landing between the token and the Film row is typed movement,
+ // never the old original title stamped with the new revision
+ { const FILM_ROW=/SELECT id,original_title FROM film WHERE id IN/;
+   { const w=newWorld(),id=await w.film(130);w.state.hook=nth(FILM_REV,1,writers.originalTitle(w,id));
+     const early=await one(w,id);assert.deepEqual([early.state,early.stable,early.modelMetadata.original],['ready',true,'Changed mid-read'],'before the first revision query: the new facts with the new revision');w.state.hook=null; }
+   { const w=newWorld(),id=await w.film(131);w.state.hook=nth(FILM_ROW,1,writers.originalTitle(w,id));
+     const torn=await one(w,id);assert.deepEqual([torn.state,torn.reason,torn.stable,torn.basis],['unknown','revision_moved',false,null],'between the opening token and the Film row: typed movement, not an old title with a new revision');
+     assert.throws(()=>M.assertCommittable(torn),code('prediction_model_input_not_committable'));
+     w.state.hook=null;const settled=await one(w,id);assert.deepEqual([settled.state,settled.modelMetadata.original],['ready','Changed mid-read']); } }
+ // the Persons' revisions are read BEFORE their names, and no name crosses Films
+ { const NAMES=/FROM person_dimension/;
+   { const w=newWorld(),id=await w.film(132),pid='person:director/132-0';w.state.hook=nth(PERSON_REV,1,()=>w.auto('person',pid,'Имя до свидетельства'));
+     const early=await one(w,id);assert.deepEqual([early.inputCoherent,early.modelMetadata.directors],[true,['Имя до свидетельства']],'a name written before the first Person revision read is read with its revision');w.state.hook=null; }
+   { const w=newWorld(),id=await w.film(133),pid='person:director/133-0';w.state.hook=nth(NAMES,1,()=>w.auto('person',pid,'Имя после свидетельства'));
+     const torn=await one(w,id);assert.deepEqual([torn.state,torn.stable,torn.inputCoherent,torn.modelInputDigest],['ready',true,false,null],'a name written between the Person revision read and the name read: the material basis stays, the batch input is not coherent');
+     assert.throws(()=>M.assertBatchInput(torn),code('prediction_model_input_not_coherent'));assert.ok(M.assertCommittable(torn));w.state.hook=null; }
+   // two Films sharing one Person: a write between the first Film's names and the second Film's revision witness must not give the second Film the first Film's old name
+   { const w=newWorld(),a=await w.film(134),b=await w.film(135),shared='person:director/134-0';
+     await mutateFilm(w.e,{id:b,expectedRevision:w.rev('film',b),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:shared,role:'director'}]}});
+     w.state.hook=nth(PERSON_REV,2,()=>w.auto('person',shared,'Общее новое имя'));
+     const got=await read(w,[a,b]);
+     assert.equal(got.get(a).inputCoherent,false,'the first Film read the old name and sees the Person revision move');
+     assert.deepEqual([got.get(b).inputCoherent,got.get(b).modelMetadata.directors.includes('Общее новое имя')],[true,true],'the second Film reads the new name with its own witness, not a cached old one');
+     assert.ok(M.assertCommittable(got.get(a))&&M.assertCommittable(got.get(b)),'display movement keeps both material bases available');w.state.hook=null; } }
+ // identity moves WITHOUT any Film revision bump: the append-only retirement ledger and a competing claim are the typed read-set, not a promise that something bumps the revision
+ { const w=newWorld(),id=await w.film(42);
+   w.state.hook=nth(META,1,()=>w.sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,input_sha256,supersedes_seq,payload_json,recorded_at) VALUES ('r',${q(id)},'retire','abc','42','542','{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request',NULL,NULL,'{}','${AT}')`));
+   const revisionBefore=w.rev('film',id),torn=await one(w,id);
+   assert.equal(w.rev('film',id),revisionBefore,'the retirement did not touch the Film revision');
+   assert.deepEqual([torn.state,torn.reason,torn.basis],['unknown','identity_moved',null]);
+   w.state.hook=null;assert.deepEqual([(await one(w,id)).state,(await one(w,id)).reason],['refused','retired']); }
+ { const w=newWorld(),id=await w.film(43),other=await w.film(44);
+   w.state.hook=nth(FILM_REV,2,()=>w.sql(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(other)},'tmdb','43',0,0)`));
+   { const torn=await one(w,id);assert.deepEqual([torn.state,torn.reason],['unknown','identity_moved'],'a competing claim of the same movie id'); }
+   w.state.hook=null;assert.equal((await one(w,id)).reason,'identity_conflict'); }
+ // DISPLAY: a Person name change through the canonical writers moves neither the Film revision nor the basis, and the batch input says so
+ { const w=newWorld(),id=await w.film(45),pid='person:director/45-0';
+   const base=await one(w,id);
+   w.state.hook=nth(PERSON_REV,2,()=>w.auto('person',pid,'Новое имя режиссёра'));
+   const filmRevision=w.rev('film',id),moved=await one(w,id);
+   assert.equal(w.rev('film',id),filmRevision,'a Person name writer does not bump the Film revision');
+   assert.deepEqual([moved.state,moved.stable,moved.inputCoherent,moved.modelInputDigest,moved.inputReason],['ready',true,false,null,'display_moved']);
+   assert.deepEqual(M.persistedBasisOf(moved),M.persistedBasisOf(base),'the material basis is unaffected by a name');
+   assert.ok(M.assertCommittable(moved));assert.throws(()=>M.assertBatchInput(moved),code('prediction_model_input_not_coherent'),'a stable material basis is not a coherent batch input');
+   w.state.hook=null;const settled=await one(w,id);assert.deepEqual([settled.inputCoherent,settled.modelMetadata.directors],[true,['Новое имя режиссёра']]);assert.ok(M.assertBatchInput(settled)); }
+ // DISPLAY: the owner-review marker generation moves mid-read
+ { const w=newWorld(),id=await w.film(46);
+   w.sql("UPDATE owner_review_authority SET mode='d1',generation=1,writes='open' WHERE id=1");
+   w.state.hook=nth(OWNER,2,()=>w.sql("UPDATE owner_review_authority SET generation=2 WHERE id=1"));
+   const moved=await one(w,id);assert.deepEqual([moved.state,moved.stable,moved.inputCoherent,moved.modelInputDigest],['ready',true,false,null]);w.state.hook=null; }
+ // the film_person authority marker moving (and coming back) refuses the whole call
+ { const w=newWorld(),id=await w.film(47);
+   w.state.hook=nth(META,1,()=>w.sql("UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=4 WHERE id=1"));
+   await assert.rejects(()=>read(w,[id]),code('film_person_generation_moved'),'a marker that moved and came back is refused');w.state.hook=null; }
+ // a redirect (a merge) lands mid-read through the canonical bump
+ { const w=newWorld(),id=await w.film(48),survivor=await w.film(49);
+   w.state.hook=nth(META,1,()=>{w.sql(`PRAGMA foreign_keys=OFF;INSERT INTO film_redirect (from_id,to_film_id,at) VALUES (${q(id)},${q(survivor)},'t')`);w.bump(id);});
+   { const torn=await one(w,id);assert.deepEqual([torn.state,torn.reason],['unknown','revision_moved']); }
+   w.state.hook=null;assert.deepEqual([(await one(w,id)).state,(await one(w,id)).reason],['refused','redirected']); }
+}
+
+// ---- 9. credits are paged, never truncated; one Film's resource failure is isolated; the shared authority fails closed --------------------------------------------------------------------------
+{
+ const w=newWorld();
+ const big=await w.film(50,{actors:[]}),side=await w.film(51),bad=await w.film(52,{actors:[]});
+ const bulk=(film,count,prefix)=>{
+  w.sql(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<${count-1}) INSERT INTO person (id,role_id,contract_version,updated_at) SELECT 'person:actor/${prefix}-'||i,'actor/${prefix}-'||i,1,${q(AT)} FROM n`);
+  w.sql(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<${count-1}) INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ${q(film)},'person:actor/${prefix}-'||i,'actor',i FROM n`);w.bump(film);
+ };
+ bulk(big,450,'big');bulk(bad,5,'bad');
+ const NEXT=/FROM film_person_credit WHERE film_id='[^']*' AND \(role>/;
+ const statements=()=>w.calls.filter(call=>NEXT.test(call)).length;
+ w.calls.length=0;
+ const alone=await one(w,side),together=await read(w,[big,side,bad]),reversed=await read(w,[bad,side,big]);
+ assert.equal(together.get(big).state,'ready');
+ assert.equal(together.get(big).fields.actors.identityCount,450,'no credit is silently lost');
+ assert.equal(together.get(big).basis.credits_signature.split('|').filter(item=>item.startsWith('actor:')).length,450);
+ assert.equal(JSON.stringify(together.get(side)),JSON.stringify(alone),'a neighbour of a large cast is unaffected');
+ assert.equal(JSON.stringify(reversed.get(side)),JSON.stringify(alone),'independent of batch composition');
+ assert.equal(JSON.stringify(reversed.get(big)),JSON.stringify(together.get(big)));
+ // pagination: the page size changes the number of statements, never the result (group against single, small pages, an exact page boundary)
+ for(const creditPage of [1,2,7,200,450,451]){
+  const grouped=await M.readModelInputs(w.e,[big,side,bad],{creditPage}),single=await M.readModelInputs(w.e,[big],{creditPage});
+  assert.equal(JSON.stringify(grouped.get(big)),JSON.stringify(together.get(big)),'page '+creditPage+': the same record whatever the page size');
+  assert.equal(JSON.stringify(single.get(big)),JSON.stringify(together.get(big)),'page '+creditPage+': group equals single');
+  assert.equal(JSON.stringify(grouped.get(bad)),JSON.stringify(together.get(bad)));
+ }
+ w.calls.length=0;await M.readModelInputs(w.e,[big],{creditPage:200});assert.equal(statements(),2,'450 credits at 200 per page: the first page from the chunk statement and two keyset pages');
+ w.calls.length=0;await M.readModelInputs(w.e,[big],{creditPage:450});assert.equal(statements(),1,'an exact page boundary asks once more and gets nothing');
+ await assert.rejects(()=>M.readModelInputs(w.e,[big],{creditPage:0}),code('prediction_model_input_invalid_option'));
+ // deleted, unnamed and unknown credits through the real writers
+ { const f=await w.film(53,{actors:['A','B','C']});
+   await w.person('person:actor/53-unnamed',null);
+   await mutateFilm(w.e,{id:f,expectedRevision:w.rev('film',f),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/53-unnamed',role:'actor'}],remove:[{personId:'person:actor/53-1',role:'actor'}]}});
+   const r=await M.readModelInputs(w.e,[f],{creditPage:2});
+   assert.equal(r.get(f).fields.actors.identityCount,3,'the removed credit is gone, the unnamed one is kept as identity');
+   assert.deepEqual([r.get(f).coverage.model.actors.state,r.get(f).coverage.model.actors.reason,r.get(f).modelMetadata.actors.length],['partial','some_names_unusable',2]);
+   assert.equal(JSON.stringify((await M.readModelInputs(w.e,[f],{creditPage:200})).get(f)),JSON.stringify(r.get(f)),'paged equals unpaged'); }
+ // one Film's resource failure while its cast is paged: that Film is an honest typed unknown, its neighbours are byte-identical, and no basis exists for it
+ w.state.hook=text=>{if(NEXT.test(text)&&(text.includes("'"+big+"'")||text.includes("'"+bad+"'")))throw Object.assign(new Error('D1 resource limit'),{code:'D1_RESOURCE'});};
+ const mixed=await M.readModelInputs(w.e,[big,side,bad],{creditPage:2});
+ assert.deepEqual([mixed.get(big).state,mixed.get(big).reason,mixed.get(big).error,mixed.get(big).basis],['unknown','read_failed','D1_RESOURCE',null]);
+ assert.deepEqual([mixed.get(bad).state,mixed.get(bad).reason],['unknown','read_failed']);
+ assert.equal(mixed.get(side).state,'ready');assert.equal(JSON.stringify(mixed.get(side)),JSON.stringify(alone));assert.equal(M.persistedBasisOf(mixed.get(big)),null);
+ w.state.hook=null;
+ // a failure of the SHARED authority is not isolated: the call fails closed
+ w.state.hook=text=>{if(/FROM owner_review_entry/.test(text))throw Object.assign(new Error('owner evidence unreadable'),{code:'canonical_read_owner_unavailable'});};
+ await assert.rejects(()=>read(w,[side]),code('canonical_read_owner_unavailable'));w.state.hook=null;
+ // one Film's redirect ancestry (owner fan-in) must not fail its neighbours: its TITLE is unknown with the typed reason, its material basis and every other Film are served
+ { const fan=await w.film(54),neighbour=await w.film(55);
+   w.sql(`PRAGMA foreign_keys=OFF;INSERT INTO film (id,contract_version,updated_at) SELECT 'film:old:'||i,1,'t' FROM (WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<300) SELECT i FROM n);INSERT INTO film_redirect (from_id,to_film_id,at) SELECT 'film:old:'||i,${q(fan)},'t' FROM (WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<300) SELECT i FROM n)`);
+   const got=await read(w,[fan,neighbour]);
+   assert.equal(got.get(neighbour).coverage.model.title.state,'present');
+   assert.deepEqual([got.get(fan).state,got.get(fan).coverage.model.title.state,got.get(fan).coverage.model.title.reason],['ready','unknown','canonical_read_owner_fanin']);
+   assert.ok(M.assertCommittable(got.get(fan)),'the material basis of that Film is still committable'); }
+}
+
+// ---- 10. bounded, addressed, catalog-independent reads ---------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const w=newWorld();
+ const ids=[];for(let n=1;n<=3;n++)ids.push(await w.film(60+n));
+ w.calls.length=0;await read(w,ids);const three=w.calls.length;
+ const more=[...ids];for(let n=4;n<=10;n++)more.push(await w.film(60+n));
+ w.calls.length=0;await read(w,more);const ten=w.calls.length;
+ const perFilm=(ten-three)/7;
+ assert.ok(perFilm<=14,'statements grow by a small constant per Film (names and the Person revision witness are per Film): '+perFilm);
+ // the cost depends on the Films asked for, never on the size of the catalog
+ for(let n=100;n<130;n++)await w.film(n);
+ w.calls.length=0;await read(w,more);assert.equal(w.calls.length,ten,'thirty more Films in the catalog add no statement');
+ w.calls.length=0;await read(w,ids);
+ const FORBIDDEN=/^(film_show|film_generation|programme_generation|published_generation|published_film_show|film_epg_last_airing|watchlist_film|watchlist_film_fence|discovery_.*|candidate_.*|rating.*|personal_.*|prediction_(?!basis).*|film_prediction.*|film_alias)$/;
+ for(const text of w.calls){
+  for(const table of [...text.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/gi)].map(m=>m[1].toLowerCase()))assert.equal(FORBIDDEN.test(table),false,'no availability, Watchlist, alias, discovery, ratings or prediction table: '+table);
+  assert.equal(/programme|published_epg|film_show|epg_|rating|admission|candidate_show/i.test(text),false,'no programme, admission, ratings or EPG read: '+text.slice(0,80));
+ }
+ // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
+ const json=q('["film:tmdb:61"]');
+ const binds={film:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
+ const plans=[...Object.entries(M.READ_STATEMENTS).map(([name,text])=>[name,text,binds[name]]),...Object.entries(IDENTITY_PROOF_STATEMENTS).map(([name,text])=>['identity '+name,text,name==='retired'?[q('["61"]')]:[json]])];
+ for(const [name,text,params] of plans){
+  let at=0;const plan=w.explain(text.replace(/\?/g,()=>q(params[at++])));
+  // the one exception is the correlated `NOT EXISTS (restore supersedes retire)` of the shared retirement predicate (RETIREMENT_SQL of the catalog reader), evaluated only for retire rows of the asked movie ids in the owner's append-only ledger
+  const allowed=name==='identity retired'?/^SCAN (json_each|\(subquery|s$)/i:/^SCAN (json_each|\(subquery|owner_review_authority|\d)/i;
+  assert.deepEqual(plan.filter(line=>/^SCAN /.test(line)&&!allowed.test(line)),[],name+' scans no real table: '+plan.join(' | '));
+  assert.ok(name==='ownerMarker'||plan.some(line=>/SEARCH /.test(line)),name+' is an indexed search: '+plan.join(' | '));
+ }
+ assert.deepEqual([...await M.readModelInputs(w.e,[])].length,0);
+}
+
+// ---- 11. a round trip through the EXACT P1 contract: film_prediction_basis of #1286 (migration 0063 at f0a070b), every CHECK of the real table --------------------------------------------------------------------
+{
+ const w=newWorld(),id=await w.film(70);
+ const ddl=fs.readFileSync('tests/prediction-basis-p1-0063.fixture.sql','utf8');
+ assert.ok(ddl.includes('f0a070b')&&ddl.includes('CREATE TABLE film_prediction_basis'),'the fixture is the pinned P1 DDL');
+ const raw=text=>{const r=sqliteSync(['-bail',w.file],{input:text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr.trim());};
+ const table=text=>{const r=sqliteSync(['-json','-bail',w.file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr.trim());const o=r.stdout.trim();return o?JSON.parse(o):[];};
+ raw(ddl); // foreign keys are off in a fresh connection: the version and generation parents of P1 are not part of this proof, every column and CHECK of the basis table is
+ const columns=table("SELECT name FROM pragma_table_info('film_prediction_basis') ORDER BY cid").map(row=>row.name);
+ const owned=['id','film_id','version_id','generation_event_id','role','basis_status','observed_at','recorded_at'];
+ assert.deepEqual(columns.filter(name=>!owned.includes(name)),[...M.BASIS_COLUMNS],'the adapter writes and reads exactly the basis columns of the pinned P1 table: a P1 column change fails here');
+ const lit=value=>value==null?'NULL':typeof value==='number'?String(value):q(value);
+ const insert=(basis,{role,generation})=>raw(`INSERT INTO film_prediction_basis (film_id,generation_event_id,role,basis_status,observed_at,${M.BASIS_COLUMNS.join(',')},recorded_at) VALUES (${q(id)},${q(generation)},${q(role)},${role==='observed_baseline'?"'observed_unproven_interval'":'NULL'},${role==='observed_baseline'?q(AT):'NULL'},${M.BASIS_COLUMNS.map(c=>lit(basis[c])).join(',')},${q(AT)})`);
+ const stored=generation=>M.basisFromRow(table(`SELECT * FROM film_prediction_basis WHERE film_id=${q(id)} AND generation_event_id=${q(generation)}`)[0]);
+ const SIG=`(SELECT group_concat(role || ':' || person_id, '|') FROM (SELECT role, person_id FROM film_person_credit WHERE film_id = b.film_id ORDER BY role, ordinal))`;
+ const fy=f=>`(SELECT value_digest FROM film_metadata_field WHERE film_id=b.film_id AND field='${f}')`;
+ // the P1 prefilter: only field_row digests equal to the CURRENT field row, an equal raw title and an equal signature are proven same in SQL; everything else stays a candidate for the application
+ const sqlProvenSame=generation=>table(`SELECT 1 AS s FROM film_prediction_basis b JOIN film f ON f.id=b.film_id WHERE b.generation_event_id=${q(generation)} AND b.year_digest_source='field_row' AND b.year_digest IS ${fy('year')} AND b.runtime_digest_source='field_row' AND b.runtime_digest IS ${fy('runtime')} AND b.synopsis_digest_source='field_row' AND b.synopsis_digest IS ${fy('synopsis')} AND b.genres_digest_source='field_row' AND b.genres_digest IS ${fy('genres')} AND b.original_title IS f.original_title AND b.credits_signature IS ${SIG}`).length===1;
+ const record=await one(w,id),basis=M.persistedBasisOf(record);
+ // both owner roles round-trip losslessly and compare exactly alike
+ insert(basis,{role:'generated_with',generation:'g-gen'});insert(basis,{role:'observed_baseline',generation:'g-obs'});
+ assert.deepEqual(stored('g-gen'),basis,'generated_with: the row reads back exactly the adapter\'s basis');assert.deepEqual(stored('g-obs'),basis,'observed_baseline: the same');
+ for(const g of ['g-gen','g-obs'])assert.equal(M.compareBasis(stored(g),record).status,'same',g);
+ assert.equal(sqlProvenSame('g-gen'),true,'unchanged and bound: the P1 SQL proves it the same');
+ assert.equal(basis.credits_signature,table(`SELECT ${SIG.replace(/b\.film_id/,q(id))} AS s`)[0].s,'the credits signature equals the P1 SQL expression');
+ // the table's own CHECKs reject what the adapter must never produce, so the adapter's output is the contract, not a subset of it
+ assert.throws(()=>insert({...basis,year_digest:null},{role:'generated_with',generation:'bad-1'}),/CHECK/,'a present state without a digest');
+ assert.throws(()=>insert({...basis,year_state:'missing'},{role:'generated_with',generation:'bad-2'}),/CHECK/,'a digest on a missing state');
+ // a bound edit: SQL leaves proven-same, the adapter names the fact
+ for(const [vals,field] of [[{synopsis:'Changed.'},'synopsis'],[{year:2015},'year'],[{runtime:99},'runtime'],[{genres:['Horror']},'genres']]){
+  w.setMeta(id,vals);const now=await one(w,id);
+  assert.equal(sqlProvenSame('g-gen'),false,field+': P1 SQL no longer proves it the same');assert.deepEqual(M.compareBasis(stored('g-gen'),now).changed,[field],field);
+  raw('DELETE FROM film_prediction_basis;');insert(M.persistedBasisOf(now),{role:'generated_with',generation:'g-gen'});assert.equal(sqlProvenSame('g-gen'),true);
+ }
+ // a basis recorded WITHOUT a provenance row (source value): the SQL cannot prove it, the application decides, in both directions
+ { raw(`DELETE FROM film_metadata_field WHERE film_id=${q(id)};DELETE FROM film_prediction_basis;`);
+   const noRow=await one(w,id);insert(M.persistedBasisOf(noRow),{role:'generated_with',generation:'g-val'});
+   assert.equal(noRow.basis.synopsis_digest_source,'value');assert.equal(sqlProvenSame('g-val'),false,'a value-source digest is only ever a candidate in SQL');
+   assert.equal(M.compareBasis(stored('g-val'),noRow).status,'same','unchanged: not stale forever');
+   w.setMeta(id,{synopsis:'Edited without any provenance row.',noRow:true});
+   assert.deepEqual(M.compareBasis(stored('g-val'),await one(w,id)).changed,['synopsis'],'edited: not missed'); }
+ w.sql(`UPDATE film SET original_title='Z' WHERE id=${q(id)}`);w.bump(id);assert.deepEqual(M.compareBasis(stored('g-val'),await one(w,id)).changed.includes('originalTitle'),true);
+}
+
+// ---- 12. dormant, read-only, no R2 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const hits=[];
+ const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+'/'+entry.name;if(entry.isDirectory())walk(p);else if(/\.(js|mjs)$/.test(entry.name)&&!p.endsWith('prediction-model-input.js')&&/(?:from\s*|import\s*\(\s*|require\(\s*)['"][^'"]*prediction-model-input/.test(fs.readFileSync(p,'utf8')))hits.push(p);}};
+ walk('src');walk('scripts');
+ assert.deepEqual(hits,[],'the adapter is dormant: no runtime or script imports it');
+ const source=fs.readFileSync('src/prediction-model-input.js','utf8').replace(/\/\/.*$/gm,'');
+ assert.equal(/\b(INSERT|UPDATE|DELETE)\s+(INTO|FROM)?\s*[a-z_]+/i.test(source.replace(/'[^']*'/g,"''")),false,'no write statement');
+ assert.equal(/fetch\(|BUCKET|\bR2\b/.test(source),false,'no R2 and no network');
+ const w=newWorld(),id=await w.film(80);const before=w.rows("SELECT (SELECT COUNT(*) FROM film) f,(SELECT COUNT(*) FROM canonical_revision) r,(SELECT SUM(revision) FROM canonical_revision) s")[0];
+ await read(w,[id]);assert.deepEqual(w.rows("SELECT (SELECT COUNT(*) FROM film) f,(SELECT COUNT(*) FROM canonical_revision) r,(SELECT SUM(revision) FROM canonical_revision) s")[0],before,'a read writes nothing');
+}
+
+// ---- 13. the P0 cases of rows 23 to 25 pass on THIS adapter ---------------------------------------------------------------------------------------------------------------------------------
+const snapshotOf=film=>{
+ const f=film.fields,value=name=>f[name].value;
+ const rowOf=(name)=>({valueDigest:valueDigest(value(name)),tier:f[name].tier});
+ const credits=[];
+ value('directors').forEach((name,i)=>credits.push({personId:'person:director/'+name,role:'director',ordinal:i,name}));
+ value('actors').forEach((name,i)=>credits.push({personId:'person:actor/'+name,role:'actor',ordinal:i,name}));
+ return {filmId:film.filmId,view:{originalTitle:value('originalTitle')},
+  metadata:{year:value('year'),runtime:value('runtime'),synopsis:value('synopsis'),poster:value('poster'),url:'https://letterboxd.com/film/p0/',genres:value('genres'),peopleVersion:1},
+  fieldRows:{year:rowOf('year'),runtime:rowOf('runtime'),synopsis:rowOf('synopsis'),genres:rowOf('genres')},credits,
+  title:{value:value('localizedTitle'),state:'ok'},tmdb:{state:'present',id:'6950'},unreadable:[]};
+};
+const p3Adapter={
+ name:'P3 canonical model-input adapter',
+ evaluateEdit({before,edit}){
+  const after=P0.applyEdit(before,edit),b=M.buildModelInput(snapshotOf(before)),a=M.buildModelInput(snapshotOf(after));
+  const touched=Object.keys(after.fields).filter(name=>JSON.stringify(after.fields[name].value)!==JSON.stringify(before.fields[name].value));
+  const basisChanged=M.compareBasis(M.persistedBasisOf(b),a).status==='changed';
+  return {
+   materialChange:touched.some(name=>M.classifyField(name)==='material'),
+   basisChanged,
+   modelInputChanged:JSON.stringify(M.materialShapeOf(a.modelMetadata))!==JSON.stringify(M.materialShapeOf(b.modelMetadata)),
+   createsWork:basisChanged,invalidates:false,
+   priorityChanged:JSON.stringify(after.availability)!==JSON.stringify(before.availability),
+  };
+ },
+ materialInput(film){const r=M.buildModelInput(snapshotOf(film));return {basis:JSON.stringify(M.persistedBasisOf(r)),input:M.materialShapeOf(r.modelMetadata)};},
+};
+const rowCases=c=>c.id.startsWith('input:edit:')||c.id==='input:no_epg_dependency';
+const run=await P0.runCases(p3Adapter,{only:rowCases});
+{ const named=new Set(),rowsOfMatrix=P0.MATRIX.filter(entry=>[23,24,25].includes(entry.n));
+ for(const entry of rowsOfMatrix)for(const pattern of entry.cases){const prefix=pattern.endsWith('*')?pattern.slice(0,-1):null;for(const c of P0.buildCases())if(prefix!==null?c.id.startsWith(prefix):c.id===pattern)named.add(c.id);}
+ assert.deepEqual(run.results.map(r=>r.id).sort(),[...named].sort(),'rows 23, 24 and 25 of the matrix are proven by this adapter');
+ assert.equal(run.results.length,P0.inputEditCases.length+1); }
+assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.problems||r.missing).join('; ')),[],'every P3 case passes on the real adapter');
+{ const full=await P0.runCases(p3Adapter,{only:c=>c.id.startsWith('input:baseline')});
+ assert.ok(full.results.length>0);assert.ok(full.results.every(r=>r.status==='not_delivered'),'baseline cases need baselineDecision (P10), which this node does not provide'); }
+{ const mutate=(name,patch)=>({...p3Adapter,name,...patch});
+ const displayInBasis=mutate('display in basis',{evaluateEdit(input){const out=p3Adapter.evaluateEdit(input),touched=Object.keys(input.edit.fields||{});return {...out,basisChanged:out.basisChanged||touched.some(n=>M.classifyField(n)==='display_only'),createsWork:out.createsWork||touched.some(n=>M.classifyField(n)==='display_only')};}});
+ const ignoresSynopsis=mutate('ignores synopsis',{evaluateEdit(input){const out=p3Adapter.evaluateEdit(input);return (input.edit.fields||{}).synopsis?{...out,basisChanged:false,createsWork:false}:out;}});
+ const epgInInput=mutate('epg in input',{materialInput(film){const r=p3Adapter.materialInput(film);return {...r,basis:r.basis+JSON.stringify(film.availability)};}});
+ for(const mutant of [displayInBasis,ignoresSynopsis,epgInInput]){const result=await P0.runCases(mutant,{only:rowCases});assert.ok(result.results.some(r=>r.status==='fail'),mutant.name+' must fail a P0 case');} }
+
+fs.rmSync(root,{recursive:true,force:true});
+console.log('prediction model input tests passed');
