@@ -782,12 +782,18 @@ export const v58ManifestSha256=(root=ROOT)=>sha256(v58ManifestText(root));
 export const v58ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V58_REFERENCE_FILE));
 export const v58ReferenceSha256=(root=ROOT)=>sha256(v58ReferenceBytes(root));
 const v58Cache=new Map();
+// The one PREPARED alternate (AIR-873 review, 6 Dec 2026): the AIR-603/AIR-719 one-token drift of `canonical_producer_chain`, as a pair of exact fingerprints derived from a fixture chain: `hash` for versions
+// 58..66 and `derivedHash` for 67 (the same table after the four ALTERs of 0067). It is pinned here as well as in the reference, so a reference file cannot add another. It is NOT accepted by default:
+// acceptance needs the explicit owner decision recorded in V58_ALTERNATE_DECISION. No other difference is ever accepted, in either variant, and no normalization is applied.
+export const V58_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',derivedHash:'a26493a21c2a2b71',fromVersion:58,toVersion:67,derivedFromVersion:67};
+export const V58_ALTERNATE_DECISION=null;
 export function loadV58Reference(root=ROOT){
  const bytes=v58ReferenceBytes(root),key=sha256(bytes);
  if(v58Cache.has(key))return v58Cache.get(key);
  const data=JSON.parse(bytes.toString('utf8'));
- // No accepted alternate is carried over from the older windows: a drift must be verified live and pinned here with its own decision first.
- if(data.format!==1||data.window!=='v58'||data.baseVersion!==V58_BASE||data.endVersion!==V58_END||Object.keys(data.acceptedAlternates||{}).length)throw new OperatorStop('reference_invalid',3);
+ if(data.format!==1||data.window!=='v58'||data.baseVersion!==V58_BASE||data.endVersion!==V58_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||['type','hash','derivedHash','fromVersion','toVersion','derivedFromVersion'].some(field=>entry[field]!==V58_ALTERNATE[field]))throw new OperatorStop('reference_invalid',3);
  const at=new Map();let current=new Map(Object.entries(data.base));at.set(V58_BASE,current);
  for(let version=V58_BASE+1;version<=V58_END;version++){
   const delta=data.steps[String(version)];
@@ -802,7 +808,7 @@ export function loadV58Reference(root=ROOT){
  return loaded;
 }
 // Same contract as chainReport/chainReportV56 over versions 58..67, with no alternate at all.
-export function chainReportV58(state,{root=ROOT}={}){
+export function chainReportV58(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
  const version=state.schemaVersion;
  const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[]};
  if(version===null||version<V58_BASE||version>V58_END)return empty;
@@ -811,14 +817,20 @@ export function chainReportV58(state,{root=ROOT}={}){
  const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
  const later=(name,fingerprint)=>{for(let v=version+1;v<=V58_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
  const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V58_END;v++)if(at.get(v).has(name)&&!at.get(V58_END).has(name))return true;return false;})();
- const missing=[],changed=[],extra=[],early=[];
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ // the one prepared alternate: this table, this type, the exact fingerprint of the variant of THIS version (the derived one from 0067 on), and only with the recorded owner decision
+ const alternateOf=(name,found,spec)=>name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===(version>=V58_ALTERNATE.derivedFromVersion?V58_ALTERNATE.derivedHash:V58_ALTERNATE.hash);
  for(const [name,spec] of reference){
   const found=actual.get(name);
   if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&alternateOf(name,found,spec)){
+   // the drift is known; without the owner decision it stays `changed` and the chain is not verified
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
   else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
  }
  for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
- return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:[]};
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
 // The Search compatibility gate for 0060 (AIR-808 / ADR 0243). 0060 turns the already deployed S3.2b/c maintenance paths of src/film-search-index-unit.js ON merely by creating both tables, and there is
 // no maintenance flag. Until the Search coordinator delivers either full writer coverage or a really inert compatibility gate, this stays null and every apply that would reach 0060 refuses
@@ -875,13 +887,15 @@ async function windowFactsV58(binding,state,root,{clock}){
  facts.enrichmentLease=tables.has('projection_run')?(await factOf(binding,"SELECT COUNT(*) AS n FROM projection_run WHERE lease_id IS NOT NULL AND lease_until > '"+iso+"'",'n')).n:null;
  facts.ticksRunning=tables.has('catalog_enrichment_tick')?(await factOf(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE state NOT IN ('finished','stopped')",'n')).n:null;
  facts.personScope=tables.has('catalog_enrichment_scope')?(await factOf(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE scope = 'person'",'n')).n:null;
+ // 0061: the commit witness is empty outside a transaction; a row means a writer is inside a fenced batch right now
+ facts.identityWitness=tables.has('identity_evidence_commit_witness')?(await factOf(binding,'SELECT COUNT(*) AS n FROM identity_evidence_commit_witness','n')).n:null;
  facts.eventAuthority=tables.has('event_authority')?(await rowsOf(binding,'SELECT mode, generation FROM event_authority')).map(row=>[row.mode,num(row.generation)]):null;
  return facts;
 }
 async function readV58(binding,opts){
  const state=await readState(binding,opts);
  state.windowFacts=await windowFactsV58(binding,state,opts.root||ROOT,opts);
- state.chain=chainReportV58(state,opts);
+ state.chain=chainReportV58(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
  return state;
 }
 // What every version of the window must show: a table a file created holds no row (event_authority exactly its r2/0 marker after 0062), no measurement column is set, the Person scope is absent.
@@ -928,8 +942,12 @@ export function decideV58(state,{through,start=null,nowMs=Date.now(),apply=false
  if(busy)return {decision:busy,next:item.version};
  if(!Number.isFinite(facts?.enrichmentLease)||!Number.isFinite(facts?.ticksRunning))return {decision:'state_unreadable',next:item.version};
  if(facts.enrichmentLease>0)return {decision:'enrichment_lease_held',next:item.version};
- // 0061 rebuilds the evidence ledger: every identity evidence writer must be off; 0065 and 0066 touch the Catalog Enrichment tables: no tick may still be running.
- if(item.version===61&&(state.control.identity_evidence_writer||[]).some(row=>row.state!=='off'))return {decision:'identity_writer_not_off',next:item.version};
+ // 0061 rebuilds the evidence ledger and recreates the two 0056 fence triggers byte for byte. The writers are NOT required to be off (production has all three on, generation 2; the operator
+ // never changes a control): what must hold is that no fenced batch is in flight, i.e. the commit witness is empty. 0065 and 0066 touch the Catalog Enrichment tables: no tick may still be running.
+ if(item.version===61){
+  if(state.tables.includes('identity_evidence_commit_witness')&&!Number.isFinite(facts.identityWitness))return {decision:'state_unreadable',detail:'identity_witness',next:item.version};
+  if(facts.identityWitness>0)return {decision:'identity_witness_outstanding',next:item.version};
+ }
  if((item.version===65||item.version===66)&&facts.ticksRunning>0)return {decision:'enrichment_tick_running',next:item.version};
  // 0067 alters the chain table and backfills rows: the strict drained interval, no chain that can still be claimed, released or renewed.
  if(item.version===67){
@@ -940,7 +958,7 @@ export function decideV58(state,{through,start=null,nowMs=Date.now(),apply=false
  return {decision:'apply',next:item.version};
 }
 // What one file must leave untouched or change exactly as specified. Everything else is `intervening_write`/`readback_mismatch`.
-export function preservedProblemsV58(before,after,item,root=ROOT){
+export function preservedProblemsV58(before,after,item,root=ROOT,{expectApplied=true}={}){
  const problems=[];
  const created=new Set(tablesCreatedBy(item.to,root));
  const pick=map=>Object.fromEntries(Object.entries(map).filter(([name])=>!created.has(name)&&name!=='film_metadata_provenance_control'));
@@ -952,28 +970,37 @@ export function preservedProblemsV58(before,after,item,root=ROOT){
  if(stable(before.windowFacts.evidenceSequence)!==stable(after.windowFacts.evidenceSequence))problems.push('evidence_sequence');
  // the chain: unchanged by every file but 0067, which must produce exactly the expected backfill
  const chainBefore=before.windowFacts.digest.canonical_producer_chain,chainAfter=after.windowFacts.digest.canonical_producer_chain;
- if(item.version===67){if(chainAfter!==before.windowFacts.producerExpectedAfter67)problems.push('digest:canonical_producer_chain_backfill');}
+ // a REJECTED batch rolled back whole: the unchanged predecessor image is the expectation, never the backfill result
+ if(item.version===67&&expectApplied){if(chainAfter!==before.windowFacts.producerExpectedAfter67)problems.push('digest:canonical_producer_chain_backfill');}
  else if(chainBefore!==chainAfter)problems.push('digest:canonical_producer_chain');
  return problems;
 }
 const imageOfV58=state=>({markersDigest:sha256(stable(state.markers||null)),controlDigest:sha256(stable(state.control||null)),preserved:state.preserved,agg:state.windowFacts?.agg,digest:state.windowFacts?.digest,producerExpectedAfter67:state.windowFacts?.producerExpectedAfter67,evidenceSequence:state.windowFacts?.evidenceSequence});
 const v58View=state=>state?{...(({dormantBaseline,retired54,...rest})=>rest)(view(state)),window:'v58',baselineNote:'the 38-54 dormant baseline and the 0054 retirement facts do not apply to this window; inert is the v58 verdict',facts:state.windowFacts,inert:{ok:inertProblemsV58(state.windowFacts,state.schemaVersion).length===0,problems:inertProblemsV58(state.windowFacts,state.schemaVersion)},beforeImage:imageOfV58(state)}:null;
 const V58_EXTERNAL='Each batch re-reads the D1 quiet facts immediately before it is sent. The two-minute Discovery reconcile, the Letterboxd slots, a Catalog Enrichment drain, the predictions runner and the EPG and Discovery Workflows are not paused by this operator; a lease or row they take before the boundary read stops the file. Work that starts after that read is outside what D1 can show: it is not proven by this operator or by the GO, and the L3 plan must supply a per-file live preflight with an expiry and a safe stop (runbook section External quiet facts). 0067 additionally requires the stage-2 Producer code to be the serving version.';
+// Named Controller holdpoints that this operator cannot observe and therefore never asserts. They are printed by `status` and by every apply result: the operation is NOT accepted by D1 alone.
+export const V58_HOLDPOINTS=[
+ {checkpoint:'E',name:'serving_worker_probe',requirement:'the serving Worker reports the stage-2 Producer probe `ledgerSchema: new` after the readback of 0067, and the drained interval held from before the first read until the end of that readback',observedBy:'Controller, outside this operator'},
+ {checkpoint:'all',name:'external_quiet_proof',requirement:'the per-file external quiet proof of the L3 plan was valid through the readback',observedBy:'Controller; the operator enforces only the expiry it was given'},
+ {checkpoint:'A',name:'search_compat_gate',requirement:'compatible code that keeps the Film search index empty through v67 is deployed and old versions are excluded (AIR-808)',observedBy:'Search coordinator and Controller; the operator refuses while the constant is unset'},
+];
 // `gates` is a programmatic dependency of the tests only: the command line never sets it, so a GO cannot bypass the constant above.
 async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
  ctx.window='v58';
  const searchCompat=gates.searchCompat??V58_SEARCH_COMPAT_GATE;
+ const alternateDecision=gates.alternateDecision??V58_ALTERNATE_DECISION;
+ const opts={clock,root,alternateDecision};
  ctx.applied=ctx.applied||[];
  const done=ctx.applied;
  const startedMs=clock();
- let current=await readV58(binding,{clock,root});
+ let current=await readV58(binding,opts);
  const digest=v58ManifestSha256(root),opDigest=operatorSha256();
  const decidedMs=clock();
  const pins=V58_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
  const planOf=through=>V58_MANIFEST.filter(item=>item.from>=current.schemaVersion&&item.to<=through).map(item=>item.version);
  if(command==='status'){
   const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V58_END).sort();
-  return {operation:'status',window:'v58',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v58ReferenceSha256(root),filesPinned:pins,searchCompatGate:searchCompat,
+  return {operation:'status',window:'v58',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v58ReferenceSha256(root),filesPinned:pins,searchCompatGate:searchCompat,alternateDecision,controllerHoldpoints:V58_HOLDPOINTS,
    files:V58_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:checkpointOf(item.version),scope:item.scope})),
    checkpoints:V58_CHECKPOINTS,treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v58View(current),
    plan:Object.fromEntries(V58_TARGETS.map(target=>[target,{remaining:current.schemaVersion===null?null:planOf(target),...decideV58(current,{through:target,nowMs:decidedMs,root,searchCompat})}])),
@@ -987,7 +1014,7 @@ async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
  let observedMs=startedMs;
  for(;;){
   const verdict=decideV58(current,{through,start:done.length?current.schemaVersion:start,nowMs:clock(),apply:true,root,searchCompat});
-  if(verdict.decision==='already_at_target'&&done.length)return {operation:'apply',window:'v58',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v58View(current)};
+  if(verdict.decision==='already_at_target'&&done.length)return {operation:'apply',window:'v58',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v58View(current),controllerHoldpoints:V58_HOLDPOINTS};
   if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[...done],...(verdict.detail?{detail:verdict.detail}:{}),state:v58View(current)});
   const item=V58_MANIFEST.find(entry=>entry.version===verdict.next);
   const statements=v58StepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
@@ -998,7 +1025,7 @@ async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
   const freshStartMs=clock();
   // A recovery bookmark before every final reread: each file has its own point, taken after the quiet proof was read and before the send.
   if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),['before'+item.version]:mark};}
-  const fresh=await readV58(binding,{clock,root});
+  const fresh=await readV58(binding,opts);
   const sendMs=clock();
   if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[...done],state:v58View(fresh),beforeImage:imageOfV58(current)});
   const again=decideV58(fresh,{through,start:item.from,nowMs:sendMs,apply:true,root,searchCompat});
@@ -1016,14 +1043,14 @@ async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
   try{await binding.batch(statements);}
   catch(error){
    if(error instanceof OperatorStop){ctx.track('none');throw error;}
-   let after=null;try{after=await readV58(binding,{clock,root});}catch{after=null;}
+   let after=null;try{after=await readV58(binding,opts);}catch{after=null;}
    // Only a PROVEN statement rejection whose read-back equals the before-state may end as "not applied"; the file's own guard and one atomic batch make that the only clean outcome.
-   const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV58(current,after,item,root).length===0&&inertProblemsV58(after.windowFacts,after.schemaVersion,root).length===0;
+   const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV58(current,after,item,root,{expectApplied:false}).length===0&&inertProblemsV58(after.windowFacts,after.schemaVersion,root).length===0;
    ctx.track(clean?'none':'unknown');
    throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{file:item.file,fileOutcome:clean?'not_applied':'unknown',applied:[...done],state:v58View(after),beforeImage:ctx.beforeImage||null});
   }
   let after;
-  try{after=await readV58(binding,{clock,root});}
+  try{after=await readV58(binding,opts);}
   catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_unreadable',applied:[...done]});}
   const problems=[];
   if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
@@ -1032,11 +1059,20 @@ async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
   problems.push(...inertProblemsV58(after.windowFacts,after.schemaVersion,root).map(name=>'inert:'+name));
   if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[...done],state:v58View(after)});}
   ctx.track('committed');
-  done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+  const acceptedMs=clock();
+  done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(acceptedMs).toISOString()});
   ctx.submitted=null;
-  if(item.to>=through)return {operation:'apply',window:'v58',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v58View(after)};
+  // ACCEPTANCE. The file is committed and read back; whether the operation may be accepted as a whole is judged on the clock AFTER the readback. The external quiet proof is a promise
+  // about an interval that ends only here: a readback that matches D1 after the proof expired is a committed file, not an accepted operation (no retry, no restore, no rollback).
+  // Checkpoint E (0067) is the strict drained interval: the hourly tick guard and the drain facts must also hold at readback.
+  if(acceptedMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired_at_readback',3,{file:item.file,fileOutcome:'committed',applied:[...done],state:v58View(after)});
+  if(item.version===67){
+   if(nearHourlyTick(acceptedMs))throw new OperatorStop('hourly_tick_at_readback',3,{file:item.file,fileOutcome:'committed',applied:[...done],state:v58View(after)});
+   if(after.windowFacts.producerNonTerminal!==0)throw new OperatorStop('drain_violated_at_readback',3,{file:item.file,fileOutcome:'committed',applied:[...done],state:v58View(after)});
+  }
+  if(item.to>=through)return {operation:'apply',window:'v58',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v58View(after),controllerHoldpoints:V58_HOLDPOINTS};
   observedMs=clock();
-  current=await readV58(binding,{clock,root});
+  current=await readV58(binding,opts);
  }
 }
 
