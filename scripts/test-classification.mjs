@@ -1299,6 +1299,9 @@ export const FILES={
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
+ "migration-0064-film-predictions.mjs": {
+  "suite": "core"
+ },
  "film-card-actions.mjs": {
   "suite": "core"
  },
