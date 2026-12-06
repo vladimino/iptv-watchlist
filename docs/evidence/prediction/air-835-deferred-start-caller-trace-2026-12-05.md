@@ -1,6 +1,6 @@
 # AIR-835 (P14): deferred-start caller trace and registry-check status (5 December 2026)
 
-**Captured:** 5 December 2026 (UTC), `main` `0bf18e9`. **Status: INCOMPLETE. The live Scheduled Task registry could not be read, so no disposition branch of ADR 0245 decision 10 is selected and P14 is not Done.** Nothing here authorizes retiring the deferred start, deleting a receipt or changing a Task.
+**Captured:** 5 December 2026 (UTC), `main` `0bf18e9`. **Status: the registry slice is read (section 3a); the final disposition stays open until the remaining Tasks and external callers are accounted for (section 3b).** The code on this branch is the offline preparation of the "no user proven" branch (section 5). Nothing here changes a Task, a schedule or a historical R2 record.
 
 **Method.** Static code inspection at `main`, plus one read-only Worker log query (L0: `POST .../workers/observability/telemetry/query`, no write). No Task, flag, schedule, lease, model, TMDB or D1/R2 operation. Film ids and payloads were not read.
 
@@ -32,19 +32,34 @@ Findings:
 
 **Reading.** No deferred start is visible in the retained logs. The result is **weak**: ordinary starts also stop on 30 November, so the window mostly shows an idle producer, not the absence of a deferred caller. A Task that would use the deferred start is not excluded; it may simply not have run. Log retention (7 days) also says nothing about earlier use. Unknown is not absent.
 
-## 3. Registry check: blocked
+## 3. Registry check
 
-- The Worker cannot read the ChatGPT Scheduled Task registry ([scheduled-tasks contract](../../reference/scheduled-tasks.md), "The Worker cannot read the ChatGPT Scheduled Tasks registry").
-- The session that produced this note has no ChatGPT Task registry access: no connector, no tool, no export. The Claude-side scheduled tasks of this session are a different registry and prove nothing about the ChatGPT Tasks.
-- Documented readbacks (17 to 23 November 2026) are history. The current accepted configuration is the S7 `taskId` prompts, but the live prompts were not re-read.
+### 3a. Live registry read, 6 December 2026 (Europe/Madrid)
 
-**Read-only export needed from the owner or Controller** (one per Task, no edit, no run): for each of `IPTV Predictions v2 00/15/30/45`, the legacy `IPTV Predictions v2 48`, `IPTV Scheduled Task Drift` and any other Task that mentions IPTV or the MCP server: title, ID, enabled state, recurrence, and the **full saved prompt text or its SHA-256 plus a search result** for the strings `prediction_batch_key`, `deferred`, `invocationKey`, `batch_key`. Also confirm whether any other MCP client (another agent, a script holding an Access token) is known to call `prediction_batch_start`.
+Read by the Coordinator through the Scheduled Tasks registry (read-only lookup and peek; no Task was run or changed), recorded in the [card comment](https://trello.com/c/1Dt3PUX9#comment-6b151ddb5cb3b206faf83630). 25 entries returned (cursor null, 13 paused, 93 completed in the counter), plus the legacy `:48` Task by its known ID: 26 saved definitions read in full, 0 enabled. SHA-256 per definition over the original saved prompt (no normalization), case-insensitive search over the whole prompt.
 
-## 4. Disposition (not selected)
+- `prediction_batch_key`, `invocationKey`: **0 matches** in all 26 definitions. No instruction to call `prediction_batch_start` with `deferred:true`.
+- `deferred` appears only as `deferred_budget`, `deferredByRetry` and held or deferred-work reporting, not ADR 0193.
+- The v2 `task00/15/30/45` (`manifestSize=7`) and the v3 Chat Tasks use `prediction_batch_start({trigger:"scheduled", manifestSize, taskId, answer:"envelope"})`, `start_pending` and `prediction_batch_manifest`: the ADR 0195 protocol. The older v2 `00/15/30/45` (`manifestSize=5`) are synchronous with a fixed `taskId`; `:48` is a synchronous start without `taskId` and is paused. All recurring Tasks are paused. 13 finished diagnostic definitions (variant A/B/C and AIR-588 experiments) also contain no key and no deferred call.
 
-ADR 0245 decision 10 branches on the registry result. Both branches stay open:
+### 3b. What the read does not prove
 
-- **No user proven:** retire the deferred-start runtime dependency (start arm, key tool, receipts runtime dependency, Workflow definition removal as a separate owner-gated operation) and keep the historical evidence and the ADR 0195 protocol.
-- **User found:** idempotent D1 control row, dormant, exact replay and fencing, no automatic port; a separate migration or Task change becomes an owner-gated follow-up.
+- Lookup by ID of `IPTV Scheduled Task Drift` (`6ade65245de481919b816c5f5026c121`), the legacy hourly Task (`Automation_25293680bdb08191818ee2db30438f49`) and the retired EPG Task (`Automation_5d50308ce72c8191a50242fa604836b2`) returned not found or inaccessible in that context. That is not evidence of deletion or of being disabled.
+- The returned set is an accessible slice: the completed counter exceeds the finished definitions received.
+- Another MCP client (an ad hoc agent session or a script holding an Access token) is not proven absent. The 7-day Worker log window in section 2 is weak evidence only.
 
-P11 stays blocked on P14 until one branch is proven.
+**Still needed to close P14:** the remaining read-only registry export (Drift and any other IPTV or MCP definitions outside the accessible slice) and the owner's confirmation of any known external callers.
+
+## 4. Disposition
+
+ADR 0245 decision 10 branches on the registry result. The accessible slice shows no user, so this branch carries the **"no user proven" implementation as offline preparation**; it must not merge as the final disposition before section 3b is closed. If a user is found, the alternative is an idempotent D1 control row, dormant, with exact replay and fencing, and no automatic port.
+
+## 5. What this branch changes (retire branch, offline)
+
+- **Removed:** the MCP tool `prediction_batch_key`; the `deferred` argument of `prediction_batch_start` (tool schema and allowlist); the route arm, the receipt and readiness code (`deferredStart`, `startDecision`, `batchReceiptFor`, `startReceipt`, `startOutcomeAnswer`, `predictionStartPrepare`, `startReady`, `auxStartReadyWithManifest`); every read and write of `enrichment/batch-start/`; the key-derived run id and its readback arms; the lease `deferred` and `prep` fields and the short ready-lease TTL.
+- **Typed refusal:** `deferred: true` over HTTP answers `400 deferred_start_retired` before any read or write.
+- **Kept:** the ADR 0195 Task label start, `start_pending`, owned readback and `wrong_owner`; the ADR 0188 synchronous keyed start; ADR 0210 no-progress semantics; historical R2 receipts (never read or deleted).
+- **Kept inert:** `runPredictionStartWorkflow` is a tombstone (no read, no write, no lease), and the `iptv-prediction-start` Workflow binding and class stay, because deleting a Cloudflare Workflow definition is a separate owner-gated operation.
+- **Residual, not removed here:** the `prep` option of `leaseGuard` and `writeManifest` in `src/prediction-aux-d1.js` (unused by the runtime now), the Workflow binding, class and build export, and the text of ADR 0193 (unchanged, so no ADR merge gate is triggered; ADR 0245 already records the partial supersession).
+- **Tests:** `tests/prediction-batch-start-deferred-retired.mjs` replaces the deferred-start test (typed refusal with no lease, run, record or instance; ADR 0195 start, repeat, readback and foreign-label refusal unchanged; inert tombstone). `prediction-aux-worker`, `prediction-aux-bench-lib`, `prediction-aux-budget`, `get-write-baseline`, `mcp` and `prediction-air-588-envelope` are updated to the labelled start. A mutation check ran the new test against the previous `src/enrichment.js` and `src/mcp.js`: it fails at the first assertion.
+- **Not verified:** production behaviour. Everything above is offline.

@@ -27,7 +27,7 @@ const make=async(films=12)=>{
 {
  const t=await make();const {w}=t;
  assert.equal(vm.runInContext('RUNNER_LEASE_TTL',w.ctx),TTL);
- for(const [name,value] of [['START_CLAIM_TTL_MS',180000],['READY_LEASE_TTL_MS',180000],['BATCH_GATE_TTL_MS',60000],['PRIORITY_WINDOW_REEVAL_MS',15*MIN],['ORDERING_MAX_LAG_MS',90*MIN]])assert.equal(vm.runInContext(name,w.ctx),value,name+' unchanged');
+ for(const [name,value] of [['START_CLAIM_TTL_MS',180000],['BATCH_GATE_TTL_MS',60000],['PRIORITY_WINDOW_REEVAL_MS',15*MIN],['ORDERING_MAX_LAG_MS',90*MIN]])assert.equal(vm.runInContext(name,w.ctx),value,name+' unchanged');
  const contract=JSON.parse(JSON.stringify(vm.runInContext('predictionRunnerContract()',w.ctx)));
  assert.equal(contract.leaseTtlMs,720000);assert.ok(contract.instructions.some(line=>/Lease TTL is 12 minutes/.test(line)),'the runner instructions name 12 minutes');
  assert.ok(!JSON.stringify(contract).includes('Lease TTL is 15'));

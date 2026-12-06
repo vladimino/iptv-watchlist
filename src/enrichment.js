@@ -957,16 +957,6 @@ const START_CLAIM_TTL_MS=180000;
 // ADR 0188: how long a same-key repeat waits for the owner request's stored start answer before it answers `start_pending`. Unproven by the traces; natural runs are the proof.
 const JOIN_WAIT_MS=10000;
 const INVOCATION_KEY_PATTERN=/^[A-Za-z0-9._:-]{16,128}$/;
-// ADR 0193 (deferred start). The key a Task uses for a deferred start is issued by the server (`prediction_batch_key`), never composed by the model. A short lease covers a prepared run until its first
-// heartbeat or submit: a caller that disappears after the receipt blocks the runner for minutes, not for the ordinary 15.
-const DEFERRED_KEY_PATTERN=/^dk1\.[0-9a-f]{32}$/;
-const READY_LEASE_TTL_MS=180000;
-const START_OUTCOME_PREFIX=ENRICHMENT_KEY+'batch-start/';
-// The run id of a deferred start is derived from the hash of its issued key, so a retry of the same invocation finds its attempt, its terminal outcome and its manifest without any index, and no new
-// invocation can reuse it (fresh executions use fresh keys). The attempt marker is written once, only after the Workflow instance is known to exist.
-const DEFERRED_RUN_PATTERN=/^dk-[0-9a-f]{32}$/;
-const deferredRunIdOf=keyHash=>'dk-'+keyHash.slice(0,32);
-const START_ATTEMPT_PREFIX=START_OUTCOME_PREFIX+'attempt/';
 const START_POLL_MS=5000;
 // ADR 0195 / AIR-573. The four standing Scheduled Tasks carry a fixed, non-secret `taskId` in their installed prompt (`task00`, `task15`, `task30`, `task45`). It is a logical owner label stored beside the run id
 // and epoch of a run and its lease, never a security identity (Cloudflare Access and the JWT are unchanged) and never a replacement for the run id, the epoch or the compare-and-swap fencing.
@@ -992,11 +982,8 @@ const taskOwnerRefusal=(owner,caller,runId)=>{
  if((owner??null)===(caller??null))return null;
  return json({error:'wrong_owner',code:'wrong_owner',reason:'wrong_owner',runId:isText(runId,100)?runId:null,...scheduledRunFields()},409);
 };
-// While a deferred run is still being prepared (`prep`) the claim, the persist gate and every renewal made by the preparation hold the short lease; only a renewal by the client (a heartbeat,
-// `clientAckAt`) restores the full TTL. A start without `prep` (ordinary, keyless, synchronous keyed) is unchanged.
-const leaseTtlOf=old=>old?.prep&&!old?.clientAckAt?READY_LEASE_TTL_MS:RUNNER_LEASE_TTL;
 // The correlation fields of a lease: they survive every renewal, heartbeat, gate write and conversion, and only a release drops them (ADR 0188 section 3).
-const leaseCorrelation=old=>{const out={};if(old?.phase)out.phase=old.phase;if(old?.keyHash)out.keyHash=old.keyHash;if(old?.taskId)out.taskId=old.taskId;if(old?.argsHash)out.argsHash=old.argsHash;if(old?.clientSubmitAt)out.clientSubmitAt=old.clientSubmitAt;if(old?.deferred)out.deferred=true;if(old?.prep)out.prep=true;if(old?.clientAckAt)out.clientAckAt=old.clientAckAt;return out;};
+const leaseCorrelation=old=>{const out={};if(old?.phase)out.phase=old.phase;if(old?.keyHash)out.keyHash=old.keyHash;if(old?.taskId)out.taskId=old.taskId;if(old?.argsHash)out.argsHash=old.argsHash;if(old?.clientSubmitAt)out.clientSubmitAt=old.clientSubmitAt;if(old?.clientAckAt)out.clientAckAt=old.clientAckAt;return out;};
 // The lease value carries `epoch`, the ownership epoch of batch runner v2 (ADR 0122): set once when a run acquires or takes over the lease and kept by every
 // renewal, heartbeat, checkpoint and release, so the next acquire increments it. It is never the CAS revision (the D1 row token or the object etag), which
 // changes on every write and stays inside the Worker. A renewal that loses the compare-and-swap to another write of the same lease is read again and retried a
@@ -1010,10 +997,10 @@ async function runnerLease(env,runId,operation='renew',claim=null,expectEpoch=nu
   // `heartbeatAt` (the holder's last write) is carried for the refusal's own age note only (leaseAgeMs) and stripped from every answer (leaseRefusalAnswer).
   if(operation==='acquire'&&old?.expiresAt>now)return {status:'already_running',runId:old.runId,expiresAt:old.expiresAt,...(typeof old.heartbeatAt==='string'?{heartbeatAt:old.heartbeatAt}:{})};
   if(operation!=='acquire'&&(!old||old.runId!==runId||old.expiresAt<=now))return {status:'lease_lost',runId:old?.runId||null};
-  // A release that names its epoch never touches the lease of another epoch of the same run id (a deferred run id is derived from its key).
+  // A release that names its epoch never touches the lease of another epoch of the same run id.
   if(operation==='release'&&expectEpoch!==null&&previousEpochOf(old)!==expectEpoch)return {status:'lease_lost',runId:old?.runId||null,reason:'epoch'};
   const previousEpoch=previousEpochOf(old),epoch=operation==='acquire'?(previousEpoch??0)+1:previousEpoch;epochSeen=previousEpoch;
-  const value={owner:runId,runId,heartbeatAt:new Date(now).toISOString(),expiresAt:operation==='release'?0:now+(operation==='acquire'&&claim?START_CLAIM_TTL_MS:RUNNER_LEASE_TTL),...(epoch!==null?{epoch}:{}),...(operation!=='acquire'&&old?.submitGate?{submitGate:old.submitGate}:{}),...(operation==='acquire'&&claim?{phase:'claim',keyHash:claim.keyHash,argsHash:claim.argsHash,...(claim.taskId?{taskId:claim.taskId}:{}),...(claim.deferred?{deferred:true,prep:true}:{})}:operation==='renew'?{...leaseCorrelation(old),clientAckAt:new Date(now).toISOString()}:{})};
+  const value={owner:runId,runId,heartbeatAt:new Date(now).toISOString(),expiresAt:operation==='release'?0:now+(operation==='acquire'&&claim?START_CLAIM_TTL_MS:RUNNER_LEASE_TTL),...(epoch!==null?{epoch}:{}),...(operation!=='acquire'&&old?.submitGate?{submitGate:old.submitGate}:{}),...(operation==='acquire'&&claim?{phase:'claim',keyHash:claim.keyHash,argsHash:claim.argsHash,...(claim.taskId?{taskId:claim.taskId}:{})}:operation==='renew'?{...leaseCorrelation(old),clientAckAt:new Date(now).toISOString()}:{})};
   const saved=head?await PredictionD1.writeLease(env,head,value):await env.BUCKET.put(RUNNER_LEASE_KEY,JSON.stringify(value),{onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});
   if(saved===null){
    if(operation!=='acquire'&&attempt<RUNNER_LEASE_ATTEMPTS)continue;
@@ -2904,20 +2891,16 @@ function validateBatchStartBody(body){
  if(body.capacity!==undefined&&(!isObject(body.capacity)||body.capacity.remainingPercent!==undefined&&(!Number.isFinite(body.capacity.remainingPercent)||body.capacity.remainingPercent<0||body.capacity.remainingPercent>100)))return json({error:'Invalid capacity'},400);
  if(body.dryRun!==undefined&&typeof body.dryRun!=='boolean')return json({error:'Invalid dryRun'},400);
  if(body.invocationKey!==undefined&&(typeof body.invocationKey!=='string'||!INVOCATION_KEY_PATTERN.test(body.invocationKey)))return json({error:'Invalid invocationKey'},400);
- if(body.deferred!==undefined&&typeof body.deferred!=='boolean')return json({error:'Invalid deferred'},400);
+ // ADR 0193 is retired (AIR-835): a stray caller gets a typed refusal, never a silent synchronous start.
+ if(body.deferred!==undefined&&(typeof body.deferred!=='boolean'||body.deferred===true))return json({error:'The deferred start is retired; use the Task label start (ADR 0195)',code:'deferred_start_retired'},400);
  // AIR-588 (C, ADR 0205): the shape of a real start's answer. `full` (the default, every caller before this) is the whole manifest; `envelope` is the compact ready envelope of the SAME stored
- // manifest, whose parts the caller reads with prediction_batch_manifest. A dry run stores nothing to read back and a deferred start answers a receipt, so neither takes it.
+ // manifest, whose parts the caller reads with prediction_batch_manifest. A dry run stores nothing to read back, so it does not take it.
  if(body.answer!==undefined&&body.answer!=='full'&&body.answer!=='envelope')return json({error:'Invalid answer',code:'invalid_answer'},400);
- if(body.answer==='envelope'&&(body.dryRun===true||body.deferred===true))return json({error:'answer envelope needs a real, synchronous start whose manifest is stored',code:'envelope_needs_stored_manifest'},400);
+ if(body.answer==='envelope'&&body.dryRun===true)return json({error:'answer envelope needs a real, synchronous start whose manifest is stored',code:'envelope_needs_stored_manifest'},400);
  if(body.taskId!==undefined){
   // ADR 0195: a Task label belongs to a scheduled start only, never to a manual one. With the keyed protocols of ADR 0188 / 0193 it is only a correlation (the key still decides the join).
   if(!isTaskId(body.taskId))return json({error:'Invalid taskId',code:'invalid_task_id'},400);
   if(body.trigger!=='scheduled')return json({error:'taskId is accepted only with trigger scheduled',code:'task_id_requires_scheduled'},400);
- }
- if(body.deferred===true){
-  // A deferred start needs the key the server issued; it is never a dry run and never a pin.
-  if(typeof body.invocationKey!=='string'||!DEFERRED_KEY_PATTERN.test(body.invocationKey))return json({error:'A deferred start needs the invocationKey issued by prediction_batch_key',code:'invalid_deferred_key'},400);
-  if(body.dryRun===true||body.pin!==undefined)return json({error:'deferred is not accepted with dryRun or pin',code:'deferred_not_dry_run'},400);
  }
  const size=resolveManifestSize(body);if(size.error)return size.error;
  if(body.pin!==undefined){
@@ -3271,32 +3254,7 @@ const claimRenewed=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(old
 // AIR-588 (A1): the read-only check of a young claim. It writes nothing: the lease is still this run's and epoch's and alive (runnerLeaseEdit refuses otherwise), whatever its phase, exactly the cases claimRenewed accepts.
 const claimHeld=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,()=>({refuse:{status:'owned'}}));
 const CLAIM_READ_WINDOW_MS=30000;
-const claimConverted=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(old,now)=>old.phase==='claim'?{value:{...old,phase:'run',heartbeatAt:new Date(now).toISOString(),expiresAt:now+(claim.deferred?READY_LEASE_TTL_MS:RUNNER_LEASE_TTL)}}:{refuse:{status:'owned'}});
-// The readiness boundary of a deferred run (ADR 0193): ONE owner-fenced lease edit removes the persist gate and the preparation mark and keeps the short expiry unless the client already renewed
-// (an acknowledged renewal is never shortened). The manifest is not served before this edit has happened (`ownedBatchManifest` answers pending while `prep` is set).
-const startReady=(env,claim,token)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(old,now)=>{
- if(old.submitGate?.token!==token)return {refuse:{status:'gate_lost'}};
- const {submitGate,prep,...rest}=old;void submitGate;void prep;
- return {value:{...rest,heartbeatAt:new Date(now).toISOString(),expiresAt:old.clientAckAt?old.expiresAt:now+READY_LEASE_TTL_MS}};
-});
-// ADR 0194: the readiness edit of a deferred run when the auxiliary state is in D1. The lease edit is the same one `startReady` makes (gate and `prep` removed, the short expiry kept when the client already
-// acknowledged), composed with the manifest rows into one batch guarded by the runner lease (run id, epoch, gate token, `prep` still set). A client heartbeat that lands between the read and the batch moves
-// the prediction generation, so the batch fails closed and this re-reads: a legitimate heartbeat is never read as a lost lease and its acknowledgement is preserved.
-async function auxStartReadyWithManifest(env,aux,claim,token,answer){
- for(let attempt=1;attempt<=RUNNER_LEASE_ATTEMPTS;attempt++){
-  const head=await PredictionD1.openLease(env,RUNNER_LEASE_KEY),old=head.value,now=Date.now();
-  if(!old||old.runId!==claim.runId||old.expiresAt<=now||previousEpochOf(old)!==claim.epoch)return {status:'lease_lost'};
-  if(old.submitGate?.token!==token)return {status:'gate_lost'};
-  const {submitGate,prep,...rest}=old;void submitGate;void prep;
-  const value={...rest,heartbeatAt:new Date(now).toISOString(),expiresAt:old.clientAckAt?old.expiresAt:now+READY_LEASE_TTL_MS};
-  const {statements}=PredictionD1.leaseStatements(head,'runner',value,head.token);
-  try{await PredictionAux.writeManifest(auxDb(env),aux,claim.runId,answer,{guard:{runId:claim.runId,epoch:claim.epoch,token},prep:true,extra:statements});}
-  catch(error){if(error?.code==='prediction_aux_cas'||error?.code==='prediction_domain_cas'){if(attempt<RUNNER_LEASE_ATTEMPTS)continue;return {status:'busy'};}throw error;}
-  await PredictionD1.mirrorLease(env,'runner',value);
-  return {status:'owned',value};
- }
- return {status:'busy'};
-}
+const claimConverted=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(old,now)=>old.phase==='claim'?{value:{...old,phase:'run',heartbeatAt:new Date(now).toISOString(),expiresAt:now+RUNNER_LEASE_TTL}}:{refuse:{status:'owned'}});
 // A same-key repeat of the live run: the stored start answer if it exists, else a bounded wait and then `start_pending`. It writes nothing and never extends a TTL. The holder is read again
 // immediately before anything is returned: the current lease must still be live, still carry this key and argument hash, and no client submit may have closed the window (ADR 0188).
 async function batchJoin(env,live,tally,ids,refuse,envelope=false){
@@ -3313,130 +3271,12 @@ async function batchJoin(env,live,tally,ids,refuse,envelope=false){
  tally.joined=1;tally.startPending=1;
  return json({status:'start_pending',runId:live.runId,epoch:live.epoch??null,retryAfterMs:2000,...(ids.taskId?{taskId:ids.taskId,read:{tool:'prediction_batch_manifest',part:'envelope',pendingCode:'manifest_pending'}}:{}),...scheduledRunFields()});
 }
-// ---- ADR 0193: deferred start. The start accepts a bounded claim and answers a compact receipt within seconds; the heavy preparation runs in a Cloudflare Workflow instance (one per run id) that
-// does not depend on the MCP request's lifetime, and the caller reads the immutable manifest through `prediction_batch_manifest`. ----
-const startReceipt=(runId,epoch,phase,extra={})=>({status:'accepted',protocol:BATCH_PROTOCOL,deferred:true,runId,epoch:epoch??null,phase,next:phase==='accepting'?'repeat_start':'poll_manifest',retryAfterMs:phase==='accepting'?1000:START_POLL_MS,read:{tool:'prediction_batch_manifest',part:'envelope',pendingCode:'manifest_pending'},...extra,...scheduledRunFields()});
-// The typed answers of an invocation whose attempt ended without a run: the same words the readback uses. A retry never launches a second preparation for the same key.
-const startOutcomeAnswer=(outcome,runId)=>json({status:'blocked',reason:outcome.phase==='refused'?'start_refused':'start_failed',code:outcome.phase==='refused'?'start_refused':'start_failed',outcomeCode:outcome.code||null,outcomeReason:outcome.reason||null,runId,...scheduledRunFields()},409);
-// Create-only records under enrichment/batch-start/: the terminal outcome of a run and the marker that its Workflow instance exists. A replayed or stale instance never overwrites either.
-async function writeCreateOnly(env,key,doc){
- // 'created' | 'exists' (the record was already there) | 'error' (unknown: the record may or may not exist).
- try{const saved=await env.BUCKET.put(key,JSON.stringify({at:new Date().toISOString(),...doc}),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved===null?'exists':'created';}
- catch{return 'error';}
-}
-const writeStartOutcome=(env,runId,doc)=>writeCreateOnly(env,START_OUTCOME_PREFIX+runId+'.json',{runId,...doc});
-const writeStartAttempt=(env,runId,doc)=>writeCreateOnly(env,START_ATTEMPT_PREFIX+runId+'.json',{runId,...doc});
-// Whether a Workflow instance with this id exists: 'yes', 'no' (the platform says it is not found) or 'unknown' (anything else, including a missing `get`).
-async function startInstanceState(binding,id){
- if(typeof binding?.get!=='function')return 'unknown';
- try{await binding.get(id);return 'yes';}
- catch(error){return /not[ _.-]?found|does not exist/i.test(String(error?.message||error))?'no':'unknown';}
-}
-// A repeat of an invocation whose own attempt is live: the same receipt, never a second preparation and never a wait. The holder is read again after the records, so a takeover between the reads is refused.
-async function batchReceiptFor(env,live,tally,refuse){
- tally.deferredReplay=1;
- const [attempt,stored]=await Promise.all([loadJSON(env,START_ATTEMPT_PREFIX+live.runId+'.json'),loadJSON(env,ENRICHMENT_KEY+'batch-manifest/'+live.runId+'.json')]);
- const current=await loadJSON(env,RUNNER_LEASE_KEY);
- if(!(current?.runId===live.runId&&Number(current.expiresAt)>Date.now()&&current.keyHash===live.keyHash&&current.argsHash===live.argsHash&&!current.clientSubmitAt))return refuse();
- // `accepting`: the first request has claimed but not yet written its attempt marker: repeat the same start. `ready`: stored and served (the readiness edit removed `prep`).
- const phase=!attempt?'accepting':(usableBatchManifest(stored)&&!current.prep)?'ready':'preparing';
- return json(startReceipt(live.runId,current.epoch,phase));
-}
-// What is already known about an invocation, in a fixed order: its terminal outcome, a live attempt of the same key, a finished run, an attempt that was dispatched and ended unrecorded. A Response when
-// something is known, `null` when no attempt of this key ever claimed and wrote its marker (a new one may start). One attempt per key: a marker is the durable evidence that a dispatch is possible.
-async function startDecision(env,runId,clean,tally,requestId,argsHash){
- const refuse=async()=>(await batchTurnedAway(env,clean,tally,requestId))||batchBlocked('start_owner_lost',{runId});
- const [outcome,live,attempt]=await Promise.all([loadJSON(env,START_OUTCOME_PREFIX+runId+'.json'),loadJSON(env,RUNNER_LEASE_KEY),loadJSON(env,START_ATTEMPT_PREFIX+runId+'.json')]);
- if(outcome&&(outcome.phase==='refused'||outcome.phase==='failed'))return startOutcomeAnswer(outcome,runId);
- const own=live?.runId===runId&&Number(live.expiresAt)>Date.now()?live:null;
- if(own){
-  if(own.argsHash!==argsHash){tally.keyArgsMismatch=1;return (await batchTurnedAway(env,clean,tally,requestId,{reason:'key_args_mismatch'}))||refuse();}
-  if(own.clientSubmitAt)return refuse();
-  return batchReceiptFor(env,own,tally,refuse);
- }
- // A `ready` outcome without a live lease: the run finished or its short lease expired. Nothing is started again for this key.
- if(outcome&&outcome.phase==='ready')return json({status:'blocked',reason:'start_finished',code:'start_finished',runId,...scheduledRunFields()},409);
- // A marker with no live holder and no outcome: the attempt ended unrecorded. Recorded once as failed, never dispatched again.
- if(attempt){
-  await writeStartOutcome(env,runId,{phase:'failed',code:'start_claim_lost'});
-  return startOutcomeAnswer((await loadJSON(env,START_OUTCOME_PREFIX+runId+'.json'))||{phase:'failed',code:'start_claim_lost'},runId);
- }
- return null;
-}
-// The deferred start of one invocation (the key was issued by the server). ONE ATTEMPT PER KEY: after the claim, the create-only attempt marker is written BEFORE the Workflow instance is created, so a
-// marker exists whenever a dispatch is possible, even if this request then dies. A claim that finds the marker already there lost the race to an earlier attempt: it releases itself (fenced by its own
-// epoch) and answers what is known; it never dispatches. A claim without a marker never reached the platform, so the same key may claim again.
-async function deferredStart(env,clean,requestId,tally,{keyHash,argsHash}){
- const runId=deferredRunIdOf(keyHash),binding=env?.PREDICTION_START_WORKFLOW,bound=!!binding&&typeof binding.create==='function';
- const unavailable=(code,extra={})=>{tally.deferredUnavailable=1;return json({status:'blocked',reason:code,code,...extra,...scheduledRunFields()},503);};
- const known=await startDecision(env,runId,clean,tally,requestId,argsHash);
- if(known)return known;
- if(!bound)return unavailable('deferred_start_unavailable');
- forgetAuthority(env);
- const taken=await timedStage(env,'start_claim',()=>atStage('start_claim',()=>runnerLease(env,runId,'acquire',{keyHash,argsHash,deferred:true,taskId:clean.taskId})));
- if(taken.status!=='owned'){
-  const holder=await loadJSON(env,RUNNER_LEASE_KEY);
-  if(holder?.runId===runId&&Number(holder.expiresAt)>Date.now()&&holder.keyHash===keyHash&&holder.argsHash===argsHash&&!holder.clientSubmitAt)return batchReceiptFor(env,holder,tally,async()=>(await batchTurnedAway(env,clean,tally,requestId))||batchBlocked('start_owner_lost',{runId}));
-  return (await batchTurnedAway(env,clean,tally,requestId))||json(leaseRefusalAnswer(taken));
- }
- tally.keyed=1;
- const releaseMine=()=>runnerLease(env,runId,'release',null,taken.epoch).catch(()=>null);
- const marked=await writeStartAttempt(env,runId,{argsHash,epoch:taken.epoch});
- if(marked==='exists'){
-  // An earlier attempt of this key already used it (it may have finished and released while this request was between its reads and its claim): this claim is not a dispatch.
-  await releaseMine();
-  return (await startDecision(env,runId,clean,tally,requestId,argsHash))||unavailable('deferred_start_unavailable');
- }
- if(marked==='error'){await releaseMine();return unavailable('deferred_start_unavailable');}
- const {deferred,...body}=clean;void deferred;
- const params={runId,epoch:taken.epoch,keyHash,argsHash,recoveredRunId:taken.recoveredRunId||null,requestId:SAFE_LOG_ID.test(String(requestId))?requestId:null,body};
- let dispatched='yes';
- try{await binding.create({id:runId,params});}
- catch(error){
-  logPredictionFailure('start',error,requestId,runId);
-  // An error from `create` is not proof that nothing was created: the instance identity is the run id, so ask the platform. An instance that exists keeps the claim (it may already be preparing); a
-  // definite "not found" ends this one-shot attempt typed; an unknown state keeps the claim and says so, bounded by the 180 s claim.
-  dispatched=await startInstanceState(binding,runId);
-  if(dispatched==='no'){await writeStartOutcome(env,runId,{phase:'failed',code:'deferred_start_unavailable'});await releaseMine();return unavailable('deferred_start_unavailable');}
- }
- if(dispatched==='unknown')return unavailable('deferred_start_ambiguous',{runId,retryAfterMs:1000});
- tally.deferredAccepted=1;
- return json(startReceipt(runId,taken.epoch,'preparing',{lease:{epoch:taken.epoch,claimTtlMs:START_CLAIM_TTL_MS,readyTtlMs:READY_LEASE_TTL_MS,ttlMs:RUNNER_LEASE_TTL}}));
-}
-// The Workflow side: one durable step prepares the run exactly as a synchronous keyed start would (same preflights, revalidation, fencing and persist), then records a small terminal outcome.
-// No retry: a repeated preparation could only duplicate work; a failure ends with the claim released and a typed outcome. The instance is bound to the epoch it was dispatched with: a claim that is
-// not live, not this key's or of another epoch ends it before any side effect.
-async function predictionStartPrepare(env,payload){
- const started=Date.now();
- const runId=payload?.runId;
- if(!isText(runId,100)||!DEFERRED_RUN_PATTERN.test(runId)||!Number.isInteger(payload?.epoch)||!isObject(payload?.body)||!/^[0-9a-f]{64}$/.test(String(payload.keyHash))||!/^[0-9a-f]{64}$/.test(String(payload.argsHash))||runId!==deferredRunIdOf(payload.keyHash))return {phase:'failed',code:'invalid_payload'};
- const tally={preflights:0,refreshRounds:0,scannedFilms:0,settledFilms:0,keyed:1,deferred:1};
- const finish=async(phase,extra={})=>{
-  const outcome={phase,...extra};
-  await writeStartOutcome(env,runId,outcome);
-  try{console.log(JSON.stringify({event:'prediction_start_prepared',runId:SAFE_LOG_ID.test(runId)?runId:null,requestId:SAFE_LOG_ID.test(String(payload.requestId))?payload.requestId:null,phase,code:SAFE_LOG_ID.test(String(extra.code))?extra.code:null,prepareMs:Date.now()-started,preflights:tally.preflights,refreshRounds:tally.refreshRounds,scannedFilms:tally.scannedFilms,settledFilms:tally.settledFilms,claimRenewals:tally.claimRenewals||0}));}catch{/* a log never changes the outcome */}
-  return outcome;
- };
- const lease=await loadJSON(env,RUNNER_LEASE_KEY);
- if(!(lease?.runId===runId&&lease.epoch===payload.epoch&&lease.phase==='claim'&&Number(lease.expiresAt)>Date.now()&&lease.keyHash===payload.keyHash&&lease.argsHash===payload.argsHash))return finish('failed',{code:'start_claim_lost'});
- const epoch=payload.epoch;
- const claim={runId,epoch,keyHash:payload.keyHash,argsHash:payload.argsHash,lease:{...lease,status:'owned',...(payload.recoveredRunId?{recoveredRunId:payload.recoveredRunId}:{})},converted:false,deferred:true};
- let response=null,failure=null;
- const requestId=payload.requestId||crypto.randomUUID();
- try{response=await batchStartCore(env,payload.body,requestId,tally,claim);}
- catch(error){failure=error;logPredictionFailure('start',error,payload.requestId,runId);}
- finally{if(!claim.converted)await runnerLease(env,runId,'release',null,epoch).catch(()=>null);}
- if(failure){if(claim.converted)await runnerLease(env,runId,'release',null,epoch).catch(()=>null);return finish('failed',{code:'storage_error'});}
- // AIR-575 / ADR 0190: the preparation does not pass the route exit that records a `prediction_catalog_held` refusal, so the same neutral skipped Event is recorded here, from the same answer.
- await recordCatalogHeldStart(env,{body:payload.body,requestId,response}).catch(()=>null);
- const data=await response.clone().json().catch(()=>null);
- if(data?.status==='running')return finish('ready',{epoch});
- if(data?.code==='start_claim_lost')return finish('failed',{code:'start_claim_lost'});
- if(data?.code==='start_storage_error')return finish('failed',{code:'storage_error'});
- return finish('refused',{code:SAFE_LOG_ID.test(String(data?.code||data?.status))?String(data?.code||data?.status):'refused',reason:SAFE_LOG_ID.test(String(data?.reason))?data.reason:null});
-}
+// ADR 0193 retired (AIR-835 / P14, ADR 0245 decision 10). The deferred start, its receipts and its Workflow preparation no longer exist: nothing creates an instance of
+// `iptv-prediction-start`. The Workflow class and binding stay only because deleting a Cloudflare Workflow definition is a separate owner-gated operation; this entry is an inert tombstone with no
+// reads, no writes and no lease. Historical receipts are never read or deleted by the Worker.
 async function runPredictionStartWorkflow(env,payload,step){
- return step.do('prepare',{retries:{limit:0,delay:'1 second',backoff:'constant'},timeout:'4 minutes'},()=>timedBatchStep(env,'batch_prepare',{runId:payload?.runId},payload?.requestId,timed=>predictionStartPrepare(timed,payload)));
+ void env;void payload;void step;
+ return {retired:true,reason:'deferred_start_retired'};
 }
 // ADR 0195. The scheduled start of one of the four standing Tasks. It reuses the claim, the early lease and the join of ADR 0188, with the Task label as the correlation instead of a per-invocation key:
 //  - another label (or a run without one) holds a live lease: `already_running`, nothing assigned;
@@ -3475,7 +3315,6 @@ async function batchStartWork(env,body,requestId,tally){
  const {invocationKey,...clean}=body;
  if(clean.dryRun===true)return batchStartCore(env,clean,requestId,tally,null);
  const keyHash=await contentHash({purpose:'iptv-batch-start-key',key:invocationKey}),argsHash=await contentHash(startArgsOf(clean));
- if(clean.deferred===true)return deferredStart(env,clean,requestId,tally,{keyHash,argsHash});
  const runId=crypto.randomUUID();
  forgetAuthority(env);
  const taken=await timedStage(env,'start_claim',()=>atStage('start_claim',()=>runnerLease(env,runId,'acquire',{keyHash,argsHash,taskId:clean.taskId})));
@@ -3683,15 +3522,8 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
     const droppedIds=drained.dropped.map(row=>typeof row==='string'?row:row.filmId);
     const startAnswer=drained.committed.length||droppedIds.length?{...answer,drained:{committed:drained.committed.length,dropped:droppedIds.length,committedIds:drained.committed,droppedIds,droppedReasons:drained.dropped.filter(row=>row&&typeof row==='object')}}:answer;
     if(!await held())return superseded();
-    if(claim?.deferred){
-     // ADR 0194 decision 5: the manifest rows and the readiness edit are ONE guarded batch, so `ready` is never declared before a durable, readable manifest.
-     const auxMarker=await auxAuthority(env);
-     const ready=await timedStage(env,'manifest_ready',()=>auxStartReadyWithManifest(env,auxMarker,claim,token,startAnswer));
-     if(ready.status!=='owned')return ready.status==='lease_lost'||ready.status==='gate_lost'?superseded():storageError();
-    }else{
-     await timedStage(env,'manifest_ready',()=>saveJSON({...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:lease.epoch,token:claimed?token:null}},ENRICHMENT_KEY+'batch-manifest/'+run.runId+'.json',startAnswer));
-     await clearGate();
-    }
+    await timedStage(env,'manifest_ready',()=>saveJSON({...env,[BATCH_COMMIT_GUARD]:{runId:run.runId,epoch:lease.epoch,token:claimed?token:null}},ENRICHMENT_KEY+'batch-manifest/'+run.runId+'.json',startAnswer));
+    await clearGate();
     const delivered=body.answer==='envelope'?batchStartEnvelope(startAnswer):startAnswer;
     noteStep(env,()=>({manifestFilms:manifest.films,manifestBytes:batchBytes(startAnswer),answerBytes:batchBytes(delivered),...(delivered!==startAnswer?{envelopeAnswer:1}:{}),drainedCommitted:drained.committed.length,drainedDropped:drained.dropped.length}));
     return json(delivered);
@@ -3710,7 +3542,7 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
   }
  },'start',requestId,claimed?{fence:held,epoch:lease.epoch}:{});
  const data=await response.clone().json();
- if(data.code==='start_claim_lost'||data.code==='start_storage_error'){if(!claim?.deferred)await clearGate();return response;}
+ if(data.code==='start_claim_lost'||data.code==='start_storage_error'){await clearGate();return response;}
  if(data.status!=='running'){attempt.status=data.status==='already_running'?'completed':data.status==='noop'?'idle':'blocked';attempt.completedAt=new Date().toISOString();attempt.stopReason=data.stopReason||data.reason||(data.error?'storage_error':null);await diagnosticCheckpoint(env,attempt,{startResult:['already_running','blocked','noop'].includes(data.status)?data.status:'error',leaseAcquiredAt:attempt.leaseAcquiredAt||null,lastHeartbeatAt:attempt.lastHeartbeatAt||null});}
  return response;
 }
@@ -3829,16 +3661,16 @@ const batchGateSet=(env,runId,epoch,token,requestId,bodyHash,internal=false)=>ru
  if(gate&&gate.expiresAt>now)return {refuse:{status:'in_flight',retryAfterMs:Math.max(1000,gate.expiresAt-now)}};
  const at=new Date(now).toISOString();
  // ADR 0188: the first genuine client submit closes the join window, once and for good. Heartbeat, renewals and the internal staged drain never set the marker.
- return {value:{...old,...(internal||old.clientSubmitAt?{}:{clientSubmitAt:at}),heartbeatAt:at,expiresAt:now+leaseTtlOf(old),submitGate:{token,requestId:String(requestId||'').slice(0,100),bodyHash,startedAt:at,expiresAt:now+BATCH_GATE_TTL_MS}}};
+ return {value:{...old,...(internal||old.clientSubmitAt?{}:{clientSubmitAt:at}),heartbeatAt:at,expiresAt:now+RUNNER_LEASE_TTL,submitGate:{token,requestId:String(requestId||'').slice(0,100),bodyHash,startedAt:at,expiresAt:now+BATCH_GATE_TTL_MS}}};
 });
 const batchGateRenew=(env,runId,epoch,token)=>runnerLeaseEdit(env,runId,epoch,(old,now)=>{
  if(old.submitGate?.token!==token||old.submitGate.expiresAt<=now)return {refuse:{status:'gate_lost',runId}};
- return {value:{...old,heartbeatAt:new Date(now).toISOString(),expiresAt:now+leaseTtlOf(old),submitGate:{...old.submitGate,expiresAt:now+BATCH_GATE_TTL_MS}}};
+ return {value:{...old,heartbeatAt:new Date(now).toISOString(),expiresAt:now+RUNNER_LEASE_TTL,submitGate:{...old.submitGate,expiresAt:now+BATCH_GATE_TTL_MS}}};
 });
 const batchGateClear=(env,runId,epoch,token)=>runnerLeaseEdit(env,runId,epoch,(old,now)=>{
  if(old.submitGate?.token!==token)return {refuse:{status:'owned'}};
  const {submitGate,...rest}=old;
- return {value:{...rest,heartbeatAt:new Date(now).toISOString(),expiresAt:now+leaseTtlOf(old)}};
+ return {value:{...rest,heartbeatAt:new Date(now).toISOString(),expiresAt:now+RUNNER_LEASE_TTL}};
 });
 // The scope of the change between the run's profile and the current one, read from the current profile's own lineage (the declared impact of every link after the run's version).
 // An absent link, a broken chain or an undeclared impact is `global`: nothing is kept on a guess.
@@ -4364,7 +4196,7 @@ async function auxManifestPart(env,aux,run,runId,part,filmId,preparing){
  const unavailable={status:409,body:{error:'manifest_unavailable',code:'manifest_unavailable'}};
  let got;
  try{got=await PredictionAux.readManifestPart(auxDb(env),runId,part,filmId);}catch(error){if(error?.code==='prediction_aux_corrupt')return unavailable;throw error;}
- // Pending only while a preparation (the claim's `prep` mark or the persist gate) is live; for a ready run a missing row is lost durable state, never a wait.
+ // Pending only while the persist gate is live; for a ready run a missing row is lost durable state, never a wait.
  if(got===null)return preparing?{status:409,body:{error:'manifest_pending',code:'manifest_pending',retryAfterMs:START_POLL_MS}}:unavailable;
  if(got===undefined)return {status:404,body:{error:'Unknown film',code:'unknown_film'}};
  if(got.manifestHash!==run.manifestHash)return unavailable;
@@ -4392,13 +4224,6 @@ async function ownedBatchManifestRead(env,runId,{part='envelope',filmId,taskId}=
  if(taskId!==undefined&&!isTaskId(taskId))return {status:400,body:{error:'Invalid taskId',code:'invalid_task_id'}};
  if(!['envelope','profile','contract','film','hold','item'].includes(part))return {status:400,body:{error:'Invalid part',code:'invalid_part'}};
  if((part==='film'||part==='item')&&(typeof filmId!=='string'||!filmId))return {status:400,body:{error:'filmId required',code:'invalid_film_id'}};
- // ADR 0193: the run id of a deferred start is derived from its key. Its terminal outcome wins over any partial run row, and an invocation whose preparation never produced a run, an outcome or a live
-// claim is a typed loss, never `unknown_run`.
- const deferredRun=DEFERRED_RUN_PATTERN.test(runId);
- if(deferredRun){
-  const outcome=await loadJSON(env,START_OUTCOME_PREFIX+runId+'.json');
-  if(outcome&&(outcome.phase==='refused'||outcome.phase==='failed'))return {status:409,body:{error:'start_not_ready',code:outcome.phase==='refused'?'start_refused':'start_failed',outcomeCode:outcome.code||null,reason:outcome.reason||null,runId}};
- }
  const run=await checkedRun(env,runId);
  if(!run){
   // ADR 0188: a keyed start still preparing its run answers pending, not unknown.
@@ -4408,14 +4233,11 @@ async function ownedBatchManifestRead(env,runId,{part='envelope',filmId,taskId}=
    if((claimed.taskId??null)!==(taskId??null))return {status:409,body:{error:'wrong_owner',code:'wrong_owner',reason:'wrong_owner',runId}};
    return {status:409,body:{error:'manifest_pending',code:'manifest_pending',retryAfterMs:START_POLL_MS}};
   }
-  if(deferredRun)return {status:409,body:{error:'start_not_ready',code:'start_failed',outcomeCode:'start_lost',reason:null,runId}};
-  return {status:404,body:{error:'Unknown run',code:'unknown_run'}};
+   return {status:404,body:{error:'Unknown run',code:'unknown_run'}};
  }
  {const foreign=taskOwnerRefusal(run.taskId,taskId,runId);if(foreign)return {status:foreign.status,body:await foreign.json()};}
  const lease=await loadJSON(env,RUNNER_LEASE_KEY);
  if(!(lease?.runId===runId&&Number(lease.expiresAt)>Date.now()))return {status:409,body:{error:'lease_lost',code:'lease_lost'}};
- // A deferred run is served only after its readiness edit: while the preparation mark is set the answer is pending, whatever is already stored.
- if(deferredRun&&lease.prep)return {status:409,body:{error:'manifest_pending',code:'manifest_pending',retryAfterMs:START_POLL_MS}};
  if(run.protocol!==BATCH_PROTOCOL)return {status:409,body:{error:'wrong_protocol',code:'wrong_protocol'}};
  if(run.status!=='running')return {status:409,body:{error:'Run already complete',code:'run_not_running'}};
  if(part==='hold'||part==='item'){
@@ -4423,7 +4245,7 @@ async function ownedBatchManifestRead(env,runId,{part='envelope',filmId,taskId}=
   if(held==null)return {status:404,body:{error:'Unknown held film',code:'unknown_film'}};
   return {status:200,body:held};
  }
- return auxManifestPart(env,await auxAuthority(env),run,runId,part,filmId,Boolean(lease?.prep||lease?.submitGate));
+ return auxManifestPart(env,await auxAuthority(env),run,runId,part,filmId,Boolean(lease?.submitGate));
 }
 // A run is bound to the fingerprint schema, both prompt versions and the registry it started with (ADR-0035 section 6);
 // a deploy that changes any of them ends it, as a profile publication does. A run from before the prompt version was

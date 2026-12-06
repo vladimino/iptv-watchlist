@@ -1848,7 +1848,7 @@ export const FILES={
  "prediction-no-progress-series.mjs": {
   "suite": "core"
  },
- "prediction-batch-start-deferred.mjs": {
+ "prediction-batch-start-deferred-retired.mjs": {
   "suite": "core"
  },
  "prediction-task-id-lib.mjs": {
