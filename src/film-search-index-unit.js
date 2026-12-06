@@ -17,8 +17,7 @@
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
 import {database,failed,many,one} from './film-person-authority.js';
-import {D1_MAX_ROW_BYTES} from './domain/film-search-index.js';
-import {filmSearchIndexSchemaState,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
+import {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
 import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
 import {ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
@@ -125,7 +124,7 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
   [namesFrom,namesTo,dimensionsFrom,dimensionsTo,sourcesFrom,sourcesTo]=await Promise.all([readFilmNameInputs(db,from),readFilmNameInputs(db,to),many(db,DIMENSION_SQL,[from]),many(db,DIMENSION_SQL,[to]),many(db,SOURCE_SQL,[from]),many(db,SOURCE_SQL,[to])]);
  }catch(error){throw failed('film_person_unavailable',error);}
  const source=displayTitleOf(from,{dimensions:dimensionsFrom,sources:sourcesFrom},tokenFrom);
- const preserved=mergedNameStatements({from,to,at,originalTitle:namesFrom.originalTitle,displayTitle:source.title,ownerCandidates:source.tier==='owner_conflict'?tokenFrom.values:[],assertSql});
+ const preserved=mergedNameStatements({from,to,at,originalTitle:namesFrom.originalTitle,displayTitle:source.title,ownerCandidates:source.tier==='owner_conflict'?tokenFrom.values:[],copiedAliases:namesFrom.aliases,assertSql});
  const dimensions=localizationRow?[{id:to,status:localizationRow.status,source:localizationRow.source??null,source_version:localizationRow.source_version??null,provenance_json:localizationRow.provenance_json??null,value:localizationRow.value??null,authority:localizationRow.authority??null,updated_at:localizationRow.updated_at}]:dimensionsTo;
  const union={...tokenTo,values:[...tokenTo.values,...tokenFrom.values]};
  const {title,tier}=displayTitleOf(to,{dimensions,sources:mergedSourceRows(to,sourcesFrom,sourcesTo)},union);
@@ -147,16 +146,7 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
 // The typed refusal of a merge batch the database rolled back. The whole-row guard of a preserved alias fails as a plain precondition (the row it measured no longer exists after the rollback),
 // so the cause is classified from the stored provenance and the contribution the batch appended: when the composed row would exceed the provider row limit it is `film_search_index_row_too_large`.
 // This estimate only NAMES the refusal; the refusal itself is the guard inside the transaction, never a JS model of the serialization. Any other error is returned as it is.
-export async function mergeIndexRefusal(db,error,index,to){
- if(!index||error?.code!=='film_person_precondition')return error;
- try{
-  for(const {kind,value} of index.touched){
-   const statement=index.names.find(([,params])=>params.length===4&&params[0]===to&&params[1]===kind&&params[2]===value);
-   if(!statement)continue;
-   const stored=await one(db,'SELECT provenance_json AS provenance FROM film_alias WHERE film_id=? AND kind=? AND value=?',[to,kind,value]);
-   const size=[to,kind,value,stored?.provenance??'',statement[1][3]].reduce((sum,text)=>sum+encoder.encode(String(text)).length,0)+2;
-   if(size>D1_MAX_ROW_BYTES)return failed('film_search_index_row_too_large',error);
-  }
- }catch{/* the original refusal stands */}
- return error;
+export async function mergeIndexRefusal(db,error,index){
+ // Only the guard's own rollback is a row-size refusal; a lost fence, revision or owner proof keeps its real refusal (the database measured the composed row in the transaction).
+ return index&&isMergedRowOverflow(error)?failed('film_search_index_row_too_large',error):error;
 }

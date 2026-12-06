@@ -82,6 +82,14 @@ async function wakeEnrichment(env,statements){
   if(await CatalogEnrichmentRunner.hasRunnable(env,{now}))await CatalogEnrichmentRunner.kick(env);
  }catch{}
 }
+// The copy of the generated merged-name aliases: a new row is copied as it is; on a collision the retired row's contributions are appended to the stored array, each only when it is not
+// already there (lossless, replay-safe); any stored value that is not a JSON array is converted like the preserved-name upsert does.
+const MERGED_ALIAS_COPY="INSERT INTO film_alias (film_id,kind,value,provenance_json) SELECT ?,kind,value,provenance_json FROM film_alias WHERE film_id=? AND kind IN ('merged_title','merged_owner_candidate') ON CONFLICT(film_id,kind,value) DO UPDATE SET provenance_json=CASE"
+ +" WHEN film_alias.provenance_json IS NULL THEN excluded.provenance_json"
+ +" WHEN excluded.provenance_json IS NULL THEN film_alias.provenance_json"
+ +" WHEN json_valid(film_alias.provenance_json) AND json_type(film_alias.provenance_json)='array' AND json_valid(excluded.provenance_json) AND json_type(excluded.provenance_json)='array' THEN"
+ +" (SELECT json_group_array(json(v)) FROM (SELECT o.value AS v FROM json_each(film_alias.provenance_json) o UNION ALL SELECT n.value FROM json_each(excluded.provenance_json) n WHERE NOT EXISTS (SELECT 1 FROM json_each(film_alias.provenance_json) o2 WHERE o2.type=n.type AND o2.value=n.value)))"
+ +" ELSE film_alias.provenance_json END";
 async function commit(env,gate,statements,entities,tail=[],index=[]){
  const db=database(env);
  if(!db||typeof db.batch!=='function')throw failed('film_person_unavailable');
@@ -318,7 +326,10 @@ export async function mergeFilms(env,input){
  s.push(['INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) SELECT ?,scheme,value,0,conflicting,provenance_json FROM film_external_id WHERE film_id=? ON CONFLICT(film_id,scheme,value) DO NOTHING',[to,from]]);
  s.push(['DELETE FROM film_external_id WHERE film_id=?',[from]]);
  for(const item of fromIds)s.push(['UPDATE film_external_id SET trusted=1 WHERE film_id=? AND scheme=? AND value=? AND conflicting=0',[to,item.scheme,String(item.value)]]);
- s.push(['INSERT INTO film_alias (film_id,kind,value,provenance_json) SELECT ?,kind,value,provenance_json FROM film_alias WHERE film_id=? ON CONFLICT(film_id,kind,value) DO NOTHING',[to,from]]);
+ // Ordinary aliases keep their contract (the survivor's row wins on a collision). The GENERATED merged-name aliases (ADR 0243) are authoritative history: on a collision their stored
+ // contributions are appended, deduplicated, never dropped, and the composed row is guarded with the preserved names.
+ s.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) SELECT ?,kind,value,provenance_json FROM film_alias WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT(film_id,kind,value) DO NOTHING",[to,from]]);
+ s.push([MERGED_ALIAS_COPY,[to,from]]);
  const namesAt=s.length;
  // The survivor's own credits keep their ordinals; the retired Film's credits follow them in their own order (their ordinal plus the survivor's next free one), so no ordinal collides however the statement is evaluated.
  s.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,c.person_id,c.role,c.ordinal+(SELECT COALESCE(MAX(s.ordinal),-1)+1 FROM film_person_credit s WHERE s.film_id=? AND s.role=c.role) FROM film_person_credit c WHERE c.film_id=? AND NOT EXISTS (SELECT 1 FROM film_person_credit s WHERE s.film_id=? AND s.person_id=c.person_id AND s.role=c.role)',[to,to,from,to]]);
@@ -368,7 +379,6 @@ export async function mergeFilms(env,input){
   s.push(['DELETE FROM catalog_enrichment_state WHERE film_id=?',[from]]);
   s.push(['DELETE FROM catalog_enrichment_member WHERE film_id=?',[from]]);
  }
- const deleteAt=[];
  const FILM_ROW_DELETE='DELETE FROM film WHERE id=?';
  let filmDeleteAt=-1;
  for(const sql of [
@@ -393,7 +403,7 @@ export async function mergeFilms(env,input){
  const index=await planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow:trace.localization??null});
  if(index){
   try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt,index.names],[filmDeleteAt,index.removal],[unitAt,index.unit]]});}
-  catch(error){throw await mergeIndexRefusal(db,error,index,to);}
+  catch(error){throw await mergeIndexRefusal(db,error,index);}
  }else await commit(env,gate,s,entities);
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }

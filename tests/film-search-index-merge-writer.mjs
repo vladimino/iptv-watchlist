@@ -64,7 +64,7 @@ const seedB=(env,id,tmdb,extra={})=>mutateFilm(env,{id,expectedRevision:0,at:T,f
 const revOf=(file,id)=>Number(rows(file,`SELECT revision FROM canonical_revision WHERE kind='film' AND id='${id}'`)[0]?.revision??0);
 const merge=(env,file,{from=ID2,to=ID}={})=>mergeFilms(env,{from,to,expected:{from:revOf(file,from),to:revOf(file,to)},at:T,evidence:{verified:true}});
 const aliasValues=(file,id=ID)=>rows(file,`SELECT kind,value FROM film_alias WHERE film_id='${id}' ORDER BY kind,value`);
-const stateOf=file=>JSON.stringify({a:rows(file,'SELECT * FROM film_alias ORDER BY 1,2,3'),r:rows(file,'SELECT * FROM film_redirect'),f:rows(file,'SELECT id FROM film ORDER BY id'),t:rows(file,'SELECT * FROM film_search_term ORDER BY 1,2,3'),s:rows(file,'SELECT * FROM film_search_sort ORDER BY 1'),v:rows(file,'SELECT * FROM canonical_revision ORDER BY 1,2')});
+const stateOf=file=>JSON.stringify({a:rows(file,'SELECT film_id,kind,value,LENGTH(CAST(provenance_json AS BLOB)) n,substr(provenance_json,1,60) h,substr(provenance_json,-60) e FROM film_alias ORDER BY 1,2,3'),r:rows(file,'SELECT * FROM film_redirect'),f:rows(file,'SELECT id FROM film ORDER BY id'),t:rows(file,'SELECT * FROM film_search_term ORDER BY 1,2,3'),s:rows(file,'SELECT * FROM film_search_sort ORDER BY 1'),v:rows(file,'SELECT * FROM canonical_revision ORDER BY 1,2')});
 const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pattern.test(text)));
 
 // 1. Tables absent: the merge keeps the old path (no index or preserved-name statement) and still succeeds.
@@ -74,7 +74,7 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  const before=batches.length;
  await merge(env,file);
  const text=batches.slice(before).flat().join('\n');
- assert.equal(/film_search_|merged_title|owner_review_/.test(text),false,'no index statement while the tables are absent');
+ assert.equal(/film_search_|fromFilmId|owner_review_/.test(text),false,'no index statement while the tables are absent');
  assert.equal(rows(file,`SELECT to_film_id t FROM film_redirect WHERE from_id='${ID2}'`)[0].t,ID);
 }
 
@@ -84,6 +84,7 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  await seed(env,{originalTitle:'The Matrix',aliases:[{kind:'alternative',value:'Matrix One'}]});
  await seedB(env,ID2,'604',{originalTitle:'Reloaded',aliases:[{kind:'alternative',value:'Neo Returns'}]});
  await recordLocalizationSources(env,{kind:'film',id:ID2,at:T,expectedRevision:revOf(file,ID2),requestId:'s2',sources:[src('tmdb','Перезагрузка')]});
+ sqlite(file,`INSERT INTO film_dimension (film_id,dimension,status,source,value,updated_at) VALUES ('${ID2}','localization','automatic','tmdb','Устаревшая проекция','2026-12-01T00:00:00.000Z')`);
  assert.ok(unitRows(file,ID2).terms.length>0,'the retired Film is indexed before the merge');
  const before=batches.length,revFrom=revOf(file,ID2),revTo=revOf(file,ID);
  await merge(env,file);
@@ -97,7 +98,8 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  assert.equal(unitRows(file,ID2).terms.length,0);assert.equal(unitRows(file,ID2).sort.length,0,'the retired Film leaves no index rows');
  const kinds=aliasValues(file).map(row=>row.kind+':'+row.value);
  assert.ok(kinds.includes('merged_title:Reloaded'),'retired original title kept');
- assert.ok(kinds.includes('merged_title:Перезагрузка'),'retired resolved display title kept');
+ assert.ok(kinds.includes('merged_title:Перезагрузка'),'retired authoritative resolved display title kept');
+ assert.equal(kinds.some(item=>item.includes('Устаревшая')),false,'the stale projected value is not what is kept');
  assert.ok(kinds.includes('alternative:Neo Returns')&&kinds.includes('alternative:Matrix One'),'aliases unioned');
  assert.ok(revOf(file,ID)>revTo,'survivor revision bumped');
  assert.ok(rows(file,`SELECT revision r FROM canonical_revision WHERE kind='film' AND id='${ID2}'`)[0].r>revFrom,'retired revision bumped');
@@ -130,16 +132,72 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  assert.ok(kinds.includes('merged_owner_candidate:Первый кандидат')&&kinds.includes('merged_owner_candidate:Второй кандидат'),'both candidates preserved');
  assert.equal(kinds.some(item=>item.startsWith('merged_title:Первый')||item.startsWith('merged_title:Второй')),false,'no candidate is promoted to a title');
  assert.equal(unitRows(file,ID2).terms.length,0);
+ assert.equal(await exact(env,{displayTitle:null,originalTitle:'The Matrix',aliases:aliasValues(file).map(row=>row.value)}),'exact','survivor index: null display title, candidates and retired original as aliases');
 }
 
-// 5. Row-size overflow: a survivor alias row near the limit makes the preserved-name append overflow; the whole merge rolls back with the typed refusal.
+// 5. Row-size overflow measured by the database on the composed row (valid contribution arrays, escaped JSON): over the limit refuses with the typed code and writes nothing; just under succeeds.
 {
+ const pad=size=>JSON.stringify([{source:'merge',fromFilmId:'film:tmdb:900',at:T,names:['original_title'],note:'"\\é'.repeat(Math.max(1,Math.floor(size/5)))}]);
+ const seedRow=(file,provenance)=>sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID}','merged_title','Reloaded','${provenance.replace(/'/g,"''")}')`);
+ const base=Buffer.byteLength(ID)+Buffer.byteLength('merged_title')+Buffer.byteLength('Reloaded');
+ const room=file=>2000000-base-Number(rows(file,`SELECT LENGTH(CAST(provenance_json AS BLOB)) n FROM film_alias WHERE film_id='${ID}' AND value='Reloaded'`)[0].n);
+ {
+  const {file,env}=fresh();
+  await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});
+  seedRow(file,pad(1999000));
+  assert.ok(room(file)<400,'the stored row is within a contribution of the limit');
+  const before=stateOf(file);
+  await assert.rejects(()=>merge(env,file),code('film_search_index_row_too_large'));
+  assert.equal(stateOf(file),before,'nothing was written');
+ }
+ {
+  const {file,env}=fresh();
+  await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});
+  seedRow(file,pad(1000000));
+  await merge(env,file);
+  assert.ok(room(file)>=0,'a row well under the limit takes the contribution');
+  assert.equal(rows(file,`SELECT COUNT(*) c FROM film_redirect`)[0].c,1);
+ }
+}
+
+// 5b. Lossless history of generated aliases (P1.2): X merged into A and Y merged into B each preserve the same text with their own contribution; merging A into B keeps both.
+{
+ const X='film:tmdb:605',Y='film:tmdb:606';
+ const contributions=(file,film,kind,value)=>JSON.parse(rows(file,`SELECT provenance_json p FROM film_alias WHERE film_id='${film}' AND kind='${kind}' AND value='${value}'`)[0].p);
  const {file,env}=fresh();
  await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});
- sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID}','merged_title','Reloaded','${'x'.repeat(1999990)}')`);
+ await seedB(env,X,'605',{originalTitle:'Shared name'});await seedB(env,Y,'606',{originalTitle:'Shared name'});
+ ownerEntry(file,'kx1','Общий кандидат',{link:X});ownerEntry(file,'kx2','Иной кандидат',{link:X});
+ ownerEntry(file,'ky1','Общий кандидат',{link:Y});ownerEntry(file,'ky2','Другой кандидат',{link:Y});
+ await merge(env,file,{from:X,to:ID});await merge(env,file,{from:Y,to:ID2});
+ assert.deepEqual(contributions(file,ID,'merged_title','Shared name').map(item=>item.fromFilmId),[X]);
+ assert.deepEqual(contributions(file,ID2,'merged_title','Shared name').map(item=>item.fromFilmId),[Y]);
+ await merge(env,file,{from:ID,to:ID2});
+ const title=contributions(file,ID2,'merged_title','Shared name');
+ assert.deepEqual(title.map(item=>item.fromFilmId).sort(),[X,Y],'both stored contributions of the same alias survive; the merge adds none for it (A had a different original)');
+ const candidate=contributions(file,ID2,'merged_owner_candidate','Общий кандидат');
+ assert.ok(['film:tmdb:605','film:tmdb:606'].every(from=>candidate.some(item=>item.fromFilmId===from)),'the stored contributions of both earlier merges survive');
+ assert.deepEqual([...new Set(candidate.map(item=>item.sourceKey))].sort(),['kx1','ky1'],'equal text from different owner source keys: both source keys kept');
+ assert.equal(new Set(candidate.map(item=>JSON.stringify(item))).size,candidate.length,'no contribution is duplicated');
+ assert.equal(rows(file,`SELECT COUNT(*) c FROM film_alias WHERE film_id='${ID2}' AND value='Shared name'`)[0].c,1,'one alias row');
+ const aliases=aliasValues(file,ID2).map(row=>row.value);
+ assert.equal((await filmSearchIndexReadback(env.DB,{filmId:ID2,displayTitle:null,originalTitle:'Reloaded',aliases})).state,'exact','survivor index rebuilds exactly from the stored aliases');
+ // replay: the same merge again writes nothing; a repeated copy of the same contributions would add none either
  const before=stateOf(file);
- await assert.rejects(()=>merge(env,file),code('film_search_index_row_too_large'));
- assert.equal(stateOf(file),before,'nothing was written');
+ assert.equal((await mergeFilms(env,{from:ID,to:ID2,expected:{from:1,to:1},at:T,evidence:{verified:true}})).already,true);
+ assert.equal(stateOf(file),before);
+}
+{
+ // cumulative overflow through the COPY: the survivor already holds the alias near the limit, the retired Film's contribution would not fit
+ const X='film:tmdb:605';
+ const {file,env}=fresh();
+ await seed(env,{originalTitle:'The Matrix'});await seedB(env,ID2,'604',{originalTitle:'Reloaded'});await seedB(env,X,'605',{originalTitle:'Shared name'});
+ await merge(env,file,{from:X,to:ID});
+ const filler=JSON.stringify([{f:'"\\é'.repeat(390000)},{source:'merge',fromFilmId:'film:tmdb:777',at:T,names:['original_title']}]);
+ sqlite(file,`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID2}','merged_title','Shared name','${filler.replace(/'/g,"''")}')`);
+ const before=stateOf(file);
+ await assert.rejects(()=>merge(env,file,{from:ID,to:ID2}),code('film_search_index_row_too_large'));
+ assert.equal(stateOf(file),before,'the copy overflow rolls the whole merge back');
 }
 
 // 6. Race: an owner commit between plan and commit refuses the whole batch and leaves state unchanged.
@@ -150,8 +208,8 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  let injected=false;
  env.DB.batch=async statements=>{if(!injected&&statements.some(item=>/INSERT INTO film_redirect/.test(item.text??item.sql??''))){injected=true;ownerEntry(file,'late','Поздний',{link:ID2});}return real(statements);};
  const before=stateOf(file);
- await assert.rejects(()=>merge(env,file));
- assert.equal(stateOf(file),before,'an owner commit between plan and commit refuses the whole batch');
+ await assert.rejects(()=>merge(env,file),error=>error.code==='film_person_precondition'&&error.code!=='film_search_index_row_too_large');
+ assert.equal(stateOf(file),before,'an owner commit between plan and commit refuses the whole batch with its real refusal, not a size diagnosis');
 }
 
 // 7. Partial schema and an unavailable owner domain fail closed: nothing is merged.
@@ -203,22 +261,42 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  assert.equal(unitRows(file,ID2).terms.length,0);
 }
 
-// 10. Budget of the COMPLETE merge batch with heavy accumulated aliases on both Films and an owner closure on each side: every statement stays inside the provider limits.
+// 10. Budget of the COMPLETE merge batch. Fixture (reported below): both Films carry 40 accumulated aliases of about 80 characters; each already absorbed 6 earlier merges (a redirect closure of
+// 6 retired ids on each side, with their preserved names as accumulated merged aliases); the survivor has 5 owner entries, and the retired Film an owner CONFLICT of 3 candidates (preserved as
+// merged_owner_candidate contributions) plus 3 owner entries on its own closure. One mergeFilms call; the whole captured batch is measured with measureStatements.
 {
  let captured=null;
- const plain=fresh('present',{onBatch:async list=>{if(list.some(item=>/INSERT INTO film_redirect/.test(item.__sql||'')))captured=list.map(item=>({sql:item.__sql,params:item.__params}));}});
+ const plain=fresh('present',{onBatch:async list=>{if(list.some(item=>/INSERT INTO film_redirect \(from_id,to_film_id,at\) VALUES \('film:tmdb:604'/.test(item.__sql||'')||/^INSERT INTO film_redirect/.test(item.__sql||'')&&item.__params?.[0]===ID2))captured=list.map(item=>({sql:item.__sql,params:item.__params}));}});
  const {file}=plain;
  const env={DB:{...plain.env.DB,prepare(sql){const prepared=plain.env.DB.prepare(sql);return {bind(...params){const statement=prepared.bind(...params);statement.__sql=sql;statement.__params=params;return statement;},first:()=>prepared.first(),all:()=>prepared.all(),run:()=>prepared.run()};}}};
  const heavy=prefix=>Array.from({length:40},(_,index)=>({kind:'alternative',value:prefix+' '+String(index).padStart(3,'0')+' '+'слово'.repeat(12)}));
  await seed(env,{originalTitle:'The Matrix',aliases:heavy('A')});await seedB(env,ID2,'604',{originalTitle:'Reloaded',aliases:heavy('B')});
- for(let i=0;i<5;i++){ownerEntry(file,'ta'+i,'Владелец '+i,{link:ID});}
+ const earlier=[];
+ for(let i=0;i<6;i++){
+  for(const [target,base] of [[ID,700],[ID2,800]]){
+   const id='film:tmdb:'+(base+i);
+   await seedB(env,id,String(base+i),{originalTitle:'Earlier '+base+' '+i});
+   ownerEntry(file,'own-'+base+'-'+i,'Владелец '+base+' '+i,{link:id});
+   await merge(env,file,{from:id,to:target});earlier.push(id);
+  }
+ }
+ // the survivor's own owner entries agree with each other; the retired Film's entries conflict (three distinct values)
+ sqlite(file,"DELETE FROM owner_review_entry WHERE source_key LIKE 'own-700-%'");
+ for(let i=0;i<5;i++)ownerEntry(file,'surv-'+i,'Владелец выживший',{link:ID});
+ sqlite(file,"DELETE FROM owner_review_entry WHERE source_key LIKE 'own-800-%'");
+ for(let i=0;i<3;i++)ownerEntry(file,'ret-'+i,'Кандидат '+i,{link:ID2});
+ for(let i=0;i<3;i++)ownerEntry(file,'retc-'+i,'Кандидат 2'+i,{link:'film:tmdb:80'+i});
+ const closureFrom=rows(file,`SELECT COUNT(*) c FROM film_redirect WHERE to_film_id='${ID2}'`)[0].c,closureTo=rows(file,`SELECT COUNT(*) c FROM film_redirect WHERE to_film_id='${ID}'`)[0].c;
+ assert.equal(closureFrom,6);assert.equal(closureTo,6);
  await merge(env,file);
  assert.ok(captured&&captured.length>0,'the merge batch was captured');
  const total=measureStatements(captured);
  assert.ok(total.maxParams<=100,'at most 100 bound parameters per statement ('+total.maxParams+')');
  assert.ok(total.maxSqlBytes<=100000,'at most 100000 bytes of SQL per statement ('+total.maxSqlBytes+')');
  assert.ok(total.maxStringBytes<=2000000&&total.maxRowBytes<=2000000,'string and row limits');
- console.log('film-search-index-merge-writer budget: statements='+captured.length+' sqlBytes='+total.sqlBytes+' boundBytes='+total.boundBytes+' maxStatement='+total.maxStatementBytes+' maxParams='+total.maxParams);
+ const candidates=rows(file,`SELECT COUNT(*) c FROM film_alias WHERE film_id='${ID}' AND kind='merged_owner_candidate'`)[0].c;
+ assert.ok(candidates>=3,'the conflict candidates were preserved ('+candidates+')');
+ console.log('film-search-index-merge-writer budget: closure '+closureFrom+'+'+closureTo+' redirects, aliases 40+40 accumulated, conflict candidates '+candidates+', statements='+captured.length+' sqlBytes='+total.sqlBytes+' boundBytes='+total.boundBytes+' maxStatement='+total.maxStatementBytes+' maxParams='+total.maxParams);
 }
 
 console.log('film-search-index-merge-writer: ok');

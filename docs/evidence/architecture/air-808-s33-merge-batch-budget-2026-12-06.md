@@ -2,14 +2,14 @@
 
 Scope: offline measurement of `mergeFilms` (`src/canonical-mutations.js`) on the sqlite3-CLI D1 stand-in over the full migration chain, migration 0060 applied to the local copy only. No production read or write, no schema apply, no Worker or R2 access. The measurement is the fixture of `tests/film-search-index-merge-writer.mjs` section 10 and is a measured budget of that fixed fixture, not a production prediction.
 
-Fixture: both Films carry 40 accumulated alias rows of about 80 characters, and the survivor has 5 owner review entries linked to it. One `mergeFilms` call, the complete captured batch through `measureStatements`.
+Fixture (the actual one of section 10): both Films carry 40 accumulated aliases of about 80 characters; each has already absorbed 6 earlier merges (a redirect closure of 6 retired ids on each side, their preserved names accumulated as merged aliases); the survivor has 5 owner entries; the retired Film has an owner conflict of 3 candidates plus 3 owner entries on its own closure (6 `merged_owner_candidate` contributions are preserved). One `mergeFilms` call, the complete captured batch through `measureStatements`.
 
 | Quantity | Measured |
 | --- | --- |
-| Statements in the complete merge batch | 89 |
-| SQL text bytes (sum) | 26 734 |
-| Bound-value bytes (sum) | 48 949 |
-| Largest single statement (SQL plus bound values) | 1 696 bytes |
+| Statements in the complete merge batch | 138 |
+| SQL text bytes (sum) | 48 111 |
+| Bound-value bytes (sum) | 65 134 |
+| Largest single statement (SQL plus bound values) | 1 783 bytes |
 | Largest bound-parameter list | 100 (the provider limit; the set-wise proof statements are chunked to stay at it) |
 
 Provider limits (100 bound parameters, 100 000 SQL bytes per statement, 2 000 000 bytes per string and per row) hold for every statement. The count is below the repository whole-set reference (950 statements, 1 000 000 bytes) for this fixture.

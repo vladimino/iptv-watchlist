@@ -29,7 +29,7 @@ const INVENTORY = [
   ['src/canonical-film-writers.js', 'film_localization_source', 'INSERT INTO', 1, coveredBy('tests/film-search-index-unit.mjs')],
   // src/canonical-mutations.js: mutateFilm (Film row, aliases) and mergeFilms (copy, delete, redirect, moves).
   ['src/canonical-mutations.js', 'film', 'INSERT INTO', 1, coveredBy('tests/film-search-index-unit.mjs')],
-  ['src/canonical-mutations.js', 'film_alias', 'INSERT INTO', 2, coveredBy('tests/film-search-index-merge-writer.mjs')],
+  ['src/canonical-mutations.js', 'film_alias', 'INSERT INTO', 3, coveredBy('tests/film-search-index-merge-writer.mjs')],
   ['src/canonical-mutations.js', 'film_alias', 'DELETE FROM', 1, coveredBy('tests/film-search-index-merge-writer.mjs')],
   ['src/canonical-mutations.js', 'film', 'DELETE FROM', 1, coveredBy('tests/film-search-index-merge-writer.mjs')],
   ['src/canonical-mutations.js', 'film_redirect', 'INSERT INTO', 1, coveredBy('tests/film-search-index-merge-writer.mjs')],

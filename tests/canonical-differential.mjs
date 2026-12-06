@@ -98,6 +98,7 @@ const PREDICATES={
  noop_write_keeps_updated_at:d=>['film_metadata','watchlist_film'].includes(d.table)&&d.kind==='column'&&d.column==='updated_at'&&String(d.projector)>String(d.canonical),
  canonical_identity_requires_trusted_tmdb:d=>d.table==='film'&&d.kind==='column'&&d.column==='canonical_identity'&&d.projector!==null&&d.canonical===null,
  projector_import_stage2_dimensions:d=>d.table==='film_dimension'&&((d.kind==='column'&&/\|localization$/.test(d.key)&&d.projectorRow?.status==='provisional'&&!d.projectorRow?.authority&&['value','source','source_version','provenance_json','updated_at'].includes(d.column))||(d.kind==='only_canonical'&&['metadata','fingerprint','prediction'].includes(d.row?.dimension))||(d.kind==='column'&&/\|identity$/.test(d.key)&&['next_action','last_error','failure_reason','retry_at','attempts'].includes(d.column)&&(d.projector===null||d.projector==='none'||d.projector===0))),
+ merge_preserves_source_names:d=>d.table==='film_alias'&&d.kind==='only_canonical'&&['merged_title','merged_owner_candidate'].includes(d.row?.kind),
  credit_ordinals_kept:d=>d.table==='film_person_credit'&&d.kind==='column'&&d.column==='ordinal',
 };
 const KNOWN=new Map([...P6_DIFFERENTIAL_EXCEPTIONS,...EXTRA_EXCEPTIONS].map(item=>[item.id,item]));
@@ -118,9 +119,6 @@ async function scenario(id,{setup,projector,canonical,accepts=[],expects=accepts
  }
  if(process.env.DIFFERENTIAL_DEBUG)console.log(id,JSON.stringify(seen));
  let diffs=diffDatabases(left,right);
- // ADR 0243 (Accepted) S3.3: the fenced merge keeps the retired Film names as survivor alias rows of the search-support kinds below, which exist only to feed the derived Film search
- // index (dark, schema 0060). They are not a projector-parity fact and the projector path never writes them, so they are excluded the same way the derived index tables are, and only these kinds.
- diffs=diffs.filter(d=>!(d.table==='film_alias'&&d.kind==='only_canonical'&&['merged_title','merged_owner_candidate'].includes(d.row?.kind)));
  if(process.env.DIFFERENTIAL_INJECT===id)diffs.push({table:'film_metadata',key:'film:injected',kind:'only_canonical',row:{injected:true}});
  const klass=value=>value==='ok'?'ok':'refused';
  if(outcome&&klass(seen.projector)!==klass(seen.canonical))diffs.push({table:'(outcome)',key:id,kind:'outcome',projector:seen.projector,canonical:seen.canonical});
@@ -225,7 +223,7 @@ const merged=await scenario('redirect_merge_retired_into_survivor',{setup:seedPr
   await mergeFilms(env,{from:RETIRED,to:SURVIVOR,expected:{from:revisions[RETIRED],to:revisions[SURVIVOR]},at:T2,evidence:{verified:true}});
   await canonicalApply(file,{persons:[],films:[survivor]},T2);
  },
- accepts:['identity_provenance_title_source','updated_at_is_write_time','credit_ordinals_kept'],expects:[],
+ accepts:['identity_provenance_title_source','updated_at_is_write_time','credit_ordinals_kept','merge_preserves_source_names'],expects:['merge_preserves_source_names'],
  check:({left,right})=>{for(const file of [left,right]){assert.equal(rows(file,"SELECT to_film_id t FROM film_redirect WHERE from_id='"+RETIRED+"'")[0].t,SURVIVOR);assert.equal(rows(file,"SELECT COUNT(*) c FROM film WHERE id='"+RETIRED+"'")[0].c,0,'the retired Film row is gone');assert.ok(rows(file,"SELECT COUNT(*) c FROM film_alias WHERE film_id='"+SURVIVOR+"' AND value='Matrix Alt'")[0].c===1,'its alias moved');}}});
 
 // 10. Redirect refusal: a redirected id is refused by both paths on a refresh; clearing its membership is refused by the canonical writer and silently skipped by the projector
