@@ -1,4 +1,4 @@
-import {PROOF_GATED_OPEN_SQL} from './canonical-producer-fence.js';
+import {proofGatedOpenSql,readLedgerState} from './canonical-producer-fence.js';
 // ADR 0203 (AIR-582, owner option C of AIR-572). The canonical Watchlist MEMBERSHIP projection by the Letterboxd Sync: the fourth causal effect `membership`, the bounded reconcile of the durable handoff ledger, and the
 // one-time baseline reconciliation (planner, dry run and bounded apply). DORMANT by construction: every function below does nothing unless the membership marker (schema 37, `watchlist_membership_authority`) says
 // `sync`; until the owner switches it, the three legacy effects run and the EPG Producer owns `watchlist_film` exactly as before.
@@ -333,12 +333,19 @@ export function membershipOperator(deps){
 }
 // The two read ports of the operator, as plain bounded reads (one row each), so the Worker and the tests use the same SQL. A chain is NON-TERMINAL while it can still write: pending, active, released, or
 // stopped with an automatically recoverable class (the hourly reconcile would reopen it once the hold is lifted). `held` is the Producer's static delivery hold, passed in by the Worker.
-export const PRODUCER_OPEN_CHAINS_SQL="SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')) OR "+PROOF_GATED_OPEN_SQL;
+export const producerOpenChainsSql=state=>"SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state IN ('pending','active','released') OR (owner_state='stopped' AND recovery_class IN ('transient','receipt','authority')) OR "+proofGatedOpenSql(state);
+export const PRODUCER_OPEN_CHAINS_SQL=producerOpenChainsSql('old');
 export function operatorReads({held}){
  const first=async(env,sql)=>(await env.DB.prepare(sql).bind().first())??null;
  return {
   readSyncEpoch:async env=>{const row=await first(env,'SELECT mode, epoch FROM letterboxd_sync_mode WHERE id=1');return row?{ok:true,mode:row.mode,epoch:Number(row.epoch)}:{ok:false};},
-  producerState:async env=>{const row=await first(env,PRODUCER_OPEN_CHAINS_SQL);return {ok:true,held:held()===true,nonTerminal:Number(row?.n??0)};},
+  producerState:async env=>{
+   // ADR 0238 decision 1: only a PROVEN schema state yields a count. A partial, malformed or unreadable progress schema is `ok:false`, never a proven zero, so the switch gate refuses until the state is proven.
+   const state=await readLedgerState(sql=>first(env,sql));
+   if(state==='invalid')return {ok:false,reason:'progress_schema_invalid'};
+   const row=await first(env,producerOpenChainsSql(state));
+   return {ok:true,held:held()===true,nonTerminal:Number(row?.n??0)};
+  },
   readStored:async env=>((await env.DB.prepare('SELECT film_id FROM watchlist_film').bind().all()).results||[]).map(row=>row.film_id),
  };
 }

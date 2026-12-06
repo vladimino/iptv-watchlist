@@ -74,6 +74,8 @@ Apply these directions in concept review, ADR design, implementation review and 
 - Documentation is part of Definition of Done. Changes to runtime topology, persistent data flow, security/trust boundaries, integrations, deployment or operations must update the affected [architecture diagrams](docs/architecture/README.md), [reference](docs/reference/README.md) and [runbooks](docs/runbooks/README.md) in the same PR. Record material durable decisions as [new ADRs](docs/adr/README.md); supersede rather than silently rewrite accepted decisions. Dated test results belong in [evidence](docs/evidence/README.md). Check whether this guide, `CONTRIBUTING.md` and root `README.md` also need changes.
 - For UI work, follow [Visual QA](docs/process/agent-workflow.md): check a local browser at desktop and mobile widths and put a short written report in the PR. Do not create, save, download, attach, or commit screenshots. For Mermaid work, syntax or CI alone is not visual QA: inspect actual GitHub rendering, legibility and arrow semantics.
 
+- **Global D1 schema delivery:** every new numbered migration from 0068 follows the [schema delivery gate](docs/process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). One accountable cross-stream Controller, early compatible schema apply separate from activation, no new numbered debt while predecessors are unapplied except an explicitly approved exact window. This does not authorize production operations.
+
 ## Ways of work with the owner
 
 - Address the owner informally in Russian («ты», never «вы»/«ваш»). Chat with the owner and Trello comments are Russian; GitHub PRs, review replies, commit messages and repository docs are English.

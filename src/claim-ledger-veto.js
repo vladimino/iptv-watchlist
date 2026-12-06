@@ -1,7 +1,7 @@
 // AIR-624 (ADR 0184 amendment, Accepted, option B). The additional veto for one proposition:
 // same_work(letterboxd_lid, tmdb_movie), stored in canonical order.
-// Not called by the claim planner and not bundled. A later activation has to wire this same reduction;
-// this file does not change live claim behaviour.
+// Not called by the claim planner. A later activation has to wire this same reduction; this file does not change live claim behaviour.
+// AIR-847: the typed Film resolver imports classifyClaimLedger for its opt-in pairVeto read, so this module is scoped into the Worker bundle with it; nothing routed calls the veto.
 // Ratings marks stay the positive proof. Absence of a row is not a refusal.
 // Any in-force owner assert, including a reconstructed or null-root one, disagrees with an in-force owner
 // proposition-level refutes: unresolved. Only an eligible owner assert (live, known root) outranks a
@@ -22,11 +22,11 @@ const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND su
 // is not used: the CLOSURE walk answers instead. It grows the in-force keys one settled row at a time, scans the proposition at each
 // step and is superlinear (cubic on a chain), but it is correct for any order, and a row that never settles (a cycle) makes the
 // reduction `identity_evidence_unresolved`. Costs, measured: docs/evidence/film-person/air-624-claim-ledger-veto-cost-2026-12-02.md.
-const REDUCTION=`WITH RECURSIVE
+const reductionOf=proposition=>`WITH RECURSIVE
 base AS (
  SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,origin
  FROM film_identity_evidence
- WHERE ${PROPOSITION}
+ WHERE ${proposition}
  AND NOT EXISTS (SELECT 1 FROM film_identity_evidence sup WHERE sup.supersedes_key=film_identity_evidence.evidence_key)
 ),
 ord AS (SELECT evidence_key,row_number() OVER (ORDER BY seq DESC) AS rn FROM base),
@@ -100,11 +100,11 @@ live AS (
  AND instr(settled.keys,'/'||base.evidence_key||'/')>0
 )
 `;
+const REDUCTION=reductionOf(PROPOSITION);
 
 // The verdict CASE and the eligible-proof EXISTS are each written ONCE and composed on the ONE shared REDUCTION: the veto, the S2 completion boolean and the S3 coherent decision are three projections of the same walk, never copies of it.
-const REASON_CASE=`CASE
- WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
- WHEN (SELECT keys FROM settled) IS NULL THEN 'identity_evidence_unresolved'
+// The two ways the withdrawal walk can fail to settle (a cycle, or a row that is neither in force nor withdrawn by an in-force row): written ONCE, used by the same_work verdict and by the lookup-answer family.
+const UNRESOLVED_WHENS=`WHEN (SELECT keys FROM settled) IS NULL THEN 'identity_evidence_unresolved'
  WHEN EXISTS (
   SELECT 1 FROM base, settled
   WHERE instr(settled.keys,'/'||base.evidence_key||'/')=0
@@ -112,7 +112,10 @@ const REASON_CASE=`CASE
    SELECT 1 FROM film_identity_evidence w
    WHERE w.scope_evidence_key=base.evidence_key AND instr(settled.keys,'/'||w.evidence_key||'/')>0
   )
- ) THEN 'identity_evidence_unresolved'
+ ) THEN 'identity_evidence_unresolved'`;
+const REASON_CASE=`CASE
+ WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
+ ${UNRESOLVED_WHENS}
  WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='asserts')
   AND EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes') THEN 'identity_evidence_unresolved'
  WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action' AND method='owner_statement' AND polarity='refutes')
@@ -244,4 +247,43 @@ export async function readClaimLedgerVeto(db,{lid,tmdb}){
  }
  if(!row||typeof row!=='object'||!Object.hasOwn(row,'reason')||(row.reason!==null&&typeof row.reason!=='string'))throw failed('film_person_unavailable');
  return verdictOf(row.reason);
+}
+
+// AIR-831 (ADR 0241 S3c): the lookup-answer family (the typed refusal, `relation='lookup_answer'`) reads its in-force answers through THIS SAME reduction (`reductionOf`, the same recursive walk, the same two
+// ways to fail to settle in `UNRESOLVED_WHENS`), over the proposition `(subject_kind, subject_value)` instead of the `same_work` pair. There is no second resolver and no second evaluator: a scoped withdrawal
+// withdraws an answer exactly as it withdraws a proof, an even chain restores it, a withdrawal with a lower `seq` than its target is handled by the closure walk, and a cycle does not settle. Only the projection differs: the
+// `same_work` verdict reads polarity and method; a refusal has no verdict (it is evidence, never a veto and never proof), so this projection returns the in-force answer rows and whether the walk settled, in ONE statement.
+const LOOKUP_PROPOSITION="relation='lookup_answer' AND subject_kind=? AND subject_value=?";
+const LOOKUP_REDUCTION=reductionOf(LOOKUP_PROPOSITION);
+const LOOKUP_SCHEMES=Object.freeze({tmdb_movie:'tmdb_movie',letterboxd_lid:'letterboxd_lid'});
+export function claimLedgerLookupSql(){
+ return LOOKUP_REDUCTION+`SELECT CASE
+ WHEN NOT EXISTS (SELECT 1 FROM base) THEN NULL
+ ${UNRESOLVED_WHENS}
+ ELSE NULL END AS reason,
+ (SELECT COUNT(*) FROM base) AS rows_total,
+ (SELECT COALESCE(json_group_array(json_object('evidence_key',e.evidence_key,'seq',e.seq,'polarity',e.polarity,'method',e.method,'route',e.route,'source_root',e.source_root,'source_scope',e.source_scope,'observed_at',e.observed_at,'answer_class',e.answer_class,'rule_version',e.rule_version,'supersedes_key',e.supersedes_key)),'[]') FROM live JOIN film_identity_evidence e ON e.evidence_key=live.evidence_key) AS live_json`;
+}
+// Read-only. -> {unresolved, total, observations:[{evidenceKey, seq, route, digest, scope, observedAt, answerClass, ruleVersion, supersedesKey}]} in `seq` order. `unresolved` is the walk's own failure to settle (a cycle). An answer that is
+// not a `restricts` / `refused` answer, or a malformed reply, is a damaged answer: `film_person_unavailable`, never a default.
+export async function readClaimLedgerLookup(db,{scheme,id}={}){
+ if(!db)throw failed('film_person_unavailable');
+ const kind=LOOKUP_SCHEMES[scheme];
+ if(!kind||typeof id!=='string'||!id)throw failed('film_person_unavailable');
+ const sql=claimLedgerLookupSql();
+ if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
+ let row;
+ try{row=await one(db,sql,[kind,id]);}
+ catch(error){throw failed('film_person_unavailable',error);}
+ if(!row||typeof row!=='object'||!Object.hasOwn(row,'reason')||(row.reason!==null&&row.reason!=='identity_evidence_unresolved')||typeof row.live_json!=='string')throw failed('film_person_unavailable');
+ const total=typeof row.rows_total==='bigint'?Number(row.rows_total):row.rows_total;
+ if(!Number.isInteger(total)||total<0)throw failed('film_person_unavailable');
+ let parsed;
+ try{parsed=JSON.parse(row.live_json);}catch(error){throw failed('film_person_unavailable',error);}
+ if(!Array.isArray(parsed))throw failed('film_person_unavailable');
+ const observations=parsed.map(item=>{
+  if(!item||item.polarity!=='restricts'||item.method!=='upstream_lookup'||item.answer_class!=='refused'||typeof item.evidence_key!=='string'||!Number.isInteger(item.seq)||typeof item.rule_version!=='string'||typeof item.source_root!=='string'||typeof item.observed_at!=='string'||typeof item.source_scope!=='string'||typeof item.route!=='string')throw failed('film_person_unavailable');
+  return Object.freeze({evidenceKey:item.evidence_key,seq:item.seq,route:item.route,digest:item.source_root,scope:item.source_scope,observedAt:item.observed_at,answerClass:item.answer_class,ruleVersion:item.rule_version,supersedesKey:item.supersedes_key??null});
+ }).sort((a,b)=>a.seq-b.seq);
+ return Object.freeze({unresolved:row.reason!==null,total,observations:Object.freeze(observations)});
 }
