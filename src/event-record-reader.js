@@ -17,12 +17,16 @@
 //    asked only for references that carry a verified `film_id`. No match, an unavailable Film or a failing resolver keeps the historical text
 //    as written (`title`); a differing resolved title is shown as `title` and the stored one stays in `snapshotTitle`. This module owns no
 //    resolver and no title authority, and an Event never depends on a Film being resolvable.
+//  - AUTHORITY (AIR-796, migration 0062): every read first proves the ONE Events authority marker is `d1` (src/event-authority.js). While it is `r2` (or the marker migration is
+//    absent) every exported reader refuses with `event_authority_legacy` and an unreadable or inconsistent marker is `event_authority_unavailable`, so archive rows are hidden
+//    from every reader until the switch and a D1 failure never becomes a legacy answer. `d1` is terminal, so one proof per request is permanent.
 //  - FAIL-CLOSED: an absent, partial or unreadable schema, a failing query or an inconsistent generation is `event_record_unavailable`
 //    (an explicit degraded error); there is no fallback to a legacy list in D1 mode.
 //  - "Events of a Film" is the DISTINCT (event_id, gen) set of the covering index event_ref_by_film joined to the parent; its order is a sort
 //    of that film's references (a temp B-tree over one film, never over the feed). That is a measurement gate, not a proven bound, and no per-Film
 //    projection is added speculatively (ADR 0240 decision 6).
 import {eventRecordSchemaVerdict,PROBE_SQL} from './event-record-store.js';
+import {requireD1Route} from './event-authority.js';
 
 export const PAGE_SIZE=20;
 export const CHILD_PAGE=250;
@@ -184,6 +188,7 @@ const limitOf=value=>{
 export async function readEventFeed(env,{cursor=null,type=null,limit=null,titles=null}={}){
  const after=decodeEventCursor(cursor),size=limitOf(limit);
  if(type!=null&&!TYPE.test(String(type)))throw fault('invalid_type');
+ await requireD1Route(env);
  const db=sessionOf(env);
  const where=[],binds=[];
  if(after!==null){where.push('sort_key > ?');binds.push(after);}
@@ -200,7 +205,9 @@ export async function readEventFeed(env,{cursor=null,type=null,limit=null,titles
 // Archive rows are not in it. A row with a lower seq than `after` is not returned, and a seq gap is not a defect.
 export async function readEventsAfter(env,{after,limit=null,titles=null}={}){
  if(!/^\d{1,15}$/.test(String(after??'')))throw fault('invalid_cursor');
- const size=limitOf(limit),db=sessionOf(env);
+ const size=limitOf(limit);
+ await requireD1Route(env);
+ const db=sessionOf(env);
  const [probe,head]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare(HEAD_SQL).bind()]);
  requireActive(probe);
  const top=headOf(head);
@@ -218,7 +225,9 @@ export const FILM_EVENTS_SQL=(after)=>"SELECT "+PARENT_COLUMNS.split(',').map(co
  +(after?" WHERE e.sort_key > ?":"")+" ORDER BY e.sort_key LIMIT ";
 export async function readFilmEvents(env,{filmId,cursor=null,limit=null,titles=null}={}){
  if(!FILM_ID.test(String(filmId??'')))throw fault('invalid_film');
- const after=decodeEventCursor(cursor),size=limitOf(limit),db=sessionOf(env);
+ const after=decodeEventCursor(cursor),size=limitOf(limit);
+ await requireD1Route(env);
+ const db=sessionOf(env);
  const binds=after===null?[String(filmId)]:[String(filmId),after];
  const [probe,head,parents]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare(HEAD_SQL).bind(),db.prepare(FILM_EVENTS_SQL(after!==null)+(size+1)).bind(...binds)]);
  requireActive(probe);
@@ -231,6 +240,7 @@ export async function readFilmEvents(env,{filmId,cursor=null,limit=null,titles=n
 // position (role, ord) a page returned as `refsMore`; `more` is the next position or null. Start with {role:'', ord:-1}.
 export async function readEventRefs(env,{id,role='',ord=-1,titles=null}={}){
  if(!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id??''))||(role!==''&&!ROLE.test(String(role)))||!Number.isInteger(ord)||ord<-1)throw fault('invalid_cursor');
+ await requireD1Route(env);
  const db=sessionOf(env);
  const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,child_count FROM event_record WHERE id=?").bind(String(id))]);
  requireActive(probe);
