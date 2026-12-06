@@ -15,7 +15,7 @@ References: [AIR-749 audit](air-749-d1-native-architecture-audit-2026-12-04.md) 
 3. Facts are keyed by `tmdb-<n>` or `lb-<lid>` (`factKeyFor`, `src/letterboxd-facts.js:17`) and reached through the `links.json` alias map. The canonical `film.id` appears nowhere in the Personal store (INV-4 not met).
 4. The one real atomic unit is a fact record plus its `ratings_view` alias rows (`casOwned`, `viewWrites`). Everything else is a sequence of separate commits that relies on replay.
 5. The production Film Page emits `watched:false` for a missing, NULL or unknown value (`src/worker.js:545`, `:566`); `tests/catalog-film.mjs:166` pins `[5,false]`. Three-valued handling exists only in the inert aggregate seam.
-6. The relational model of ADR 0246 is feasible offline: the twenty-five scenarios of section 8 pass (floor materialization, retention-based ever-listed evidence, rule-based conflict classification, guards across a mixed state, reversible merge and split included) and every per-Film read is an indexed search (section 8.2). This proves the relational mechanics around the retained comparator on a synthetic schema. It does not prove production sizes, D1 batch limits, concurrent connections or consumer behavior.
+6. The relational model of ADR 0246 is feasible offline: the twenty-six scenarios of section 8 pass (floor materialization, retention-based ever-listed evidence, rule-based conflict classification, guards across a mixed state, reversible merge and split included) and every per-Film read is an indexed search (section 8.2). This proves the relational mechanics around the retained comparator on a synthetic schema. It does not prove production sizes, D1 batch limits, concurrent connections or consumer behavior.
 
 ## 2. Storage units: actual owner, writer, readers, authority, target and exit
 
@@ -75,7 +75,7 @@ The generation is read or asserted by `src/canonical-letterboxd-claim.js:38`, `:
 
 ## 4. Watchlist sync to Personal causal chain
 
-Atomic with the publish: pointer CAS, snapshot header and members, change rows, effect rows and ledger rows, in one fenced batch (`src/watchlist-d1.js:354-451`). Drained afterwards in strict version-then-effect order: `scan_facts` (receipt `facts:<scanId>`), `retention` (`retention:<scanId>:<n>`, cursor in the effect row), `removal_enqueue` (`removal:<scanId>:<n>`, held until the slot Event reference exists), optional `membership`. `completeEffect` advances `effects_drained_version` in the same batch. The base three effects have no attempt cap, so a stuck effect blocks later scans by design (`src/letterboxd-sync-watchlist.js:107`). `scan_facts` writes Personal watchlist facts and links (`facts.applyWatchlistScan`) and is drained **before** admission (`src/letterboxd-sync-watchlist.js:120`) because the Diary identity check needs `own.factKey` (`src/letterboxd-diary-identity.js:463`); its retirement therefore depends on the ADR 0241 S5a handoff, not on Stage A. `retention` is **not** a Personal effect: it writes the Film-domain `film_retention` through the rated-admission producer (ADR 0086, 0173: state-start `observed_at`, scan watermark, durable cursor). `retentionPlanFromRow` (`src/canonical-rated-admission-producer.js:92`) returns stale or no-op for an observation older than the newest admitted scan, and `retainFilm` (`src/film-admission.js:301`) rechecks the watermark in its batch, so retention cannot carry history and refuses a historical observation by design. A step skipped as `writer_closed` still completes with a terminal receipt and writes nothing, and no backfill was found (UNVERIFIED). `pruneSnapshots` deletes old snapshot change, member and effect rows (`src/watchlist-d1.js`), so neither the change journal nor `film_retention` is durable ever-listed evidence. ADR 0246 decision 7.1 therefore proposes set-once Watchlist listing evidence by external id, written in the publish batch. Harness S23 to S25 exercise it: a historical observation older than a nonzero watermark is stale in retention but kept by evidence, a post-flip add, remove and prune with the retention writer closed, an unresolved id admitted later, and baseline parity.
+Atomic with the publish: pointer CAS, snapshot header and members, change rows, effect rows and ledger rows, in one fenced batch (`src/watchlist-d1.js:354-451`). Drained afterwards in strict version-then-effect order: `scan_facts` (receipt `facts:<scanId>`), `retention` (`retention:<scanId>:<n>`, cursor in the effect row), `removal_enqueue` (`removal:<scanId>:<n>`, held until the slot Event reference exists), optional `membership`. `completeEffect` advances `effects_drained_version` in the same batch. The base three effects have no attempt cap, so a stuck effect blocks later scans by design (`src/letterboxd-sync-watchlist.js:107`). `scan_facts` writes Personal watchlist facts and links (`facts.applyWatchlistScan`) and is drained **before** admission (`src/letterboxd-sync-watchlist.js:120`) because the Diary identity check needs `own.factKey` (`src/letterboxd-diary-identity.js:463`); its retirement therefore depends on the ADR 0241 S5a handoff, not on Stage A. `retention` is **not** a Personal effect: it writes the Film-domain `film_retention` through the rated-admission producer (ADR 0086, 0173: state-start `observed_at`, scan watermark, durable cursor). `retentionPlanFromRow` (`src/canonical-rated-admission-producer.js:92`) returns stale or no-op for an observation older than the newest admitted scan, and `retainFilm` (`src/film-admission.js:301`) rechecks the watermark in its batch, so retention cannot carry history and refuses a historical observation by design. A step skipped as `writer_closed` still completes with a terminal receipt and writes nothing, and no backfill was found (UNVERIFIED). `pruneSnapshots` deletes old snapshot change, member and effect rows (`src/watchlist-d1.js`), so neither the change journal nor `film_retention` is durable ever-listed evidence. `watchlist_admission_pending` is durable (never deleted; `publishSnapshot` inserts every added LID, `src/watchlist-d1.js`, settle, dismiss and supersede change state only) but is source work state (ADR 0241) with mutable first-seen fields, so it is a seed witness read once, not a runtime dependency and not a timestamp source. ADR 0246 decision 7.1 therefore proposes set-once Watchlist listing evidence by raw source key (first recorded witness, time may be unknown), captured by a set-based statement in the promotion batch and seeded, caught up and sealed before the Stage A flip. Harness S23 to S26 exercise the design.
 
 ## 5. Control state: persisted or derivable
 
@@ -113,7 +113,7 @@ Three different "consumed" definitions coexist in the client alone: rating-only 
 
 ### 8.1 Method and limits
 
-A single Node 22 script (`node:sqlite`, in-memory, no repository import, no network) builds a synthetic version of the ADR 0246 model, runs twenty-five scenarios and prints `EXPLAIN QUERY PLAN` for the read paths over 50 000 synthetic Films (100 000 fact rows, 50 000 floors, 50 000 viewings, 5 000 open source observations). The table names are illustrative and reserve nothing. The comparator (`compareObservations`, `diaryReadOrder`, `greater`, `applyObservation`) is a **port of `src/letterboxd-facts.js` semantics**, and the writer decides in JS against the effective state `greater(stored, floor)`, then commits **one batch** guarded by the row `rev`, the floor observation id, the stage marker generation, the sync epoch and the legacy generation. "Batch" is emulated with `BEGIN`/`COMMIT`/`ROLLBACK`: a statement that trips a `CHECK` guard rolls the whole batch back, the same pattern as `ratings_domain_cas`. **Limits:** SQLite is not D1 (no batch size, row, latency or billing limit is measured; the in-repo precedent for one batch is at most 950 statements in `src/owner-review-d1.js:230`); the data are synthetic; the plans prove index use, not a row bound or a latency; the comparator is a port, not the repository module, so parity with the real function is established by reading, not by an import; concurrency is emulated by a hook that commits another writer between a writer's read and its guarded batch on the same connection, not by separate connections; consumer behavior (outage isolation, UI predicates), the Diary same-day multi-row rules beyond key distinctness, the attempt budgets and any production cardinality are **not** exercised here and are listed as planned in ADR 0246. An earlier revision of this harness (13 scenarios) compared only against the stored row and had no floor; it is superseded by this one and its result is not used.
+A single Node 22 script (`node:sqlite`, in-memory, no repository import, no network) builds a synthetic version of the ADR 0246 model, runs twenty-six scenarios and prints `EXPLAIN QUERY PLAN` for the read paths over 50 000 synthetic Films (100 000 fact rows, 50 000 floors, 50 000 viewings, 5 000 open source observations). The table names are illustrative and reserve nothing. The comparator (`compareObservations`, `diaryReadOrder`, `greater`, `applyObservation`) is a **port of `src/letterboxd-facts.js` semantics**, and the writer decides in JS against the effective state `greater(stored, floor)`, then commits **one batch** guarded by the row `rev`, the floor observation id, the stage marker generation, the sync epoch and the legacy generation. "Batch" is emulated with `BEGIN`/`COMMIT`/`ROLLBACK`: a statement that trips a `CHECK` guard rolls the whole batch back, the same pattern as `ratings_domain_cas`. **Limits:** SQLite is not D1 (no batch size, row, latency or billing limit is measured; the in-repo precedent for one batch is at most 950 statements in `src/owner-review-d1.js:230`); the data are synthetic; the plans prove index use, not a row bound or a latency; the comparator is a port, not the repository module, so parity with the real function is established by reading, not by an import; concurrency is emulated by a hook that commits another writer between a writer's read and its guarded batch on the same connection, not by separate connections; consumer behavior (outage isolation, UI predicates), the Diary same-day multi-row rules beyond key distinctness, the attempt budgets and any production cardinality are **not** exercised here and are listed as planned in ADR 0246. An earlier revision of this harness (13 scenarios) compared only against the stored row and had no floor; it is superseded by this one and its result is not used.
 
 Command and result:
 
@@ -147,9 +147,10 @@ PASS S19 split after a post-merge write: a write of the surviving Film is kept, 
 PASS S20 reconciliation classification: a Diary reread is a duplicate; a later-read correction on the same watched date is an ordered valid observation (fact and history follow the comparator, coverage stays complete); an actual contradictory duplicate of one source record is held as conflict with no guessed winner
 PASS S21 coverage per Film: an open source observation for one of its external ids makes the read partial (not a first-watch candidate); a held stage is unavailable
 PASS S22 incomplete or inconsistent baseline manifest fails closed; accounting identity input = attributed + duplicate + pending/conflict + excluded
-PASS S23 a historical gap older than the retention watermark cannot be repaired through Film retention (stale under the newest admitted scan, nothing reset or faked) but is carried losslessly as set-once Watchlist evidence with its own observed time
-PASS S24 post-flip, retention writer CLOSED: a Film listed and removed, then the journal pruned, stays excluded (evidence is written in the publish batch, independent of retention); replay keeps the earliest observation; a never-listed Film is not excluded; a returning member is excluded as a member
-PASS S25 unresolved attribution: an id listed and removed before any Film exists leaves evidence by external id (no Film created, no Personal row); once that Film is admitted with the verified claim the predicate holds with no further write; the baseline parity checker reports zero gap
+PASS S23 a historical observation older than a nonzero retention watermark is stale in Film retention (nothing reset or faked) but is carried by listing evidence with the legacy fact's real observed time; the watermark is untouched
+PASS S24 after the seal, with the retention writer closed: a listed id is witnessed in the publish batch, removed, snapshots pruned, and still excluded; the same ordered list writes nothing; a stale publisher is refused whole and writes no evidence; a lost response is read back, never re-executed; a later re-add keeps the first witness
+PASS S25 seed completeness: a departed id known only to the pruned-away history and the admission ledger, an unresolved current member with no Film, an unknown timestamp and a superseded ledger entry are all witnessed; the naive two-set parity (legacy facts and current members joined through film_external_id) reports a false zero where the keyed parity reports the gap
+PASS S26 activation and cutover: absent or unsealed capability is "unavailable", never an empty set; capture starts at the pinned version; an old-code publication in between lags captured_through so the seal is refused until the catch-up closes it; the seal also refuses a parity gap; after the seal a publication captures set-based
 === query plans (50k Films, 100k facts, 50k floors, 50k viewings, 5k open source observations, synthetic) ===
 indexed   point read, both fact kinds, one Film
     SEARCH personal_fact USING PRIMARY KEY (film_id=?)
@@ -168,13 +169,11 @@ indexed   coverage: open source observations by the Film external ids
     LIST SUBQUERY 1
     SEARCH film_external_id USING PRIMARY KEY (film_id=?)
     USE TEMP B-TREE FOR GROUP BY
-indexed   ever-listed predicate for one Film (current member or listing evidence by its external ids)
+indexed   ever-listed predicate for one Film (listing evidence by its external ids)
     SCAN CONSTANT ROW
     SCALAR SUBQUERY 1
-    SEARCH watchlist_member_current USING PRIMARY KEY (film_id=?)
-    SCALAR SUBQUERY 2
     SEARCH x USING PRIMARY KEY (film_id=?)
-    SEARCH e USING PRIMARY KEY (ext_key=?)
+    SEARCH e USING PRIMARY KEY (src_key=?)
 indexed   consumed anti-join for a 200-Film candidate set (footer / Finds)
     CO-ROUTINE c
     SEARCH film USING PRIMARY KEY (id>?)
@@ -188,7 +187,7 @@ indexed   consumed anti-join for a 200-Film candidate set (footer / Finds)
 RESULT: all scenarios passed; no unbounded scan on per-Film reads
 ```
 
-How to read it. S01 to S03 show the coverage-aware three-valued read: no row is `unknown`, an explicit NULL rating is `none`, an explicit `false` with a rating keeps both, a complete empty read is a first-watch candidate and never `watched=false`. S04 to S07 show the retained ordering (replay, rank and time, A→B→A with previous value and `sourceRef`, the diary `ingestedAt` rules including a missing value and an equal observation id with a later read). S08 to S10 are the floor cases and the materialization invariant: floor-only evidence is reported by the parity checker and materialized through the one writer (decided against the stored fact only), an older archive observation loses, equal-time rank, a newer floor replaces the fact with history, and the carry of an absent film's floor is `unchanged` with nothing lost. S11 shows legacy `rolled_back` entries and repeated occurrences with an idempotent re-import. S12 to S14 show the guards: stale marker, sync epoch and legacy generation each refuse the whole batch; a competing writer is refused by the row guard and its retry decides again; a legacy-store writer carrying a slice fence passes while the slice is not open and is refused after its flip, per slice. S15 and S16 show the two retained atomic units (candidate disposition with its operation-history assertion; chunk settlement assertion over idempotent per-film batches, with lost response and replay). S17 to S21 show immutable history with ledgered holder changes, a lossless merge and split, a split after a post-merge write (kept, restored, or `needs_owner`), a rule-based reconciliation classifier (a Diary reread is a duplicate, a later-read correction on the same date is an ordered valid observation, one immutable source record with two values is a held conflict), and per-Film coverage. S22 shows the accounting identity and the fail-closed manifest. S23 to S25 show the ever-listed predicate from set-once Watchlist listing evidence and current membership: a historical observation older than a nonzero retention watermark is stale in retention (nothing reset or faked) but carried with its real time, a film listed and removed after the flip with the retention writer closed stays excluded after the change journal is pruned, replay keeps the earliest time, an unresolved id leaves evidence without minting a Film and is covered once the Film is admitted, and a member without evidence is a baseline gap. S20 also fixes the reconciliation classifier for one Diary observation with a read time and one without (in both arrival orders, ordered and never a conflict). The `SCAN c` in the last plan is the 200-row candidate sub-select, each candidate is a primary-key search; it is bounded by the candidate set, not by the table.
+How to read it. S01 to S03 show the coverage-aware three-valued read: no row is `unknown`, an explicit NULL rating is `none`, an explicit `false` with a rating keeps both, a complete empty read is a first-watch candidate and never `watched=false`. S04 to S07 show the retained ordering (replay, rank and time, A→B→A with previous value and `sourceRef`, the diary `ingestedAt` rules including a missing value and an equal observation id with a later read). S08 to S10 are the floor cases and the materialization invariant: floor-only evidence is reported by the parity checker and materialized through the one writer (decided against the stored fact only), an older archive observation loses, equal-time rank, a newer floor replaces the fact with history, and the carry of an absent film's floor is `unchanged` with nothing lost. S11 shows legacy `rolled_back` entries and repeated occurrences with an idempotent re-import. S12 to S14 show the guards: stale marker, sync epoch and legacy generation each refuse the whole batch; a competing writer is refused by the row guard and its retry decides again; a legacy-store writer carrying a slice fence passes while the slice is not open and is refused after its flip, per slice. S15 and S16 show the two retained atomic units (candidate disposition with its operation-history assertion; chunk settlement assertion over idempotent per-film batches, with lost response and replay). S17 to S21 show immutable history with ledgered holder changes, a lossless merge and split, a split after a post-merge write (kept, restored, or `needs_owner`), a rule-based reconciliation classifier (a Diary reread is a duplicate, a later-read correction on the same date is an ordered valid observation, one immutable source record with two values is a held conflict), and per-Film coverage. S22 shows the accounting identity and the fail-closed manifest. S23 to S26 show the listing-evidence design for Finds on stand-in tables (not the production publisher): a historical observation older than a nonzero retention watermark is stale in retention but carried with its real time; a post-seal add, remove and prune with the retention writer closed stays excluded, a stale publisher is refused whole, a lost response is read back and a later re-add keeps the first witness; the seed covers a departed id known only to the admission ledger (honest unknown time), an unresolved current member with no Film and a superseded ledger entry, where a naive parity joined through `film_external_id` reports a false zero and the keyed parity does not; activation pins the pointer version, an old-code publication in between makes the seal refuse until the catch-up, and an absent or unsealed capability is `unavailable` and never an empty set. S20 also fixes the reconciliation classifier for one Diary observation with a read time and one without (both arrival orders). The `SCAN c` in the last plan is the 200-row candidate sub-select, each candidate is a primary-key search; it is bounded by the candidate set, not by the table.
 
 Not demonstrated: the source-specific proof rules (they stay in the producers), conflict rows for equal-order different values beyond the classifier cases of S20, the scan-replacement writer itself (S10 models its carry step), real D1 limits, concurrent writers on separate connections, and every consumer-side behavior.
 
@@ -253,10 +252,14 @@ CREATE INDEX personal_source_observation_open ON personal_source_observation(ext
 CREATE TABLE film_retention(film_id TEXT PRIMARY KEY, watchlist INTEGER NOT NULL CHECK(watchlist IN (0,1)), observed_at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE film_retention_scan(id INTEGER PRIMARY KEY CHECK(id=1), observed_at INTEGER NOT NULL);
 INSERT INTO film_retention_scan VALUES(1,0);
-CREATE TABLE watchlist_member_current(film_id TEXT PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE watchlist_change(snapshot_id TEXT NOT NULL, film_id TEXT NOT NULL, change TEXT NOT NULL, PRIMARY KEY(snapshot_id, film_id, change)) WITHOUT ROWID;
-CREATE TABLE watchlist_listing_evidence(ext_key TEXT PRIMARY KEY, first_observed_at INTEGER NOT NULL, source_ref TEXT) WITHOUT ROWID; -- Watchlist domain (ADR 0186 amendment): set-once history evidence keyed by external id, never pruned, not a state
-CREATE TABLE legacy_watchlist_fact(film_id TEXT PRIMARY KEY, value INTEGER NOT NULL, observed_at INTEGER NOT NULL) WITHOUT ROWID; -- the legacy watchlist fact (input of the dry run only)
+CREATE TABLE watchlist_pointer(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, snapshot_id TEXT); INSERT INTO watchlist_pointer VALUES(1,0,NULL);
+CREATE TABLE watchlist_snap(snapshot_id TEXT PRIMARY KEY, version INTEGER NOT NULL UNIQUE, observed_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE watchlist_snap_member(snapshot_id TEXT NOT NULL, lid TEXT NOT NULL, PRIMARY KEY(snapshot_id, lid)) WITHOUT ROWID;   -- LID-keyed, as the real watchlist_member
+CREATE TABLE watchlist_ledger(lid TEXT PRIMARY KEY, state TEXT NOT NULL, first_seen_snapshot_id TEXT NOT NULL) WITHOUT ROWID;     -- the admission ledger: never deleted (source work state, read only by the seed)
+-- Watchlist-domain listing evidence (ADR 0186 amendment): one row per raw source key, first RECORDED witness (not a chronological minimum), witnessed_at may be unknown (NULL), never pruned, not a state.
+CREATE TABLE watchlist_listing_evidence(src_key TEXT PRIMARY KEY, witness TEXT NOT NULL, witnessed_at INTEGER, source_ref TEXT) WITHOUT ROWID;
+CREATE TABLE listing_evidence_marker(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('capture','sealed')), generation INTEGER NOT NULL, captured_through INTEGER NOT NULL); -- absent row = capability absent
+CREATE TABLE legacy_watchlist_fact(src_key TEXT PRIMARY KEY, value INTEGER NOT NULL, observed_at INTEGER NOT NULL) WITHOUT ROWID; -- the legacy watchlist fact keyed by its raw source key (input of the dry run only)
 
 CREATE TABLE personal_lineage(legacy_key TEXT PRIMARY KEY, film_id TEXT NOT NULL, manifest_id TEXT NOT NULL) WITHOUT ROWID;
 
@@ -701,11 +704,13 @@ check('S22 incomplete or inconsistent baseline manifest fails closed; accounting
   assert.throws(() => plan({ input: 10, attributed: 10, duplicate: 0, pending: 0, conflict: 0, excluded: 0, complete: false }), /manifest_incomplete/);
 });
 
-// ---- Ever-listed evidence for Finds. Film retention (ADR 0086/0173) is a CURRENT-STATE record behind a scan watermark and cannot carry history; the change journal is pruned; Personal keeps no copy.
-// The evidence is therefore Watchlist-domain history written in the publish batch, set-once and keyed by external id (so it needs no Film attribution), never pruned.
-const everListed = (film) => !!db.prepare('SELECT 1 FROM watchlist_member_current WHERE film_id=?').get(film)
-  || !!db.prepare("SELECT 1 FROM film_external_id x JOIN watchlist_listing_evidence e ON e.ext_key=x.ext_key WHERE x.film_id=?").get(film);
-const changeBased = (film) => !!db.prepare('SELECT 1 FROM watchlist_change WHERE film_id=?').get(film);
+// ---- Ever-listed evidence for Finds (ADR 0246 7.1). Film retention (ADR 0173) is a current-state record behind a scan watermark and cannot carry history; the change journal and snapshots are pruned;
+// the admission ledger is durable but is source WORK state. Evidence is a separate Watchlist-domain fact keyed by the raw source key, captured in the publish batch and seeded once from every durable witness.
+// These stand-ins model the DESIGN of the capture, seed, catch-up and seal; they are not the production publisher (its CAS, classifyPublish and fences are named, not exercised).
+const EVER_SQL = "SELECT EXISTS(SELECT 1 FROM film_external_id x JOIN watchlist_listing_evidence e ON e.src_key=x.ext_key WHERE x.film_id=:f) AS v";
+const marker = () => db.prepare('SELECT * FROM listing_evidence_marker WHERE id=1').get();
+const ptr = () => db.prepare('SELECT version v, snapshot_id s FROM watchlist_pointer WHERE id=1').get();
+const everListed = (film) => { const m = marker(); if (!m || m.mode !== 'sealed') throw new Error('evidence_unavailable'); return db.prepare(EVER_SQL).get({ f: film }).v === 1; }; // a missing or unsealed capability is never an empty set
 // ADR 0173 retention in miniature (state with a scan watermark): a transition older than the watermark is stale, an unchanged boolean is a no-op.
 function retain(film, watchlist, observedAt) {
   const wm = db.prepare('SELECT observed_at o FROM film_retention_scan WHERE id=1').get().o;
@@ -715,55 +720,100 @@ function retain(film, watchlist, observedAt) {
   if (cur && observedAt <= cur.observed_at) return 'stale';
   db.prepare('INSERT OR REPLACE INTO film_retention VALUES(?,?,?)').run(film, watchlist, observedAt); return 'written';
 }
-// The Watchlist publish batch: snapshot journal rows and the set-once evidence of every ADDED id in one transaction (replay-safe: INSERT OR IGNORE keeps the earliest observation).
-let retentionWriterOpen = true;
-function publish(scanId, observedAt, { added = [], removed = [] }) {
-  batch(() => {
-    for (const x of added) { db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence VALUES(?,?,?)").run('letterboxd:' + x.lid, observedAt, scanId);
-      if (x.film) { db.prepare("INSERT OR IGNORE INTO watchlist_member_current VALUES(?)").run(x.film); db.prepare("INSERT OR IGNORE INTO watchlist_change VALUES(?,?,'added')").run(scanId, x.film); } }
-    for (const x of removed) { if (x.film) { db.prepare("DELETE FROM watchlist_member_current WHERE film_id=?").run(x.film); db.prepare("INSERT OR IGNORE INTO watchlist_change VALUES(?,?,'removed')").run(scanId, x.film); } }
+// The Watchlist publish batch: pointer CAS on the expected version, snapshot and member rows, ledger insert for added ids and, when the capability is present and the writer is the new code, ONE set-based evidence
+// statement over the staged members plus captured_through, guarded by the capability generation. The same ordered list writes nothing (no_change), as today. A stale publisher (wrong expected version) is refused whole.
+function publish(sid, observedAt, lids, { expect = null, newWriter = true } = {}) {
+  const cur = ptr(), before = new Set(cur.s ? db.prepare('SELECT lid FROM watchlist_snap_member WHERE snapshot_id=?').all(cur.s).map((r) => r.lid) : []);
+  if (lids.length === before.size && lids.every((l) => before.has(l))) return 'no_change';
+  const m = marker(), v = cur.v + 1, expectV = expect ?? cur.v;
+  return batch(() => {
+    if (db.prepare('SELECT version v FROM watchlist_pointer WHERE id=1').get().v !== expectV) throw new Error('conflict: pointer version');
+    if (newWriter && m && db.prepare('SELECT generation g FROM listing_evidence_marker WHERE id=1').get().g !== m.generation) throw new Error('conflict: capability generation');
+    db.prepare('UPDATE watchlist_pointer SET version=?, snapshot_id=? WHERE id=1').run(v, sid);
+    db.prepare('INSERT INTO watchlist_snap VALUES(?,?,?)').run(sid, v, observedAt);
+    for (const l of lids) db.prepare('INSERT INTO watchlist_snap_member VALUES(?,?)').run(sid, l);
+    for (const l of lids) if (!before.has(l)) db.prepare("INSERT INTO watchlist_ledger VALUES(?,'pending',?) ON CONFLICT(lid) DO NOTHING").run(l, sid);
+    if (newWriter && m) {
+      db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence SELECT 'letterboxd:'||lid,'publication',?,? FROM watchlist_snap_member WHERE snapshot_id=?").run(observedAt, sid, sid);
+      db.prepare('UPDATE listing_evidence_marker SET captured_through=? WHERE id=1').run(v);
+    }
   });
-  if (retentionWriterOpen) for (const x of added) if (x.film) retain(x.film, 1, observedAt);
-  if (retentionWriterOpen) for (const x of removed) if (x.film) retain(x.film, 0, observedAt);
 }
-const pruneJournal = () => db.prepare('DELETE FROM watchlist_change').run();
-check('S23 a historical gap older than the retention watermark cannot be repaired through Film retention (stale under the newest admitted scan, nothing reset or faked) but is carried losslessly as set-once Watchlist evidence with its own observed time', () => {
+const prune = () => { db.prepare("DELETE FROM watchlist_snap_member WHERE snapshot_id<>(SELECT snapshot_id FROM watchlist_pointer WHERE id=1)").run(); db.prepare("DELETE FROM watchlist_snap WHERE snapshot_id<>(SELECT snapshot_id FROM watchlist_pointer WHERE id=1)").run(); };
+const activate = () => db.prepare("INSERT INTO listing_evidence_marker VALUES(1,'capture',1,?)").run(ptr().v);   // capture starts at the pinned pointer version
+// The one-time seed: set-based, create-only, first recorded witness wins, ordered so that witnesses with a real observed time come first; every statement is bounded by the pinned pointer version.
+function seed() {
+  const v0 = ptr().v;
+  return batch(() => {
+    db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence SELECT src_key,'legacy_fact',observed_at,'legacy' FROM legacy_watchlist_fact").run();
+    db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence SELECT 'letterboxd:'||m.lid,'retained_member',s.observed_at,s.snapshot_id FROM watchlist_snap_member m JOIN watchlist_snap s ON s.snapshot_id=m.snapshot_id WHERE s.version<=? ORDER BY s.version").run(v0);
+    db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence SELECT 'letterboxd:'||lid,'ledger',NULL,state FROM watchlist_ledger").run();   // observed time unknown: the ledger first_seen fields are mutable and are not a timestamp
+  });
+}
+const UNACCOUNTED = "SELECT count(*) c FROM (SELECT 'letterboxd:'||lid k FROM watchlist_ledger UNION SELECT 'letterboxd:'||lid FROM watchlist_snap_member UNION SELECT src_key FROM legacy_watchlist_fact) u WHERE k NOT IN (SELECT src_key FROM watchlist_listing_evidence)";
+const unaccounted = () => db.prepare(UNACCOUNTED).get().c;
+const seal = () => batch(() => {
+  const m = marker(), p = ptr();
+  if (!m || m.captured_through !== p.v) throw new Error('capture_lags: a publication bypassed capture');
+  if (unaccounted() > 0) throw new Error('parity_gap: a durable witness has no evidence');
+  db.prepare("UPDATE listing_evidence_marker SET mode='sealed', generation=generation+1 WHERE id=1").run();
+});
+const catchUp = () => batch(() => { const p = ptr(); db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence SELECT 'letterboxd:'||m.lid,'retained_member',s.observed_at,s.snapshot_id FROM watchlist_snap_member m JOIN watchlist_snap s ON s.snapshot_id=m.snapshot_id WHERE s.version>(SELECT captured_through FROM listing_evidence_marker WHERE id=1) ORDER BY s.version").run();
+  db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence SELECT 'letterboxd:'||lid,'ledger',NULL,state FROM watchlist_ledger").run(); db.prepare('UPDATE listing_evidence_marker SET captured_through=? WHERE id=1').run(p.v); });
+const witness = (k) => db.prepare('SELECT witness w, witnessed_at t FROM watchlist_listing_evidence WHERE src_key=?').get(k);
+check('S23 a historical observation older than a nonzero retention watermark is stale in Film retention (nothing reset or faked) but is carried by listing evidence with the legacy fact\'s real observed time; the watermark is untouched', () => {
   addFilm('film:w1', 'letterboxd:w1'); addFilm('film:w2', 'letterboxd:w2');
-  db.prepare("UPDATE film_retention_scan SET observed_at=? WHERE id=1").run(T + 1000);       // a nonzero watermark newer than the missing historical observation
+  db.prepare("UPDATE film_retention_scan SET observed_at=? WHERE id=1").run(T + 1000);
   assert.equal(retain('film:w1', 0, T - 100), 'stale'); assert.equal(db.prepare("SELECT count(*) c FROM film_retention WHERE film_id='film:w1'").get().c, 0);
-  assert.equal(everListed('film:w1'), false);
-  db.prepare("INSERT INTO legacy_watchlist_fact VALUES('film:w1',0,?)").run(T - 100);
-  const importGap = () => { const rows = db.prepare("SELECT x.ext_key k, l.observed_at o FROM legacy_watchlist_fact l JOIN film_external_id x ON x.film_id=l.film_id WHERE NOT EXISTS(SELECT 1 FROM watchlist_listing_evidence e WHERE e.ext_key=x.ext_key)").all();
-    for (const r of rows) db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence VALUES(?,?,'baseline')").run(r.k, r.o); return rows.length; };
-  assert.equal(importGap(), 1); assert.equal(importGap(), 0);                                // create-only and idempotent
-  assert.equal(everListed('film:w1'), true); assert.equal(everListed('film:w2'), false);
-  assert.equal(db.prepare("SELECT first_observed_at t FROM watchlist_listing_evidence WHERE ext_key='letterboxd:w1'").get().t, T - 100); // the real observed time, not a faked current one
-  assert.equal(db.prepare("SELECT observed_at o FROM film_retention_scan WHERE id=1").get().o, T + 1000);                              // the watermark was not touched
+  db.prepare("INSERT INTO legacy_watchlist_fact VALUES('letterboxd:w1',0,?)").run(T - 100);
+  activate(); assert.deepEqual(seed(), 'committed'); assert.equal(seed(), 'committed');                  // create-only and idempotent
+  assert.deepEqual({ ...witness('letterboxd:w1') }, { w: 'legacy_fact', t: T - 100 });
+  assert.equal(db.prepare("SELECT observed_at o FROM film_retention_scan WHERE id=1").get().o, T + 1000);
   db.prepare("UPDATE film_retention_scan SET observed_at=0 WHERE id=1").run();
+  assert.equal(seal(), 'committed'); assert.equal(everListed('film:w1'), true); assert.equal(everListed('film:w2'), false);
 });
-check('S24 post-flip, retention writer CLOSED: a Film listed and removed, then the journal pruned, stays excluded (evidence is written in the publish batch, independent of retention); replay keeps the earliest observation; a never-listed Film is not excluded; a returning member is excluded as a member', () => {
-  retentionWriterOpen = false;
-  for (const f of ['film:w3', 'film:w6']) addFilm(f, 'letterboxd:' + f.slice(5));
-  publish('snap1', T, { added: [{ lid: 'w3', film: 'film:w3' }] }); publish('snap2', T + 10, { removed: [{ lid: 'w3', film: 'film:w3' }] });
-  assert.equal(db.prepare("SELECT count(*) c FROM film_retention WHERE film_id='film:w3'").get().c, 0);   // retention skipped both transitions
-  pruneJournal(); assert.equal(changeBased('film:w3'), false); assert.equal(everListed('film:w3'), true); assert.equal(everListed('film:w6'), false);
-  publish('snap1', T + 99, { added: [{ lid: 'w3', film: 'film:w3' }] });                    // a replayed or later add keeps the earliest observation
-  assert.equal(db.prepare("SELECT first_observed_at t FROM watchlist_listing_evidence WHERE ext_key='letterboxd:w3'").get().t, T);
-  assert.equal(db.prepare("SELECT 1 FROM watchlist_member_current WHERE film_id='film:w3'").get() !== undefined, true);
-  retentionWriterOpen = true;
+check('S24 after the seal, with the retention writer closed: a listed id is witnessed in the publish batch, removed, snapshots pruned, and still excluded; the same ordered list writes nothing; a stale publisher is refused whole and writes no evidence; a lost response is read back, never re-executed; a later re-add keeps the first witness', () => {
+  addFilm('film:w3', 'letterboxd:w3'); addFilm('film:w6', 'letterboxd:w6');
+  assert.equal(publish('snap1', T, ['w3']), 'committed'); assert.equal(publish('snap1b', T, ['w3']), 'no_change');
+  assert.equal(publish('snap2', T + 10, []), 'committed'); prune();
+  assert.equal(db.prepare("SELECT count(*) c FROM film_retention WHERE film_id='film:w3'").get().c, 0);   // retention never ran
+  assert.equal(everListed('film:w3'), true); assert.equal(everListed('film:w6'), false);
+  const before = db.prepare('SELECT count(*) c FROM watchlist_listing_evidence').get().c;
+  assert.match(publish('stale', T + 20, ['w6'], { expect: ptr().v - 1 }), /^refused:conflict/);          // stale publisher: pointer CAS refuses the batch whole
+  assert.equal(db.prepare('SELECT count(*) c FROM watchlist_listing_evidence').get().c, before); assert.equal(everListed('film:w6'), false);
+  assert.equal(publish('snap3', T + 30, ['w6']), 'committed');                                            // the response is "lost": the batch committed
+  const readback = db.prepare("SELECT 1 FROM watchlist_snap WHERE snapshot_id='snap3'").get() !== undefined; assert.equal(readback, true);   // classifyPublish reads the snapshot back and answers applied; nothing re-runs
+  assert.equal(db.prepare('SELECT count(*) c FROM watchlist_listing_evidence').get().c, before + 1);
+  assert.equal(publish('snap4', T + 40, ['w6', 'w3']), 'committed'); assert.equal(witness('letterboxd:w3').t, T);   // a later re-add of w3 keeps the first witness
 });
-check('S25 unresolved attribution: an id listed and removed before any Film exists leaves evidence by external id (no Film created, no Personal row); once that Film is admitted with the verified claim the predicate holds with no further write; the baseline parity checker reports zero gap', () => {
-  const films = () => db.prepare('SELECT count(*) c FROM film').get().c, n0 = films();
-  publish('snap3', T + 20, { added: [{ lid: 'zzz' }] }); publish('snap4', T + 30, { removed: [{ lid: 'zzz' }] }); pruneJournal();
-  assert.equal(films(), n0);                                                                  // no Film minted, no speculative link
-  assert.equal(db.prepare("SELECT count(*) c FROM watchlist_listing_evidence WHERE ext_key='letterboxd:zzz'").get().c, 1);
-  addFilm('film:w7'); assert.equal(everListed('film:w7'), false);                           // admitted under another identity: not excluded
-  db.prepare("INSERT OR IGNORE INTO film_external_id VALUES('film:w7','letterboxd:zzz')").run(); assert.equal(everListed('film:w7'), true);
-  assert.equal(db.prepare("SELECT count(*) c FROM personal_fact WHERE film_id='film:w7'").get().c, 0);
-  db.prepare("INSERT INTO watchlist_member_current VALUES('film:w8')").run(); addFilm('film:w8', 'letterboxd:w8');
-  const parityGap = () => db.prepare("SELECT count(*) c FROM watchlist_member_current m JOIN film_external_id x ON x.film_id=m.film_id WHERE x.ext_key LIKE 'letterboxd:%' AND NOT EXISTS(SELECT 1 FROM watchlist_listing_evidence e WHERE e.ext_key=x.ext_key)").get().c;
-  assert.equal(parityGap(), 1);                                                               // a current member without evidence is a gap too (baseline imports it)
-  db.prepare("INSERT OR IGNORE INTO watchlist_listing_evidence VALUES('letterboxd:w8',?,'baseline')").run(T); assert.equal(parityGap(), 0);
+check('S25 seed completeness: a departed id known only to the pruned-away history and the admission ledger, an unresolved current member with no Film, an unknown timestamp and a superseded ledger entry are all witnessed; the naive two-set parity (legacy facts and current members joined through film_external_id) reports a false zero where the keyed parity reports the gap', () => {
+  db.exec("DELETE FROM watchlist_listing_evidence; DELETE FROM listing_evidence_marker; DELETE FROM watchlist_ledger; DELETE FROM watchlist_snap_member; DELETE FROM watchlist_snap; DELETE FROM legacy_watchlist_fact; UPDATE watchlist_pointer SET version=0, snapshot_id=NULL");
+  publish('h1', T, ['old1', 'cur1']); publish('h2', T + 10, ['cur1']);   // old1 was listed and removed; cur1 stays a member and has no Film
+  publish('h3', T + 20, ['cur1', 'back1']); db.prepare("UPDATE watchlist_ledger SET state='superseded', first_seen_snapshot_id='h9-pruned' WHERE lid='back1'").run(); prune();
+  db.prepare("INSERT INTO legacy_watchlist_fact VALUES('letterboxd:lf1',1,?)").run(T - 50);
+  const naive = () => db.prepare("SELECT (SELECT count(*) FROM legacy_watchlist_fact l JOIN film_external_id x ON x.ext_key=l.src_key WHERE x.ext_key NOT IN (SELECT src_key FROM watchlist_listing_evidence)) + (SELECT count(*) FROM watchlist_snap_member m JOIN film_external_id x ON x.ext_key='letterboxd:'||m.lid WHERE x.ext_key NOT IN (SELECT src_key FROM watchlist_listing_evidence)) c").get().c;
+  activate(); assert.equal(naive(), 0); assert.equal(unaccounted() >= 4, true);                          // no Film exists for any of them: the naive parity claims zero, the keyed one sees the gap
+  assert.equal(seed(), 'committed'); assert.equal(unaccounted(), 0); assert.equal(naive(), 0);
+  assert.deepEqual({ ...witness('letterboxd:old1') }, { w: 'ledger', t: null });                          // known only to the ledger: honest unknown time, no first_seen reuse
+  assert.deepEqual({ ...witness('letterboxd:cur1') }, { w: 'retained_member', t: T + 20 });               // a witness with a real time wins over the ledger
+  assert.equal(witness('letterboxd:back1').w, 'retained_member'); assert.equal(witness('letterboxd:lf1').t, T - 50);
+  const films = db.prepare('SELECT count(*) c FROM film').get().c; assert.equal(seal(), 'committed');
+  addFilm('film:o1'); assert.equal(everListed('film:o1'), false);
+  db.prepare("INSERT INTO film_external_id VALUES('film:o1','letterboxd:old1')").run(); assert.equal(everListed('film:o1'), true); // admitted later with the verified claim: covered with no write
+  assert.equal(db.prepare('SELECT count(*) c FROM film').get().c, films + 1);
+});
+check('S26 activation and cutover: absent or unsealed capability is "unavailable", never an empty set; capture starts at the pinned version; an old-code publication in between lags captured_through so the seal is refused until the catch-up closes it; the seal also refuses a parity gap; after the seal a publication captures set-based', () => {
+  db.exec("DELETE FROM watchlist_listing_evidence; DELETE FROM listing_evidence_marker; DELETE FROM watchlist_ledger; DELETE FROM watchlist_snap_member; DELETE FROM watchlist_snap; DELETE FROM legacy_watchlist_fact; UPDATE watchlist_pointer SET version=0, snapshot_id=NULL");
+  addFilm('film:a1', 'letterboxd:a1'); assert.throws(() => everListed('film:a1'), /evidence_unavailable/);   // capability absent
+  publish('p1', T, ['a1'], { newWriter: false });                                                         // before activation the legacy publisher runs, no evidence
+  activate(); assert.throws(() => everListed('film:a1'), /evidence_unavailable/);                          // capture mode is not readable yet
+  publish('p2', T + 10, ['a1', 'a2'], { newWriter: false });                                              // a stale old-code publisher after activation: no capture statement
+  assert.equal(marker().captured_through < ptr().v, true); seed(); assert.match(seal(), /^refused:capture_lags/);
+  db.prepare("INSERT INTO watchlist_ledger VALUES('gap1','resolved','pruned-snap')").run(); catchUp(); assert.equal(marker().captured_through, ptr().v);
+  assert.equal(unaccounted(), 0); assert.equal(seal(), 'committed'); assert.equal(marker().mode, 'sealed');
+  assert.equal(publish('p3', T + 20, ['a1', 'a2', 'a3']), 'committed'); assert.equal(witness('letterboxd:a3').w, 'publication'); // new code captures set-based, every staged member
+  addFilm('film:a3', 'letterboxd:a3'); assert.equal(everListed('film:a3'), true); assert.equal(everListed('film:a1'), true);
+  db.prepare("INSERT INTO watchlist_ledger VALUES('late1','pending','x')").run(); assert.equal(unaccounted(), 1);   // the parity checker is a standing check, not a one-off
 });
 
 // Query plans over a synthetic population: 50k Films x 2 kinds, 50k viewings, 5k open source observations, 50k floors.
@@ -789,7 +839,7 @@ const plans = [
   plan('viewings of one Film, newest first', "SELECT viewing_key,watched_date FROM personal_viewing WHERE film_id='film:s000100' ORDER BY watched_date DESC"),
   plan('history of one Film', "SELECT entry_kind,value FROM personal_fact_history WHERE film_id='film:s000100' ORDER BY event_id"),
   plan('coverage: open source observations by the Film external ids', "SELECT status,count(*) FROM personal_source_observation WHERE status IN ('pending','conflict') AND ext_key IN (SELECT ext_key FROM film_external_id WHERE film_id='film:s000100') GROUP BY status"),
-  plan('ever-listed predicate for one Film (current member or listing evidence by its external ids)', "SELECT (EXISTS(SELECT 1 FROM watchlist_member_current WHERE film_id='film:s000100') OR EXISTS(SELECT 1 FROM film_external_id x JOIN watchlist_listing_evidence e ON e.ext_key=x.ext_key WHERE x.film_id='film:s000100'))"),
+  plan('ever-listed predicate for one Film (listing evidence by its external ids)', "SELECT EXISTS(SELECT 1 FROM film_external_id x JOIN watchlist_listing_evidence e ON e.src_key=x.ext_key WHERE x.film_id='film:s000100')"),
   plan('consumed anti-join for a 200-Film candidate set (footer / Finds)', `SELECT c.id FROM (SELECT id FROM film WHERE id > 'film:s020000' ORDER BY id LIMIT 200) c WHERE NOT EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=c.id AND ((p.kind='watched' AND p.value=1) OR (p.kind='rating' AND p.value IS NOT NULL)))`),
 ];
 console.log('=== scenarios ===');
