@@ -46,6 +46,8 @@ function newWorld({upTo=chain.length,hook=null,marker='open'}={}){
  const file=path.join(root,'mi-'+(counter++)+'.sqlite'),calls=[];
  sqlite(file,chain.slice(0,upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
  if(marker==='open')sqlite(file,OPEN);
+ // AIR-808 S3.2b: once the search index tables exist a canonical Film write needs the owner domain on D1 (it indexes the owner display title); a schema without them has no owner authority row to open.
+ if(rows(file,"SELECT name FROM sqlite_master WHERE name IN ('owner_review_authority','film_search_term')").length===2)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(marker==='held')sqlite(file,OPEN+";UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
  const state={hook};
  const db=d1Standin(file,{onQuery:async text=>{calls.push(text);if(state.hook)await state.hook(text);}});
