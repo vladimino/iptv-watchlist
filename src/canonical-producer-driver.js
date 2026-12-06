@@ -75,7 +75,9 @@ const DIAG_KINDS=new Set(['film_facts',PERSON_MUTATION_OPERATION]);
 // ADR 0238 2.7 (slice 7): the per-execution FIRST-CAUSE recorder. The Workflow creates one per work execution (`epoch`, the deterministic `instance` id of the accepted instance form) and hands it down as
 // `params.cause`. The first failure of the execution is emitted with `first: true`; later failures (a stop, readback or replay that fails after it) are emitted with `first: false` and the ORIGINAL `firstMapped`
 // and `firstPhase`, never replacing it, at most MAX_CAUSE_LINES lines in all. A unit failure is only ever a first cause (`followup: false`). Without a recorder the line is exactly the one of slice 1.
-const DIAG_PHASES=new Set(['plan','slice','receipt','pass','unit','step','stop','complete']);
+const DIAG_PHASES=new Set(['plan','slice','receipt','pass','unit','step','stop','complete','entry','chain_read','snapshot','pin','receipt_page','complete_chain']);
+// A thrown object is logged once however many catches it propagates through.
+const LOGGED=new WeakSet();
 const INSTANCE_FORM=/^pw_[0-9a-f]{8}_[0-9]{1,9}$/;
 export const MAX_CAUSE_LINES=4;
 export function createCauseRecorder({epoch,instance}={}){
@@ -83,6 +85,7 @@ export function createCauseRecorder({epoch,instance}={}){
 }
 export function diagnoseFailure(error,{phase,kind,passNo,recorder,followup=true}={}){
  try{
+  if(error!==null&&typeof error==='object'){if(LOGGED.has(error))return;LOGGED.add(error);}
   const rec=recorder!==null&&typeof recorder==='object'&&'lines' in recorder&&'first' in recorder?recorder:null;
   let first=true;
   if(rec&&rec.first!==null){
@@ -194,12 +197,17 @@ async function applyOne(env,ctx,entry){
  const unit=ctx.byKey.get(keyOf(entry));
  if(!unit)return {type:'failed',error:{code:'film_person_invalid'}};
  let result;
+ // ADR 0238 2.7: the real one-unit appliers catch a writer error and report only `{id,code}` or `stoppedBy`. The PRIVATE `onError` seam hands the raw error of that catch to this call (kept in memory only, never
+ // stored or returned): it travels on the verdict as `cause` so the first-cause line can read the real name, D1 category and cause chain once the disposition is known. The appliers' result shape is unchanged.
+ let raw;
+ const onError=error=>{raw=error;};
  try{
-  if(ctx.origin==='dictionary')result=await ctx.appliers.dictionary(env,{plan:{event:ctx.event,snapshot:ctx.snapshot,at:ctx.at,units:[unit.unit]},cursor:0,limit:1,...ctx.applyOptions});
-  else if(entry.kind==='film_facts')result=await ctx.appliers.film(env,{plan:{event:ctx.event,units:[{id:unit.id,release:unit.release===true,input:unit.input}]},cursor:0,limit:1,...ctx.applyOptions});
-  else result=await ctx.appliers.person(env,{plan:{event:ctx.event,units:[{kind:unit.kind,id:unit.id,input:unit.input}]},cursor:0,limit:1,...ctx.applyOptions});
+  if(ctx.origin==='dictionary')result=await ctx.appliers.dictionary(env,{plan:{event:ctx.event,snapshot:ctx.snapshot,at:ctx.at,units:[unit.unit]},cursor:0,limit:1,onError,...ctx.applyOptions});
+  else if(entry.kind==='film_facts')result=await ctx.appliers.film(env,{plan:{event:ctx.event,units:[{id:unit.id,release:unit.release===true,input:unit.input}]},cursor:0,limit:1,onError,...ctx.applyOptions});
+  else result=await ctx.appliers.person(env,{plan:{event:ctx.event,units:[{kind:unit.kind,id:unit.id,input:unit.input}]},cursor:0,limit:1,onError,...ctx.applyOptions});
  }catch(error){return {type:'failed',error};}
- return interpretApply(result);
+ const verdict=interpretApply(result);
+ return raw!==undefined&&(verdict.type==='failed'||verdict.type==='stop')?{...verdict,cause:raw}:verdict;
 }
 // A unit's verdict for the slice: a planner-refused entry is a refusal at first observation (it is never applied); the first two codes of REPLAN_FIRST are applied once more at once, because the other writer may have moved.
 async function evaluate(env,ctx,entry){
@@ -356,7 +364,7 @@ async function runSlices(env,ctx){
  const stop=async code=>{
   let recorded=false;
   // A stop never retries a slice commit that just failed: nothing from that slice was acknowledged, the cursor stays and the units are revisited. (The callers that stop on a unit commit its durable prefix first.)
-  try{const answer=await commitStop(env,{run,stoppedBy:code,at:now()});recorded=answer.state==='committed';}catch{recorded=false;}
+  try{const answer=await commitStop(env,{run,stoppedBy:code,at:now()});recorded=answer.state==='committed';}catch(error){diagnoseFailure(error,{phase:'stop',passNo:run?.pass_no,recorder:params.cause});recorded=false;}
   return {...base(),state:'stopped',code,recorded};
  };
  try{
@@ -397,7 +405,8 @@ async function runSlices(env,ctx){
     const unitScope=typeof params.onTiming==='function'?{start:clock()}:null;
     try{
     const verdict=await evaluate(env,ctx,entry);
-    if(verdict.type==='stop'){await flush();return await stop(verdict.code);}
+    // ADR 0238 2.7: the terminal typed stop verdict (a held code the writer threw, a skipped writer, an unresolved or malformed answer) is logged BEFORE the flush and the stop, from the raw error the applier kept when there was one.
+    if(verdict.type==='stop'){diagnoseFailure(verdict.cause??{code:verdict.code},{phase:'unit',kind:entry.kind,passNo:run?.pass_no,recorder:params.cause});await flush();return await stop(verdict.code);}
     if(verdict.type==='done'){
      folded={...folded,...strikeStep(folded,{type:'unit_done',unit}).run};
      const settle=await obsolete(unit,entry,verdict.outcome);
@@ -407,7 +416,7 @@ async function runSlices(env,ctx){
     }
     const step=strikeStep(folded,{type:'unit_failed',unit:{...unit,digest:entry.unitDigest},error:verdict.error});
     // ADR 0238 2.7: the unit failure that ends the pass (a stop) or the step (a strike) is the first cause where it is still known: the raw error of a throw, or the classified code. Never for a unit that is only recorded.
-    if(step.action==='stop'||step.action==='strike')diagnoseFailure(verdict.error,{phase:'unit',kind:entry.kind,passNo:run?.pass_no,recorder:params.cause,followup:false});
+    if(step.action==='stop'||step.action==='strike')diagnoseFailure(verdict.cause??verdict.error,{phase:'unit',kind:entry.kind,passNo:run?.pass_no,recorder:params.cause,followup:step.action==='stop'});
     if(step.action==='stop'){await flush();return await stop(step.run.stopped_by);}
     if(step.action==='unit_done'){folded={...folded,...step.run};const settle=await obsolete(unit,entry,'kept');if(settle)await attach(settle);pending.counts.kept++;pending.last=unit;index++;inSlice++;continue;}
     if(step.action==='strike'){
@@ -458,7 +467,8 @@ async function runSlices(env,ctx){
    // The completion claim is a NEW operation: the absolute deadline (with its operation allowance and flush reserve) is asked once more, after the last receipt page and the gate above.
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded,beforeClaim:true};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
-   const answer=await timed(params,'complete',()=>commitPassComplete(env,{run,openAtCompletion:open,at:now()}));
+   // ADR 0238 2.7: with a chain gate the pass completion is the SAME batch as the chain completion; a throw here is the completion cause, classified where its phase is known.
+   const answer=await timed(params,'complete',()=>commitPassComplete(env,{run,openAtCompletion:open,at:now()})).catch(error=>{diagnoseFailure(error,{phase:'complete',passNo:run?.pass_no,recorder:params.cause});throw error;});
    if(answer.state==='skipped')throw fail('film_person_not_open');
    run=answer.run;
    durable();
@@ -468,7 +478,7 @@ async function runSlices(env,ctx){
  }catch(error){
   // A failure of a unit step (a prerequisite read, a malformed answer) keeps the durable prefix of the slice; a failed slice commit is never retried here (nothing from it was acknowledged).
   diagnoseFailure(error,{phase:commitFailed?'slice':'pass',kind:failureKind,passNo:run?.pass_no,recorder:params.cause});
-  if(!commitFailed)await flush().catch(()=>{});
+  if(!commitFailed)await flush().catch(secondary=>{diagnoseFailure(secondary,{phase:'slice',kind:failureKind,passNo:run?.pass_no,recorder:params.cause});});
   return await stop(codeOf(error));
  }
 }

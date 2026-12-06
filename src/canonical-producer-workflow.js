@@ -650,6 +650,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // ADR 0208 (AIR-594): ONE schema probe per invocation, metered like every other read, before any work. `active` makes every terminal batch of this instance append its
  // outcome row; a proven `absent` schema writes none (today's batches). An unreadable probe writes nothing at all and returns: the claimed lease lapses and the hourly
  // reconcile takes the chain over (the fenced recovery of any failed terminal batch). An inconsistent schema stops the chain on the record (fail_closed), without an outcome row.
+ // ADR 0238 2.7: ONE first-cause recorder per work execution, shared with the driver (`params.cause`). The first failure of the execution is the first cause; a later failure (stop, readback, completion) is a bounded follow-up that names the original.
+ const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
  let outcomes;
  try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
  let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active'};
@@ -735,8 +737,6 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // reserve. A scope that never ran has `n: 0` and `maxMs: null`, so "not observed" is never read as "fast". The gap is the longest time between acknowledged renewing writes INCLUDING the tail from the last one to
  // the end of this execution (a late epoch without a second acknowledged renewal is therefore seen). Unscoped: the rebase read and write and the end paths (stop, hand-off), which are reserved separately.
  const lease={boundaryRenewals:0,renewFailed:0,renewLatencyMaxMs:0};
- // ADR 0238 2.7: ONE first-cause recorder per work execution, shared with the driver (`params.cause`). The first failure of the execution is the first cause; a later failure (stop, readback, completion) is a bounded follow-up that names the original.
- const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
  const scopes=Object.fromEntries(Object.keys(LEASE_SCOPES).map(kind=>[kind,{n:0,failed:0,maxMs:0,over:0}]));
  const noteScope=(kind,ms,ok)=>{
   const entry=scopes[kind];
@@ -746,7 +746,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  };
  const scope=async(kind,fn)=>{
   const start=clock();let ok=false;
+  // ADR 0238 2.7: the real thrown failure of a named scope is classified HERE, where its phase is known; the outer catches then find it already logged (no duplicate, no `step` fallback).
   try{const out=await fn();ok=true;return out;}
+  catch(error){diagnoseFailure(error,{phase:kind,recorder:cause});throw error;}
   finally{noteScope(kind,Math.max(0,clock()-start),ok);}
  };
  const onTiming=(kind,ms,ok)=>noteScope(kind,ms,ok!==false);
@@ -820,6 +822,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    }
    // A named identity refusal stops the chain on the record (visible to the monitor) instead of leaving a lease to expire.
    // Any other refusal writes nothing (the lease lapses and the takeover applies): the honest result is `dormant`, not a stop.
+   // ADR 0238 2.7: a named terminal snapshot refusal is a first cause too (not the expected supersession above); recorded BEFORE the stop so a failing stop only follows it.
+   diagnoseFailure({code:snap.code},{phase:'snapshot',recorder:cause});
    const stopped=typeof snap.code==='string'&&snap.code.startsWith('producer_identity_')?await stopWithReadback(scoped,snap.code):{state:'dormant',code:snap.code};
    return stopped.state==='stopped'||stopped.state==='dormant'?{...stopped,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})}:stopped;
   }
