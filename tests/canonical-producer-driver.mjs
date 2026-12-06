@@ -1311,4 +1311,145 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
   assert.equal(out.state,'complete');
  }
 }
+// 16. ADR 0238 2.7 (slice 7): the FIRST CAUSE at the unit boundary. A unit failure that ends the pass or the step is logged once, where the raw error is still known; a unit that is merely recorded as a refusal is not a cause.
+{
+ const {createCauseRecorder,diagnoseFailure,MAX_CAUSE_LINES}=await import('../src/canonical-producer-driver.js');
+ const capture=async fn=>{const log=console.log;const lines=[];console.log=line=>lines.push(String(line));try{return {out:await fn(),lines};}finally{console.log=log;}};
+ const causes=lines=>lines.filter(line=>line.includes('canonical_producer_failure_cause')).map(line=>JSON.parse(line));
+ const INSTANCE='pw_0123abcd_3';
+ const ALLOWED=['event','phase','name','d1','kind','passNo','mapped','epoch','instance','first','firstMapped','firstPhase'];
+ // (a) a real THROW of the applier: one line, phase `unit`, the raw error's name and D1 category, the unit kind, pass, epoch and instance; nothing from the message, id or SQL.
+ {
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+  const boom=()=>{throw Object.assign(new TypeError('D1_ERROR: secret SELECT film:tmdb:100 Bearer abc'),{code:'producer_transport'});};
+  const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:boom}),films:films(2),sliceSize:5,cause:rec})));
+  assert.equal(out.state,'stopped');assert.equal(out.code,'producer_transport','the stopped_by mapping is unchanged');
+  const found=causes(lines);
+  assert.equal(found.length,1,'exactly one first-cause line: '+lines.join('|').slice(0,400));
+  assert.deepEqual({phase:found[0].phase,name:found[0].name,d1:found[0].d1,kind:found[0].kind,passNo:found[0].passNo,mapped:found[0].mapped,epoch:found[0].epoch,instance:found[0].instance,first:found[0].first},{phase:'unit',name:'TypeError',d1:'D1_ERROR',kind:'film_facts',passNo:1,mapped:'producer_transport',epoch:3,instance:INSTANCE,first:true});
+  assert.ok(Object.keys(found[0]).every(key=>ALLOWED.includes(key)),'allowlisted keys only');
+  const text=lines.join('');assert.ok(!/secret|film:tmdb|SELECT|Bearer/.test(text),'no message, id or SQL text');
+  assert.deepEqual(rec.first,{mapped:'producer_transport',phase:'unit'});
+ }
+ // (b) a CLASSIFIED failure code (no throw) that ends the step: a known class keeps its code, a code outside the classification is reported as the class marker `unclassified` (the stop itself keeps the existing transient mapping); each is one line.
+ for(const [code,expected] of [['film_person_held','film_person_held'],['film_person_unavailable','film_person_unavailable'],['totally_unknown_code','unclassified']]){
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+  const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:()=>FAIL(code)}),films:films(2),sliceSize:5,cause:rec})));
+  const found=causes(lines);
+  assert.equal(found.length,1,code);assert.equal(found[0].mapped,expected,code);assert.equal(found[0].phase,'unit');
+  assert.ok(!lines.join('').includes('totally_unknown_code'),'a raw code outside the classification is never copied');
+  assert.equal(out.state,'stopped',code);
+ }
+ // (c) a unit that is only RECORDED as a refusal (bounded, invalid) is not a first cause: no line, so a later real failure still is the first one.
+ for(const code of ['film_person_bounded','film_person_invalid']){
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+  const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:()=>FAIL(code)}),films:films(2),sliceSize:5,cause:rec})));
+  assert.equal(out.state,'complete',code);assert.equal(causes(lines).length,0,code+' is a recorded refusal, not a cause');assert.equal(rec.first,null);
+ }
+ // (d) the second apply of a replan-first unit does not duplicate the line (one throw, two attempts, one first cause).
+ {
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});let n=0;
+  const {lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:()=>{n++;throw Object.assign(new Error('x'),{code:'producer_transport'});}}),films:films(1),sliceSize:5,cause:rec})));
+  assert.equal(causes(lines).length,1,'attempts '+n);
+ }
+ // (d2) the REAL applier seam (ADR 0238 2.7, review of slice 7): the one-unit appliers catch a writer error and return only `{id,code}` or `stoppedBy`; the private `onError` seam hands the raw error to the driver, which logs it ONCE
+ // after the disposition is known. Stand-in appliers here follow the real appliers' catch exactly (call `onError`, return the unchanged result shape); the REAL Film and Person writers are covered with D1 fault injection in
+ // canonical-producer-first-cause.mjs.
+ {
+  const rawError=()=>Object.assign(new TypeError('D1_ERROR: secret SELECT film:tmdb:100 Bearer abc'),{code:'film_person_revision_conflict'});
+  const failing=(counter,code)=>async(env,{plan,onError})=>{counter.n++;try{throw rawError();}catch(error){onError?.(error);}return {skipped:false,cursor:1,done:true,counts:{failed:1},failures:[{id:plan.units[0].id,code}],stoppedBy:null};};
+  // true REPLAN_FIRST: two actual attempts of the same unit, one first cause (the raw error of the LAST attempt), the stopped_by mapping unchanged.
+  {
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});const counter={n:0};
+   const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:failing(counter,'film_person_revision_conflict')},films:films(1),sliceSize:5,cause:rec})));
+   assert.equal(counter.n,2,'the replan-first unit is attempted twice');
+   const found=causes(lines);
+   for(const line of found.slice(0,1))assert.deepEqual([line.phase,line.name,line.d1,line.kind,line.first],['unit','TypeError','D1_ERROR','film_facts',true]);
+   assert.ok(!/secret|film:tmdb|SELECT|Bearer/.test(lines.join('')));
+   assert.equal(out.state,'struck');assert.equal(out.code,'film_person_revision_conflict');
+   assert.equal(found.length,1,'exactly one diagnostic for the two attempts');
+   const stored=runRow(file);
+   assert.deepEqual([stored.strike_kind,stored.strike_id,stored.strike_class,stored.strike_count,stored.cursor_kind,stored.cursor_id],['film_facts','film:tmdb:100','film_person_revision_conflict',1,null,null],'the strike is recorded on the unit and the cursor did not move');
+   // a LATER distinct terminal failure of the SAME execution (same recorder) after the earlier strike is still diagnosed, as a follow-up naming the original
+   const held=async(env,{onError})=>{try{throw Object.assign(new RangeError('D1_ERROR: later'),{code:'film_person_held'});}catch(error){onError?.(error);}return {skipped:false,cursor:0,done:false,counts:{},failures:[],stoppedBy:'film_person_held'};};
+   const second=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:held},films:films(1),sliceSize:5,cause:rec})));
+   assert.equal(second.out.state,'stopped');
+   const later=causes(second.lines);
+   assert.equal(later.length,1);assert.deepEqual([later[0].first,later[0].phase,later[0].name,later[0].firstPhase],[false,'unit','RangeError','unit']);
+   assert.ok(rec.lines<=MAX_CAUSE_LINES);
+  }
+  // the SECONDARY recovery-flush failure: unit 0 is done (a pending slice), unit 1's durable-result lookup throws (first cause, phase `pass`), and the recovery flush of the pending slice then fails too; the swallowed
+  // flush error is a bounded follow-up (`slice`) naming the original, never the first cause. The stop mapping is unchanged.
+  {
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+   const env=envOf(file);const inner=env.DB;let lookupFailed=false,flushFailed=0;
+   env.DB=new Proxy(inner,{get(d,p){
+    if(p==='prepare')return sql=>{
+     if(!lookupFailed&&/FROM canonical_producer_unit_result WHERE origin=\? AND run_key=\? AND kind=\? AND unit_id=\?/.test(sql)){lookupFailed=true;throw new TypeError('D1_ERROR: lookup secret');}
+     if(lookupFailed&&flushFailed<1&&/UPDATE canonical_producer_run SET/.test(sql)){flushFailed++;throw new TypeError('D1_ERROR: flush secret');}
+     return d.prepare(sql);
+    };
+    const v=d[p];return typeof v==='function'?v.bind(d):v;
+   }});
+   const {out,lines}=await capture(()=>runEpgProducerPass(env,params({film:scripted({[ID(1)]:()=>FAIL('film_person_invalid')}),films:films(3),sliceSize:5,cause:rec})));
+   const found=causes(lines);
+   assert.ok(lookupFailed&&flushFailed===1,'both faults fired: '+[lookupFailed,flushFailed]);
+   assert.equal(out.state,'stopped');
+   assert.deepEqual([found[0].first,found[0].phase,found[0].name,found[0].d1],[true,'pass','TypeError','D1_ERROR'],JSON.stringify(found));
+   const follow=found.find(line=>line.first===false&&line.phase==='slice');
+   assert.ok(follow,'the swallowed recovery-flush error is a follow-up: '+JSON.stringify(found));
+   assert.deepEqual([follow.firstPhase],['pass']);
+   assert.ok(!lines.join('').includes('secret'));
+  }
+  // a typed `stoppedBy` (a held code the writer threw) keeps the raw name and D1 category and is logged BEFORE the stop; the stop code is unchanged.
+  {
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+   const held=async(env,{onError})=>{try{throw Object.assign(new TypeError('D1_ERROR: x'),{code:'film_person_held'});}catch(error){onError?.(error);}return {skipped:false,cursor:0,done:false,counts:{},failures:[],stoppedBy:'film_person_held'};};
+   const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:held},films:films(1),sliceSize:5,cause:rec})));
+   const found=causes(lines);
+   assert.equal(out.state,'stopped');assert.equal(out.code,'film_person_held');
+   assert.equal(found.length,1);assert.deepEqual([found[0].phase,found[0].name,found[0].d1,found[0].mapped,found[0].first],['unit','TypeError','D1_ERROR','film_person_held',true]);
+  }
+  // a typed stop without any raw error (skipped writer, unresolved or malformed answer) is still a first cause, from the classified code.
+  for(const [label,result,code] of [['skipped',{skipped:true},'film_person_not_open'],['unresolved',{skipped:false,cursor:1,done:true,counts:{unknown:1},failures:[],stoppedBy:null},'receipt_state_conflict'],['malformed',{nonsense:true},null]]){
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+   const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:async()=>result},films:films(1),sliceSize:5,cause:rec})));
+   const found=causes(lines);
+   assert.equal(out.state,'stopped',label);if(code)assert.equal(out.code,code,label);
+   assert.equal(found.length,1,label+': '+lines.join('|').slice(0,300));assert.equal(found[0].phase,'unit',label);assert.equal(found[0].first,true,label);
+  }
+ }
+ // (e) the recorder: the first failure is the first cause, a later failure is a bounded follow-up that NAMES the original, a unit failure is never a follow-up, and the lines are capped.
+ {
+  const rec=createCauseRecorder({epoch:7,instance:INSTANCE});
+  const {lines}=await capture(async()=>{
+   diagnoseFailure(Object.assign(new Error('a'),{code:'producer_transport'}),{phase:'step',recorder:rec});
+   diagnoseFailure({code:'film_person_held'},{phase:'unit',kind:'film_facts',recorder:rec,followup:false});
+   for(let i=0;i<10;i++)diagnoseFailure({code:'producer_cas_lost'},{phase:'stop',recorder:rec});
+  });
+  const found=causes(lines);
+  assert.equal(found.length,MAX_CAUSE_LINES,'capped');
+  assert.deepEqual([found[0].first,found[0].mapped,found[0].phase],[true,'producer_transport','step']);
+  for(const follow of found.slice(1))assert.deepEqual([follow.first,follow.firstMapped,follow.firstPhase],[false,'producer_transport','step'],'the original cause is named, never replaced');
+  assert.equal(rec.first.mapped,'producer_transport');
+  // every actual EPG unit kind is allowlisted, an arbitrary kind is never copied
+  for(const kind of ['film_facts','person_mutation','person_state','film_credits']){
+   const {lines:kl}=await capture(async()=>diagnoseFailure({code:'film_person_held'},{phase:'unit',kind,recorder:createCauseRecorder({epoch:1,instance:INSTANCE})}));
+   assert.equal(causes(kl)[0].kind,kind,kind);
+  }
+  {const {lines:kl}=await capture(async()=>diagnoseFailure({code:'film_person_held'},{phase:'unit',kind:'film:tmdb:100; DROP',recorder:createCauseRecorder({epoch:1,instance:INSTANCE})}));assert.ok(!('kind' in causes(kl)[0]));assert.ok(!kl.join('').includes('DROP'));}
+  // deduplication belongs to the recorder: the SAME error object logs once per execution, and an independent execution (a new recorder) still logs its own first cause; a suppressed object is never marked
+  {
+   const shared=new Error('x');const a=createCauseRecorder({epoch:1,instance:INSTANCE}),b=createCauseRecorder({epoch:2,instance:INSTANCE});
+   const {lines:dl}=await capture(async()=>{diagnoseFailure(shared,{phase:'step',recorder:a});diagnoseFailure(shared,{phase:'stop',recorder:a});diagnoseFailure(shared,{phase:'step',recorder:b});});
+   const found=causes(dl);
+   assert.deepEqual(found.map(line=>[line.epoch,line.first]),[[1,true],[2,true]],'once per execution, never suppressing another execution');
+  }
+  // an invalid instance or epoch never reaches the line
+  const bad=createCauseRecorder({epoch:-1,instance:'pw_x; DROP TABLE'});
+  const {lines:badLines}=await capture(async()=>diagnoseFailure(new Error('x'),{phase:'step',recorder:bad}));
+  const [one]=causes(badLines);assert.ok(!('epoch' in one)&&!('instance' in one)&&one.first===true);
+ }
+}
+
 console.log('canonical-producer-driver: ok');
