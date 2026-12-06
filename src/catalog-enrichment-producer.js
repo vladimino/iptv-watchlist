@@ -193,8 +193,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    const row=byKey.get([part,source,0].join('|'));
    if(isApplicable&&!row)need.push({filmId,part,source,slot:0,status:'due',planEpoch:0,refreshEpoch:0,anchor:source==='letterboxd'?context.anchors.letterboxd.value:context.anchors.tmdb.value,dueSince:now,cohort});
    else if(!isApplicable&&row&&row.status!=='not_applicable')await putRow(env,ctx,{...row,status:'not_applicable',reason:'source_not_applicable'},{expectEpoch:row.refreshEpoch});
-   // a source that is applicable NOW but was recorded `not_applicable` under older anchors is reopened (due, one more refresh epoch); a genuinely inapplicable source stays a typed outcome
-   else if(isApplicable&&row&&row.status==='not_applicable'){
+   // a source that is applicable NOW but was recorded `not_applicable` (source level) under older anchors is reopened (due, one more refresh epoch); a genuinely inapplicable source stays a typed outcome
+   else if(isApplicable&&row&&row.status==='not_applicable'&&row.reason==='source_not_applicable'){ // only the SOURCE-level outcome written above; a part-level typed outcome (no typed title coverage) is a verdict, not missing work
     const reopened={...row,status:'due',reason:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1,dueSince:now};
     await putRow(env,ctx,reopened,{expectEpoch:row.refreshEpoch});byKey.set(key(reopened),reopened);
    }
