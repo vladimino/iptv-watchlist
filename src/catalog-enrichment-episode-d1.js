@@ -8,47 +8,61 @@ import {database,many,one} from './film-person-authority.js';
 import {publishEvent} from './event-record-store.js';
 import {readEventAuthority,eventRoute} from './event-authority.js';
 
-// The receipt vocabulary stays private to the receipt module (a guard test pins that), so the provenance read proves its own columns instead of importing the capability probe.
-async function receiptsAttributable(handle){
- try{const r=await one(handle,"SELECT (SELECT COUNT(*) FROM pragma_table_info('canonical_write_receipt') WHERE name='measure_gen') AS g",[]);return Number(r?.g)>0;}catch{return false;}
-}
 export const EPISODE_EVENT_TYPE='catalog_enrichment';
 export const EPISODE_DELIVERY_MAX=8;
 export const EPISODE_RETRY_MS=3600000;
 const PROJECTION='catalog_enrichment';
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const whole=value=>Number.isInteger(value)&&value>=0?value:null;
-const PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
+const PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='covered') AS covered,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
 
 // -> 'active' (the schema of 0068 is complete), 'absent' (none of it), 'invalid' (a part is missing: fail closed, write nothing). The probe pins the objects, not a version number.
 export async function episodeSchema(handle){
  try{
   const row=await one(handle,PROBE,[]);
-  const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.episode)>0];
+  const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.covered)>0,Number(row?.episode)>0];
   if(parts.every(Boolean))return 'active';
   return parts.some(Boolean)?'invalid':'absent';
  }catch{return 'invalid';}
+}
+// True when a generationless tick must be omitted: the episode schema is partial or unreadable, or an open row exists (admission mode). Absence of the whole schema is the legacy period.
+export async function admissionOpen(env){
+ try{
+  const handle=database(env);
+  const schema=await episodeSchema(handle);
+  if(schema==='absent')return false;
+  if(schema!=='active')return true;
+  return !!(await openRow(handle));
+ }catch{return true;}
 }
 const openRow=handle=>one(handle,'SELECT lower_gen,first_warning_gen,first_error_gen FROM catalog_enrichment_episode WHERE closed_through IS NULL',[]);
 const runRow=handle=>one(handle,'SELECT attempt_gen,lease_id,lease_until FROM projection_run WHERE projection=?',[PROJECTION]);
 const leaseLive=(run,now)=>!!run?.lease_id&&!!run?.lease_until&&run.lease_until>now;
 const stopOf=json=>{try{const c=JSON.parse(json);return c&&typeof c==='object'?c:null;}catch{return null;}};
 
-// ---- reporting: terminal tick + first-positive pointer, one best-effort batch ----
-// `counts` are the run's counters. A positive `failedStatements` is the first SQL warning, a positive `errors` the first error of the open episode that covers this generation.
+// ---- reporting: terminal tick + coverage + first-positive pointer, one best-effort batch ----
+// `covered` is fixed here, once, from the episode interval of this tick's own generation. A pointer is set only from a PERSISTED terminal tick (the predicate reads the row this very batch just updated), so a tick whose start insert
+// failed and whose update matched nothing sets nothing. A positive count on a partial tick (stop `error`) is a stored positive too.
 export async function reportTick(env,{tickId,attemptGen,state,finishedAt,counts,stop,budget}){
+ if(typeof tickId!=='string'||!tickId)return false;
  const handle=database(env);
  const body=JSON.stringify({...counts,stop,budget});
- const statements=[handle.prepare('UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?').bind(state,finishedAt,body,tickId)];
- if(Number.isInteger(attemptGen)&&attemptGen>=1&&await episodeSchema(handle)==='active'){
-  if(whole(counts?.failedStatements)>0)statements.push(handle.prepare('UPDATE catalog_enrichment_episode SET first_warning_gen=COALESCE(first_warning_gen,?) WHERE closed_through IS NULL AND lower_gen<=?').bind(attemptGen,attemptGen));
-  if(whole(counts?.errors)>0&&stop!=='error')statements.push(handle.prepare('UPDATE catalog_enrichment_episode SET first_error_gen=COALESCE(first_error_gen,?) WHERE closed_through IS NULL AND lower_gen<=?').bind(attemptGen,attemptGen));
+ const gen=Number.isInteger(attemptGen)&&attemptGen>=1?attemptGen:null;
+ const schema=gen?await episodeSchema(handle):'absent';
+ const statements=[schema==='active'
+  ?handle.prepare('UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=?,covered=CASE WHEN EXISTS (SELECT 1 FROM catalog_enrichment_episode e WHERE e.lower_gen<=? AND (e.closed_through IS NULL OR ?<=e.closed_through)) THEN 1 END WHERE tick_id=?').bind(state,finishedAt,body,gen,gen,tickId)
+  :handle.prepare('UPDATE catalog_enrichment_tick SET state=?,finished_at=?,counts_json=? WHERE tick_id=?').bind(state,finishedAt,body,tickId)];
+ if(schema==='active'){
+  const persisted="EXISTS (SELECT 1 FROM catalog_enrichment_tick WHERE tick_id=? AND attempt_gen=? AND state IN ('finished','stopped') AND finished_at IS NOT NULL)";
+  if(whole(counts?.failedStatements)>0)statements.push(handle.prepare(`UPDATE catalog_enrichment_episode SET first_warning_gen=COALESCE(first_warning_gen,?) WHERE closed_through IS NULL AND lower_gen<=? AND ${persisted}`).bind(gen,gen,tickId,gen));
+  if(whole(counts?.errors)>0)statements.push(handle.prepare(`UPDATE catalog_enrichment_episode SET first_error_gen=COALESCE(first_error_gen,?) WHERE closed_through IS NULL AND lower_gen<=? AND ${persisted}`).bind(gen,gen,tickId,gen));
  }
  try{await handle.batch(statements);return true;}catch{return false;}
 }
 
 // ---- the frozen result of an interval, from its ticks ----
 const SUM_KEYS=[['units','units'],['film_steps','steps'],['errors','errors'],['failed_statements','failedStatements']];
+const SOURCE_KEYS=['requests','transport','failed','cooldownSkips'];
 export function freeze(ticks,lower,upper){
  const byGen=new Map(ticks.map(t=>[t.attempt_gen,t]));
  let complete=true;
@@ -56,6 +70,7 @@ export function freeze(ticks,lower,upper){
  for(let gen=lower;gen<=upper;gen++){
   const t=byGen.get(gen);
   const counts=t&&['finished','stopped'].includes(t.state)?stopOf(t.counts_json):null;
+  // a missing observation, a tick that stopped with `error` or one without a stop is NOT a complete tick: the totals stay unknown
   if(!counts||counts.stop==='error'||counts.stop===undefined){complete=false;parsed.push(null);continue;}
   parsed.push(counts);
  }
@@ -65,10 +80,16 @@ export function freeze(ticks,lower,upper){
    const values=parsed.map(c=>whole(c[key]));
    result[column]=values.every(v=>v!==null)?values.reduce((a,b)=>a+b,0):null;
   }
+  // the producer's own per-source shape: {requests, transport, failed, cooldownSkips} per source, summed field by field; any malformed entry leaves the whole map unknown
   const merged={};let known=true;
   for(const c of parsed){
    if(!c.bySource||typeof c.bySource!=='object'||Array.isArray(c.bySource)){known=false;break;}
-   for(const [name,n] of Object.entries(c.bySource)){const v=whole(n);if(v===null){known=false;break;}merged[name]=(merged[name]||0)+v;}
+   for(const [name,entry] of Object.entries(c.bySource)){
+    if(!entry||typeof entry!=='object'||Array.isArray(entry)){known=false;break;}
+    const into=merged[name]||={requests:0,transport:0,failed:0,cooldownSkips:0};
+    for(const key of SOURCE_KEYS){const v=whole(entry[key]);if(v===null){known=false;break;}into[key]+=v;}
+    if(!known)break;
+   }
    if(!known)break;
   }
   result.by_source_json=known?JSON.stringify(merged):null;
@@ -84,8 +105,12 @@ export function freeze(ticks,lower,upper){
 }
 
 // ---- seal: one guarded batch ----
-// -> {sealed:true,lowerGen,closedThrough} | {sealed:false,reason}. Reasons: absent | no_open | not_ready (generation before the interval) | lease_live | empty | moved (a guard failed or the readback differs) | unavailable.
-export async function sealEpisode(env,{now,reason='quiescence',stopping=false}={}){
+// Closes the open episode at the generation read from the DB NOW, which the caller obtains at its idle recheck or at a confirmed stopped control. Guards inside the batch: `attempt_gen` is still that generation, no lease is live,
+// and (with `requireStopped`) the control is not active. A taken generation with no persisted observation is UNKNOWN, not empty: the episode still closes, with unknown totals. Provenance stays NULL: the one measured C1 freeze is
+// delivered together with AIR-769, and a receipt count is not measured provenance.
+// -> {sealed:true,lowerGen,closedThrough} | {sealed:false,reason}. Reasons: absent | no_open | not_ready (no generation taken inside the interval) | lease_live | moved (a guard failed or the readback differs) | unavailable.
+const STOPPED_GUARD="NOT EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active')";
+export async function sealEpisode(env,{now,reason='quiescence',stopping=false,requireStopped=false}={}){
  if(typeof now!=='string'||!ISO.test(now))return {sealed:false,reason:'unavailable'};
  const handle=database(env);
  let schema;
@@ -100,16 +125,11 @@ export async function sealEpisode(env,{now,reason='quiescence',stopping=false}={
   if(!Number.isInteger(gen)||gen<open.lower_gen)return {sealed:false,reason:'not_ready'};
   if(leaseLive(run,now))return {sealed:false,reason:'lease_live'};
   const ticks=await many(handle,'SELECT attempt_gen,state,counts_json FROM catalog_enrichment_tick WHERE attempt_gen BETWEEN ? AND ?',[open.lower_gen,gen]);
-  if(!ticks.length)return {sealed:false,reason:'empty'};
   const frozen=freeze(ticks,open.lower_gen,gen);
-  let provenance=null;
-  if(await receiptsAttributable(handle)){
-   try{const r=await one(handle,'SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE measure_gen BETWEEN ? AND ?',[open.lower_gen,gen]);if(whole(Number(r?.n))!==null)provenance=JSON.stringify({appliedReceipts:Number(r.n)});}catch{provenance=null;}
-  }
-  const guard="EXISTS (SELECT 1 FROM projection_run WHERE projection=? AND attempt_gen=? AND (lease_id IS NULL OR lease_until IS NULL OR lease_until<=?))";
+  const guard="EXISTS (SELECT 1 FROM projection_run WHERE projection=? AND attempt_gen=? AND (lease_id IS NULL OR lease_until IS NULL OR lease_until<=?))"+(requireStopped?" AND "+STOPPED_GUARD:"");
   const guardBinds=[PROJECTION,gen,now];
-  const statements=[handle.prepare(`UPDATE catalog_enrichment_episode SET closed_through=?,closed_at=?,close_reason=?,units=?,film_steps=?,errors=?,failed_statements=?,by_source_json=?,provenance_json=?,first_warning_gen=COALESCE(first_warning_gen,?),first_error_gen=COALESCE(first_error_gen,?) WHERE lower_gen=? AND closed_through IS NULL AND ${guard}`)
-   .bind(gen,now,reason,frozen.units,frozen.film_steps,frozen.errors,frozen.failed_statements,frozen.by_source_json,provenance,frozen.first_warning??null,frozen.first_error??null,open.lower_gen,...guardBinds)];
+  const statements=[handle.prepare(`UPDATE catalog_enrichment_episode SET closed_through=?,closed_at=?,close_reason=?,units=?,film_steps=?,errors=?,failed_statements=?,by_source_json=?,provenance_json=NULL,first_warning_gen=COALESCE(first_warning_gen,?),first_error_gen=COALESCE(first_error_gen,?) WHERE lower_gen=? AND closed_through IS NULL AND ${guard}`)
+   .bind(gen,now,reason,frozen.units,frozen.film_steps,frozen.errors,frozen.failed_statements,frozen.by_source_json,frozen.first_warning??null,frozen.first_error??null,open.lower_gen,...guardBinds)];
   if(!stopping)statements.push(handle.prepare(`INSERT INTO catalog_enrichment_episode (lower_gen) SELECT ? WHERE EXISTS (SELECT 1 FROM catalog_enrichment_episode WHERE lower_gen=? AND closed_through=?) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_episode WHERE closed_through IS NULL) AND ${guard}`).bind(gen+1,open.lower_gen,gen,...guardBinds));
   try{await handle.batch(statements);}catch{/* a lost reply: the readback below decides */}
   const after=await one(handle,'SELECT closed_through FROM catalog_enrichment_episode WHERE lower_gen=?',[open.lower_gen]);
@@ -120,6 +140,7 @@ export async function sealEpisode(env,{now,reason='quiescence',stopping=false}={
 // ---- admission: called by the owner-gated activation only (AIR-739), never by the runtime ----
 // The first open row starts at attempt_gen+1 and is inserted only when Events authority is `d1` (fail closed). Returns {opened, lowerGen?, reason?}.
 export async function openAdmission(env,{now}){
+ void now;
  const handle=database(env);
  if(await episodeSchema(handle)!=='active')return {opened:false,reason:'schema'};
  let route;
@@ -131,34 +152,48 @@ export async function openAdmission(env,{now}){
  const open=await openRow(handle);
  return open?{opened:true,lowerGen:open.lower_gen}:{opened:false,reason:'unavailable'};
 }
-// Stopping admission: seal without a successor, or remove a proven-empty open row (no observation of its own).
+// Stopping admission at a confirmed paused or inactive control: an open episode with a taken generation is sealed without a successor (unknown totals when nothing was observed); a truly UNUSED open row (no generation taken
+// since it opened, no observation) is removed.
 export async function stopAdmission(env,{now}){
  const handle=database(env);
  if(await episodeSchema(handle)!=='active')return {stopped:false,reason:'schema'};
- const sealed=await sealEpisode(env,{now,reason:'stopped',stopping:true});
- if(sealed.sealed)return {stopped:true,sealed:true};
- if(sealed.reason==='empty'){
-  try{await handle.prepare('DELETE FROM catalog_enrichment_episode WHERE closed_through IS NULL AND first_warning_gen IS NULL AND first_error_gen IS NULL AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_tick WHERE catalog_enrichment_tick.attempt_gen>=catalog_enrichment_episode.lower_gen)').run();}catch{return {stopped:false,reason:'unavailable'};}
-  return {stopped:!(await openRow(handle)),sealed:false};
+ let open,run;
+ try{open=await openRow(handle);run=await runRow(handle);}catch{return {stopped:false,reason:'unavailable'};}
+ if(!open)return {stopped:true,sealed:false};
+ const gen=Number(run?.attempt_gen);
+ if(!Number.isInteger(gen)||gen<open.lower_gen){
+  try{await handle.prepare(`DELETE FROM catalog_enrichment_episode WHERE closed_through IS NULL AND lower_gen=? AND first_warning_gen IS NULL AND first_error_gen IS NULL AND COALESCE((SELECT attempt_gen FROM projection_run WHERE projection=?),0)<lower_gen AND ${STOPPED_GUARD}`).bind(open.lower_gen,PROJECTION).run();}catch{return {stopped:false,reason:'unavailable'};}
+  try{return {stopped:!(await openRow(handle)),sealed:false};}catch{return {stopped:false,reason:'unavailable'};}
  }
- return sealed.reason==='no_open'?{stopped:true,sealed:false}:{stopped:false,reason:sealed.reason};
+ const sealed=await sealEpisode(env,{now,reason:'stopped',stopping:true,requireStopped:true});
+ return sealed.sealed?{stopped:true,sealed:true}:{stopped:false,reason:sealed.reason};
 }
 
 // ---- Events ----
 const COLUMN={sql_warning:'warning_delivered_at',enrichment_error:'error_delivered_at',final:'final_delivered_at'};
 export const episodeEventId=(lower,kind)=>kind==='final'?`ceep-${lower}-final`:`ceep-${lower}-${kind}-1`;
-const countsOf=row=>({units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements});
-export function episodeEventInput(row,kind,at){
- const details={report:kind==='final'?'final':'transition',...(kind==='final'?{}:{transition:kind}),episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through??null},
-  counts:countsOf(row),...(kind==='final'?{stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:row.provenance_json?JSON.parse(row.provenance_json):null}:{observation:{generation:kind==='sql_warning'?row.first_warning_gen:row.first_error_gen}})};
- return {id:episodeEventId(row.lower_gen,kind),type:EPISODE_EVENT_TYPE,occurredAt:at,details,refs:[],sources:[]};
+const UNKNOWN_COUNTS={units:null,filmSteps:null,errors:null,failedStatements:null};
+const zeroWork=row=>row.units===0&&row.film_steps===0&&row.errors===0&&row.failed_statements===0;
+// A transition carries the REAL observation of the first tick that stored a positive count, and its occurrence is that tick's own end. The episode totals are not frozen yet when a transition is delivered, so they are unknown;
+// the AIR-736 reader shows the positive observation as an observation, never as the total.
+export function transitionEventInput(row,kind,tick){
+ const counts=stopOf(tick?.counts_json);
+ const key=kind==='sql_warning'?'failedStatements':'errors';
+ const value=whole(counts?.[key]);
+ if(!(value>0)||typeof tick?.finished_at!=='string'||!ISO.test(tick.finished_at))return null;
+ return {id:episodeEventId(row.lower_gen,kind),type:EPISODE_EVENT_TYPE,occurredAt:tick.finished_at,
+  details:{report:'transition',transition:kind,episode:{lowerGen:row.lower_gen},counts:UNKNOWN_COUNTS,observation:{[key]:value,generation:tick.attempt_gen}},refs:[],sources:[]};
 }
-const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL))";
+export function finalEventInput(row){
+ return {id:episodeEventId(row.lower_gen,'final'),type:EPISODE_EVENT_TYPE,occurredAt:row.closed_at,
+  details:{report:'final',episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through},counts:{units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements},
+   stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:null},refs:[],sources:[]};
+}
+// The owed predicate, the same text as the partial index of migration 0068: a proven zero-work interval owes no final (its row stays as history).
+const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0)))";
 export const OWED_EPISODES_QUERY=`SELECT lower_gen,closed_through,closed_at,close_reason,units,film_steps,errors,failed_statements,by_source_json,provenance_json,first_warning_gen,first_error_gen,warning_delivered_at,error_delivered_at,final_delivered_at,attempts,next_attempt_at FROM catalog_enrichment_episode WHERE ${OWED_WHERE} AND next_attempt_at<=? ORDER BY next_attempt_at,lower_gen LIMIT ?`;
-async function tickEnd(handle,gen,fallback){
- try{const t=await one(handle,'SELECT finished_at FROM catalog_enrichment_tick WHERE attempt_gen=?',[gen]);return typeof t?.finished_at==='string'&&ISO.test(t.finished_at)?t.finished_at:fallback;}catch{return fallback;}
-}
-// -> {taken, delivered, failed}. Only on the D1 Events route; the legacy route never receives an episode Event.
+const readTick=(handle,gen)=>one(handle,'SELECT attempt_gen,finished_at,counts_json FROM catalog_enrichment_tick WHERE attempt_gen=?',[gen]);
+// -> {taken, delivered, failed}. Only on the D1 Events route; the legacy route never receives an episode Event. Delivery is independent of sealing: transitions are delivered at every terminal tick boundary.
 export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
  const stats={taken:0,delivered:0,failed:0};
  const handle=database(env);
@@ -174,16 +209,17 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
   const owed=[];
   if(row.first_warning_gen!==null&&row.warning_delivered_at===null)owed.push('sql_warning');
   if(row.first_error_gen!==null&&row.error_delivered_at===null)owed.push('enrichment_error');
-  if(row.closed_through!==null&&row.final_delivered_at===null)owed.push('final');
+  if(row.closed_through!==null&&row.final_delivered_at===null&&!zeroWork(row))owed.push('final');
   let allOk=true;
   for(const kind of owed){
    const column=COLUMN[kind];
-   const gen=kind==='sql_warning'?row.first_warning_gen:kind==='enrichment_error'?row.first_error_gen:null;
-   const at=kind==='final'?row.closed_at:await tickEnd(handle,gen,now);
+   let input=null;
+   try{input=kind==='final'?finalEventInput(row):transitionEventInput(row,kind,await readTick(handle,kind==='sql_warning'?row.first_warning_gen:row.first_error_gen));}catch{input=null;}
+   if(!input){stats.failed++;allOk=false;continue;} // an unreadable first tick is never replaced by the current time or a guess
    const marked=`SELECT ${column} IS NOT NULL FROM catalog_enrichment_episode WHERE lower_gen=?`;
    const ack=handle.prepare(`UPDATE catalog_enrichment_episode SET ${column}=? WHERE lower_gen=? AND ${column} IS NULL`).bind(now,row.lower_gen);
    let ok=false;
-   try{await publishEvent(env,episodeEventInput(row,kind,at),{witness:[{statement:ack,settled:{sql:marked,binds:[row.lower_gen]}}]});ok=true;}
+   try{await publishEvent(env,input,{witness:[{statement:ack,settled:{sql:marked,binds:[row.lower_gen]}}]});ok=true;}
    catch{
     // an ambiguous result: the durable marker is the truth (Event and marker commit in one batch)
     try{const m=await many(handle,marked,[row.lower_gen]);ok=Object.values(m[0]||{})[0]===1;}catch{ok=false;}
@@ -195,12 +231,4 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
   }
  }
  return stats;
-}
-
-// One call for the workflow: seal when quiescent, then deliver what is owed. Never throws.
-export async function reportEpisodes(env,{now,nowMs,reason='quiescence'}={}){
- let sealed=null,delivered=null;
- try{sealed=await sealEpisode(env,{now,reason});}catch{sealed={sealed:false,reason:'unavailable'};}
- try{delivered=await deliverEpisodes(env,{nowMs});}catch{delivered={taken:0,delivered:0,failed:0,skipped:'unavailable'};}
- return {sealed,delivered};
 }

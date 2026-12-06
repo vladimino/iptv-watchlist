@@ -11,9 +11,11 @@ Date: 6 Dec 2026 (UTC). Scope: [ADR 0247](../../adr/0247-catalog-enrichment-epis
 - Unknown stays NULL: a missing generation tick or a tick that stopped with `error` leaves every total NULL, and the final Event carries NULL, not zero.
 - Stopping admission seals without a successor, or removes a proven-empty open row; restart opens at `attempt_gen+1`; opening admission is refused unless Events authority is `d1`.
 - Publication: warning, error and final Events use stable ids, the delivered mark commits with the Event; a lost reply is settled by the marker; a failure backs off per row and is retried when due; a delivered episode leaves the owed set.
-- One owed predicate: a tick covered by an episode is not owed per tick, a tick without a generation always is; `deliverTicks` and the Monitor aggregate use it.
+- Coverage is materialized once: `reportTick` sets `catalog_enrichment_tick.covered` (1 or NULL) at the tick's terminal write, and the replaced `catalog_enrichment_tick_pending_due` index (same name and due expression, `AND covered IS NULL`) keeps covered history out of the owed read. A tick without a generation or an admitted episode stays owed per tick; `deliverTicks` and the Monitor aggregate use the one predicate. An unknown or partial coverage schema is `invalid`: per-tick delivery is refused and the Monitor reports unknown.
+- A proven zero-work interval (`units`, `film_steps`, `errors`, `failed_statements` all 0) owes no final, in the owed query and in the episode owed index.
+- Transitions carry all counts null and the real observation (`failedStatements`/`errors`, generation) of the first positive tick, with `occurredAt` equal to that tick's `finished_at`.
 - `reconcile` seals at a confirmed paused control before the not-active return and delivers what is owed; a live lease blocks the seal.
 
 ## Limits
 
-Nothing here proves behaviour on production D1: the migration is not applied, the first open row does not exist, and activation (AIR-739) needs Events authority `d1` and the pre-gate invocation drain proof under a separate owner GO. Provenance of the frozen result is a minimal count of receipts attributed by `measure_gen`; its richer semantics belong to AIR-769. The held `migrations/on-hold/0061` and AIR-738 are untouched.
+Nothing here proves behaviour on production D1: the migration is not applied, the first open row does not exist, and activation (AIR-739) needs Events authority `d1` and the pre-gate invocation drain proof under a separate owner GO. The frozen result's provenance stays NULL (`provenance_json` NULL, Event `provenance: null`): a receipt count is not measured provenance, and the one measured freeze belongs to AIR-769. The held `migrations/on-hold/0061` and AIR-738 are untouched.

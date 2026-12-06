@@ -9,7 +9,7 @@ import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
-import {reportTick} from './catalog-enrichment-episode-d1.js';
+import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
@@ -377,9 +377,11 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  if(!lease.acquired)return finish('lease_held');
  // ADR 0247: the tick id carries the observed generation (`<runId>-g<gen>`) and the row stores it; without a generation (schema absent) the legacy id and row stay.
  const attemptGen=lease.attemptGen??null;
- const tickId=attemptGen?`${runId}-g${attemptGen}`:runId;
+ // In admission mode (an open episode row) a run without an observed generation writes NO tick: a missing observation, never a legacy tick that would owe its own per-tick Event inside an episode.
+ const tickId=attemptGen?`${runId}-g${attemptGen}`:(await admissionOpen(env))?null:runId;
  const handle=database(env);
  try{
+  if(tickId===null)throw new Error('no tick');
   const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
   const cols=['tick_id','started_at','state','counts_json'],marks=['?','?',"'started'","'{}'"],params=[tickId,clock()];
   if(mode===2){cols.push('pub_mode');marks.push('2');}

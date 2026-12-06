@@ -1,5 +1,6 @@
 // AIR-737 slice (b) / ADR 0247: migration 0068, the inert Catalog Enrichment episode. Offline scratch sqlite only: refusals, an additive and inert apply (no row written), the closed constraints of the episode row,
 // the open-once index, the sealed and keep triggers, the unique generation of a tick, and the owed index reached by the owed query (SEARCH, no scan).
+import {OWED_EPISODES_QUERY} from '../src/catalog-enrichment-episode-d1.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -96,7 +97,8 @@ const open = (file, lower) => exec(file, `INSERT INTO catalog_enrichment_episode
  open(file, 1);
  exec(file, `UPDATE catalog_enrichment_episode SET closed_through=3,closed_at='${AT}',close_reason='quiescence',first_warning_gen=2 WHERE lower_gen=1;`);
  exec(file, `INSERT INTO catalog_enrichment_episode (lower_gen) VALUES (4);`);
- const owed = "SELECT lower_gen FROM catalog_enrichment_episode WHERE ((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL)) AND next_attempt_at<=9999 ORDER BY next_attempt_at,lower_gen LIMIT 10";
+ // the REAL owed query of the writer (so the index predicate and the query text cannot drift apart)
+ const owed = OWED_EPISODES_QUERY.replace(/^SELECT .*? FROM catalog_enrichment_episode/, 'SELECT lower_gen FROM catalog_enrichment_episode').replace('next_attempt_at<=?','next_attempt_at<=9999').replace('LIMIT ?','LIMIT 10');
  const plan = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + owed + ';', encoding: 'utf8'});
  const text = String(plan.stdout).replace(/\s+/g, ' ');
  assert.match(text, /SEARCH catalog_enrichment_episode USING INDEX catalog_enrichment_episode_owed/, text);
@@ -104,5 +106,20 @@ const open = (file, lower) => exec(file, `INSERT INTO catalog_enrichment_episode
  assert.deepEqual(sql(file, owed).map(r => r.lower_gen), [1], 'the sealed episode with an undelivered warning and final is owed; the open empty one is not');
  exec(file, `UPDATE catalog_enrichment_episode SET warning_delivered_at='${AT}',final_delivered_at='${AT}' WHERE lower_gen=1;`);
  assert.deepEqual(sql(file, owed), [], 'a delivered episode leaves the owed set');
+ // a proven zero-work interval owes no final; an interval with unknown totals still does
+ exec(file, `UPDATE catalog_enrichment_episode SET closed_through=5,closed_at='${AT}',close_reason='quiescence',units=0,film_steps=0,errors=0,failed_statements=0 WHERE lower_gen=4;`);
+ assert.deepEqual(sql(file, owed), [], 'zero work: no final owed');
+ exec(file, `INSERT INTO catalog_enrichment_episode (lower_gen,closed_through,closed_at,close_reason) VALUES (6,6,'${AT}','quiescence');`);
+ assert.deepEqual(sql(file, owed).map(r => r.lower_gen), [6], 'unknown totals (NULL) are not zero work: the final is owed');
+}
+// The tick pending index is REPLACED by one that excludes covered ticks: same name, same due expression.
+{
+ const idx = sql(full, "SELECT sql FROM sqlite_master WHERE type='index' AND name='catalog_enrichment_tick_pending_due'")[0].sql;
+ assert.match(idx, /AND covered IS NULL/, 'the pending index excludes covered diagnostic ticks');
+ assert.equal(sql(v67, "SELECT sql FROM sqlite_master WHERE name='catalog_enrichment_tick_pending_due'")[0].sql.includes('covered'), false, 'before 0068 the 0066 index is unchanged');
+ exec(copyOf(full), "SELECT 1;");
+ const file = copyOf(full);
+ exec(file, "INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen,covered) VALUES ('c1','2026-12-06T10:00:00.000Z','2026-12-06T10:00:01.000Z','finished','{}',1,1);");
+ assert.throws(() => exec(file, "INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,covered) VALUES ('c2','2026-12-06T10:00:00.000Z','finished','{}',0);"), /CHECK|constraint/i, 'covered is 1 or NULL');
 }
 console.log('migration 0068 catalog enrichment episode: refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH');

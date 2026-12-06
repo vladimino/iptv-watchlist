@@ -6,9 +6,10 @@
 --
 --  1. projection_run.attempt_gen (nullable INTEGER >= 1): the one operational generation of ADR 0247 decision 1 and the `measure_gen` of ADR 0244 decision 20. Only the `catalog_enrichment` lease row ever holds a value.
 --  2. catalog_enrichment_tick.attempt_gen (nullable INTEGER >= 1) with the unique partial index catalog_enrichment_tick_gen: the tick row is the best-effort observation of its generation (ADR 0247 decision 2).
+--     catalog_enrichment_tick.covered (1 or NULL) marks a diagnostic tick inside an episode interval; the pending index of 0066 is replaced, under the same name, by one that excludes covered ticks (bounded owed read).
 --  3. catalog_enrichment_episode: one row per episode. `lower_gen` is the key; the row is open while `closed_through` is NULL and at most one row is open (catalog_enrichment_episode_open). The frozen result columns and the
 --     provenance are NULL for unknown and are never read as zero. `first_warning_gen` and `first_error_gen` are the first tick with a positive count, set once. The delivered marks, `attempts` and `next_attempt_at` are the minimum
---     pending state; the partial index catalog_enrichment_episode_owed is the only reachability of owed Events.
+--     pending state; the partial index catalog_enrichment_episode_owed is the only reachability of owed Events (a proven zero-work interval owes no final).
 --  4. Two triggers: a closed episode is immutable except its delivered marks and retry state (catalog_enrichment_episode_sealed), and an episode that was admitted history cannot be deleted
 --     (catalog_enrichment_episode_keep); only an open row with no observation may be removed (stopping admission, ADR 0247 decision 7).
 --
@@ -24,13 +25,22 @@ WHERE NOT (
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('projection_run', 'catalog_enrichment_tick')) = 2
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'catalog_enrichment_tick_pending_due' AND tbl_name = 'catalog_enrichment_tick')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projection_run' AND sql LIKE '%attempt_gen%')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catalog_enrichment_tick' AND sql LIKE '%attempt_gen%')
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catalog_enrichment_tick' AND (sql LIKE '%attempt_gen%' OR sql LIKE '%covered%'))
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'catalog_enrichment_episode%' OR name = 'catalog_enrichment_tick_gen')
 );
 
 ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER CHECK (attempt_gen IS NULL OR attempt_gen >= 1);
 ALTER TABLE catalog_enrichment_tick ADD COLUMN attempt_gen INTEGER CHECK (attempt_gen IS NULL OR attempt_gen >= 1);
 CREATE UNIQUE INDEX catalog_enrichment_tick_gen ON catalog_enrichment_tick (attempt_gen) WHERE attempt_gen IS NOT NULL;
+
+-- `covered` (1 or NULL): a diagnostic tick whose generation lies inside an episode interval. It is written once, in the same batch as the tick's terminal update, and can never change afterwards (an episode starts above every
+-- existing generation). A covered tick owes no per-tick Event, so the pending index of 0066 is REPLACED (same name, same due expression) by one that excludes it: the owed read stays bounded however long the covered history grows.
+ALTER TABLE catalog_enrichment_tick ADD COLUMN covered INTEGER CHECK (covered IS NULL OR covered = 1);
+DROP INDEX catalog_enrichment_tick_pending_due;
+CREATE INDEX catalog_enrichment_tick_pending_due ON catalog_enrichment_tick (
+ (CAST(strftime('%s', finished_at) AS INTEGER) * 1000 + CAST(substr(finished_at, 21, 3) AS INTEGER) + delivery_attempts * 3600000),
+ tick_id
+) WHERE state IN ('finished', 'stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL AND covered IS NULL;
 
 CREATE TABLE catalog_enrichment_episode (
  lower_gen INTEGER PRIMARY KEY CHECK (lower_gen >= 1),
@@ -59,7 +69,7 @@ CREATE TABLE catalog_enrichment_episode (
 
 CREATE UNIQUE INDEX catalog_enrichment_episode_open ON catalog_enrichment_episode ((1)) WHERE closed_through IS NULL;
 CREATE INDEX catalog_enrichment_episode_owed ON catalog_enrichment_episode (next_attempt_at, lower_gen)
- WHERE (first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL);
+ WHERE (first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0));
 
 CREATE TRIGGER catalog_enrichment_episode_sealed
 BEFORE UPDATE ON catalog_enrichment_episode
