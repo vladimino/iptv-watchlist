@@ -4,7 +4,7 @@
 - [Producer run store](producer-run-store.md) — the dormant store layer of the durable EPG canonical producer pass (S4-3, [ADR 0128](../../adr/0128-epg-canonical-producer-durable-execution.md)); not wired.
 - [Producer driver](producer-driver.md) — the dormant durable driver of the EPG canonical producer pass (S4-4, [ADR 0128](../../adr/0128-epg-canonical-producer-durable-execution.md)); not wired.
 - [Predictions change capture and old-writer closure](prediction-change-capture.md) — the dormant, read-only mechanism of ADR 0245 node P18 (snapshot token, change enumeration since a token, final fence guard); not wired.
-- [Predictions migration-control contract](prediction-migration-control-contract.md) — the explicit change-journal and one-way legacy-closure contract of ADR 0245 decision 16 (P18 rework), the dormant consumer and fence proven against it, and the exact S1-S6 task split. Contract only: nothing is applied or enabled.
+- [Predictions migration-control contract](prediction-migration-control-contract.md) — the explicit change-journal and reversible legacy-closure contract of ADR 0245 decision 16 (P18 rework), the dormant consumer and fence proven against it, and the exact S1-S6 task split. Contract only: nothing is applied or enabled.
 - [ADR-0001](../../adr/0001-d1-schema-v1.md): why this schema is versioned and frozen.
 - [Staged generation import](d1-schema.md#staged-generation-import-schema-v2) — schema v2 (`migrations/0002_generation_stage.sql`) and the executor's staged path for [ADR-0021](../../adr/0021-staged-atomic-generation-import.md); not applied to any database.
 
