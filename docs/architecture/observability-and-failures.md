@@ -145,7 +145,7 @@ flowchart LR
 
 ## Catalog Enrichment user events (AIR-733)
 
-The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Accepted and not deployed. Migration `0061` is the inert carrier for that target and is not applied. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. Choice R-T is selected. A missing note does not erase the owed final.
+The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) is Accepted. Migration `0061` is the inert carrier for that target and is not applied. The producer and durable outbox are in the code ([AIR-737](https://trello.com/c/mByDjKR4), see [Episode producer](../reference/domain/catalog-enrichment.md#episode-producer-air-737-inert)) and stay off until the owner's gate: with it off nothing here changes in production. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. Choice R-T is selected. A missing note does not erase the owed final.
 
 ```mermaid
 flowchart LR

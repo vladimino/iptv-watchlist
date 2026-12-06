@@ -234,12 +234,20 @@ const countOf=value=>{
  if(typeof value==='string'&&/^\d+$/.test(value.trim()))return Number(value.trim());
  return null;
 };
-async function deliveryAggregate(handle){
+// A `member` tick (ADR 0233) is never a user event. Whether the exclusion applies is read from the table itself (the `emission` column exists or it does not), not from a schema probe: a known-absent schema is never given the predicate.
+async function memberPredicate(handle){
+ const row=await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='emission'",[]);
+ return row?" AND emission IS NULL":"";
+}
+async function deliveryAggregate(handle,exclusion=''){
+ const unknownMembers=exclusion===null;
+ if(unknownMembers)exclusion='';
  const base="SELECT COUNT(*) AS n,MIN(finished_at) AS oldest";
- const where=" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL";
+ // a `member` tick (ADR 0233) is never a user event, so it is not an undelivered terminal run; this is the single aggregate, the member exclusion is one more predicate in the same pass
+ const where=" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL"+exclusion;
  let withMode=false;
  try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
- if(withMode){
+ if(withMode&&!unknownMembers){
   try{
    const row=await one(handle,base+",COUNT(CASE WHEN pub_mode=2 THEN 1 END) AS pub_n,MIN(CASE WHEN pub_mode=2 THEN finished_at END) AS pub_oldest"+where,[]);
    const count=countOf(row?.pub_n);
@@ -258,6 +266,7 @@ export async function readMonitorFacts(env,{now}){
  try{control=await first('SELECT state,generation FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {configured:false,reason:'schema_missing'};throw failed('film_person_unavailable',error);}
  if(!control)return {configured:false,reason:'no_control'};
+ let members=null;try{members=await memberPredicate(handle);}catch{members=null;} // a failed metadata lookup keeps the existing domain count and never fails the stream; the publication subset is then UNKNOWN (omitted), not a count that may include member rows
  const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
   first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
@@ -268,7 +277,7 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,MIN(pending_since) AS since,COUNT(DISTINCT film_id) AS films FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair') AND pending_since IS NOT NULL GROUP BY source"),
   many(handle,"SELECT status,source,COUNT(*) AS n FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention') GROUP BY status,source"),
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
-  deliveryAggregate(handle),
+  deliveryAggregate(handle,members),
  ]);
  let run=null;
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
@@ -347,7 +356,9 @@ export async function deliverTicks(env,{nowMs=Date.now(),limit=DELIVERY_MAX}={})
  const now=new Date(nowMs).toISOString(),cap=Math.max(1,Math.min(DELIVERY_MAX,Number(limit)||DELIVERY_MAX));
  let rows;
  const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(typeof readPublicationSchema==='function'&&await readPublicationSchema(env)==='active'?",pub_mode":"");
- try{rows=await many(handle,"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL ORDER BY finished_at LIMIT ?",[cap*4]);}
+ // AIR-737 / ADR 0233: a `member` tick is never a user event, with the gate on or off (a rolled-back binary honours the frozen emission); a tick with a NULL emission stays owed.
+ let members;try{members=await memberPredicate(handle);}catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);} // fail closed: an unknown column state never emits a member tick
+ try{rows=await many(handle,"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL"+members+" ORDER BY finished_at LIMIT ?",[cap*4]);}
  catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);}
  // the retry schedule is the attempt counter: a row is due one hour after its end for each failed attempt
  const due=rows.filter(row=>isTime(row.finished_at)&&Date.parse(row.finished_at)+Number(row.delivery_attempts||0)*DELIVERY_RETRY_MS<=nowMs).slice(0,cap);
