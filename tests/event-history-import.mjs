@@ -92,16 +92,19 @@ const seed=(source,n=6,at=index=>T(index))=>{const keys=[];for(let i=0;i<n;i++)k
  assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0},parity})).accepted,true);
  assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{...parity,ok:false}})).acceptance.parityFailed,true);
  assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{...parity,pass:parity.pass-1}})).accepted,false,'a parity result of another pass never accepts');
- // A newer ABANDONED pass is neither evidence nor a blocker.
+ // A newer ABANDONED attempt is not a blocker of readiness, but it voids acceptance: the earlier final pass and parity are obsolete until a fresh complete final pass and parity exist.
  const list=w.source.list;
  w.source.list=async()=>{throw new Error('listing failed');};
- await Import.listingPass(w.env,w.source,{kind:'verification'}).then(()=>assert.fail('abandoned'),()=>{});
+ await Import.listingPass(w.env,w.source,{kind:'final'}).then(()=>assert.fail('abandoned'),()=>{});
  w.source.list=list;
  assert.equal(count(w,'event_import_pass',"state='abandoned'"),1);
  const after=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity});
- assert.equal(after.ready,true);assert.equal(after.accepted,true,'an abandoned pass changes nothing about the last complete one');
- const kind=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity});
- assert.equal(kind.passKind,'final');
+ assert.equal(after.ready,true);assert.equal(after.accepted,false,'a failed later final attempt voids the earlier acceptance');assert.equal(after.acceptance.newerAttempt,true);
+ const fresh=await Import.listingPass(w.env,w.source,{kind:'final'});
+ const parity2=await Import.verifyParity(w.env,w.source);
+ assert.equal(parity2.pass,fresh.passId);
+ const reaccepted=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:parity2});
+ assert.equal(reaccepted.accepted,true,'a fresh complete final pass and its parity accept again');assert.equal(reaccepted.passKind,'final');
 }
 {
  // A change behind the cursor (an existing, already listed key) and a removed key are classified by the next complete pass wherever they sit.
@@ -171,7 +174,7 @@ const seed=(source,n=6,at=index=>T(index))=>{const keys=[];for(let i=0;i<n;i++)k
  const parity=await Import.verifyParity(w.env,w.source);
  assert.deepEqual(parity.mismatches,[],'equal-time Events follow the legacy order');assert.equal(parity.order.matches,true);assert.equal(parity.order.tieOnly,false);
  // The documented edge: an id that is another id plus a character below `.` (here `a-1` against `a`) sorts differently as a legacy key (`a-1.json` before `a.json`) than as an
- // archive tie (`a` before `a-1`). It is reported as informational, never repaired and never a silent difference.
+ // archive tie (`a` before `a-1`). It is a hard `feed_order` mismatch (flagged `tieOnly`): reported, never repaired and never waived.
  const edge=world({source:memorySource({pageSize:3})});
  for(const id of ['a','a-1','b'])putLegacy(edge.source,legacy(id,'epg',at,{films:1}));
  await cycle(edge);
@@ -394,6 +397,26 @@ for(const alias of [false,true]){
  assert.equal((await Import.applyPass(w.env,w.source)).evidence,1);assert.equal(states(w)[three],'evidence');
  await Import.listingPass(w.env,w.source,{kind:'final'});
  const parity=await Import.verifyParity(w.env,w.source);assert.equal(parity.ok,true,JSON.stringify(parity.mismatches));
+ // (c2) a key that was an owner-approved ALIAS and then changes: retaining the alias for the new version is idempotent; keeping it as evidence WITHOUT an alias cannot be implemented (the issued
+ // alias is permanent), so it is a named blocker and parity never accepts an unregistered-evidence claim.
+ assert.equal(states(w)[one],'alias');
+ w.source.objects.put(one,JSON.stringify(legacy('dup','enrichment',T(1),{details:{n:11}})));
+ await Import.listingPass(w.env,w.source,{kind:'verification'});await Import.readPass(w.env,w.source);await Import.applyPass(w.env,w.source);
+ await approve(w,one,'evidence',false);
+ const incompatible=await Import.applyPass(w.env,w.source);
+ assert.equal(incompatible.imported+incompatible.evidence+incompatible.aliased,0,'nothing of the group is applied');assert.ok(incompatible.waiting.some(item=>item.blocker==='alias_already_registered'));
+ assert.equal(count(w,'event_legacy_key',"legacy_key='"+one+"'"),1,'the issued alias is never deleted');
+ assert.equal(JSON.parse(w.sql("SELECT evidence FROM event_import_exception WHERE legacy_key='"+one+"' AND code='unclassified_change' AND state='open'")[0].evidence).refused,'alias_already_registered');
+ assert.equal((await Import.switchReadiness(w.env,{legacyLink:{match:0}})).ready,false,'the named blocker stops the switch');
+ w.source.objects.put(one,JSON.stringify(legacy('dup','enrichment',T(1),{details:{n:12}})));
+ await Import.listingPass(w.env,w.source,{kind:'verification'});await Import.readPass(w.env,w.source);
+ const regrouped=await Import.applyPass(w.env,w.source);
+ assert.equal(regrouped.exceptions,1,'the new version is undecided again');
+ await approve(w,one,'evidence',true);
+ const retained=await Import.applyPass(w.env,w.source);
+ assert.equal(retained.aliased,1,'retaining the issued alias is idempotent');assert.equal(states(w)[one],'alias');assert.equal(count(w,'event_legacy_key',"legacy_key='"+one+"'"),1);
+ await Import.listingPass(w.env,w.source,{kind:'final'});
+ const retainedParity=await Import.verifyParity(w.env,w.source);assert.equal(retainedParity.ok,true,JSON.stringify(retainedParity.mismatches));
  // (d) an already imported key with no canonical disposition cannot be left implicit once a sibling appears.
  const s=world({source:memorySource({pageSize:4})});
  const solo=putLegacy(s.source,legacy('late','enrichment',T(1),{details:{n:1}}));
@@ -465,6 +488,39 @@ for(const alias of [false,true]){
  await Import.listingPass(z.env,z.source);await Import.readPass(z.env,z.source);
  z.source.objects.put(zk[0],redo(zk[0],9),{etag:z.source.objects.etagOf(zk[0])});
  assert.equal((await Import.applySweep(z.env,z.source,{pageSize:1})).verdict,'stop');
+ // apply with maxRows=1 and the carry: the changed head key is still named when the next call ends the sweep, and the ordinary relist, read, apply path converges
+ const cc=world({source:memorySource({pageSize:4})});
+ const ck=seed(cc.source,3).sort();
+ await Import.listingPass(cc.env,cc.source);await Import.readPass(cc.env,cc.source);
+ cc.source.objects.put(ck[0],redo(ck[0],5));
+ let step=await Import.applySweep(cc.env,cc.source,{pageSize:1,maxRows:1});
+ assert.equal(step.verdict,'continue');assert.deepEqual(step.skipped,[{key:ck[0],reason:'changed'}]);
+ let guard=0;
+ while(step.verdict==='continue'&&guard++<5)step=await Import.applySweep(cc.env,cc.source,{pageSize:1,maxRows:1,after:step.next,carry:step});
+ assert.equal(step.verdict,'relist','the boundary does not lose the reason');assert.deepEqual(step.skipped,[{key:ck[0],reason:'changed'}]);
+ await Import.listingPass(cc.env,cc.source,{kind:'verification'});
+ let rs=await Import.readSweep(cc.env,cc.source,{pageSize:1,maxRows:1});
+ while(rs.verdict==='continue')rs=await Import.readSweep(cc.env,cc.source,{pageSize:1,maxRows:1,after:rs.next,carry:rs});
+ assert.equal(rs.verdict,'done');
+ let ap=await Import.applySweep(cc.env,cc.source,{pageSize:1,maxRows:1});
+ while(ap.verdict==='continue')ap=await Import.applySweep(cc.env,cc.source,{pageSize:1,maxRows:1,after:ap.next,carry:ap});
+ assert.equal(ap.verdict,'done');assert.equal(count(cc,'event_record'),3);
+ // a same-etag digest move at the head stays an explicit stop through the continuation
+ const dd=world({source:memorySource({pageSize:4})});
+ const dk=seed(dd.source,3).sort();
+ await Import.listingPass(dd.env,dd.source);await Import.readPass(dd.env,dd.source);
+ dd.source.objects.put(dk[0],redo(dk[0],8),{etag:dd.source.objects.etagOf(dk[0])});
+ let ds=await Import.applySweep(dd.env,dd.source,{pageSize:1,maxRows:1});
+ while(ds.verdict==='continue')ds=await Import.applySweep(dd.env,dd.source,{pageSize:1,maxRows:1,after:ds.next,carry:ds});
+ assert.equal(ds.verdict,'stop');assert.deepEqual(ds.skipped.map(item=>item.reason),['digest_moved']);
+ // read sweep: the same through maxRows=1
+ const gg=world({source:memorySource({pageSize:4})});
+ const gk=seed(gg.source,3).sort();
+ await Import.listingPass(gg.env,gg.source);
+ gg.source.objects.remove(gk[0]);
+ let gs=await Import.readSweep(gg.env,gg.source,{pageSize:1,maxRows:1});
+ while(gs.verdict==='continue')gs=await Import.readSweep(gg.env,gg.source,{pageSize:1,maxRows:1,after:gs.next,carry:gs});
+ assert.equal(gs.verdict,'relist');assert.deepEqual(gs.gone,[gk[0]]);
  // maxRows bounds a call and hands back the cursor
  const m=await Import.readSweep(world({source:memorySource({pageSize:4})}).env,memorySource()).catch(error=>error.code);
  assert.equal(m,'read_needs_complete_pass');
@@ -583,6 +639,18 @@ for(const alias of [false,true]){
   const {w,two}=await build();
   tamper(w,"event_import_disposition_no_delete","DELETE FROM event_import_disposition WHERE legacy_key='"+two+"'");
   assert.ok(kinds(await Import.verifyParity(w.env,w.source)).includes('canonical_undisposed'),'a canonical key of a multi-key id carries its owner disposition');
+ }
+ {
+  const e=world({source:memorySource({pageSize:4})});
+  const k1=putLegacy(e.source,legacy('reg','enrichment',T(1),{details:{n:1}}));
+  const k2=putLegacy(e.source,legacy('reg','enrichment',T(2),{details:{n:2}}));
+  await Import.listingPass(e.env,e.source);await Import.readPass(e.env,e.source);await Import.applyPass(e.env,e.source);
+  await Import.recordDisposition(e.env,{scope:'conflict',legacyKey:k1,etag:e.source.objects.etagOf(k1),decision:'canonical',registerAlias:true,approvalSource:'https://example.test/approval/c'});
+  await Import.recordDisposition(e.env,{scope:'conflict',legacyKey:k2,etag:e.source.objects.etagOf(k2),decision:'evidence',registerAlias:false,approvalSource:'https://example.test/approval/e'});
+  await Import.applyPass(e.env,e.source);
+  assert.equal(states(e)[k2],'evidence');assert.equal((await Import.verifyParity(e.env,e.source)).ok,true);
+  exec(e.file,"INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES ('"+k2+"','reg','x',NULL)");
+  assert.ok(kinds(await Import.verifyParity(e.env,e.source)).includes('evidence_registered'),'a registered key is never accepted as evidence-only');
  }
  {
   const {w}=await build();

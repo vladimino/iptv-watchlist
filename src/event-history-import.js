@@ -370,13 +370,13 @@ export async function readPass(env,source,{limit=Infinity,after=null,clock=nowIs
  return report;
 }
 // One whole scan of the read queue with a VERDICT (the operator loop):
-//   continue       `maxRows` ran out before the end: call again with `after: next`.
+//   continue       `maxRows` ran out before the end: call again with `after: next, carry: <this result>` (the keys already reported gone/changed travel with it).
 //   done           nothing readable is pending and no key is absent.
 //   relist         readable keys remain that the source no longer serves under the listed etag (404/412): run a new listing pass, then sweep again. A key the new complete pass does not list
 //                  becomes `absent`; one it lists under a new etag is read again.
 //   stop_absent    nothing readable is pending, but keys the latest complete pass did not list are still owed an owner decision (`absentKeys`); the tool never drops them.
-export async function readSweep(env,source,{after=null,pageSize=200,maxRows=Infinity,clock=nowIso}={}){
- const total={read:0,held:0,exceptions:0,gone:[],changed:[],examined:0,next:null,remaining:0,absent:0,normalized:{},stats:ZERO_STATS(),verdict:'done'};
+export async function readSweep(env,source,{after=null,pageSize=200,maxRows=Infinity,carry=null,clock=nowIso}={}){
+ const total={read:0,held:0,exceptions:0,gone:[...(carry?.gone??[])],changed:[...(carry?.changed??[])],examined:0,next:null,remaining:0,absent:0,normalized:{},stats:ZERO_STATS(),verdict:'done'};
  let cursor=after;
  for(;;){
   const room=maxRows-total.examined;
@@ -445,13 +445,13 @@ export async function applyPass(env,source,{limit=Infinity,after=null,clock=nowI
  return report;
 }
 // One whole scan of the apply queue with a VERDICT:
-//   continue        `maxRows` ran out before the end: call again with `after: next`.
+//   continue        `maxRows` ran out before the end: call again with `after: next, carry: <this result>` (the skipped keys and waiting groups travel with it, so the verdict at the end still names them: a changed key is `relist`, a same-etag digest move stays `stop`).
 //   done            no key is waiting to be applied (unread keys are the read pass's; `openExceptions` counts the exceptions still open, which block the switch).
 //   relist          a key moved or vanished since it was read (`skipped` gone/changed): run a new listing pass, sweep the reads, then apply again.
 //   owner_decision  a conflict group is waiting for exact-etag dispositions (`waiting` names the id, the keys and what is missing); nothing is guessed.
 //   stop            a key's bytes differ under the SAME etag (`digest_moved`) or the queue did not drain for an unexplained reason: do not retry, report the `skipped`/`waiting` evidence.
-export async function applySweep(env,source,{after=null,pageSize=200,maxRows=Infinity,clock=nowIso}={}){
- const total={imported:0,aliased:0,evidence:0,exceptions:0,skipped:[],waiting:[],outcomes:{},examined:0,next:null,pending:0,absent:0,verdict:'done'};
+export async function applySweep(env,source,{after=null,pageSize=200,maxRows=Infinity,carry=null,clock=nowIso}={}){
+ const total={imported:0,aliased:0,evidence:0,exceptions:0,skipped:[...(carry?.skipped??[])],waiting:[...(carry?.waiting??[])],outcomes:{},examined:0,next:null,pending:0,absent:0,verdict:'done'};
  let cursor=after;
  for(;;){
   const room=maxRows-total.examined;
@@ -538,6 +538,18 @@ async function applyGroup(env,source,authority,siblings,report,passId,done){
   return;
  }
  const canonical=canonicalRows[0];
+ // An alias already issued for a key is permanent (the 0059 same-id registration cannot be removed). A decision that keeps such a key as evidence WITHOUT an alias cannot be implemented: it is a named
+ // blocker (`unclassified_change`, `refused: alias_already_registered`) and nothing of the group is applied; retaining the alias (`register_alias` true) is idempotent and proceeds.
+ for(const row of members){
+  if(row.legacy_key===canonical.legacy_key||Number(decisionOf(row).register_alias)===1)continue;
+  if(!await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))continue;
+  const evidence={refused:'alias_already_registered',digest:row.read_digest??null,decision:'evidence'};
+  if(row.state==='held')await exceptionFor(env,authority,row,'unclassified_change',evidence,passId);
+  else await fenced(env,authority,[env.DB.prepare("INSERT OR IGNORE INTO event_import_exception (legacy_key,etag,code,evidence,raised_pass) VALUES (?,?,?,?,?)").bind(row.legacy_key,row.etag,'unclassified_change',JSON.stringify(evidence),passId)]);
+  report.exceptions++;
+  report.waiting.push({eventId:siblings[0].event_id,keys:[row.legacy_key],blocker:'alias_already_registered'});
+  return;
+ }
  if(canonical.state!=='imported'){
   if(canonical.state==='exception')await fenced(env,authority,[env.DB.prepare(RESOLVE_CONFLICT).bind(canonical.legacy_key,canonical.etag),env.DB.prepare(RETURN_TO_HELD).bind(canonical.legacy_key,canonical.etag)]);
   const outcome=await applyOne(env,source,authority,{...canonical,state:'held'},report,passId);
@@ -642,7 +654,7 @@ export async function legacyLinkDisposition(env,queue){
 // PROGRESS READINESS (`ready`): the manifest is settled as of a STABLE listing. Blockers: no complete pass, a listing still open, the latest complete pass being a `baseline` (nothing has re-listed the
 // source since the objects were applied) or an unstable one (it still found new, changed or absent keys), an object not yet read or applied, an open exception, an absent key still owed a decision, and
 // the legacy removal-link obligations (unassessed until the operator supplies the queue document, open while any candidate has a matching imported Event). A newer ABANDONED pass counts for nothing:
-// it is neither evidence nor a blocker of its own (the rows it touched are caught by `unread`). FINAL ACCEPTANCE (`accepted`) is a separate, stricter fact: the latest complete pass is a `final` pass
+// it is neither evidence nor a blocker of its own for READINESS (the rows it touched are caught by `unread`), but it voids ACCEPTANCE (below). FINAL ACCEPTANCE (`accepted`) is a separate, stricter fact: the latest complete pass is a `final` pass
 // that is stable, and the supplied `verifyParity` result is ok and was computed against exactly that pass. Neither runs or authorizes the switch; the final fenced pass is the L3 operation.
 export async function switchReadiness(env,{legacyLink,parity}={}){
  await requireImportSchema(env);
@@ -663,7 +675,10 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
   legacyLinkOpen:legacyLink===undefined?0:legacyLink.match,
  };
  const ready=latest!==null&&!blockers.openListing&&!blockers.baselineOnly&&!blockers.passUnstable&&!blockers.unread&&!blockers.held&&!blockers.openExceptions&&!blockers.absent&&!blockers.legacyLinkUnassessed&&!blockers.legacyLinkOpen;
- const acceptance={finalPassMissing:!(stable&&pass.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest};
+ // Acceptance binds to the latest ATTEMPTED pass: an abandoned or still open listing newer than the last complete one (a final attempt that failed before reaching new keys, for instance) voids it
+ // until a fresh complete `final` pass and its parity exist.
+ const newerAttempt=latest!==null&&await count("SELECT count(*) AS n FROM event_import_pass WHERE pass_id>?",latest)>0;
+ const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest};
  return {ready,accepted:ready&&!Object.values(acceptance).some(Boolean),latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance};
 }
 export async function manifestCounts(env){
@@ -707,6 +722,8 @@ export async function verifyParity(env,source){
   if(row.state==='evidence'){
    const lawful=disposition&&((disposition.scope==='exception'&&disposition.decision==='evidence_only')||(disposition.scope==='conflict'&&disposition.decision==='evidence'&&Number(disposition.register_alias)===0));
    if(!lawful)mismatch('evidence_undisposed');
+   // Consistent with the disposition: an evidence-only key must not resolve to an Event. An alias issued earlier is permanent, so a registered evidence key is reported, never accepted.
+   if(await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))mismatch('evidence_registered');
    continue;
   }
   const mapped=mapLegacyObject(row.legacy_key,got.body);

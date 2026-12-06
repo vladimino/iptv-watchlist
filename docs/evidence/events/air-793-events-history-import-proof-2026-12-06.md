@@ -48,3 +48,7 @@ Verdict: the tool, schema and proofs are complete and inert; the production run,
 ## Review round (independent review of 0edd42a)
 
 Four findings were fixed and proven offline in `tests/event-history-import.mjs` §10-13: conflict groups resume from owner dispositions (discovery, decisions, retry, parity; imported canonical plus a later sibling, changed etag, restart after the canonical apply, an owner choice the immutable Event refuses); bounded passes advance with `after`/`next` and the sweeps end in an explicit verdict (404, 412 and same-etag digest moves at the head with `limit` 1); `switchReadiness` separates readiness from acceptance and `verifyParity` proves one disposition per manifest object; every manifest write batch carries the legacy fence (listing pages, observations, exceptions, dispositions). No production operation was run.
+
+### Second re-review residuals
+
+Three narrow residuals were fixed: an alias already issued for a key is never claimed evidence-only (`evidence_registered` in parity; an incompatible decision is the named blocker `alias_already_registered`, a retained alias is idempotent); `applySweep`/`readSweep` carry their verdict inputs across a `maxRows` continuation (`carry`), so a changed key is `relist` and a same-etag digest move stays `stop`; acceptance binds to the latest attempted pass (a failed later final attempt voids it). Proven in `tests/event-history-import.mjs` §2, §10(c2), §11, §13.
