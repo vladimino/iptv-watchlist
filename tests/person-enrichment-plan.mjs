@@ -1,6 +1,6 @@
 // AIR-756: the pure Person Enrichment planner (keys, name hierarchy, AI eligibility, fairness, retry). Offline.
 import assert from 'node:assert/strict';
-import {normalizeCandidate,personKeys,PERSON_KEY_PREFIX,decideName,sufficient,mayReplace,aiEligible,rankOf,cohortOf,personClass,nextLane,pickInLane,retryAt,recheckAt,causeDigest,planWork,TRANSPORT_DELAYS_MS} from '../src/person-enrichment-plan.js';
+import {candidateOfFact,personKeys,PERSON_KEY_PREFIX,decideName,sufficient,mayReplace,aiEligible,rankOf,cohortOf,personClass,nextLane,pickInLane,retryAt,recheckAt,causeDigest,planWork,TRANSPORT_DELAYS_MS} from '../src/person-enrichment-plan.js';
 import {unitKeys} from '../src/catalog-enrichment-units.js';
 
 // disjoint receipt namespace
@@ -20,6 +20,15 @@ const tmdbAka={value:'Брюс Уиллис (AKA)',source:'tmdb',kind:'aka'};
 const ai={value:'Бруце Вилис',source:'ai',kind:'ru_translation',validated:true};
 const bridge={value:'Вилис',source:'bridge',kind:'bridge'};
 const owner={value:'Брюс Уиллис (владелец)',source:'owner',kind:'owner'};
+// PERSISTED facts, in the shape the shared policy reads back (typed kind, value-bound language, identity-verified response proof; AI bound to value and input)
+const PROOF={key:'Q2680',responseDigest:'a'.repeat(64)};
+const fx=over=>({recordId:'r1',origin:'source',status:'provisional',authority:null,observedAt:'2026-12-01T00:00:00.000Z',...over});
+const ru=value=>({language:'ru',languageBasis:'explicit',languageValue:value});
+const wdFact=(value='Брюс Уиллис')=>fx({source:'wikidata',value,language:'ru',provenance:{kind:'ru_label',proof:PROOF,...ru(value)}});
+const tmdbFact=(value='Брюс Вилис',kind='ru_translation')=>fx({source:'tmdb',value,language:'ru',provenance:{kind,proof:{key:'62',responseDigest:'b'.repeat(64)},...ru(value)}});
+const aiFactOf=(value='Бруце Вилис',over={})=>fx({source:'ai',value,language:'ru',provenance:{validated:true,kind:'ru_translation',model:'m',promptVersion:'pn-ai-1',inputDigest:'c'.repeat(64),acceptedValue:value,confidence:'high',quality:'shape_only',...ru(value),...over}});
+const ownerFact=(value,observedAt='2026-12-01T00:00:00.000Z',recordId='o1')=>fx({origin:'dimension',status:'reviewed',authority:'owner',source:'owner',value,observedAt,recordId});
+const bridgeFact=(value='Вилис')=>fx({origin:'dimension',status:'provisional',source:'dictionary',value});
 assert.equal(decideName({candidates:[bridge,ai,tmdbAka,tmdbTr,wdLabel,owner]}).display.value,owner.value);
 assert.equal(decideName({candidates:[bridge,ai,tmdbAka,tmdbTr,wdLabel]}).display.tier,'wikidata_ru_label');
 assert.equal(decideName({candidates:[bridge,ai,tmdbAka,tmdbTr]}).display.tier,'tmdb_ru_translation');
@@ -58,31 +67,38 @@ for(const original of ['송강호','ทอนี่ จา','周润发','渡辺�
 assert.equal(sufficient({value:'Song Kang-ho',source:'wikidata',kind:'ru_label'}),false,'Latin is not a Russian display name');
 assert.equal(sufficient(wdLabel),true);assert.equal(sufficient(tmdbAka),true);assert.equal(sufficient(owner),true);assert.equal(sufficient(ai),false);assert.equal(sufficient(bridge),false);
 
-// replacement: strictly higher tier only; the owner is protected; equal and lower never replace
-assert.equal(mayReplace({value:'X',source:'owner',kind:'owner'},wdLabel),false);
-assert.equal(mayReplace({value:'X',source:'owner',kind:'owner'},{value:'Y',source:'owner',kind:'owner'}),true);
-assert.equal(mayReplace(wdLabel,tmdbTr),false,'a lower external tier never replaces Wikidata');
-assert.equal(mayReplace(wdLabel,{...wdLabel}),false,'an equal display is a no-op');
-assert.equal(mayReplace(tmdbTr,wdLabel),true);assert.equal(mayReplace(bridge,ai),true);assert.equal(mayReplace(ai,tmdbAka),true);assert.equal(mayReplace(tmdbAka,ai),false);
+// replacement: the STORED display is a persisted fact, mapped by the shared policy first; strictly higher tier only; the owner is protected; equal and lower never replace
+assert.equal(mayReplace(ownerFact('X'),wdLabel),false);
+assert.equal(mayReplace(ownerFact('X'),{value:'Y',source:'owner',kind:'owner'}),true);
+assert.equal(mayReplace(ownerFact('X'),{value:'X',source:'owner',kind:'owner'}),false);
+assert.equal(mayReplace(wdFact(),tmdbTr),false,'a lower external tier never replaces Wikidata');
+assert.equal(mayReplace(wdFact(),{...wdLabel,value:'Брюс Уиллис'}),false,'an equal display is a no-op');
+assert.equal(mayReplace(tmdbFact(),wdLabel),true);assert.equal(mayReplace(bridgeFact(),ai),true);assert.equal(mayReplace(aiFactOf(),tmdbAka),true);assert.equal(mayReplace(tmdbFact('Брюс Уиллис (AKA)','aka'),ai),false);
 assert.equal(mayReplace(null,bridge),true);assert.equal(mayReplace(null,raw),false);
+// an UNMAPPABLE stored fact (unverified Wikidata label, AI name without value-bound proof) protects nothing
+assert.equal(mayReplace(fx({source:'wikidata',value:'Имя',language:'ru',provenance:{kind:'ru_label'}}),tmdbTr),true,'an unverified label is not a protected display');
+assert.equal(mayReplace(aiFactOf('Имя',{inputDigest:undefined}),tmdbAka),true);
 
 // the NEWEST same-rank owner decision wins (ADR 0236), whatever the value order or arrival order; older owner values stay as variants with provenance, never as a conflict
 {
- const a={value:'А старое',source:'owner',kind:'owner',at:'2026-01-01T00:00:00.000Z'},b={value:'Я новое',source:'owner',kind:'owner',at:'2026-12-01T00:00:00.000Z'};
+ const a=candidateOfFact(ownerFact('А старое','2026-01-01T00:00:00.000Z','o-a')),b=candidateOfFact(ownerFact('Я новое','2026-12-01T00:00:00.000Z','o-b'));
  for(const order of [[a,b],[b,a]]){const r=decideName({candidates:order});assert.equal(r.display.value,'Я новое');assert.deepEqual(r.conflicts,[]);assert.deepEqual(r.variants.map(v=>v.value),['А старое']);}
  const c=decideName({candidates:[{value:'Икс',source:'tmdb',kind:'ru_translation'},{value:'Игрек',source:'tmdb',kind:'ru_translation'}]});assert.equal(c.conflicts.length,1,'equal non-owner ranks still conflict');
 }
-// persisted evidence -> candidate: one explicit mapping
+// persisted fact -> candidate: the ONE shared mapping (src/domain/person-name-policy.js)
 {
- assert.equal(normalizeCandidate({source:'owner',value:'Имя',authenticated:true,at:'2026-12-01T00:00:00.000Z'}).valid,true);
- assert.equal(normalizeCandidate({source:'owner',value:'Имя',authenticated:false}).valid,false);
- assert.equal(decideName({candidates:[normalizeCandidate({source:'owner',value:'Чужое',authenticated:false}),normalizeCandidate({source:'wikidata',field:'label',language:'ru',verified:true,value:'Имя'})]}).display.value,'Имя','an unauthenticated owner row is not an owner decision');
- assert.equal(normalizeCandidate({source:'wikidata',field:'label',language:'ru',verified:true,value:'Имя'}).kind,'ru_label');
- assert.equal(normalizeCandidate({source:'wikidata',field:'label',language:'en',verified:true,value:'Name'}).kind,'alias');
- assert.equal(normalizeCandidate({source:'tmdb',field:'translation',language:'ru',verified:true,value:'Имя'}).kind,'ru_translation');
- assert.equal(rankOf(normalizeCandidate({source:'ai',value:'Имя',model:'m',promptVersion:'p',validated:true})),60);
- assert.equal(rankOf(normalizeCandidate({source:'ai',value:'Имя',model:'m'})),0,'an AI value without its prompt version is not validated');
- assert.equal(normalizeCandidate({source:'mystery',value:'Имя'}).valid,false);
+ assert.equal(candidateOfFact(ownerFact('Имя')).source,'owner');
+ assert.equal(candidateOfFact(wdFact()).kind,'ru_label');assert.equal(candidateOfFact(tmdbFact()).kind,'ru_translation');assert.equal(candidateOfFact(tmdbFact('Икс (AKA)','aka')).kind,'aka');
+ assert.equal(rankOf(candidateOfFact(aiFactOf())),60);
+ // the exact review counterexamples: an AI name without the input digest / accepted-value binding is NOT a name; an unverified Wikidata label is not sufficient and does not block the fallback
+ assert.equal(candidateOfFact(aiFactOf('Чужое имя',{inputDigest:undefined})),null,'model + prompt version alone are not proof');
+ assert.equal(candidateOfFact(aiFactOf('Чужое имя',{acceptedValue:'Другое имя'})),null,'the proof is bound to the stored value');
+ assert.equal(candidateOfFact(aiFactOf('Чужое имя',{validated:false})),null);
+ assert.equal(candidateOfFact(fx({source:'wikidata',value:'Имя',language:'ru',provenance:{kind:'ru_label'}})),null,'an external label without the identity-verified response proof is not a name');
+ assert.equal(candidateOfFact(fx({source:'wikidata',value:'Имя',language:null,provenance:{kind:'ru_label',proof:PROOF}})),null,'without value-bound Russian language evidence');
+ assert.equal(candidateOfFact(fx({source:'mystery',value:'Имя'})),null);
+ assert.equal(aiEligible({...{cohort:'history',keys:{tmdb_person:null,wikidata:null},lookups:{},original:'Foo',inputDigest:'d'},effectiveFact:fx({source:'wikidata',value:'Имя',language:'ru',provenance:{kind:'ru_label'}})}).eligible,true,'an unverified stored label blocks nothing');
+ assert.equal(aiEligible({cohort:'history',keys:{tmdb_person:null,wikidata:null},lookups:{},original:'Foo',inputDigest:'d',effectiveFact:wdFact()}).reason,'sufficient_name','a verified label is sufficient');
 }
 
 // AI eligibility: explicit answers for every APPLICABLE verified lookup, current sufficiency, exact input digest
@@ -98,8 +114,12 @@ assert.equal(aiEligible({cohort:'history',original:'Bruce Willis',inputDigest:'x
 assert.equal(aiEligible({...base,keys:{tmdb_person:'62'},lookups:{}}).reason,'inventory_unknown','the writer\'s key names are the contract; a half inventory is unknown');
 assert.equal(aiEligible({...base,keys:{tmdb:'62',wikidata:null},lookups:{tmdb:'done'}}).reason,'inventory_unknown','the old untyped key name is not an inventory');
 assert.equal(aiEligible({...base,keys:{tmdb_person:'62',wikidata:null},lookups:{tmdb:'done'}}).eligible,true,'only the applicable lookup is required');
-assert.equal(aiEligible({...base,effective:wdLabel}).reason,'sufficient_name');
-assert.equal(aiEligible({...base,effective:bridge}).eligible,true,'a bridge name does not stop the fallback');
+assert.equal(aiEligible({...base,effectiveFact:wdFact()}).reason,'sufficient_name');
+assert.equal(aiEligible({...base,effectiveFact:bridgeFact()}).eligible,true,'a bridge name does not stop the fallback');
+assert.equal(aiEligible({...base,effectiveFact:aiFactOf()}).eligible,true,'a validated AI name never stops a re-run of a new input');
+for(const bad of ['',' ','abc','0','Q','q1','12x',{},7])assert.equal(aiEligible({...base,keys:{tmdb_person:bad,wikidata:null},lookups:{tmdb:'done'}}).reason,'inventory_unknown','an invalid typed key is not a proven absence: '+JSON.stringify(bad));
+assert.equal(aiEligible({...base,keys:{tmdb_person:'',wikidata:''},lookups:{}}).reason,'inventory_unknown','empty strings are not proven absence');
+assert.equal(aiEligible({...base,keys:{tmdb_person:null,wikidata:'12'},lookups:{}}).reason,'inventory_unknown');
 assert.equal(aiEligible({...base,cohort:'live'}).reason,'not_historical');assert.equal(aiEligible({...base,cohort:'new'}).reason,'not_historical');
 assert.equal(aiEligible({...base,original:' '}).reason,'no_original');
 assert.equal(aiEligible({...base,inputDigest:null}).reason,'no_input_digest');

@@ -6,10 +6,11 @@
 //   'noop'        the identical request already committed (replay or a lost acknowledgment): nothing was repeated
 //   'guarded_out' a guard failed: neither the effect nor the outcome was written
 // Any other answer is refused. The production adapter (existing mutatePerson / receipt writers) is deferred; this module never infers success from the effect it asked for.
-// deps: {readPerson(env,personId)->{keys:{tmdb_person?,wikidata?},original,effective:{value,source,kind}|null,revision}|null, commit, fetchImpl, aiRunner}
+// deps: {readPerson(env,personId)->{keys:{tmdb_person?,wikidata?},original,effective:<the PERSISTED fact of the stored display: {recordId,origin,status,source,authority,value,language,provenance,sourceVersion,observedAt}>|null,revision}|null, commit, fetchImpl, aiRunner}
 // A decided display that does not replace the stored one is still a credible alias: keep it as a variant (never the stored display itself).
 const keptAsVariant=(decision,replaced,current)=>decision.display&&!replaced&&decision.display.value!==current?.value?[{value:decision.display.value,source:decision.display.source,kind:decision.display.kind||'alias'},...decision.variants]:decision.variants;
-import {decideName,mayReplace,rankOf,aiEligible,retryAt as backoff,recheckAt,causeDigest} from './person-enrichment-plan.js';
+import {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt as backoff,recheckAt,causeDigest} from './person-enrichment-plan.js';
+import {declaredLanguage} from './localization-resolution.js';
 import {lookup} from './person-enrichment-sources.js';
 import {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf} from './person-enrichment-ai.js';
 import * as Store from './person-enrichment-store.js';
@@ -17,6 +18,26 @@ import * as Store from './person-enrichment-store.js';
 export const CODE_VERSION='pn-1';
 const COMMIT_STATUS=new Set(['applied','noop','guarded_out']);
 const checked=result=>{if(!result||!COMMIT_STATUS.has(result.status))throw Object.assign(new Error('person_commit_contract'),{code:'person_commit_contract'});return result.status;};
+
+// The PERSISTED, value-bound evidence of ONE name, in the shape the shared `candidateOfFact` reads back. External names carry their typed kind, value-bound Russian language evidence (the existing `declaredLanguage`
+// predicate) and the identity-verified response proof {key, responseDigest}; an AI name carries validated:true, model, prompt version, input digest and the accepted value. A name is a DISPLAY only when the shared
+// leaf maps exactly what we persist back to a candidate (`accepted`); otherwise it is kept as a searchable variant only.
+const RUSSIAN_LETTER=/[а-яё]/i;
+function persistedName(entry,{proof=null,ai=null}){
+ const value=clean(entry.value);
+ const provenance=ai?{validated:true,kind:'ru_translation',model:ai.model,promptVersion:ai.promptVersion,inputDigest:ai.inputDigest,acceptedValue:value,confidence:ai.confidence,quality:ai.quality}
+  :{kind:entry.kind,...(proof?{proof:{key:proof.key,responseDigest:proof.responseDigest}}:{})};
+ if(RUSSIAN_LETTER.test(value))Object.assign(provenance,{language:'ru',languageBasis:'explicit',languageValue:value});
+ const name={value,source:entry.source,kind:entry.kind,language:declaredLanguage({value,provenance}),provenance};
+ return {...name,accepted:Boolean(candidateOfFact({origin:'source',recordId:'effect',status:'provisional',...name}))};
+}
+function effectNames(decision,replaceDisplay,current,ctx){
+ const make=entry=>persistedName(entry,ctx);
+ let display=null;
+ if(replaceDisplay&&decision.display){const named=make(decision.display);if(named.accepted)display=named;}
+ const strip=({accepted,...name})=>name;
+ return {display:display?strip(display):null,variants:keptAsVariant(decision,Boolean(display),current).map(make).map(strip)};
+}
 
 export async function stepWork(env,{work,deps,generation,leaseId,now}){
  const scope=await Store.readScope(env);
@@ -40,14 +61,15 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
  if(work.refreshEpoch>0&&work.sourceVersion===sourceVersion&&work.status==='due'&&work.reason==='unchanged')return record({status:'complete',reason:'unchanged',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'complete')});
  const decision=decideName({original:found.original||person.original,candidates:found.candidates});
  const replaceDisplay=Boolean(decision.display)&&mayReplace(person.effective,decision.display);
+ const names=effectNames(decision,replaceDisplay,person.effective,{proof:found.proof});
  const effect={
-  display:replaceDisplay?decision.display:null,
+  display:names.display,
   // every accepted original and variant is persisted with its own provenance, whether or not the display changes (an owner-protected display still receives credible aliases; Latin-only originals are kept)
-  variants:keptAsVariant(decision,replaceDisplay,person.effective),original:decision.original,conflicts:decision.conflicts,
+  variants:names.variants,original:decision.original,conflicts:decision.conflicts,
   proof:found.proof,sourceVersion,
  };
  const hasWork=Boolean(effect.display)||effect.variants.length>0||Boolean(effect.original);
- const outcome={status:decision.display?'complete':'complete_with_gaps',reason:replaceDisplay?'written':decision.display?'display_kept':'no_russian_name',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,decision.display&&rankOf(decision.display)>=70?'complete':'gaps'),gaps:decision.display?null:['no_russian_name']};
+ const outcome={status:decision.display?'complete':'complete_with_gaps',reason:names.display?'written':decision.display?'display_kept':'no_russian_name',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,decision.display&&rankOf(decision.display)>=70?'complete':'gaps'),gaps:decision.display?null:['no_russian_name']};
  if(!hasWork)return record(outcome);
  const unitKey=`enrich:pn:${work.personId}:name:${work.source}`;
  const requestId=await causeDigest({unitKey,sourceVersion,refreshEpoch:work.refreshEpoch,planEpoch:work.planEpoch});
@@ -69,7 +91,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const person={...base,aiRevision:row?row.revision:null,answeredDigest:Store.answeredDigestOf(row),aiFailures:row?.failures||0};
   const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
   const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
-  const verdict=aiEligible({cohort:person.cohort,effective:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
+  const verdict=aiEligible({cohort:person.cohort,effectiveFact:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
   if(verdict.eligible)eligible.push({person,item,digest});
  }
  if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length};
@@ -90,11 +112,12 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const candidate={value:accepted.value,source:'ai',kind:'ru_translation',validated:true};
   const decision=decideName({original:entry.person.original,candidates:[candidate]});
   const replaceDisplay=Boolean(decision.display)&&mayReplace(entry.person.effective,candidate);
-  const outcome={status:'complete',reason:replaceDisplay?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION};
+  const names=effectNames(decision,replaceDisplay,entry.person.effective,{ai:{model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality}});
+  const outcome={status:'complete',reason:names.display?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION};
   const unitKey=`enrich:pn:${entry.person.personId}:name:ai:${PROMPT_VERSION}`;
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch,aiRevision:entry.person.aiRevision,status:'complete'});
   const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
-   effect:{display:replaceDisplay?decision.display:null,variants:keptAsVariant(decision,replaceDisplay,entry.person.effective),original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
+   effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
    outcomeStatement:Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision})});
   results.push({id:accepted.id,status:checked(result)});
  }

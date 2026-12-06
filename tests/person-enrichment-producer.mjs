@@ -8,6 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import * as Store from '../src/person-enrichment-store.js';
 import {stepWork,stepAi} from '../src/person-enrichment-producer.js';
 import {inputDigest,scriptOf,PROMPT_VERSION,DEFAULT_MODEL} from '../src/person-enrichment-ai.js';
+import {candidateOfFact,tierOf,decideName} from '../src/person-enrichment-plan.js';
 
 const AT='2026-12-05T10:00:00.000Z',LEASE='lease-1';
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout);};
@@ -17,11 +18,13 @@ const world=(scope=true)=>{
  exec(file,`UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;`);
  if(scope)exec(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${AT}');`);
  exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',7,3,'${AT}','owner');INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${LEASE}','2026-12-05T12:00:00.000Z','${AT}');INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/62','tmdb_actor/62',1,'${AT}');`);
- exec(file,"CREATE TABLE test_name_effect (request_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, display TEXT, variants_json TEXT NOT NULL, unit_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'effect');");
+ exec(file,"CREATE TABLE test_name_effect (request_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, display TEXT, variants_json TEXT NOT NULL, unit_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'effect');CREATE TABLE test_name_fact (request_id TEXT NOT NULL, role TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL, language TEXT, provenance_json TEXT NOT NULL);");
  return file;
 };
 const envOf=file=>({DB:d1Standin(file)});
 const effects=file=>sql(file,"SELECT request_id,person_id,display,variants_json,unit_key FROM test_name_effect WHERE kind='effect' ORDER BY request_id");
+// The persisted facts read back through the SHARED policy: what the effect stored is exactly what `candidateOfFact` accepts (the normalized readback the reader performs)
+const facts=file=>sql(file,'SELECT request_id,role,value,source,kind,language,provenance_json FROM test_name_fact ORDER BY rowid').map(row=>({...row,fact:{recordId:row.request_id+':'+row.value,origin:'source',status:'provisional',authority:null,source:row.source,value:row.value,language:row.language,provenance:JSON.parse(row.provenance_json),observedAt:'2026-12-05T10:00:00.000Z'}}));
 // The reference atomic port: the outcome statement first, then the effect only while that outcome changed a row (`changes()`), one batch; an already committed request id answers noop without repeating anything.
 const portOf=(file,{afterCommit=null,beforeCommit=null}={})=>async(env,input)=>{
  if(sql(file,`SELECT COUNT(*) n FROM test_name_effect WHERE request_id='${input.requestId}'`)[0].n>0)return {status:'noop'};
@@ -30,7 +33,8 @@ const portOf=(file,{afterCommit=null,beforeCommit=null}={})=>async(env,input)=>{
  const [outcomeSql,outcomeParams]=input.outcomeStatement;
  const record=input.effect?handle.prepare("INSERT INTO test_name_effect (request_id,person_id,display,variants_json,unit_key,kind) SELECT ?,?,?,?,?,'effect' WHERE changes()>0").bind(input.requestId,input.personId,input.effect.display?.value??null,JSON.stringify([...new Set(input.effect.variants.map(v=>v.value).concat(input.effect.original?[input.effect.original]:[]))]),input.unitKey)
   :handle.prepare("INSERT INTO test_name_effect (request_id,person_id,display,variants_json,unit_key,kind) SELECT ?,?,NULL,'[]',?,'state' WHERE changes()>0").bind(input.requestId,input.personId,input.unitKey);
- await handle.batch([handle.prepare(outcomeSql).bind(...outcomeParams),record]);
+ const facts=input.effect?[...(input.effect.display?[['display',input.effect.display]]:[]),...input.effect.variants.map(v=>['variant',v])]:[];
+ await handle.batch([handle.prepare(outcomeSql).bind(...outcomeParams),record,...facts.map(([role,f])=>handle.prepare("INSERT INTO test_name_fact (request_id,role,value,source,kind,language,provenance_json) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM test_name_effect WHERE request_id=? AND kind='effect')").bind(input.requestId,role,f.value,f.source,f.kind,f.language??null,JSON.stringify(f.provenance),input.requestId))]);
  const written=sql(file,`SELECT COUNT(*) n FROM test_name_effect WHERE request_id='${input.requestId}'`)[0].n>0;
  if(afterCommit)afterCommit(input);
  return {status:written?'applied':'guarded_out'};
@@ -38,6 +42,12 @@ const portOf=(file,{afterCommit=null,beforeCommit=null}={})=>async(env,input)=>{
 const respond=body=>async()=>({status:200,ok:true,json:async()=>body});
 const TMDB={id:62,name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Вилис'}}]},also_known_as:['Брюс Уиллис (AKA)'],external_ids:{wikidata_id:'Q2680'}};
 const WD={entities:{Q2680:{id:'Q2680',labels:{ru:{value:'Брюс Уиллис'},en:{value:'Bruce Willis'}},aliases:{ru:[{value:'Брюс Вилис'}]}}}};
+const PROOF={key:'Q2680',responseDigest:'a'.repeat(64)};
+const storedFact=(over)=>({recordId:'s1',origin:'source',status:'provisional',authority:null,observedAt:'2026-12-01T00:00:00.000Z',...over});
+const wdStored=(value='Брюс Уиллис')=>storedFact({source:'wikidata',value,language:'ru',provenance:{kind:'ru_label',proof:PROOF,language:'ru',languageBasis:'explicit',languageValue:value}});
+const tmdbStored=(value='Брюс Вилис')=>storedFact({source:'tmdb',value,language:'ru',provenance:{kind:'ru_translation',proof:{key:'62',responseDigest:'b'.repeat(64)},language:'ru',languageBasis:'explicit',languageValue:value}});
+const ownerStored=value=>storedFact({origin:'dimension',status:'reviewed',authority:'owner',source:'owner',value,recordId:'o1'});
+const bridgeStored=value=>storedFact({origin:'dimension',status:'provisional',source:'dictionary',value});
 const person=(over={})=>({keys:{tmdb_person:'62',wikidata:'Q2680'},original:'Bruce Willis',effective:null,revision:1,...over});
 const depsOf=(file,over={})=>({readPerson:async()=>person(),commit:portOf(file),fetchImpl:respond(TMDB),...over});
 const prime=async file=>{
@@ -102,18 +112,18 @@ for(const [source,body] of [['tmdb',{id:999,name:'Sandra Bullock',also_known_as:
 // provider ordering against the persisted display: a TMDB value never replaces a stored Wikidata label, but it still adds its variants
 {
  const file=world();const env=await prime(file);const work=await next(env,'tmdb');
- const result=await stepWork(env,{work,deps:depsOf(file,{readPerson:async()=>person({effective:{value:'Брюс Уиллис',source:'wikidata',kind:'ru_label'}})}),generation:7,leaseId:LEASE,now:AT});
+ const result=await stepWork(env,{work,deps:depsOf(file,{readPerson:async()=>person({effective:wdStored()})}),generation:7,leaseId:LEASE,now:AT});
  assert.equal(result.status,'applied');assert.equal(result.outcome.reason,'display_kept');
  const [effect]=effects(file);assert.equal(effect.display,null,'the lower tier does not replace');assert.ok(JSON.parse(effect.variants_json).includes('Брюс Вилис'),'its variants are kept');
  // the reverse order: Wikidata arrives over a stored TMDB translation and replaces it
  const file2=world();const env2=await prime(file2);const wd=await next(env2,'wikidata');
- const r2=await stepWork(env2,{work:wd,deps:depsOf(file2,{readPerson:async()=>person({effective:{value:'Брюс Вилис',source:'tmdb',kind:'ru_translation'}}),fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
+ const r2=await stepWork(env2,{work:wd,deps:depsOf(file2,{readPerson:async()=>person({effective:tmdbStored()}),fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
  assert.equal(r2.outcome.reason,'written');assert.equal(effects(file2)[0].display,'Брюс Уиллис');assert.ok(JSON.parse(effects(file2)[0].variants_json).includes('Брюс Вилис'));
 }
 // owner precedence with alias-only addition
 {
  const file=world();const env=await prime(file);const work=await next(env,'wikidata');
- const result=await stepWork(env,{work,deps:depsOf(file,{readPerson:async()=>person({effective:{value:'Мое имя',source:'owner',kind:'owner'}}),fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
+ const result=await stepWork(env,{work,deps:depsOf(file,{readPerson:async()=>person({effective:ownerStored('Мое имя')}),fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
  assert.equal(result.outcome.reason,'display_kept');const [effect]=effects(file);
  assert.equal(effect.display,null);assert.deepEqual(JSON.parse(effect.variants_json).sort(),['Bruce Willis','Брюс Вилис','Брюс Уиллис'].sort(),'the owner-protected display still receives the credible alias and original');
 }
@@ -158,7 +168,7 @@ const aiFacts=async(over={})=>{
  const aiRunner=async(model,body)=>{sent++;sentBody=body.messages[1].content;const ids=[...sentBody.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:id==='person:tmdb_actor/62'?'Сон Кан Хо':null,confidence:'high'}))),usage:{prompt_tokens:200,completion_tokens:60}};};
  const personsIn=[
   await aiFacts(),
-  await aiFacts({personId:'p:sufficient',effective:{value:'Имя',source:'wikidata',kind:'ru_label'}}),
+  await aiFacts({personId:'p:sufficient',effective:wdStored('Имя')}),
   await aiFacts({personId:'p:live',cohort:'live'}),
   await aiFacts({personId:'p:pending',lookups:{tmdb:'pending',wikidata:'done'}}),
   await aiFacts({personId:'p:nolookups',lookups:{}}),
@@ -183,7 +193,7 @@ const aiFacts=async(over={})=>{
 {
  const file=world();const env=await prime(file);let seen;
  const aiRunner=async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:10,completion_tokens:5}});
- const result=await stepAi(env,{persons:[await aiFacts({effective:{value:'Старое',source:'bridge',kind:'bridge'}})],deps:{aiRunner,commit:async(e,input)=>{seen=input;return portOf(file)(e,input);}},generation:7,leaseId:LEASE,now:AT});
+ const result=await stepAi(env,{persons:[await aiFacts({effective:bridgeStored('Старое')})],deps:{aiRunner,commit:async(e,input)=>{seen=input;return portOf(file)(e,input);}},generation:7,leaseId:LEASE,now:AT});
  assert.equal(seen.effect.display.value,'Сон Кан Хо');assert.equal(seen.effect.display.source,'ai');assert.equal(seen.effect.proof.model,DEFAULT_MODEL);assert.equal(seen.effect.proof.promptVersion,PROMPT_VERSION);assert.equal(seen.effect.proof.quality,'shape_only');assert.equal(seen.effect.proof.inputDigest.length,64);
  assert.equal(seen.guards.personRevision,1);assert.equal(seen.guards.parentEpoch,0);
  assert.deepEqual(result.written,['person:tmdb_actor/62']);
@@ -256,5 +266,44 @@ const aiFacts=async(over={})=>{
  assert.equal(state(file,'ai').status,'complete','the failed item was retried, not suppressed, and the commit landed');
  const replay=await stepAi(env,{persons:[facts],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:later});
  assert.equal(replay.reason,'none_eligible','after the lost acknowledgment nothing is repeated');assert.equal(effects(file).length,1);
+}
+
+// ---- shared-policy readback: what the writer persists is exactly what the shared leaf accepts ----
+{
+ const file=world();const env=await prime(file);const work=await next(env,'tmdb');
+ await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:AT});
+ const rows=facts(file);const byValue=Object.fromEntries(rows.map(r=>[r.value,r]));
+ const display=candidateOfFact(byValue['Брюс Вилис'].fact);
+ assert.equal(byValue['Брюс Вилис'].role,'display');assert.equal(tierOf(display),'tmdb_ru_translation');
+ assert.equal(byValue['Брюс Вилис'].fact.provenance.proof.key,'62');assert.equal(byValue['Брюс Вилис'].fact.provenance.proof.responseDigest.length,64,'the identity-verified response proof is persisted');
+ assert.equal(byValue['Брюс Вилис'].language,'ru','value-bound Russian language evidence');
+ assert.equal(tierOf(candidateOfFact(byValue['Брюс Уиллис (AKA)'].fact)),'tmdb_aka');
+ assert.equal(candidateOfFact(byValue['Bruce Willis'].fact),null,'an original is kept as a searchable variant, never a name');
+ assert.equal(decideName({candidates:rows.map(r=>candidateOfFact(r.fact))}).display.value,'Брюс Вилис','the normalized readback decides the same display');
+ // tampering with the stored value breaks the value binding of an AI name
+ const f2=world();const e2=await prime(f2);
+ const ai=await stepAi(e2,{persons:[await aiFacts()],deps:{aiRunner:async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:1,completion_tokens:1}}),commit:portOf(f2)},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(ai.written,['person:tmdb_actor/62']);
+ const [aiRow]=facts(f2);const aiCandidate=candidateOfFact(aiRow.fact);
+ assert.equal(tierOf(aiCandidate),'ai');assert.equal(aiRow.fact.provenance.acceptedValue,'Сон Кан Хо');assert.equal(aiRow.fact.provenance.inputDigest.length,64);assert.equal(aiRow.fact.provenance.model,DEFAULT_MODEL);assert.equal(aiRow.fact.provenance.promptVersion,PROMPT_VERSION);
+ assert.equal(candidateOfFact({...aiRow.fact,value:'Чужое имя'}),null,'a changed value no longer matches the accepted value');
+ assert.equal(candidateOfFact({...aiRow.fact,provenance:{...aiRow.fact.provenance,inputDigest:undefined}}),null);
+ // Wikidata: the persisted label carries the verified entity proof
+ const f3=world();const e3=await prime(f3);const wd=await next(e3,'wikidata');
+ await stepWork(e3,{work:wd,deps:depsOf(f3,{fetchImpl:respond(WD)}),generation:7,leaseId:LEASE,now:AT});
+ const label=facts(f3).find(r=>r.role==='display');assert.equal(tierOf(candidateOfFact(label.fact)),'wikidata_ru_label');assert.equal(label.fact.provenance.proof.key,'Q2680');
+ // an Latin AKA is persisted as a variant and is not a name (no Russian language evidence, no display)
+ const f4=world();const e4=await prime(f4);const w4=await next(e4,'tmdb');
+ await stepWork(e4,{work:w4,deps:depsOf(f4,{fetchImpl:respond({id:62,name:'송강호',translations:{translations:[]},also_known_as:['Song Kang-ho']})}),generation:7,leaseId:LEASE,now:AT});
+ const latin=facts(f4).find(r=>r.value==='Song Kang-ho');assert.equal(latin.role,'variant');assert.equal(latin.language,null);assert.equal(candidateOfFact(latin.fact),null);
+ // an UNVERIFIED stored label (no response proof) neither blocks the AI fallback nor protects a stored display
+ const f5=world();const e5=await prime(f5);
+ const unverified=storedFact({source:'wikidata',value:'Имя',language:'ru',provenance:{kind:'ru_label'}});
+ const r5=await stepAi(e5,{persons:[await aiFacts({effective:unverified})],deps:{aiRunner:async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:1,completion_tokens:1}}),commit:portOf(f5)},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(r5.written,['person:tmdb_actor/62']);assert.equal(facts(f5).find(r=>r.role==='display').value,'Сон Кан Хо');
+ // typed-key inventory: empty strings are not proven absence
+ const f6=world();const e6=await prime(f6);
+ const r6=await stepAi(e6,{persons:[await aiFacts({keys:{tmdb_person:'',wikidata:''}})],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT});
+ assert.equal(r6.reason,'none_eligible');
 }
 console.log('person enrichment producer: ok');
