@@ -207,6 +207,11 @@ fails(applied, "UPDATE schema_contract SET version=67 WHERE id=1;", /schema_cont
   }
   fails(w, "INSERT INTO prediction_change_journal (seq,commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES (1,'c1','commit','y#commit','commit','d','{}')", /prediction_change_append_only/, 'a plain insert on an existing seq');
   assert.equal(snap(), before1);
+  // review round 2: a non-positive seq is refused on INSERT and on REPLACE (it would be invisible to the readers' seq > 0 and could silently lose evidence)
+  for (const seq of [0, -1]) for (const verb of ['INSERT', 'INSERT OR REPLACE', 'REPLACE']) {
+    fails(w, verb + " INTO prediction_change_journal (seq,commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES (" + seq + ",'c1','pointer','nonpositive" + seq + "','added','d','{}')", /CHECK constraint failed/, verb + ' at seq ' + seq);
+    assert.equal(snap(), before1, verb + ' at seq ' + seq + ': commits, evidence and the sequence high-water are unchanged');
+  }
   // the normal path still works: the next seq and a new commit
   exec(w, "INSERT INTO prediction_change_commit VALUES ('c2','main',2,'digest00',0,'w','2026-12-06T00:00:01.000Z');INSERT INTO prediction_change_journal (commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES ('c2','commit','c2#commit','commit','d','{}')");
   assert.deepEqual(sql(w, 'SELECT seq FROM prediction_change_journal ORDER BY seq').map(r => r.seq), [1, 2]);

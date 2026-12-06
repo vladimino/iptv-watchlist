@@ -122,7 +122,7 @@ CREATE TABLE prediction_change_commit (
 ) STRICT;
 
 CREATE TABLE prediction_change_journal (
- seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ seq INTEGER PRIMARY KEY AUTOINCREMENT CHECK (seq > 0),   -- strictly positive: readers page by seq > 0, so a seq of 0 or below would be invisible evidence (the CHECK runs on the persisted rowid, after the BEFORE INSERT placeholder)
  commit_id TEXT NOT NULL REFERENCES prediction_change_commit (commit_id),
  family TEXT NOT NULL CHECK (family IN ('fingerprint', 'pointer', 'lineage', 'retry_or_hold', 'recovery_intent', 'stage', 'manifest', 'run_record', 'source_revision', 'outbox_event', 'profile', 'deletion', 'commit')),
  event_key TEXT NOT NULL CHECK (length(event_key) BETWEEN 1 AND 300),
