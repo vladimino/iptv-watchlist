@@ -33,12 +33,12 @@ WHERE NOT (
   NOT EXISTS (SELECT 1 FROM canonical_producer_chain WHERE recovery_attempts > 0)
   OR EXISTS (SELECT 1 FROM film_person_authority WHERE id = 1 AND mode = 'd1' AND cutover = 'open')
  )
- -- Quiescence, enforced inside the same atomic apply: NO chain may be `pending` or `active`, whatever its attempts or lease. An expired lease is not proof of no live writer (a D1 call already in flight cannot be
+ -- Quiescence, enforced inside the same atomic apply: NO chain may be `pending`, `active` or `released` (a released chain is relaunched by the next tick), whatever its attempts or lease. An expired lease is not proof of no live writer (a D1 call already in flight cannot be
  -- interrupted, and the backfill raises `revision`, not the epoch or the nonce), and a zero-attempt owner may hold a fence read under the old schema and later omit the baseline. Only stopped, complete or superseded
- -- chains (or none) pass: the interval must be drained by the existing process, never forced by this file.
+ -- chains (or none) pass at the instant of the apply. The guard cannot keep the interval drained afterwards; proving that through apply and readback is the owner-gated plan's job, never this file's.
  AND NOT EXISTS (
   SELECT 1 FROM canonical_producer_chain
-  WHERE owner_state IN ('pending', 'active')
+  WHERE owner_state IN ('pending', 'active', 'released')
  )
 );
 

@@ -361,7 +361,7 @@ for(const [label,base,mutate] of [
  ['no columns and a malformed trigger of the ledger name',OLD,WEAK_TRIGGER],
  ['an upper-case look-alike column on an old table, no trigger',OLD,'ALTER TABLE canonical_producer_chain ADD COLUMN IDENTITY_RESTARTS INTEGER;'],
  ['a quoted mixed-case partial column on an old table',OLD,'ALTER TABLE canonical_producer_chain ADD COLUMN "Progress_Mark" INTEGER;'],
- ['a ledger column with a wrong real definition while the exact text sits in a comment',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';ALTER TABLE canonical_producer_chain DROP COLUMN identity_restarts;ALTER TABLE canonical_producer_chain ADD COLUMN identity_restarts INTEGER NOT NULL DEFAULT 1;'+Fence.LEDGER_TRIGGER_SQL+';'],
+ ['a ledger column with a wrong real definition (DEFAULT 1)',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';ALTER TABLE canonical_producer_chain DROP COLUMN identity_restarts;ALTER TABLE canonical_producer_chain ADD COLUMN identity_restarts INTEGER NOT NULL DEFAULT 1;'+Fence.LEDGER_TRIGGER_SQL+';'],
  ['all four columns of the right shape but a changed CHECK (no table text of the approved definitions)',NEW,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';ALTER TABLE canonical_producer_chain DROP COLUMN progress_mark;ALTER TABLE canonical_producer_chain ADD COLUMN progress_mark INTEGER CHECK (progress_mark >= -5);'+Fence.LEDGER_TRIGGER_SQL+';'],
 ]){
  const w=world(base,{mutate});
@@ -389,10 +389,11 @@ for(const [label,base,mutate] of [
 // ---- real reconcile, switch gate and operator on a proof-gated stop ---------------------------------------------------------------
 {
  const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
- const make=async(base,{mutate=null,restarts=0}={})=>{
+
+ const make=async(base,{mutate=null,restarts=0,outcomes=false}={})=>{
   const w=world(base,{mutate});
   let chain=await launchAndClaim(w);
-  chain=(await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'})).chain;
+  chain=(await Chain.stopChain(w.env,{fence:{...fenceOf(chain),...(outcomes?{outcomes:true}:{})},revision:chain.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'})).chain;
   return {w,chain};
  };
  const created=[];
@@ -446,21 +447,39 @@ for(const [label,base,mutate] of [
  }
  // the same proof-stop supersede on the OLD schema is delivered too (200, persisted superseded, stop evidence kept), and a ledger-capped stop under `new` is NOT listed eligible
  {
-  const {w}=await make(OLD);
+  const {w}=await make(OLD,{outcomes:true});
   sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
   const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000});
   const item=(await operator(w.env,{mode:'status'})).body.chains.items.find(entry=>entry.programmeRunId===P);
   assert.ok(item&&item.eligible===true,'old: the proof stop is listed eligible');
-  const evidence=rows(w.file,"SELECT id FROM canonical_producer_outcome WHERE outcome='stopped'");
+  const evidence=rows(w.file,"SELECT * FROM canonical_producer_outcome WHERE outcome='stopped'");
+  assert.equal(evidence.length,1,'old: a real stop outcome exists');
   const done=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
   assert.equal(done.status,200,JSON.stringify(done.body));
   assert.deepEqual([chainRow(w.file).owner_state,chainRow(w.file).stopped_by],['superseded',null]);
-  assert.deepEqual(rows(w.file,"SELECT id FROM canonical_producer_outcome WHERE outcome='stopped'"),evidence);
+  assert.deepEqual(rows(w.file,"SELECT * FROM canonical_producer_outcome WHERE outcome='stopped'"),evidence);
   const capped=await make(NEW);
   sqlite(capped.w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1;DROP TRIGGER "+Fence.LEDGER_TRIGGER+";UPDATE canonical_producer_chain SET identity_restarts=5,revision=revision+1;"+Fence.LEDGER_TRIGGER_SQL+';');
   const status=await Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000})(capped.w.env,{mode:'status'});
   const cappedItem=status.body.chains.items.find(entry=>entry.programmeRunId===P);
   assert.ok(!cappedItem||cappedItem.eligible!==true,'a ledger-capped proof stop is not advertised as an eligible action: '+JSON.stringify(cappedItem));
+ }
+ // a HISTORICAL stop without its immutable outcome (pre-activation): never advertised eligible, refused with a typed reason, nothing written, the only stored cause kept
+ for(const [label,base] of [['new',NEW],['old',OLD]]){
+  const {w}=await make(base);
+  sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
+  assert.equal(Number(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_outcome")[0].n),0,'no stop outcome exists for this historical stop');
+  const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000});
+  const item=(await operator(w.env,{mode:'status'})).body.chains.items.find(entry=>entry.programmeRunId===P);
+  assert.equal(item.eligible,false,label+': not advertised eligible');
+  assert.equal(item.reason,'stop_evidence_unproven');
+  const before=chainRow(w.file);
+  const refused=await operator(w.env,{mode:'supersede',confirmGo:true,expectedProgrammeRunId:P,expectedRevision:Number(before.revision)});
+  assert.deepEqual([refused.status,refused.body.reason,refused.body.writes],[409,'stop_evidence_unproven',0]);
+  assert.deepEqual(chainRow(w.file),before,label+': no write, stopped_by intact');
+  // the batch itself refuses too (the atomic guard), e.g. when the evidence vanished between the read and the write
+  await assert.rejects(Chain.supersedeChain(w.env,{chain:await Chain.readChain(w.env,P),at:at(5),clearStop:true,guards:[]}));
+  assert.deepEqual(chainRow(w.file),before,label+': the in-batch guard wrote nothing');
  }
  // the REAL Monitor reader on new, invalid and capped: the proof-gated flag follows the proven state and the ledger count, never a synthetic old row
  {
@@ -506,7 +525,7 @@ for(const [label,base,mutate] of [
  }
  // operator: a positive status and supersede on the proven new schema (eligible proof stop of a non-current run)
  {
-  const {w,chain}=await make(NEW);
+  const {w,chain}=await make(NEW,{outcomes:true});
   sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
   const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000,supersede:async(...args)=>{try{return await Chain.supersedeChain(...args);}catch(error){globalThis.__lastCause=String(error?.cause?.message||error?.message);throw error;}}});
   const status=await operator(w.env,{mode:'status'});
@@ -514,15 +533,17 @@ for(const [label,base,mutate] of [
   const item=status.body.chains.items.find(entry=>entry.programmeRunId===P);
   assert.ok(item&&item.eligible===true,'the proof stop is listed eligible under the proven new schema: '+JSON.stringify(status.body.chains));
   // the revalidation re-read agrees with the listing, and the actual proof-stop supersede is delivered: 200, persisted `superseded`, the stop evidence (outcome row) preserved
-  const stopOutcomes=()=>rows(w.file,"SELECT id,outcome FROM canonical_producer_outcome WHERE outcome='stopped' ORDER BY id");
+  const stopOutcomes=()=>rows(w.file,"SELECT * FROM canonical_producer_outcome WHERE outcome='stopped' ORDER BY id");
   const stopEvidence=stopOutcomes();
+  assert.equal(stopEvidence.length,1,'a real, non-empty immutable stop outcome exists before the supersede');
+  assert.equal(stopEvidence[0].stopped_by,IDENTITY,'and it names the stop cause');
   const done=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
   assert.equal(done.status,200,JSON.stringify(done.body));
   assert.notEqual(done.body.reason,'chain_not_open','listing and revalidation use one coherent read');
   const after=chainRow(w.file);
   assert.equal(after.owner_state,'superseded','the proof stop is persisted as superseded');
   assert.equal(after.stopped_by,null,'the stored CHECK holds: stopped_by is cleared with the state');
-  assert.deepEqual(stopOutcomes(),stopEvidence,'the immutable stop outcome evidence is preserved');
+  assert.deepEqual(stopOutcomes(),stopEvidence,'the immutable stop outcome payload is byte-for-byte unchanged');
   const again=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
   assert.notEqual(again.status,200,'a second supersede is refused');
   // a positive supersede of an eligible non-current chain under the proven new schema (expired lease, owner pins)

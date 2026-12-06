@@ -328,13 +328,16 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
 // `superseded` row LAST in the same batch, read from the row the update just wrote at exactly the guarded revision + 1, with the pre-state of the caller's guarded read.
 // A complete or stopped chain adds no row. The owner path (`producer_chain_operator`) never passes it.
 // `clearStop` is set ONLY by the operator supersede of a stopped chain: the stored CHECK `stopped_by IS NULL OR owner_state='stopped'` refuses a `superseded` row that still names its stop, so the operator clears `stopped_by`
-// with the state (the immutable `stopped` outcome row keeps the evidence). The hourly reconcile does not pass it and stays exactly as before (its pinned pre-existing behaviour for a stopped chain of an older run).
+// with the state, and only when the immutable `stopped` outcome row of the same (P, epoch) and cause is proven in the same batch (a historical stop without it is refused, never silently erased). The hourly reconcile does not pass it and stays exactly as before (its pinned pre-existing behaviour for a stopped chain of an older run).
 export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clearStop=false}={}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const inFlight=outcome===true&&IN_FLIGHT_STATES.includes(chain.owner_state);
  const pubMode=inFlight&&typeof admittedPubMode==='function'?await admittedPubMode(env):null;
- await commit(env,gate,[fence(gate),...guards,
+ // `clearStop` erases the only durable stop cause of the row, so it is conditional on PROVEN preserved evidence, guarded in the SAME revision-fenced batch: an immutable `stopped` outcome row of this (P, epoch) that names the same cause.
+ const evidenceGuard=clearStop===true&&chain.owner_state==='stopped'&&chain.stopped_by
+  ?[[assertSql("EXISTS (SELECT 1 FROM canonical_producer_outcome WHERE programme_run_id=? AND owner_epoch=? AND outcome='stopped' AND stopped_by=?)"),[chain.programme_run_id,Number(chain.owner_epoch),chain.stopped_by]]]:[];
+ await commit(env,gate,[fence(gate),...guards,...evidenceGuard,
   ["UPDATE canonical_producer_chain SET owner_state='superseded',"+(clearStop===true?'stopped_by=NULL,':'')+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND revision=? AND owner_state NOT IN ('superseded')",[at,chain.programme_run_id,chain.revision]],changesOne(),
   ...(inFlight?[outcomeInsert({id:outcomeId(chain.programme_run_id,'superseded',Number(chain.owner_epoch)),outcome:'superseded',at,recovery:'none',priorState:chain.owner_state,
    programmeRunId:chain.programme_run_id,epoch:Number(chain.owner_epoch),state:'superseded',revision:Number(chain.revision)+1,pubMode}),changesOne()]:[])]);
@@ -379,10 +382,12 @@ const ledgerOf=db=>readLedgerState(sql=>one(db,sql,[]));
 const PROGRAMME_RUN_ID=/^[A-Za-z0-9_.:-]{1,160}$/;
 const isOpenChain=chain=>['pending','active','released'].includes(chain?.owner_state)||(chain?.owner_state==='stopped'&&['transient','receipt','authority'].includes(chain?.recovery_class))||proofGatedRecoverable(chain);
 // Why one chain may not be superseded now, or null. `published` is the {programmeRunId} of the published EPG authority.
-function chainBlocker(chain,published,nowMs){
+function chainBlocker(chain,published,nowMs,evidence=null){
  if(!isOpenChain(chain))return chain?.owner_state==='superseded'?'already_superseded':'chain_not_open';
  if(chain.programme_run_id===published.programmeRunId)return 'current_published_run';
  if((chain.owner_state==='pending'||chain.owner_state==='active')&&!(Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<nowMs))return 'lease_live';
+ // the operator transition clears `stopped_by`: it is offered only when the immutable stop outcome of this (P, epoch, cause) is proven to exist (a missing outcome table or row is `stop_evidence_unproven`).
+ if(chain.owner_state==='stopped'&&chain.stopped_by&&!(evidence instanceof Set&&evidence.has(chain.programme_run_id+'|'+Number(chain.owner_epoch)+'|'+chain.stopped_by)))return 'stop_evidence_unproven';
  return null;
 }
 // deps: held() -> the Producer's static delivery hold (true while held), now() -> ms, supersede (the chain transition; `supersedeChain` unless a test injects one).
@@ -395,8 +400,14 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
    one(db,'SELECT mode,cutover,programme_run_id AS programmeRunId,generation FROM published_epg_authority WHERE id=1',[]).catch(()=>undefined),
    ledgerOf(db).then(state=>many(db,'SELECT '+COLUMNS+' FROM canonical_producer_chain WHERE '+producerOpenChainPredicate(state)+' ORDER BY created_at,programme_run_id LIMIT ?',[PRODUCER_CHAIN_OPERATOR_LIMIT+1]).then(rows=>({state,rows}))).catch(()=>null)]);
   const chains=listed?listed.rows:null;
+  let evidence=null;
+  const stoppedIds=chains?[...new Set(chains.filter(row=>row.owner_state==='stopped'&&row.stopped_by).map(row=>row.programme_run_id))]:[];
+  if(chains&&stoppedIds.length===0)evidence=new Set();
+  else if(chains){
+   try{evidence=new Set((await many(db,"SELECT programme_run_id AS p,owner_epoch AS e,stopped_by AS s FROM canonical_producer_outcome WHERE outcome='stopped' AND stopped_by IS NOT NULL AND programme_run_id IN ("+stoppedIds.map(()=>'?').join(',')+')',stoppedIds)).map(row=>row.p+'|'+Number(row.e)+'|'+row.s));}catch{evidence=null;}
+  }
   return {route,published:published&&published.mode==='d1'&&published.cutover==='open'&&published.programmeRunId?{programmeRunId:published.programmeRunId,generation:Number(published.generation)}:null,
-   publishedReadable:published!==undefined,chains,ledger:listed?listed.state:'invalid',held:typeof held==='function'&&held()===true,nowMs:now()};
+   publishedReadable:published!==undefined,chains,evidence,ledger:listed?listed.state:'invalid',held:typeof held==='function'&&held()===true,nowMs:now()};
  }
  function refusal(s){
   if(!s.route)return 'film_person_unreadable';
@@ -410,7 +421,7 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
   return null;
  }
  const item=(chain,s)=>{
-  const reason=s.published?chainBlocker(chain,s.published,s.nowMs):'published_not_open';
+  const reason=s.published?chainBlocker(chain,s.published,s.nowMs,s.evidence):'published_not_open';
   return {programmeRunId:chain.programme_run_id,inputGeneration:Number(chain.input_generation),ownerState:chain.owner_state,ownerEpoch:Number(chain.owner_epoch),claimed:chain.claim_nonce!=null,
    leaseExpiresAt:chain.lease_expires_at,recoveryClass:chain.recovery_class??null,revision:Number(chain.revision),runLinked:chain.run_key!=null,eligible:!reason,...(reason?{reason}:{expect:{expectedProgrammeRunId:chain.programme_run_id,expectedRevision:Number(chain.revision)}})};
  };
@@ -436,7 +447,7 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
   try{chain=await readChain(env,args.expectedProgrammeRunId);}catch{return reply(409,{ok:false,mode,reason:'chains_unreadable',writes:0});}
   if(!chain)return reply(409,{ok:false,mode,reason:'chain_not_found',writes:0});
   if(Number(chain.revision)!==args.expectedRevision&&chain.owner_state!=='superseded')return reply(409,{ok:false,mode,reason:'revision_moved',writes:0,revision:Number(chain.revision)});
-  const blocked=chainBlocker(chain,s.published,s.nowMs);
+  const blocked=chainBlocker(chain,s.published,s.nowMs,s.evidence);
   if(blocked)return reply(409,{ok:false,mode,reason:blocked,writes:0});
   const pins={expectedProgrammeRunId:args.expectedProgrammeRunId,expectedRevision:args.expectedRevision};
   const P=s.published.programmeRunId,g=s.published.generation;

@@ -47,6 +47,7 @@ for (const [label, statement] of [
   ['a pending chain WITHOUT attempts', insertChain('run-zero', 0)],
   ['an active chain with attempts and an expired lease', activeChain('run-active-expired', 2, AT)],
   ['an active chain without attempts and a live lease', activeChain('run-active-zero', 0, '2099-01-01T00:00:00.000Z')],
+  ['a released chain (the next tick relaunches it)', insertChain('run-released', 1) + "UPDATE canonical_producer_chain SET owner_state='released',revision=revision+1,updated_at='" + AT + "' WHERE programme_run_id='run-released';"],
   ['a stopped chain next to a pending one', stoppedChain('run-stopped', 3) + insertChain('run-pending', 0)],
   ['a chain with attempts while the marker is not open', stoppedChain('run-a', 2) + "UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"],
 ]) { const file = copyOf(base); exec(file, statement); refuse(file, label); }
