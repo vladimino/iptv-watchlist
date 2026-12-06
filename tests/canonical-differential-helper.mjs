@@ -19,6 +19,7 @@ export function template(){
  if(process.env.DIFFERENTIAL_TEMPLATE&&fs.existsSync(process.env.DIFFERENTIAL_TEMPLATE))return preparedTemplate=process.env.DIFFERENTIAL_TEMPLATE;
  const file=path.join(root,'template-prepared.sqlite');
  sqlite(file,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  sqlite(file,VERIFY);
  return preparedTemplate=file;
 }

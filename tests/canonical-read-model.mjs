@@ -22,6 +22,7 @@ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE 
 function database({upTo=chain.length,state='open'}={}){
  const file=path.join(root,'rm-'+(n++)+'.sqlite');
  sqlite(file,chain.slice(0,upTo).map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'));
+ if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(state==='open'||state==='held')sqlite(file,OPEN);
  if(state==='held')sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
  if(state==='prepared')sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
@@ -314,7 +315,7 @@ const run=(file,sql)=>sqlite(file,sql);
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('canonical-read-model'))importers.push(full);}};
  walk('src');
- assert.deepEqual(importers,['src/film-search-reader.js'],'only the dark, unrouted Film search reader (AIR-809) imports the read model, for its default shared display-title resolver');
+ assert.deepEqual(importers,['src/film-search-reader.js','src/prediction-model-input.js'],'only the dark, unrouted Film search reader (AIR-809) and the dormant prediction model-input adapter (AIR-833) import the read model, for the shared canonical identity and display-title resolution');
  for(const file of ['build.mjs','package.json','wrangler.jsonc','wrangler.toml'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-read-model'),file+' does not bundle it');
  const module=fs.readFileSync('src/canonical-read-model.js','utf8');
  assert.ok(!/\b(INSERT|UPDATE|DELETE)\b\s+(INTO|FROM)?\s*\w/.test(module.replace(/\/\/.*$/gm,'')),'the read model contains no write statement');

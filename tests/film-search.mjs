@@ -100,7 +100,8 @@ for (const dir of ['src', 'public']) {
   walk(dir);
 }
 assert.deepEqual(importers, [], 'S1 does not switch any consumer; the only importers are the inert S2 builder (src/domain/film-search-index.js, itself imported only by the inert seam src/film-search-index-writer.js, which nothing imports: tests/film-search-index-writer.mjs) and the dark, unrouted S5a reader (src/film-search-reader.js, AIR-809; imported by no runtime path: tests/film-search-reader.mjs)');
-assert.equal(/film-search\.js/.test(read('build.mjs')), false, 'S1 adds no served asset and no Worker bundle entry');
+// AIR-808 S3.2b: the Worker bundle scopes the pure normalizer ONLY as the dependency of the index builder the fenced Film writers call (inert while the index tables are absent); no route, page or public asset serves it (the importer scan above).
+assert.equal((read('build.mjs').match(/film-search\.js/g) || []).length, 1, 'the bundle names the normalizer exactly once, as a scoped dependency of the index builder');
 assert.equal(/^\s*import\s/m.test(read('src/domain/film-search.js')), false, 'the module stays import-free so it can be scoped');
 
 console.log('film-search: ok');

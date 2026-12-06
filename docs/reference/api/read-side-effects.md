@@ -76,6 +76,10 @@ AIR-374 P4b (slice 2) gates `GET /api/programme` and `GET /api/watchlist` by the
 
 `src/event-record-reader.js` (AIR-782) reads the D1 Event tables with SELECT statements only: one `first-primary` session, `db.batch` of reads, no R2, no external call, no repair, no retry write. It is **not bundled and not routed**: no GET route or MCP read tool calls it, so the inventory and the baseline above are unchanged. The route that will serve it is added by the Events switch ([AIR-720](https://trello.com/c/yO6f8omz)) and must pass this audit as a read with no effect. Contract and proof: [Events reference](../domain/events.md#delivered-inert-d1-event-reader-air-782-adr-0240-decisions-3-and-6).
 
+## Event reference resolver (ADR 0240, dormant)
+
+`src/event-reference-d1.js` (AIR-791) resolves a removal-queue `eventKey` to a stable Event id with SELECT statements only (`resolveEventRefs`: one batch, no R2, no external call, no alias or Event created, no repair). It is **not bundled and not routed**, so the inventory and the baseline above are unchanged. Its writers (`settleRemovalRefD1`, `enrichRecentRemovalRatingsD1`, `publishDiscoveryEventD1`) go only through the shared publisher, are called by no GET or HEAD route or MCP read tool, and are named writers of the Events domain; an unknown identity is retried by the writer, never repaired by a read. Contract and proof: [Events reference](../domain/events.md#delivered-inert-reference-and-mutation-compatibility-air-791-adr-0240-follow-up-4-decisions-4-6-8-and-10).
+
 ## Changing a read route or a writer
 
 - **A new read route, page or MCP tool:** it is found by the audit. Register a prefix in `PREFIX_ROUTES` (one GET sample per distinct read), a tool in `MCP_READ_TOOLS` or `MCP_WRITE_TOOLS`; it must have no effect.
