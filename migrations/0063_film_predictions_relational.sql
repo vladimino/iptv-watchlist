@@ -1,4 +1,4 @@
--- Schema v62: the inert relational Predictions model keyed by film.id (ADR 0245 decisions 2, 3, 7, 9, 10, 11 and 16 node P1, Accepted; AIR-832).
+-- Schema v63: the inert relational Predictions model keyed by film.id (ADR 0245 decisions 2, 3, 7, 9, 10, 11 and 16 node P1, Accepted; AIR-832).
 -- INERT. A deploy does not apply this file. Applying it is a separate owner GO (P7). It writes no prediction row, no basis, no retry row and no profile chunk: the only
 -- row it writes is the schema_contract version. No reader, writer or repository uses the new objects yet (P2 adds the dormant repository). The legacy authority
 -- (prediction_pointer, prediction_fingerprint, prediction_lineage, prediction_queue, prediction_profile and the R2 bodies) keeps running unchanged whether or not this
@@ -28,14 +28,14 @@
 -- Deliberately NOT created: a verdict memo (ADR 0245 section 3: only if proven needed offline; P1 did not prove it, a later additive migration may add it with that evidence),
 -- a metadata material-version projection (reusable per-field digests and people_version exist), a derived queue, lane, count or signature, and any table for runners,
 -- leases, runs, stages, outbox or recovery intents (existing families, unchanged contract).
--- It follows a complete version 61 and refuses anything else before it creates an object, and a partial presence of any new object fails closed. The version becomes 62
--- and never goes down. It is renumbered from 0061 because the typed refusal ledger took 61 first; a later change that takes 62 first renumbers it again (the on-hold files reserve no number).
+-- It follows a complete version 62 and refuses anything else before it creates an object, and a partial presence of any new object fails closed. The version becomes 63
+-- and never goes down. It is renumbered (0061, then 0062) because the typed refusal ledger took 61 and the Events authority marker took 62 first; a later change that takes 63 first renumbers it again (the on-hold files reserve no number).
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 61)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 62)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
   'film', 'film_redirect', 'film_metadata', 'film_metadata_field', 'film_person_credit', 'person', 'film_search_term', 'film_search_sort', 'prediction_pointer', 'prediction_fingerprint', 'prediction_lineage', 'prediction_profile'
  )) = 12
@@ -43,6 +43,11 @@ WHERE NOT (
   'film_search_term_by_film', 'film_search_sort_order', 'film_person_credit_order'
  )) = 3
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ -- The defining objects of version 62 (0062_event_authority.sql): the Events authority marker, its assertion sink and its five guard triggers. A version 61 shape stamped 62 does not pass.
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('event_authority', 'event_authority_assert')) = 2
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (
+  'event_authority_assert_insert', 'event_authority_one_way', 'event_authority_chain', 'event_authority_no_replace', 'event_authority_keep'
+ )) = 5
  -- The defining objects of version 61 (0061_typed_refusal_ledger.sql): the rebuilt evidence ledger with its typed refusal columns, its five indexes, its eleven triggers and the two
  -- commit fences, and no leftover of the rebuild. A version 60 shape that was only stamped 61 does not pass.
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'film_identity_evidence' AND sql LIKE '%answer_class%' AND sql LIKE '%rule_version%' AND sql LIKE '%source_order%')
@@ -344,6 +349,6 @@ WHEN NEW.film_id <> OLD.film_id
 BEGIN SELECT RAISE(ABORT, 'film_prediction_pointer_owner_fixed'); END;
 
 UPDATE schema_contract
-SET version = 62,
-    note = 'Schema v62: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 61.'
-WHERE id = 1 AND version = 61;
+SET version = 63,
+    note = 'Schema v63: inert relational Predictions model keyed by film.id (ADR 0245 P1): fingerprint content and generation, version, assessment, basis, pointer, lineage, reconciliation, retry and profile record and chunks. Empty, no backfill, no writer. Follows a complete version 61.'
+WHERE id = 1 AND version = 62;

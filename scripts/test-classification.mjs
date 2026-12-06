@@ -480,6 +480,15 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-authority.mjs": {
+  "suite": "core"
+ },
+ "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "migration-0062-event-authority.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
@@ -1281,7 +1290,7 @@ export const FILES={
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
- "migration-0062-film-predictions.mjs": {
+ "migration-0063-film-predictions.mjs": {
   "suite": "core"
  },
  "film-card-actions.mjs": {
