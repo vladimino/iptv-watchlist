@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {migratedD1} from './event-authority-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
 import * as Ref from '../src/event-reference-d1.js';
@@ -11,7 +12,7 @@ import * as Ref from '../src/event-reference-d1.js';
 const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
 const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
 const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
-const world=()=>{const file=migrated();const seen=[];const env={DB:d1Standin(file,{onQuery:text=>{seen.push(text);},onBatch:statements=>{seen.push(...statements.map(item=>item.text));}})};return {file,env,seen};};
+const world=()=>{const file=migratedD1();const seen=[];const env={DB:d1Standin(file,{onQuery:text=>{seen.push(text);},onBatch:statements=>{seen.push(...statements.map(item=>item.text));}})};return {file,env,seen};};
 const reverse13=ms=>String(9999999999999-ms).padStart(13,'0');
 const itemsKey=(at,id)=>'events/items/'+reverse13(Date.parse(at))+'-'+id+'.json';
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
@@ -402,8 +403,19 @@ const readonlyStatements=seen=>seen.every(text=>/^\s*(SELECT|WITH)\b/i.test(text
  // Hostile or malformed input is `failed` with a code and never reaches the database.
  for(const bad of [null,[],{type:'epg',id:'x',at:hourAt},{type:'discovery',id:7,at:hourAt},{type:'discovery',id:'ok',at:'yesterday'}])
   assert.equal((await Ref.publishDiscoveryEventD1(env,bad)).result,'failed');
- assert.equal((await Ref.publishDiscoveryEventD1({},final)).code,'event_record_unavailable','no database is a reported failure, as the legacy writer returns `failed`');
+ const noDb=await Ref.publishDiscoveryEventD1({},final);
+ assert.equal(noDb.result,'failed','no database is a reported failure, as the legacy writer returns `failed`');
+ assert.ok(['event_record_unavailable','event_authority_legacy'].includes(noDb.code),'the shared publisher refuses before any write (AIR-796 authority gate)');
  assert.equal((await Ref.publishDiscoveryEventD1({DB:d1Standin(migrated(58))},final)).result,'failed','an absent schema never writes');
  assert.equal(count(file,'event_record',"type='discovery'"),5,'four hours (one historical) and one start, nothing else');
+}
+
+// ---- AIR-796: while the Events authority is `r2` every writer of this module fails closed and writes nothing -----------------------------
+{
+ const file=migrated();
+ const env={DB:d1Standin(file)};
+ const result=await Ref.publishDiscoveryEventD1(env,{id:'discovery-hour-abcdefabcdef-20261205T09',type:'discovery',kind:'report_failed',at:'2026-12-05T09:00:00.000Z'});
+ assert.deepEqual([result.result,result.code],['failed','event_authority_legacy']);
+ assert.equal(count(file,'event_record'),0);
 }
 console.log('event-reference-d1: ok');

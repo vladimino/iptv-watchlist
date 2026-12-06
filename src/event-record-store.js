@@ -3,6 +3,10 @@
 // are untouched. An absent schema (version below 59) and a partial one are both refused: the writer is FAIL-CLOSED, it verifies the schema
 // in the same read batch as the row it plans from and writes nothing otherwise.
 //
+// AUTHORITY (AIR-796, migration 0062): publishEvent() and planEventInsert() are the ONE D1 write entry of every Event type (admission, lifecycle mutation and the owner-only direct
+// paths alike). Each refuses before any write unless the Events authority marker proves `d1` (`event_authority_legacy` while it is `r2` or absent, `event_authority_unavailable` when it
+// cannot be proven), and every batch starts with the commit-time fence `d1` at the generation read (`event_authority_stale`). See src/event-authority.js.
+//
 // Contract (ADR 0240 decisions 1 to 4 and 7):
 //  - publishEvent() returns `published` (this call inserted the parent: new seq, published_at, announcement), `replayed` (the row already
 //    held the same admission body `gen`, or the current revision `rev_digest`, at commit: nothing written, no new seq), `mutated` (a
@@ -23,6 +27,7 @@
 //    same-D1 witness joins the batch, so visibility and the marker cannot disagree. An external witness uses the returned `visible`
 //    result and its own idempotent acknowledgement; no cross-store atomicity is claimed.
 //  - No GET path calls this module. It writes only through publishEvent().
+import {requireD1Route,d1BatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
 export const EVENT_RECORD_SCHEMA_VERSION=59;
 export const EVENT_RECORD_TABLES=Object.freeze(['event_record','event_ref','event_source','event_legacy_key','event_assert']);
 export const EVENT_RECORD_INDEXES=Object.freeze(['event_record_type_feed','event_record_live_seq','event_ref_by_film','event_source_by_ref']);
@@ -253,6 +258,7 @@ function insertStatements(env,event,gen,legacyKey){
 const RETRYABLE=/event_revision_moved|event_ref_orphan|event_source_orphan/;
 function errorOf(error){
  const message=String(error?.message??error);
+ if(FENCE_VIOLATION.test(message))return {error:fault('event_authority_stale')};
  if(RETRYABLE.test(message))return {retry:true,error:fault('event_record_contended')};
  if(/event_identity_conflict|event_ref_conflict|event_source_conflict|event_legacy_key_conflict|event_ref_sealed|event_source_sealed|event_record_immutable|event_ref_immutable|event_ref_rating|event_ref_film_id|event_record_phase|event_record_details|event_record_rev/.test(message))return {error:fault('event_identity_conflict')};
  if(/event_witness_unmatched/.test(message))return {error:fault('event_witness_unmatched')};
@@ -324,8 +330,11 @@ const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:
 export async function publishEvent(env,event,{witness=[],registerLegacyKey=true}={}){
  const input=validate(event);
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
+ // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
+ // batch then asserts `d1` at that generation at commit (src/event-authority.js).
+ const authority=await requireD1Route(env);
  for(let attempt=1;;attempt++){
-  try{return await attemptOnce(env,input,gen,witness,registerLegacyKey);}
+  try{return await attemptOnce(env,input,gen,witness,registerLegacyKey,authority);}
   catch(error){
    if(error?.code==='event_record_contended'&&attempt<MAX_ATTEMPTS)continue;
    throw error;
@@ -346,9 +355,11 @@ export async function planEventInsert(env,event,{registerLegacyKey=true}={}){
  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
  const verdict=await readEventRecordSchema(env);
  if(verdict!=='active')throw fault('event_record_schema_absent');
+ // AIR-796: the same gate and the same commit-time fence as publishEvent, so a caller that builds its own batch cannot publish outside the marker.
+ const authority=await requireD1Route(env);
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
- const statements=[...insertStatements(env,input,gen,legacyKey),
+ const statements=[fenceStatement(env,d1BatchCondition(authority)),...insertStatements(env,input,gen,legacyKey),
   assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete')];
  return {id:input.id,gen,statements};
 }
@@ -359,15 +370,16 @@ async function runBatch(env,statements){
  catch(error){throw errorOf(error).error;}
  return results;
 }
-async function attemptOnce(env,input,gen,witness,registerLegacyKey){
+async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority){
  const state=await snapshot(env,input.id);
+ const fence=fenceStatement(env,d1BatchCondition(authority));
  const acknowledge=witnessStatements(env,witness);
  if(!state){
   if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
   const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
   const inserts=insertStatements(env,input,gen,legacyKey);
-  // Index 1 reads the parent insert's own change count: this call inserted the parent (first visibility) or found it already visible.
-  const statements=[inserts[0],env.DB.prepare('SELECT changes() AS inserted').bind(),...inserts.slice(1),
+  // Index 2 reads the parent insert's own change count: this call inserted the parent (first visibility) or found it already visible. The fence is statement 0.
+  const statements=[fence,inserts[0],env.DB.prepare('SELECT changes() AS inserted').bind(),...inserts.slice(1),
    assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete'),...acknowledge];
   let results;
   try{results=await env.DB.batch(statements);}
@@ -383,7 +395,7 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey){
    }
    throw failure;
   }
-  const inserted=Number(results?.[1]?.results?.[0]?.inserted)===1;
+  const inserted=Number(results?.[2]?.results?.[0]?.inserted)===1;
   return finish(env,input.id,inserted?'published':'replayed');
  }
  const {row}=await verified(state);
@@ -394,7 +406,7 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey){
   const premise=gen===row.gen
    ?assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?)",[input.id,gen],'moved')
    :assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev_digest=?)",[input.id,gen],'moved');
-  await runBatch(env,[premise,complete,...acknowledge]);
+  await runBatch(env,[fence,premise,complete,...acknowledge]);
   return finish(env,input.id,'replayed');
  }
  // Not a replay: a permitted next transition, a stale outcome, or a conflict. The closed per-type table:
@@ -406,13 +418,13 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey){
  if(plan.kind==='settled'){
   // A stale outcome is settled only if the row has really passed it, asserted at commit (Discovery: its phase is at or above the incoming
   // one; watchlist: every value the incoming body carries is already stored).
-  const statements=[guard];
+  const statements=[fence,guard];
   if(input.type==='discovery')statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND occurred_at=? AND phase IN ("+plan.atLeast.map(()=>'?').join(',')+"))",[input.id,input.occurred,...plan.atLeast],'moved'));
   for(const check of plan.checks??[])statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_ref WHERE event_id=? AND gen=? AND role=? AND ord=? AND "+COLUMN[check.key]+"=?)",[input.id,row.gen,check.ref.role,check.ref.ord,check.value],'moved'));
   await runBatch(env,[...statements,complete,...acknowledge]);
   return finish(env,input.id,'settled');
  }
- let next,statements=[guard];
+ let next,statements=[fence,guard];
  if(input.type==='discovery'){
   next=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:[],sources:input.sources}));
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=?, phase=?, details=? WHERE id=? AND rev=? AND phase=?").bind(next,input.phase,input.detailsText,row.id,row.rev,row.phase));

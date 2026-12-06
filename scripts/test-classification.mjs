@@ -383,6 +383,9 @@ export const FILES={
  "canonical-producer-ensure-successor.mjs": {
   "suite": "core"
  },
+ "canonical-producer-lease-boundary.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -471,7 +474,19 @@ export const FILES={
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
+ "migration-0061-refusal-ledger.mjs": {
+  "suite": "core"
+ },
  "event-record-publisher.mjs": {
+  "suite": "core"
+ },
+ "event-authority.mjs": {
+  "suite": "core"
+ },
+ "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -1272,6 +1287,12 @@ export const FILES={
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
+ "film-search-index-writer.mjs": {
+  "suite": "core"
+ },
+ "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
  "film-card-actions.mjs": {
   "suite": "core"
  },
@@ -1910,6 +1931,14 @@ export const FILES={
  "prediction-held-drain-reads.mjs": {
   "suite": "core",
   "note": "Read counts inside the stage_drain window (stored queue, programme). No heap or wall-clock bound."
+ },
+ "prediction-p0-harness.mjs": {
+  "suite": "core",
+  "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
+ },
+ "prediction-p0-existing-facts.mjs": {
+  "suite": "core",
+  "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
  },
  "prediction-overlay-index.mjs": {
   "suite": "core",

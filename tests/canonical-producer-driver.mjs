@@ -389,7 +389,7 @@ for(const stage of ['legacy','r2','prepared']){
  const clock=()=>{ms+=1000;return ms;};
  const cut=await runEpgProducerPass(envOf(timed),params({clock,sliceDeadlineMs:3500}));
  assert.deepEqual([cut.state,cut.reason],['partial','deadline']);
- assert.equal(runRow(timed).cursor_id,ID(1),'the units visited before the deadline are committed (the clock is read at each gate, so the setup gates consume ticks)');
+ assert.equal(runRow(timed).cursor_id,ID(2),'the units visited before the deadline are committed (the clock is read once for t0 and once at each unit gate; the setup phase gates read it only when a phase or unit deadline is configured, so with none they consume no tick: three units fit 3500 ms)');
 }
 
 // 12. Exception isolation: nothing thrown reaches the caller, whatever fails and wherever.
@@ -1198,5 +1198,117 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.equal(migrated.recoveredFilms,1,'those two sources name one film');
  assert.equal(migrated.unannounced,1,'one of them has no outcome id');
  assert.equal(migrated.unannouncedOlder,1,'the older generation rolls over as unannounced');
+}
+// 13. ADR 0238 2.6: the two lease gates are distinct. The PASS phases (second plan, fingerprint, run open, slice setup) ask the PHASE gate; only the units ask the UNIT gate. 45-59 s of lease left fits a
+// unit (45 s bound) but not a phase (60 s bound), so the phase gate is what keeps a new phase from being admitted; the unit gate alone never blocks the setup, and an observer never changes the pass.
+{
+ const gatedPhase=database('open');
+ const phaseOut=await runEpgProducerPass(envOf(gatedPhase),params({film:scripted(),films:films(3),leasePhaseGate:()=>false,leaseGate:()=>true}));
+ assert.deepEqual([phaseOut.state,phaseOut.reason],['partial','deadline'],'a short phase gate ends the pass before any phase');
+ assert.equal(runRow(gatedPhase),null,'the run was not opened');assert.equal(count(gatedPhase,'canonical_producer_unit_result'),0);
+ const gatedUnit=database('open');
+ const unitOut=await runEpgProducerPass(envOf(gatedUnit),params({film:scripted(),films:films(3),leasePhaseGate:()=>true,leaseGate:()=>false}));
+ assert.deepEqual([unitOut.state,unitOut.reason],['partial','deadline'],'a short unit gate ends the slice at a durable boundary');
+ assert.ok(runRow(gatedUnit),'the phases ran (the run is open): the unit gate does not stop the pass phases');
+ assert.equal(count(gatedUnit,'canonical_producer_unit_result'),0,'no unit was admitted');
+ const open=database('open');
+ const timings=[];
+ const okOut=await runEpgProducerPass(envOf(open),params({film:scripted(),films:films(3),leasePhaseGate:()=>true,leaseGate:()=>true,onTiming:(kind,ms)=>{timings.push(kind);if(kind==='unit')throw new Error('an observer must not change the pass');}}));
+ assert.equal(okOut.state,'complete','gates that fit change nothing; a throwing observer is ignored');
+ assert.ok(timings.includes('unit')&&timings.includes('flush'),'unit evaluations and slice flushes are reported: '+timings);
+}
+// 14. ADR 0238 2.6, the PHASE rule at EVERY phase entry of the pass, wall time and lease asked independently, with real awaited phases advancing the clock. D is the attempt deadline; the unit deadline is
+// D-45 s, the phase deadline D-60 s. A preceding await that leaves 45-59 s admits a unit but NOT a new phase.
+{
+ const D=2e9,PHASE=60000,UNIT=45000;
+ const seenKinds=[];
+ const run=async(over,hook)=>{
+  const file=database('open');let c=D-PHASE-20000;seenKinds.length=0;
+  const out=await runEpgProducerPass(envOf(file),params({film:scripted(),films:films(3),sliceSize:5,clock:()=>c,deadlineAt:D-UNIT,phaseDeadlineAt:D-PHASE,onTiming:(kind,ms,ok)=>{seenKinds.push(kind+':'+ok);hook?.(kind,v=>{c=v;},()=>c);},...over}));
+  return {out,file,seen:[...seenKinds]};
+ };
+ // (a) WALL TIME. The second plan consumed the allowance: 50 s are left, over the 45 s unit deadline but under the 60 s phase floor. The pass ends BEFORE the fingerprint and the run open.
+ {
+  const {out,file,seen}=await run({},(kind,set)=>{if(kind==='plan2')set(D-50000);});
+  assert.deepEqual([out.state,out.reason],['partial','deadline']);
+  assert.deepEqual(seen,['plan2:true'],'no fingerprint and no open after the plan consumed the phase allowance: '+seen);
+  assert.equal(runRow(file),null,'the run was not opened');
+  // control: with only the UNIT deadline (the former behaviour) the same 50 s admit the next phases
+  const old=await run({phaseDeadlineAt:undefined},(kind,set)=>{if(kind==='plan2')set(D-50000);});
+  assert.ok(old.seen.includes('fingerprint:true')&&old.seen.includes('open:true'),'the unit deadline alone would have admitted them: '+old.seen);
+ }
+ // (b) the same after the FINGERPRINT (before the run open) and after the OPEN (before the slice setup).
+ {
+  const {out,seen,file}=await run({},(kind,set)=>{if(kind==='fingerprint')set(D-50000);});
+  assert.deepEqual([out.state,out.reason,seen.includes('open:true')],['partial','deadline',false]);assert.equal(runRow(file),null);
+  const afterOpen=await run({},(kind,set)=>{if(kind==='open')set(D-50000);});
+  assert.deepEqual([afterOpen.out.state,afterOpen.out.reason],['partial','deadline']);
+  assert.ok(runRow(afterOpen.file),'the run was opened');assert.ok(!afterOpen.seen.some(item=>item.startsWith('unit')||item.startsWith('held_read')),'no setup read and no unit after the open consumed the phase allowance: '+afterOpen.seen);
+ }
+ // (c) LEASE, independently of the wall time (the clock never moves, the deadlines are far): the phase gate answers false after the second plan, and again after the fingerprint; the unit gate stays true.
+ for(const stage of ['plan2','fingerprint']){
+  let leaseShort=false;
+  const {out,seen,file}=await run({phaseDeadlineAt:undefined,deadlineAt:undefined,leasePhaseGate:()=>!leaseShort,leaseGate:()=>true},kind=>{if(kind===stage)leaseShort=true;});
+  assert.deepEqual([out.state,out.reason],['partial','deadline'],stage);
+  assert.equal(runRow(file),null,stage+': the run was not opened');
+  assert.ok(!seen.some(item=>item.startsWith('open')),stage+': '+seen);
+ }
+ // (d) SETUP of a resumed (stopped) run: the resume consumed the phase allowance, so the held-results read and every unit are skipped; wall time and lease are each sufficient.
+ for(const kindOfLate of ['wall','lease']){
+  const stoppedFile=database('open'),film=scripted();
+  let failOnce=true;
+  await runEpgProducerPass(envOf(stoppedFile,{onBatch:async statements=>{if(failOnce&&statements.some(item=>/n_applied=n_applied\+/.test(item.text))){failOnce=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film}));
+  assert.equal(runRow(stoppedFile).pass_state,'stopped');
+  const before=film.log.length;let c=D-PHASE-20000,short=false;const kinds=[];
+  const out=await runEpgProducerPass(envOf(stoppedFile),params({film,clock:()=>c,deadlineAt:D-UNIT,phaseDeadlineAt:D-PHASE,leasePhaseGate:()=>!short,leaseGate:()=>true,onTiming:kind=>{kinds.push(kind);if(kind==='setup'){if(kindOfLate==='wall')c=D-50000;else short=true;}}}));
+  assert.deepEqual([out.state,out.reason],['partial','deadline'],kindOfLate);
+  assert.ok(kinds.includes('setup')&&!kinds.includes('held_read')&&!kinds.includes('unit'),kindOfLate+': '+kinds);
+  assert.equal(film.log.length,before,'no unit evaluated');
+  assert.equal((await runEpgProducerPass(envOf(stoppedFile),params({film}))).state,'complete','the next step resumes and completes');
+ }
+}
+
+// 15. ADR 0238 2.6 observation: every ACTUAL awaited operation is a timed scope, also when it throws or is slow AFTER the evaluation, so a violation cannot hide in a neighbouring bucket.
+{
+ // (a) a slow post-evaluate operation of a unit: the live-result lookup of a refused unit takes 40 s; the evaluation itself is instant. The COMPLETE unit is the scope.
+ {
+  const file=database('open');let c=0,armed=false;const rec=[];
+  const behaviour={[ID(0)]:()=>FAIL('film_person_bounded')};
+  const out=await runEpgProducerPass(envOf(file,{onQuery:async text=>{if(armed&&/canonical_producer_unit_result/.test(text)){armed=false;c+=40000;}}}),params({film:scripted(behaviour),films:films(1),sliceSize:5,clock:()=>c,onTiming:(kind,ms,ok)=>{rec.push([kind,ms,ok]);if(kind==='held_read')armed=true;}}));
+  assert.equal(out.state,'complete');
+  const unit=rec.filter(item=>item[0]==='unit');
+  assert.equal(unit.length,1);assert.ok(unit[0][1]>=40000&&unit[0][2]===true,'the unit scope includes its late lookup: '+JSON.stringify(rec));
+  assert.ok(rec.filter(item=>item[0]==='flush').every(item=>item[1]<40000),'the neighbouring flush bucket is not charged');
+ }
+ // (b) the awaited scopes of a whole healthy pass, in order, each reported once with ok=true; a pass that never reaches a scope reports nothing for it.
+ {
+  const file=database('open');const rec=[];
+  const out=await runEpgProducerPass(envOf(file),params({film:scripted(),films:films(3),sliceSize:5,onTiming:(kind,ms,ok)=>rec.push(kind+':'+ok)}));
+  assert.equal(out.state,'complete');
+  assert.deepEqual([...new Set(rec)],['plan2:true','fingerprint:true','open:true','held_read:true','unit:true','flush:true','sweep:true','coverage:true','complete:true']);
+  const partial=database('open');const some=[];
+  await runEpgProducerPass(envOf(partial),params({film:scripted(),films:films(3),sliceSize:5,deadlineAt:-1,onTiming:kind=>some.push(kind)}));
+  assert.ok(!some.includes('unit')&&!some.includes('complete'),'unreached scopes are not reported');
+ }
+ // (c) a FAILING awaited operation (the run open throws) is reported with ok=false and the pass still never throws.
+ {
+  const file=database('open');const rec=[];let boom=true;
+  const out=await runEpgProducerPass(envOf(file,{onBatch:async statements=>{if(boom&&statements.some(item=>/INSERT/.test(item.text)&&/canonical_producer_run/.test(item.text))){boom=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film:scripted(),films:films(2),onTiming:(kind,ms,ok)=>rec.push(kind+':'+ok)}));
+  assert.equal(out.state,'error');
+  assert.ok(rec.includes('open:false'),'the failed scope is recorded: '+rec);
+ }
+ // (c2) a unit whose late lookup THROWS is reported with ok=false (the scope is closed by the finally) and the pass stops through the existing path.
+ {
+  const file=database('open');let armed=false;const rec=[];
+  const out=await runEpgProducerPass(envOf(file,{onQuery:async text=>{if(armed&&/canonical_producer_unit_result/.test(text)){armed=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film:scripted({[ID(0)]:()=>FAIL('film_person_bounded')}),films:films(1),sliceSize:5,onTiming:(kind,ms,ok)=>{rec.push(kind+':'+ok);if(kind==='held_read')armed=true;}}));
+  assert.notEqual(out.state,'complete');
+  assert.ok(rec.includes('unit:false'),'the failed unit scope is recorded: '+rec);
+ }
+ // (d) an observer that throws never changes the pass (now also on the new scopes).
+ {
+  const file=database('open');
+  const out=await runEpgProducerPass(envOf(file),params({film:scripted(),films:films(3),sliceSize:5,onTiming:()=>{throw new Error('observer');}}));
+  assert.equal(out.state,'complete');
+ }
 }
 console.log('canonical-producer-driver: ok');
