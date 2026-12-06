@@ -7,6 +7,10 @@
 //   --apply    --target iptv --confirm apply --migration-sha256 <full SHA-256 from status>: ONE atomic D1 batch of the 36 statements migrationStatements() extracts from the unchanged file, then an
 //              independent readback. Never split, never retried: an unclear answer is `write_uncertain` and the operator stops. A PARTIAL schema is a typed refusal (`partial_schema`), never a retry.
 //
+// WHAT IS PROVEN WHERE (no overclaim). (1) Static: the pinned DDL contains no receipt DML (migrationSql refuses anything but the guard INSERT, 27 ADD COLUMN, 2 indexes, triggers and the version UPDATE).
+// (2) Offline: tests/receipt-effect-measurement-0063-production.mjs applies the real operator to a POPULATED v62 database and compares every pre-existing field of every receipt, revision and the control row.
+// (3) Live, bounded observations only: the readback below checks the promised column shape, the three objects, version, gate off, control mode/revision, all measurement columns NULL and non-decreasing row counts.
+// Live, "no legacy field was rewritten" is NOT proven row by row (no export, no per-request_id comparison), and `rows_written` is unavailable: the shared adapter's batch returns no per-batch metadata.
 // Rollback is forward-only (a new numbered migration with its own GO). It is NOT part of this operator.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -32,6 +36,7 @@ export const NEW_TRIGGERS=Object.freeze(['canonical_write_receipt_measure_insert
 export const PREDECESSOR_TABLES=Object.freeze(['canonical_revision','canonical_write_receipt','film_metadata_provenance_control']);
 export const PREDECESSOR_TRIGGERS=Object.freeze(['canonical_write_receipt_transition','canonical_write_receipt_immutable','canonical_write_receipt_no_delete','canonical_write_receipt_operation_key_immutable','film_metadata_provenance_no_delete','film_metadata_provenance_one_way','film_metadata_provenance_transition','schema_contract_no_downgrade']);
 export const OBJECT_TOTAL=RECEIPT_COLUMNS.length+REVISION_COLUMNS.length+CONTROL_COLUMNS.length+NEW_INDEXES.length+NEW_TRIGGERS.length;
+export const ROWS_WRITTEN_NOTE='unavailable: the shared D1 adapter returns no per-batch metadata; the Cloudflare account telemetry is the source';
 const OPTIONS={'--target':'target','--confirm':'confirm','--migration-sha256':'migrationSha256'};
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 
@@ -123,9 +128,23 @@ export function applyDecision(state){
 export const view=state=>state?({schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,predecessorTables:state.predecessorTables+'/'+PREDECESSOR_TABLES.length,predecessorTriggers:state.predecessorTriggers+'/'+PREDECESSOR_TRIGGERS.length,operationKey:state.operationKey,receiptColumns:state.receiptColumns+'/'+RECEIPT_COLUMNS.length,revisionColumns:state.revisionColumns+'/'+REVISION_COLUMNS.length,controlColumns:state.controlColumns+'/'+CONTROL_COLUMNS.length,indexes:state.indexes+'/'+NEW_INDEXES.length,triggers:state.triggers+'/'+NEW_TRIGGERS.length,controlRows:state.controlRows,control:state.control,receipts:state.receipts,revisions:state.revisions,receiptsWithMeasurement:state.measured,revisionsWithWitness:state.witnessed}):null;
 
 // The readback of a committed apply: foreign keys. Problems are named, never the data.
+const TEXT_RECEIPT=new Set(['measure_state','measure_reason','measure_mode','measure_run_key']);
+// The promised shape of every new column (type, nullability, default), read from pragma_table_info: a column that exists under another shape is a mismatch, not success.
+const SHAPES=[
+ ['canonical_write_receipt',RECEIPT_COLUMNS.map(name=>[name,TEXT_RECEIPT.has(name)?'TEXT':'INTEGER',0,null])],
+ ['canonical_revision',[['last_request_id','TEXT',0,null],['last_request_revision','INTEGER',0,null]]],
+ ['film_metadata_provenance_control',[['measure_gate','TEXT',1,"'off'"],['measure_gate_revision','INTEGER',1,'1']]],
+];
 export async function readShape(binding){
  const problems=[];
  if((await rowsOf(binding,'PRAGMA foreign_key_check')).length)problems.push('foreign_key_check');
+ for(const [table,columns] of SHAPES){
+  const info=await rowsOf(binding,'SELECT name, type, "notnull" AS not_null, dflt_value FROM pragma_table_info(\''+table+'\')');
+  for(const [name,type,notnull,dflt] of columns){
+   const row=info.find(item=>item.name===name);
+   if(!row||String(row.type).toUpperCase()!==type||Number(row.not_null)!==notnull||(row.dflt_value??null)!==dflt){problems.push('column_shape:'+name);break;}
+  }
+ }
  return {problems};
 }
 
@@ -159,6 +178,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},byte
  if(after.schemaVersion!==TARGET_VERSION)problems.push('schema_version');
  if(after.receiptColumns!==RECEIPT_COLUMNS.length||after.revisionColumns!==REVISION_COLUMNS.length||after.controlColumns!==CONTROL_COLUMNS.length||after.indexes!==NEW_INDEXES.length||after.triggers!==NEW_TRIGGERS.length)problems.push('objects');
  if(after.predecessorTriggers!==PREDECESSOR_TRIGGERS.length)problems.push('predecessor_triggers');
+ if(after.controlRows!==1)problems.push('control_singleton');
  if(after.measured!==0)problems.push('receipts_with_measurement');
  if(after.witnessed!==0)problems.push('revisions_with_witness');
  if(!after.control||after.control.measure_gate!=='off'||after.control.measure_gate_revision!==1)problems.push('gate_not_off');
@@ -167,7 +187,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},byte
  if(after.receipts<before.receipts||after.revisions<before.revisions)problems.push('rows_lost');
  if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{reason:'readback_mismatch',problems,state:view(after)});}
  ctx.track('committed');
- return {operation:'apply',writes:true,writeState:'committed',migrationSha256:digest,statements:EXPECTED_STATEMENTS,before:view(before),after:view(after)};
+ return {operation:'apply',writes:true,writeState:'committed',migrationSha256:digest,statements:EXPECTED_STATEMENTS,rowsWritten:ROWS_WRITTEN_NOTE,before:view(before),after:view(after)};
 }
 
 export function parseArgs(argv){
@@ -196,10 +216,12 @@ export function parseArgs(argv){
 }
 
 export async function runReceiptEffectMeasurement0063Production({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,deps=null}={}){
- const ctx={writeState:'none',bookmark:null,track(state){ctx.writeState=state;}};
+ const ctx={writeState:'none',bookmark:null,evidence:null,track(state){ctx.writeState=state;}};
  try{
   const parsed=parseArgs(argv);
   if(parsed.report)return {exit:0,result:parsed.report};
+  // Recovery evidence kept for EVERY outcome of an apply, success or not (no secrets: pins, public target identity and the before bookmark).
+  if(parsed.command==='apply')ctx.evidence={migrationSha256:parsed.params.migrationSha256,approvedGitBlob:APPROVED_GIT_BLOB,statements:EXPECTED_STATEMENTS,rowsWritten:ROWS_WRITTEN_NOTE};
   let binding,target=null;
   if(deps)({binding}=deps);
   else{
@@ -209,8 +231,9 @@ export async function runReceiptEffectMeasurement0063Production({argv=process.ar
    const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0});
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
+   if(ctx.evidence)ctx.evidence.target={databaseId:described.uuid,databaseName:described.name};
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
-   if(parsed.command==='apply')ctx.bookmark=await readBookmark(target,fetchImpl);
+   if(parsed.command==='apply'){ctx.bookmark=await readBookmark(target,fetchImpl);ctx.evidence.bookmarkBefore=ctx.bookmark;}
   }
   const result=await execute(parsed.command,{binding,ctx,params:parsed.params});
   let after=null;
@@ -219,7 +242,7 @@ export async function runReceiptEffectMeasurement0063Production({argv=process.ar
  }catch(error){
   const stop=normalize(error);
   const writeState=ctx.writeState==='committed'||ctx.writeState==='unknown'?ctx.writeState:'none';
-  return {exit:stop.exit,result:{reason:stop.reason,writeState,writes:writeState==='committed'?true:writeState==='unknown'?null:false,...(writeState!=='none'?{retry:false}:{}),...(stop.details&&Object.keys(stop.details).length?{details:stop.details}:{})}};
+  return {exit:stop.exit,result:{reason:stop.reason,writeState,writes:writeState==='committed'?true:writeState==='unknown'?null:false,...(writeState!=='none'?{retry:false}:{}),...(ctx.evidence?{evidence:ctx.evidence}:{}),...(stop.details&&Object.keys(stop.details).length?{details:stop.details}:{})}};
  }
 }
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
