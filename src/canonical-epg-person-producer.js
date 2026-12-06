@@ -75,7 +75,7 @@ export function epgPersonReplan(plan){
 // cursor: index of the next unit (resumable; persist it in the run state). limit: units per call. Returns
 //   {skipped:true, reason:'film_person_route_not_open', ...}                                 marker not open: one marker read, nothing else;
 //   {skipped:false, cursor, done, counts:{...}, failures:[{id,code}], stoppedBy}       a bounded pass; `done` when every unit was visited; `stoppedBy` is the held code when the pass stopped on it.
-export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFAULT,now,policy}={}){
+export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFAULT,now,policy,onError}={}){
  if(!plan||!Array.isArray(plan.units)||typeof plan.event!=='string'||!Number.isInteger(cursor)||cursor<0)throw failed('film_person_invalid');
  const cap=epgUnitCap(limit);
  if(!(await producerRouteOpen(env)))return {skipped:true,reason:'film_person_route_not_open',cursor,done:false,counts:emptyCounts(),failures:[]};
@@ -95,6 +95,7 @@ export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMI
    else if(outcome.state==='failed')counts.failed++;
    else counts.pending++;
   }catch(error){
+   try{onError?.(error);}catch{/* a diagnostic seam never changes a unit's outcome */}
    const code=typeof error?.code==='string'?error.code:'film_person_unavailable';
    if(HELD.has(code)){stoppedBy=code;break;}
    counts.failed++;failures.push({id:unit.id,code});
