@@ -356,7 +356,16 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  const {LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES}=await import('../src/film-aggregate.js');
  const {BOUNDED_DOCUMENTS_SQL}=await import('../scripts/letterboxd-claim-cohort-preflight.mjs');
  // The audited `SELECT *` tables are exactly the real schema (a migration that adds a column fails here and forces the list to be updated).
- for(const [table,columns] of Object.entries(TABLE_COLUMNS))assert.deepEqual(rows(template,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(item=>item.name),columns,table+' columns');
+ // canonical_revision is the one audited table that independent additive migrations extend (the request-id witness): the capture names its four stable columns explicitly, so they must be present and are the only ones read.
+ for(const [table,columns] of Object.entries(TABLE_COLUMNS)){const real=rows(template,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(item=>item.name);if(table==='canonical_revision'){assert.deepEqual(real.slice(0,columns.length),columns,table+' stable columns');}else assert.deepEqual(real,columns,table+' columns');}
+ // The shared preflight's revision read runs on the schema BEFORE the additive witness migration and on the migrated one, and returns the same four columns.
+ {const {REVISION_READ_SQL}=await import('../scripts/letterboxd-claim-cohort-preflight.mjs');assert.doesNotMatch(REVISION_READ_SQL,/\*/,'no SELECT * of canonical_revision');
+  const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+  const before=path.join(root,'pre-witness.sqlite');sqlite(before,names.filter(name=>!name.startsWith('0062_')).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+  assert.ok(!rows(before,"SELECT name FROM pragma_table_info('canonical_revision')").some(item=>item.name==='last_request_id'),'the pre-0062 schema has no witness column');
+  const read=file=>rows(file,REVISION_READ_SQL.replace(/\(\?\)/,"('[\"film:x\"]')").replace(/LIMIT \?/,'LIMIT 5'));
+  assert.deepEqual(read(before),[]);assert.deepEqual(read(template),[]);
+  for(const file of [before,template]){sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:x',1,'"+U+"')");assert.deepEqual(Object.keys(read(file)[0]),['kind','id','revision','updated_at'],'four columns');sqlite(file,"DELETE FROM canonical_revision WHERE id='film:x'");}}
  // With a remaining budget just above the old 1 KiB guess, a valid long ASCII value, an escaped one and a multibyte one are refused BEFORE the request leaves; the reserve is derived from the projection.
  for(const [name,value] of [['ascii',"a".repeat(TEXT_VALUE_MAX)],['escaped','"'.repeat(TEXT_VALUE_MAX)],['multibyte',"€".repeat(TEXT_VALUE_MAX)]]){
   const file=world();sqlite(file,"UPDATE film SET original_title="+q(value)+" WHERE id='"+FID(1)+"'");

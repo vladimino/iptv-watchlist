@@ -4,9 +4,9 @@ Offline evidence for [AIR-725](https://trello.com/c/0ifXMIaN), node D1 of [ADR 0
 
 ## Delivered
 
-- `migrations/0062_receipt_effect_measurement.sql`: SHA-256 `b72a779a36343d77dc8651e705dfc66c90e281524566d1ba51250ed37227bf0a`, Git blob `9868d2901d6178ee40578c7290ed2be6c3772cd8`, 36 statements. 23 nullable `measure_*` columns, the request-id witness on `canonical_revision`, the reversible `measure_gate` and its revision on the control row, two partial attribution indexes, four new triggers; no new table, no row written, no backfill.
+- `migrations/0062_receipt_effect_measurement.sql`: SHA-256 `e3ee92fc2891739af9675caab0ec5bd6e9f0d3f52242f999e29e562dd90f1907`, Git blob `ff211d5d651cb33946a2888ecb6bc236338f5a7d`, 36 statements. 23 nullable `measure_*` columns, the request-id witness on `canonical_revision`, the reversible `measure_gate` and its revision on the control row, two partial attribution indexes, four new triggers; no new table, no row written, no backfill.
 - `src/canonical-mutations.js`: `witnessBump` and an optional measurement in `appliedTail`; the plain `BUMP` and the default applied statement are byte-identical.
-- `src/canonical-receipts.js`: an opt-in `settle` that writes the `settled` columns, and the `pending -> unknown -> applied` separator for scoped receipts; behaviour for unscoped receipts and for callers that do not pass `settle` is unchanged.
+- `src/canonical-receipts.js`: an opt-in `settle` that writes the `settled` columns and enables the `pending -> unknown -> applied` separator for scoped receipts, each step decided from a re-read of the receipt. Without `settle` (every caller before D3) and for unscoped receipts the move is the single pre-D1 transition, proved on a pre-apply and on a migrated gate-off schema, through both reconcile paths.
 - `src/canonical-receipt-measure.js`: the dormant vocabulary (scope, columns, counter vector, capability probe). The Worker does not call it before D3, though `build.mjs` registers it so a later import cannot silently miss the bundle.
 - Proof: `tests/film-enrichment-d1-measurement.mjs` (core suite).
 
@@ -25,6 +25,14 @@ Offline evidence for [AIR-725](https://trello.com/c/0ifXMIaN), node D1 of [ADR 0
 | 9 | Gate `off` rows read as unknown legacy coverage; flips rewrite no row | gate cases |
 | 10 | Compatibility: historical rows preserved, old code works with the gate `off`, and the existing receipt suites run unchanged in the same core suite | preservation cases and `npm test` |
 | 11 | Capability branch selected by schema probe, never by filename or version | capability cases |
+
+## Review corrections (independent review of `ec8cb1f`)
+
+- **Total predicates.** Every shape and witness predicate of the migration is wrapped so a NULL operand refuses. Raw updates of a failed and an unknown receipt at the required target revision are refused by the shape rule for exactly one NULL counter, all counters NULL, a non-zero counter and attribution on a settle; the all-zero control is accepted. `unmeasured` with a NULL reason and otherwise valid witness, live off mode and revision is refused; with `mode_off` it is accepted.
+- **No settle over a real witness.** A failed or unknown receipt with a witness of this request at exactly `planned + 1` cannot be settled; no witness, another request's witness and this request's witness at another revision keep the historical settle accepted.
+- **Opt-in separator with a re-read.** Default behaviour is one transition on both schemas. The enabled path is proved for a race between the two transitions, a same-state new attempt, a lost reply after each commit and an independent actor that already settled, through both reconcile paths.
+- **Shared operator.** The Letterboxd historical preflight reads the four stable `canonical_revision` columns by name instead of `SELECT *`, so it runs on the pre-0062 schema; the test runs the exact statement on a pre-apply and on a migrated schema. No production execution.
+- A `pending` receipt that valid evidence would settle ends `settled` only through `unknown`; the DB cannot verify historical evidence, and a later unrelated bump is not proof of no effect (unchanged boundary).
 
 ## Cost and index evidence (offline)
 

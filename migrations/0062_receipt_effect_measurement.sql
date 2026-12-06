@@ -181,8 +181,8 @@ BEGIN
    OR NEW.measure_owner_actions IS NOT NULL
  );
  SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state IS NOT NULL AND NEW.state <> 'applied';
- SELECT RAISE(ABORT, 'canonical_receipt_measure_scope') WHERE NEW.measure_state IS NOT NULL AND NOT (NEW.origin IN ('epg', 'catalog_enrichment', 'metadata_sync', 'dictionary') AND NEW.operation IN ('film_facts', 'film_metadata'));
- SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state = 'measured' AND NOT (
+ SELECT RAISE(ABORT, 'canonical_receipt_measure_scope') WHERE NEW.measure_state IS NOT NULL AND COALESCE((NEW.origin IN ('epg', 'catalog_enrichment', 'metadata_sync', 'dictionary') AND NEW.operation IN ('film_facts', 'film_metadata')), 0) = 0;
+ SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state = 'measured' AND COALESCE((
   (NEW.measure_fills IS NOT NULL
    AND NEW.measure_adoptions IS NOT NULL
    AND NEW.measure_replacements IS NOT NULL
@@ -201,8 +201,8 @@ BEGIN
    AND NEW.measure_history IS NOT NULL
    AND NEW.measure_owner_actions IS NOT NULL)
   AND NEW.measure_mode IN ('enforce', 'hold') AND NEW.measure_control_revision IS NOT NULL AND (NEW.measure_reason IS NULL OR NEW.measure_reason = 'no_metadata')
- );
- SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state = 'settled' AND NOT (
+ ), 0) = 0;
+ SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state = 'settled' AND COALESCE((
   (NEW.measure_fills = 0
    AND NEW.measure_adoptions = 0
    AND NEW.measure_replacements = 0
@@ -221,8 +221,8 @@ BEGIN
    AND NEW.measure_history = 0
    AND NEW.measure_owner_actions = 0)
   AND NEW.measure_mode IS NULL AND NEW.measure_control_revision IS NULL AND NEW.measure_run_key IS NULL AND NEW.measure_gen IS NULL AND NEW.measure_reason IS NULL
- );
- SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state = 'unmeasured' AND NOT (
+ ), 0) = 0;
+ SELECT RAISE(ABORT, 'canonical_receipt_measure_shape') WHERE NEW.measure_state = 'unmeasured' AND COALESCE((
   (NEW.measure_fills IS NULL
    AND NEW.measure_adoptions IS NULL
    AND NEW.measure_replacements IS NULL
@@ -241,7 +241,7 @@ BEGIN
    AND NEW.measure_history IS NULL
    AND NEW.measure_owner_actions IS NULL)
   AND NEW.measure_reason = 'mode_off' AND NEW.measure_mode = 'off' AND NEW.measure_control_revision IS NOT NULL
- );
+ ), 0) = 0;
 END;
 
 -- WITNESS, SETTLE, FENCE and GATE. Only a move to `applied` is looked at.
@@ -253,19 +253,20 @@ BEGIN
  SELECT RAISE(ABORT, 'canonical_receipt_measure_required') WHERE NEW.measure_state IS NULL AND NEW.origin IN ('epg', 'catalog_enrichment', 'metadata_sync', 'dictionary') AND NEW.operation IN ('film_facts', 'film_metadata')
   AND EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id = 1 AND measure_gate = 'require');
  -- A mutation classification: the receipt was pending, its own batch produced exactly the next revision, and the witness names this request at that revision.
- SELECT RAISE(ABORT, 'canonical_receipt_measure_witness') WHERE NEW.measure_state IN ('measured', 'unmeasured') AND NOT (
+ SELECT RAISE(ABORT, 'canonical_receipt_measure_witness') WHERE NEW.measure_state IN ('measured', 'unmeasured') AND COALESCE((
   OLD.state = 'pending' AND NEW.applied_revision = NEW.planned_revision + 1
   AND EXISTS (
    SELECT 1 FROM canonical_revision r
    WHERE r.kind = NEW.target_kind AND r.id = NEW.target_id AND r.revision = NEW.applied_revision
     AND r.last_request_id = NEW.request_id AND r.last_request_revision = NEW.applied_revision
   )
- );
- -- A historical settle: no own effect, so it is never a move from `pending`, and the planned effect's revision must exist on the target.
- SELECT RAISE(ABORT, 'canonical_receipt_measure_settle') WHERE NEW.measure_state = 'settled' AND NOT (
+ ), 0) = 0;
+ -- A historical settle: no own effect, so it is never a move from `pending`, the planned effect's revision must exist on the target, and a live witness of THIS request at exactly that revision is a real mutation record, never a settle (a stale or unrelated witness is not proof either way).
+ SELECT RAISE(ABORT, 'canonical_receipt_measure_settle') WHERE NEW.measure_state = 'settled' AND COALESCE((
   OLD.state IN ('failed', 'unknown') AND NEW.applied_revision = NEW.planned_revision + 1
   AND EXISTS (SELECT 1 FROM canonical_revision r WHERE r.kind = NEW.target_kind AND r.id = NEW.target_id AND r.revision >= NEW.applied_revision)
- );
+  AND NOT EXISTS (SELECT 1 FROM canonical_revision w WHERE w.kind = NEW.target_kind AND w.id = NEW.target_id AND w.last_request_id = NEW.request_id AND w.last_request_revision = NEW.applied_revision)
+ ), 0) = 0;
  -- The live mode and control revision of the same transaction (the zero vector of a call without metadata included).
  SELECT RAISE(ABORT, 'canonical_receipt_measure_fence') WHERE NEW.measure_state = 'measured' AND NOT EXISTS (
   SELECT 1 FROM film_metadata_provenance_control c WHERE c.id = 1 AND c.mode <> 'off' AND c.mode = NEW.measure_mode AND c.revision = NEW.measure_control_revision

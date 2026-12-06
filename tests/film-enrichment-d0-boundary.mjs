@@ -123,7 +123,7 @@ const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,s
 // (tests/film-enrichment-d1-measurement.mjs proves the rules). They name the objects D0 depends on and do not pin the migration number, the trigger count or unrelated columns.
 async function schemaFacts(file){
  const columns=table=>rows(file,"SELECT name FROM pragma_table_info('"+table+"') ORDER BY cid").map(row=>row.name);
- // canonical_revision: the baseline columns are required; independent additive columns are allowed. D1 post-state: the request-id witness exists (GAP-W closed by migration 0061).
+ // canonical_revision: the baseline columns are required; independent additive columns are allowed. D1 post-state: the request-id witness exists (GAP-W closed by migration 0062).
  for(const name of ['kind','id','revision','updated_at','last_request_id','last_request_revision'])assert.equal(columns('canonical_revision').includes(name),true,'canonical_revision.'+name);
  assert.equal(columns('canonical_write_receipt').filter(name=>/^measure_/.test(name)).length,23,'GAP-M closed: the 23 measurement columns exist');
  for(const name of ['mode','revision','measure_gate','measure_gate_revision'])assert.equal(columns('film_metadata_provenance_control').includes(name),true,'GAP-G closed: '+name);

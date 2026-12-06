@@ -7,8 +7,8 @@
 | Pin | Value |
 | --- | --- |
 | File | `migrations/0062_receipt_effect_measurement.sql` |
-| SHA-256 | `b72a779a36343d77dc8651e705dfc66c90e281524566d1ba51250ed37227bf0a` |
-| Git blob | `9868d2901d6178ee40578c7290ed2be6c3772cd8` |
+| SHA-256 | `e3ee92fc2891739af9675caab0ec5bd6e9f0d3f52242f999e29e562dd90f1907` |
+| Git blob | `ff211d5d651cb33946a2888ecb6bc236338f5a7d` |
 | Statements | 36: one guard INSERT, 27 `ALTER TABLE ... ADD COLUMN`, 2 partial indexes, 5 `CREATE TRIGGER` (four new plus the `schema_contract_no_downgrade` re-assertion) and the version UPDATE |
 
 These pins are recomputed from the merged file before the GO. If another migration lands first, the file is renumbered and re-pinned before merge; the GO names the merged number and the predecessor version. Once applied, the bytes and number are immutable.
@@ -29,9 +29,9 @@ It is **inert**: it creates no table, writes no row and backfills nothing; every
 ## Readback after an apply
 
 - `schema_contract.version = 62`.
-- `pragma_table_info('canonical_write_receipt')` lists exactly the 23 `measure_*` columns, all nullable; `canonical_revision` lists `last_request_id` and `last_request_revision`; the control table lists `measure_gate` (`off`) and `measure_gate_revision` (0).
+- `pragma_table_info('canonical_write_receipt')` lists exactly the 23 `measure_*` columns, all nullable; `canonical_revision` lists `last_request_id` and `last_request_revision`; the control table lists `measure_gate` (`off`) and `measure_gate_revision` (1, the column default).
 - `sqlite_master` holds `canonical_write_receipt_measure_run`, `canonical_write_receipt_measure_gen`, `canonical_write_receipt_measure_insert`, `canonical_write_receipt_measure_shape`, `canonical_write_receipt_measure_witness` and `film_metadata_provenance_measure_gate`, and no new table.
-- `SELECT COUNT(*) FROM canonical_write_receipt WHERE measure_state IS NOT NULL` is 0 and the receipt row count equals the count before the apply.
+- `SELECT COUNT(*) FROM canonical_write_receipt WHERE measure_state IS NOT NULL` is 0 and no receipt row was rewritten: the readback compares rows by `request_id` for the receipts that existed at the apply observation (the count is compared only within one consistent observation, because ordinary writers may add receipts while the apply runs, which needs no quiesce).
 - `rows_written` of the apply is recorded as evidence; it is a measurement, not a threshold.
 
 ## Gate order
@@ -48,4 +48,4 @@ Forward-only. A deploy rollback reverts no D1 object. Removing or changing a col
 
 ## Operator
 
-None here. Node D2 delivers a dormant operator pinned to exactly these bytes, with `--status`, dry-run and a refusal of a second apply; it needs its own L3 GO.
+None here. Node D2 delivers a dormant operator pinned to exactly these bytes, with `--status`, dry-run and a refusal of a second apply; it needs its own L3 GO. The D2 handoff carries: the exact preflight pins above (file name, SHA-256, Git blob, 36 statements, predecessor version 61); a typed refusal of a **partial schema** (some but not all of the 23 columns, the witness columns, the gate columns, the two indexes and four triggers present, or `measure_state` present while the version is below 62) instead of a blind retry; and the readback queries of this runbook.

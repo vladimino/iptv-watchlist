@@ -93,8 +93,9 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  assert.deepEqual(columns('canonical_write_receipt').filter(name=>/^measure_/.test(name)),[...M.MEASURE_COLUMNS],'the 23 columns, in the order of the JS vocabulary');
  assert.equal(M.MEASURE_COLUMNS.length,23);
  assert.equal(M.COUNTER_COLUMNS.length,17);
- assert.deepEqual(columns('canonical_revision').slice(-2),[...M.WITNESS_COLUMNS]);
- assert.deepEqual(columns('film_metadata_provenance_control').slice(-2),[...M.GATE_COLUMNS]);
+ // named columns, not positions: an independent additive migration may append other columns after these
+ for(const name of M.WITNESS_COLUMNS)assert.ok(columns('canonical_revision').includes(name),'canonical_revision.'+name);
+ for(const name of M.GATE_COLUMNS)assert.ok(columns('film_metadata_provenance_control').includes(name),'control.'+name);
  // the seventeen counters are exactly the emptyCounts() fields
  assert.deepEqual(M.counterVector(emptyCounts()),Array(17).fill(0));
  const flat=Object.entries(emptyCounts()).flatMap(([key,value])=>typeof value==='object'?Object.keys(value).map(name=>key+'.'+name):[key]);
@@ -517,7 +518,7 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  const source=fs.readFileSync('src/film-admission-unified.js','utf8');
  assert.match(source,/statements\.push\(\[fenced\.BUMP,\['film',id,at\]\]\)/);
  assert.doesNotMatch(source,/witnessBump|WITNESS_BUMP|canonical-receipt-measure/,'the admission writer never uses the witness variant');
- // and nothing in the Worker script uses the new module or the witness yet: node D3 wires it (inert delivery)
+ // D1 INERT-WIRING assertion: nothing in the Worker script uses the new module or the witness yet. Node D3 replaces this block with the all-route wiring assertions; it is not a permanent prohibition of D3.
  const {bundledModules}=await import(pathToFileURL(path.resolve('scripts/film-writer-inventory.mjs')).href);
  const bundled=new Set(bundledModules({}));
  assert.equal(bundled.has('src/canonical-receipt-measure.js'),true,'the receipt module imports it for the scope predicate and the settle fragment (inert without the `settle` option)');
@@ -586,6 +587,108 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  {const {file,id,requestId}=await base();
   assert.equal((await commit(file,{id,requestId,measurement:measuredFor(file,{refusals:{...zero().refusals,owner_kept:1}})})).ok,true);
   assert.equal(Number(one(file,"SELECT measure_ref_owner_kept FROM canonical_write_receipt WHERE request_id='"+requestId+"'")),1,'a nested refusal counter lands in its own column');}
+}
+
+// ---------------------------------------------------------------------------------------------------------------- Review corrections: total shape predicates (A), no settle over a real mutation witness (B), opt-in separator with a re-read (C)
+{
+ const ZERO=M.COUNTER_COLUMNS.map(name=>name+'=0');
+ const settleSql=(requestId,sets)=>"UPDATE canonical_write_receipt SET state='applied',applied_revision=1,error_class=NULL,next_attempt_at=NULL,settled_at='"+AT+"',"+sets+" WHERE request_id='"+requestId+"'";
+ const toState=(file,requestId,state)=>assert.equal(sqlite(file,"UPDATE canonical_write_receipt SET state='"+state+"',error_class='film_person_unavailable',next_attempt_at='"+LATER+"',updated_at='"+AT+"' WHERE request_id='"+requestId+"'").status,0);
+ const seedRevision=(file,id,revision=1,witness=null)=>assert.equal(sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at"+(witness?",last_request_id,last_request_revision":"")+") VALUES ('film','"+id+"',"+revision+",'"+AT+"'"+(witness?",'"+witness.requestId+"',"+witness.revision:"")+")").status,0);
+ // A. THREE-VALUED LOGIC: every shape predicate is total. A valid failed/unknown receipt at the required target revision, with the witness-free historical settle, refuses each incomplete shape with the SHAPE rule itself.
+ for(const from of ['failed','unknown']){
+  const variants=[
+   ['exactly one NULL counter',ZERO.map((text,index)=>index===16?M.COUNTER_COLUMNS[16]+'=NULL':text)],
+   ['every counter NULL',M.COUNTER_COLUMNS.map(name=>name+'=NULL')],
+   ['a non-zero counter',ZERO.map((text,index)=>index===3?M.COUNTER_COLUMNS[3]+'=1':text)],
+  ];
+  for(const [label,counters] of variants){
+   const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id);toState(file,requestId,from);
+   assert.match(refusal(file,settleSql(requestId,"measure_state='settled',"+counters.join(',')))||'',/canonical_receipt_measure_shape/,from+' settled with '+label+': refused by the shape rule, not by an earlier state rule');
+   assert.notEqual(receipt(file,requestId).state,'applied');
+  }
+  {const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id);toState(file,requestId,from);
+   assert.match(refusal(file,settleSql(requestId,"measure_state='settled',measure_run_key='run-1',"+ZERO.join(',')))||'',/canonical_receipt_measure_shape/,from+' settled with attribution: shape');}
+  {const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id);toState(file,requestId,from);
+   assert.equal(refusal(file,settleSql(requestId,"measure_state='settled',"+ZERO.join(','))),null,from+': the valid all-zero control is accepted');
+   assert.deepEqual([receipt(file,requestId).state,receipt(file,requestId).measure_state],['applied','settled']);}
+ }
+ // A. unmeasured: a NULL reason with otherwise valid witness, live off mode and revision is refused by SHAPE; the same statement with reason mode_off is accepted
+ for(const [label,sets,expected] of [['NULL reason',"measure_state='unmeasured',measure_mode='off',measure_control_revision=%REV%",/canonical_receipt_measure_shape/],['valid control',"measure_state='unmeasured',measure_reason='mode_off',measure_mode='off',measure_control_revision=%REV%",null]]){
+  const {file,id,requestId}=await fresh();seedRevision(file,id,1,{requestId,revision:1});
+  const out=refusal(file,settleSql(requestId,sets.replace('%REV%',control(file).revision)));
+  if(expected)assert.match(out||'',expected,'unmeasured '+label);else assert.equal(out,null,'unmeasured '+label);
+ }
+ // A. measured with a NULL mode column is refused by shape (NULL IN (...) is not true)
+ {const {file,id,requestId}=await fresh({mode:'enforce'});seedRevision(file,id,1,{requestId,revision:1});
+  assert.match(refusal(file,settleSql(requestId,"measure_state='measured',measure_control_revision="+control(file).revision+","+ZERO.join(',')))||'',/canonical_receipt_measure_(shape|fence)/,'measured with a NULL mode: refused (the shape rule and the live fence both reject it; trigger order is unspecified)');}
+ // A. a NULL applied revision cannot slip past the witness or settle rules either
+ {const {file,id,requestId}=await fresh({mode:'enforce'});seedRevision(file,id,1,{requestId,revision:1});
+  assert.notEqual(refusal(file,"UPDATE canonical_write_receipt SET state='applied',applied_revision=NULL,settled_at='"+AT+"',measure_state='measured',measure_mode='enforce',measure_control_revision="+control(file).revision+","+ZERO.join(',')+" WHERE request_id='"+requestId+"'"),null);}
+
+ // B. a live witness of THIS request at exactly the planned+1 revision is a real mutation record: it is never a settle, from failed or unknown. A stale, foreign or absent witness is not proof of this request.
+ for(const from of ['failed','unknown']){
+  {const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id,1,{requestId,revision:1});toState(file,requestId,from);
+   assert.match(refusal(file,settleSql(requestId,"measure_state='settled',"+ZERO.join(',')))||'',/canonical_receipt_measure_settle/,from+': a real mutation witness is not a historical settle');
+   assert.notEqual(receipt(file,requestId).state,'applied');}
+  for(const [label,witness,revision] of [['no witness',null,1],['another request',{requestId:'some-other-request',revision:1},1],['this request at another revision',null,3]]){
+   const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});
+   seedRevision(file,id,revision,label==='this request at another revision'?{requestId,revision:3}:witness);toState(file,requestId,from);
+   assert.equal(refusal(file,settleSql(requestId,"measure_state='settled',"+ZERO.join(','))),null,from+': the historical exact-proof settle with '+label+' stays accepted');}
+ }
+
+ // C. the separator is OPT-IN. Without `settle` (every caller before node D3) a pending receipt is settled by ONE transition on the pre-apply schema and on the migrated gate-off schema alike.
+ const evidenceOf=row=>({requestId:row.requestId,target:{kind:row.target.kind,id:row.target.id},contentDigest:row.contentDigest,appliedRevision:row.plannedRevision+1});
+ const operationsOf=()=>new Map([['film_facts',defineOperation({operation:'film_facts',atomic:true,readback:async(_env,_target,row)=>({evidence:evidenceOf(row)}),replay:async()=>{throw new Error('no replay');},revalidate:async()=>'stale'})]]);
+ const pre=path.join(root,'pre-measure.sqlite');assert.equal(sqlite(pre,sqlOf(beforeFiles)).status,0);
+ const receiptUpdates=batches=>batches.flat().filter(text=>/^UPDATE canonical_write_receipt/.test(text));
+ for(const [label,source] of [['pre-apply schema',pre],['migrated gate-off schema',template]]){
+  for(const way of ['reconcile','existing-request']){
+   const file=open(source);const id=FILM(seq++),requestId='default-'+way+'-'+seq;
+   pendingRow(file,requestId,{id});seedRevision(file,id);
+   const batches=[];const env=envOf(file,{onBatch:async statements=>{batches.push(statements.map(item=>item.text));}});
+   if(way==='reconcile'){const result=await reconcileReceipts(env,{operations:operationsOf(),now:()=>LATER,limit:5});assert.deepEqual(result.applied,[requestId],label);}
+   else{const outcome=await receiptedWrite(env,{requestId,operation:'film_facts',origin:'epg',target:{kind:'film',id},expectedRevision:0,digest:'a'.repeat(64),now:()=>LATER},{atomic:true,readback:async(_env,_target,row)=>({evidence:evidenceOf(row)}),run:async()=>{throw new Error('no run');},revalidate:async()=>'stale'});assert.equal(outcome.state,'applied',label);}
+   assert.equal(receiptUpdates(batches).length,1,label+' / '+way+': one transition, no separator, no intermediate unknown');
+   assert.equal(rows(file,"SELECT state FROM canonical_write_receipt WHERE request_id='"+requestId+"'")[0].state,'applied');
+  }
+ }
+ // C. the enabled path decides each step from a RE-READ of the receipt. `armed(file,rule)` runs raw SQL just before the Nth matching receipt UPDATE batch, or loses the reply after it commits.
+ const scenario=async(label,{way,when,sql=null,loseReply=null,expect})=>{
+  const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id);
+  let seen=0;
+  const inner=d1Standin(file,{onBatch:async statements=>{
+   const text=statements.map(item=>item.text).find(item=>when.test(item));
+   if(text&&sql){seen++;assert.equal(sqlite(file,sql.replaceAll('%',requestId)).status,0);}
+  }});
+  const env={DB:loseReply?{...inner,prepare:inner.prepare.bind(inner),async batch(statements){const out=await inner.batch(statements);if(statements.some(item=>loseReply.test(item.text)))throw new Error('D1_ERROR: network connection lost');return out;}}:inner};
+  let result,error=null;
+  if(way==='reconcile')result=await reconcileReceipts(env,{operations:operationsOf(),now:()=>LATER,limit:5,settle:true});
+  else{try{result=await receiptedWrite(env,{requestId,operation:'film_facts',origin:'epg',target:{kind:'film',id},expectedRevision:0,digest:'a'.repeat(64),now:()=>LATER,settle:true},{atomic:true,readback:async(_e,_t,row)=>({evidence:evidenceOf(row)}),run:async()=>{throw new Error('no run');},revalidate:async()=>'stale'});}catch(caught){error=caught;}}
+  const row=receipt(file,requestId);
+  expect({way,result,error,row,requestId},label);
+  return row;
+ };
+ for(const way of ['reconcile','existing-request']){
+  // a race BETWEEN the two transitions: the receipt moved to abandoned after the separator committed. Never applied, never settled.
+  await scenario('between '+way,{way,when:/SET state='applied'/,sql:"UPDATE canonical_write_receipt SET state='abandoned',error_class='raced',next_attempt_at=NULL,settled_at='"+AT+"' WHERE request_id='%'",expect:({way,result,error,row},label)=>{
+   assert.deepEqual([row.state,row.measure_state],['abandoned',null],label);
+   if(way==='reconcile')assert.deepEqual([result.applied.length,result.failed.length],[0,1],label);else assert.ok(error,label+': the existing-request path surfaces the lost race');}});
+  // a same-state NEW ATTEMPT between the two transitions: the proof of attempt 1 is never reused for attempt 2
+  await scenario('new attempt '+way,{way,when:/SET state='applied'/,sql:"UPDATE canonical_write_receipt SET state='failed',error_class='film_person_unavailable',next_attempt_at='"+LATER+"' WHERE request_id='%';UPDATE canonical_write_receipt SET state='pending',attempts=2,next_attempt_at='"+LATER+"' WHERE request_id='%'",expect:({row},label)=>{
+   assert.deepEqual([row.state,row.attempts,row.measure_state],['pending',2,null],label+': attempt 2 is untouched by attempt 1\'s proof');}});
+  // a LOST REPLY after the separator committed: the re-read sees unknown and the settle proceeds
+  await scenario('lost reply after the first transition '+way,{way,when:/never/,loseReply:/SET state='unknown'/,expect:({way,result,row},label)=>{
+   assert.deepEqual([row.state,row.measure_state,row.measure_fills],['applied','settled',0],label);
+   if(way==='reconcile')assert.equal(result.applied.length,1,label);}});
+  // a LOST REPLY after the settle committed: the re-read proves applied at the proven revision and the outcome is applied, once
+  await scenario('lost reply after the second transition '+way,{way,when:/never/,loseReply:/SET state='applied'/,expect:({way,result,error,row},label)=>{
+   assert.deepEqual([row.state,row.measure_state,row.applied_revision],['applied','settled',1],label);
+   if(way==='reconcile')assert.deepEqual([result.applied.length,result.failed.length],[1,0],label);else assert.equal(error,null,label);}});
+  // the first transition lost its CAS to an independent actor that settled the receipt: the re-read reports the real applied state and writes nothing more
+  await scenario('applied by another actor '+way,{way,when:/SET state='unknown'/,sql:"UPDATE canonical_write_receipt SET state='unknown',error_class='atomic_mark_missing',next_attempt_at='"+LATER+"' WHERE request_id='%';UPDATE canonical_write_receipt SET state='applied',applied_revision=1,error_class=NULL,next_attempt_at=NULL,settled_at='"+AT+"',measure_state='settled',"+ZERO.join(',')+" WHERE request_id='%'",expect:({row},label)=>{
+   assert.deepEqual([row.state,row.measure_state],['applied','settled'],label);}});
+ }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- 11. Capability branch of the C1 attribution (F4)
