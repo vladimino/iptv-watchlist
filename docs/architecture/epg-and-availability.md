@@ -242,3 +242,51 @@ flowchart TD
 ## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
 
 The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice.
+
+## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; not yet implemented)
+
+Today the show rows carry only a legacy source key (a member's Letterboxd id, or `tmdb_<n>`), and readers bridge to a Film by Letterboxd and TMDB keys (the `storageIds` of the Film aggregate, `completedShowsByTmdb`, `memberTmdbOwners`) or decode the whole programme document. Discovery assigns a showing only to a programme member or a Film with a `discovery_admission` row, so an admitted Film from another source cannot receive one. The proposal keeps the published generation as the only authority and adds typed source references and one relation column, attached by the identity resolver itself (initial attachment only). Nothing below exists yet; the shaded nodes are the proposal.
+
+```mermaid
+flowchart TD
+    publish["EPG publish commit moves the generation:<br/>INSERT SELECT of the staged rows,<br/>typed references staged by the publisher"]
+    assign["Discovery guarded insert, assign and replay:<br/>same decision hash, slot, lease and fence,<br/>never moves the generation"]
+    resolver{"Identity resolver itself:<br/>found or redirected, no competing claim, LID and TMDB agree,<br/>marker open, shared pair veto"}
+    rows[("published_epg_show: film_id legacy key,<br/>source_lid, source_tmdb, canonical_film_id")]
+    unattached["canonical_film_id stays NULL:<br/>refused or identity moved before the write,<br/>publish not aborted, no Film created"]
+    binder["Binder, Discovery cheap pass under its lease:<br/>current run only, initial attachment WHERE NULL,<br/>never unbinds, never reassigns"]
+    stale["Attached row the resolver would now refuse:<br/>excluded from availability for every consumer,<br/>coverage incomplete"]
+    correction["Existing owner-gated identity correction:<br/>named compare-and-set while the same predicate holds,<br/>coordinates kept, receipt is the evidence"]
+    publish --> resolver
+    assign --> resolver
+    resolver -->|"found and read-set still current"| rows
+    resolver -->|"otherwise"| unattached
+    unattached --> binder
+    binder -->|"resolver now answers found"| rows
+    rows -.->|"claim no longer owned"| stale
+    stale --> correction
+    correction --> rows
+    classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class resolver,rows,unattached,binder,stale,correction proposed
+```
+
+```mermaid
+flowchart TD
+    ask["Consumer asks for N Films by film.id:<br/>Film page, search, Predictions, Enrichment"]
+    pin{"Marker d1 / open and a pinned run?"}
+    unavailable["unavailable: typed 503, never an empty list"]
+    read["One SQL snapshot:<br/>marker, rows of the survivor and its redirect ancestors,<br/>probes for unattached, stale and reference-less rows,<br/>within the row cap"]
+    known["Known shows and ADR 0114 filmAvailability,<br/>coverage known_only, never a Film-level absent"]
+    incomplete["coverage incomplete: unattached, stale or reference-less rows,<br/>or cap exhausted, typed partial, no value for sorting"]
+    ack["ADR 0232 acknowledgement:<br/>assigned or positively absent per slot,<br/>addressed candidate path, not this reader"]
+    window["Filter and sort driver:<br/>pinned run by start_ms over now minus 72 h to now plus 24 h,<br/>grouped by resolved survivor, cursor keeps asOf;<br/>no value follows valued Films in film_id order"]
+    ask --> pin
+    pin -->|"no"| unavailable
+    pin -->|"yes"| read
+    read --> known
+    read --> incomplete
+    known -.->|"supplies the assigned side only"| ack
+    window -.-> ask
+```
+
+The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors and their degraded read ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)) are unchanged by the proposal.

@@ -337,7 +337,8 @@ assert.equal('INDEX_STATEMENTS_OUTSIDE_WRITER_CAP' in Seam, false, 'no blanket b
     if (/\.(m?js|html)$/.test(entry.name) && /film-search-index-writer/.test(fs.readFileSync(file, 'utf8')) && file !== 'src/film-search-index-writer.js') importers.push(file);
   });
   for (const dir of ['src', 'public']) walk(dir);
-  assert.deepEqual(importers, [], 'no runtime path imports the seam yet (the writers do in the next slices)');
-  assert.equal(/film-search-index-writer/.test(fs.readFileSync('build.mjs', 'utf8')), false, 'the Worker bundle does not include the seam yet');
+  // AIR-808 S3.2b: the ONE importer is the fenced index unit planner, which only the canonical Film writers (mutateFilm, writeFilmFacts) call; the remaining writer families follow in S3.3 to S3.6.
+  assert.deepEqual(importers.sort(), ['src/film-search-index-unit.js'], 'only the fenced index unit planner imports the seam');
+  assert.equal((fs.readFileSync('build.mjs', 'utf8').match(/film-search-index-writer/g) || []).length, 1, 'the Worker bundle scopes the seam once, in front of the canonical writers');
 }
 console.log('film-search-index-writer: ok');

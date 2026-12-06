@@ -1329,6 +1329,12 @@ export const FILES={
  "film-search-index-writer.mjs": {
   "suite": "core"
  },
+ "film-search-index-unit.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-unit-budget.mjs": {
+  "suite": "core"
+ },
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
