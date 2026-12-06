@@ -183,6 +183,10 @@ Read-only: `epg_pipeline_status` (`discoveryExecutor`), the instance steps in Cl
 - **Rollback.** A code rollback does not revert the marker, the Event tables, the R2 journal or any flag. Before the switch the marker is `r2` and the legacy writers resume unchanged; after it a rolled-back Worker that still has legacy writers is refused by the fence at commit only where that code carries the guard, so the deployed-version and drain proof of the plan is the control, not this page.
 - **Read side effects.** The marker is read by readers and writers; reading it writes nothing.
 
+## Catalog Enrichment per-tick delivery and the Events authority (AIR-737 slice (a))
+
+A deploy of this code changes nothing observable while the Events marker proves `r2` or is absent: the per-tick event is still the R2 object, now guarded by a fresh authority precheck. Delivery to D1 starts only after the owner's C2 switch ([AIR-720](https://trello.com/c/yO6f8omz)) makes the marker `d1`; an owed tick at that moment is delivered to D1 under its stable id by the next reconcile or run end. The switch needs no episode schema and does not depend on the held AIR-738. Code rollback to a binary without this path after the switch would publish to R2 again and is unsupported (decision 8 of ADR 0240). This section authorizes no operation.
+
 ## Catalog Enrichment episode schema (AIR-735)
 
 `migrations/on-hold/0061_catalog_enrichment_episode.sql` (AIR-770: on hold, outside the active chain, no number reserved) is in the repository and is **not applied by a deploy**; the active chain and the migration window end at 0057. The drain does not call it. `reporting_baseline_gen` stays NULL, so the gate is off and publication stays one event per terminal tick. Applying the file, turning the gate on, and publishing episode reports are separate owner authorizations. Code rollback does not remove the columns once the file has been applied; the version never goes down.

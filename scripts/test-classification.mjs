@@ -559,6 +559,9 @@ export const FILES={
  "catalog-enrichment-events.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-d1-delivery.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
