@@ -347,6 +347,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-reconciliation.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
