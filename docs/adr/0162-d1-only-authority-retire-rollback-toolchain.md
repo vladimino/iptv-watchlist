@@ -6,7 +6,8 @@
 **Approval source:** owner decision of 2026-11-17 in the AIR-79 executor session ("D1 stays, no rollback to R2 is planned, no insurance for that case, clean everything"; the single rule, the residual risk and the marker read were each confirmed), recorded on [AIR-79](https://trello.com/c/485tlGLA) on 2026-11-17; accepted as written in the independent review of [PR #728](https://github.com/vladimino/iptv-watchlist/pull/728)  
 **Related work:** [AIR-79](https://trello.com/c/485tlGLA); decision brief in [AIR-79 D-2 inventory, closeout ledger and D-1 preparation](../evidence/d1-migration/air-79-d2-closeout-and-d1-preparation-2026-11-17.md)  
 **Supersedes:** in part [ADR 0073](0073-metadata-cache-d1-authority.md), [ADR 0078](0078-d1-authoritative-prediction-domain.md), [ADR 0079](0079-d1-authoritative-published-epg.md), [ADR 0081](0081-d1-authoritative-owner-reviews.md), [ADR 0084](0084-d1-authoritative-ratings.md) and [ADR 0085](0085-d1-authoritative-discovery.md): their import, hold, activate, seal, release and revert procedures only. Their schema, fence and per-domain authority decisions stay.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by ADR 0246:** Amended in part by [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (Accepted 2026-12-06; accepted design only, the runtime described here is unchanged until its cards deliver it): the whole-document Personal store is superseded in part by relational facts keyed by `film.id`; the D1-only authority and the no-R2-rollback rule are retained, and the old generation is kept for its consumers until their exits (decision 6.3).
 
 ## Context
 
