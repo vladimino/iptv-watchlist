@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {migratedD1} from './event-authority-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
 
 const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
-const world=()=>{const file=migrated();return {file,env:{DB:d1Standin(file)}};};
+const world=()=>{const file=migratedD1();return {file,env:{DB:d1Standin(file)}};};
 const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
 const code=async(promise)=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
 const AT='2026-12-05T10:00:00.000Z';
@@ -93,7 +94,7 @@ const slot=(over={})=>({
  const sizes=[];
  const spy={DB:{prepare:text=>env.DB.prepare(text),batch:async list=>{if(list.some(item=>/^\s*INSERT INTO event_record/.test(item.text)))sizes.push(list.length);return env.DB.batch(list);}}};
  await Store.publishEvent(spy,many);
- assert.deepEqual(sizes,[1+1+Math.ceil(30/Store.REFS_PER_STATEMENT)+1+1],'parent, its change count, ceil(30/7) child statements, the alias key and the completeness assertion are ONE write batch');
+ assert.deepEqual(sizes,[1+1+1+Math.ceil(30/Store.REFS_PER_STATEMENT)+1+1],'the Events authority fence, parent, its change count, ceil(30/7) child statements, the alias key and the completeness assertion are ONE write batch');
  assert.equal(count(file,'event_ref',"event_id='many'"),30);
  // Direct SQL: a child under a missing parent, a duplicate ordinal with another body and a new ordinal after the parent is visible are refused.
  const stored=(await Store.readEvent(env,'many')).row;
@@ -466,15 +467,15 @@ const witnessWorld=()=>{const w=world();exec(w.file,"CREATE TABLE witness (id TE
 }
 {
  // P1-5: the writer is fail-closed. A partially applied schema (a missing guard) admits and acknowledges nothing.
- const partial=migrated();exec(partial,'DROP TRIGGER event_ref_insert_guard;');
+ const partial=migratedD1();exec(partial,'DROP TRIGGER event_ref_insert_guard;');
  const env=witnessWorldOn(partial);
  assert.equal(await code(Store.publishEvent(env.env,slot(),{witness:[env.ack('wa')]})),'event_record_schema_invalid');
  assert.equal(count(partial,'event_record'),0);assert.deepEqual(env.read('wa'),{state:'pending',acks:0});
- const noAssert=migrated();exec(noAssert,'DROP TRIGGER event_assert_insert;');
+ const noAssert=migratedD1();exec(noAssert,'DROP TRIGGER event_assert_insert;');
  assert.equal(await code(Store.publishEvent({DB:d1Standin(noAssert)},slot())),'event_record_schema_invalid');
  const absent=migrated(58);
- assert.equal(await code(Store.publishEvent({DB:d1Standin(absent)},slot())),'event_record_schema_absent');
- const odd=migrated();exec(odd,"CREATE VIEW event_other AS SELECT 1 AS x; UPDATE schema_contract SET version=version;");
+ assert.equal(await code(Store.publishEvent({DB:d1Standin(absent)},slot())),'event_authority_legacy','a database below the marker migration is the legacy route: the D1 publisher refuses');
+ const odd=migratedD1();exec(odd,"CREATE VIEW event_other AS SELECT 1 AS x; UPDATE schema_contract SET version=version;");
  assert.equal((await Store.publishEvent({DB:d1Standin(odd)},slot())).outcome,'published','an unrelated object is not a fault');
 }
 function witnessWorldOn(file){const env={DB:d1Standin(file)};exec(file,"CREATE TABLE witness (id TEXT PRIMARY KEY, state TEXT NOT NULL, acks INTEGER NOT NULL DEFAULT 0); INSERT INTO witness (id,state) VALUES ('wa','pending')");return {env,ack:id=>env.DB.prepare("UPDATE witness SET state='delivered', acks=acks+1 WHERE id=?").bind(id),read:id=>sql(file,`SELECT state,acks FROM witness WHERE id='${id}'`)[0]};}

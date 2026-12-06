@@ -191,7 +191,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
  assert.deepEqual(await verdict(ancestor,'film:z:old'),['conflict','identity_fanout',409],'a wide ancestor');
  // Many untrusted rows on the requested key: fan-out, decided before the unverified verdict, from a bounded read.
  const untrusted=database();
- for(let i=0;i<IDENTITY_MAX_CLAIM_ROWS+5;i++)sqlite(untrusted,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:u:${i}',1,'${AT}');INSERT INTO canonical_revision VALUES ('film','film:u:${i}',1,'${AT}');INSERT INTO film_external_id VALUES ('film:u:${i}','letterboxd','crowd',0,0,NULL)`);
+ for(let i=0;i<IDENTITY_MAX_CLAIM_ROWS+5;i++)sqlite(untrusted,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:u:${i}',1,'${AT}');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:u:${i}',1,'${AT}');INSERT INTO film_external_id VALUES ('film:u:${i}','letterboxd','crowd',0,0,NULL)`);
  const seen=[];
  const u=await resolveFilmIdentity(env(untrusted,{onQuery:text=>{seen.push(text);}}),'crowd');
  assert.deepEqual([u.verdict,u.reason],['conflict','identity_fanout']);
