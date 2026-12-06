@@ -15,9 +15,9 @@
 import {EPG_UNIT_HARD_CAP,applyEpgUnits,epgEvent,planEpgUnitsWithRefusals} from './canonical-epg-producer.js';
 import {applyEpgPersonUnits,planEpgPersonUnitsWithRefusals,reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {applyDictionaryUnits,planDictionaryUnits} from './canonical-dictionary-producer.js';
-import {digestOf,filmFactsDigest,producerRouteOpen,resolveReleaseInput} from './canonical-producer-adapters.js';
+import {FILM_FACTS_OPERATION,digestOf,filmFactsDigest,producerRouteOpen,resolveReleaseInput} from './canonical-producer-adapters.js';
 import {PERSON_MUTATION_OPERATION,personMutationDigest} from './canonical-person-mutation-producer.js';
-import {unitDigest} from './canonical-person-adapters.js';
+import {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest} from './canonical-person-adapters.js';
 import {
  CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep,
 } from './canonical-producer-run.js';
@@ -71,22 +71,23 @@ const applyOptionsOf=params=>({...(plain(params.applyOptions)?params.applyOption
 // No unit id, SQL, binding or message text. The mapping to `stopped_by` is unchanged.
 const DIAG_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','AbortError','TimeoutError']);
 const DIAG_D1=['D1_ERROR','D1_RESET_DO','D1_DUMP_ERROR','D1_TYPE_ERROR','D1_COLUMN_NOTFOUND'];
-const DIAG_KINDS=new Set(['film_facts',PERSON_MUTATION_OPERATION]);
+const DIAG_KINDS=new Set([FILM_FACTS_OPERATION,PERSON_MUTATION_OPERATION,PERSON_STATE_OPERATION,FILM_CREDITS_OPERATION]);
+// The NAMED terminal reasons a diagnostic may carry (diagnostic only, never a recovery class): the snapshot refusals and the outcome-schema probe results of the Workflow.
+const DIAG_REASONS=new Set(['producer_membership_marker_unreadable','producer_membership_unreadable','producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain','producer_identity_bounded','producer_identity_unreadable','producer_outcome_schema_invalid','producer_outcome_schema_unreadable']);
 // ADR 0238 2.7 (slice 7): the per-execution FIRST-CAUSE recorder. The Workflow creates one per work execution (`epoch`, the deterministic `instance` id of the accepted instance form) and hands it down as
 // `params.cause`. The first failure of the execution is emitted with `first: true`; later failures (a stop, readback or replay that fails after it) are emitted with `first: false` and the ORIGINAL `firstMapped`
 // and `firstPhase`, never replacing it, at most MAX_CAUSE_LINES lines in all. A unit failure is only ever a first cause (`followup: false`). Without a recorder the line is exactly the one of slice 1.
-const DIAG_PHASES=new Set(['plan','slice','receipt','pass','unit','step','stop','complete','entry','chain_read','snapshot','pin','receipt_page','complete_chain']);
-// A thrown object is logged once however many catches it propagates through.
-const LOGGED=new WeakSet();
+const DIAG_PHASES=new Set(['plan','slice','receipt','pass','unit','step','stop','complete','schema','entry','chain_read','snapshot','pin','receipt_page','complete_chain']);
 const INSTANCE_FORM=/^pw_[0-9a-f]{8}_[0-9]{1,9}$/;
 export const MAX_CAUSE_LINES=4;
 export function createCauseRecorder({epoch,instance}={}){
- return {epoch:Number.isInteger(epoch)&&epoch>=0&&epoch<=1e9?epoch:null,instance:typeof instance==='string'&&INSTANCE_FORM.test(instance)?instance:null,first:null,lines:0};
+ return {epoch:Number.isInteger(epoch)&&epoch>=0&&epoch<=1e9?epoch:null,instance:typeof instance==='string'&&INSTANCE_FORM.test(instance)?instance:null,first:null,lines:0,logged:new WeakSet()};
 }
-export function diagnoseFailure(error,{phase,kind,passNo,recorder,followup=true}={}){
+export function diagnoseFailure(error,{phase,kind,passNo,reason,recorder,followup=true}={}){
  try{
-  if(error!==null&&typeof error==='object'){if(LOGGED.has(error))return;LOGGED.add(error);}
   const rec=recorder!==null&&typeof recorder==='object'&&'lines' in recorder&&'first' in recorder?recorder:null;
+  // A thrown object is logged once PER EXECUTION (the recorder owns the memory), however many catches it propagates through; it is marked only when a line is really emitted.
+  if(rec&&error!==null&&typeof error==='object'&&rec.logged.has(error))return;
   let first=true;
   if(rec&&rec.first!==null){
    if(followup===false||rec.lines>=MAX_CAUSE_LINES)return;
@@ -101,9 +102,9 @@ export function diagnoseFailure(error,{phase,kind,passNo,recorder,followup=true}
   const d1=DIAG_D1.find(token=>text.includes(token));
   const at=DIAG_PHASES.has(phase)?phase:'pass';
   const mapped=codeOf(error);
-  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:at,name,...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped,
+  console.log(JSON.stringify({event:'canonical_producer_failure_cause',phase:at,name,...(d1?{d1}:{}),...(DIAG_KINDS.has(kind)?{kind}:{}),...(DIAG_REASONS.has(reason)?{reason}:{}),...(Number.isInteger(passNo)?{passNo}:{}),mapped,
    ...(rec?{...(rec.epoch!==null?{epoch:rec.epoch}:{}),...(rec.instance!==null?{instance:rec.instance}:{}),first,...(first?{}:{firstMapped:rec.first.mapped,firstPhase:rec.first.phase})}:{})}));
-  if(rec){rec.lines++;if(first)rec.first={mapped,phase:at};}
+  if(rec){rec.lines++;if(first)rec.first={mapped,phase:at};if(error!==null&&typeof error==='object')rec.logged.add(error);}
  }catch{/* a diagnostic is never part of the pass */}
 }
 const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra});

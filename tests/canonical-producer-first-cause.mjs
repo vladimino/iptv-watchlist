@@ -90,22 +90,54 @@ const plain=()=>new Error('boom secret');
  assert.ok(out.causes.length<=MAX_CAUSE_LINES,'bounded: '+out.causes.length);
  assert.ok(out.causes.some(line=>line.first===false&&line.phase==='stop'&&line.firstPhase==='chain_read'),'a failed readback is a follow-up naming the original: '+JSON.stringify(out.causes));
 }
-// 6. The pre-work inconsistent-schema stop (review of slice 7, P1-1): the recorder exists before the first possible use, so a failing stop write and a failing readback on this path never raise inside the failure
-// handlers. The Workflow promise resolves with the honest unverified outcome, the stop and readback stay inside their existing bounds and no extra statement is written.
-{
- const {world,launched}=await startWorld();
+// 6. The pre-work inconsistent-schema stop (review of slice 7, P1-1): the recorder exists before the first possible use. The probe itself ARMS the faults (the stop runs before `observe('invocation')`), the test asserts the
+// probe ran and that each intended fault fired on its own operation. The schema reason is the FIRST cause (logged before the stop), so a failed stop is never misidentified as the first cause.
+const SCHEMA_REASON='producer_outcome_schema_invalid';
+const inconsistentProbe=(world,onProbe)=>{
  const inner=world.env.DB;
- // an inconsistent outcome-schema probe: a contract version below the outcome schema with outcome objects present
- world.env.DB=new Proxy(inner,{get(d,p){if(p==='prepare')return sql=>/canonical_producer_outcome%/.test(sql)?{first:async()=>({version:1,version_type:'integer',objects:3,table_sql:null,indexes:0,triggers:0})}:d.prepare(sql);const v=d[p];return typeof v==='function'?v.bind(d):v;}});
- const stopWrite=fault(/UPDATE canonical_producer_chain SET[^;]*stopped_by/,()=>Object.assign(new Error('lost ack secret'),{code:'producer_transport'}),99);
+ world.env.DB=new Proxy(inner,{get(d,p){if(p==='prepare')return sql=>/canonical_producer_outcome%/.test(sql)?{first:async()=>{onProbe();return {version:1,version_type:'integer',objects:3,table_sql:null,indexes:0,triggers:0};}}:d.prepare(sql);const v=d[p];return typeof v==='function'?v.bind(d):v;}});
+};
+{
+ // 6a. persistent unreadability: the stop write and every readback fail.
+ const {world,launched}=await startWorld();
+ // the stop's own write fails first; only then does every readback fail (stopChain reads the chain itself before it writes)
  const readback=fault(/FROM canonical_producer_chain/,transport,99);
+ const stopWrite=fault(/UPDATE canonical_producer_chain SET owner_state='stopped'/,()=>{readback.armed=true;return Object.assign(new Error('lost ack secret'),{code:'producer_transport'});},99);
+ let probes=0;
+ inconsistentProbe(world,()=>{probes++;stopWrite.armed=true;});
  const before=world.meter.calls;
  const out=await run(world,launched.epoch,[stopWrite,readback]);
+ assert.equal(probes,1,'the inconsistent probe ran once');
+ assert.ok(stopWrite.fired>=1&&readback.fired>=1,'both faults fired on their own operations: '+[stopWrite.fired,readback.fired]);
  assert.ok(out.result&&typeof out.result==='object'&&!(out.result instanceof Error),'the Workflow promise resolved: '+JSON.stringify(out.result));
- assert.ok(['dormant','stopped'].includes(out.result.state),JSON.stringify(out.result));
- assert.ok(out.causes.length<=MAX_CAUSE_LINES,'bounded: '+out.causes.length);
+ assert.deepEqual([out.result.state,out.result.code],['dormant','producer_stop_unverified'],JSON.stringify(out.result));
+ assert.deepEqual([out.causes[0].first,out.causes[0].phase,out.causes[0].reason],[true,'schema',SCHEMA_REASON],'the schema reason is the first cause: '+JSON.stringify(out.causes));
+ assert.ok(out.causes.length<=MAX_CAUSE_LINES&&out.causes.slice(1).every(line=>line.first===false&&line.firstPhase==='schema'),JSON.stringify(out.causes));
+ assert.ok(stopWrite.fired<=4&&readback.fired<=6,'the stop and readback stay inside the reduced table: '+[stopWrite.fired,readback.fired]);
  assert.ok(!lines.slice(out.from).join('').includes('lost ack secret'));
- assert.ok(world.meter.calls-before<=60,'the stop and readback stay inside their existing bounds: '+(world.meter.calls-before));
+ assert.equal(one(world.file,"SELECT COALESCE(stopped_by,'none') FROM canonical_producer_chain"),'none','no stop was written');
+}
+{
+ // 6b. committed stop with a LOST acknowledgement: the stop batch commits, its answer is lost, the readback succeeds and certifies the exact stored cause.
+ const {world,launched}=await startWorld();
+ let probes=0,armed=false,lost=0;
+ inconsistentProbe(world,()=>{probes++;armed=true;});
+ const inner=world.env.DB;
+ // statements keep their SQL through `bind`, and `batch` receives the raw ones
+ const wrap=(raw,sql)=>new Proxy(raw,{get(t,p){if(p==='__raw')return t;if(p==='__sql')return sql;if(p==='bind')return (...args)=>wrap(t.bind(...args),sql);const v=t[p];return typeof v==='function'?v.bind(t):v;}});
+ world.env.DB=new Proxy(inner,{get(d,p){
+  if(p==='prepare')return sql=>wrap(d.prepare(sql),sql);
+  if(p==='batch')return async list=>{const out=await d.batch(list.map(item=>item.__raw??item));if(armed&&lost===0&&list.some(item=>/owner_state='stopped'/.test(item.__sql||''))){lost++;throw Object.assign(new Error('lost ack secret'),{code:'producer_transport'});}return out;};
+  const v=d[p];return typeof v==='function'?v.bind(d):v;
+ }});
+ const from=lines.length;
+ const result=await quiet(()=>runProducerWorkflow(world.env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false}));
+ const causes=causesSince(from);
+ assert.equal(probes,1);assert.equal(lost,1,'the stop batch committed and its acknowledgement was lost');
+ assert.deepEqual([result.state,result.code],['stopped',SCHEMA_REASON],JSON.stringify(result));
+ assert.equal(one(world.file,'SELECT stopped_by FROM canonical_producer_chain'),SCHEMA_REASON,'the stored cause is exact');
+ assert.equal(causes.filter(line=>line.first===true).length,1);assert.deepEqual([causes[0].phase,causes[0].reason],['schema',SCHEMA_REASON]);
+ assert.ok(causes.length<=MAX_CAUSE_LINES);
 }
 // 7. The REAL default Film writer fails on D1 (a read of its own control table throws): the raw name and D1 category survive the applier boundary, one `unit` line, the stored stopped_by is the unchanged mapping, no leak.
 {
@@ -145,7 +177,7 @@ const plain=()=>new Error('boom secret');
  const f=fault(/FROM watchlist_membership_authority/,transport);
  const out=await run(world,launched.epoch,[f]);
  assert.equal(out.result.state,'dormant');assert.equal(out.result.code,'producer_membership_marker_unreadable');
- assert.equal(out.causes.length,1,lines.slice(out.from).join('|').slice(0,300));assert.deepEqual([out.causes[0].phase,out.causes[0].first],['snapshot',true]);
+ assert.equal(out.causes.length,1,lines.slice(out.from).join('|').slice(0,300));assert.deepEqual([out.causes[0].phase,out.causes[0].first,out.causes[0].name,out.causes[0].d1,out.causes[0].reason],['snapshot',true,'TypeError','D1_ERROR','producer_membership_marker_unreadable'],'the raw name and D1 category and the named reason survive the snapshot catch');
 }
 // 10. The driver's own stop commit fails after a real unit failure: the swallowed error is a bounded follow-up that names the original (`unit`), never the first cause.
 {
@@ -175,5 +207,24 @@ const plain=()=>new Error('boom secret');
  const phases=out.causes.map(line=>line.phase);
  assert.deepEqual(phases.filter(phase=>phase==='complete'),['complete'],'logged once at the completion: '+JSON.stringify(out.causes));
  assert.equal(out.causes.filter(line=>line.first===true).length,1);
+}
+// 12. A named identity refusal of the snapshot (the identity reads fail): the raw cause and the named reason are logged before the identity stop; the chain stop keeps its mapping.
+{
+ const {world,launched}=await startWorld();
+ const f=fault(/FROM film_external_id WHERE s/,transport);
+ const out=await run(world,launched.epoch,[f]);
+ assert.equal(f.fired,1);
+ assert.equal(out.result.code,'producer_identity_unreadable',JSON.stringify(out.result));
+ assert.deepEqual([out.causes[0].phase,out.causes[0].first,out.causes[0].name,out.causes[0].d1,out.causes[0].reason],['snapshot',true,'TypeError','D1_ERROR','producer_identity_unreadable'],JSON.stringify(out.causes));
+ assert.equal(out.causes.filter(line=>line.first===true).length,1);
+}
+// 13. The receipt drain fails: logged ONCE (phase `receipt`, mapped to the drain's own `receipt_state_conflict` classification), never duplicated by the scope or the outer step handler. The drain classifies its read failure itself, so the raw name stays the wrapper's.
+{
+ const {world,launched}=await startWorld();
+ const f=fault(/SELECT request_id FROM canonical_write_receipt WHERE origin='epg'/,transport);
+ const out=await run(world,launched.epoch,[f]);
+ assert.equal(f.fired,1,'the receipt read was reached');
+ assert.equal(out.causes.filter(line=>line.first===true).length,1);
+ assert.deepEqual(out.causes.filter(line=>line.first===true).map(line=>line.phase),['receipt'],JSON.stringify(out.causes));assert.equal(out.causes.length,1,'one line: '+JSON.stringify(out.causes));
 }
 console.log('canonical-producer-first-cause: the first failure of an execution is logged once and allowlisted, later stop and readback failures are bounded follow-ups that name it, the stop mapping is unchanged');

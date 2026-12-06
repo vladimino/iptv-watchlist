@@ -167,8 +167,8 @@ export function guardsOf(raw,decision){
  if(decision.redirected)out.push({sql:'EXISTS (SELECT 1 FROM film_redirect WHERE from_id=? AND to_film_id=?)',params:[decision.owner,decision.target]});
  return out;
 }
-export async function resolveSourceIdentities(env,rawIds){
- const all=await resolveSourceIdentitiesEach(env,rawIds);
+export async function resolveSourceIdentities(env,rawIds,options){
+ const all=await resolveSourceIdentitiesEach(env,rawIds,options);
  if(!all.ok)return all;
  const {resolved,guards,refused}=all;
  if(refused.length){
@@ -179,7 +179,7 @@ export async function resolveSourceIdentities(env,rawIds){
 }
 // ADR 0203 (AIR-582): the same bounded, read-only resolution, but a refused id does NOT fail the rest: every id is answered on its own (`byId`: {target,guards} or {refused}). The membership projection needs this, because one
 // unresolvable Letterboxd id must never hold the other films of a version. Same reads, same decisions and the same write-time proofs as `resolveSourceIdentities`.
-export async function resolveSourceIdentitiesEach(env,rawIds){
+export async function resolveSourceIdentitiesEach(env,rawIds,{onError}={}){
  const unique=[...new Set(rawIds.filter(Boolean))];
  const lids=unique.filter(id=>!DIRECT.test(id));
  const movies=unique.filter(id=>movieOf(id)!==null);
@@ -225,7 +225,7 @@ export async function resolveSourceIdentitiesEach(env,rawIds){
    const chunk=JSON.stringify(list.slice(i,i+IDENTITY_CHUNK));
    for(const row of await many(db,"SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[chunk]))redirects.set(row.from_id,row.to_film_id);
   }
- }catch{return {ok:false,code:'producer_identity_unreadable'};}
+ }catch(error){try{onError?.(error);}catch{/* a diagnostic seam never changes the answer */}return {ok:false,code:'producer_identity_unreadable'};}
  const resolved=new Map(),refused=[],guards=new Map(),byId=new Map();
  for(const id of unique){
   const out=resolveIdentity(id,{claims:claims.get(id)||[],films,redirects,trustedMovies});
@@ -297,7 +297,9 @@ export async function readMembershipMode(env){
   throw error;
  }
 }
-export async function acquireSealedSnapshot(env,programmeRunId,{previousIds}={}){
+export async function acquireSealedSnapshot(env,programmeRunId,{previousIds,onError}={}){
+ // ADR 0238 2.7: `onError` is a PRIVATE diagnostic seam (in memory only): it receives the raw error of the catches below, which otherwise keep only a code. The return values are unchanged.
+ const seen=error=>{try{onError?.(error);}catch{/* never part of the snapshot */}};
  const before=await readPublished(env);
  if(!before?.ready||before.programmeRunId!==programmeRunId)return {ok:false,code:'producer_generation_superseded'};
  const g0=Number(before.generation);
@@ -306,17 +308,17 @@ export async function acquireSealedSnapshot(env,programmeRunId,{previousIds}={})
  const members=await readMembers(env,programmeRunId,'watchlist');
  // ADR 0203: who owns membership is read ONCE per snapshot from the marker (schema 37). An absent table is the legacy state; any other read failure fails the snapshot closed, never "legacy".
  let membershipOwned=false;
- try{membershipOwned=(await readMembershipMode(env))==='sync';}catch{return {ok:false,code:'producer_membership_marker_unreadable'};}
+ try{membershipOwned=(await readMembershipMode(env))==='sync';}catch(error){seen(error);return {ok:false,code:'producer_membership_marker_unreadable'};}
  let prior=previousIds;
  if(!membershipOwned&&!Array.isArray(prior)){
   try{prior=(await many(database(env),'SELECT film_id AS filmId FROM watchlist_film',[])).map(row=>row.filmId);}
-  catch{return {ok:false,code:'producer_membership_unreadable'};}
+  catch(error){seen(error);return {ok:false,code:'producer_membership_unreadable'};}
  }
  const after=await readPublished(env);
  if(!after?.ready||after.programmeRunId!==programmeRunId||Number(after.generation)!==g0)return {ok:false,code:'producer_input_superseded'};
  // Identity is resolved for the LISTED ids only (programme-only films never become a target); a refusal fails the whole snapshot closed,
  // so a refused id is never silently dropped and then mistaken for a departed Film.
- const identity=await resolveSourceIdentities(env,[...new Set([...sourceIdsOf(watchlist,members)])]);
+ const identity=await resolveSourceIdentities(env,[...new Set([...sourceIdsOf(watchlist,members)])],{onError});
  if(!identity.ok)return {ok:false,code:identity.code,refused:identity.refused,refusedCount:identity.refusedCount};
  const planned=planFromSealed({programme,watchlist,watchMembers:members,previousIds:prior,resolved:identity.resolved,guards:identity.guards,membershipOwned});
  return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist};
@@ -653,7 +655,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // ADR 0238 2.7: ONE first-cause recorder per work execution, shared with the driver (`params.cause`). The first failure of the execution is the first cause; a later failure (stop, readback, completion) is a bounded follow-up that names the original.
  const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
  let outcomes;
- try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
+ try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';diagnoseFailure(error,{phase:'schema',reason:outcomes,recorder:cause});}
  let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active'};
  if(outcomes==='producer_outcome_schema_unreadable')return {state:'error',code:outcomes};
  if(outcomes!=='active'&&outcomes!=='absent'){
@@ -808,7 +810,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const stored=await scope('chain_read',()=>readChain(scoped,P));
   {const gate=await boundary(scoped,'chain_read');if(gate)return gate;}
   const pinned=parseReleasePin(stored?.release_pin);
-  const snap=await scope('snapshot',()=>acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{}));
+  let snapRaw;
+  const snap=await scope('snapshot',()=>acquireSealedSnapshot(scoped,P,{...(stored?.release_pin?{previousIds:pinned}:{}),onError:error=>{snapRaw=error;}}));
   if(!snap.ok){
    if(snap.code==='producer_input_superseded'||snap.code==='producer_generation_superseded'){
     if(rebases>=CHAIN_REBASE_CAP)return stopWithReadback(scoped,'producer_input_unstable');
@@ -823,7 +826,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    // A named identity refusal stops the chain on the record (visible to the monitor) instead of leaving a lease to expire.
    // Any other refusal writes nothing (the lease lapses and the takeover applies): the honest result is `dormant`, not a stop.
    // ADR 0238 2.7: a named terminal snapshot refusal is a first cause too (not the expected supersession above); recorded BEFORE the stop so a failing stop only follows it.
-   diagnoseFailure({code:snap.code},{phase:'snapshot',recorder:cause});
+   diagnoseFailure(snapRaw??{code:snap.code},{phase:'snapshot',reason:snap.code,recorder:cause});
    const stopped=typeof snap.code==='string'&&snap.code.startsWith('producer_identity_')?await stopWithReadback(scoped,snap.code):{state:'dormant',code:snap.code};
    return stopped.state==='stopped'||stopped.state==='dormant'?{...stopped,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})}:stopped;
   }
