@@ -12,6 +12,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {evidenceKeyOf,planIdentityEvidence} from '../src/identity-evidence.js';
+import * as REFUSAL_MODULE from '../src/identity-evidence-refusal.js';
 import {ANSWER_CLASSES,REFUSAL_RELEASE,commitRefusal,propositionOf,refusalInsertStatement,planRefusalRow,planRefusalWithdrawal,reconcileRefusal,recordRefusal,refusalFamilyStatus,refusalReleasedOk,readRefusalRow,refusalStatements} from '../src/identity-evidence-refusal.js';
 import {PROVEN_ABSENT_RULES,planRefusalWrite,readClaimState,readRefusalState,readRelationProof} from '../src/identity-evidence-state.js';
 import {claimLedgerReasonSql,readClaimLedgerLookup,readClaimLedgerVeto} from '../src/claim-ledger-veto.js';
@@ -78,7 +79,7 @@ async function scoped(env,proposition,body,{released=true}={}){
  if(released)assert.ok(refusalReleasedOk(held.ran.outcome),'the hold settled by its typed release: '+JSON.stringify(held.ran));
  return held;
 }
-// A hold whose attempt window REALLY elapses on the database clock (a 1 ms window and a pause): the body runs after the deadline. The hold's own settlement may be refused for that expired attempt; only a typed refusal is accepted there.
+// A hold whose attempt window REALLY elapses on the database clock (a 1 ms window and a pause): the body runs after the deadline. The hold itself must raise nothing.
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function expiring(env,proposition,body){
  let ran=false,thrown=null,settle=null;
@@ -86,7 +87,7 @@ async function expiring(env,proposition,body){
  catch(error){settle=error;}
  if(thrown)throw thrown;
  assert.ok(ran,'the expired-attempt body ran to its end');
- if(settle)assert.ok(typeof settle.code==='string','the expired hold settles with a typed refusal only: '+String(settle?.stack||settle));
+ assert.equal(settle,null,'the hold itself raised nothing (an expired attempt is settled inside the receipt protocol): '+String(settle?.stack||settle));
  return settle;
 }
 // The next submitted batch that carries the refusal insert runs `before()` (a real state transition) and then either is lost (the reply never arrives, nothing ran) or runs.
@@ -333,19 +334,12 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
  }
  // the Film/Person marker not open: the fenced head refuses, and the trigger would
  const k=fresh();
- let kRan=false,kBody=null;
- await hold(k.env,TMDB,async mark=>{
-  try{
-   sqlite(k.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
-   await assert.rejects(()=>recordRefusal(k.env,{...REFUSED(),mark,now}),error=>['film_person_fence','film_person_not_open','film_person_held'].includes(error.code),'a Film/Person marker that is not open');
-   assert.equal(families(k.file).length,0);
-   sqlite(k.file,"UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1");
-   kRan=true;
-  }catch(error){kBody=error;}
-  return REFUSAL_RELEASE;
- });
- if(kBody)throw kBody;
- assert.ok(kRan,'the held-marker assertions ran');
+ await scoped(k.env,TMDB,async mark=>{
+  sqlite(k.file,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
+  await assert.rejects(()=>recordRefusal(k.env,{...REFUSED(),mark,now}),error=>['film_person_fence','film_person_not_open','film_person_held'].includes(error.code),'a Film/Person marker that is not open');
+  assert.equal(families(k.file).length,0);
+  sqlite(k.file,"UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1");
+ },{released:false});
  // the statements ARE the fence: forged inputs to the statement builder cannot skip an assertion
  const statements=refusalStatements({plan,at:now(),mark:{requestId:'r',attempt:1,operationKey:keyFor(TMDB)},admissionCondition:{sql:'1=1',params:[]}});
  assert.equal(statements.length,4);assert.ok(/film_person_cas|CHECK|assert/i.test(JSON.stringify(statements[0]))||statements[0].length===2);
@@ -465,6 +459,50 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
   },{released:false});
   assert.deepEqual([seen.sent,seen.moved],[1,1],label+': the transition really ran inside the lost batch');assert.equal(JSON.stringify(families(u.file)),stored,label+': nothing new');
  }
+
+ // P1.3 residual (3): a failure while the statements are CONSTRUCTED (prepare/bind), before any batch is handed to the database, with a valid owned attempt and another request's exact row stored: propagated, never recorded
+ const cp=fresh();
+ await write(cp,REFUSED());
+ const cpRows=JSON.stringify(families(cp.file));
+ const cpSeen=intercept(cp,{lose:false});
+ const realPrep=cp.db.prepare.bind(cp.db);let breakPrepare=false;
+ cp.db.prepare=text=>{if(breakPrepare&&/INSERT INTO film_identity_evidence/i.test(text))throw new Error('statement construction failed');return realPrep(text);};
+ await scoped(cp.env,TMDB,async mark=>{
+  breakPrepare=true;
+  try{await assert.rejects(()=>recordRefusal(cp.env,{...REFUSED(),mark,now}),code('film_person_unavailable'),'a construction failure is not recorded');}
+  finally{breakPrepare=false;}
+ });
+ assert.equal(cpSeen.sent,0,'no batch carrying the refusal was handed to the database');assert.equal(JSON.stringify(families(cp.file)),cpRows);
+
+ // P1.3 residual (4): the shared CAS row itself is part of the coherent recheck: with it ABSENT at readback another request's row settles nothing
+ const cas=fresh();
+ await write(cas,REFUSED());
+ const casSeen=intercept(cas,{before:()=>sqlite(cas.file,"DROP TRIGGER film_person_cas_no_delete;DELETE FROM film_person_cas"),lose:true});
+ await scoped(cas.env,TMDB,async mark=>{
+  await assert.rejects(()=>recordRefusal(cas.env,{...REFUSED(),mark,now}),code('film_person_unavailable'),'a missing CAS row is not settled by another request\'s row');
+  sqlite(cas.file,"INSERT INTO film_person_cas (id,ok) VALUES (1,1)");
+ },{released:false});
+ assert.deepEqual([casSeen.sent,casSeen.moved],[1,1],'the CAS row really went missing inside the lost batch');
+
+ // P1.3 residual (5): a bound EFFECT guard (the check reservation of a Letterboxd identity effect) that moves between the lost batch and the readback
+ {
+  const {guardOf,splitRows,DIARY_KEY}=await import('./reservation-guard-fixture.mjs');
+  const insertDoc=rowsOf=>rowsOf.map(([key,part,body,etag,at])=>"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+key+"',"+part+",'"+body+"','"+etag+"','"+at+"');").join('\n');
+  for(const [label,unchanged] of [['unchanged reservation settles by readback',true],['released reservation does not',false]]){
+   const eg=fresh();
+   sqlite(eg.file,insertDoc(splitRows('c-live-0001',20,STAMP)));
+   const env={...eg.env,effectGuard:guardOf('c-live-0001')};
+   await write({...eg,env},REFUSED());
+   const seen=intercept(eg,{before:()=>{if(!unchanged)sqlite(eg.file,"DELETE FROM ratings_document WHERE key='"+DIARY_KEY+"'");},lose:true});
+   await scoped(env,TMDB,async mark=>{
+    if(unchanged){const out=await recordRefusal(env,{...REFUSED(),mark,now});assert.deepEqual([out.state,out.reconciled,out.own],['recorded',true,false],label);}
+    else await assert.rejects(()=>recordRefusal(env,{...REFUSED(),mark,now}),code('film_person_unavailable'),label);
+   },{released:unchanged});
+   assert.deepEqual([seen.sent,seen.moved],[1,1],label);assert.equal(families(eg.file).length,1,label+': still the one row');
+  }
+ }
+ // the module has ONE public write path: no entry point accepts a prepared batch or arbitrary statements
+ for(const name of ['prepareRefusal','submitRefusal'])assert.equal(REFUSAL_MODULE[name],undefined,name+' is private');
  // positive: the same unknown outcome with every fence UNCHANGED settles a keep-first replay by readback (no retry); with a bound producer fence that still holds too
  for(const producerFence of [null,{kind:'letterboxd',epoch:5}]){
   const k=fresh();

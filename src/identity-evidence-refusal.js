@@ -171,9 +171,9 @@ export function refusalStatements({plan,at,mark,admissionCondition}={}){
 }
 
 const TRIGGER=/film_identity_evidence_[a-z_]+/;
-// PREFLIGHT (no batch is sent): the plan is verified, the Film/Person gate and the admission pin are read and checked, and the whole batch is built ONCE. The result is immutable: the captured gate generation, the captured admission pin, the own
-// attempt and every statement of the batch. Any error here is definite (nothing was submitted) and is never settled by readback.
-export async function prepareRefusal(env,{plan,at,mark,authority=null}={}){
+// PREFLIGHT (no batch is sent), PRIVATE: the plan is verified, the Film/Person gate and the admission pin are read and checked, and the whole batch is built ONCE from the sealed plan and the caller's own attempt. There is no public way to
+// submit statements: `commitRefusal` and `recordRefusal` are the only writers and each builds its batch here. Any error here is definite (nothing was submitted) and is never settled by readback.
+async function prepareRefusal(env,{plan,at,mark,authority=null}={}){
  const p=await verifiedPlan(plan);
  const m=markOf(mark,p);
  const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
@@ -182,32 +182,43 @@ export async function prepareRefusal(env,{plan,at,mark,authority=null}={}){
  const statements=[...fenced.head(gate,[]),...refusalStatements({plan:p,at,mark:m,admissionCondition:d1BatchCondition(admission)})];
  return Object.freeze({plan:p,mark:m,gate,admission,statements:Object.freeze(statements.map(([sql,params])=>Object.freeze([sql,Object.freeze([...params])])))});
 }
-// SUBMISSION of a prepared batch. Throws the typed errors of the fenced writer; a lost fence, a stale attempt or a failed assertion rolls the whole batch back. `film_person_unavailable` with a cause that is not a failed CHECK is an UNCERTAIN
-// outcome of a SUBMITTED batch (see `uncertain`).
-export async function submitRefusal(env,prepared){
- try{await fenced.commit(env,prepared.gate,prepared.statements.map(([sql,params])=>[sql,[...params]]),[],[]);}
+// SUBMISSION of a prepared batch, PRIVATE. `sent` is OBSERVED, never inferred: the database handed to the shared fenced writer is a thin spy whose `batch` records that the batch was handed to the database. A failure of statement construction
+// (`prepare`/`bind`) therefore has `sent:false`, whatever the error code says. -> {ok:true} or {ok:false,error,sent}.
+async function submitRefusal(env,prepared){
+ const db=database(env);
+ let sent=false;
+ const spy={prepare:(...args)=>db.prepare(...args),batch:(...args)=>{sent=true;return db.batch(...args);}};
+ const spied=env&&typeof env.prepare==='function'?spy:{...env,DB:spy};
+ try{await fenced.commit(spied,prepared.gate,prepared.statements.map(([sql,params])=>[sql,[...params]]),[],[]);return {ok:true};}
  catch(error){
   // a ledger trigger (shape, scope target, supersession target, marker) names itself: typed, never a generic failure
   const named=TRIGGER.exec(String(error?.cause?.message||''));
-  if(error?.code==='film_person_unavailable'&&named)throw failed(named[0],error);
-  throw error;
+  return {ok:false,sent,error:error?.code==='film_person_unavailable'&&named?failed(named[0],error):error};
  }
+}
+// The fenced commit of one planned row (the only public way to write besides `recordRefusal`): builds its own batch from the sealed plan and the caller's own attempt. Throws the typed errors of the fenced writer.
+export async function commitRefusal(env,input={}){
+ const prepared=await prepareRefusal(env,input);
+ const out=await submitRefusal(env,prepared);
+ if(!out.ok)throw out.error;
  return {evidenceKey:prepared.plan.evidenceKey};
 }
-export async function commitRefusal(env,input={}){return submitRefusal(env,await prepareRefusal(env,input));}
-// The outcome of a submitted batch is unknown only when the writer reports `film_person_unavailable` for a failure that is not a rolled-back CHECK (a lost connection or reply). A missing database before any send has no cause.
-const uncertain=error=>error?.code==='film_person_unavailable'&&!!error.cause&&!/CHECK constraint failed/i.test(String(error.cause?.message||error.cause));
+// The outcome of a SUBMITTED batch is unknown only when the writer reports `film_person_unavailable` for a failure that is not a rolled-back CHECK (a lost connection or reply) AND the batch was actually handed to the database.
+const uncertain=out=>out.sent===true&&out.error?.code==='film_person_unavailable'&&!!out.error.cause&&!/CHECK constraint failed/i.test(String(out.error.cause?.message||out.error.cause));
 
-// Every assertion of the submitted batch, evaluated NOW in ONE read (one coherent snapshot): the Film/Person gate and any bound Letterboxd producer or effect fence at the captured values, the admission marker at the captured pin and the own
-// attempt on the database clock. These are the batch's own statements (the insert is the only one left out), so the settlement can never hold a weaker fence than the batch carried. Any doubt is false.
-const [CAS_HEAD,CAS_TAIL]=fenced.assertSql('\u0000').split('\u0000');
+// Every assertion of the submitted batch, evaluated NOW in ONE read (one coherent snapshot): the shared CAS row itself, the Film/Person gate and any bound Letterboxd producer or effect fence at the captured values, the admission marker at
+// the captured pin and the own attempt on the database clock. These are the batch's own statements (the insert is the only one left out) taken WHOLE, including their `film_person_cas` existence predicate, so the settlement can never hold a weaker
+// fence than the batch carried. Any doubt (an unrecognized statement, a read failure, a missing CAS row) is false.
+const CAS_FULL=fenced.assertSql('\u0000');
+const CAS_START=CAS_FULL.slice(0,CAS_FULL.indexOf('EXISTS (SELECT 1 FROM film_person_cas'));
+const CAS_END=CAS_FULL.slice(CAS_FULL.indexOf('\u0000')+2);
 async function fencesHold(env,prepared){
  try{
   const conditions=[],params=[];
   for(const [sql,bound] of prepared.statements){
    if(sql.startsWith('INSERT INTO film_identity_evidence '))continue;
-   if(!sql.startsWith(CAS_HEAD)||!sql.endsWith(CAS_TAIL))return false;
-   conditions.push('('+sql.slice(CAS_HEAD.length,sql.length-CAS_TAIL.length)+')');params.push(...bound);
+   if(!sql.startsWith(CAS_START)||!sql.endsWith(CAS_END)||!sql.slice(CAS_START.length).startsWith('EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ('))return false;
+   conditions.push('('+sql.slice(CAS_START.length,sql.length-CAS_END.length)+')');params.push(...bound);
   }
   if(!conditions.length)return false;
   const row=await one(database(env),'SELECT CASE WHEN '+conditions.join(' AND ')+' THEN 1 ELSE 0 END AS ok',params);
@@ -252,21 +263,21 @@ export async function recordRefusal(env,input={}){
  const family=await refusalFamilyStatus(env);
  if(family!=='ready')return Object.freeze({kind:'refusal_write',state:'unavailable',reason:family,proposition:plan.proposition.key,written:false});
  const clock=clockOf(input.now);
- const mark=input.mark;
- const done=(found,extra={})=>Object.freeze({kind:'refusal_write',state:'recorded',rowKind:plan.kind,proposition:plan.proposition.key,evidenceKey:plan.evidenceKey,seq:found.seq,own:found.requestId===mark.requestId,written:found.requestId===mark.requestId,...extra});
- // PREFLIGHT: the gate and the admission pin are read once and captured with the whole batch. A preflight failure (including an unreadable gate) means no batch was sent and is NEVER settled by readback, whatever is stored.
- const prepared=await prepareRefusal(env,{plan,at:clock(),mark,authority:input.authority||null});
- try{await submitRefusal(env,prepared);}
- catch(error){
+ // PREFLIGHT: the gate and the admission pin are read once and captured with the whole batch. A preflight failure (an unreadable gate, a closed pin, a statement that cannot be built) means no batch was sent and is NEVER settled by readback.
+ const prepared=await prepareRefusal(env,{plan,at:clock(),mark:input.mark,authority:input.authority||null});
+ const own=prepared.mark;
+ const done=(found,extra={})=>Object.freeze({kind:'refusal_write',state:'recorded',rowKind:plan.kind,proposition:plan.proposition.key,evidenceKey:plan.evidenceKey,seq:found.seq,own:found.requestId===own.requestId,written:found.requestId===own.requestId,...extra});
+ const out=await submitRefusal(env,prepared);
+ if(!out.ok){
   // ONLY an uncertain outcome of the SUBMITTED batch (the reply was lost) is settled by READBACK of the exact key, never by a retry. A fence or precondition failure (a stale, foreign or expired attempt, a moved admission generation, a moved
-  // Film/Person generation or producer fence, a revision conflict) is a definite rollback and always propagates, whether or not an earlier row of this key is stored. This request's own row settles it; ANOTHER request's identical row (keep-first)
+  // Film/Person generation, producer or effect fence, a revision conflict) is a definite rollback and always propagates, whether or not an earlier row of this key is stored. This request's own row settles it; ANOTHER request's identical row (keep-first)
   // settles it only while every assertion of the captured batch holds now (one coherent read), never on the strength of the row's existence.
-  if(uncertain(error)){
+  if(uncertain(out)){
    let found=null;
    try{found=await readRefusalRow(env,plan);}catch{/* the original error stands */}
-   if(found&&found.state==='recorded'&&(found.requestId===mark.requestId||await fencesHold(env,prepared)))return done(found,{reconciled:true});
+   if(found&&found.state==='recorded'&&(found.requestId===own.requestId||await fencesHold(env,prepared)))return done(found,{reconciled:true});
   }
-  throw error;
+  throw out.error;
  }
  const found=await readRefusalRow(env,plan);
  if(found.state!=='recorded')throw failed('film_person_unavailable',new Error('refusal_row_missing_after_commit'));
