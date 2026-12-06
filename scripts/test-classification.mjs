@@ -652,6 +652,9 @@ export const FILES={
  "film-aggregate-resolver.mjs": {
   "suite": "core"
  },
+ "film-aggregate-resolver-pair-veto.mjs": {
+  "suite": "core"
+ },
  "sha256-sync.mjs": {
   "suite": "core"
  },
@@ -1545,6 +1548,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-state.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-refusal.mjs": {
   "suite": "core"
  },
  "identity-evidence-fence-paths.mjs": {
