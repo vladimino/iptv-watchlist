@@ -347,6 +347,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-reconciliation.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
@@ -602,6 +605,9 @@ export const FILES={
   "suite": "core"
  },
  "migration-0066-tick-pending-due.mjs": {
+  "suite": "core"
+ },
+ "availability-source-refs.mjs": {
   "suite": "core"
  },
  "staged-catalog-enrichment-episode.mjs": {
@@ -1348,6 +1354,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-unit-budget.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-localization-writers.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
