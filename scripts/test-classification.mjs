@@ -583,6 +583,12 @@ export const FILES={
  "catalog-enrichment-events.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-d1-delivery.mjs": {
+  "suite": "core"
+ },
+ "migration-0066-tick-pending-due.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
@@ -1317,6 +1323,12 @@ export const FILES={
  "film-search-index-writer.mjs": {
   "suite": "core"
  },
+ "film-search-index-unit.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-unit-budget.mjs": {
+  "suite": "core"
+ },
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
@@ -1875,7 +1887,7 @@ export const FILES={
  "prediction-no-progress-series.mjs": {
   "suite": "core"
  },
- "prediction-batch-start-deferred.mjs": {
+ "prediction-batch-start-deferred-retired.mjs": {
   "suite": "core"
  },
  "prediction-task-id-lib.mjs": {

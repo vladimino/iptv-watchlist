@@ -70,7 +70,7 @@ const assemble=async(w,taskId,envelope)=>{
 // 5. Validation: an unknown answer; the envelope with a dry run (nothing stored) or a deferred start (a receipt): refused before anything is written.
 {
  const w=await world();
- for(const [extra,code] of [[{answer:'parts'},'invalid_answer'],[{answer:'envelope',dryRun:true},'envelope_needs_stored_manifest'],[{answer:'envelope',deferred:true,invocationKey:'dk1.'+'a'.repeat(32)},'envelope_needs_stored_manifest']]){
+ for(const [extra,code] of [[{answer:'parts'},'invalid_answer'],[{answer:'envelope',dryRun:true},'envelope_needs_stored_manifest'],[{answer:'envelope',deferred:true,invocationKey:'dk1.'+'a'.repeat(32)},'deferred_start_retired']]){
   const r=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:7,...extra});
   assert.equal(r.status,400,JSON.stringify(extra));assert.equal(r.data.code,code);
  }

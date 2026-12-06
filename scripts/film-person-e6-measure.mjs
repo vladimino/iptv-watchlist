@@ -29,7 +29,7 @@ export const CAPS=Object.freeze({
 // tests/film-person-e6-measure.mjs asserts these numbers against the code, so a change of the adapter fails that test until the numbers and the runbook are updated.
 export const UNIT_COST=Object.freeze({
  noop:Object.freeze({queries:13,batches:0,roundTrips:13}),
- applied:Object.freeze({queries:33,batches:2,roundTrips:35}),
+ applied:Object.freeze({queries:34,batches:2,roundTrips:36}),
 });
 export const SAFETY_DEFAULT=0.5;
 

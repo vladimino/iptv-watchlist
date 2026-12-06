@@ -7,6 +7,8 @@
 //     the effect), and the acknowledgement is the last statement with the same full guard. A guard that fails applies nothing and the newest version stays pending; a replay finds acked_version >= v and writes nothing.
 import {database,failed,many,one} from './film-person-authority.js';
 import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
+import {publishEvent} from './event-record-store.js';
+import {readEventAuthority,eventRoute,guardLegacyEventWrite} from './event-authority.js';
 
 export const LEASE_PROJECTION='catalog_enrichment';
 export const LEASE_TTL_MS=5*60000;
@@ -339,22 +341,54 @@ async function putTickEvent(env,event){
  }
  return false;
 }
-// -> {taken, delivered, failed, conflicts}. Only the delivery of terminal rows; a `started` row is never delivered.
+// AIR-737 slice (a): the per-tick event on the D1 route (Events authority `d1`, ADR 0240). The Event body is the same pure `tickEvent`; `pub` is the legacy transport marker and is not part of it. The Event insert and the
+// compare-and-swap on the attempt counter are ONE D1 batch (the publisher's witness): visibility and `delivered_at` cannot disagree, and no R2 object is written or required. A lost reply is an exact replay of the same id.
+export const tickEventInput=event=>{
+ const {id,type,at,pub,...details}=event;
+ void pub;
+ return {id,type,occurredAt:at,details,refs:[],sources:[]};
+};
+const TICK_DELIVERED="SELECT delivered_at IS NOT NULL FROM catalog_enrichment_tick WHERE tick_id=?";
+async function publishTickEventD1(env,event,row,now){
+ const ack=env.DB.prepare("UPDATE catalog_enrichment_tick SET delivered_at=?,delivery_attempts=delivery_attempts+1 WHERE tick_id=? AND delivered_at IS NULL AND delivery_attempts=?").bind(now,row.tick_id,row.delivery_attempts);
+ try{await publishEvent(env,tickEventInput(event),{witness:[{statement:ack,settled:{sql:TICK_DELIVERED,binds:[row.tick_id]}}]});return true;}
+ catch{
+  // An ambiguous result (the batch may have committed and only its reply been lost): the durable marker is the truth. Delivered means the Event and the marker are both there; anything else is a failure that backs off.
+  try{const marked=await many(db(env),TICK_DELIVERED,[row.tick_id]);return Object.values(marked[0]||{})[0]===1;}catch{return false;}
+ }
+}
+// The retry schedule as SQL, so the oldest DUE row is read first: a row is due one hour after its end for each failed attempt. A row that keeps failing sits behind its own due time and can neither starve nor hide a newer due row
+// (the read used to take the oldest cap*4 rows by end time and filter due afterwards, so more than that many backed-off old rows closed the path). With migration 0066 applied the read is an index SEARCH of the pending set; without it, one pass over the retained history (see above).
+const DUE_MS="(CAST(strftime('%s',finished_at) AS INTEGER)*1000+CAST(substr(finished_at,21,3) AS INTEGER)+delivery_attempts*"+DELIVERY_RETRY_MS+")";
+// The owed-tick read. Migration 0066 (inert until applied) is a partial expression index on exactly this predicate and this due expression, so the read is a SEARCH of the pending set instead of a scan and a sort of the retained tick table; without the index the same rows come back in the same order, only slower.
+export const dueQuery=columns=>"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL AND "+DUE_MS+"<=? ORDER BY "+DUE_MS+",tick_id LIMIT ?";
+export const DUE_QUERY=dueQuery("tick_id,started_at,finished_at,state,counts_json,delivery_attempts");
+// -> {taken, delivered, failed, conflicts}. Only the delivery of terminal rows; a `started` row is never delivered. `skipped` names a refusal that delivered nothing: `bucket_unavailable` (legacy route without R2),
+// `schema_missing`, `authority_unavailable` (the Events marker cannot be proven: fail closed, never a guess), `authority_d1` (the switch landed while a legacy delivery was running).
 export async function deliverTicks(env,{nowMs=Date.now(),limit=DELIVERY_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
- if(typeof env?.BUCKET?.put!=='function')return {...stats,skipped:'bucket_unavailable'};
+ let route;
+ try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:'authority_unavailable'};}
+ if(route==='legacy'&&typeof env?.BUCKET?.put!=='function')return {...stats,skipped:'bucket_unavailable'};
  const handle=db(env);
  const now=new Date(nowMs).toISOString(),cap=Math.max(1,Math.min(DELIVERY_MAX,Number(limit)||DELIVERY_MAX));
  let rows;
- const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(typeof readPublicationSchema==='function'&&await readPublicationSchema(env)==='active'?",pub_mode":"");
- try{rows=await many(handle,"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL ORDER BY finished_at LIMIT ?",[cap*4]);}
+ const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(route==='legacy'&&typeof readPublicationSchema==='function'&&await readPublicationSchema(env)==='active'?",pub_mode":"");
+ try{rows=await many(handle,dueQuery(columns),[nowMs,cap]);}
  catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);}
- // the retry schedule is the attempt counter: a row is due one hour after its end for each failed attempt
- const due=rows.filter(row=>isTime(row.finished_at)&&Date.parse(row.finished_at)+Number(row.delivery_attempts||0)*DELIVERY_RETRY_MS<=nowMs).slice(0,cap);
- for(const row of due){
+ for(const row of rows.filter(row=>isTime(row.finished_at))){
   stats.taken++;
   const event=tickEvent(row);
-  const ok=event?await putTickEvent(env,event):false;
+  let ok=false;
+  if(event){
+   if(route==='d1')ok=await publishTickEventD1(env,event,row,now);
+   else{
+    // the legacy effect is an R2 put: a FRESH precheck right before it, so a switch that landed during this pass stops the pass (the cross-store guarantee is the C2 quiescence proof, not this check)
+    try{await guardLegacyEventWrite(env);}catch{stats.failed++;return {...stats,skipped:'authority_d1'};}
+    ok=await putTickEvent(env,event);
+   }
+  }
+  if(route==='d1'&&ok){stats.delivered++;continue;}
   const statement=ok
    ?["UPDATE catalog_enrichment_tick SET delivered_at=?,delivery_attempts=delivery_attempts+1 WHERE tick_id=? AND delivered_at IS NULL AND delivery_attempts=? RETURNING tick_id",[now,row.tick_id,row.delivery_attempts]]
    :["UPDATE catalog_enrichment_tick SET delivery_attempts=delivery_attempts+1 WHERE tick_id=? AND delivered_at IS NULL AND delivery_attempts=? RETURNING tick_id",[row.tick_id,row.delivery_attempts]];
