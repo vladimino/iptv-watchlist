@@ -70,7 +70,9 @@ export async function personMutationDigest(input){
 const revisionOf=async(db,id)=>Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='person' AND id=?",[id]))?.revision??0);
 // A trusted, non-conflicting (scheme, value) owned by ANOTHER Person is refused `identity_collision` (schema v1 has no unique index for person_external_id; the same check runs in the write batch as `uniqueTrusted`).
 // AIR-755 (review P1 #1): with the Person schema ready, an owner whose record is held by the SAME holder as this Person's record is not another human (role siblings, compatible bridges): the veto is relaxed only then, with the same proof the write batch asserts. Before the schema exists it is exactly the legacy veto.
-async function assertNoOtherOwner(db,id,items,holder=null){
+async function assertNoOtherOwner(db,id,items,holderOf){
+ if(!items.some(item=>item.trusted))return; // nothing to veto: no schema read
+ const holder=await holderOf();
  for(const item of items){
   if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND e.person_id<>?'+(holder?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':''),[item.scheme,item.value,id,...(holder?[holder]:[])]))throw failed('identity_collision');
  }
@@ -86,7 +88,7 @@ export async function planPersonMutation(env,input){
  if(!row){
   if(content.mode==='existing')return {absent:true,noop:false,action:'none',revision,externalIds:[],aliases:[]};
   if(await one(db,'SELECT 1 AS x FROM person WHERE role_id=?',[content.roleId]))throw failed('person_role_collision');
-  await assertNoOtherOwner(db,input.id,content.externalIds,await holderOf(env,input.id,content.externalIds));
+  await assertNoOtherOwner(db,input.id,content.externalIds,()=>holderOf(env,input.id,content.externalIds));
   return {absent:false,noop:false,action:'create',revision,roleId:content.roleId,contractVersion:content.contractVersion,externalIds:content.externalIds,aliases:content.aliases};
  }
  if(row.role_id!==content.roleId)throw failed('person_role_collision');
@@ -94,7 +96,7 @@ export async function planPersonMutation(env,input){
  const haveIds=new Set(stored.map(item=>JSON.stringify([item.scheme,item.value])));
  const externalIds=content.externalIds.filter(item=>!haveIds.has(JSON.stringify([item.scheme,item.value])));
  for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');
- await assertNoOtherOwner(db,input.id,externalIds,await holderOf(env,input.id,externalIds));
+ await assertNoOtherOwner(db,input.id,externalIds,()=>holderOf(env,input.id,externalIds));
  const haveAliases=new Set((await many(db,'SELECT kind,value FROM person_alias WHERE person_id=?',[input.id])).map(item=>JSON.stringify([item.kind,item.value])));
  const aliases=content.aliases.filter(item=>!haveAliases.has(JSON.stringify([item.kind,item.value])));
  const noop=externalIds.length===0&&aliases.length===0;
