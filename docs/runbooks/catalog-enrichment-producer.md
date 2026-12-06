@@ -96,3 +96,7 @@ Use it for a Film in `identity_disagreement` after the claim is corrected or the
 ## Rollback
 
 Written values are valid canonical data under fill-only and add-only and are corrected by the owner and review routes. A code rollback does not revert D1 data, the control row or the scope rows. The stop control is a pause; disabling a scope stops its work and holds its signals while its emitter keeps recording.
+
+## Person Enrichment (AIR-756, inert)
+
+Nothing to operate yet: migration 0065 is not applied, no `person` scope row exists and the Person modules are not wired into the Worker. Activation (apply, scope row, bundle wiring, `AI` binding, model choice) is a separate owner-gated operation. Before it, re-read the live scope, control and flags; the model lifecycle in the [evidence](../evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md) must be re-checked.
