@@ -12,6 +12,7 @@ import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
 import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,planCreditAdmissions,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 
 export const MUTATION_STATEMENT_CAP=60;
 const FILM_ID=/^film:.+/;
@@ -83,13 +84,14 @@ async function wakeEnrichment(env,statements){
   if(await CatalogEnrichmentRunner.hasRunnable(env,{now}))await CatalogEnrichmentRunner.kick(env);
  }catch{}
 }
-async function commit(env,gate,statements,entities,tail=[],cap=MUTATION_STATEMENT_CAP){
+async function commit(env,gate,statements,entities,tail=[],index=[],cap=MUTATION_STATEMENT_CAP){
  const db=database(env);
  if(!db||typeof db.batch!=='function')throw failed('film_person_unavailable');
  // The writer's own statements are capped; the receipt tail (AIR-374 P3-0a, at most two statements, after the revision bump) rides on top of the cap.
  // `cap` is the writer's own cap plus the statements of its Person shadow (AIR-755): the legacy statements stay capped at MUTATION_STATEMENT_CAP.
  if(statements.length>cap||tail.length>2)throw failed('film_person_bounded');
- try{await db.batch([...statements,...tail].map(([sql,params])=>db.prepare(sql).bind(...params)));}
+ // The index unit (AIR-808 S3.2b) rides BEFORE the writer's last statement (its revision bump) so the bump stays immediately in front of the receipt tail, as every receipt reader expects.
+ try{await db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements),...tail].map(([sql,params])=>db.prepare(sql).bind(...params)));}
  catch(error){
   dropGateReuse(env);
   const message=String(error?.message||error);
@@ -118,7 +120,7 @@ async function commit(env,gate,statements,entities,tail=[],cap=MUTATION_STATEMEN
 }
 
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
-export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,cap)=>commit(env,gate,statements,entities,tail,cap),filmId,personId,revisionOf,text,json};
+export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
 
 // AIR-599 / ADR 0207 decision 4b: ONLY the Letterboxd producer fence (kind `letterboxd`, the Sync epoch) is bound by the writers that did not bind a producer fence before
 // (the rated admission and the receipt transitions). Any other fence kind on the env is left alone there, so no other producer's batches change.
@@ -245,7 +247,10 @@ export async function mutateFilm(env,input){
  statements.push(...shadow);
  statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
- await commit(env,gate,statements,entities,tail,MUTATION_STATEMENT_CAP+shadow.length);
+ // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (before the writer's revision bump, so the bump stays right before the receipt tail) and outside the project statement cap, which
+ // bounds the writer's own statements only. `null` while the index tables are absent: the batch is then exactly the old one.
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql,pending:{originalTitle:film.originalTitle,aliases:(film.aliases||[]).map(item=>text(item.value))}});
+ await commit(env,gate,statements,entities,tail,index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1};
 }
 
@@ -286,7 +291,7 @@ export async function mutatePerson(env,input){
  const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at,planned:plannedHolder});
  statements.push(...shadow);
  statements.push([BUMP,['person',id,at]]);
- await commit(env,gate,statements,entities,tail,MUTATION_STATEMENT_CAP+shadow.length);
+ await commit(env,gate,statements,entities,tail,[],MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1};
 }
 
@@ -403,7 +408,7 @@ export async function mergeFilms(env,input){
  s.push(['INSERT INTO film_redirect (from_id,to_film_id,at) VALUES (?,?,?)',[from,to,at]]);
  s.push([BUMP,['film',to,at]]);
  s.push([BUMP,['film',from,at]]);
- await commit(env,gate,s,entities,[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);
+ await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 

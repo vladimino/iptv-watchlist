@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm, mutatePerson, mergeFilms, MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+import {mutateFilm, mutatePerson, mergeFilms as mergeIndexedFilms, MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+// AIR-808 S3.2b: until S3.3 a merge of an INDEXED Film fails closed on the Film foreign key; these tests are about the Person shadow, so every merge starts without index rows (as tests/film-metadata-provenance.mjs does).
+const mergeFilms = async (env, input) => { for (const table of ['film_search_term', 'film_search_sort']) await env.DB.prepare('DELETE FROM ' + table).run(); return mergeIndexedFilms(env, input); };
 import {SHADOW_STATEMENT_ALLOWANCE} from '../src/canonical-person-shadow.js';
 import {recordPersonState} from '../src/canonical-person-state.js';
 
@@ -18,7 +20,8 @@ const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input
 const one = (file, text) => Object.values(sql(file, text)[0] || {})[0];
 const open = file => exec(file, `
   UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
-  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;`);
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;`);
 const world = () => { const file = copyOf(chain); open(file); return file; };
 // A database before migration 0058: the person schema is absent (legacy compatibility).
 const legacyWorld = () => {

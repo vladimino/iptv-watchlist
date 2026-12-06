@@ -17,7 +17,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm,mergeFilms,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+import {mutateFilm,mergeFilms as mergeIndexedFilms,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+// AIR-808 S3.2b: the merge writers keep the derived search index consistent in slice S3.3; until then a merge of an INDEXED Film fails closed on the Film foreign key. These tests are about the metadata merge rules, so every merge starts without index rows.
+const mergeFilms=async(env,input)=>{for(const table of ['film_search_term','film_search_sort'])await env.DB.prepare('DELETE FROM '+table).run();return mergeIndexedFilms(env,input);};
 import {SHADOW_STATEMENT_ALLOWANCE} from '../src/canonical-person-shadow.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from '../src/canonical-film-writers.js';
 import {filmFactsOf} from '../src/canonical-producer-workflow.js';
@@ -38,6 +40,7 @@ function template(stage){
  const file=path.join(root,'tpl-'+stage+'.sqlite');
  const upTo=stage==='v48'?chain.findIndex(name=>name.startsWith('0049_')):stage==='v52'?chain.findIndex(name=>name.startsWith('0053_')):chain.length;
  assert.equal(sqlite(file,chain.slice(0,upTo).map(sql).join('\n')).status,0);
+ if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  return templates[stage]=file;

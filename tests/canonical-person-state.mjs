@@ -30,6 +30,7 @@ const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHER
 // One migrated template, copied per scenario (a file copy, not a migration run).
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,chain.map(sql).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 let n=0;
 function database(stage='open'){
  const file=path.join(root,'ps-'+(n++)+'.sqlite');

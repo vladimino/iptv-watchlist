@@ -14,8 +14,8 @@ const PLAIN="await fenced.commit(env,gate,statements,entities);";
 const writerCommit=(file,name,hint,from=COMMIT,to=PLAIN)=>['the receipt tail of '+name+' is not appended',file,from,to,hint];
 // [name, file, text, replacement, whether it must occur once]
 const MUTANTS=[
- ['commit ignores the receipt tail',MUT,"db.batch([...statements,...tail].map(","db.batch([...statements].map("],
- ['the tail comes before the writer statements',MUT,"db.batch([...statements,...tail].map(","db.batch([...tail,...statements].map("],
+ ['commit ignores the receipt tail',MUT,"db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements),...tail].map(","db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements)].map("],
+ ['the tail comes before the writer statements',MUT,"db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements),...tail].map(","db.batch([...tail,...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements)].map("],
  ['the tail counts against the writer cap',MUT,"if(statements.length>cap||tail.length>2)","if(statements.length+tail.length>cap||tail.length>2)"],
  ['the tail length is not bounded',MUT,"||tail.length>2)throw failed('film_person_bounded');","||false)throw failed('film_person_bounded');"],
  ['the writer cap is not enforced',MUT,"if(statements.length>cap||tail.length>2)","if(tail.length>2)"],
@@ -42,13 +42,13 @@ const MUTANTS=[
  ['an invalid mark is ignored',MUT,"if(!ok)throw failed('film_person_invalid');\n return appliedTail","if(!ok)return [];\n return appliedTail"],
  ['an absent mark yields a tail',MUT,"if(mark===undefined||mark===null)return [];","if(false)return [];"],
  ['the receipt module builds its own tail',"canonical-receipts.js","return fenced.appliedTail({requestId,attempt,target,now});","return [];"],
- ['mutateFilm drops the tail',MUT,"await commit(env,gate,statements,entities,tail,MUTATION_STATEMENT_CAP+shadow.length);\n return {id,revision:expected+1};\n}\n\n// One Person","await commit(env,gate,statements,entities,[],MUTATION_STATEMENT_CAP+shadow.length);\n return {id,revision:expected+1};\n}\n\n// One Person"],
- ['mutatePerson drops the tail',MUT,"statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,tail,MUTATION_STATEMENT_CAP+shadow.length);","statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,[],MUTATION_STATEMENT_CAP+shadow.length);"],
+ ['mutateFilm drops the tail',MUT,"await commit(env,gate,statements,entities,tail,index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);\n return {id,revision:expected+1};\n}\n\n// One Person","await commit(env,gate,statements,entities,[],index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);\n return {id,revision:expected+1};\n}\n\n// One Person"],
+ ['mutatePerson drops the tail',MUT,"statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,tail,[],MUTATION_STATEMENT_CAP+shadow.length);","statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,[],[],MUTATION_STATEMENT_CAP+shadow.length);"],
  ['mutateFilm validates no mark',MUT,"const tail=receiptTail(input.receiptMark,{kind:'film',id});","const tail=[];"],
  ['mutatePerson validates no mark',MUT,"const tail=receiptTail(input.receiptMark,{kind:'person',id});","const tail=[];"],
- writerCommit('canonical-film-writers.js','writeFilmFacts','x',"await fenced.commit(env,gate,statements,entities,tail);\n return {id,revision:expected+1,written:true","await fenced.commit(env,gate,statements,entities);\n return {id,revision:expected+1,written:true"),
+ writerCommit('canonical-film-writers.js','writeFilmFacts','x',"await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);\n return {id,revision:expected+1,written:true","await fenced.commit(env,gate,statements,entities,[],index?index.statements:[]);\n return {id,revision:expected+1,written:true"),
  ['writeFilmFacts checks the mark against another entity','canonical-film-writers.js',"fenced.receiptTail(input.receiptMark,{kind:'film',id})","fenced.receiptTail(input.receiptMark,{kind:'film',id:input.receiptMark?.target?.id})"],
- ['recordPersonState drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,tail,fenced.MUTATION_STATEMENT_CAP+shadow.length);","statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);"],
+ ['recordPersonState drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);","statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,[],[],fenced.MUTATION_STATEMENT_CAP+shadow.length);"],
  ['recordLocalizationConflicts drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,[kind,id,at]]);\n await fenced.commit(env,gate,statements,entities,tail);","statements.push([fenced.BUMP,[kind,id,at]]);\n await fenced.commit(env,gate,statements,entities);"],
  ['recordLocalizationSources drops the tail','localization-sources.js',COMMIT,PLAIN],
  ['recordLocalizationSources checks the wrong kind','localization-sources.js',"fenced.receiptTail(input.receiptMark,{kind:spec.entity,id})","fenced.receiptTail(input.receiptMark,{kind:input.receiptMark?.target?.kind,id})"],
@@ -110,6 +110,7 @@ try{
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  // AIR-374: a mutant first runs only the section (and writer) of tests/canonical-receipted-writers.mjs that killed it when the hints were learned (HINTS: mutant name to [section, writer]);
  // a mutant that passes that run is run against the WHOLE file before it is called a survivor, so a stale or wrong hint costs time and never hides a survivor. Every distinct lean run of the
  // UNMUTATED test must pass too, or a lean run could "kill" for a reason of its own. RECEIPTED_LEARN=1 runs every mutant whole and prints HINTS for the file.

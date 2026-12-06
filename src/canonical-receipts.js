@@ -40,6 +40,8 @@
 // is about the state of an operation (abandon instead of retry), not about deleting rows. Retention and lifecycle are an owner decision that returns later, after growth and cost are measured.
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {canonicalJson,digestOf} from './canonical-digest.js';
+export {canonicalJson,digestOf};
 import {isMeasuredScope,settledMeasure} from './canonical-receipt-measure.js';
 
 export const RECEIPT_MIN_VERSION=19;
@@ -71,16 +73,6 @@ const RETRYABLE=new Set(['film_person_fence','film_person_revision_conflict','fi
 // ---- pure helpers ----
 
 // Canonical JSON: object keys sorted, undefined dropped. The planned-content digest and the readback digest must be computed through this ONE function.
-export function canonicalJson(value){
- if(value===undefined)return 'null';
- if(value===null||typeof value!=='object')return JSON.stringify(value)??'null';
- if(Array.isArray(value))return '['+value.map(canonicalJson).join(',')+']';
- return '{'+Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>JSON.stringify(key)+':'+canonicalJson(value[key])).join(',')+'}';
-}
-export async function digestOf(value){
- const bytes=new TextEncoder().encode(canonicalJson(value));
- return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-}
 // The stable request id: the same source event gives the same id on every attempt. `source` is whatever identifies the event in its own domain (a key, a run id and a position);
 // only its digest enters the id, so the stored id carries no source text.
 export async function requestIdOf({origin,operation,source}){

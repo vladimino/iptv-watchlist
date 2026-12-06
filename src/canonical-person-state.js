@@ -226,7 +226,7 @@ export async function recordPersonState(env,input){
  const shadow=await stateShadowStatements(env,{assertSql:fenced.assertSql,BUMP:fenced.BUMP},shadowPlan,{id,at});
  statements.push(...shadow);
  statements.push([fenced.BUMP,['person',id,at]]);
- await fenced.commit(env,gate,statements,entities,tail,fenced.MUTATION_STATEMENT_CAP+shadow.length);
+ await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1,already:false,requestId};
 }
 

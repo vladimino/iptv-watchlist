@@ -354,8 +354,10 @@ const addFilm = async (id, film) => { films.set(id, film); exec(full, `INSERT IN
     });
     walk(dir);
   }
-  assert.deepEqual(importers, [], 'no runtime path reads, writes or imports the index yet (S3 and S5 do); the dark S5a reader (AIR-809) is unrouted and proved inert in tests/film-search-reader.mjs; the inert seam src/film-search-index-writer.js is the only other file that names it (AIR-808 slice 1)');
-  assert.equal(/film-search-index/.test(fs.readFileSync('build.mjs', 'utf8')), false, 'no served asset and no Worker bundle entry');
+  // AIR-808 S3.2b: the fenced index unit planner and the two canonical Film writers that call it (mutateFilm, writeFilmFacts) now name the index; every other path is unchanged (AIR-808 S3.3 to S3.6 wire the remaining writers, AIR-809 S5 the route).
+  assert.deepEqual(importers.sort(), ['src/canonical-film-writers.js', 'src/canonical-mutations.js', 'src/film-search-index-unit.js'], 'no runtime path reads, writes or imports the index yet (S3 and S5 do); the dark S5a reader (AIR-809) is unrouted and proved inert in tests/film-search-reader.mjs; the inert seam src/film-search-index-writer.js is the only other file that names it (AIR-808 slice 1)');
+  // the bundle scopes the builder, the seam and the unit planner only as dependencies of the canonical writers; nothing is served
+  assert.equal((fs.readFileSync('build.mjs', 'utf8').match(/src\/(?:domain\/)?film-search-index[a-z-]*\.js/g) || []).length, 3, 'the bundle scopes exactly the builder, the seam and the unit planner');
   assert.equal(fs.readFileSync('src/domain/film-search-index.js', 'utf8').match(/^import .*$/gm).join('\n'), "import {normalizeFilmSearchText} from './film-search.js';", 'the builder depends on S1 only');
 }
 console.log('migration-0060-film-search-index: ok');
