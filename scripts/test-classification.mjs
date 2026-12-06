@@ -347,6 +347,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-reconciliation.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
@@ -598,6 +601,9 @@ export const FILES={
  "migration-0066-tick-pending-due.mjs": {
   "suite": "core"
  },
+ "availability-source-refs.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
@@ -644,6 +650,9 @@ export const FILES={
   "suite": "core"
  },
  "film-aggregate-resolver.mjs": {
+  "suite": "core"
+ },
+ "film-aggregate-resolver-pair-veto.mjs": {
   "suite": "core"
  },
  "sha256-sync.mjs": {
@@ -1338,6 +1347,9 @@ export const FILES={
  "film-search-index-unit-budget.mjs": {
   "suite": "core"
  },
+ "film-search-index-localization-writers.mjs": {
+  "suite": "core"
+ },
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
@@ -1539,6 +1551,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-state.mjs": {
+  "suite": "core"
+ },
+ "identity-evidence-refusal.mjs": {
   "suite": "core"
  },
  "identity-evidence-fence-paths.mjs": {

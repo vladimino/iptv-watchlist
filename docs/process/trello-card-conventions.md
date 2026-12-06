@@ -8,6 +8,8 @@ A Trello card is one independently reviewable, closeable delivery outcome. See [
 
 Before work starts, split independent outcomes such as schema, repository adapters, migration dry-run, live backfill, shadow writes/reads, reader cutover, writer cutover, and legacy retirement into different cards. Each card has one clear Done condition, bounded scope, test evidence, and (for production changes) rollback. PRs may be smaller still, but a card must not require multiple unrelated production rollouts to close.
 
+For new numbered D1 migrations from 0068, apply the [global schema delivery gate](agent-workflow.md#global-d1-schema-delivery-from-migration-0068). Plan the schema-only apply as an independently closeable outcome, link the real preceding apply cards in native prerequisites across streams, identify the accountable schema delivery Controller, and separate functional activation/cutover. Do not make an unrelated domain's feature acceptance a schema prerequisite. A code-only Done does not complete an apply card. Record the exact safe apply path and owner approval before numbered merge; use the approved exception only for an explicitly pinned coordinated schema window.
+
 ## Functional labels (use the labels that apply, not just one)
 
 **System data flow:**

@@ -32,7 +32,7 @@ function rowsAfter(id,stored,localization){
   dimensions=[{id,status:row.status,source:row.source??null,source_version:row.sourceVersion??null,provenance_json:row.provenanceJson??null,value:row.value??null,authority:row.authority??null,updated_at:row.updatedAt}];
  }
  if(localization?.sources?.length){
-  const written=new Map(localization.sources.map(item=>[item.source,{id,source:item.source,value:item.value,source_version:item.sourceVersion,provenance_json:JSON.stringify(item.provenance??null),observed_at:item.observedAt}]));
+  const written=new Map(localization.sources.map(item=>[item.source,{id,source:item.source,value:item.value,source_version:item.sourceVersion,provenance_json:item.provenanceJson!==undefined?item.provenanceJson:JSON.stringify(item.provenance??null),observed_at:item.observedAt}]));
   sources=[...sources.filter(row=>!written.has(row.source)),...written.values()];
  }
  return {dimensions,sources};
@@ -48,11 +48,14 @@ export function displayTitleOf(id,rows,token){
  return {title:typeof resolved.value==='string'&&resolved.value.trim()?resolved.value:null,tier:resolved.tier};
 }
 
-// input: {id, assertSql, pending?:{originalTitle?, aliases?}, localization?:{sources?:[{source,value,sourceVersion,provenance,observedAt}], dimension?:{status,source,sourceVersion,provenanceJson,value,authority,updatedAt}}}
+// input: {id, assertSql, pending?:{originalTitle?, aliases?}, localization?:{sources?:[{source,value,sourceVersion,provenance|provenanceJson,observedAt}], dimension?:{status,source,sourceVersion,provenanceJson,value,authority,updatedAt}}, token?}
+// `provenanceJson` is the text a writer binds as it is (recordLocalizationSources binds the canonical text); `provenance` is an object stringified like writeFilmFacts does.
+// `token` (the projection write): the owner-review token the CALLER already read and already proves in its own batch (src/film-localization-projection.js binds it with its
+// bounded predicates). It is used as is, nothing is read again and no second proof is added; the unit statements follow.
 // Returns null when the index is absent, else {statements, rows, tier, token}: `statements` are the owner-review predicates followed by the unit replacement, to be appended to the
 // writer's fenced batch. Read only. Throws typed `failed` codes: `film_search_index_schema_inconsistent`, `localization_owner_unavailable`, `film_person_bounded` (only a redirect CYCLE in the
 // evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
-export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null}){
+export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
@@ -61,7 +64,7 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  if(state==='absent')return null;
  if(state!=='present')throw failed('film_search_index_schema_inconsistent');
  // UNBOUNDED evidence: the projection-only fan-in, entry and depth bounds are not Film invariants, so a general writer never refuses an unrelated edit because of them.
- const token=await readOwnerReviewToken(env,id,{bounded:false});
+ const token=proven||await readOwnerReviewToken(env,id,{bounded:false});
  let names,dimensions,sources;
  try{
   [names,dimensions,sources]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id])]);
@@ -73,5 +76,5 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  let unit;
  try{unit=planFilmIndexUnit({filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases});}
  catch(error){throw failed('film_search_index_unplannable',error);}
- return {statements:[...ownerEvidenceStatements(token,assertSql),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token};
+ return {statements:[...(proven?[]:ownerEvidenceStatements(token,assertSql)),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token};
 }

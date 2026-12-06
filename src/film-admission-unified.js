@@ -59,7 +59,7 @@ const stable=value=>JSON.stringify(value===undefined?null:value);
 const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
 const mintId=tmdb=>'film:tmdb:'+tmdb;
-const keyOfScheme=(scheme,value)=>scheme==='lid'?admissionOperationKey({lid:value}):'admission:tmdb:'+value;
+export const keyOfScheme=(scheme,value)=>scheme==='lid'?admissionOperationKey({lid:value}):'admission:tmdb:'+value;
 
 // Pure. The keys of the identities an attempt knows, in the total order of decision 7 (string order of the key: `admission:lid:` before `admission:tmdb:`).
 export function admissionKeysOf({lid=null,tmdb=null}={}){
@@ -329,8 +329,8 @@ const result=(outcome,extra={})=>({outcome,terminal:!(outcome==='wait'||outcome=
 const NON_COMMIT=new Set(['conflict','refused','redirect']);
 const INTENTIONAL_RELEASE='admission_released';
 // What a run returns to give its receipt up on purpose: the receipt protocol abandons it by a fenced transition and verifies it by readback (canonical-receipts finishAttempt); the coordinator never writes a receipt itself.
-const RELEASE=Object.freeze({released:true,errorClass:INTENTIONAL_RELEASE});
-const releasedOk=outcome=>outcome?.state==='abandoned'&&(outcome.errorClass??outcome.receipt?.errorClass)===INTENTIONAL_RELEASE;
+export const RELEASE=Object.freeze({released:true,errorClass:INTENTIONAL_RELEASE});
+export const releasedOk=outcome=>outcome?.state==='abandoned'&&(outcome.errorClass??outcome.receipt?.errorClass)===INTENTIONAL_RELEASE;
 
 // ONE reservation under a key, with the whole operation-key protocol (reconcile, validate, reserve against the observed history). `validate` settles an applied receipt of the key against CURRENT state.
 // `build` runs after the history is clear and returns {target, expectedRevision, digest, run(ctx)} to reserve, or {result} to answer without a write.
