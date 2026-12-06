@@ -8,6 +8,7 @@
 **Supersedes:** [ADR 0002](0002-cloudflare-worker-r2-authority.md) in part, for the mutable ratings documents named below, and only while `ratings_domain_authority.mode` is `d1` and `cutover` is `open`. [ADR 0023](0023-letterboxd-user-facts.md) remains the fact model. [ADR 0081](0081-d1-authoritative-owner-reviews.md) stays the owner-review reader: version 9 or later without all three owner-review tables fails closed. This record does not change that reader or `0009`.  
 **Superseded by:** in part [ADR 0162](0162-d1-only-authority-retire-rollback-toolchain.md): the `r2` mode, the held reader fallback to R2 and the load, activate, release, seal and revert procedures are retired; the tables, fences, view projection and authority decision stay
 **Amended by:** [ADR 0222](0222-letterboxd-import-coordination-documents-in-d1.md) (26 Nov 2026): decision 1's document list gains the Letterboxd import coordination documents, reachable only under marker `d1` of `letterboxd_admission_authority`. The text below is unchanged historical record.  
+**Amended by ADR 0246:** Amended in part by [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (Accepted 2026-12-06; accepted design only, the runtime described here is unchanged until its cards deliver it): the whole-document Personal store is superseded in part by relational facts keyed by `film.id`; the marker and fence principle and the no-R2-rollback rule are retained, and the old generation is kept for its consumers until their exits (decision 6.3).
 
 ## Context
 
