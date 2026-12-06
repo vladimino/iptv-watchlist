@@ -206,7 +206,9 @@ export const IDENTITY_PROOF_CHUNK=80;
 const OWN_CLAIMS_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))";
 const OTHER_CLAIMS_SQL="SELECT e.film_id AS owner,o.film_id AS other FROM film_external_id e INNER JOIN film_external_id o ON o.scheme=e.scheme AND o.value=e.value AND (o.film_id<>e.film_id OR o.trusted<>1 OR o.conflicting<>0) WHERE e.scheme IN ('tmdb','letterboxd') AND e.trusted=1 AND e.conflicting=0 AND e.film_id IN (SELECT value FROM json_each(?))";
 const REDIRECT_SOURCES_SQL="SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))";
-const RETIRED_MOVIES_SQL="SELECT r.movie_id FROM tmdb_retirement_decision r WHERE r.kind='retire' AND r.movie_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)";
+// derived from RETIREMENT_SQL, the one retirement predicate (a retire of the movie id that no restore supersedes), so the bulk form can never drift from the single-id form
+const RETIRED_MOVIES_SQL=RETIREMENT_SQL.replace('SELECT 1 AS hit','SELECT r.movie_id').replace('r.movie_id=?','r.movie_id IN (SELECT value FROM json_each(?))').replace(' LIMIT 1','');
+if(RETIRED_MOVIES_SQL===RETIREMENT_SQL||!RETIRED_MOVIES_SQL.includes('json_each(?)')||RETIRED_MOVIES_SQL.includes('LIMIT')||!RETIRED_MOVIES_SQL.startsWith('SELECT r.movie_id'))throw new Error('RETIREMENT_SQL changed shape: update the bulk retirement read');
 const IDENTITY_ROWS_SQL="SELECT id,canonical_identity FROM film WHERE id IN (SELECT value FROM json_each(?))";
 export const IDENTITY_PROOF_STATEMENTS=Object.freeze({own:OWN_CLAIMS_SQL,other:OTHER_CLAIMS_SQL,redirects:REDIRECT_SOURCES_SQL,retired:RETIRED_MOVIES_SQL,film:IDENTITY_ROWS_SQL});
 export async function catalogFilmIdentityProofs(env,filmIds){
