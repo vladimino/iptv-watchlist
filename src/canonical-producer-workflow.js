@@ -2,7 +2,7 @@
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
-import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError} from './canonical-producer-driver.js';
+import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure} from './canonical-producer-driver.js';
 import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
@@ -167,8 +167,8 @@ export function guardsOf(raw,decision){
  if(decision.redirected)out.push({sql:'EXISTS (SELECT 1 FROM film_redirect WHERE from_id=? AND to_film_id=?)',params:[decision.owner,decision.target]});
  return out;
 }
-export async function resolveSourceIdentities(env,rawIds){
- const all=await resolveSourceIdentitiesEach(env,rawIds);
+export async function resolveSourceIdentities(env,rawIds,options){
+ const all=await resolveSourceIdentitiesEach(env,rawIds,options);
  if(!all.ok)return all;
  const {resolved,guards,refused}=all;
  if(refused.length){
@@ -179,7 +179,7 @@ export async function resolveSourceIdentities(env,rawIds){
 }
 // ADR 0203 (AIR-582): the same bounded, read-only resolution, but a refused id does NOT fail the rest: every id is answered on its own (`byId`: {target,guards} or {refused}). The membership projection needs this, because one
 // unresolvable Letterboxd id must never hold the other films of a version. Same reads, same decisions and the same write-time proofs as `resolveSourceIdentities`.
-export async function resolveSourceIdentitiesEach(env,rawIds){
+export async function resolveSourceIdentitiesEach(env,rawIds,{onError}={}){
  const unique=[...new Set(rawIds.filter(Boolean))];
  const lids=unique.filter(id=>!DIRECT.test(id));
  const movies=unique.filter(id=>movieOf(id)!==null);
@@ -225,7 +225,7 @@ export async function resolveSourceIdentitiesEach(env,rawIds){
    const chunk=JSON.stringify(list.slice(i,i+IDENTITY_CHUNK));
    for(const row of await many(db,"SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[chunk]))redirects.set(row.from_id,row.to_film_id);
   }
- }catch{return {ok:false,code:'producer_identity_unreadable'};}
+ }catch(error){try{onError?.(error);}catch{/* a diagnostic seam never changes the answer */}return {ok:false,code:'producer_identity_unreadable'};}
  const resolved=new Map(),refused=[],guards=new Map(),byId=new Map();
  for(const id of unique){
   const out=resolveIdentity(id,{claims:claims.get(id)||[],films,redirects,trustedMovies});
@@ -297,7 +297,9 @@ export async function readMembershipMode(env){
   throw error;
  }
 }
-export async function acquireSealedSnapshot(env,programmeRunId,{previousIds}={}){
+export async function acquireSealedSnapshot(env,programmeRunId,{previousIds,onError}={}){
+ // ADR 0238 2.7: `onError` is a PRIVATE diagnostic seam (in memory only): it receives the raw error of the catches below, which otherwise keep only a code. The return values are unchanged.
+ const seen=error=>{try{onError?.(error);}catch{/* never part of the snapshot */}};
  const before=await readPublished(env);
  if(!before?.ready||before.programmeRunId!==programmeRunId)return {ok:false,code:'producer_generation_superseded'};
  const g0=Number(before.generation);
@@ -306,17 +308,17 @@ export async function acquireSealedSnapshot(env,programmeRunId,{previousIds}={})
  const members=await readMembers(env,programmeRunId,'watchlist');
  // ADR 0203: who owns membership is read ONCE per snapshot from the marker (schema 37). An absent table is the legacy state; any other read failure fails the snapshot closed, never "legacy".
  let membershipOwned=false;
- try{membershipOwned=(await readMembershipMode(env))==='sync';}catch{return {ok:false,code:'producer_membership_marker_unreadable'};}
+ try{membershipOwned=(await readMembershipMode(env))==='sync';}catch(error){seen(error);return {ok:false,code:'producer_membership_marker_unreadable'};}
  let prior=previousIds;
  if(!membershipOwned&&!Array.isArray(prior)){
   try{prior=(await many(database(env),'SELECT film_id AS filmId FROM watchlist_film',[])).map(row=>row.filmId);}
-  catch{return {ok:false,code:'producer_membership_unreadable'};}
+  catch(error){seen(error);return {ok:false,code:'producer_membership_unreadable'};}
  }
  const after=await readPublished(env);
  if(!after?.ready||after.programmeRunId!==programmeRunId||Number(after.generation)!==g0)return {ok:false,code:'producer_input_superseded'};
  // Identity is resolved for the LISTED ids only (programme-only films never become a target); a refusal fails the whole snapshot closed,
  // so a refused id is never silently dropped and then mistaken for a departed Film.
- const identity=await resolveSourceIdentities(env,[...new Set([...sourceIdsOf(watchlist,members)])]);
+ const identity=await resolveSourceIdentities(env,[...new Set([...sourceIdsOf(watchlist,members)])],{onError});
  if(!identity.ok)return {ok:false,code:identity.code,refused:identity.refused,refusedCount:identity.refusedCount};
  const planned=planFromSealed({programme,watchlist,watchMembers:members,previousIds:prior,resolved:identity.resolved,guards:identity.guards,membershipOwned});
  return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist};
@@ -569,7 +571,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const full=entered&&!finalizer;
   const tries=full?STOP_TRIES:REPLAY_TRIES,maxReads=full?READBACK_MAX:finalizer?FINALIZER_READS:REPLAY_READS;
   let reads=0;
-  const read=async()=>{if(reads>=maxReads)return undefined;reads++;try{return await readChain(scoped,P);}catch{return undefined;}};
+  const read=async()=>{if(reads>=maxReads)return undefined;reads++;try{return await readChain(scoped,P);}catch(error){diagnoseFailure(error,{phase:'stop',recorder:cause});return undefined;}};
   const observeRow=async known=>{let row=known;if(row===undefined)row=await read();while(row===undefined&&reads<maxReads)row=await read();return row;};
   const unverified={state:'dormant',code:'producer_stop_unverified'};
   const refresh=row=>{fence.revision=Number(row.revision);fence.inputGeneration=Number(row.input_generation);};
@@ -586,7 +588,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    try{wrote=await stopChain(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),stoppedBy});}
    // A definite pre-write refusal (the route or the authority refused before any batch, or a batch rolled back as classified by `commit`) proves nothing was written and retrying cannot help: no retry, no readback.
    // An uncertain answer (a transport error, which may follow a committed batch) and a lost revision CAS are always read back.
-   catch(error){if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
+   catch(error){diagnoseFailure(error,{phase:'stop',recorder:cause});if(DEFINITE_REFUSAL.has(error?.code))return unverified;}
    if(wrote?.state==='skipped')return unverified;
    // A write that answered `stopped` already returns the chain read after its commit: that IS the readback. Any other answer (a thrown error with a possibly lost reply) is read back here.
    const row=await observeRow(wrote?.state==='stopped'?(wrote.chain??null):undefined);
@@ -650,8 +652,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // ADR 0208 (AIR-594): ONE schema probe per invocation, metered like every other read, before any work. `active` makes every terminal batch of this instance append its
  // outcome row; a proven `absent` schema writes none (today's batches). An unreadable probe writes nothing at all and returns: the claimed lease lapses and the hourly
  // reconcile takes the chain over (the fenced recovery of any failed terminal batch). An inconsistent schema stops the chain on the record (fail_closed), without an outcome row.
+ // ADR 0238 2.7: ONE first-cause recorder per work execution, shared with the driver (`params.cause`). The first failure of the execution is the first cause; a later failure (stop, readback, completion) is a bounded follow-up that names the original.
+ const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
  let outcomes;
- try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
+ try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';diagnoseFailure(error,{phase:'schema',reason:outcomes,recorder:cause});}
  let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active'};
  if(outcomes==='producer_outcome_schema_unreadable')return {state:'error',code:outcomes};
  if(outcomes!=='active'&&outcomes!=='absent'){
@@ -744,7 +748,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  };
  const scope=async(kind,fn)=>{
   const start=clock();let ok=false;
+  // ADR 0238 2.7: the real thrown failure of a named scope is classified HERE, where its phase is known; the outer catches then find it already logged (no duplicate, no `step` fallback).
   try{const out=await fn();ok=true;return out;}
+  catch(error){diagnoseFailure(error,{phase:kind,recorder:cause});throw error;}
   finally{noteScope(kind,Math.max(0,clock()-start),ok);}
  };
  const onTiming=(kind,ms,ok)=>noteScope(kind,ms,ok!==false);
@@ -804,7 +810,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const stored=await scope('chain_read',()=>readChain(scoped,P));
   {const gate=await boundary(scoped,'chain_read');if(gate)return gate;}
   const pinned=parseReleasePin(stored?.release_pin);
-  const snap=await scope('snapshot',()=>acquireSealedSnapshot(scoped,P,stored?.release_pin?{previousIds:pinned}:{}));
+  let snapRaw;
+  const snap=await scope('snapshot',()=>acquireSealedSnapshot(scoped,P,{...(stored?.release_pin?{previousIds:pinned}:{}),onError:error=>{snapRaw=error;}}));
   if(!snap.ok){
    if(snap.code==='producer_input_superseded'||snap.code==='producer_generation_superseded'){
     if(rebases>=CHAIN_REBASE_CAP)return stopWithReadback(scoped,'producer_input_unstable');
@@ -818,6 +825,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    }
    // A named identity refusal stops the chain on the record (visible to the monitor) instead of leaving a lease to expire.
    // Any other refusal writes nothing (the lease lapses and the takeover applies): the honest result is `dormant`, not a stop.
+   // ADR 0238 2.7: a named terminal snapshot refusal is a first cause too (not the expected supersession above); recorded BEFORE the stop so a failing stop only follows it.
+   diagnoseFailure(snapRaw??{code:snap.code},{phase:'snapshot',reason:snap.code,recorder:cause});
    const stopped=typeof snap.code==='string'&&snap.code.startsWith('producer_identity_')?await stopWithReadback(scoped,snap.code):{state:'dormant',code:snap.code};
    return stopped.state==='stopped'||stopped.state==='dormant'?{...stopped,...(snap.refused?{refused:snap.refused,refusedCount:snap.refusedCount}:{})}:stopped;
   }
@@ -834,7 +843,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const passParams={
    runId:snap.label,sourceGeneration:snap.label,at,films:snap.films,departed:snap.departed,
    persons:snap.persons,credits:snap.credits,personRows:snap.personRows,
-   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,phaseDeadlineAt:attemptDeadline-PRODUCER_ATTEMPT_PHASE_FLOOR_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
+   sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,cause,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,phaseDeadlineAt:attemptDeadline-PRODUCER_ATTEMPT_PHASE_FLOOR_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
    prerequisites:async()=>({}),generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
   };
   {const gate=await boundary(scoped,'plan_params');if(gate)return gate;}
@@ -844,6 +853,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const reconciled=()=>{totals.progressed=true;};
   try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped),scope);}
   catch(error){
+   diagnoseFailure(error,{phase:'receipt',recorder:cause});
    const code=error?.code||'receipt_state_conflict';
    return stopWithReadback(scoped,code);
   }
@@ -868,6 +878,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    {const gate=await boundary(scoped,'complete_read');if(gate)return gate;}
    try{await scope('complete_chain',()=>completeChain(scoped,{fence,revision:fence.revision,at:nowIso()}));}
    catch(error){
+    diagnoseFailure(error,{phase:'complete',recorder:cause});
     const code=error?.code||'producer_not_owner';
     return {...(await stopWithReadback(scoped,code)),pass};
    }
@@ -901,8 +912,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
  let outcome;
  try{
-  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
- }catch(error){outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+ }catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
  const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
  leaseSummary(result);
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
