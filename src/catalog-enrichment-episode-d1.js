@@ -7,8 +7,11 @@
 import {database,many,one} from './film-person-authority.js';
 import {publishEvent} from './event-record-store.js';
 import {readEventAuthority,eventRoute} from './event-authority.js';
-import {attemptGenCapability} from './canonical-receipt-measure.js';
 
+// The receipt vocabulary stays private to the receipt module (a guard test pins that), so the provenance read proves its own columns instead of importing the capability probe.
+async function receiptsAttributable(handle){
+ try{const r=await one(handle,"SELECT (SELECT COUNT(*) FROM pragma_table_info('canonical_write_receipt') WHERE name='measure_gen') AS g",[]);return Number(r?.g)>0;}catch{return false;}
+}
 export const EPISODE_EVENT_TYPE='catalog_enrichment';
 export const EPISODE_DELIVERY_MAX=8;
 export const EPISODE_RETRY_MS=3600000;
@@ -100,7 +103,7 @@ export async function sealEpisode(env,{now,reason='quiescence',stopping=false}={
   if(!ticks.length)return {sealed:false,reason:'empty'};
   const frozen=freeze(ticks,open.lower_gen,gen);
   let provenance=null;
-  if(await attemptGenCapability(handle)){
+  if(await receiptsAttributable(handle)){
    try{const r=await one(handle,'SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE measure_gen BETWEEN ? AND ?',[open.lower_gen,gen]);if(whole(Number(r?.n))!==null)provenance=JSON.stringify({appliedReceipts:Number(r.n)});}catch{provenance=null;}
   }
   const guard="EXISTS (SELECT 1 FROM projection_run WHERE projection=? AND attempt_gen=? AND (lease_id IS NULL OR lease_until IS NULL OR lease_until<=?))";
