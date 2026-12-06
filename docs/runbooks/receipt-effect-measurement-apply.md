@@ -1,6 +1,6 @@
 # Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (not applied)
 
-**Status:** delivered by [AIR-725](https://trello.com/c/0ifXMIaN) (node D1 of [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted 5 Dec 2026). The file is **not applied**. Applying it is node D2 ([AIR-726](https://trello.com/c/vohj09bc)) under a separate owner GO; a deploy applies nothing. Whether it has been applied is read live (`schema_contract`), never from this paragraph. **This runbook authorizes no operation** and ships no operator; the operator is delivered by D2.
+**Status:** delivered by [AIR-725](https://trello.com/c/0ifXMIaN) (node D1 of [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted 5 Dec 2026). The file is **not applied**. Applying it is node D2 ([AIR-726](https://trello.com/c/vohj09bc)) under a separate owner GO; a deploy applies nothing. Whether it has been applied is read live (`schema_contract`), never from this paragraph. **This runbook authorizes no operation.** The dormant operator is delivered by D2 (below) and needs its own L3 GO.
 
 ## The approved bytes
 
@@ -48,4 +48,22 @@ Forward-only. A deploy rollback reverts no D1 object. Removing or changing a col
 
 ## Operator
 
-None here. Node D2 delivers a dormant operator pinned to exactly these bytes, with `--status`, dry-run and a refusal of a second apply; it needs its own L3 GO. The D2 handoff carries: the exact preflight pins above (file name, SHA-256, Git blob, 36 statements, predecessor version 62); a typed refusal of a **partial schema** (some but not all of the 23 columns, the witness columns, the gate columns, the two indexes and four triggers present, or `measure_state` present while the version is below 63) instead of a blind retry; and the readback queries of this runbook.
+`scripts/receipt-effect-measurement-0063-production.mjs` ([AIR-726](https://trello.com/c/vohj09bc), node D2) is **dormant**: merging it authorizes nothing. It pins the exact bytes above independently of the argument the caller passes and needs the owner's exact L3 GO for `--apply`.
+
+| Command | Effect |
+| --- | --- |
+| `node scripts/receipt-effect-measurement-0063-production.mjs --target iptv --status` | Strictly read-only (default). Prints the pins, the live `schema_contract`, per-object counts (`receiptColumns` 0/23, `revisionColumns` 0/2, `controlColumns` 0/2, `indexes` 0/2, `triggers` 0/4), the predecessor checks, the bounded before-image counts and the `decision`. Sends no batch. This is the dry-run: `decision: apply` means the guard would pass. |
+| `... --target iptv --apply --confirm apply --migration-sha256 <SHA-256 from status>` | One atomic D1 batch of the 36 statements of the unchanged file, then an independent readback. Never split, never retried. |
+
+Typed refusals (nothing is sent): `already_applied` (version 63 with all 36 objects: a second apply is refused), `partial_schema` (any new column, index or trigger while the version is not 63, or version 63 without all of them, including `measure_state` present below 63), `predecessor_incomplete` (version below 62, or a missing predecessor table, `operation_key` or one of the eight named triggers), `schema_unexpected` (a version above 62 without partial objects), `control_row_unexpected` (not exactly one control row), `migration_not_approved` / `migration_sha256_mismatch`. Failure answers: `statement_failed` only for a proven statement rejection with the state read back unchanged at 62; anything unclear is `write_uncertain` with `retry: false` and the operator stops. A partial schema is never completed by retry or by a hand-written fix-up; it is a concrete issue for the owner.
+
+Readback of the operator: version 63; 23 + 2 + 2 columns, two indexes and four triggers present; the eight predecessor triggers still present; every `measure_*` column of every receipt NULL (`receiptsWithMeasurement` 0) and no revision witness (`revisionsWithWitness` 0); the control row `mode` and `revision` unchanged with `measure_gate` `off` and `measure_gate_revision` 1; receipt and revision counts never lower than before (ordinary writers may add rows while the batch runs); `PRAGMA foreign_key_check` clean. The before-image is deliberately bounded to counts and the single control row: receipt rows are not listed or copied, and "no receipt row was rewritten" is proven by the all-NULL measurement columns together with the unchanged control row. `rows_written` is recorded as evidence, not as a threshold.
+
+The operator does not change the gate, run a producer, backfill, or apply any other migration. Rollback stays forward-only (see above). Offline proof: `tests/receipt-effect-measurement-0063-production.mjs` (real migration chain; refusals, apply, repeat, partial states, lost response, strict reads).
+
+## Preflight for the L3 GO (checked live, immediately before use)
+
+1. `--status` on `iptv` reports `decision: apply`, `schemaVersion: 62`, the pins above and `approvedSha256Match: true`.
+2. `main` carries the same file bytes and the operator at the merged commit; the serving Worker version is read and recorded.
+3. The Cloudflare D1 bookmark before the apply is recorded (the operator records it); no ordinary quiesce is needed (see prerequisite 3).
+4. The GO names the file, SHA-256, blob, the merged number 0063 and predecessor version 62. If production is not at 62, the real earlier apply gates (for example migration 0062, [AIR-720](https://trello.com/c/yO6f8omz)) come first under their own GOs; this operator refuses and never applies them.

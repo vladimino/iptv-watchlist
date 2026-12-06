@@ -492,6 +492,9 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
+ "receipt-effect-measurement-0063-production.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
