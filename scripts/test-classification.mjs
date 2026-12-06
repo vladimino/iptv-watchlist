@@ -1347,6 +1347,9 @@ export const FILES={
  "film-search-index-unit-budget.mjs": {
   "suite": "core"
  },
+ "film-search-index-localization-writers.mjs": {
+  "suite": "core"
+ },
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
