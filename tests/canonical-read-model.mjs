@@ -22,6 +22,7 @@ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE 
 function database({upTo=chain.length,state='open'}={}){
  const file=path.join(root,'rm-'+(n++)+'.sqlite');
  sqlite(file,chain.slice(0,upTo).map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'));
+ if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(state==='open'||state==='held')sqlite(file,OPEN);
  if(state==='held')sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
  if(state==='prepared')sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
