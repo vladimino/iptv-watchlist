@@ -1628,6 +1628,10 @@ export const SLOT_INSERT_SQL="INSERT INTO published_epg_show (programme_run_id, 
 const SLOT_INSERT_HEAD="(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM";
 export const SLOT_INSERT_REFS_SQL=SLOT_INSERT_SQL.replace(SLOT_INSERT_HEAD,"(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason, source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM");
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+// AIR-846 (review P1): `source_lid` is a typed Letterboxd id, never a membership fact. It is set only when the assigned Film's id is a member id of the Letterboxd grammar (the same rule as
+// `memberSourceRefs` of `src/published-epg.js`: alphanumeric, so `tmdb_<n>` and any other id with a separator is never a LID); otherwise it stays NULL and only `source_tmdb` is recorded.
+export const SOURCE_LID_GRAMMAR=/^[A-Za-z0-9]+$/;
+const evidencedLid=(isMember,film)=>isMember&&SOURCE_LID_GRAMMAR.test(String(film))?String(film):null;
 async function sourceRefsActive(env,db){
  if(env?.AVAILABILITY_SOURCE_REFS!=='on')return false;
  return Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
@@ -1702,7 +1706,7 @@ export async function assignObservationSlots(env,spec,context={}){
  if(!pending.length)return result;
  if(!filmPresent){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
  const hash=row.decision_hash;
- const refs=await sourceRefsActive(env,db)?{lid:member?film:null}:null;
+ const refs=await sourceRefsActive(env,db)?{lid:evidencedLid(!!member,film)}:null;
  for(let index=0;index<pending.length;index+=SLOT_BATCH){
   const group=pending.slice(index,index+SLOT_BATCH);
   await commit(db,[
@@ -1792,7 +1796,7 @@ export async function replayUnassignedSlots(env,spec={},context={}){
    for(const slot of free){
     if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;if(result.drifts.length<500&&Number.isFinite(slotMinutes(slot.startMs,slot.endMs)))result.drifts.push({key,minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
     if(!filmPresent){outcomes.film_absent++;continue;}
-    statements.push(slotInsert(run,film,key,tmdb,row.decision_hash,slot,refsOn?{lid:members.has(film)?film:null}:null));
+    statements.push(slotInsert(run,film,key,tmdb,row.decision_hash,slot,refsOn?{lid:evidencedLid(members.has(film),film)}:null));
    }
   }
   // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began.

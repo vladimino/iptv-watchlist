@@ -167,11 +167,11 @@ function pack(stageId,rows,statementCap,byteCap){
  const room=statementCap-RESERVED_STATEMENTS;
  const push=()=>{if(current.length)chunks.push(current);current=[];bytes=2048;};
  rows.forEach((row,index)=>{
-  const statement=statementFor(stageId,chunks.length,current.length,row);
+  const statement=statementFor(stageId,chunks.length,current.length,legacyRow(row));
   const size=bytesOf(statement[0],statement[1]);
   if(size>MAX_STATEMENT_BYTES)throw failed('published_epg_show');
   if(current.length>=room||bytes+size>byteCap)push();
-  const placed=statementFor(stageId,chunks.length,current.length,row);
+  const placed=statementFor(stageId,chunks.length,current.length,legacyRow(row));
   const placedSize=bytesOf(placed[0],placed[1]);
   current.push({row,statement:placed,index});
   bytes+=placedSize;
@@ -354,8 +354,16 @@ export async function readMembers(env,programmeRunId,kind){
  return rows.map(row=>({ordinal:Number(row.ordinal),filmId:row.film_id}));
 }
 
+// AIR-846 (review P1): a chunk's identity (its hash and the chunk boundaries) is a function of the LEGACY row only. The typed references ride along with a row but never change the hash of a
+// stored chunk or where a chunk ends, so a stage that was loaded by old code, or with the setting off, or before migration 0068, resumes after the boundary (schema apply, activation or
+// rollback) without a `published_epg_conflict`, and a lease takeover sees the same chunk count and hashes as the stage it takes over.
+function legacyRow(row){
+ if(row?.kind!=='show'||!Object.prototype.hasOwnProperty.call(row,'sourceLid'))return row;
+ const {sourceLid,sourceTmdb,...legacy}=row;
+ return legacy;
+}
 async function chunkSha(chunk){
- return digest(chunk.map(item=>JSON.stringify(item.row)).join('\n'));
+ return digest(chunk.map(item=>JSON.stringify(legacyRow(item.row))).join('\n'));
 }
 async function ensureClaim(db,stage,now,ttl,owner){
  const nonce=crypto.randomUUID();
@@ -496,7 +504,13 @@ async function stageCommit(db,spec,options){
  const authority=await readAuthority(db);
  if(authority.mode!=='d1'||!authority.tables)throw failed('published_epg_not_authoritative');
  if(spec.expectedGeneration!=null&&authority.generation!==spec.expectedGeneration)throw failed('published_epg_fence');
- const refs=spec.refsRequested===true&&await sourceRefsPresent(db);
+ // AIR-846 (review P1): the mode of a stage is the mode it was begun in. A fresh stage uses the references when the setting is on and the columns exist. A stage that already has stored
+ // chunks keeps them only if its stored rows really carry a reference; a stage begun by old code, with the setting off or before 0068 stays reference-less (never guessed, never half-filled),
+ // and a stage begun with references continues with them only while the setting is still on (turning it off stops reference writes and the copy then drops them).
+ let refs=spec.refsRequested===true&&await sourceRefsPresent(db);
+ if(refs&&Number((await one(db,'SELECT COUNT(*) AS n FROM published_epg_stage_chunk WHERE programme_run_id=?',[spec.stageId]))?.n)>0){
+  refs=Number((await one(db,"SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE programme_run_id=? AND kind='show' AND (source_lid IS NOT NULL OR source_tmdb IS NOT NULL)",[spec.stageId]))?.n)>0;
+ }
  const rows=[
   ...spec.logical.members.map(member=>({kind:'member',memberKind:member.kind,ordinal:member.ordinal,filmId:member.filmId})),
   ...spec.logical.shows.map(show=>{const {sourceLid,sourceTmdb,...legacy}=show;return refs?{kind:'show',...legacy,sourceLid:sourceLid??null,sourceTmdb:sourceTmdb??null}:{kind:'show',...legacy};}),
@@ -649,7 +663,9 @@ async function replacePart(env,target,kind,programme,watchlist,options){
  const generation=await one(db,'SELECT phase FROM published_epg_generation WHERE programme_run_id=?',[target]);
  if(!generation)throw failed('published_epg_unavailable');
  const sha=await digest(generation.phase+'\n'+programmeText+'\n'+watchlistText);
- const refsRequested=sourceRefsRequested(env);
+ // AIR-846 (review P2): the same-run replacement is inert for the typed references. It deletes and re-inserts the run's show rows from the document, so it never derives a reference for a run that
+ // was published without one (no backfill, ADR 0248 decision 12); a replaced generation reads as reference-less until the next normal publication.
+ const refsRequested=false;
  const logical=logicalRows(storedProgramme,storedWatchlist,programmeText,watchlistText,refsRequested);
  if(kind==='watchlist'){logical.members=logical.members.filter(member=>member.kind==='watchlist');logical.shows=[];logical.documents=logical.documents.filter(row=>row.docKind==='watchlist');}
  else{logical.members=logical.members.filter(member=>member.kind==='programme');logical.documents=logical.documents.filter(row=>row.docKind==='programme');}

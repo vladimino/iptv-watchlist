@@ -145,7 +145,7 @@ assert.equal(sql(active.file, "SELECT COUNT(*) AS n FROM published_epg_authority
 const RUN = 'run-d', MIN = 60000, START = Date.parse('2026-11-15T12:00:00Z');
 const slotShows = (...items) => items.map(([channelId, hours, minutes]) => ({channelId, channel: 'Channel ' + channelId, start: START + hours * 3600000, end: START + hours * 3600000 + minutes * MIN}));
 const obs = (key, extra = {}) => ({key, title: 'Film ' + key, normalizedTitle: 'film ' + key, year: 2001, durations: [90], shows: slotShows(['c', 1, 90]), seenInLatestSnapshot: true, lastAiring: START + 3600000, ...extra});
-async function discoveryWorld(schema, setting, items) {
+async function discoveryWorld(schema, setting, items, memberId = 'mem1') {
   const file = migrated(schema);
   // The full chain has the EPG priority pause (it holds Discovery back until the owed Madrid day is published); this test is not about it, so the table is dropped, which the code supports as 'no pause installed'.
   exec(file, "UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1; DROP TABLE discovery_epg_priority");
@@ -154,12 +154,12 @@ async function discoveryWorld(schema, setting, items) {
   env.discoveryLease = taken.lease;
   await Authority.ingestLedger(env, {programmeRunId: RUN, handoff: true, lease: taken.lease, items: (async function* () { for (const item of items) yield item; })()});
   exec(file, `INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-15T10:00:00Z','x','2026-11-15T10:00:00Z');
-INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('${RUN}','programme',0,'member-1');
-INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('${RUN}','programme',0,'${JSON.stringify({runId: RUN, films: [{id: 'member-1', tmdbId: '101', shows: []}]})}');
+INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('${RUN}','programme',0,'${memberId}');
+INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('${RUN}','programme',0,'${JSON.stringify({runId: RUN, films: [{id: memberId, tmdbId: '101', shows: []}]})}');
 UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7;`);
   return {file, env};
 }
-const decision = (item, extra = {}) => ({status: 'verified', filmId: 'member-1', tmdbId: '101', canonicalIdentity: 'tmdb:101', identitySource: 'tmdb_detail', anchor: [90], evidenceKey: Authority.evidenceKey(item), ...extra});
+const decision = (item, extra = {}) => ({status: 'verified', filmId: 'mem1', tmdbId: '101', canonicalIdentity: 'tmdb:101', identitySource: 'tmdb_detail', anchor: [90], evidenceKey: Authority.evidenceKey(item), ...extra});
 const legacyRows = file => sql(file, "SELECT film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY start_ms, channel_id");
 const refRows = file => sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY start_ms, channel_id');
 const memberItem = obs('a', {shows: slotShows(['c', 1, 90], ['d', 2, 90])});
@@ -176,8 +176,8 @@ for (const [schema, setting] of [[67, undefined], [67, 'on'], [68, undefined], [
   assert.deepEqual(legacyRows(m.file), reference, label + ': the same legacy columns');
   const on = schema === 68 && setting === 'on';
   assert.deepEqual(schema === 68 ? refRows(m.file) : null, schema === 68 ? [
-    {film_id: 'member-1', source_lid: on ? 'member-1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
-    {film_id: 'member-1', source_lid: on ? 'member-1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
+    {film_id: 'mem1', source_lid: on ? 'mem1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
+    {film_id: 'mem1', source_lid: on ? 'mem1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
   ] : null, label + ': member references only when the setting is on and the columns exist');
   const again = await Authority.assignObservationSlots(m.env, {observationKey: 'a'});
   assert.equal(again.outcomes.assigned, 0); assert.equal(again.outcomes.present, 2, label + ': a duplicate slot is discarded as today');
@@ -194,11 +194,98 @@ for (const [schema, setting] of [[67, undefined], [67, 'on'], [68, undefined], [
   const replay = await Authority.replayUnassignedSlots(r.env, {}, {lease: r.env.discoveryLease});
   assert.equal(replay.outcomes.assigned, 2, label + ': replay assigns as before');
   assert.deepEqual(legacyRows(r.file), reference, label + ': replay writes the same legacy columns');
-  if (schema === 68) assert.deepEqual(refRows(r.file).map(x => [x.source_lid, x.source_tmdb]), [[on ? 'member-1' : null, on ? '101' : null], [on ? 'member-1' : null, on ? '101' : null]], label + ': replay references');
+  if (schema === 68) assert.deepEqual(refRows(r.file).map(x => [x.source_lid, x.source_tmdb]), [[on ? 'mem1' : null, on ? '101' : null], [on ? 'mem1' : null, on ? '101' : null]], label + ': replay references');
 }
 assert.notEqual(Authority.SLOT_INSERT_REFS_SQL, Authority.SLOT_INSERT_SQL);
 assert.equal((Authority.SLOT_INSERT_REFS_SQL.match(/\?/g) || []).length, (Authority.SLOT_INSERT_SQL.match(/\?/g) || []).length + 2, 'two more bound values');
 assert.ok(!/canonical_film_id/.test(Authority.SLOT_INSERT_REFS_SQL), 'Discovery never writes the canonical Film in E1a');
+
+
+// A member whose id is not a Letterboxd id (`tmdb_<n>`, or any id with a separator) is a member, so the existing assignment still assigns it, but it is never a typed LID (review P1).
+assert.equal(Authority.SOURCE_LID_GRAMMAR.source, '^[A-Za-z0-9]+$'); assert.equal(PublishedEpg.memberSourceRefs({id: 'mem1'}).sourceLid, 'mem1');
+for (const id of ['tmdb_101', 'member-1', 'a.b', '']) assert.equal(Authority.SOURCE_LID_GRAMMAR.test(id) || PublishedEpg.memberSourceRefs({id}).sourceLid !== null, false, JSON.stringify(id) + ' is not a LID at either write site');
+for (const id of ['tmdb_101', 'member-1']) {
+  const item = obs('a', {shows: slotShows(['c', 1, 90], ['d', 2, 90])});
+  const assign = await discoveryWorld(68, 'on', [item], id);
+  await Authority.writeDecisionDelta(assign.env, {a: {previous: null, next: decision(item, {filmId: id})}});
+  assert.equal((await Authority.assignObservationSlots(assign.env, {observationKey: 'a'})).outcomes.assigned, 2, id + ': the existing member assignment is unchanged');
+  assert.deepEqual(refRows(assign.file).map(x => [x.film_id, x.source_lid, x.source_tmdb]), [[id, null, '101'], [id, null, '101']], id + ': assign records source_tmdb only');
+  const replay = await discoveryWorld(68, 'on', [item], id);
+  await Authority.writeDecisionDelta(replay.env, {a: {previous: null, next: decision(item, {filmId: id})}});
+  assert.equal((await Authority.replayUnassignedSlots(replay.env, {}, {lease: replay.env.discoveryLease})).outcomes.assigned, 2);
+  assert.deepEqual(refRows(replay.file).map(x => [x.film_id, x.source_lid, x.source_tmdb]), [[id, null, '101'], [id, null, '101']], id + ': replay records source_tmdb only');
+}
+
+// ---- F. A stage interrupted across the rollout boundary resumes (review P1): real stored chunks, the same pointer and the same final rows ----
+const many = n => Array.from({length: n}, (_, i) => ({id: 'f' + i, title: 'F' + i, tmdbId: String(100 + i), tmdbLink: {status: 'resolved', link: {type: 'movie', id: 100 + i}}, shows: [{channelId: 'c' + i, channel: 'C' + i, start: 1000 + i, end: 2000 + i, epgTitle: 'F' + i, basis: 'title_year', matchReason: null}]}));
+const FILMS = many(14);
+const SMALL = {chunkStatements: 8};
+const input = {programmeRunId: 'run-r', phase: 'published', expectedProgrammeRunId: null, programme: doc(FILMS, 'run-r'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}};
+const interrupted = async (schema, setting, stopAtChunk) => {
+  const file = migrated(schema); openAuthority(file);
+  let armed = true;
+  const standin = d1Standin(file, {onBatch: async batch => {
+    if (!armed) return;
+    if (batch.some(item => /INSERT INTO published_epg_stage_chunk/.test(item.text) && new RegExp("VALUES \\('run-r'," + stopAtChunk + ',').test(item.text))) throw new Error('interrupted before chunk ' + stopAtChunk);
+  }});
+  await assert.rejects(PublishedEpg.publishGeneration({DB: standin, BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: 0, owner: 'first'}), /published_epg_unavailable/);
+  armed = false;
+  return {file, standin};
+};
+const stageState = file => { const chunks = Number(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage_chunk')[0].n); const has = sql(file, "SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_stage_row') WHERE name='source_lid'")[0].n > 0; return {chunks, refs: has ? Number(sql(file, "SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE kind='show' AND (source_lid IS NOT NULL OR source_tmdb IS NOT NULL)")[0].n) : 0}; };
+const resume = async (file, setting) => PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: PublishedEpg.CLAIM_TTL_MS + 10, owner: 'second'});
+const finalRows = file => sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY film_id');
+const referenceless = rows => rows.every(r => r.source_lid === null && r.source_tmdb === null && r.canonical_film_id === null);
+const uninterrupted = async () => { const file = migrated(67); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, now: 0}); return sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'); };
+const expectedLegacy = await uninterrupted();
+assert.equal(expectedLegacy.length, 14);
+// F1. Staged by old code (schema 67, no setting), interrupted, then 0068 applied and the setting turned on, then resumed: publishes reference-less, no conflict.
+{
+  const {file} = await interrupted(67, undefined, 4);
+  const before = stageState(file); assert.ok(before.chunks >= 2, 'real chunks were stored before the interruption'); assert.equal(before.refs, 0);
+  exec(file, M68);
+  const out = await resume(file, 'on');
+  assert.equal(out.authoritative, true); assert.equal(sql(file, 'SELECT programme_run_id AS p FROM published_epg_authority')[0].p, 'run-r', 'the pointer moved to the resumed run');
+  assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy, 'the same published shows as an uninterrupted legacy publication');
+  assert.ok(referenceless(finalRows(file)), 'a stage begun without references publishes reference-less, nothing is guessed or half-filled');
+}
+// F2. Begun with the setting on (schema 68), interrupted, resumed still on: the references are kept for every row, including the chunks written after the resume.
+{
+  const {file} = await interrupted(68, 'on', 4);
+  const before = stageState(file); assert.ok(before.chunks >= 2 && before.refs > 0, 'real chunks with real references were stored');
+  const out = await resume(file, 'on');
+  assert.equal(out.authoritative, true);
+  const rows = finalRows(file);
+  assert.equal(rows.length, 14);
+  assert.deepEqual(rows.map(r => [r.film_id, r.source_lid, r.source_tmdb, r.canonical_film_id]), FILMS.map(f => [f.id, f.id, f.tmdbId, null]).sort((a, b) => a[0] < b[0] ? -1 : 1), 'every row has its references after the resume');
+}
+// F3. Begun with the setting on, interrupted, the setting turned OFF (rollback), resumed: no conflict, no reference is written or copied, same legacy shows.
+for (const off of [undefined, 'off']) {
+  const {file} = await interrupted(68, 'on', 4);
+  assert.ok(stageState(file).refs > 0);
+  const out = await resume(file, off);
+  assert.equal(out.authoritative, true);
+  assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy, 'same legacy shows after the rollback resume');
+  assert.ok(referenceless(finalRows(file)), 'turning the setting off stops reference writes: nothing is copied');
+}
+// F4. The chunk boundaries do not depend on the references: the same stage with and without them has the same chunk count and chunk hashes.
+{
+  const makeStage = async (schema, setting) => { const file = migrated(schema); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})}, input, {...SMALL, now: 0}); return sql(file, 'SELECT chunk_index, content_sha256 FROM published_epg_stage_chunk ORDER BY chunk_index'); };
+  const without = await makeStage(67, undefined), withRefs = await makeStage(68, 'on');
+  assert.ok(without.length > 2); assert.deepEqual(withRefs, without, 'same chunk count and hashes with and without references');
+}
+
+// ---- G. The same-run replacement is inert for references (review P2): a pre-activation run patched with the setting on gets none ----
+{
+  const file = migrated(68); openAuthority(file);
+  const plain = {DB: d1Standin(file), BUCKET: new MemoryBucket()};
+  await PublishedEpg.publishGeneration(plain, {programmeRunId: 'run-p', phase: 'published', expectedProgrammeRunId: null, programme: doc([memberA, memberB], 'run-p'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0});
+  assert.ok(referenceless(sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show')), 'published with the setting off: reference-less');
+  const patched = await PublishedEpg.patchProgramme({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: 'on'}, 'run-p', doc([memberA, memberB], 'run-p'), {});
+  assert.notEqual(patched, false, 'the replacement ran');
+  assert.ok(referenceless(sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show')), 'a pre-activation run patched with the setting on is not backfilled');
+  assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_show')[0].n, 2);
+}
 
 // ---- E. Retirement register: the temporary setting has an owner and an exit ----
 const flagDoc = fs.readFileSync('docs/reference/feature-flags.md', 'utf8');
