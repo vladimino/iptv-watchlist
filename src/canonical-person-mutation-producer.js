@@ -71,9 +71,9 @@ const revisionOf=async(db,id)=>Number((await one(db,"SELECT revision FROM canoni
 // A trusted, non-conflicting (scheme, value) owned by ANOTHER Person is refused `identity_collision` (schema v1 has no unique index for person_external_id; the same check runs in the write batch as `uniqueTrusted`).
 // AIR-755 (review P1 #1): with the Person schema ready, an owner whose record is held by the SAME holder as this Person's record is not another human (role siblings, compatible bridges): the veto is relaxed only then, with the same proof the write batch asserts. Before the schema exists it is exactly the legacy veto.
 async function assertNoOtherOwner(db,id,items,holderOf){
- if(!items.some(item=>item.trusted))return; // nothing to veto: no schema read
- const holder=await holderOf();
+ let holder=null,read=false; // the holder is read at most once, and only when a trusted id is checked: a unit with nothing to veto spends no schema read
  for(const item of items){
+  if(item.trusted&&!read){holder=await holderOf();read=true;}
   if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND e.person_id<>?'+(holder?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':''),[item.scheme,item.value,id,...(holder?[holder]:[])]))throw failed('identity_collision');
  }
 }
