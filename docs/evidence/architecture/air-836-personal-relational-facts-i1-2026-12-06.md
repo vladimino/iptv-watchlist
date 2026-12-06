@@ -28,3 +28,7 @@ Every test builds a scratch SQLite database from the real active migration chain
 ## Limits
 
 Offline stand-in, not a D1 run: D1 limits are those recorded in the schema contract, not measured here. The apply, the activation of any stage, producers and consumers (I2 to I7) are separate gated work.
+
+## Full-suite status (exact head recorded in the PR)
+
+Core suite (`npm test`, 746 files): green. Nightly set (`npm run test:all`): `canonical-producer-driver-mutation.mjs` and `canonical-producer-driver-mutation-b.mjs` exceeded the runner's 300-second per-file limit when run six files at a time. Run alone, in parallel with each other and nothing else, both exit 0 (409 s and 404 s). Their wall time is above the 300-second runner limit on this container regardless of this change, which touches no producer code; the other nightly files after them were not reached by the stopped run.
