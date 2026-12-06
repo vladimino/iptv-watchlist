@@ -11,7 +11,7 @@ import {
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,
- readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,withIdentityCount,yieldChain,
+ readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
@@ -355,8 +355,7 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!row.programmeRunId)return {ready:false};
  const label=snapshotLabel(row.programmeRunId,Number(row.generation));
  const columns={target:Number(row.has_target)===1,outcome:Number(row.has_outcome)===1};
- const [chain0,covered]=await Promise.all([readChain(env,row.programmeRunId),epgRunForGeneration(env,{sourceGeneration:label,coverage:true,columns})]);
- const chain=await withIdentityCount(env,chain0);
+ const [chain,covered]=await Promise.all([readChain(env,row.programmeRunId),epgRunForGeneration(env,{sourceGeneration:label,coverage:true,columns})]);
  const run=covered?.run??null;
  // AIR-692: ONE conditional indexed read, only when the Monitor remembers an earlier observed generation it never saw proven current. It answers whether that
  // exact generation durably passed (never inferred from the publication); a failure is `{error:true}` and clears nothing.
@@ -388,7 +387,9 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
   if(!published?.ready||!published.programmeRunId)return {ran:false,reason:'epg_not_open'};
   const P=published.programmeRunId,g=Number(published.generation),at=iso(now);
   const counts={launched:0,takeover:0,relaunch:0,reopen:0,recover:0,supersede:0,skipped:0};
-  const chain=await readChain(env,P).then(row=>withIdentityCount(env,row)).catch(()=>null);
+  // An unreadable chain is NOT a missing chain: never fall into the launch branch on a failed read (the launch is for a proven absence only).
+  let chain;
+  try{chain=await readChain(env,P);}catch(error){return {ran:false,reason:error?.code||'chain_unreadable'};}
   const passed=await epgRunForGeneration(env,{sourceGeneration:snapshotLabel(P,g)}).catch(()=>null);
   const rows=await listNonterminalChains(env).catch(()=>[]);
   try{outcomes=await readOutcomeSchema(env);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
@@ -428,14 +429,22 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
    if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
     // AIR-698 (ADR 0226): caps are checked BEFORE the probe; a capped chain is a returned `held` (a persisted `held` outcome exists only when the immutable stop row was eligible).
-    if(!proofGatedRecoverable(chain,g)){counts.identityCapped=(counts.identityCapped||0)+1;await held(chain);}
+    if(!proofGatedRecoverable(chain,g)){
+     // ADR 0238 decision 1: a partial or unreadable progress schema is reported as such, never as a capped chain; a capped or ledger-vetoed chain is `identityCapped`.
+     if(ledgerStateOf(chain)==='invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
+     await held(chain);
+    }
     else{
      // One bounded, read-only probe of the same (P,g). The proof is the actual acquisition's own membership mode: only the sync-owned contract (ADR 0203) proves anything.
      const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
      if(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g){
       const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
       if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});await start(t);}
-      if(t.state==='held')await held(chain);
+      if(t.state==='held'){
+       // typed fail-closed results of the restart itself: the schema went invalid, or the schema trigger refused the restart (the ledger bound)
+       if(t.code==='progress_schema_invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
+       await held(chain);
+      }
      }else counts.identityWait=(counts.identityWait||0)+1;
     }
    }else if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){

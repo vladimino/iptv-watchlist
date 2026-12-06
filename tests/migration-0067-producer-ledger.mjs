@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const M65 = fs.readFileSync('migrations/0067_producer_progress_identity_ledger.sql', 'utf8');
+const MIGRATION = fs.readFileSync('migrations/0067_producer_progress_identity_ledger.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const dump = file => { const r = sqliteSync([file, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 30}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
@@ -13,7 +13,7 @@ const version = file => Number(sql(file, 'SELECT version FROM schema_contract WH
 const names = file => sql(file, "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").map(r => r.name);
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M65).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, MIGRATION).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN = VERIFY + "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
 const AT = '2026-12-06T10:00:00.000Z';
@@ -36,8 +36,17 @@ for (const [label, statement] of [
   ['the ledger column already present', 'ALTER TABLE canonical_producer_chain ADD COLUMN identity_restarts INTEGER NOT NULL DEFAULT 0;'],
   ['the trigger name taken', 'CREATE TRIGGER canonical_producer_chain_identity_ledger BEFORE DELETE ON film BEGIN SELECT 1; END;'],
   ['version 67 already', 'UPDATE schema_contract SET version=67 WHERE id=1;'],
+  ['a chain with attempts and a LIVE owner lease (pending)', insertChain('run-live', 2) + "UPDATE canonical_producer_chain SET lease_expires_at='2099-01-01T00:00:00.000Z',revision=revision+1,updated_at='" + AT + "' WHERE programme_run_id='run-live';"],
   ['a chain with attempts while the marker is not open', insertChain('run-a', 2) + "UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"],
 ]) { const file = copyOf(base); exec(file, statement); refuse(file, label); }
+
+// ---- quiescence is enforced inside the same atomic apply: an EXPIRED lease (no live owner) and a zero-attempt chain with a live lease do not refuse, a live one with attempts does ----
+{
+  const ok = copyOf(base);
+  exec(ok, insertChain('run-expired', 2) + insertChain('run-live-fresh', 0) + "UPDATE canonical_producer_chain SET lease_expires_at='2099-01-01T00:00:00.000Z',revision=revision+1,updated_at='" + AT + "' WHERE programme_run_id='run-live-fresh';");
+  exec(ok, MIGRATION);
+  assert.equal(version(ok), 67, 'a dead owner and a live chain without attempts are not blockers');
+}
 
 // ---- an additive apply with the conservative backfill ------------------------------------------------------------------------
 const before = names(base);
@@ -45,7 +54,7 @@ const full = copyOf(base);
 exec(full, insertChain('run-attempts', 3) + insertChain('run-fresh', 0));
 const rowBefore = sql(full, "SELECT * FROM canonical_producer_chain WHERE programme_run_id='run-attempts'")[0];
 const freshBefore = sql(full, "SELECT * FROM canonical_producer_chain WHERE programme_run_id='run-fresh'")[0];
-exec(full, M65);
+exec(full, MIGRATION);
 assert.equal(version(full), 67);
 assert.deepEqual(names(full).filter(n => !before.includes(n)), ['canonical_producer_chain_identity_ledger'], 'only the trigger is a new object');
 assert.deepEqual(before.filter(n => !names(full).includes(n)), [], 'nothing removed');

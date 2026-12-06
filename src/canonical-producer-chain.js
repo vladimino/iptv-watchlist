@@ -13,18 +13,28 @@ import {
 
 const {assertSql,FENCE}=fenced;
 const RECOVERY_CAPS=Object.freeze({attempts:CHAIN_RECOVERY_ATTEMPT_CAP,windowMs:CHAIN_RECOVERY_WINDOW_MS,epochCap:CHAIN_EPOCH_CAP});
-const COLUMNS='programme_run_id,input_generation,run_key,release_pin,owner_epoch,owner_instance,claim_nonce,owner_state,lease_expires_at,handoff_count,takeover_count,rebase_count,relaunch_count,reopen_count,stopped_by,recovery_class,recovery_attempts,streak_started_at,next_attempt_at,progress_relaunches,revision,created_at,updated_at,'+LEDGER_PROBE_SQL+' AS ledger_schema';
+// Every chain read takes ALL stored columns plus the schema probe in the SAME statement: under the proven new schema the row therefore carries `identity_restarts` and the baseline with the very revision and epoch the
+// decision uses (no follow-up read to race, no extra call). A column that does not exist yet is simply absent from the row.
+const COLUMNS='*,'+LEDGER_PROBE_SQL+' AS ledger_schema';
 const SKIPPED=Object.freeze({state:'skipped',reason:'film_person_route_not_open'});
 const iso=ms=>new Date(ms).toISOString();
 const fence=gate=>[FENCE,[gate.generation]];
 const changesOne=()=>[assertSql('changes()=1'),[]];
-// ADR 0238 3.1 (stage 2, observation only): under a PROVEN new schema the epoch-creating transitions seed the plan-scoped baseline in the SAME UPDATE; under old or invalid they add nothing.
-// claim/rebase seed (generation, NULL, NULL); restart/handoff seed (generation, run pass_no, U = n_applied+n_noop+n_kept of the run `epg:<P:g>`), through sub-selects that are NULL while the run row is absent.
-function baselineSql(ledger,programmeRunId,generation,observed){
+// ADR 0238 3.1-3.2 (stage 2, observation only). Under a PROVEN new schema the epoch-creating transitions maintain the plan-scoped baseline in the SAME UPDATE, decided on the OLD row; under old or invalid they add nothing.
+//  keep     claim: a valid reference of the SAME generation survives (the pending->active transition must not destroy what the handoff or restart just seeded); a moved generation, or an unseeded launch, becomes (g, NULL, NULL).
+//  reset    rebase: the generation moved, so (g, NULL, NULL).
+//  observe  restart and handoff: the SAME generation as the old row seeds (g, run pass_no, U = n_applied+n_noop+n_kept of run `epg:<P:g>`); a MOVED generation (moved-generation restart or reopen) imports no counter of the
+//           destination generation: (g, NULL, NULL). The sub-selects are NULL while the run row is absent.
+function baselineSql(ledger,programmeRunId,generation,mode){
  if(ledger!=='new')return {sql:'',params:[]};
- if(!observed)return {sql:'progress_generation=?,progress_pass=NULL,progress_mark=NULL,',params:[generation]};
+ if(mode==='reset')return {sql:'progress_generation=?,progress_pass=NULL,progress_mark=NULL,',params:[generation]};
+ if(mode==='keep'){
+  const same='progress_generation IS NOT NULL AND progress_generation=?';
+  return {sql:'progress_generation=CASE WHEN '+same+' THEN progress_generation ELSE ? END,progress_pass=CASE WHEN '+same+' THEN progress_pass ELSE NULL END,progress_mark=CASE WHEN '+same+' THEN progress_mark ELSE NULL END,',params:[generation,generation,generation,generation]};
+ }
  const key='epg:'+snapshotLabel(programmeRunId,generation);
- return {sql:'progress_generation=?,progress_pass=(SELECT pass_no FROM canonical_producer_run WHERE run_key=?),progress_mark=(SELECT n_applied+n_noop+n_kept FROM canonical_producer_run WHERE run_key=?),',params:[generation,key,key]};
+ const pick=column=>'CASE WHEN input_generation=? THEN (SELECT '+column+' FROM canonical_producer_run WHERE run_key=?) ELSE NULL END';
+ return {sql:'progress_generation=?,progress_pass='+pick('pass_no')+',progress_mark='+pick('n_applied+n_noop+n_kept')+',',params:[generation,generation,key,generation,key]};
 }
 const authorityPin=(p,g)=>[assertSql("EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=? AND generation=?)"),[p,g]];
 
@@ -96,7 +106,7 @@ export async function claimChain(env,{programmeRunId,epoch,instanceId,nonce,gene
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const lease=iso((nowMs??Date.parse(at))+CHAIN_LEASE_MS);
- const seed=baselineSql(ledger,programmeRunId,generation,false);
+ const seed=baselineSql(ledger,programmeRunId,generation,'keep');
  try{
   await commit(env,gate,[fence(gate),authorityPin(programmeRunId,generation),
    ["UPDATE canonical_producer_chain SET owner_state='active',claim_nonce=?,input_generation=?,lease_expires_at=?,"+seed.sql+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND owner_instance=? AND owner_state='pending' AND revision=?",
@@ -121,7 +131,7 @@ export async function handoffChain(env,{fence:f,revision,at,nowMs}={}){
  if(nextEpoch>CHAIN_EPOCH_CAP)return {state:'stopped',code:'producer_chain_epoch_cap'};
  const nextId=producerInstanceId(f.programmeRunId,nextEpoch);
  const lease=iso((nowMs??Date.parse(at))+CHAIN_CLAIM_WINDOW_MS);
- const seed=baselineSql(f.ledger,f.programmeRunId,f.inputGeneration,true);
+ const seed=baselineSql(f.ledger,f.programmeRunId,f.inputGeneration,'observe');
  try{
   await commit(env,gate,[fence(gate),...fenceStatements(f),
    ["UPDATE canonical_producer_chain SET owner_epoch=?,owner_instance=?,owner_state='pending',claim_nonce=NULL,lease_expires_at=?,handoff_count=handoff_count+1,"+seed.sql+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND revision=?",
@@ -142,7 +152,7 @@ async function restart(env,{programmeRunId,generation,revision,epoch,at,nowMs,fr
  const nextId=producerInstanceId(programmeRunId,nextEpoch);
  const lease=iso((nowMs??Date.parse(at))+CHAIN_CLAIM_WINDOW_MS);
  const states=fromStates.map(()=>'?').join(',');
- const seed=baselineSql(ledger,programmeRunId,generation,true);
+ const seed=baselineSql(ledger,programmeRunId,generation,'observe');
  await commit(env,gate,[fence(gate),authorityPin(programmeRunId,generation),
   ['UPDATE canonical_producer_chain SET owner_epoch=?,owner_instance=?,owner_state=\'pending\',claim_nonce=NULL,input_generation=?,lease_expires_at=?,release_pin=CASE WHEN input_generation=? THEN release_pin ELSE NULL END,'+countField+'='+countField+'+1,'+setSql+seed.sql+'revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND revision=? AND owner_state IN ('+states+')',
    [nextEpoch,nextId,generation,lease,generation,...setParams,...seed.params,at,programmeRunId,epoch,revision,...fromStates]],changesOne()]);
@@ -165,7 +175,7 @@ export async function rebaseChain(env,{fence:f,revision,generation,at}={}){
  if(stored.rebase_count>=CHAIN_REBASE_CAP){
   return stopChain(env,{fence:f,revision,at,stoppedBy:'producer_input_unstable',recoveryClass:'fail_closed'});
  }
- const seed=baselineSql(ledgerStateOf(stored),f.programmeRunId,generation,false);
+ const seed=baselineSql(ledgerStateOf(stored),f.programmeRunId,generation,'reset');
  try{
   await commit(env,gate,[fence(gate),authorityPin(f.programmeRunId,generation),
    ["UPDATE canonical_producer_chain SET input_generation=?,release_pin=NULL,rebase_count=rebase_count+1,"+seed.sql+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND input_generation=? AND revision=?",
@@ -206,12 +216,6 @@ export async function recoverChain(env,{chain,generation,at,nowMs}={}){
 // generation, that the identity blocker is gone. The restart is the ordinary fenced successor (`restart`: marker fence, authority pin, revision CAS, new epoch, epoch cap); it consumes one
 // recovery attempt of the existing cap and never resets a counter, so a blocker that keeps coming back ends `held` like any other recovery.
 export const IDENTITY_RECOVERY_CODE=PROOF_GATED_CODE;
-// Under the proven new schema the proof-gated stop row also needs its ledger count (the COLUMNS probe cannot name a column that may not exist). One indexed read, only for that stop; every other row is returned as is.
-export async function withIdentityCount(env,chain){
- if(!chain||ledgerStateOf(chain)!=='new'||chain.owner_state!=='stopped'||chain.stopped_by!==PROOF_GATED_CODE)return chain;
- const row=await one(database(env),'SELECT identity_restarts FROM canonical_producer_chain WHERE programme_run_id=?',[chain.programme_run_id]);
- return {...chain,identity_restarts:row?Number(row.identity_restarts):null};
-}
 export async function recoverIdentityChain(env,{chain,generation,at,nowMs}={}){
  if(chain.owner_state!=='stopped'||chain.stopped_by!==IDENTITY_RECOVERY_CODE||chain.recovery_class!=='fail_closed')return {state:'skip',chain};
  if(Number(chain.input_generation)!==generation)return {state:'skip',chain};
@@ -307,9 +311,9 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
  const now=nowMs??Date.parse(at);
  const stored=await readChain(env,f.programmeRunId);
  const attempts=(stored?.recovery_attempts||0);
- // Stage 2: the proof-gated stop is also vetoed by the ledger. The count is read only under the proven new schema and only for that stop (the probe rides on the chain read above).
+ // Stage 2: the proof-gated stop is also vetoed by the ledger. The count is the stored one of the row read above (null when the schema is not proven new): never coerced, so a missing value is not zero.
  const ledger=ledgerStateOf(stored);
- const identityRestarts=ledger==='new'&&stoppedBy===PROOF_GATED_CODE?Number((await one(database(env),'SELECT identity_restarts FROM canonical_producer_chain WHERE programme_run_id=?',[f.programmeRunId]))?.identity_restarts):null;
+ const identityRestarts=ledger==='new'&&stoppedBy===PROOF_GATED_CODE?stored.identity_restarts:null;
  const streak=stored?.streak_started_at||at;
  const next=klass==='transient'||klass==='receipt'?iso(now+recoveryBackoffMs(attempts)):null;
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),
@@ -384,12 +388,13 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
  const reply=(status,body)=>({status,body});
  async function snapshot(env){
   const db=database(env);
-  const [route,published,chains]=await Promise.all([
+  const [route,published,listed]=await Promise.all([
    routeOf(env).catch(error=>error?.code==='film_person_held'||error?.code==='film_person_unavailable'?{open:false}:null),
    one(db,'SELECT mode,cutover,programme_run_id AS programmeRunId,generation FROM published_epg_authority WHERE id=1',[]).catch(()=>undefined),
-   ledgerOf(db).then(state=>many(db,'SELECT '+COLUMNS+(state==='new'?',identity_restarts':'')+' FROM canonical_producer_chain WHERE '+producerOpenChainPredicate(state)+' ORDER BY created_at,programme_run_id LIMIT ?',[PRODUCER_CHAIN_OPERATOR_LIMIT+1])).catch(()=>null)]);
+   ledgerOf(db).then(state=>many(db,'SELECT '+COLUMNS+' FROM canonical_producer_chain WHERE '+producerOpenChainPredicate(state)+' ORDER BY created_at,programme_run_id LIMIT ?',[PRODUCER_CHAIN_OPERATOR_LIMIT+1]).then(rows=>({state,rows}))).catch(()=>null)]);
+  const chains=listed?listed.rows:null;
   return {route,published:published&&published.mode==='d1'&&published.cutover==='open'&&published.programmeRunId?{programmeRunId:published.programmeRunId,generation:Number(published.generation)}:null,
-   publishedReadable:published!==undefined,chains,held:typeof held==='function'&&held()===true,nowMs:now()};
+   publishedReadable:published!==undefined,chains,ledger:listed?listed.state:'invalid',held:typeof held==='function'&&held()===true,nowMs:now()};
  }
  function refusal(s){
   if(!s.route)return 'film_person_unreadable';
@@ -397,6 +402,8 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
   if(!s.publishedReadable)return 'published_unreadable';
   if(!s.published)return 'published_not_open';
   if(!s.chains)return 'chains_unreadable';
+  // ADR 0238 decision 1: an unproven (partial or unreadable) progress schema never reads as a proven zero: no chain is listed as supersedable until the state is `old` or `new`.
+  if(s.ledger==='invalid')return 'progress_schema_invalid';
   if(!s.held)return 'producer_not_held';
   return null;
  }
@@ -414,7 +421,7 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
   if(mode==='status'){
    const s=await snapshot(env);
    const items=s.chains?s.chains.slice(0,PRODUCER_CHAIN_OPERATOR_LIMIT).map(chain=>item(chain,s)):null;
-   return reply(200,{ok:true,mode,sideEffects:'none',filmPerson:s.route?{open:s.route.open,...(s.route.open?{generation:s.route.generation}:{})}:null,published:s.published,held:s.held,
+   return reply(200,{ok:true,mode,sideEffects:'none',ledgerSchema:s.ledger,filmPerson:s.route?{open:s.route.open,...(s.route.open?{generation:s.route.generation}:{})}:null,published:s.published,held:s.held,
     blocked:refusal(s),chains:items?{items,truncated:s.chains.length>PRODUCER_CHAIN_OPERATOR_LIMIT}:null});
   }
   if(args.confirmGo!==true)return reply(400,{ok:false,mode,reason:'confirm_required',writes:0});

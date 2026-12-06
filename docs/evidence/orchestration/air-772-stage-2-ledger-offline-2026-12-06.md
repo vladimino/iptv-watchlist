@@ -1,4 +1,4 @@
-# AIR-772 stage 2 compatibility: offline proof of the probe-aware Producer chain and migration 0065 (2026-12-06 UTC)
+# AIR-772 stage 2 compatibility: offline proof of the probe-aware Producer chain and migration 0067 (2026-12-06 UTC)
 
 Scope: offline only (sqlite D1 stand-in with the real migration chain). No production read or write, no migration applied, no flag, Scheduled Task or lease change. This note records what the repository tests assert; it contains no production measurement.
 

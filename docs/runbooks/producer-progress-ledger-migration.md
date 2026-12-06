@@ -1,4 +1,4 @@
-# Producer progress baseline and identity ledger: migration 0065 preflight and apply plan
+# Producer progress baseline and identity ledger: migration 0067 preflight and apply plan
 
 Status: **not applied**. This runbook is the exact plan for applying `migrations/0067_producer_progress_identity_ledger.sql` ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), decisions 1, 3.1 and 7; AIR-772 stage 2 compatibility). Applying it to production D1 is a separate owner-gated operation (L3: an owner-approved plan with holdpoints). Nothing in the Worker applies it, a deploy never applies it, and this document grants no production permission.
 
@@ -29,7 +29,7 @@ Every SQL and JavaScript consumer reads one of three states from a scalar probe 
 - `new`: all four columns and the trigger by name, table and body. The ledger veto (`identity_restarts < 5`) applies on top of the old checks, the baseline is seeded, and a proof restart writes both counters in one UPDATE.
 - `invalid`: anything else (a partial schema, a trigger of another shape, an unknown or null probe, an unreadable probe). It fails closed: no proof-gated restart, typed `progress_schema_invalid` where the restart is attempted, the stop is not promised a recovery, and the operator, the switch gate and the Monitor count no proof-gated chain as open.
 
-The count `identity_restarts` is read only under `new` and only for the proof-gated stop, by a keyed follow-up read, because SQLite cannot select a column that does not exist.
+Under `new` the chain read is `SELECT *, <probe> AS ledger_schema`, so `identity_restarts` and the baseline arrive in the same read as the row they describe: no follow-up read, no race, no extra D1 statement.
 
 ## Preflight (read-only, before an apply)
 
@@ -39,7 +39,7 @@ Run each against the live D1 through the authorized read path and record the ans
 2. `canonical_producer_chain` text contains none of `progress_generation`, `progress_pass`, `progress_mark`, `identity_restarts`; the seven 0023 triggers, `schema_contract_no_downgrade` and the `canonical_producer_run` table exist; `canonical_producer_chain_identity_ledger` does not.
 3. `SELECT COUNT(*), SUM(recovery_attempts > 0) FROM canonical_producer_chain` and the Film/Person marker (`mode = 'd1'`, `cutover = 'open'`): the guard refuses attempts while the marker is not open.
 4. The deployed Worker is the stage-2 code (its read-only status shows the probe-aware build). If it is older, stop.
-5. No chain is mid-restart: no `pending` or `active` chain that is being claimed during the window; record the open chains and their `recovery_attempts` so the readback can compare.
+5. **Quiescence gate (enforced atomically by the guard, checked here first).** The guard refuses the whole file while any chain with `recovery_attempts > 0` is `pending` or `active` with an unexpired lease (`lease_expires_at` later than now): such a chain may be mid proof-restart, and the backfill must not race it. Chains with an expired lease, stopped chains and live chains with zero attempts are not blockers. Read-only checks permitted before the apply: the chain rows (`owner_state`, `lease_expires_at`, `recovery_attempts`, `revision`) through the authorized read path. Record them so the readback can compare; if a live lease with attempts exists, wait for it to expire and re-check; never edit the guard.
 6. A fresh D1 export or Time Travel bookmark exists (rollback of data, not of code).
 
 ## Apply
@@ -50,9 +50,9 @@ One owner-approved operation, one file, in order, with the guard as its first st
 
 1. `version` is 67 and `schema_contract_no_downgrade` is present.
 2. `pragma_table_info('canonical_producer_chain')` shows the four columns with the expected nullability and default.
-3. For every pre-existing chain, `identity_restarts = recovery_attempts` and `revision` is the old revision plus one (rows with attempts only); epochs, owner states and leases are unchanged.
+3. For every pre-existing chain, `identity_restarts = recovery_attempts`; `revision` is unchanged for rows with zero attempts and exactly the old revision plus one for rows with attempts; epochs, owner states and leases are unchanged.
 4. The ledger trigger exists with `tbl_name = 'canonical_producer_chain'` and its body names `identity_restarts` and `producer_identity_ledger_refused`.
-5. The Worker's own probe reads `new`: the read-only Producer status or Monitor fact reports the chain with a `new` ledger state. A chain that reads `invalid` after the apply is a stop, not a rollback trigger on its own: the code fails closed and no restart is admitted.
+5. The Worker's own probe reads `new`: the read-only operator `status` (`producer_chain_operator`) reports `ledgerSchema: "new"`. A chain that reads `invalid` after the apply is a stop, not a rollback trigger on its own: the code fails closed and no restart is admitted.
 
 ## Rollback compatibility
 
@@ -62,11 +62,11 @@ One owner-approved operation, one file, in order, with the guard as its first st
 
 ## Bounded budget
 
-The probe is a scalar subquery in the existing chain read: no additional D1 statement on the hot path. The only added reads are the keyed `identity_restarts` read for the proof-gated stop (reconcile, stop, Monitor, operator status), the schema probe of the operator count and the switch gate (one small read each), and the baseline seed, which is sub-selects inside an UPDATE that already exists. Nothing changes the subrequest, statement or lease budgets of the chain; `tests/canonical-producer-chain.mjs` keeps asserting the three-statement Monitor read, with the ledger probe allowed only inside the chain read.
+The probe is a scalar subquery in the existing chain read (`SELECT *, <probe> AS ledger_schema`): no additional D1 statement on any path. The baseline seed is sub-selects inside an UPDATE that already exists, and the dual write is extra assignments in the same UPDATE. The operator count and the switch gate probe the schema with one small read each. `tests/canonical-producer-ledger.mjs` asserts that the statement count under `new` equals the count under `old`; `tests/canonical-producer-chain.mjs` keeps asserting the three-statement Monitor read.
 
 ## Decision 9 telemetry plan (separate, explicit, not a measurement)
 
-ADR 0238 decision 9 asks for observation before stage 3. This section is a **plan**, not a result: no figure below was measured by this change.
+ADR 0238 decision 9 asks for observation before stage 3. This section is a **plan**, not a result, and the telemetry is **not implemented** by this change: no figure below was measured and no log field or reader was added. It is to be sequenced as a separate, approved Stage 2 telemetry slice before Stage 2 acceptance; the §2.6 measurement acceptance of AIR-772 stays OPEN and the optional §2.7 cleanup is unimplemented.
 
 - Observe, from natural runs only, per proof-gated restart: the baseline written at the claim, handoff, restart and rebase (`progress_generation`, `progress_pass`, `progress_mark`), the useful-progress value `U` at the next transition, and `identity_restarts` against `recovery_attempts`.
 - Questions the observation answers: whether `U` is monotone across epochs of one `(P, g)`, how often the sub-selects write NULL (no run row yet), how often a baseline is re-seeded by a rebase, and whether any chain reaches `identity_restarts = 5`.

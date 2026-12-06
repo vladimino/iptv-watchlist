@@ -339,7 +339,13 @@ export function operatorReads({held}){
  const first=async(env,sql)=>(await env.DB.prepare(sql).bind().first())??null;
  return {
   readSyncEpoch:async env=>{const row=await first(env,'SELECT mode, epoch FROM letterboxd_sync_mode WHERE id=1');return row?{ok:true,mode:row.mode,epoch:Number(row.epoch)}:{ok:false};},
-  producerState:async env=>{const row=await first(env,producerOpenChainsSql(await readLedgerState(sql=>first(env,sql))));return {ok:true,held:held()===true,nonTerminal:Number(row?.n??0)};},
+  producerState:async env=>{
+   // ADR 0238 decision 1: only a PROVEN schema state yields a count. A partial, malformed or unreadable progress schema is `ok:false`, never a proven zero, so the switch gate refuses until the state is proven.
+   const state=await readLedgerState(sql=>first(env,sql));
+   if(state==='invalid')return {ok:false,reason:'progress_schema_invalid'};
+   const row=await first(env,producerOpenChainsSql(state));
+   return {ok:true,held:held()===true,nonTerminal:Number(row?.n??0)};
+  },
   readStored:async env=>((await env.DB.prepare('SELECT film_id FROM watchlist_film').bind().all()).results||[]).map(row=>row.film_id),
  };
 }

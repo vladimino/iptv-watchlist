@@ -33,6 +33,12 @@ WHERE NOT (
   NOT EXISTS (SELECT 1 FROM canonical_producer_chain WHERE recovery_attempts > 0)
   OR EXISTS (SELECT 1 FROM film_person_authority WHERE id = 1 AND mode = 'd1' AND cutover = 'open')
  )
+ -- Quiescence, enforced inside the same atomic apply: the backfill raises `revision` of every row with attempts, which fences an in-flight owner out. A chain with attempts whose owner holds a LIVE lease
+ -- (pending or active, lease not yet expired) refuses the whole file; a chain with an expired lease has no live owner, so the revision bump only fences a dead one.
+ AND NOT EXISTS (
+  SELECT 1 FROM canonical_producer_chain
+  WHERE recovery_attempts > 0 AND owner_state IN ('pending', 'active') AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+ )
 );
 
 -- 1. The baseline and the ledger. SQLite appends each column to the stored table text, which the Worker probe reads together with the trigger.
