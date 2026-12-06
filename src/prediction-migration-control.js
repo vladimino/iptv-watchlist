@@ -96,7 +96,7 @@ async function run(db,statements,meter){
  return res.map(item=>{const rows=item?.results;if(!Array.isArray(rows))throw failed('migration_control_unavailable','rows');if(meter)meter.count('rows_read',rows.length);return rows;});
 }
 // Exact facts, not proxies. Active intents and held stage rows by payload; the addressed Films by their film row, redirect, canonical revision and external-id claims (the rows of
-// film-aggregate-resolver's IDENTITY_SNAPSHOT_SQL that decide ownership), bounded by the addressed set. All of it is read in one batch.
+// the identity snapshot of the Film resolver that decide ownership), bounded by the addressed set. All of it is read in one batch.
 const INTENTS_SQL='SELECT COALESCE(json_group_array(json_array(cohort_id,film_id,canonical_film_id,mode,prediction_token,fingerprint_token,expires_at)),\'[]\') AS v,COUNT(*) AS n FROM (SELECT * FROM prediction_recovery_intent WHERE state=\'active\' ORDER BY cohort_id,film_id LIMIT '+(MAX_ACTIVE_INTENTS+1)+')';
 const STAGE_SQL='SELECT COALESCE(json_group_array(json_array(film_id,position,item_digest,held_by_run_id)),\'[]\') AS v,COUNT(*) AS n FROM (SELECT * FROM prediction_batch_stage ORDER BY position LIMIT '+(MAX_STAGE+1)+')';
 const IDENT=(inner)=>'SELECT COALESCE(json_group_array(json_array('+inner.cols+')),\'[]\') AS v FROM (SELECT '+inner.cols+' FROM '+inner.from+' ORDER BY '+inner.order+')';
