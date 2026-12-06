@@ -738,6 +738,28 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 
 `migrations/0066_catalog_enrichment_tick_pending_due.sql` follows a complete version 65 and refuses anything else before it creates an object (the first statement inserts a `schema_contract` row with id 0, which the id check rejects). It adds exactly one object, the partial expression index `catalog_enrichment_tick_pending_due` on `(<due time in epoch ms>, tick_id)` where `state IN ('finished','stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL`; `<due>` is the finish instant plus `delivery_attempts` times one hour (`DELIVERY_RETRY_MS`, `DUE_MS` in `src/catalog-enrichment-store.js`). It creates no table, writes no row and changes no query text. `tests/migration-0066-tick-pending-due.mjs` proves the refusals, an additive apply, the equality of the index expression and the Worker expression, and that the real `deliverTicks` read plans as `SEARCH ... USING INDEX catalog_enrichment_tick_pending_due` with no scan and no temporary B-tree (it is `SCAN` plus `TEMP B-TREE FOR ORDER BY` before). A deploy never applies it; applying is a separate owner GO and a condition before the C2 switch. The number is the next free one on `main` at the time of writing and is renumbered by whichever open file lands second. Not claimed: a production apply, a production query plan, or any change to the held episode schema.
 
+## Availability typed source references (AIR-846, E1a): migration 0067, inert, not applied
+
+`migrations/0067_availability_source_refs.sql` ([AIR-846](https://trello.com/c/W8bNBEmt), [ADR 0248](../../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) decisions 2, 9 and 12) follows a complete version 66 and refuses anything else before it creates an object (the first statement inserts a `schema_contract` row with id 0, which the id check rejects). It also refuses a database where any of its columns or indexes already exists. The version becomes 67 and never goes down. **It is not applied by a deploy**; applying it to production is a separate owner GO. The number is the next free one on `main` when it was written; the open producer progress ledger file (AIR-772) also uses 0067 and is renumbered by whichever lands second.
+
+It adds only nullable `TEXT` columns and four partial indexes; every existing row keeps NULL in every new column (nothing is backfilled or guessed):
+
+| Table | New columns |
+| --- | --- |
+| `published_epg_show` | `source_lid`, `source_tmdb`, `canonical_film_id` |
+| `published_epg_stage_row` | `source_lid`, `source_tmdb` |
+
+| Index | Key | Predicate | Serves (ADR 0248) |
+| --- | --- | --- | --- |
+| `published_epg_show_by_film` | `(canonical_film_id, programme_run_id, start_ms)` | `canonical_film_id IS NOT NULL` | the by-film read (E2) |
+| `published_epg_show_unbound_tmdb` | `(programme_run_id, source_tmdb)` | `canonical_film_id IS NULL AND source_tmdb IS NOT NULL` | unattached probe and binder keyset (E1b) |
+| `published_epg_show_unbound_lid` | `(programme_run_id, source_lid)` | `canonical_film_id IS NULL AND source_lid IS NOT NULL` | unattached probe and binder keyset (E1b) |
+| `published_epg_show_reference_less` | `(programme_run_id)` | `source_lid IS NULL AND source_tmdb IS NULL` | the `reference_less_run` probe (E2) |
+
+`film_id`, the primary key `(programme_run_id, film_id, channel_id, start_ms)`, the slot uniqueness, `published_epg_show_by_generation`, the generation, the lease and every existing query text are unchanged. There is no foreign key on `canonical_film_id` (a retired id resolves through `film_redirect`).
+
+**Actual versus target.** Delivered by E1a: the schema file, and the writers behind the temporary Worker setting `AVAILABILITY_SOURCE_REFS` (default off, [feature flags](feature-flags.md)). The EPG publisher stages `source_lid` for a member whose id is a Letterboxd id (never read out of a `tmdb_<n>` id) and `source_tmdb` only under the trust rule of `memberTmdbOwners` (positive integer id whose `tmdbLink` resolved to that movie); the publish `INSERT ... SELECT` copies them. Discovery's guarded slot insert records `source_tmdb` from the verified decision and `source_lid` only for a programme member. A writer uses the references **only when the setting is `on` and both tables carry the columns** (the probe `SOURCE_REFS_PROBE_SQL`); otherwise the statements are byte for byte today's, so an old schema, old code, the setting on without the columns and the columns without the setting all behave as before. **Not delivered (target):** `canonical_film_id` is never written (binding is E1b), Discovery's Film test is not widened, and no reader reads any new column.
+
 ## Repair outcome (on hold, formerly schema v60, not applied)
 
 **On hold (AIR-770).** Not in the active chain; the file is in [`migrations/on-hold/`](../../../migrations/on-hold/README.md) and reserves no number. A higher `schema_contract.version` proves none of these objects exists. The description below is the frozen design as numbered before the hold.

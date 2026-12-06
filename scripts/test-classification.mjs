@@ -589,6 +589,9 @@ export const FILES={
  "migration-0066-tick-pending-due.mjs": {
   "suite": "core"
  },
+ "availability-source-refs.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },

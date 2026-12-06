@@ -243,7 +243,7 @@ flowchart TD
 
 The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice.
 
-## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; not yet implemented)
+## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; E1a (inert typed references) delivered, the rest not yet implemented)
 
 Today the show rows carry only a legacy source key (a member's Letterboxd id, or `tmdb_<n>`), and readers bridge to a Film by Letterboxd and TMDB keys (the `storageIds` of the Film aggregate, `completedShowsByTmdb`, `memberTmdbOwners`) or decode the whole programme document. Discovery assigns a showing only to a programme member or a Film with a `discovery_admission` row, so an admitted Film from another source cannot receive one. The proposal keeps the published generation as the only authority and adds typed source references and one relation column, attached by the identity resolver itself (initial attachment only). Nothing below exists yet; the shaded nodes are the proposal.
 
@@ -290,3 +290,5 @@ flowchart TD
 ```
 
 The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors and their degraded read ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)) are unchanged by the proposal.
+
+**Status of the target after AIR-846 (E1a).** Only the schema file `0067` (unapplied) and the flag-gated reference writers exist. The `publish` and `assign` boxes above may record `source_lid` and `source_tmdb` when `AVAILABILITY_SOURCE_REFS` is `on` and the columns are present; the `resolver`, `binder`, `stale` and `correction` boxes and `canonical_film_id` are not implemented (E1b onward), and no reader changed. See the [schema contract](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-migration-0067-inert-not-applied).

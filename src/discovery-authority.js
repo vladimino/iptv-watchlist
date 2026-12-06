@@ -1621,8 +1621,20 @@ export async function writeDecisionDelta(env,changes,context={}){
 // catalog id `tmdb_<id>` with a current admission); and no row of any Film holds the slot. The coordinates are copied from the observation's slot row. The batch runs under the
 // Discovery lease and fence: it moves `discovery_authority.generation` and never the published generation, the document or the members.
 export const SLOT_INSERT_SQL="INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM discovery_observation o JOIN discovery_observation_show s ON s.source_key=o.source_key AND s.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.seen_in_latest=1 AND o.programme_run_id=? AND o.observation_key=? AND s.channel_id=? AND s.start_ms=? AND s.end_ms IS ? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND status='verified' AND media_kind='movie' AND tmdb_id=? AND decision_hash=? AND film_id=?) AND (EXISTS (SELECT 1 FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?) OR (?=('tmdb_'||?) AND EXISTS (SELECT 1 FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND channel_id=? AND start_ms=?)";
+// AIR-846 / ADR 0248 decisions 2, 4 and 12. The same guarded statement, writing the typed source references `source_lid` and `source_tmdb` after `match_reason`. It is used ONLY when
+// the Worker setting `AVAILABILITY_SOURCE_REFS` is `on` AND the additive columns of migration 0067 are present; otherwise `SLOT_INSERT_SQL` is sent byte for byte. Every guard, the slot
+// address, the uniqueness and the decision hash are the same text. `source_tmdb` is the verified decision's TMDB id; `source_lid` is set only when the row is assigned to a programme
+// member (whose `film_id` is its Letterboxd id). `canonical_film_id` is never written here (binding is E1b), and a Film test is not widened here.
+const SLOT_INSERT_HEAD="(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM";
+export const SLOT_INSERT_REFS_SQL=SLOT_INSERT_SQL.replace(SLOT_INSERT_HEAD,"(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason, source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM");
+export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+async function sourceRefsActive(env,db){
+ if(env?.AVAILABILITY_SOURCE_REFS!=='on')return false;
+ return Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
+}
 const SLOT_BATCH=STATEMENT_CAP-2;
-function slotInsert(run,film,key,tmdb,hash,slot){
+function slotInsert(run,film,key,tmdb,hash,slot,refs=null){
+ if(refs)return [SLOT_INSERT_REFS_SQL,[run,film,key,refs.lid,tmdb,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
  return [SLOT_INSERT_SQL,[run,film,key,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
 }
 // ADR 0142 decision 4: `published_epg_member` has no TMDB column, so the link between a member and its TMDB id comes from the sealed programme document of the run.
@@ -1690,12 +1702,13 @@ export async function assignObservationSlots(env,spec,context={}){
  if(!pending.length)return result;
  if(!filmPresent){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
  const hash=row.decision_hash;
+ const refs=await sourceRefsActive(env,db)?{lid:member?film:null}:null;
  for(let index=0;index<pending.length;index+=SLOT_BATCH){
   const group=pending.slice(index,index+SLOT_BATCH);
   await commit(db,[
    fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
    [FENCE_SQL,[]],
-   ...group.map(slot=>slotInsert(run,film,key,tmdb,hash,slot)),
+   ...group.map(slot=>slotInsert(run,film,key,tmdb,hash,slot,refs)),
   ]);
   gate={...gate,generation:gate.generation+1};
  }
@@ -1765,6 +1778,7 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   const members=new Set((await many(db,"SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id IN ("+marks(films.length)+")",[run,...films])).map(item=>String(item.film_id)));
   const admitted=new Map((await many(db,"SELECT film_id, tmdb_id FROM discovery_admission WHERE media_kind='movie' AND state='current' AND film_id IN ("+marks(films.length)+")",films)).map(item=>[String(item.film_id),String(item.tmdb_id)]));
   const sealed=members.size?await sealedMemberTmdb(db,run):null;
+  const refsOn=await sourceRefsActive(env,db);
   const statements=[];
   for(const row of rows){
    result.observations++;
@@ -1778,7 +1792,7 @@ export async function replayUnassignedSlots(env,spec={},context={}){
    for(const slot of free){
     if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;if(result.drifts.length<500&&Number.isFinite(slotMinutes(slot.startMs,slot.endMs)))result.drifts.push({key,minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
     if(!filmPresent){outcomes.film_absent++;continue;}
-    statements.push(slotInsert(run,film,key,tmdb,row.decision_hash,slot));
+    statements.push(slotInsert(run,film,key,tmdb,row.decision_hash,slot,refsOn?{lid:members.has(film)?film:null}:null));
    }
   }
   // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began.
