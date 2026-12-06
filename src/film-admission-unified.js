@@ -430,7 +430,7 @@ async function admitPair(env,input,state){
 // target and content digest are immutable and the pair's Film and digest exist only after `acquire`, so the hold is RELEASED and the pair is reserved anew (lid then tmdb). That is a concrete exception with a gap in protection: between the
 // release and the re-reservation another source can reserve the key and run its own `acquire`; the commit stays safe (every assertion runs in SQL) but that duplicate upstream work is not prevented. The acquired pair is never acquired twice
 // by one call: a wait or a replan reuses it, and it is handed back (`pendingPair`/`pendingEvidence`) on every outcome and failure that did not commit. A release that readback cannot confirm is `unknown`, never a clean wait.
-// `acquire` is `async () => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (an authorized transport arrives with S4). No identity is invented.
+// `acquire` is `async (ctx) => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (the reverse adapter of S4a, `src/letterboxd-reverse-resolve.js`, is an `acquire` over an injected transport that stays disabled until S4b). No identity is invented.
 async function admitHeldFirst(env,input,state){
  const hasLid=input.lid!==undefined&&input.lid!==null,hasTmdb=input.tmdb!==undefined&&input.tmdb!==null;
  if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
@@ -461,9 +461,9 @@ async function admitHeldFirst(env,input,state){
  let outcome=null;
  const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
   target,expectedRevision:revision,digest,
-  run:async()=>{
-   // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired
-   const got=await input.acquire();
+  run:async ctx=>{
+   // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired. It receives the hold's own attempt context ({requestId, attempt}) so a typed refusal (S3c) can be bound to THIS attempt (AIR-824)
+   const got=await input.acquire(ctx);
    if(!got||got.ok!==true)outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});
    else{
     // the acquired answer must name what was asked: a contradictory proof field is refused, never replaced. A valid answer is RETAINED before the release is attempted
@@ -475,7 +475,7 @@ async function admitHeldFirst(env,input,state){
   },
  })});
  // the hold ends here whatever the answer; a release that readback did not confirm is never proceeded past, and the retained pair is handed back by the caller
- if(ran.status==='reserved'&&!releasedOk(ran.outcome)&&(outcome||state.acquired))return result('unknown',{reason:'release_uncertain'});
+ if(ran.status==='reserved'&&!releasedOk(ran.outcome)&&(outcome||state.acquired))return result('unknown',{reason:'release_uncertain',...(outcome?.detail!==undefined?{detail:outcome.detail}:{})});
  if(outcome)return outcome;
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
@@ -552,6 +552,12 @@ function withPending(error,kept){
  return error;
 }
 
+// A sent-import handoff an acquire adapter attached to its error (retry state of an import that may have been sent); kept like pendingPair, never invented here.
+function sentHandoff(error){
+ if(!error||typeof error!=='object'||error.importSent!==true)return {};
+ return {importSent:true,...(error.priorImport?{priorImport:error.priorImport}:{})};
+}
+
 // A pass over independent items, in order: one Film's typed refusal never blocks the others (ADR 0228, AIR-711); a systemic failure (the marker, the fence, the database) stops the pass and is reported with the current item's
 // retained pair, every later item untouched. There is no fixed item count: the number of items per call belongs to the caller's own execution budget (a demonstrated platform limit is a product decision for the adopting slice),
 // not to this helper. -> {results:[{index, ...outcome}], stopped:null|{index, code, pendingPair?, pendingEvidence?}}
@@ -562,8 +568,8 @@ export async function admitUnifiedEach(env,items,options={}){
   try{results.push({index,...await admitUnified(env,{...options,...items[index]})});}
   catch(error){
    const code=String(error?.code||'unclassified');
-   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})}};
-   results.push({index,...result('failed',{errorClass:code}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})});
+   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{}),...sentHandoff(error)}};
+   results.push({index,...result('failed',{errorClass:code}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{}),...sentHandoff(error)});
   }
  }
  return {results,stopped:null};
