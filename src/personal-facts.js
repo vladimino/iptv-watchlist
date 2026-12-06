@@ -5,7 +5,7 @@
 //
 // The ordering is NOT rewritten. The comparator code of `src/letterboxd-facts.js` (`compareObservations`, `diaryReadOrder`, `greater`, `applyObservation`, the rating-history rule of `recordRatingChange`) is loaded
 // UNCHANGED and run on a transient in-memory record built from the stored rows; the writer only translates what it decided into one guarded D1 batch. When the Worker activates this module, the loader below is
-// the seam a bundle scope replaces with a binding to the same `LetterboxdFacts` global (the pattern of `src/film-history-aggregate.js`).
+// the seam a bundle scope replaces with a binding to the same `LetterboxdFacts` global (the same vm-loader pattern as the other dormant aggregate readers).
 //
 // Contract: docs/reference/integrations/letterboxd-user-facts.md ("Relational Personal facts"), docs/reference/data/d1-schema.md.
 import fs from 'node:fs';
