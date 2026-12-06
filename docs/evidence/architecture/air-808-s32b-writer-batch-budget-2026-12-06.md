@@ -27,6 +27,22 @@ Largest single statement in every scenario: 100 bound parameters (the unit's ter
 - **Supported edits are not refused.** The evidence is read without the projection-only bounds (16 owner rows, 32 ancestors, depth 8 remain the projection's): chunks of 50 ids and keyset pages of 500 rows, one round trip per redirect level, independent chunks concurrently. A survivor with 1 000 retired ids, 1 200 owner rows or an owner conflict commits; `tests/film-search-index-unit.mjs` exercises 70 retired ids, 20 owner rows, a conflict, a chain deeper than 8, and a redirect added or removed or an owner commit between plan and commit (the whole batch is refused, nothing written).
 - **Where the repository's whole-set reference is crossed.** The 950-statement and 1 000 000-byte figures are the repository's own project reference for large batches, not provider limits. Extrapolating the measured slopes, one Film crosses them at roughly 1 300 accumulated aliases of 100 characters or 900 of 300 characters (bytes) and about 1 870 aliases (statements). Nothing refuses at that point; it is where an activation measurement matters.
 
+## S3.2c: the two localization writers (6 December 2026)
+
+Same harness, same fixtures, real pending receipts. `recordLocalizationSources` writes one source with the **unbounded** owner evidence (the same proof as the general writers); `writeFilmLocalizationProjection` writes one source and the projected row with its **bounded** owner token and the proof of that token (projection-only bounds: 16 owner rows, 32 ancestors, depth 8). Statements / encoded bytes:
+
+| Fixture | `recordLocalizationSources` | `writeFilmLocalizationProjection` |
+| --- | --- | --- |
+| baseline | 14 / 5 882 | 17 / 7 759 |
+| 480 accumulated aliases of 100 characters | 254 / 361 515 | 257 / 363 108 |
+| 480 accumulated aliases of 300 characters | 269 / 533 153 | 271 / 535 686 |
+| 1 000 retired ids, 200 owner rows | 72 / 128 141 | not measured (beyond the projection's own bounds) |
+| 1 200 owner rows on one Film | 14 / 5 588 | not measured (beyond the projection's own bounds) |
+| all of it: 480 aliases of 300 characters, 1 000 retired ids, 200 owner rows | 326 / 655 053 | not measured (beyond the projection's own bounds) |
+| bounded maximum: 480 aliases of 300 characters, 30 retired ids, 16 owner rows | 270 / 536 263 | 288 / 546 175 |
+
+Every statement stays inside the provider limits (at most 100 bound parameters, 1 105 bytes of SQL), the marker predicate is present in every batch, and the unit is the same shared unit: it grows with the names only. The projection is not measured beyond its bounds; those bounds are unchanged by S3.2c, and no claim is made about a projection over a larger closure. No new runtime ceiling and no production measurement (the activation obligation in `docs/reference/domain/film-search.md` stands).
+
 ## What is not claimed
 
 No D1 latency, rows-written or provider batch behaviour is inferred from the local stand-in, and no product ceiling is introduced. The activation obligation is recorded in [film-search.md](../../reference/domain/film-search.md#writer-batch-cost-and-the-activation-measurement-obligation-air-808-s32b): a read-only distribution of aliases, fan-in and owner rows from an authorized source, the complete batch of the heaviest real Films on the provider path the activation plan authorizes, and a material owner decision for any Film that does not fit one batch. This slice does neither.

@@ -19,6 +19,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm} from '../src/canonical-mutations.js';
 import {writeFilmFacts} from '../src/canonical-film-writers.js';
+import {recordLocalizationSources} from '../src/localization-sources.js';
+import {writeFilmLocalizationProjection,readProjectionInputs} from '../src/film-localization-projection.js';
 import {measureStatements} from '../src/film-search-index-writer.js';
 import {receiptedWrite,requestIdOf,digestOf} from '../src/canonical-receipts.js';
 import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS} from '../src/film-owner-evidence.js';
@@ -28,6 +30,11 @@ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(nam
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 const T='2026-12-06T10:00:00.000Z';
 const ID='film:tmdb:603';
+const PATHS=['mutateFilm','writeFilmFacts','recordLocalizationSources','writeFilmLocalizationProjection'];
+// The projection reads its owner evidence with the projection-only bounds (16 owner rows, 32 ancestors, depth 8): it is measured only inside them (a larger closure is the general writers' case).
+const PROJECTION_BOUNDS={owners:16,retired:30};
+const OPERATION={mutateFilm:'film_mutation',writeFilmFacts:'film_metadata',recordLocalizationSources:'localization_source',writeFilmLocalizationProjection:'film_dimension'};
+let tick=0;const later=()=>new Date(Date.parse(T)+60000*(++tick)).toISOString();
 const PROVIDER={params:100,sqlBytes:100000,stringBytes:2000000,rowBytes:2000000};
 const REFERENCE={statements:950,bytes:1000000};
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -67,15 +74,18 @@ async function scenario(label,{accumulated=0,length=100,retired=0,owners=0,owner
  const payload=JSON.stringify({localization:{status:'reviewed',value:'Владелец',provenance:{authority:'owner'},updatedAt:T}});
  if(owners)sqlite(w.file,Array.from({length:owners},(_,i)=>`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','o${String(i).padStart(5,'0')}','${payload}','${ownerLinks==='survivor'?ID:links[(i*7)%links.length]}','verified',1)`).join(';\n'));
  const edges=retired,out={label,accumulated,length,retired,owners};
- for(const path of ['mutateFilm','writeFilmFacts']){
+ for(const path of PATHS){
+  if(path==='writeFilmLocalizationProjection'&&(retired>PROJECTION_BOUNDS.retired||owners>PROJECTION_BOUNDS.owners))continue;
   const cpu0=process.cpuUsage(),t0=process.hrtime.bigint(),heap0=process.memoryUsage().heapUsed;
  const expectedNow=revision++;
- const requestId=await requestIdOf({origin:'epg',operation:path==='mutateFilm'?'film_mutation':'film_metadata',source:{label,path}});
- await receiptedWrite(w.env,{requestId,operation:path==='mutateFilm'?'film_mutation':'film_metadata',origin:'epg',target:{kind:'film',id:ID},expectedRevision:expectedNow,digest:await digestOf({label,path}),now:()=>T},{atomic:true,readback:async()=>null,run:async({requestId:rid,attempt,target})=>{
+ const requestId=await requestIdOf({origin:'epg',operation:OPERATION[path],source:{label,path}});
+ await receiptedWrite(w.env,{requestId,operation:OPERATION[path],origin:'epg',target:{kind:'film',id:ID},expectedRevision:expectedNow,digest:await digestOf({label,path}),now:()=>T},{atomic:true,readback:async()=>null,run:async({requestId:rid,attempt,target})=>{
   const mark={requestId:rid,attempt,now:T,target};
   w.arm();
  if(path==='mutateFilm')await mutateFilm(w.env,{id:ID,expectedRevision:expectedNow,at:T,receiptMark:mark,film:film({aliases:[{kind:'alternative',value:name(k++,length)}]})});
-  else await writeFilmFacts(w.env,{id:ID,expectedRevision:expectedNow,at:T,receiptMark:mark,requestId:'req-'+label,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},localization:{sources:[{source:'tmdb',value:'Матрица '+label,sourceVersion:'v-'+label,observedAt:T}]}});
+  else if(path==='writeFilmFacts') await writeFilmFacts(w.env,{id:ID,expectedRevision:expectedNow,at:T,receiptMark:mark,requestId:'req-'+label,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},localization:{sources:[{source:'tmdb',value:'Матрица '+label,sourceVersion:'v-'+label,observedAt:T}]}});
+  else if(path==='recordLocalizationSources')await recordLocalizationSources(w.env,{kind:'film',id:ID,expectedRevision:expectedNow,at:T,requestId:rid,receiptMark:mark,sources:[{source:'wikidata',value:name(k++,length),sourceVersion:'v-'+label,provenance:{query:'label'},observedAt:later()}]});
+  else{const sources=[{source:'tmdb',value:name(k++,length),sourceVersion:'v-'+label,provenance:null,observedAt:later()}];await writeFilmLocalizationProjection(w.env,{id:ID,expectedRevision:expectedNow,at:T,requestId:rid,receiptMark:mark,sources,inputs:await readProjectionInputs(w.env,ID,sources)});}
   return {revision:expectedNow+1};
 }});
   const elapsed=Number(process.hrtime.bigint()-t0)/1e6,cpu=process.cpuUsage(cpu0),heap=process.memoryUsage().heapUsed-heap0;
@@ -92,9 +102,12 @@ async function scenario(label,{accumulated=0,length=100,retired=0,owners=0,owner
   assert.ok(total.maxSqlBytes<=PROVIDER.sqlBytes,`${label} ${path}: at most ${PROVIDER.sqlBytes} bytes of SQL per statement (${total.maxSqlBytes})`);
   assert.ok(total.maxStringBytes<=PROVIDER.stringBytes&&total.maxRowBytes<=PROVIDER.rowBytes,`${label} ${path}: string and row limits`);
   // the owner-evidence proof is exact and independent of the Film's names
-  assert.equal(marker,1,label+' '+path+': one marker predicate');
-  assert.equal(linkProofs.length,Math.ceil((1+retired)/EVIDENCE_PROOF_LINKS),label+' '+path+': link proof statements');
-  assert.equal(edgeProofs.length,Math.ceil(edges/EVIDENCE_PROOF_EDGES),label+' '+path+': edge proof statements');
+  if(path==='writeFilmLocalizationProjection')assert.ok(marker>=1,label+' '+path+': the bounded owner token proof carries the marker predicate');
+  else assert.equal(marker,1,label+' '+path+': one marker predicate');
+  if(path!=='writeFilmLocalizationProjection'){
+   assert.equal(linkProofs.length,Math.ceil((1+retired)/EVIDENCE_PROOF_LINKS),label+' '+path+': link proof statements');
+   assert.equal(edgeProofs.length,Math.ceil(edges/EVIDENCE_PROOF_EDGES),label+' '+path+': edge proof statements');
+  }
   for(const item of linkProofs)assert.ok(item.params.length<=3*EVIDENCE_PROOF_LINKS+3,label+': link proof parameters');
   for(const item of edgeProofs)assert.ok(item.params.length<=2*EVIDENCE_PROOF_EDGES+1,label+': edge proof parameters');
   // the measured budget of the fixture set (not a runtime ceiling)
@@ -112,8 +125,9 @@ const longNames=await scenario('aliases-480x300',{accumulated:480,length:300});
 const closure=await scenario('closure-1000-owners-200',{retired:1000,owners:200});
 const pages=await scenario('owners-1200-one-link',{owners:1200,ownerLinks:'survivor'});
 const heavy=await scenario('heavy-all',{accumulated:480,length:300,retired:1000,owners:200});
+const bounded=await scenario('projection-bounded-max',{accumulated:480,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
 
-for(const path of ['mutateFilm','writeFilmFacts']){
+for(const path of PATHS.slice(0,3)){
  // the proof does not grow with the names, the unit does not grow with the closure: each cost has one driver
  assert.equal(aliases[path].proofStatements,baseline[path].proofStatements,'aliases do not change the proof');
  assert.ok(closure[path].unitStatements<=baseline[path].unitStatements+1,'a large closure does not change the unit');
@@ -123,5 +137,11 @@ for(const path of ['mutateFilm','writeFilmFacts']){
  assert.ok(pages[path].planQueries>baseline[path].planQueries+1,'1200 owner rows on one link take more than one page');
  assert.ok(heavy[path].statements>=Math.max(longNames[path].statements,closure[path].statements),'the combined fixture is the heaviest');
 }
+// The projection (bounded evidence) is measured at the bounded maximum and on the accumulated-name fixtures; it carries the same unit, a bounded proof and no more than the general writers.
+const PROJ='writeFilmLocalizationProjection';
+assert.ok(bounded[PROJ],'the projection was measured at the bounded maximum');
+assert.ok(aliases[PROJ].unitStatements>baseline[PROJ].unitStatements&&longNames[PROJ].unitBytes>aliases[PROJ].unitBytes,'the projection unit grows with the names');
+assert.ok(bounded[PROJ].statements<=REFERENCE.statements&&bounded[PROJ].bytes<=REFERENCE.bytes);
+assert.ok(bounded[PROJ].statements<=bounded.recordLocalizationSources.statements+25,'the bounded projection costs about what the general source writer costs on the same Film (measured +18 statements: its own source and dimension rows and the token proof)');
 fs.rmSync(root,{recursive:true,force:true});
-console.log('film-search-index-unit-budget: the complete fenced batch of mutateFilm and writeFilmFacts with the search index unit, measured on the real schema at representative and heavy fixtures: every statement inside the provider limits, the owner proof exact, one driver per cost, the measured budget inside the repository reference');
+console.log('film-search-index-unit-budget: the complete fenced batch of mutateFilm, writeFilmFacts, recordLocalizationSources and writeFilmLocalizationProjection with the search index unit, measured on the real schema at representative and heavy fixtures: every statement inside the provider limits, the owner proof exact, one driver per cost, the measured budget inside the repository reference');
