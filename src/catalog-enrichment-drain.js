@@ -208,9 +208,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const leaseId='lease-'+runId;
  const lease=await acquireLease(env,{leaseId,now:clock()});
  if(!lease.acquired)return finish('lease_held');
- const tickId=runId;
+ // ADR 0247: the tick id carries the observed generation (`<runId>-g<gen>`) and the row stores it; without a generation (schema absent) the legacy id and row stay.
+ const attemptGen=lease.attemptGen??null;
+ const tickId=attemptGen?`${runId}-g${attemptGen}`:runId;
  const handle=database(env);
- try{const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;const sql=mode===2?"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json,pub_mode) VALUES (?,?,'started','{}',2) ON CONFLICT(tick_id) DO NOTHING":"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES (?,?,'started','{}') ON CONFLICT(tick_id) DO NOTHING";await handle.prepare(sql).bind(tickId,clock()).run();}catch{/* the outbox never blocks the work */}
+ try{
+  const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
+  const cols=['tick_id','started_at','state','counts_json'],marks=['?','?',"'started'","'{}'"],params=[tickId,clock()];
+  if(mode===2){cols.push('pub_mode');marks.push('2');}
+  if(attemptGen){cols.push('attempt_gen');marks.push('?');params.push(attemptGen);}
+  await handle.prepare(`INSERT INTO catalog_enrichment_tick (${cols.join(',')}) VALUES (${marks.join(',')}) ON CONFLICT(tick_id) DO NOTHING`).bind(...params).run();
+ }catch{/* the outbox never blocks the work */}
  // A NEW CODE VERSION is a repair event (ADR 0219 decision 7): a deploy is not a causal change the Worker can hook, so the first run of a new version makes every deferred repairable item runnable at once, whatever its old retry_at.
  try{
   const lease=(await repairGuard(handle,leaseId,generation,clock()));

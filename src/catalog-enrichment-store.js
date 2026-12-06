@@ -72,13 +72,26 @@ export const activateControl=(env,input)=>changeControl(env,{...input,action:'ac
 
 // ---- lease (one `projection_run` row, a fresh random lease id per acquisition) ----
 // -> {acquired:true, leaseId, until} or {acquired:false}. The row is taken only when free or expired, by one conditional upsert, and read back to prove it is ours.
+// ADR 0247 decision 1: the SAME conditional statement that takes the lease advances `projection_run.attempt_gen`, so the generation exists exactly when the lease was taken. When the column is absent (migration 0067 not applied) the legacy statement runs
+// and no generation exists (`attemptGen: null`). A lost reply gives no generation: the caller reads none and reports a missing observation, never a guessed one.
+const NO_ATTEMPT_GEN=/no such column[^]*attempt_gen|attempt_gen[^]*no such column/i;
 export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
  if(typeof leaseId!=='string'||leaseId.length<8||leaseId.length>100)throw failed('film_person_invalid');
  instant(now);
  const until=new Date(Date.parse(now)+ttlMs).toISOString();
- await batch(env,[["INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at WHERE projection_run.lease_id IS NULL OR projection_run.lease_until<=?",[LEASE_PROJECTION,leaseId,until,now,now]]]);
- const row=await one(db(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
- return row?.lease_id===leaseId?{acquired:true,leaseId,until:row.lease_until}:{acquired:false};
+ const legacy=["INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at WHERE projection_run.lease_id IS NULL OR projection_run.lease_until<=?",[LEASE_PROJECTION,leaseId,until,now,now]];
+ const advancing=["INSERT INTO projection_run (projection,lease_id,lease_until,started_at,attempt_gen) VALUES (?,?,?,?,1) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at,attempt_gen=COALESCE(projection_run.attempt_gen,0)+1 WHERE projection_run.lease_id IS NULL OR projection_run.lease_until<=?",[LEASE_PROJECTION,leaseId,until,now,now]];
+ let withGen=true;
+ try{await batch(env,[advancing]);}
+ catch(error){
+  if(!NO_ATTEMPT_GEN.test(String(error?.cause?.message||error?.message||error)))throw error;
+  withGen=false;
+  await batch(env,[legacy]);
+ }
+ const row=await one(db(env),withGen?'SELECT lease_id,lease_until,attempt_gen FROM projection_run WHERE projection=?':'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
+ if(row?.lease_id!==leaseId)return {acquired:false};
+ const gen=withGen&&Number.isInteger(row.attempt_gen)&&row.attempt_gen>=1?row.attempt_gen:null;
+ return {acquired:true,leaseId,until:row.lease_until,attemptGen:gen};
 }
 // Extends our own live lease only (a step renews before it starts). -> boolean
 export async function renewLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
@@ -238,7 +251,7 @@ const countOf=value=>{
 };
 async function deliveryAggregate(handle){
  const base="SELECT COUNT(*) AS n,MIN(finished_at) AS oldest";
- const where=" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL";
+ const where=" FROM catalog_enrichment_tick WHERE "+owedWhere(await episodeAwareSchema(handle));
  let withMode=false;
  try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
  if(withMode){
@@ -361,7 +374,17 @@ async function publishTickEventD1(env,event,row,now){
 // (the read used to take the oldest cap*4 rows by end time and filter due afterwards, so more than that many backed-off old rows closed the path). With migration 0066 applied the read is an index SEARCH of the pending set; without it, one pass over the retained history (see above).
 const DUE_MS="(CAST(strftime('%s',finished_at) AS INTEGER)*1000+CAST(substr(finished_at,21,3) AS INTEGER)+delivery_attempts*"+DELIVERY_RETRY_MS+")";
 // The owed-tick read. Migration 0066 (inert until applied) is a partial expression index on exactly this predicate and this due expression, so the read is a SEARCH of the pending set instead of a scan and a sort of the retained tick table; without the index the same rows come back in the same order, only slower.
-export const dueQuery=columns=>"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL AND "+DUE_MS+"<=? ORDER BY "+DUE_MS+",tick_id LIMIT ?";
+// ADR 0247 decision 7: ONE owed predicate for delivery, the aggregate and the Monitor. A terminal tick owes a per-tick Event when it is undelivered and NOT covered by an episode (some episode row with lower_gen <= gen and an open
+// end or gen <= closed_through). A covered tick is diagnostic only. A tick without a generation is never covered. `episodeAware` is true only on a schema that has both the tick column and the episode table.
+export const COVERED_SQL="(catalog_enrichment_tick.attempt_gen IS NOT NULL AND EXISTS (SELECT 1 FROM catalog_enrichment_episode e WHERE e.lower_gen<=catalog_enrichment_tick.attempt_gen AND (e.closed_through IS NULL OR catalog_enrichment_tick.attempt_gen<=e.closed_through)))";
+export const owedWhere=episodeAware=>"state IN ('finished','stopped') AND delivered_at IS NULL"+(episodeAware?" AND NOT "+COVERED_SQL:"");
+export async function episodeAwareSchema(handle){
+ try{
+  const row=await one(handle,"SELECT (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS g,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS t",[]);
+  return Number(row?.g)>0&&Number(row?.t)>0;
+ }catch{return false;}
+}
+export const dueQuery=(columns,episodeAware=false)=>"SELECT "+columns+" FROM catalog_enrichment_tick WHERE "+owedWhere(episodeAware)+" AND finished_at IS NOT NULL AND "+DUE_MS+"<=? ORDER BY "+DUE_MS+",tick_id LIMIT ?";
 export const DUE_QUERY=dueQuery("tick_id,started_at,finished_at,state,counts_json,delivery_attempts");
 // -> {taken, delivered, failed, conflicts}. Only the delivery of terminal rows; a `started` row is never delivered. `skipped` names a refusal that delivered nothing: `bucket_unavailable` (legacy route without R2),
 // `schema_missing`, `authority_unavailable` (the Events marker cannot be proven: fail closed, never a guess), `authority_d1` (the switch landed while a legacy delivery was running).
@@ -374,7 +397,8 @@ export async function deliverTicks(env,{nowMs=Date.now(),limit=DELIVERY_MAX}={})
  const now=new Date(nowMs).toISOString(),cap=Math.max(1,Math.min(DELIVERY_MAX,Number(limit)||DELIVERY_MAX));
  let rows;
  const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(route==='legacy'&&typeof readPublicationSchema==='function'&&await readPublicationSchema(env)==='active'?",pub_mode":"");
- try{rows=await many(handle,dueQuery(columns),[nowMs,cap]);}
+ const aware=await episodeAwareSchema(handle);
+ try{rows=await many(handle,dueQuery(columns,aware),[nowMs,cap]);}
  catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);}
  for(const row of rows.filter(row=>isTime(row.finished_at))){
   stats.taken++;
