@@ -10,6 +10,21 @@
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
 import {drain,hasRunnableWork,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,deliverTicks} from './catalog-enrichment-store.js';
+import {deliverEpisodes,sealEpisode} from './catalog-enrichment-episode-d1.js';
+
+// Delivery is separate from sealing (ADR 0247 D4): owed per-tick and owed episode Events (warning and error transitions at every terminal tick boundary, finals once sealed) reach the Events Log best effort; none of it blocks a run.
+async function deliverOwed(env,nowMs){
+ try{await deliverTicks(env,{nowMs});}catch{/* delivery is retried */}
+ try{await deliverEpisodes(env,{nowMs});}catch{/* delivery is retried */}
+}
+// A seal is attempted only at an actual idle recheck or a confirmed stopped control. It carries its own guards (observed generation, no live lease, and for a stopped control the control itself); inert without the schema.
+// A seal that closed an episode makes its final owed at once, so it is delivered in the same breath; a refused seal delivers nothing more.
+async function sealAt(env,{now,requireStopped}){
+ try{
+  const out=await sealEpisode(env,{now,reason:'quiescence',requireStopped});
+  if(out?.sealed)await deliverOwed(env,Date.parse(now));
+ }catch{/* retried by the next idle recheck or reconcile */}
+}
 
 export const RUN_PROJECTION='catalog_enrichment_run';
 // The safety-net cron expression. `wrangler.jsonc` declares exactly this string (AIR-607, a reviewed, versioned configuration change delivered BEFORE the activation); the Worker dispatches it first and it is inert while the control is not active.
@@ -104,9 +119,15 @@ export async function reconcile(env,{clock}={}){
  const now=nowIso(clock);
  const control=await readControl(env);
  // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered, ALSO while the control is paused or not active (an owed event is a past fact, not new work). It starts no producer.
- try{await deliverTicks(env,{nowMs:Date.parse(now)});}catch{/* delivery is retried */}
+ await deliverOwed(env,Date.parse(now));
+ // ADR 0247: an interrupted invocation never seals itself. The safety net seals at a CONFIRMED stopped control (paused or inactive), before the not-active return; the seal asserts the control itself.
+ if(control.state!=='active'){await sealAt(env,{now,requireStopped:true});}
  if(control.state!=='active')return {reconciled:false,reason:'not_active'};
- if(!await hasRunnable(env,{now}))return {reconciled:true,created:false,reason:'nothing_runnable'};
+ if(!await hasRunnable(env,{now})){
+  // nothing runnable: seal only when the run record shows a retired (idle) instance, never a parked one waiting on a retry and never an instance that is still running
+  try{const {record}=await readRunRecord(env);if(record.phase==='retired'&&!record.successor){await sealAt(env,{now,requireStopped:false});}}catch{/* retried by the next reconcile */}
+  return {reconciled:true,created:false,reason:'nothing_runnable'};
+ }
  return {reconciled:true,...await kick(env,{clock})};
 }
 
@@ -152,10 +173,10 @@ export async function run(rawEnv,payload,step,deps={}){
   });
   stepSpent+=Number(result.counts?.statements)||0;
   if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
+  // the terminal outbox entry and the owed episode transitions of this step reach the Events Log at EVERY terminal tick boundary, including a step continuation and an error or backoff stop
+  await deliverOwed(env,Date.parse(nowIso(clock)));
   // a step that ended only at its own slice is NOT a handover of the instance: the next step continues here while the instance budget lasts
   if(result.stop==='handover'&&!result.instance&&spentNow()<base.handoverAt&&base.statements-spentNow()-base.reserve>=(base.stepEstimate||150)){last='step';continue;}
-  // the terminal outbox entry of the run reaches the Events Log best effort: delivery never blocks a run and a failure is retried by the next run or the reconcile
-  try{await deliverTicks(env,{nowMs:Date.parse(nowIso(clock))});}catch{/* delivery is retried */}
   last=result.stop;
   if(result.stop==='handover'){
    // the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor re-checks the runnable work in full
@@ -183,6 +204,8 @@ export async function run(rawEnv,payload,step,deps={}){
    await settle(env,id,'retired');
    // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check
    if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
+   // the actual idle verdict: intent durable, runnable re-check empty (a hold, park or backoff never reaches here). Only now is the episode sealed, at the generation the seal itself reads.
+   await sealAt(env,{now:nowIso(clock),requireStopped:false});
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated
