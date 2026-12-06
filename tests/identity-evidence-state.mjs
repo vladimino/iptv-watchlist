@@ -2,7 +2,7 @@
 // migrations (a sqlite D1 stand-in), the shared AIR-624 reduction and S2's plan. Offline: no Worker, network, R2 or production, and nothing here calls the module from a live path.
 // Covered: relation proof vs no evidence vs unknown coverage, ONE statement for veto and eligibility (an interleaved write cannot split them), replay, scoped withdrawal and
 // reinstatement, supersession, owner conflicts, a non-topological sequence, reconstructed / null-root rows never promoted, evidence-only vs verified claims vs conflicting / retired
-// owners with no permission to mint anywhere, missing and damaged schema, a read that writes nothing, the typed refusal contract that is explicitly unavailable, a disabled
+// owners with no permission to mint anywhere, missing and damaged schema, a read that writes nothing, the typed refusal contract (S3c: the family now installed; the old-schema cases stay explicitly unavailable), a disabled
 // `proven_absent` and the validity contract.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -309,8 +309,8 @@ const noPermission=result=>{for(const field of ['eligible','authorized','mint','
  assert.equal(snap(),before);assert.equal(fetches.length,0);
 }
 
-{ // typed refusal contract: shape validated, no key defined here, and the read and write are EXPLICITLY unavailable at every current schema
- const base={proposition:{scheme:'tmdb_movie',id:'603'},answerClass:'refused',observedAt:'2026-12-05T10:00:00Z',ruleVersion:'refusal-v1',digest:sha('answer')};
+{ // typed refusal contract (S3a shape, S3c family): the shape is validated, no key is defined here, an UNINSTALLED family answers an explicit `unavailable`, an INSTALLED one `none_recorded`
+ const base={proposition:{scheme:'tmdb_movie',id:'603'},answerClass:'refused',observedAt:'2026-12-05T10:00:00Z',ruleVersion:'refusal-v1',digest:sha('answer'),route:'watchlist_admission',sourceScope:'epoch:1'};
  assert.equal(propositionOf({scheme:'tmdb_movie',id:603}).key,'proposition:tmdb_movie:603');
  for(const answerClass of ANSWER_CLASSES){
   const r=refusalOf({...base,answerClass});
@@ -319,19 +319,30 @@ const noPermission=result=>{for(const field of ['eligible','authorized','mint','
  for(const bad of [{...base,answerClass:'absent'},{...base,observedAt:'yesterday'},{...base,ruleVersion:''},{...base,digest:'xyz'},{...base,proposition:{scheme:'film',id:'1'}},{...base,proposition:{scheme:'tmdb_movie',id:'0'}},null]){
   assert.throws(()=>refusalOf(bad),error=>error.code==='identity_evidence_state_invalid');
  }
+ // the schema before 0061 (the ledger exists, the family does not): explicit `unavailable`, never "no refusal"; nothing is planned or written
+ const v60=build(files.filter(name=>name<'0061'));sqlite(v60,OPEN);
+ const old={env:{DB:d1Standin(v60)},file:v60};
+ const unread=await readRefusalState(old.env,{proposition:base.proposition});
+ assert.equal(unread.state,'unavailable');assert.equal(unread.reason,'refusal_family_not_installed');
+ const unplanned=await planRefusalWrite(old.env,base);
+ assert.equal(unplanned.state,'unavailable');assert.equal(unplanned.reason,'refusal_family_not_installed');
+ assert.equal(rows(old.file,'SELECT count(*) AS n FROM film_identity_evidence')[0].n,0,'nothing was written');
+ // the old ledger really cannot hold a unary refusal row
+ assert.throws(()=>sqlite(old.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) VALUES ('"+sha('x')+"',NULL,'tmdb_movie','603','lookup_answer','restricts','letterboxd_export_import','page_check','"+sha('a')+"','2026-12-05T10:00:00Z','live','r','2026-12-05T10:00:00Z')"));
+ const ancient=build(files.filter(name=>name<'0041'));sqlite(ancient,OPEN);
+ assert.equal((await readRefusalState({DB:d1Standin(ancient)},{proposition:base.proposition})).reason,'ledger_absent');
+ // the installed family (the full chain): a typed read, a typed plan, and still nothing written by either
  const f=fresh();
  const read=await readRefusalState(f.env,{proposition:base.proposition});
- assert.equal(read.state,'unavailable');assert.equal(read.reason,'refusal_family_not_installed');
+ assert.equal(read.state,'none_recorded');assert.equal(read.current,false);noPermission(read);
  assert.equal((await readRefusalState(f.env,{proposition:{scheme:'film',id:'1'}})).state,'invalid');
- const old=build(files.filter(name=>name<'0041'));sqlite(old,OPEN);
- assert.equal((await readRefusalState({DB:d1Standin(old)},{proposition:base.proposition})).reason,'ledger_absent');
  const write=await planRefusalWrite(f.env,base);
- assert.equal(write.state,'unavailable');assert.equal(write.reason,'refusal_family_not_installed');
+ assert.equal(write.state,'planned');assert.match(write.evidenceKey,/^[0-9a-f]{64}$/);
+ assert.equal((await planRefusalWrite(f.env,{...base,answerClass:'timeout'})).state,'not_recorded','a temporary answer is never a row');
  await assert.rejects(planRefusalWrite(f.env,{...base,digest:'bad'}),error=>error.code==='identity_evidence_state_invalid');
+ await assert.rejects(planRefusalWrite(f.env,{...base,sourceScope:undefined}),error=>error.code==='identity_evidence_state_invalid');
  assert.equal(rows(f.file,'SELECT count(*) AS n FROM film_identity_evidence')[0].n,0,'nothing was written');
- // the current schema really cannot hold it: the ledger refuses a unary refusal row (the closed sets and the table CHECK are why the family is only proposed)
- assert.throws(()=>sqlite(f.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) VALUES ('"+sha('x')+"',NULL,'tmdb_movie','603','lookup_answer','restricts','letterboxd_export_import','page_check','"+sha('a')+"','"+U+"','live','r','"+U+"')"),/film_identity_evidence_shape|CHECK|unbound/i);
- assert.deepEqual([...REFUSAL_STATES],['unavailable','invalid']);
+ assert.deepEqual([...REFUSAL_STATES],['unavailable','invalid','none_recorded','recorded','conflict']);
 }
 
 { // a disabled proven_absent can be neither built nor read as proof, and its validity contract fails closed
