@@ -64,15 +64,50 @@ One owner-approved operation, one file, in order, with the guard as its first st
 
 The probe is a scalar subquery in the existing chain read (`SELECT *, <probe> AS ledger_schema`): no additional D1 statement on any path. The baseline seed is sub-selects inside an UPDATE that already exists, and the dual write is extra assignments in the same UPDATE. The operator count and the switch gate probe the schema with one small read each. `tests/canonical-producer-ledger.mjs` asserts that the statement count under `new` equals the count under `old`; `tests/canonical-producer-chain.mjs` keeps asserting the three-statement Monitor read.
 
-## Decision 9 telemetry plan (separate, explicit, not a measurement)
+## Decision 9 telemetry (implemented offline; measurement still open)
 
-ADR 0238 decision 9 asks for observation before stage 3. This section is a **plan**, not a result, and the telemetry is **not implemented** by this change: no figure below was measured and no log field or reader was added. It is to be sequenced as a separate, approved Stage 2 telemetry slice before Stage 2 acceptance; the §2.6 measurement acceptance of AIR-772 stays OPEN and the optional §2.7 cleanup is unimplemented.
+`src/canonical-producer-telemetry.js` emits three bounded, typed structured log events from facts the Producer already holds at a **confirmed durable transition** (the chain row before and after it). It adds no D1 statement, subrequest or lease time, changes no recovery decision, cap, cadence or batch, and is wrapped so a telemetry failure never reaches a transition. Nothing is emitted for an attempt, a replay (a transition that did not commit), a lost revision CAS, a held (capped) chain or a lost acknowledgement. Every event is under 700 characters and carries `v`, `corr` and `epoch`, never the programme run id, a Film, an id list, SQL or a payload.
 
-- Observe, from natural runs only, per proof-gated restart: the baseline written at the claim, handoff, restart and rebase (`progress_generation`, `progress_pass`, `progress_mark`), the useful-progress value `U` at the next transition, and `identity_restarts` against `recovery_attempts`.
-- Questions the observation answers: whether `U` is monotone across epochs of one `(P, g)`, how often the sub-selects write NULL (no run row yet), how often a baseline is re-seeded by a rebase, and whether any chain reaches `identity_restarts = 5`.
-- Sources: authorized read-only D1 reads of the chain and run rows and the existing structured logs. No scheduled task, no producer run and no write is created to produce an observation; the §2.6 measurement acceptance of AIR-772 stays open until natural observations exist.
-- Output: a dated evidence note under `docs/evidence/`, with exact snapshots, row counts and limitations. Stage 3 reads that note; this runbook does not.
+| Event | Emitted | Fields (null = unknown, never zero) |
+| --- | --- | --- |
+| `canonical_producer_recovery_transition` | after a confirmed `takeover`, `relaunch`, `recover`, `reopen` or `identity_restart` that returned a `pending` chain, before the Workflow start | `transition`, `class`, `stoppedBy` (allowlisted code), `onsetAt` + `onsetSource` (`stop`, `lease_expiry` = lease + boundary margin, `release`, `complete`; never the attempt start), `attemptStartedAt`, `platformTimeoutMs` (600000), `platformRetryMs` (10000), `notBefore`, `dueDelayMs`, `onsetToAttemptMs`, `recoveryAttempts`, `ledger`, `identityRestarts`, `progressGeneration`, `progressPass`, `progressMark` |
+| `canonical_producer_claimed` | after the claim committed | `attemptStartedAt` (the pending row's durable `updated_at`), `claimedAt`, `claimDelayMs`, `class`, `recoveryAttempts`, ledger facts |
+| `canonical_producer_epoch_end` | at the epoch's terminal result: `handoff`, `complete` or a certified `stopped` | `transition`, `at`, `class`, `recoveryAttempts`, platform constants, `firstDurableProgressAt` (**always null in stage 2**), `progressAdvanced`, `baselineGeneration/Pass/Mark`, `endPass/Mark`, `ledger`, `notice` |
+
+Join key: `corr = p<fnv32 hex of the run id>e<epoch>`, so the three events of one `(P, epoch)` join without the raw id. The ledger facts are non-null only under a **proven** `new` schema; under `old` and `invalid` they are null.
+
+Notices (ADR 0208 `streak_started_at`, which a stop sets by `COALESCE` and a completion never clears): `onset` is emitted once, at an epoch end that is a certified stop of a chain that held no streak at the claim; `recovery` once, at the completion of a chain that carried a streak. A retry inside a streak (stopped with a streak already stored, handoff, takeover) is neither, so no notice repeats per retry.
+
+### Stage 3 boundary (not claimed here)
+
+- A **second streak on a row that already completed** is indistinguishable from the first, because the stored streak is not cleared at completion. Exact per-streak onset/recovery accounting is Stage 3 state and is not implemented or claimed.
+- `firstDurableProgressAt` needs a durable per-progress timestamp that no existing column holds; reading one would add a statement. It stays null; `progressAdvanced` (baseline mark/pass at the claim against the seeded end value) is only an upper bound at the epoch end.
+- Under the `old` schema `progressAdvanced` is null, not false.
+
+### Natural-event read plan (§2.6 lease measurement and decision 9)
+
+No production fault, run, Scheduled Task or write is created to obtain an observation. After the deployed build carries this slice, read the Worker `iptv` logs with the `cloudflare-observability-read` skill for the three event names over a stated window and record, in a dated evidence note: the window, the event counts per name, the distribution of `onsetToAttemptMs` by `onsetSource` and `transition`, `claimDelayMs`, `dueDelayMs`, the count of `progressAdvanced` true/false/null, and the notices. State the sample size and its limits (few natural stops; platform timeout and retry are reported apart, never added into a latency; a missing field is unknown). Zero events in a window is a result ("no natural recovery occurred"), not a failure. The §2.6 acceptance stays open until a natural sample exists.
+
+## Apply plan for 0067 (prepared, NOT executed, owner decision required)
+
+Nothing here has been run. It needs its own owner-approved L3 plan.
+
+**Drain: there is no supported operator drain.** `producer_chain_operator` `supersede` refuses `producer_not_held` since AIR-572 and only terminalizes a chain of a run that is no longer published; no tool pauses the hourly reconcile. The guard of the file atomically refuses while any chain is `pending`, `active` or `released`, so the only supported drain is the **natural** one: every chain reaches `complete`, `stopped` or `superseded`. The owner chooses one of:
+
+1. *Natural window (no code):* between EPG publications, when the read-only `producer_chain_operator` `status` lists zero open chains (`pending`/`active`/`released`), the Monitor's producer section shows no in-flight epoch, and the freshest published run's chain is `complete`. The apply is attempted immediately after readback of that state; the guard refuses atomically if a tick relaunched a chain in between, so a lost race costs a refused file, not a partial change. Retry in the next window.
+2. *Dedicated drain mechanism (new work, separate card):* a gated, flag-controlled Producer delivery hold that makes the reconcile return before it launches anything. Not built; not part of this slice.
+
+**Holdpoints (each needs an explicit owner GO in this order):**
+1. Preflight answers 1-6 above recorded from live read-only sources, plus a fresh export or Time Travel bookmark.
+2. Drained state proven by `producer_chain_operator` `status`: `openChains` 0 (not truncated) immediately before the apply.
+3. The apply of the single file, nothing else running.
+4. Readback 1-5 above, including `ledgerSchema: "new"`.
+5. Stop on any refusal; do not edit a statement, and do not retry blind.
+
+Stage 3 activation remains a separate gated card.
 
 ## Offline proof
 
 `tests/migration-0067-producer-ledger.mjs` (guard refusals, additive apply, backfill under the 0023 triggers, CHECKs, no downgrade, no second apply, terminal chain) and `tests/canonical-producer-ledger.mjs` (three-state probe, seeding values, atomic dual write, veto at 5 in the SQL and JavaScript predicates, `stopRecovery`, operator and switch gate, old-writer refusal by the schema trigger, a decrease, a sixth restart, lost acknowledgement and unchanged `old` behaviour).
+
+`tests/canonical-producer-telemetry.mjs` and the whole-Workflow assertions of `tests/canonical-producer-chain.mjs` (typed fields, onset not the attempt, old/new/invalid schema, replay, held, lost CAS, takeover, relaunch, a failing sink, bounded statements equal old vs new, no raw id).

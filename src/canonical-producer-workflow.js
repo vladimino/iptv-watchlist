@@ -14,6 +14,7 @@ import {
  readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
+import {recoveryTransitionEvent,claimEvent,epochEndEvent,emitTelemetry} from './canonical-producer-telemetry.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
@@ -406,6 +407,8 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    try{const out=await recordHeldOutcome(env,{chain:row,at});if(out.state==='recorded')counts.held=(counts.held||0)+1;}
    catch(error){producerEventLog({event:'canonical_producer_held_failed',code:String(error?.code||'error').slice(0,60)});}
   };
+  // ADR 0238 decision 9: one typed event per CONFIRMED durable restart transition (a `pending` answer), built from the row this tick read and the row the transition returned. No read, no write, never part of the tick.
+  const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,at,marginMs:CHAIN_BOUNDARY_MARGIN_MS}));}catch{/* telemetry is never part of the reconcile */}};
   const start=async(result)=>{
    if(!result||result.state==='skipped'||result.state==='skip'||result.state==='live'||result.state==='wait'||result.state==='held')return;
    const id=result.instanceId||producerInstanceId(P,result.epoch);
@@ -422,9 +425,9 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
   }
   const expired=Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<now;
   if((chain.owner_state==='pending'||chain.owner_state==='active')&&expired){
-   const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now});counts.takeover++;await start(t);
+   const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now});counts.takeover++;tele('takeover',t);await start(t);
   }else if(chain.owner_state==='released'){
-   const t=await relaunchChain(env,{chain,generation:g,at,nowMs:now});counts.relaunch++;await start(t);
+   const t=await relaunchChain(env,{chain,generation:g,at,nowMs:now});counts.relaunch++;tele('relaunch',t);await start(t);
   }else if(chain.owner_state==='complete'||chain.owner_state==='stopped'){
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
    if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
@@ -439,7 +442,7 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
      const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
      if(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g){
       const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
-      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});await start(t);}
+      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});tele('identity_restart',t);await start(t);}
       if(t.state==='held'){
        // typed fail-closed results of the restart itself: the schema went invalid, or the schema trigger refused the restart (the ledger bound)
        if(t.code==='progress_schema_invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
@@ -448,10 +451,10 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
      }else counts.identityWait=(counts.identityWait||0)+1;
     }
    }else if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
-    const t=await recoverChain(env,{chain,generation:g,at,nowMs:now});if(t.state==='pending'){counts.recover++;await start(t);}
+    const t=await recoverChain(env,{chain,generation:g,at,nowMs:now});if(t.state==='pending'){counts.recover++;tele('recover',t);await start(t);}
     if(t.state==='held')await held(chain);
    }else{
-    const t=await reopenChain(env,{chain,generation:g,at,nowMs:now,quiet});if(t.state==='pending'){counts.reopen++;await start(t);}
+    const t=await reopenChain(env,{chain,generation:g,at,nowMs:now,quiet});if(t.state==='pending'){counts.reopen++;tele('reopen',t);await start(t);}
     if(t.state==='held'&&chain.owner_state==='stopped')await held(chain);
    }
   }
@@ -658,7 +661,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  if(!published?.ready||published.programmeRunId!==P)return {state:'producer_generation_superseded'};
  const claimed=await doStep('claim',async()=>claimChain(ienv,{programmeRunId:P,epoch,instanceId:producerInstanceId(P,epoch),nonce,generation:Number(published.generation),revision:chain.revision,at:new Date().toISOString(),nowMs:Date.now(),ledger:ledgerStateOf(chain)}));
  if(claimed.state!=='owned')return {state:'not_owner'};
+ const pendingAtClaim=chain;
  chain=claimed.chain;
+ const claimedChain=claimed.chain;
+ try{emitTelemetry(claimEvent({pending:pendingAtClaim,claimed:claimedChain,at:new Date().toISOString()}));}catch{/* telemetry is never part of the work */}
  // ADR 0208 (AIR-594): ONE schema probe per invocation, metered like every other read, before any work. `active` makes every terminal batch of this instance append its
  // outcome row; a proven `absent` schema writes none (today's batches). An unreadable probe writes nothing at all and returns: the claimed lease lapses and the hourly
  // reconcile takes the chain over (the fenced recovery of any failed terminal batch). An inconsistent schema stops the chain on the record (fail_closed), without an outcome row.
@@ -731,6 +737,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const tailMs=Number.isFinite(fence.leaseRenewedAtMs)?Math.max(0,Math.round(clock()-fence.leaseRenewedAtMs)):null;
   const gapMax=Math.max(Number.isFinite(fence.leaseGapMaxMs)?Math.round(fence.leaseGapMaxMs):0,tailMs??0);
   const over=cls=>Object.entries(scopes).reduce((sum,[kind,entry])=>sum+(LEASE_SCOPES[kind].cls===cls?entry.over:0),0);
+  try{const kind=result?.state==='stopped'?'stopped':result?.state;emitTelemetry(epochEndEvent({result:kind,claimed:claimedChain,ended:result?.chain??null,at:new Date().toISOString()}));}catch{/* telemetry is never part of the end path */}
   producerEventLog({event:'canonical_producer_lease_summary',epoch,result:typeof result?.state==='string'?result.state.slice(0,24):'unknown',renewals:fence.leaseRenewals||0,boundaryRenewals:lease.boundaryRenewals,
    renewalFailed:lease.renewFailed,renewalGapMaxMs:gapMax,renewalLatencyMaxMs:Math.round(lease.renewLatencyMaxMs),tailMs,
    scopes:Object.fromEntries(Object.entries(scopes).map(([kind,entry])=>[kind,{n:entry.n,failed:entry.failed,maxMs:entry.n?Math.round(entry.maxMs):null,over:entry.over}])),

@@ -394,6 +394,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-697 title localization read fix and read-only production report | [d1-migration/air-697-title-localization-2026-11-29.md](d1-migration/air-697-title-localization-2026-11-29.md) |
 | AIR-697 stored forecast served on the Letterboxd member | [d1-migration/air-697-prediction-alias-2026-11-29.md](d1-migration/air-697-prediction-alias-2026-11-29.md) |
 | AIR-712 census question set (the alias slice ran once; this page is not that measurement) | [prediction/air-712-census-plan-2026-11-29.md](prediction/air-712-census-plan-2026-11-29.md) |
-| AIR-772 stage 2 compatibility: offline proof of the probe-aware chain and migration 0065 | [orchestration/air-772-stage-2-ledger-offline-2026-12-06.md](orchestration/air-772-stage-2-ledger-offline-2026-12-06.md) |
+| AIR-772 stage 2 compatibility: offline proof of the probe-aware chain and migration 0067 | [orchestration/air-772-stage-2-ledger-offline-2026-12-06.md](orchestration/air-772-stage-2-ledger-offline-2026-12-06.md) |
+| AIR-772 stage 2 decision 9 telemetry: offline proof (no production measurement) | [orchestration/air-772-stage-2-telemetry-offline-2026-12-06.md](orchestration/air-772-stage-2-telemetry-offline-2026-12-06.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.

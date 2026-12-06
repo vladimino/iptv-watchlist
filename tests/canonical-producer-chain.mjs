@@ -598,7 +598,18 @@ for(const [label,setup,expected] of [
  publish(file,['nobody']);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('14141414-1414-1414-1414-141414141414'):fn()},{hold:false});
+ // AIR-772 stage 2, decision 9: the REAL workflow emits ONE claim event and ONE epoch end event with the streak ONSET notice (the first stop of a streak), typed, bounded, without the raw id.
+ const telemetry=[];
+ const realLog=console.log;
+ console.log=line=>{try{const o=JSON.parse(line);if(['canonical_producer_claimed','canonical_producer_epoch_end','canonical_producer_recovery_transition'].includes(o?.event))telemetry.push(o);}catch{}};
+ let result;
+ try{result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('14141414-1414-1414-1414-141414141414'):fn()},{hold:false});}finally{console.log=realLog;}
+ assert.deepEqual(telemetry.map(o=>o.event),['canonical_producer_claimed','canonical_producer_epoch_end'],'one claim and one epoch end, in order');
+ assert.deepEqual([telemetry[0].epoch,telemetry[0].ledger,telemetry[0].progressMark],[1,'old',null]);
+ assert.ok(Number.isInteger(telemetry[0].claimDelayMs)&&telemetry[0].claimDelayMs>=0,'the claim latency is a real measured integer');
+ assert.deepEqual([telemetry[1].transition,telemetry[1].notice,telemetry[1].progressAdvanced,telemetry[1].firstDurableProgressAt],['stopped','onset',null,null],'a first stop is the streak onset; progress is unknown on the old schema, never false');
+ assert.equal(telemetry[0].corr,telemetry[1].corr,'the events of one epoch join on the correlation key');
+ for(const o of telemetry){assert.ok(JSON.stringify(o).length<700);assert.ok(!JSON.stringify(o).includes(P),'no raw programme run id');}
  assert.equal(result.state,'stopped');
  assert.equal(result.code,'producer_identity_unresolved');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'stopped');
