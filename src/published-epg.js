@@ -397,7 +397,7 @@ async function validate(db,stage,claim,now,ttl){
   [FENCE_SQL,[]],
  ]);
 }
-// AIR-846: the one rollout predicate of the typed source references. The Worker setting `AVAILABILITY_SOURCE_REFS` must be `on` AND the additive columns of migration 0067 must be
+// AIR-846: the one rollout predicate of the typed source references. The Worker setting `AVAILABILITY_SOURCE_REFS` must be `on` AND the additive columns of migration 0068 must be
 // present on both tables; either alone writes nothing. Absent or any other value is off. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
 export function sourceRefsRequested(env){return env?.AVAILABILITY_SOURCE_REFS==='on';}

@@ -418,7 +418,7 @@ for(const shape of ['transport','cas']){
  const inner=world.env.DB;
  world.env.DB=new Proxy(inner,{get(d,p){
   if(p==='prepare')return text=>{
-   const wrap=stmt=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);if(typeof v!=='function')return v;if(prop==='bind')return(...args)=>wrap(v.apply(t,args));if(['first','all','raw'].includes(prop)&&unreadable&&/^SELECT[^;]*FROM canonical_producer_chain/.test(text))return async()=>{throw new Error('read unavailable');};return v.bind(t);}});
+   const wrap=stmt=>new Proxy(stmt,{get(t,prop){const v=Reflect.get(t,prop,t);if(typeof v!=='function')return v;if(prop==='bind')return(...args)=>wrap(v.apply(t,args));if(['first','all','raw'].includes(prop)&&unreadable&&/^SELECT[\s\S]*FROM canonical_producer_chain/.test(text))return async()=>{throw new Error('read unavailable');};return v.bind(t);}});
    return wrap(d.prepare(text));
   };
   if(p==='batch')return async list=>{if(list.some(item=>STOPPED.test(item?.text||''))){unreadable=true;throw new Error('Network connection lost.');}return d.batch(list);};
