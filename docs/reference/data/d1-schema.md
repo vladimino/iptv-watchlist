@@ -708,7 +708,7 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 
 ## Receipt effect measurement (schema v63, [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) Part T, Accepted; not applied)
 
-`migrations/0063_receipt_effect_measurement.sql` ([AIR-725](https://trello.com/c/0ifXMIaN), node D1) follows a complete version 62 and refuses anything else before it changes an object. It is **inert**: it creates no table, writes no row and backfills nothing; the only row that changes is the `schema_contract` version. A deploy never applies it; applying is node D2 ([AIR-726](https://trello.com/c/vohj09bc)), a separate owner GO ([runbook](../../runbooks/receipt-effect-measurement-apply.md)). Nothing in the Worker writes the new columns before node D3, and the gate stays `off` until node D4.
+`migrations/0063_receipt_effect_measurement.sql` ([AIR-725](https://trello.com/c/0ifXMIaN), node D1) follows a complete version 62 and refuses anything else before it changes an object. It is **inert**: it creates no table, writes no row and backfills nothing; the only row that changes is the `schema_contract` version. A deploy never applies it; applying is node D2 ([AIR-726](https://trello.com/c/vohj09bc)): a dormant operator with `--status` and one guarded `--apply` is delivered, the apply needs a separate owner L3 GO ([runbook](../../runbooks/receipt-effect-measurement-apply.md)). Nothing in the Worker writes the new columns before node D3, and the gate stays `off` until node D4.
 
 | Object | Contract |
 | --- | --- |
