@@ -9,7 +9,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as W from '../src/catalog-enrichment-workflow.js';
 import * as S from '../src/catalog-enrichment-store.js';
-import {BUDGET} from '../src/catalog-enrichment-drain.js';
+import {BUDGET,registerOccurrenceReader} from '../src/catalog-enrichment-drain.js';
 import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-wf-'));
@@ -18,17 +18,19 @@ const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
 const T='2026-11-26T10:00:00.000Z';
 let tick=0;const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
 let n=0;
-function world({films=0,active=true}={}){
+function world({films=0,active=true,from=template,universal=false}={}){
  const file=path.join(root,'w-'+(n++)+'.sqlite');
- fs.copyFileSync(template,file);
+ fs.copyFileSync(from,file);
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
- if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
+ if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
+ if(universal)assert.equal(sqlite(file,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1').status,0);
  const w={file,created:[],events:[],sendFails:false};
  w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
  w.addFilms(Array.from({length:films},(_,i)=>100+i));
@@ -169,6 +171,36 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  let id=first.successor,guard=0,last=first;
  while(last.stop==='handover'&&guard++<20){last=await W.run(h.env,{instance:id},mockStep(),deps(hup,{budget:small}));if(last.successor)id=last.successor;}
  assert.equal(last.stop,'idle');assert.equal(metaCount(h.file),6,'successive instances finish everything');
+ // AIR-811 review: the occurrence cursor survives a REAL handover through the run record (readRunRecord / casRunRecord), not a hand-passed value. The registered reader serves a long CLEAN list (nothing addressable), so the drain
+ // only passes over it; the successor must start reading AFTER the cursor its predecessor recorded, never from the head again.
+ {
+  const staged=path.join(root,'universal-template.sqlite');
+  fs.copyFileSync(template,staged);
+  assert.equal(sqlite(staged,fs.readFileSync('migrations/staged/catalog-enrichment-universal.sql','utf8')).status,0);
+  const u=world({films:6,from:staged,universal:true});
+  const seen=[];
+  const PAGES=60;
+  registerOccurrenceReader(async page=>{
+   const at=page.after&&typeof page.after==='object'?Number(page.after.n):0;
+   seen.push(at);
+   const limit=Math.max(1,page.limit||50);
+   const films=Array.from({length:limit},(_,i)=>({filmId:'film:tmdb:900'+(at+i),dueAt:T}));
+   const next=at+limit<limit*PAGES?{n:at+limit,due:T,snapshotId:'s',kind:'added',lid:'l'}:null;
+   return {ok:true,present:true,films,complete:false,unresolved:0,materialized:true,next};
+  });
+  try{
+   const tiny={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40,window:5};
+   const up2=upstream();
+   const first=await W.run(u.env,{instance:'ce-00000001'},mockStep(),deps(up2,{budget:tiny}));
+   assert.equal(first.stop,'handover');
+   const recorded=record(u.file).occAfter;
+   assert.ok(recorded&&Number(recorded.n)>0,'the predecessor recorded a forward cursor in the run record: '+JSON.stringify(recorded));
+   const before=seen.length;
+   const second=await W.run(u.env,{instance:first.successor},mockStep(),deps(up2,{budget:tiny}));
+   assert.equal(seen[before],Number(recorded.n),'the successor\'s FIRST read starts at the recorded cursor, not at the head: '+seen.slice(before,before+2).join(','));
+   assert.ok(['handover','idle','parked'].includes(second.stop));
+  }finally{registerOccurrenceReader(null);}
+ }
  // parked: the wait is the due time and the event type is `kick`; a timeout is the due-time wake, never a failure
  const p=world({films:2});
  const realFetch=upstream();

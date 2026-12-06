@@ -48,6 +48,20 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:4,oldestDueSince:ago(5*HOUR)},progressAt:ago(10*MIN)}),NOW)),[],'recent progress: draining is working');
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:4,oldestDueSince:ago(30*MIN)},progressAt:null}),NOW)),[],'young work is not overdue');
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},progressAt:ago(9*HOUR)}),NOW)),[],'nothing due: an idle producer is healthy');
+ // AIR-811: work without a Film state is owed work too, and an unknown capability is reported, never healthy
+ const sigOnly=P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:2,moot:0,catchup:false,oldestAt:ago(5*HOUR)},progressAt:ago(5*HOUR)}),NOW);
+ assert.deepEqual(keys(sigOnly),['catalog_enrichment_no_progress'],'runnable signals with no Film state and no progress are not healthy');
+ const catchupOnly=P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:0,moot:0,catchup:true,oldestAt:ago(5*HOUR)},progressAt:null}),NOW);
+ assert.deepEqual(keys(catchupOnly),['catalog_enrichment_no_progress'],'a due catch-up page with no Film state is owed work');
+ const mootOnly=P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:0,moot:3,catchup:false,oldestAt:null},run:{phase:'parked',at:ago(5*HOUR),wakeAt:new Date(NOW+HOUR).toISOString(),instance:'ce-0000000b'},progressAt:null}),NOW);
+ assert.deepEqual(keys(mootOnly),['catalog_enrichment_no_progress'],'merged-away rows are aged by the run record');
+ assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:2,moot:0,catchup:false,oldestAt:ago(5*HOUR)},progressAt:ago(10*MIN)}),NOW)),[],'recent progress keeps signal work healthy');
+ assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({control:{state:'paused'},work:{signals:9,moot:0,catchup:true,oldestAt:ago(9*HOUR)}}),NOW)),[],'a pause never claims false work');
+ for(const schema of ['malformed','unavailable']){
+  const unknown=P.evaluateCatalogEnrichment(base({universal:{schema,enabled:false}}),NOW);
+  assert.deepEqual([unknown.state,keys(unknown)],['degraded',['catalog_enrichment_capability_unknown']],schema+' capability is reported');
+ }
+ assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({universal:{schema:'absent',enabled:false}}),NOW)),[],'a proven absent schema is the old behaviour and is healthy');
  // a transport streak per source
  const streak=P.evaluateCatalogEnrichment(base({due:{films:3,oldestDueSince:ago(40*MIN)},progressAt:ago(5*MIN),transport:{tmdb:{since:ago(26*HOUR),films:3},letterboxd:{since:ago(2*HOUR),films:1}}}),NOW);
  assert.deepEqual(keys(streak),['catalog_enrichment_transport_tmdb'],'one issue for the source over 24 h, none for the other');

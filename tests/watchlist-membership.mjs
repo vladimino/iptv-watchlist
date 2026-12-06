@@ -21,7 +21,7 @@ const refuses=(file,text,pattern)=>{const r=sqliteSync(['-bail',file],{input:'PR
 const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN=VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;";
-const full=path.join(root,'full.sqlite');sqlite(full,chain('9999')+'\n'+OPEN);
+const full=path.join(root,'full.sqlite');sqlite(full,chain('9999')+'\n'+OPEN+";UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const NOW=Date.parse('2026-11-23T10:00:00.000Z');const T=new Date(NOW).toISOString();
 let copies=0;
 const open=(mode='producer',options={})=>{const file=path.join(root,'db-'+(copies++)+'.sqlite');fs.copyFileSync(full,file);if(mode==='sync')sqlite(file,"UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1;");return {file,env:{DB:d1Standin(file,options)}};};

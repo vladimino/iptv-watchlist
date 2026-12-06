@@ -8,8 +8,8 @@
 //     and a send that throws (the instance is not running) is read as "no live owner" and creates one. A lost kick is recovered by the reconcile.
 //   - A `waitForEvent` that times out THROWS and would fail the instance, so it is wrapped and the timeout is the due-time wake.
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
-import {drain,dueFilms,BUDGET,repairPending,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
-import {readControl,runnableSignals,deliverTicks} from './catalog-enrichment-store.js';
+import {drain,hasRunnableWork,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
+import {readControl,deliverTicks} from './catalog-enrichment-store.js';
 
 export const RUN_PROJECTION='catalog_enrichment_run';
 // The safety-net cron expression. `wrangler.jsonc` declares exactly this string (AIR-607, a reviewed, versioned configuration change delivered BEFORE the activation); the Worker dispatches it first and it is inert while the control is not active.
@@ -31,7 +31,7 @@ export async function readRunRecord(env){
  if(!row)return {exists:false,text:null,record:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null}};
  let record=null;
  try{record=JSON.parse(row.summary_json||'null');}catch{record=null;}
- return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null}};
+ return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null,occAfter:record.occAfter??null}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null,occAfter:null}};
 }
 // Compare-and-swap on the stored text; an absent row is inserted. -> boolean (this caller moved it).
 export async function casRunRecord(env,before,next){
@@ -61,13 +61,11 @@ async function sendKick(env,id,now){
  catch{return false;} // the instance is not running: no live owner
 }
 
-// Is there RUNNABLE work now? A runnable signal, or a Film that is due. Held, unresolved, backed-off and deferred items are not runnable, so they can neither keep a run spinning nor cancel a park.
-export async function hasRunnable(env,{now}){
- if((await runnableSignals(env,{now,limit:1})).length)return true;
- if(await repairPending(env))return true; // a new code version has deferred items waiting for their wake
- const due=await dueFilms(env,{now});
- // a stream that stopped at its page budget without finding anything may still hide runnable work: that is "maybe runnable", and the run it starts laps the range
- return due.live.length+due.background.length>0||due.incomplete;
+// Is there RUNNABLE work now? ONE definition shared with the drain pick (`hasRunnableWork`): a runnable signal, a merged-away `present` row, a due catch-up page, a due Film (the universal predicate while the flag is on), an addressed
+// obligation or a code-version repair wake. Held, unresolved, backed-off and deferred items are not runnable, so they can neither keep a run spinning nor cancel a park. A stream that stopped at its page budget is "maybe runnable":
+// the run it starts laps the range. `reader` overrides the registered occurrence reader (offline tests only).
+export async function hasRunnable(env,{now,reader}){
+ return hasRunnableWork(env,{now,reader});
 }
 
 export const OWNER_GRACE_MS=120000;
@@ -105,9 +103,9 @@ export async function kick(env,{clock}={}){
 export async function reconcile(env,{clock}={}){
  const now=nowIso(clock);
  const control=await readControl(env);
- if(control.state!=='active')return {reconciled:false,reason:'not_active'};
- // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered
+ // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered, ALSO while the control is paused or not active (an owed event is a past fact, not new work). It starts no producer.
  try{await deliverTicks(env,{nowMs:Date.parse(now)});}catch{/* delivery is retried */}
+ if(control.state!=='active')return {reconciled:false,reason:'not_active'};
  if(!await hasRunnable(env,{now}))return {reconciled:true,created:false,reason:'nothing_runnable'};
  return {reconciled:true,...await kick(env,{clock})};
 }
@@ -128,6 +126,8 @@ export async function run(rawEnv,payload,step,deps={}){
   void wakeAt;
  };
  let last='none';
+ // the occurrence cursor of the run: carried across the steps of this instance and, through the run record, across a handover
+ let occAfter=(await readRunRecord(env)).record.occAfter??null;
  // INSTANCE-level accounting: the statements every executed step issued (failed calls included) accumulate across the steps of this instance, so the instance hands over at its own budget instead of every step starting
  // from zero; a replayed (cached) step issues nothing and adds nothing.
  let stepSpent=0,errorRounds=0;
@@ -146,11 +146,12 @@ export async function run(rawEnv,payload,step,deps={}){
   const result=exhausted?{stop:'handover',wakeAt:null,counts:{statements:0},instance:true}:await doStep('drain-'+round,async()=>{
    // a callback that throws is a failed ATTEMPT: its statements are unknown, so the whole slice is charged (pessimistic) and the instance backs off instead of replaying the slice
    try{
-    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{})});
-    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts};
+    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter});
+    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,occurrenceAfter:out.occurrenceAfter??null};
    }catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
   });
   stepSpent+=Number(result.counts?.statements)||0;
+  if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
   // a step that ended only at its own slice is NOT a handover of the instance: the next step continues here while the instance budget lasts
   if(result.stop==='handover'&&!result.instance&&spentNow()<base.handoverAt&&base.statements-spentNow()-base.reserve>=(base.stepEstimate||150)){last='step';continue;}
   // the terminal outbox entry of the run reaches the Events Log best effort: delivery never blocks a run and a failure is retried by the next run or the reconcile
@@ -161,7 +162,7 @@ export async function run(rawEnv,payload,step,deps={}){
    const run0=await readRunRecord(env);
    // the successor is strictly newer than this instance and than the record: it can never be this instance's own id
    const seq=Math.max(run0.record.seq,Number(id.slice(3))||0)+1,successor=instanceId(seq);
-   if(await casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock)})){
+   if(await casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock),occAfter})){
     const created=await createInstance(env,successor);
     if(!created.ok){await settle(env,id,'retired');return {stop:'handover_failed',reason:created.reason};}
     return {stop:'handover',successor};

@@ -293,9 +293,9 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
  vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
  const tool=async(name,args)=>{w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
  const restoreManifest=hideManifest(w,first.data.runId);
- // a ready run whose durable manifest is gone is lost state, never a wait; only a live preparation mark makes the same read pending
+ // a ready run whose durable manifest is gone is lost state, never a wait; only a live persist gate (the start is still preparing) makes the same read pending
  const lost=await tool('prediction_batch_manifest',{runId:first.data.runId});assert.match(JSON.stringify(lost),/manifest_unavailable/);
- setLease(w,{...leaseDoc(w),prep:true});
+ setLease(w,{...leaseDoc(w),submitGate:{token:'start-gate',requestId:'r',bodyHash:'h',startedAt:new Date().toISOString(),expiresAt:Date.now()+60000}});
  const pending=await tool('prediction_batch_manifest',{runId:first.data.runId});
  // the synchronous keyed variant: the same normal wait (a successful tool result of kind pending), never unknown_run and never an error
  assert.equal(pending.isError,undefined,JSON.stringify(pending).slice(0,300));assert.match(JSON.stringify(pending),/manifest_pending/,JSON.stringify(pending).slice(0,300));assert.match(JSON.stringify(pending),/kind.{1,8}pending/);assert.doesNotMatch(JSON.stringify(pending),/unknown_run|manifest_unavailable/);

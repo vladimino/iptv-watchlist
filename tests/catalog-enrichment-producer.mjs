@@ -17,6 +17,7 @@ const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
@@ -762,6 +763,42 @@ for(const middle of ['off','hold']){
  assert.equal(done.report.provenance.replacements,2);
  assert.deepEqual(upgradeSignals(w.file).map(r=>r.state),['consumed']);
  assert.equal((await step(w,upstream({tm:ruMovie()}),at(16))).state,'idle','an equal complete observation is a no-op and wakes nothing');
+}
+// AIR-811 review: the SAME mandatory regression in UNIVERSAL mode with NO membership and NO scope: the deferred upgrade signal is justified by the universal predicate, held while hold, and consumed after enforce
+{
+ const staged=path.join(root,'universal-template.sqlite');
+ fs.copyFileSync(template,staged);
+ assert.equal(sqlite(staged,fs.readFileSync('migrations/staged/catalog-enrichment-universal.sql','utf8')).status,0);
+ const file=path.join(root,'w-universal.sqlite');
+ fs.copyFileSync(staged,file);
+ for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
+ assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;`).status,0);
+ assert.equal(sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',2,NULL,'Kept','${T}');INSERT INTO film_external_id VALUES ('${FILM}','tmdb','603',1,0,NULL);INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','abc',1,0,NULL);`).status,0);
+ const env={DB:d1Standin(file)};
+ const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
+ const lease=await S.acquireLease(env,{leaseId:'lease-universal-aaaaaaaa',now:T});
+ const w={file,env,generation,leaseId:lease.leaseId};
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0,'memberless: no membership registry row exists');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1')[0].n,0,'and no enabled scope');
+ const universalStep=(fetchImpl,now)=>PR.processFilm(env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env,universal:true});
+ for(const signal of await S.runnableSignals(env,{now:at(1),universal:true}))assert.equal((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(1),universal:true})).consumed,true);
+ await universalStep(upstream({tm:noRuMovie()}),at(10));
+ setMode(file,'enforce',2);setMode(file,'hold',3);
+ await universalStep(upstream({tm:noRuMovie()}),at(11));
+ reopenCore(file);
+ const observed=await universalStep(upstream({tm:ruMovie()}),at(12));
+ assert.equal(observed.state,'done');
+ assert.deepEqual(upgradeSignals(file).map(r=>[r.subject,r.state]),[[FILM,'pending']],'universal mode, no member: ONE deferred inbox signal records the waiting upgrade');
+ assert.equal((await S.runnableSignals(env,{now:at(13),limit:50,universal:true})).filter(x=>x.digest).length,0,'held while the mode is hold');
+ setMode(file,'enforce',4);
+ let consumed=0;
+ for(const signal of await S.runnableSignals(env,{now:at(14),limit:50,universal:true}))if(signal.digest&&signal.part==='core'&&signal.source===''){if((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(14),universal:true})).consumed)consumed++;}
+ assert.equal(consumed,1,'after enforce the memberless upgrade is runnable and consumed by the existing guarded effect');
+ assert.deepEqual(coreStatus(file),['due','due'],'the core rows are due again with no new observer signal');
+ const done=await universalStep(upstream({tm:ruMovie()}),at(15));
+ assert.equal(done.state,'done');
+ assert.equal(meta(file).synopsis,RU_SYNOPSIS,'the Russian synopsis replaces the English one without any membership');
+ assert.deepEqual(upgradeSignals(file).map(r=>r.state),['consumed']);
 }
 for(const scenario of ['unknown_observation','verified_ru','absence']){
  // P3-A: a genuinely unknown legacy value is kept against English or unknown-language observations, and replaced only by a confirmed Russian one; a verified absence preserves it
