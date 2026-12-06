@@ -471,6 +471,24 @@ export const FILES={
  "migration-0061-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "person-enrichment-ai.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-sources.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-store.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-producer.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-plan.mjs": {
+  "suite": "core"
+ },
+ "migration-0065-person-enrichment.mjs": {
+  "suite": "core"
+ },
  "migration-0058-canonical-person.mjs": {
   "suite": "core"
  },
