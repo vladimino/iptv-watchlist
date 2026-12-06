@@ -87,7 +87,7 @@ const iso=ms=>new Date(ms).toISOString();
  // an untrusted cause or class is dropped, never copied
  const hostile=Tel.recoveryTransitionEvent({transition:'recover',before:{...stopped,stopped_by:"x'; DROP TABLE film;--",recovery_class:'film:1234'},after:pending,at:AT});
  assert.equal(hostile.stoppedBy,null,'a hostile cause is dropped');
- assert.equal(hostile.class,'transient','an unknown class of the before row falls back to the allowed after row, never copied');
+ assert.equal(hostile.class,null,'an unknown class is dropped to unknown, never copied');
  assert.equal(Tel.emitTelemetry(null),false);
  const lines=[];assert.equal(Tel.emitTelemetry(e,l=>lines.push(l)),true);assert.equal(JSON.parse(lines[0]).event,'canonical_producer_recovery_transition');
  assert.equal(Tel.emitTelemetry(e,()=>{throw new Error('sink down');}),false,'a failing sink is never an exception');
