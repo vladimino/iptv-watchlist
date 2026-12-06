@@ -267,6 +267,9 @@ export const FILES={
  "letterboxd-lid-only-proof.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-resolve.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },

@@ -222,6 +222,21 @@ A real film page carries no `<link rel="shortlink">` or `<link rel="canonical">`
 - **Path against landing is a separate observation.** `ogPath` is reported even when it is not the landing path; the consumer compares it.
 - **Not an admission rule.** TV and movie pages are read alike: the type observation (`tmdbTypes`) is untouched. The fields add no absence predicate and do not activate the H1 branch. Slice S4 of ADR 0241 is their intended consumer (the reverse adapter), under its own proof rule.
 
+### Reverse route transport contract and side-effect gate (dormant)
+
+The reverse route turns a verified TMDB movie id into a Letterboxd id through `/tmdb/<movie id>`, which is a **resolve-or-import**: it can make Letterboxd import the film into a third-party catalog and then redirect. It is a side effect, not a read-only lookup. The adapter (`src/letterboxd-reverse-resolve.js`) is dormant, makes no request itself and consumes an injected transport:
+
+| Operation | Contract |
+| --- | --- |
+| `readState({tmdb})` | Read-only, must not import. Returns an answer, or `{kind: 'not_imported'}`, the only answer that permits an import. |
+| `resolveOrImport({tmdb})` | The side effect. Called at most once per attempt and never after an uncertain outcome of itself. |
+
+An answer is `{kind: 'response', status, headers, html, finalUrl}` (the final answer, redirects followed by the transport), `{kind: 'refusal', policy}` (an explicit documented policy refusal named by the transport's own closed classifier: `video`, `adult`, `tv`, `import_refused`), `{kind: 'pending'}` or `{kind: 'failure', cause}`. Any other shape is unreadable. The transport must declare `authorized: true` and scope `letterboxd`; the shared `letterboxd` cooldown must be enforcing and a Watchlist-priority probe must be supplied, otherwise the adapter fails closed before any call.
+
+Classification of one answer: a challenge, 403 and 429 are transport stops (the shared cooldown is written once and the attempt stops); a 5xx, a timeout, a network error and a pending import are temporary; a generic 404 or 410 is `not_found`, never absence and never a refusal; a final URL that is not a film landing, an unfollowed redirect, a truncated, oversized or unparsable body, a missing or unreadable movie id, Letterboxd id or `og:url` are `unreadable`; a TV type, a different movie id, a second id, a second Letterboxd id, or an `og:url`, shortlink or canonical that disagrees with the landing are conflicts. A relation is verified only when none of these applies and the page's own movie id, `url-field-film-N` id and `og:url` landing agree (see the additive page-evidence fields above). No class derives a Film, a claim or `proven_absent`.
+
+**Side-effect gate.** The documented browser shortcut is not permission or capacity proof for unattended calls. No transport is composed in the repository: composing one, its rate, its cooldown and priority, and the verification and stop plan are the separate activation gate described in [the runbook](../../runbooks/letterboxd-reverse-resolve.md), and need explicit owner authorization.
+
 Rollback is a code revert; no schema or data is involved. The tests are `tests/letterboxd-real-markup-h1.mjs` (the three stored real controls through the real parser, plus negative mutations) and `tests/letterboxd-identity-resolve.mjs`.
 
 ### The lid-only page proof and the `lid_only` coordinator kind (AIR-672, [ADR 0217](../../adr/0217-source-independent-film-admission.md) decisions 2 to 7, delivery step 3; dormant)
