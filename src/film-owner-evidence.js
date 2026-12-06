@@ -17,6 +17,17 @@ export const EVIDENCE_PROOF_LINKS=30;
 export const EVIDENCE_PROOF_EDGES=40;
 const FILM_ID=/^film:.+/;
 const chunksOf=(list,size)=>{const out=[];for(let at=0;at<list.length;at+=size)out.push(list.slice(at,at+size));return out;};
+// Keyset pages of one chunk: `sql` ends in `AND <key>>? ORDER BY <key> LIMIT PAGE`; the part's ids bind first, the last key read last. A short page ends the chunk.
+async function pagedBy(db,sql,part,key){
+ const out=[];
+ let after='';
+ for(;;){
+  const rows=await many(db,sql,[...part,after]);
+  out.push(...rows);
+  if(rows.length<EVIDENCE_READ_PAGE)return out;
+  after=rows[rows.length-1][key];
+ }
+}
 const filmIdOf=value=>{if(typeof value!=='string'||!FILM_ID.test(value))throw failed('film_person_invalid');return value;};
 const OWNER_ENTRY_SQL="SELECT source_key,identity_link,identity_state,payload_json,generation FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND identity_link IN ";
 
@@ -41,16 +52,10 @@ export async function readOwnerReviewToken(env,id,{bounded=true}={}){
    const seen=new Set(links);
    let frontier=[filmId];
    while(frontier.length){
+    // independent chunks of one level are read concurrently (one round trip of latency per level, not per chunk)
+    const levels=await Promise.all(chunksOf(frontier,EVIDENCE_READ_IDS).map(part=>pagedBy(db,`SELECT from_id,to_film_id FROM film_redirect WHERE to_film_id IN (${part.map(()=>'?').join(',')}) AND from_id>? ORDER BY from_id LIMIT ${EVIDENCE_READ_PAGE}`,part,'from_id')));
     const next=[];
-    for(const part of chunksOf(frontier,EVIDENCE_READ_IDS)){
-     let after='';
-     for(;;){
-      const rows=await many(db,`SELECT from_id,to_film_id FROM film_redirect WHERE to_film_id IN (${part.map(()=>'?').join(',')}) AND from_id>? ORDER BY from_id LIMIT ${EVIDENCE_READ_PAGE}`,[...part,after]);
-      for(const row of rows){if(seen.has(row.from_id))throw failed('film_person_bounded');seen.add(row.from_id);links.push(row.from_id);next.push(row.from_id);edges.push([row.from_id,row.to_film_id]);}
-      if(rows.length<EVIDENCE_READ_PAGE)break;
-      after=rows[rows.length-1].from_id;
-     }
-    }
+    for(const row of levels.flat()){if(seen.has(row.from_id))throw failed('film_person_bounded');seen.add(row.from_id);links.push(row.from_id);next.push(row.from_id);edges.push([row.from_id,row.to_film_id]);}
     frontier=next;
    }
   }else{
@@ -67,16 +72,7 @@ export async function readOwnerReviewToken(env,id,{bounded=true}={}){
  let entries;
  try{
   if(unbounded){
-   entries=[];
-   for(const part of chunksOf(links,EVIDENCE_READ_IDS)){
-    let after='';
-    for(;;){
-     const rows=await many(db,`${OWNER_ENTRY_SQL}(${part.map(()=>'?').join(',')}) AND source_key>? ORDER BY source_key LIMIT ${EVIDENCE_READ_PAGE}`,[...part,after]);
-     entries.push(...rows);
-     if(rows.length<EVIDENCE_READ_PAGE)break;
-     after=rows[rows.length-1].source_key;
-    }
-   }
+   entries=(await Promise.all(chunksOf(links,EVIDENCE_READ_IDS).map(part=>pagedBy(db,`${OWNER_ENTRY_SQL}(${part.map(()=>'?').join(',')}) AND source_key>? ORDER BY source_key LIMIT ${EVIDENCE_READ_PAGE}`,part,'source_key')))).flat();
    entries.sort((a,b)=>a.source_key<b.source_key?-1:a.source_key>b.source_key?1:0);
   }else entries=await many(db,`${OWNER_ENTRY_SQL}(${links.map(()=>'?').join(',')}) ORDER BY source_key`,links);
  }catch(error){throw failed('localization_owner_unavailable',error);}
