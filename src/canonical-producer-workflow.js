@@ -724,6 +724,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // A hand-off the epoch cap refuses writes nothing in `handoffChain`; the chain is then STOPPED on the record (`producer_chain_epoch_cap`, fail_closed, visible to the monitor)
  // instead of answering a hand-off without a successor and leaving an active chain to a lapsing lease.
  const handOver=async(scoped,reason)=>{
+  const revisionBefore=Number(fence.revision);
   const hand=await endHand(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),nowMs:Date.now()});
   if(hand.state==='handed_off'){
    // ADR 0238 2.5: `handoff` means a verified create or attach, or an observed claim of the successor; otherwise the honest result is `handoff_unverified` and the chain stays `pending`
@@ -735,7 +736,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    const row=hand.chain;
    const fresh=!hand.uncertain&&Boolean(row&&row.owner_epoch===hand.epoch&&row.owner_instance===hand.instanceId&&row.owner_state==='pending'&&row.claim_nonce==null&&Number(row.input_generation)===expected);
    const created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch},{revalidate:successorCheck(hand.epoch,hand.instanceId,expected),revalidateFirst:!fresh});
-   noteEnd({result:created.ok?'handoff':'handoff_unverified',at:row?.owner_epoch===hand.epoch?row.updated_at:null,observed:hand.uncertain===true});
+   // The time is the hand-off's own only when the row PROVES it: pending, unclaimed, this successor instance and exactly one revision past the row the CAS started from. An already claimed successor's `updated_at` is its claim or renewal time, never the hand-off time.
+   const proven=Boolean(row&&row.owner_epoch===hand.epoch&&row.owner_state==='pending'&&row.claim_nonce==null&&row.owner_instance===hand.instanceId&&Number(row.revision)===revisionBefore+1);
+   noteEnd({result:created.ok?'handoff':'handoff_unverified',at:proven?row.updated_at:null,observed:hand.uncertain===true});
    return handoffResult(created,hand.epoch,reason);
   }
   if(hand.state==='stopped'){
@@ -943,14 +946,17 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  };
  const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
  let outcome;
+ // The observation record travels WITH the existing work step result (no extra platform step or state): `telemetryObs` is a small plain object, stripped before the result is used. A cached work result keeps the
+ // observation of the execution that produced it; a result without it (an older cached step, a platform rejection) falls back to the memory of this execution, whose absent facts are null.
+ const carry=value=>value&&typeof value==='object'&&!Array.isArray(value)?{...value,telemetryObs:{...tele,progress:{...tele.progress},end:tele.end?{...tele.end}:null}}:value;
  try{
-  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;tele.progress.attemptStartedAt=nowIso();try{const gate=await enter();if(gate)return gate;tele.progress.workObserved=true;return await work();}catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;if(tele.progress.attemptStartedAt===null)tele.progress.attemptStartedAt=nowIso();try{const gate=await enter();if(gate)return carry(gate);tele.progress.workObserved=true;return carry(await work());}catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});return carry({producerStepFailed:true,stoppedBy:failureCause(error)});}});
  }catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
+ let workObs=null;
+ if(outcome&&typeof outcome==='object'&&'telemetryObs' in outcome){const {telemetryObs,...rest}=outcome;workObs=telemetryObs&&typeof telemetryObs==='object'&&telemetryObs.progress&&typeof telemetryObs.progress==='object'?telemetryObs:null;outcome=rest;}
  const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
- // The observation is cached with its own step, so a replay of the body re-emits the SAME durable facts (or, with no cached record and fresh memory, honestly less); it never reads the clock for an event.
- // The step name carries the bounded result key: a replay that ends with the SAME result gets the cached record; a replay that ends differently (a re-entry that stops `producer_work_replayed`) must not read a record of another outcome.
- let obs=null;
- try{const key=String(result?.state||'none').slice(0,24)+(typeof result?.code==='string'?':'+result.code.slice(0,48):'');obs=await doStep('telemetry:'+key,async()=>tele);}catch{obs=null;}
+ // The end observed in THIS memory (a stop or a hand-off made by the body) wins; otherwise the end cached with the work result (a replay of a cached work step).
+ const obs=workObs?{...workObs,end:tele.end??workObs.end??null}:tele;
  leaseSummary(result,obs);
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
  return result;

@@ -92,7 +92,7 @@ const iso=ms=>new Date(ms).toISOString();
  assert.ok(!('notice' in withStreak),'no onset/recovery notice is asserted by Stage 2');
  // ---- progress observation: U = n_applied + n_noop + n_kept compared only inside ONE (run_key, pass_no) --------------------------------
  const run=(o={})=>({run_key:'epg:run-p:10',pass_no:1,n_applied:0,n_noop:0,n_kept:0,n_failed:0,updated_at:'2026-12-06T11:00:00.000Z',...o});
- const obs=(slices,extra={})=>{const p=Tel.newProgress();p.workObserved=true;p.attemptStartedAt='2026-12-06T11:00:50.000Z';for(const [before,after] of slices)Tel.noteSlice(p,{before,after});return {...p,...extra};};
+ const obs=(slices,extra={})=>{const p=Tel.newProgress();p.workObserved=true;p.attemptStartedAt='2026-12-06T11:00:50.000Z';for(const [before,after] of slices)Tel.noteSlice(p,{before:{revision:5,...before},after:{revision:6,...after}});return {...p,...extra};};
  const facts=p=>Tel.progressFacts(p);
  {
   const grew=facts(obs([[run(),run({n_applied:2,updated_at:'2026-12-06T11:01:00.000Z'})],[run({n_applied:2}),run({n_applied:2,n_noop:3,updated_at:'2026-12-06T11:02:00.000Z'})]]));
@@ -110,6 +110,23 @@ const iso=ms=>new Date(ms).toISOString();
   assert.deepEqual([facts(obs([])).usefulProgress,facts(obs([])).sliceAcks],[false,0],'work observed from its start with no acknowledged slice: observed absence');
   const unobserved=facts({...Tel.newProgress(),slices:2});
   assert.deepEqual([unobserved.progressObserved,unobserved.usefulProgress,unobserved.firstDurableProgressAt,unobserved.sliceAcks],[false,null,null,null],'work that was not observed from its start (a replay) is unknown, not false');
+  // A slice whose reply was lost (it may have committed) is UNCERTAIN: unknown progress, never an observed absence; no first time is claimed after an uncertain slice that came before the first known growth.
+  {
+   const lost=Tel.newProgress();lost.workObserved=true;Tel.noteSlice(lost,{before:run({revision:5}),after:null,uncertain:true});
+   const f=facts(lost);
+   assert.deepEqual([f.usefulProgress,f.firstDurableProgressAt,f.uncertainSlices,f.sliceAcks],[null,null,1,0],'an uncertain first slice is unknown, not false');
+   Tel.noteSlice(lost,{before:run({revision:6}),after:run({revision:7,n_applied:3,updated_at:'2026-12-06T11:05:00.000Z'})});
+   const later=facts(lost);
+   assert.deepEqual([later.usefulProgress,later.firstDurableProgressAt,later.usefulEnd],[null,null,null],'a later known growth does not turn an earlier uncertain slice into a definitive first time');
+   const known=Tel.newProgress();known.workObserved=true;
+   Tel.noteSlice(known,{before:run({revision:5}),after:run({revision:6,n_applied:2,updated_at:'2026-12-06T11:01:00.000Z'})});
+   Tel.noteSlice(known,{before:run({revision:6,n_applied:2}),after:null,uncertain:true});
+   const keep=facts(known);
+   assert.deepEqual([keep.usefulProgress,keep.firstDurableProgressAt,keep.usefulEnd],[true,'2026-12-06T11:01:00.000Z',null],'a growth acknowledged BEFORE the uncertain slice stays known');
+   const foreign=Tel.newProgress();foreign.workObserved=true;
+   Tel.noteSlice(foreign,{before:run({revision:5}),after:run({revision:9,n_applied:4,updated_at:'2026-12-06T11:01:00.000Z'})});
+   assert.deepEqual([facts(foreign).usefulProgress,facts(foreign).firstDurableProgressAt,facts(foreign).uncertainSlices],[null,null,1],'a readback that is not exactly one revision past the slice (another writer) is not attributed');
+  }
   const other=obs([[run(),run({n_applied:1,updated_at:'2026-12-06T11:01:00.000Z'})]]);other.durableAcks=4;
   assert.deepEqual([facts(other).sliceAcks,facts(other).otherDurableAcks],[1,3],'receipt/sweep/completion acknowledgements are counted apart from slices');
  }
@@ -428,6 +445,80 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   for(const stop of stops){assert.ok(Tel.CHAIN_STOP_CODES.includes(stop.stoppedBy)||stop.stoppedBy in RunLayer.ERROR_CLASSES,'allowed cause '+stop.stoppedBy);assert.ok(['transient','receipt','authority','terminal','fail_closed','exhausted'].includes(stop.class));}
   for(const end of events.filter(x=>x.event==='canonical_producer_epoch_end'&&x.progressObserved))assert.ok(Number.isInteger(end.otherDurableAcks)&&end.otherDurableAcks>=0&&Number.isInteger(end.sliceAcks));
   assert.ok(new Set(events.map(x=>x.eid)).size<=events.length);
+ }
+
+ const lossyOn=(world,match,after)=>{
+  const state={armed:true};
+  const env={...world.env,DB:new Proxy(world.env.DB,{get(db,prop){
+   if(prop==='batch')return async list=>{const out=await db.batch(list);if(state.armed&&list.some(item=>match.test(item?.text||''))){state.armed=false;if(after)after();throw Object.assign(new Error('Network connection lost.'),{code:'producer_transport'});}return out;};
+   const v=Reflect.get(db,prop,db);return typeof v==='function'?v.bind(db):v;}})};
+  return {env,state};
+ };
+
+ // 7. The FIRST useful slice commits and its reply is LOST: U advanced durably, the stop is certified, and the event reports UNKNOWN progress (never an observed absence, no first-progress time).
+ {
+  const world=producerWorld();
+  const launched=await Chain.launchChain(world.env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  const {env,state}=lossyOn(world,/SET cursor_kind='/);
+  const events=await grab(async()=>{await runProducerWorkflow(env,{programmeRunId:WP,epoch:launched.epoch},{do:(name,fn)=>name==='nonce'?Promise.resolve(crypto.randomUUID()):fn()},{hold:false});});
+  assert.equal(state.armed,false,'the first slice batch committed and lost its reply');
+  const u=Number(wone(world.file,'SELECT n_applied+n_noop+n_kept FROM canonical_producer_run'));
+  assert.ok(u>0,'U advanced durably in SQLite ('+u+')');
+  const end=events.find(x=>x.event==='canonical_producer_epoch_end');
+  assert.ok(end,'the certified stop is observed: '+JSON.stringify(events.map(x=>x.event)));
+  assert.equal(end.transition,'stopped');
+  assert.deepEqual([end.usefulProgress,end.firstDurableProgressAt,end.sliceAcks,end.usefulStart,end.usefulEnd],[null,null,0,null,null],'unknown, not an observed absence');
+  assert.ok(end.uncertainSlices>=1);
+ }
+
+ // 8. Same-memory step retry with time advancing: the attempt record stays the ORIGINAL attempt (start no later than its own first progress); the retried callback does not overwrite it.
+ {
+  const world=producerWorld();
+  const {env}=world;
+  const launched=await Chain.launchChain(env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  const steps=cachedSteps();
+  world.dieOn=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
+  let retried=false;
+  const retrying={cache:steps.cache,do:async(name,fn)=>{if(name!=='work'||retried)return steps.do(name,fn);retried=true;await fn();world.dead=false;await new Promise(resolve=>setTimeout(resolve,25));return steps.do(name,fn);}};
+  const events=await grab(async()=>{await runProducerWorkflow(env,{programmeRunId:WP,epoch:launched.epoch},retrying,{hold:false});});
+  const end=events.find(x=>x.event==='canonical_producer_epoch_end');
+  assert.equal(end.stoppedBy,'producer_work_replayed');
+  assert.equal(end.usefulProgress,true,'the first execution acknowledged useful slices; the retried callback keeps those facts');
+  assert.ok(end.firstDurableProgressAt&&end.attemptStartedAt&&end.claimedAt);
+  assert.ok(Date.parse(end.claimedAt)<=Date.parse(end.attemptStartedAt)&&Date.parse(end.attemptStartedAt)<=Date.parse(end.firstDurableProgressAt),'claim <= ORIGINAL attempt start <= first progress, in that order');
+  assert.ok(Date.parse(end.firstDurableProgressAt)<=Date.parse(end.at),'first progress precedes the stored stop');
+ }
+
+ // 9. A lost hand-off acknowledgement whose successor is ALREADY CLAIMED when read back: the stored `updated_at` is the successor's claim time, not the hand-off time: the time is null, the end is observed.
+ {
+  const world=producerWorld();
+  const launched=await Chain.launchChain(world.env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  const {env,state}=lossyOn(world,/handoff_count=handoff_count\+1/,()=>wsqlite(world.file,"UPDATE canonical_producer_chain SET owner_state='active',claim_nonce='ffffffff-ffff-ffff-ffff-ffffffffffff',revision=revision+1,updated_at='2026-12-07T09:00:00.000Z'"));
+  const events=await grab(async()=>{await runProducerWorkflow(env,{programmeRunId:WP,epoch:launched.epoch},{do:(name,fn)=>name==='nonce'?Promise.resolve(crypto.randomUUID()):fn()},{hold:false});});
+  assert.equal(state.armed,false,'the hand-off committed and lost its reply');
+  const end=events.find(x=>x.event==='canonical_producer_epoch_end');
+  assert.ok(end,'a durable hand-off is observed: '+JSON.stringify(events.map(x=>x.event)));
+  assert.ok(['handoff','handoff_unverified'].includes(end.transition));
+  assert.deepEqual([end.at,end.endObserved],[null,true],'the claimed successor row proves no hand-off time: unknown, observed');
+ }
+
+ // 10. A CACHED work result replayed in fresh memory (the instance died after its work step): the end and progress cached with the work result are re-emitted identically (same eid, same durable facts).
+ {
+  const world=producerWorld();
+  const launched=await Chain.launchChain(world.env,{programmeRunId:WP,generation:10,at:WAT,nowMs:Date.parse(WAT)});
+  let epoch=launched.epoch,steps,result,first;
+  for(let guard=0;guard<50;guard++){
+   steps=cachedSteps();
+   first=await grab(async()=>{result=await runProducerWorkflow(world.env,{programmeRunId:WP,epoch},steps,{hold:false});});
+   if(result.state==='handoff'){epoch=result.epoch;continue;}
+   break;
+  }
+  assert.equal(result.state,'complete');
+  const replay=await grab(async()=>{assert.equal((await runProducerWorkflow(world.env,{programmeRunId:WP,epoch},steps,{hold:false})).state,'complete');});
+  const pick=list=>JSON.stringify(list.filter(x=>x.event==='canonical_producer_epoch_end'||x.event==='canonical_producer_claimed'));
+  assert.equal(pick(replay),pick(first),'a replay of cached claim and work re-emits the identical events');
+  const end=replay.find(x=>x.event==='canonical_producer_epoch_end');
+  assert.deepEqual([end.transition,end.progressObserved],['complete',true],'the cached work observation survived the replay');
  }
  void wsqlite;
 }

@@ -347,7 +347,7 @@ function rpcStep(){
  const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},stub,{hold:false});
  assert.equal(result.state,'complete','the Workflow runs through an RPC-shaped step');
  assert.deepEqual(seen.slice(0,2),['nonce','claim'],'the first steps are the nonce and the claim, in order');
- assert.deepEqual(seen.slice(-2),['work','telemetry:complete'],'the telemetry observation is the last step, a plain cached record');
+ assert.equal(seen.at(-1),'work','no extra platform step: the observation travels with the work result');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
 }
 

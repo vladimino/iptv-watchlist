@@ -354,7 +354,12 @@ async function runSlices(env,ctx){
   if(!pending.last)return;
   let answer;
   try{answer=await timed(params,'flush',()=>commitSlice(env,{run,next:{cursor_kind:pending.last.kind,cursor_id:pending.last.id,...strikeColumns(folded)},writes:pending.writes,counts:pending.counts,at:now()}));}
-  catch(error){commitFailed=true;throw error;}
+  catch(error){
+   commitFailed=true;
+   // AIR-772 decision 9: a slice batch whose reply was lost or whose readback failed MAY have committed (the existing failure path, no new read or retry): the observer is told the slice is UNCERTAIN, so progress is reported unknown, never as an observed absence.
+   if(typeof params.onSlice==='function'){try{params.onSlice({before:run,after:null,uncertain:true});}catch{/* observation only */}}
+   throw error;
+  }
   if(answer.state==='skipped'){commitFailed=true;throw fail('film_person_not_open');}
   const committedFrom=run;
   run=answer.run;

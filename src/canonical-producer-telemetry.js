@@ -177,14 +177,22 @@ export function claimEvent({pending,claimed}={}){
 // The observation of one execution's progress, captured from the ACKNOWLEDGED slice commits the driver already makes (`commitSlice` returns the stored run row). Plain, bounded, JSON-serialisable (it is cached with the
 // step result). U = n_applied + n_noop + n_kept of the run row (ADR 0238 3.2); n_failed, receipts, sweep settlements and the pass number are never useful progress. U is compared ONLY inside one known (run_key, pass_no).
 export function newProgress(){
- return {workObserved:false,attemptStartedAt:null,slices:0,sameRun:true,runKey:null,passNo:null,uStart:null,uEnd:null,firstDurableProgressAt:null,failedOnlySlices:0,durableAcks:0};
+ return {workObserved:false,attemptStartedAt:null,slices:0,uncertainSlices:0,firstUnknown:false,sameRun:true,runKey:null,passNo:null,uStart:null,uEnd:null,firstDurableProgressAt:null,failedOnlySlices:0,durableAcks:0};
 }
 const usefulOf=run=>{
  const a=whole(run?.n_applied),b=whole(run?.n_noop),c=whole(run?.n_kept);
  return a===null||b===null||c===null?null:a+b+c;
 };
-export function noteSlice(progress,{before,after}={}){
+// An UNCERTAIN slice (its reply was lost or its readback failed after a possible commit) and a readback that is not provably the intended slice (not exactly one revision past the row it started from, in the same run and
+// pass) are never attributed: progress becomes unknown, and no first-progress time is claimed if an uncertain slice came before the first known growth.
+function noteUncertain(progress){
+ progress.uncertainSlices=Math.min(progress.uncertainSlices+1,1000);
+ if(progress.firstDurableProgressAt===null)progress.firstUnknown=true;
+}
+export function noteSlice(progress,{before,after,uncertain}={}){
  if(!progress)return;
+ if(uncertain===true||!after||!before){noteUncertain(progress);return;}
+ if(whole(after.revision)===null||whole(before.revision)===null||whole(after.revision)!==whole(before.revision)+1){noteUncertain(progress);return;}
  progress.slices=Math.min(progress.slices+1,1000);
  const uBefore=usefulOf(before),uAfter=usefulOf(after);
  const runKey=typeof after?.run_key==='string'?after.run_key:null,passNo=whole(after?.pass_no);
@@ -193,17 +201,20 @@ export function noteSlice(progress,{before,after}={}){
  else if(progress.runKey!==runKey||progress.passNo!==passNo)progress.sameRun=false;
  if(!consistent||uBefore===null||uAfter===null){progress.sameRun=false;return;}
  progress.uEnd=uAfter;
- if(uAfter>uBefore){if(progress.firstDurableProgressAt===null)progress.firstDurableProgressAt=iso(after.updated_at);}
+ if(uAfter>uBefore){if(progress.firstDurableProgressAt===null&&progress.firstUnknown!==true)progress.firstDurableProgressAt=iso(after.updated_at);}
  else if(whole(after.n_failed)!==null&&whole(before.n_failed)!==null&&whole(after.n_failed)>whole(before.n_failed))progress.failedOnlySlices=Math.min(progress.failedOnlySlices+1,1000);
 }
 export function progressFacts(progress){
- if(!progress||progress.workObserved!==true)return {progressObserved:false,usefulProgress:null,firstDurableProgressAt:null,progressPassNo:null,usefulStart:null,usefulEnd:null,failedOnlySlices:null,sliceAcks:null,otherDurableAcks:null};
+ if(!progress||progress.workObserved!==true)return {progressObserved:false,usefulProgress:null,firstDurableProgressAt:null,progressPassNo:null,usefulStart:null,usefulEnd:null,failedOnlySlices:null,sliceAcks:null,uncertainSlices:null,otherDurableAcks:null};
  const slices=count(progress.slices)??0;
- const known=progress.sameRun===true&&progress.uStart!==null&&progress.uEnd!==null;
- // No acknowledged slice in an execution that ran the work from its start is an observed absence of useful progress; slices that cannot be compared inside one (run, pass) are unknown.
- const usefulProgress=slices===0?false:known?progress.uEnd>progress.uStart:null;
- return {progressObserved:true,usefulProgress,firstDurableProgressAt:progress.sameRun===true?iso(progress.firstDurableProgressAt):null,progressPassNo:progress.sameRun===true?whole(progress.passNo):null,
-  usefulStart:known?progress.uStart:null,usefulEnd:known?progress.uEnd:null,failedOnlySlices:count(progress.failedOnlySlices),sliceAcks:slices,otherDurableAcks:Math.max(0,(count(progress.durableAcks)??0)-slices)};
+ const uncertain=count(progress.uncertainSlices)??0;
+ const known=progress.sameRun===true&&progress.uStart!==null&&progress.uEnd!==null&&uncertain===0;
+ const firstKnown=progress.sameRun===true&&progress.firstUnknown!==true?iso(progress.firstDurableProgressAt):null;
+ // No acknowledged slice in an execution that ran the work from its start AND with no uncertain slice is an observed absence of useful progress. With an uncertain slice the end value is unknown: a growth that was
+ // acknowledged before it stays true, everything else is unknown. Slices that cannot be compared inside one (run, pass) are unknown.
+ const usefulProgress=uncertain>0?(firstKnown!==null?true:null):slices===0?false:known?progress.uEnd>progress.uStart:null;
+ return {progressObserved:true,usefulProgress,firstDurableProgressAt:firstKnown,progressPassNo:progress.sameRun===true?whole(progress.passNo):null,
+  usefulStart:known?progress.uStart:null,usefulEnd:known?progress.uEnd:null,failedOnlySlices:count(progress.failedOnlySlices),sliceAcks:slices,uncertainSlices:uncertain,otherDurableAcks:Math.max(0,(count(progress.durableAcks)??0)-slices)};
 }
 
 // The end of one epoch, from the chain row at the claim and the observation cached with the work step. `end` is `{result, at, class, stoppedBy, observed}` with `at` the DURABLE timestamp of the terminal row
