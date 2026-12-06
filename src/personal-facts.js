@@ -1,0 +1,357 @@
+// AIR-836 (ADR 0246 node I1). The relational Personal facts: the ONE fact writer, the scan-floor publication, the source observation and lineage writers and the ONE typed reader. OFFLINE and INERT:
+// nothing in the Worker imports this module (build.mjs never names it), the schema it needs lives in migrations/staged/personal-facts-relational.sql (unnumbered, not applied by anything) and the
+// authority that serves Personal today (`ratings_document` / `ratings_view`) is not read or written here. A schema without the staged objects is the PROVEN inert state: the reader answers `unavailable`
+// (`schema_absent`) and the writer refuses; an absent or closed `personal_stage` row does the same.
+//
+// The ordering is NOT rewritten. The comparator code of `src/letterboxd-facts.js` (`compareObservations`, `diaryReadOrder`, `greater`, `applyObservation`, the rating-history rule of `recordRatingChange`) is loaded
+// UNCHANGED and run on a transient in-memory record built from the stored rows; the writer only translates what it decided into one guarded D1 batch. When the Worker activates this module, the loader below is
+// the seam a bundle scope replaces with a binding to the same `LetterboxdFacts` global (the pattern of `src/film-history-aggregate.js`).
+//
+// Contract: docs/reference/integrations/letterboxd-user-facts.md ("Relational Personal facts"), docs/reference/data/d1-schema.md.
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {database} from './film-person-authority.js';
+
+// The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
+const retained=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{crypto:globalThis.crypto,TextEncoder});
+export const {applyObservation,compareObservations,validValue,observation:observe,SOURCE_RANK}=retained;
+
+export const KINDS=Object.freeze(['rating','watched']);
+// A project bound of this seam (not a provider limit, not a product constraint): the largest Film set one read answers. It keeps the answer under 2 x 500 fact rows and the JSON parameter far under the 2 MB string limit;
+// larger candidate sets page by keyset (`readPage`) or chunk. The consumer cards raise it with evidence.
+export const READ_MAX_FILMS=500;
+export const WRITE_ATTEMPTS=5;
+export const PAGE_MAX=200;
+
+export class PersonalFactsError extends Error{
+ constructor(code,detail,cause){super(detail?code+': '+detail:code);this.name='PersonalFactsError';this.code=code;if(detail!==undefined)this.detail=detail;if(cause){this.cause=cause;}}
+}
+const refuse=(code,detail,cause)=>new PersonalFactsError(code,detail,cause);
+
+const FILM_ID=/^film:[^\s]{1,190}$/;
+const HEX64=/^[0-9a-f]{64}$/;
+const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
+const CHECK_FAILED=/CHECK constraint failed/i;
+const FOREIGN_KEY=/FOREIGN KEY constraint failed/i;
+const NO_TABLE=/no such table|no such column/i;
+const NAMED_ABORT=/\b(personal_floor_without_fact|personal_history_provenance_immutable|personal_history_holder_needs_ledger|personal_history_append_only)\b/;
+const message=error=>String(error?.cause?.message??error?.message??error);
+
+const handle=env=>{const db=database(env);if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw refuse('personal_unavailable','no database binding');return db;};
+const run=(db,statements)=>db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));
+const nowIso=()=>new Date().toISOString();
+
+// ---- observation <-> row ----
+const num=value=>value===null||value===undefined?null:Number(value);
+export const rowObservation=(kind,row)=>({value:kind==='watched'?Number(row.value)===1:num(row.value),effectiveOn:row.effective_on??null,observedAt:row.observed_at,source:row.source,sourceRef:row.source_ref??null,observationId:row.observation_id,...(row.ingested_at?{ingestedAt:row.ingested_at}:{})});
+const columnValue=(kind,value)=>kind==='watched'?(value?1:0):value;
+
+export function checkObservation(kind,o){
+ if(!KINDS.includes(kind))throw refuse('invalid_observation','kind');
+ if(!o||typeof o!=='object')throw refuse('invalid_observation','observation');
+ if(!validValue(kind,o.value))throw refuse('invalid_observation','value');
+ if(typeof o.observedAt!=='string'||!ISO.test(o.observedAt)||Number.isNaN(Date.parse(o.observedAt)))throw refuse('invalid_observation','observedAt');
+ if(typeof o.source!=='string'||!Object.hasOwn(SOURCE_RANK,o.source))throw refuse('invalid_observation','source');
+ if(typeof o.observationId!=='string'||!HEX64.test(o.observationId))throw refuse('invalid_observation','observationId');
+ if(o.sourceRef!=null&&(typeof o.sourceRef!=='string'||!o.sourceRef.length||o.sourceRef.length>200))throw refuse('invalid_observation','sourceRef');
+ if(o.ingestedAt!=null&&(o.source!=='letterboxd_diary'||typeof o.ingestedAt!=='string'||!ISO.test(o.ingestedAt)||Number.isNaN(Date.parse(o.ingestedAt))))throw refuse('invalid_observation','ingestedAt');
+ if(o.effectiveOn!=null&&(typeof o.effectiveOn!=='string'||!o.effectiveOn.length||o.effectiveOn.length>40))throw refuse('invalid_observation','effectiveOn');
+}
+const checkFilm=filmId=>{if(typeof filmId!=='string'||!FILM_ID.test(filmId))throw refuse('invalid_film_id');};
+const checkSourceKey=sourceKey=>{if(typeof sourceKey!=='string'||sourceKey.length<1||sourceKey.length>200)throw refuse('invalid_source_key');};
+
+// ---- the stage marker ----
+// One predicate for readers and writers: the stage is open AND its generation is the generation the flip committed at. A marker that moved since (held, or reopened at another generation) is not served until the
+// owner re-establishes parity (fail closed; ADR 0246 decision 5 "open at its flip generation").
+export const STAGE_OPEN_SQL="EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?)";
+export function markerState(row){
+ if(!row)return {open:false,reason:'stage_not_open',detail:'absent'};
+ if(row.state!=='open')return {open:false,reason:'stage_not_open',detail:String(row.state),generation:Number(row.generation)};
+ if(row.flip_generation==null||Number(row.generation)!==Number(row.flip_generation))return {open:false,reason:'marker_generation_mismatch',generation:Number(row.generation)};
+ return {open:true,generation:Number(row.generation)};
+}
+
+// ---- state read (one D1 batch: the fact, the floor and the stage marker of one `(film, kind)`) ----
+async function readState(db,filmId,kind,stage){
+ let out;
+ try{
+  out=await db.batch([
+   db.prepare('SELECT film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev FROM personal_fact WHERE film_id=? AND kind=?').bind(filmId,kind),
+   db.prepare('SELECT film_id,kind,value,observed_at,source,source_ref,source_key,observation_id FROM personal_floor WHERE film_id=? AND kind=?').bind(filmId,kind),
+   db.prepare('SELECT stage,state,generation,flip_generation FROM personal_stage WHERE stage=?').bind(stage)]);
+ }catch(error){
+  if(NO_TABLE.test(message(error)))throw refuse('stage_not_open','schema_absent',error);
+  throw refuse('personal_unavailable','read',error);
+ }
+ return {fact:out[0].results?.[0]??null,floor:out[1].results?.[0]??null,marker:out[2].results?.[0]??null};
+}
+
+// ---- the decision (the retained comparator on a transient record) ----
+// `floorMode` is the one exact exception of ADR 0246 decision 3: the floor being published is the INCOMING observation and is decided against the stored fact only (compared with an effective state that
+// already contains it, the retained equal-id rule would silently skip it). The floor row itself is replaced only by a newer scan (the retained order), never by an older one.
+function plan(kind,incoming,state,floorMode){
+ const record={};
+ if(state.fact)record[kind]=rowObservation(kind,state.fact);
+ if(kind==='rating')record.ratingHistory=[];
+ const floorObservation=state.floor?rowObservation(kind,state.floor):null;
+ let floorWrite=false;
+ if(floorMode){
+  if(!floorObservation)floorWrite=true;
+  else if(floorObservation.observationId!==incoming.observationId){
+   if(compareObservations(incoming,floorObservation)<0)return {write:false,outcome:'older_floor',factChanged:false,floorWrite:false,entry:null};
+   floorWrite=true;
+  }
+ }
+ const result=applyObservation(record,kind,incoming,{floor:floorMode?null:floorObservation});
+ const factChanged=result.outcome==='new'||result.outcome==='replaces';
+ const entry=factChanged&&kind==='rating'?(record.ratingHistory[0]??null):null;
+ return {write:factChanged||floorWrite,outcome:result.outcome,tie:result.tie===true,factChanged,floorWrite,entry};
+}
+
+function guardStatement({stage,marker,state,kind,filmId,floorMode}){
+ const factCondition=state.fact?'EXISTS (SELECT 1 FROM personal_fact WHERE film_id=? AND kind=? AND rev=?)':'NOT EXISTS (SELECT 1 FROM personal_fact WHERE film_id=? AND kind=?)';
+ const floorCondition=state.floor?'EXISTS (SELECT 1 FROM personal_floor WHERE film_id=? AND kind=? AND observation_id=?)':'NOT EXISTS (SELECT 1 FROM personal_floor WHERE film_id=? AND kind=?)';
+ const params=[stage,marker.generation,filmId,kind,...(state.fact?[Number(state.fact.rev)]:[]),filmId,kind,...(state.floor?[state.floor.observation_id]:[])];
+ return ['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' AND '+factCondition+' AND '+floorCondition+' THEN 1 ELSE 0 END WHERE id=1',params];
+}
+// Extra guards are the carrier of the cross-stage guards that I5a ports (reservation, admission, sync epoch, executor fence). Internal code only, never request input; only the exact guard shape is accepted here.
+const EXTRA_GUARD=/^UPDATE personal_guard SET ok=CASE WHEN [\s\S]+ THEN 1 ELSE 0 END WHERE id=1$/;
+function extraGuards(list){
+ if(list===undefined||list===null)return [];
+ if(!Array.isArray(list)||list.length>64)throw refuse('invalid_guard');
+ return list.map(item=>{if(!Array.isArray(item)||typeof item[0]!=='string'||!EXTRA_GUARD.test(item[0])||!Array.isArray(item[1])||item[1].length>100)throw refuse('invalid_guard');return [item[0],item[1]];});
+}
+
+const HISTORY_SQL='INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) '
+ +"SELECT ?||'|a|'||?||'|'||n,?,?,?,n,?,?,?,?,?,?,?,?,?,?,? FROM (SELECT COUNT(*) AS n FROM personal_rating_history WHERE origin_film_id=? AND entry_kind<>'rolled_back' AND observation_id=?)";
+const historyStatement=(filmId,entry,recordedAt)=>[HISTORY_SQL,[filmId,entry.observationId,filmId,filmId,entry.kind,recordedAt,entry.value,entry.observedAt,entry.source,entry.sourceRef??null,entry.observationId,entry.previous?1:0,entry.previous?entry.previous.value:null,entry.previous?.observedAt??null,entry.previous?.source??null,entry.previous?.observationId??null,filmId,entry.observationId]];
+// ADR 0246 decision 6.3: the legacy generation is kept while consumers pin it, so every new write also bumps it, in the same batch, with the exact statement of the legacy writers.
+const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
+
+function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
+ const at=now();
+ const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...guards];
+ const value=columnValue(kind,incoming.value);
+ if(decision.factChanged){
+  if(state.fact)statements.push(['UPDATE personal_fact SET value=?,observed_at=?,source=?,source_ref=?,source_key=?,ingested_at=?,observation_id=?,effective_on=?,rev=rev+1,updated_at=? WHERE film_id=? AND kind=? AND rev=?',
+   [value,incoming.observedAt,incoming.source,incoming.sourceRef??null,sourceKey,incoming.ingestedAt??null,incoming.observationId,incoming.effectiveOn??null,at,filmId,kind,Number(state.fact.rev)]]);
+  else statements.push(['INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?)',
+   [filmId,kind,value,incoming.observedAt,incoming.source,incoming.sourceRef??null,sourceKey,incoming.ingestedAt??null,incoming.observationId,incoming.effectiveOn??null,at]]);
+  if(decision.entry)statements.push(historyStatement(filmId,decision.entry,at));
+ }
+ if(decision.floorWrite)statements.push(['INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,kind) DO UPDATE SET value=excluded.value,observed_at=excluded.observed_at,source=excluded.source,source_ref=excluded.source_ref,source_key=excluded.source_key,observation_id=excluded.observation_id,updated_at=excluded.updated_at',
+  [filmId,kind,value,incoming.observedAt,incoming.source,incoming.sourceRef??null,sourceKey,incoming.observationId,at]]);
+ if(compatBump)statements.push([COMPAT_BUMP_SQL,[]]);
+ return statements;
+}
+
+// The shared loop: read, decide with the retained comparator, commit ONE guarded batch, and on a refused guard (a concurrent writer or a moved floor) decide again on the new effective state, at most
+// WRITE_ATTEMPTS times (today's five CAS attempts). A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
+async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=true,attempts=WRITE_ATTEMPTS},floorMode){
+ checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
+ const db=handle(env);
+ const extra=extraGuards(guards);
+ let ambiguous=null;
+ for(let attempt=0;attempt<attempts;attempt++){
+  const state=await readState(db,filmId,kind,stage);
+  const marker=markerState(state.marker);
+  if(!marker.open)throw refuse(marker.reason,marker.detail);
+  const decision=plan(kind,observation,state,floorMode);
+  if(!decision.write){
+   const replay=ambiguous!==null&&(decision.outcome==='unchanged'||decision.outcome==='older');
+   return {outcome:decision.outcome,written:false,...(replay?{replay:true}:{}),rev:state.fact?Number(state.fact.rev):null};
+  }
+  try{
+   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump}));
+  }catch(error){
+   const text=message(error);
+   if(FOREIGN_KEY.test(text))throw refuse('film_unknown',filmId,error);
+   const named=NAMED_ABORT.exec(text);
+   if(named)throw refuse(named[1],undefined,error);
+   if(CHECK_FAILED.test(text)){ambiguous=null;continue;}
+   ambiguous=error;continue;
+  }
+  return {outcome:decision.outcome,written:true,fact:decision.factChanged,floor:decision.floorWrite,history:decision.entry?decision.entry.kind:null,rev:(state.fact?Number(state.fact.rev):0)+(decision.factChanged?1:0)};
+ }
+ if(ambiguous)throw refuse('personal_unavailable','write',ambiguous);
+ throw refuse('write_contention');
+}
+
+// The one fact writer: decides `observation` against the EFFECTIVE state (the greater of the stored fact and the floor).
+export const writeObservation=(env,options)=>apply(env,options,false);
+// Floor publication: one batch, guarded by the fact rev and the floor observation id, applies the floor to the fact (with history when greater) and upserts the floor row.
+export const publishFloor=(env,options)=>apply(env,options,true);
+// A carry of an existing floor is the same call: `unchanged` when the fact already materializes it, and a repair of a floor-only state otherwise (absence from a scan loses nothing).
+export async function carryFloor(env,{filmId,kind,stage='A',now,guards,compatBump}){
+ checkFilm(filmId);
+ const db=handle(env);
+ const state=await readState(db,filmId,kind,stage);
+ if(!state.floor)return {outcome:'no_floor',written:false};
+ return publishFloor(env,{filmId,kind,observation:rowObservation(kind,state.floor),sourceKey:state.floor.source_key,stage,now,guards,compatBump});
+}
+
+// The baseline parity checker of ADR 0246 decision 3: the floor rows whose fact is missing or older. Keyset-paged over the floor primary key; must be zero before the Stage A flip.
+export async function floorParity(env,{after=null,limit=500}={}){
+ const db=handle(env);
+ const size=Math.max(1,Math.min(Number(limit)||500,1000));
+ const [filmAfter,kindAfter]=after?after.split('\u0000'):['',''];
+ const rows=(await db.prepare('SELECT g.film_id,g.kind,g.value AS g_value,g.observed_at AS g_observed_at,g.source AS g_source,g.source_ref AS g_source_ref,g.observation_id AS g_observation_id,f.film_id AS f_film,f.value AS f_value,f.observed_at AS f_observed_at,f.source AS f_source,f.source_ref AS f_source_ref,f.observation_id AS f_observation_id,f.ingested_at AS f_ingested_at,f.effective_on AS f_effective_on '
+  +'FROM personal_floor g LEFT JOIN personal_fact f ON f.film_id=g.film_id AND f.kind=g.kind WHERE (g.film_id>? OR (g.film_id=? AND g.kind>?)) ORDER BY g.film_id,g.kind LIMIT ?').bind(filmAfter,filmAfter,kindAfter,size).all()).results||[];
+ let missing=0,older=0;
+ const bad=[];
+ for(const row of rows){
+  if(row.f_film==null){missing++;bad.push({filmId:row.film_id,kind:row.kind,problem:'missing'});continue;}
+  const floor=rowObservation(row.kind,{value:row.g_value,observed_at:row.g_observed_at,source:row.g_source,source_ref:row.g_source_ref,observation_id:row.g_observation_id});
+  const fact=rowObservation(row.kind,{value:row.f_value,observed_at:row.f_observed_at,source:row.f_source,source_ref:row.f_source_ref,observation_id:row.f_observation_id,ingested_at:row.f_ingested_at,effective_on:row.f_effective_on});
+  if(compareObservations(fact,floor)<0){older++;bad.push({filmId:row.film_id,kind:row.kind,problem:'older'});}
+ }
+ const last=rows.at(-1);
+ return {checked:rows.length,missing,older,bad,next:rows.length===size&&last?last.film_id+'\u0000'+last.kind:null};
+}
+
+// ---- history import (the occurrence identity makes a re-import idempotent) ----
+// Legacy entries of one record, in stored order, become rows whose identity is (origin, kind a|r, observation id, occurrence), exactly the identity `ratingHistoryIdentities` of the retained code derives.
+export function planHistoryImport(filmId,entries){
+ checkFilm(filmId);
+ if(!Array.isArray(entries)||entries.length>2000)throw refuse('invalid_history');
+ const seen=new Map();
+ return entries.map(entry=>{
+  if(!entry||!['first_observed','changed','rolled_back'].includes(entry.kind)||typeof entry.observationId!=='string'||!HEX64.test(entry.observationId)||typeof entry.observedAt!=='string'||!ISO.test(entry.observedAt)||!Object.hasOwn(SOURCE_RANK,entry.source)||typeof entry.recordedAt!=='string'||!ISO.test(entry.recordedAt))throw refuse('invalid_history','entry');
+  if(!validValue('rating',entry.value))throw refuse('invalid_history','value');
+  const family=entry.kind==='rolled_back'?'r':'a',key=family+'|'+entry.observationId,occurrence=seen.get(key)||0;
+  seen.set(key,occurrence+1);
+  const previous=entry.previous?{value:entry.previous.value,observedAt:entry.previous.observedAt,source:entry.previous.source,observationId:entry.previous.observationId}:null;
+  if(entry.kind==='first_observed'&&previous)throw refuse('invalid_history','first_observed with previous');
+  if(entry.kind!=='first_observed'&&!previous)throw refuse('invalid_history','previous');
+  if(previous&&(!validValue('rating',previous.value)||!ISO.test(previous.observedAt)||!Object.hasOwn(SOURCE_RANK,previous.source)||!HEX64.test(previous.observationId)))throw refuse('invalid_history','previous');
+  return {eventId:filmId+'|'+key+'|'+occurrence,filmId,kind:entry.kind,occurrence,recordedAt:entry.recordedAt,value:entry.value,observedAt:entry.observedAt,source:entry.source,sourceRef:entry.sourceRef??null,observationId:entry.observationId,previous};
+ });
+}
+export async function importRatingHistory(env,{filmId,entries,stage='A'}){
+ const rows=planHistoryImport(filmId,entries);
+ const db=handle(env);
+ const state=await readState(db,filmId,'rating',stage);
+ const marker=markerState(state.marker);
+ if(!marker.open)throw refuse(marker.reason,marker.detail);
+ const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],
+  ...rows.map(row=>['INSERT OR IGNORE INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+   [row.eventId,filmId,filmId,row.kind,row.occurrence,row.recordedAt,row.value,row.observedAt,row.source,row.sourceRef,row.observationId,row.previous?1:0,row.previous?row.previous.value:null,row.previous?.observedAt??null,row.previous?.source??null,row.previous?.observationId??null]])];
+ try{await run(db,statements);}catch(error){
+  if(FOREIGN_KEY.test(message(error)))throw refuse('film_unknown',filmId,error);
+  if(CHECK_FAILED.test(message(error)))throw refuse('write_contention');
+  throw refuse('personal_unavailable','write',error);
+ }
+ return {planned:rows.length};
+}
+
+// ---- source observations (evidence of an unattributed observation) and lineage ----
+const SCHEMES=['letterboxd','tmdb'];
+export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso}){
+ checkSourceKey(sourceKey);checkObservation(kind,observation);
+ if(!claim||!SCHEMES.includes(claim.scheme)||typeof claim.value!=='string'||!claim.value.length||claim.value.length>100)throw refuse('invalid_claim');
+ const db=handle(env);
+ const before=await db.prepare('SELECT status FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?').bind(sourceKey,kind,observation.observationId).first();
+ if(before)return {outcome:'duplicate',status:before.status,written:false};
+ try{
+  await db.prepare('INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)')
+   .bind(sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()).run();
+ }catch(error){throw refuse('personal_unavailable','write',error);}
+ return {outcome:'recorded',status:'pending',written:true};
+}
+// A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
+export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){
+ if(!['pending','conflict','attributed','duplicate','excluded'].includes(status)||!['pending','conflict'].includes(from))throw refuse('invalid_status');
+ if(status==='attributed')checkFilm(filmId);else if(filmId!==null)throw refuse('invalid_status','film only for attributed');
+ if((status==='conflict'||status==='excluded')&&(typeof reason!=='string'||!reason.length||reason.length>200))throw refuse('invalid_status','reason');
+ const db=handle(env);
+ let out;
+ try{
+  out=await db.batch([db.prepare('UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?').bind(status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from),db.prepare('SELECT changes() AS n').bind()]);
+ }catch(error){
+  if(FOREIGN_KEY.test(message(error)))throw refuse('film_unknown',String(filmId),error);
+  throw refuse('personal_unavailable','write',error);
+ }
+ if(Number(out[1]?.results?.[0]?.n)!==1)throw refuse('observation_moved');
+ return {status,written:true};
+}
+export async function recordLineage(env,{legacyKey,filmId,manifestId=null,now=nowIso}){
+ checkFilm(filmId);
+ if(typeof legacyKey!=='string'||!/^(tmdb-[1-9]\d{0,11}|lb-[A-Za-z0-9_-]{1,80})$/.test(legacyKey))throw refuse('invalid_lineage');
+ const db=handle(env);
+ const existing=await db.prepare('SELECT film_id FROM personal_lineage WHERE legacy_key=?').bind(legacyKey).first();
+ if(existing){if(existing.film_id===filmId)return {outcome:'unchanged',written:false};throw refuse('lineage_conflict',existing.film_id);}
+ try{await db.prepare('INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES (?,?,?,?)').bind(legacyKey,filmId,manifestId,now()).run();}
+ catch(error){if(FOREIGN_KEY.test(message(error)))throw refuse('film_unknown',filmId,error);throw refuse('personal_unavailable','write',error);}
+ return {outcome:'recorded',written:true};
+}
+export async function lineageOf(env,legacyKeys){
+ if(!Array.isArray(legacyKeys)||legacyKeys.length>READ_MAX_FILMS)throw refuse('batch_too_large');
+ if(!legacyKeys.length)return {};
+ const rows=(await handle(env).prepare('SELECT legacy_key,film_id FROM personal_lineage WHERE legacy_key IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(legacyKeys)])).all()).results||[];
+ return Object.fromEntries(rows.map(row=>[row.legacy_key,row.film_id]));
+}
+
+// ---- the typed reader (ADR 0246 decision 5) ----
+// `watched` and `rating` are typed objects, deliberately not raw booleans: a missing fact must never be a truthy or falsy JavaScript value, so "unknown" cannot be mistaken for "not watched" or for "new".
+// Coverage is NEVER inferred from the absence of a row: `complete` needs the Stage A marker open at its flip generation AND no open (pending or conflict) source observation that names a verified external id of
+// the Film; an open `conflict` is `conflict`, an open `pending` is `partial` (`open_source_observation`); a stage that is not open, a generation mismatch or an absent schema is `unavailable` (typed reason) and the
+// fact rows are then NOT exposed (one authority at a time). History (Diary viewings) is `history_migration_pending` until the Diary stage is open at its flip generation.
+const UNKNOWN_WATCHED=Object.freeze({state:'unknown'});
+const UNKNOWN_RATING=Object.freeze({state:'unknown'});
+export function deriveFilm(filmId,facts,coverage,history){
+ const watchedRow=facts.watched??null,ratingRow=facts.rating??null;
+ const watched=watchedRow?{state:'known',value:Number(watchedRow.value)===1}:UNKNOWN_WATCHED;
+ const rating=ratingRow?(ratingRow.value===null?{state:'none'}:{state:'known',value:Number(ratingRow.value)}):UNKNOWN_RATING;
+ // Presentation only: a verified watched=true or a known non-null rating. A rating never produces watched=true, and an explicit false with a rating keeps both.
+ const consumed=watched.state==='known'&&watched.value===true||rating.state==='known';
+ return {filmId,watched,rating,consumed,firstWatchCandidate:coverage.state==='complete'&&!consumed,coverage,history};
+}
+const unavailable=(filmId,reason,history)=>deriveFilm(filmId,{},{state:'unavailable',reason},history);
+
+const READ_FACTS='SELECT film_id,kind,value,observed_at,source,observation_id,rev FROM personal_fact WHERE film_id IN (SELECT value FROM json_each(?))';
+const READ_OPEN="SELECT e.film_id AS film_id,MAX(CASE o.status WHEN 'conflict' THEN 2 ELSE 1 END) AS level FROM film_external_id e JOIN personal_source_observation o ON o.claimed_scheme=e.scheme AND o.claimed_value=e.value AND o.status IN ('pending','conflict') WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.trusted=1 AND e.conflicting=0 GROUP BY e.film_id";
+const READ_MARKERS="SELECT stage,state,generation,flip_generation FROM personal_stage WHERE stage IN ('A','B')";
+
+export async function readFilms(env,filmIds,{max=READ_MAX_FILMS}={}){
+ if(!Array.isArray(filmIds))throw refuse('invalid_film_id');
+ const ids=[...new Set(filmIds)];
+ if(ids.length>max)throw refuse('batch_too_large',String(ids.length));
+ for(const id of ids)checkFilm(id);
+ if(!ids.length)return [];
+ const db=handle(env);
+ const json=JSON.stringify(ids);
+ let out;
+ try{
+  out=await db.batch([db.prepare(READ_MARKERS).bind(),db.prepare(READ_FACTS).bind(json),db.prepare(READ_OPEN).bind(json)]);
+ }catch(error){
+  if(NO_TABLE.test(message(error))){const history={state:'partial',reason:'history_migration_pending'};return ids.map(id=>unavailable(id,'schema_absent',history));}
+  throw refuse('personal_unavailable','read',error);
+ }
+ const markers=Object.fromEntries((out[0].results||[]).map(row=>[row.stage,row]));
+ const a=markerState(markers.A),b=markerState(markers.B);
+ const history=b.open?{state:'complete'}:{state:'partial',reason:'history_migration_pending'};
+ if(!a.open)return ids.map(id=>unavailable(id,a.reason,history));
+ const byFilm=new Map(ids.map(id=>[id,{}]));
+ for(const row of out[1].results||[])byFilm.get(row.film_id)[row.kind]=row;
+ const open=new Map((out[2].results||[]).map(row=>[row.film_id,Number(row.level)]));
+ return ids.map(id=>{
+  const level=open.get(id)||0;
+  const coverage=level>=2?{state:'conflict',reason:'source_conflict'}:level===1?{state:'partial',reason:'open_source_observation'}:{state:'complete'};
+  return deriveFilm(id,byFilm.get(id),coverage,history);
+ });
+}
+export async function readFilm(env,filmId){return (await readFilms(env,[filmId]))[0];}
+// Keyset page over the Films that have a fact: the primary key order, no offset, no whole-collection read.
+export async function readPage(env,{after=null,limit=100}={}){
+ const size=Math.max(1,Math.min(Number(limit)||100,PAGE_MAX));
+ if(after!==null)checkFilm(after);
+ const db=handle(env);
+ let rows;
+ try{rows=(await db.prepare('SELECT DISTINCT film_id FROM personal_fact WHERE film_id>? ORDER BY film_id LIMIT ?').bind(after??'',size).all()).results||[];}
+ catch(error){
+  if(NO_TABLE.test(message(error)))return {films:[],next:null,unavailable:'schema_absent'};
+  throw refuse('personal_unavailable','read',error);
+ }
+ const ids=rows.map(row=>row.film_id);
+ return {films:ids.length?await readFilms(env,ids):[],next:ids.length===size?ids.at(-1):null};
+}

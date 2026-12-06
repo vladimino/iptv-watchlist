@@ -1,0 +1,27 @@
+# AIR-836: relational Personal facts, schema, writer and typed reader (ADR 0246 node I1), offline
+
+Date: 6 Dec 2026 (UTC). Scope: L0 offline. No production read or write, no schema apply, no upstream call, no flag, Task or marker change.
+
+## Method
+
+Every test builds a scratch SQLite database from the real active migration chain (`migrations/NNNN_*.sql`) plus `migrations/staged/personal-facts-relational.sql`, wrapped by the D1 stand-in (batch is one transaction; statements need bound parameters). The retained comparator is loaded from `src/letterboxd-facts.js`, which is untouched.
+
+## Scenario matrix and where it is proven
+
+| Area | Test |
+| --- | --- |
+| Inert state: absent tables, closed or held stage, wrong flip generation | `tests/personal-facts-writer.mjs` A |
+| Precedence by the retained comparator, Diary `ingestedAt` order | writer B |
+| Append-only history, explicit none, watched false with rating | writer C |
+| Floors: exact publication exception, carry, parity | writer D |
+| History import (plan and apply) | writer E |
+| Guard, bounded retries, lost response replay, extra guards, validation | writer F |
+| Three-valued reads, coverage, unavailable reasons, indexed plans, source observations, lineage | `tests/personal-facts-reader.mjs` |
+| Dormancy: the real build bundle holds none of the Personal tokens | reader |
+| Provenance triggers, ledgered holder change, append-only | `tests/personal-reassignment.mjs` A |
+| Merge, collision both ways, displaced rows, rev travel, refusals | reassignment B, C |
+| Split: exact restore, post-merge survivor write kept, `needs_owner` fail-closed, stale refusal | reassignment D |
+
+## Limits
+
+Offline stand-in, not a D1 run: D1 limits are those recorded in the schema contract, not measured here. The apply, the activation of any stage, producers and consumers (I2 to I7) are separate gated work.
