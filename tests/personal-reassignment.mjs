@@ -281,4 +281,27 @@ const parity=async file=>{const out=await floorParity({DB:d1Standin(file)});asse
  assert.equal(factRow(v.file,'film:two','watched').value,1);assert.equal(factRow(v.file,'film:one','rating').observation_id,v.r2.observationId);
  await parity(v.file);
 }
+{
+ // residual P1.3: an older attributed observation of another alias (no lineage row, not the current fact) is moved by the merge and is identity evidence too
+ const make=async()=>{
+  const w=await scenario();
+  const aliasObservation=await R('lb-lidAlias',1,'2026-11-15T10:00:00.000Z','letterboxd_export',{sourceRef:'alias'});
+  await recordSourceObservation(w.env,{sourceKey:'letterboxd:lidAlias',kind:'rating',observation:aliasObservation,claim:{scheme:'letterboxd',value:'lidAlias'},now:tick});
+  await settleSourceObservation(w.env,{sourceKey:'letterboxd:lidAlias',kind:'rating',observationId:aliasObservation.observationId,status:'attributed',filmId:'film:one'});
+  sql(w.file,"DELETE FROM personal_fact WHERE film_id='film:one' AND kind='watched'");
+  await mergePersonalRows(w.env,{reassignmentId:'e6',fromFilmId:'film:one',toFilmId:'film:two',now:tick});
+  return w;
+ };
+ assert.equal(one((await make()).file,"SELECT COUNT(*) AS n FROM personal_lineage WHERE legacy_key='lb-lidAlias'").n,0,'the alias has no lineage row');
+ const w=await make();
+ await write(w.env,'film:two','watched',await W('lb-lidAlias',true,'2026-12-28T10:00:00.000Z','owner',{sourceRef:'w5'}),'letterboxd:lidAlias');
+ const snapshot=dump(w.file,{stamps:true}),gen=generation(w.file);
+ await rejects(splitPersonalRows(w.env,{reassignmentId:'e6-split',reverses:'e6'}),'needs_owner','fact:watched');
+ assert.deepEqual(dump(w.file,{stamps:true}),snapshot);assert.equal(generation(w.file),gen);
+ // the survivor's own identity stays legitimate
+ const v=await make();
+ await write(v.env,'film:two','watched',await W('lb-lidTwo',true,'2026-12-28T10:00:00.000Z','owner',{sourceRef:'w6'}),'letterboxd:lidTwo');
+ await splitPersonalRows(v.env,{reassignmentId:'e6-split',reverses:'e6',now:tick});
+ assert.equal(factRow(v.file,'film:two','watched').value,1);await parity(v.file);
+}
 console.log('personal-reassignment: ok');

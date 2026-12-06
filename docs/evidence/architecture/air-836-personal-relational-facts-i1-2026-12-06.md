@@ -23,12 +23,12 @@ Every test builds a scratch SQLite database from the real active migration chain
 | Split: exact restore, post-merge survivor write kept, `needs_owner` fail-closed, stale refusal | reassignment D |
 | Exact per-key guard: a floor republished between read and batch refuses merge and split and is preserved | reassignment E (P1.1) |
 | Split reconciles the fact/floor pair on the survivor (the newer floor is materialized with its history entry, the older fact kept in `personal_displaced`, never a floor without a fact; `floorParity` zero) | reassignment E (P1.2) |
-| Ownership of post-merge writes is checked for every kind, also one the merge did not move; a survivor-owned new kind stays | reassignment E (P1.3) |
+| Ownership of post-merge writes is checked for every kind, also one the merge did not move, against lineage, moved fact and floor sources and the moved attributed source observations (an alias with no lineage row); a survivor-owned new kind stays | reassignment E (P1.3) |
 
 ## Limits
 
 Offline stand-in, not a D1 run: D1 limits are those recorded in the schema contract, not measured here. The apply, the activation of any stage, producers and consumers (I2 to I7) are separate gated work.
 
-## Full-suite status (exact head recorded in the PR)
+## Full-suite status
 
-Core suite (`npm test`, 746 files): green. Nightly set (`npm run test:all`): `canonical-producer-driver-mutation.mjs` and `canonical-producer-driver-mutation-b.mjs` exceeded the runner's 300-second per-file limit when run six files at a time. Run alone, in parallel with each other and nothing else, both exit 0 (409 s and 404 s). Their wall time is above the 300-second runner limit on this container regardless of this change, which touches no producer code; the other nightly files after them were not reached by the stopped run.
+Core suite (`npm test`, 746 files): green at the tested heads; the PR's three core CI jobs passed on the earlier head and are rerun per head. Nightly set (`npm run test:all`): the one run made stopped after its first failure and did **not** reach 16 of its 39 files; `canonical-producer-driver-mutation.mjs` and `canonical-producer-driver-mutation-b.mjs` had exceeded the runner's 300-second per-file limit when run six files at a time. Run alone, in parallel with each other and nothing else, both exit 0 (409 s and 404 s), above the runner limit regardless of this change, which touches no producer code. The remaining nightly files were not run to completion at any head of this PR; no claim of a full `test:all` pass is made. The local pre-push hook records a pass of its own pre-push suite for the pushed tree; that is not a `test:all` record.

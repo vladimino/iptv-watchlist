@@ -133,13 +133,15 @@ function mapped(error,reassignmentId){
 export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',now=nowIso}){
  identity(reassignmentId);identity(reverses);
  const db=handle(env);
- let merge,items,displaced,sides;
+ let merge,items,displaced,sides,observationKeys=[];
  try{
   const head=await db.batch([
    db.prepare("SELECT reassignment_id,from_film_id,to_film_id,state,kind FROM personal_reassignment WHERE reassignment_id=?").bind(reverses),
    db.prepare('SELECT item_kind,item_key,moved_rev,snapshot_json FROM personal_reassignment_item WHERE reassignment_id=?').bind(reverses),
-   db.prepare('SELECT item_kind,item_key,film_id,row_json FROM personal_displaced WHERE reassignment_id=?').bind(reverses)]);
-  merge=head[0].results?.[0]??null;items=head[1].results||[];displaced=head[2].results||[];
+   db.prepare('SELECT item_kind,item_key,film_id,row_json FROM personal_displaced WHERE reassignment_id=?').bind(reverses),
+   // the identity evidence of the attributed observations the merge moved: their own `source_key` column, found through the ledger's item key (no parsing of the delimited key)
+   db.prepare("SELECT DISTINCT source_key FROM personal_source_observation WHERE source_key||'|'||kind||'|'||observation_id IN (SELECT item_key FROM personal_reassignment_item WHERE reassignment_id=? AND item_kind='source_observation')").bind(reverses)]);
+  merge=head[0].results?.[0]??null;items=head[1].results||[];displaced=head[2].results||[];observationKeys=(head[3].results||[]).map(row=>row.source_key);
   if(merge)sides=await readSides(db,merge.to_film_id,merge.from_film_id,stage);
  }catch(error){throw refuse('personal_unavailable','read',error);}
  if(!merge||merge.kind!=='merge')throw refuse('reassignment_unknown',reverses);
@@ -148,8 +150,9 @@ export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',n
  const marker=markerState(sides.marker);
  if(!marker.open)throw refuse(marker.reason,marker.detail);
  const at=now();
- // The identity evidence of the moved Film: its lineage keys and the source keys of the rows it held.
+ // The identity evidence of the moved Film: its lineage keys, the source keys of the rows it held and the source keys of the attributed observations the merge moved.
  const keys=new Set(items.filter(item=>item.item_kind==='lineage').map(item=>sourceKeyOfLineage(item.item_key)));
+ for(const key of observationKeys)keys.add(key);
  for(const item of items)if(item.item_kind==='fact'||item.item_kind==='floor')keys.add(JSON.parse(item.snapshot_json).row.source_key);
  const itemOf=(table,kind)=>items.find(item=>item.item_kind===table&&item.item_key===kind)??null;
  const infoOf=item=>item?JSON.parse(item.snapshot_json):null;
