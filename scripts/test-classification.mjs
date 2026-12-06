@@ -607,10 +607,19 @@ export const FILES={
  "catalog-enrichment-d1-delivery.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-episode-lib.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-episode-d1.mjs": {
+  "suite": "core"
+ },
  "migration-0066-tick-pending-due.mjs": {
   "suite": "core"
  },
  "availability-source-refs.mjs": {
+  "suite": "core"
+ },
+ "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {

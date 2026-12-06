@@ -119,7 +119,7 @@ for(const version of [56,57]){
 }
 {
  const file=migrated(57);seed(file);
- const aggregate=await store(file,{onQuery:text=>{if(/pragma_table_info/.test(text))throw new Error('d1 down');}});
+ const aggregate=await store(file,{onQuery:text=>{if(/name='pub_mode'/.test(text))throw new Error('d1 down');}});
  assert.equal(aggregate.configured,true);assert.equal(aggregate.delivery.pending,3);assert.equal(aggregate.delivery.publication,undefined,'no subset when the column check failed');
  const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
  assert.deepEqual(facts.pending.unknown,['catalog_enrichment_tick']);assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,undefined);
