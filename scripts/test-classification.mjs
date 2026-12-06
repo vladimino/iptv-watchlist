@@ -525,6 +525,9 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
+ "receipt-effect-measurement-0063-production.mjs": {
+  "suite": "core"
+ },
  "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
@@ -1351,6 +1354,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-unit-budget.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-localization-writers.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {

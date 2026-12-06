@@ -8,6 +8,7 @@ import {FILM_TITLE_POLICY} from './film-title-policy.js';
 import {OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {canonicalJson,digestOf} from './canonical-receipts.js';
 import {LOCALIZATION_ROW,readFilmSnapshot} from './canonical-film-writers.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 
 const ROW=LOCALIZATION_ROW;
 const SOURCE=/^[a-z][a-z0-9_]{0,39}$/;
@@ -158,7 +159,10 @@ export function planFilmLocalizationProjection(snapshot,token,input){
  for(const item of write){statements.push([ROW.sourceUpsert,[id,item.source,item.value,item.sourceVersion,JSON.stringify(item.provenance??null),requestId,item.observedAt,at]]);changes.push('source:'+item.source);}
  if(projection.kind==='write'){statements.push([PROJECTION_UPSERT,projection.params]);changes.push('dimension:localization');}
  if(statements.length+ownerTokenStatements(token).length+6>MUTATION_STATEMENT_CAP)throw failed('film_person_bounded');
- return {...base,state:'write',statements,changes};
+ // The localization rows this write adds, for the search index unit of the same batch (AIR-808 S3.2c): the source rows (the legacy candidate recorded losslessly included) and the projection row.
+ const sources=write.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance,observedAt:item.observedAt}));
+ if(legacy)sources.push({source:legacy.source,value:legacy.value,sourceVersion:legacy.sourceVersion,provenanceJson:legacy.provenance,observedAt:legacy.observedAt});
+ return {...base,state:'write',statements,changes,localization:{sources,...(projection.kind==='write'?{dimension:ROW.row(projection.params)}:{})}};
 }
 
 // The fenced projection write. Refuses before the database unless the Film/Person marker is open, the owner-review domain is D1-authoritative and the Film exists
@@ -184,8 +188,11 @@ export async function writeFilmLocalizationProjection(env,input){
  statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id,id]]);
  statements.push(...ownerTokenStatements(token));
  statements.push(...plan.statements);
+ // AIR-808 S3.2c: the effective title can change with the rows written here, so the derived search index unit is replaced in THIS batch. The owner evidence it consumes is the token
+ // above, already proved by the predicates of this batch (no second read, no second proof). Inert while the index tables are absent.
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:plan.localization});
  statements.push([fenced.BUMP,['film',id,at]]);
- try{await fenced.commit(env,gate,statements,entities,tail);}
+ try{await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);}
  catch(error){
   if(error?.code==='film_person_precondition'){
    let again=null;
