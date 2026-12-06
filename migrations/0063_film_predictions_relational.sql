@@ -156,6 +156,8 @@ CREATE TABLE film_prediction_assessment (
 -- current provenance row is absent, or whose stored and current value differ stays a CANDIDATE. Only 'field_row' digests equal to the current film_metadata_field.value_digest, an equal raw title and
 -- an equal credits signature are proven same in SQL. Candidates with source 'value' are decided by the application comparison (same, changed or unknown) with the same digest contract, so an
 -- unchanged value without a provenance row is not stale forever and a real edit without a provenance row is not missed.
+-- SQL three-valued logic: a LEFT JOIN that finds no provenance row compares to NULL, and NOT (... AND NULL) is NULL, which WHERE drops. The prefilter is therefore written
+-- (all_same_conditions) IS NOT TRUE, so a Film is a candidate whenever sameness is not TRUE (FALSE or NULL), never excluded by an unknown.
 CREATE TABLE film_prediction_basis (
  id INTEGER PRIMARY KEY,
  film_id TEXT NOT NULL REFERENCES film(id),

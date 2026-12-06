@@ -8,6 +8,7 @@ import path from 'node:path';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as P0 from './prediction-p0/index.mjs';
+import {valueDigest, storedValue} from '../src/film-metadata-provenance.js';
 
 const M63 = fs.readFileSync('migrations/0063_film_predictions_relational.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
@@ -567,25 +568,29 @@ function loadScenario(file, scenario) {
     return parts.includes('changed') ? 'changed' : parts.includes('unknown') ? 'unknown' : 'same';
   };
   const file = copyOf(base);
-  const digest = {year: H('year:1999'), runtime: H('runtime:100'), synopsis: H('synopsis:a'), genres: H('genres:a'), poster: H('poster:a'), url: H('url:a')};
+  // The real contracts of the Film domain, not test-local copies: the stored value of a field and its digest are exactly what film-metadata-provenance.js computes (SHA-256 of the JSON of the stored value).
   const field = (name, extra = {}) => insert('film_metadata_field', {film_id: 'film:1', field: name, tier: 'automatic', source: 'tmdb', origin: 'catalog_enrichment', anchor_scheme: 'tmdb', anchor_value: '1', anchor_digest: H('anchor'), agreement: 'confirmed', language: null, language_basis: null,
-    observed_at: T, checked_at: T, value_digest: digest[name], write_key: 'k-' + name, written_revision: 1, updated_at: T, ...extra});
+    observed_at: T, checked_at: T, value_digest: valueDigest(storedValue(metadataRow(), name)), write_key: 'k-' + name, written_revision: 1, updated_at: T, ...extra});
+  const metadataRow = () => sql(file, "SELECT * FROM film_metadata WHERE film_id='film:1'")[0];
   const credit = (person, role, ordinal) => insert('film_person_credit', {film_id: 'film:1', person_id: person, role, ordinal});
   const people = ['a', 'b', 'd', 'e'].map(n => insert('person', {id: 'person:' + n, role_id: 'role-' + n, contract_version: 1, updated_at: T})).join('\n');
-  // The stored facts of the Film, as the owning domain holds them (the test-local reader hashes the stored value, never SQL).
-  const facts = {year: 1999, runtime: 100, synopsis: 'a', genres: ['Comedy']};
-  const setFacts = () => exec(file, `UPDATE film_metadata SET year=${facts.year}, genres_json=${q(JSON.stringify(facts.genres))}, payload_json=${q(JSON.stringify({runtime: facts.runtime, synopsis: facts.synopsis}))} WHERE film_id='film:1'`);
-  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_metadata', {film_id: 'film:1', schema_version: 1, year: 1999, genres_json: '[]', people_version: 1, payload_json: '{}', updated_at: T}) + people + credit('person:d', 'director', 0) + credit('person:a', 'actor', 0) + credit('person:b', 'actor', 1));
-  setFacts();
+  // The canonical values live in the real film_metadata columns; every edit below is a real UPDATE, so migration 0049's invalidation triggers fire exactly as in production.
+  const edit = set => exec(file, `UPDATE film_metadata SET ${set} WHERE film_id='film:1'`);
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + insert('film_metadata', {film_id: 'film:1', schema_version: 1, year: 1999, runtime: 100, synopsis: 'a', poster: 'p-a.jpg', url: 'https://letterboxd.com/film/a/', genres_json: '["Comedy"]', people_version: 1, payload_json: '{}', updated_at: T})
+    + people + credit('person:d', 'director', 0) + credit('person:a', 'actor', 0) + credit('person:b', 'actor', 1));
   const SIG = `(SELECT group_concat(role || ':' || person_id, '|') FROM (SELECT role, person_id FROM film_person_credit WHERE film_id = FILMID ORDER BY role, ordinal))`;
   const provenance = () => Object.fromEntries(sql(file, "SELECT field, value_digest FROM film_metadata_field WHERE film_id='film:1'").map(r => [r.field, r.value_digest]));
-  const fact = (name, value, prov) => value === null || value === undefined || value === '' || (Array.isArray(value) && !value.length) ? {state: 'missing', digest: null, source: null}
-    : prov[name] ? {state: 'present', digest: prov[name], source: 'field_row'} : {state: 'present', digest: P0.sha256(JSON.stringify(value)), source: 'value'};
-  // The current basis exactly as an adapter would read it from the Film domain.
+  // The current basis read from the queried rows, as an adapter would: bound provenance digest, else the digest of the stored value; a provenance row that contradicts the stored value is unknown.
+  const fact = (name, row, prov) => {
+    const value = storedValue(row, name), digest = value === null ? null : valueDigest(value);
+    if (value === null) return {state: 'missing', digest: null, source: null};
+    if (prov[name] === undefined) return {state: 'present', digest, source: 'value'};
+    return prov[name] === digest ? {state: 'present', digest, source: 'field_row'} : {state: 'unknown', digest: null, source: null};
+  };
   const current = (over = {}) => {
-    const prov = provenance(), title = sql(file, "SELECT original_title AS t FROM film WHERE id='film:1'")[0].t, sig = sql(file, `SELECT ${SIG.replace('FILMID', "'film:1'")} AS s`)[0].s;
-    return {basisVersion: 1, facts: Object.fromEntries(FACTS.map(f => [f, fact(f, facts[f], prov)])), originalTitle: title ? {state: 'present', value: title} : {state: 'missing', value: null},
-      credits: sig ? {state: 'present', signature: sig, peopleVersion: 1} : {state: 'missing', signature: null, peopleVersion: 1}, ...over};
+    const prov = provenance(), row = metadataRow(), title = sql(file, "SELECT original_title AS t FROM film WHERE id='film:1'")[0].t, sig = sql(file, `SELECT ${SIG.replace('FILMID', "'film:1'")} AS s`)[0].s;
+    return {basisVersion: 1, facts: Object.fromEntries(FACTS.map(f => [f, fact(f, row, prov)])), originalTitle: title ? {state: 'present', value: title} : {state: 'missing', value: null},
+      credits: sig ? {state: 'present', signature: sig, peopleVersion: row.people_version} : {state: 'missing', signature: null, peopleVersion: row.people_version}, ...over};
   };
   let owner = 0;
   const store = (b, role = 'generated_with') => {
@@ -595,21 +600,24 @@ function loadScenario(file, scenario) {
     return 'bg' + owner;
   };
   const read = id => basisOf(sql(file, `SELECT * FROM film_prediction_basis WHERE generation_event_id='${id}'`)[0]);
-  // The indexed prefilter: a candidate unless every fact is PROVEN same in SQL. Only a 'field_row' digest equal to the current provenance row, an equal raw title and an equal credits signature prove sameness.
-  const candidates = id => sql(file, `SELECT b.id FROM film_prediction_basis b
-    JOIN film f ON f.id = b.film_id
-    LEFT JOIN film_metadata_field fy ON fy.film_id = b.film_id AND fy.field = 'year'
-    LEFT JOIN film_metadata_field fr ON fr.film_id = b.film_id AND fr.field = 'runtime'
-    LEFT JOIN film_metadata_field fs ON fs.film_id = b.film_id AND fs.field = 'synopsis'
-    LEFT JOIN film_metadata_field fg ON fg.film_id = b.film_id AND fg.field = 'genres'
-    WHERE b.film_id = 'film:1' AND b.generation_event_id = '${id}'
-      AND NOT (b.basis_version = 1
+  // The indexed prefilter. SQL three-valued logic: a LEFT JOIN with no provenance row yields NULL, and NOT (... AND NULL) is NULL, which WHERE would drop (a false negative). The proof of sameness is therefore
+  // wrapped as (all_same) IS NOT TRUE: the Film is a candidate whenever sameness is not TRUE, whether it is FALSE or NULL.
+  const SAME = `(b.basis_version = 1
         AND b.year_state = 'present' AND b.year_digest_source = 'field_row' AND b.year_digest = fy.value_digest
         AND b.runtime_state = 'present' AND b.runtime_digest_source = 'field_row' AND b.runtime_digest = fr.value_digest
         AND b.synopsis_state = 'present' AND b.synopsis_digest_source = 'field_row' AND b.synopsis_digest = fs.value_digest
         AND b.genres_state = 'present' AND b.genres_digest_source = 'field_row' AND b.genres_digest = fg.value_digest
         AND ((b.original_title_state = 'present' AND b.original_title = f.original_title) OR (b.original_title_state = 'missing' AND (f.original_title IS NULL OR trim(f.original_title) = '')))
-        AND ((b.credits_state = 'present' AND b.credits_signature = ${SIG.replace('FILMID', 'b.film_id')}) OR (b.credits_state = 'missing' AND ${SIG.replace('FILMID', 'b.film_id')} IS NULL)))`).length === 1;
+        AND ((b.credits_state = 'present' AND b.credits_signature = ${SIG.replace('FILMID', 'b.film_id')}) OR (b.credits_state = 'missing' AND ${SIG.replace('FILMID', 'b.film_id')} IS NULL)))`;
+  const FROM = `FROM film_prediction_basis b
+    JOIN film f ON f.id = b.film_id
+    LEFT JOIN film_metadata_field fy ON fy.film_id = b.film_id AND fy.field = 'year'
+    LEFT JOIN film_metadata_field fr ON fr.film_id = b.film_id AND fr.field = 'runtime'
+    LEFT JOIN film_metadata_field fs ON fs.film_id = b.film_id AND fs.field = 'synopsis'
+    LEFT JOIN film_metadata_field fg ON fg.film_id = b.film_id AND fg.field = 'genres'`;
+  const candidates = id => sql(file, `SELECT b.id ${FROM} WHERE b.film_id = 'film:1' AND b.generation_event_id = '${id}' AND ${SAME} IS NOT TRUE`).length === 1;
+  // The broken form the review reproduced, kept as a negative control: it silently drops a Film whose provenance row vanished.
+  const brokenCandidates = id => sql(file, `SELECT b.id ${FROM} WHERE b.film_id = 'film:1' AND b.generation_event_id = '${id}' AND NOT ${SAME}`).length === 1;
   const decide = id => candidates(id) ? compare(read(id), current()) : 'same';
   // The SQL prefilter and the application comparison must never disagree in the dangerous direction: SQL says "not a candidate" only when the comparison is same.
   const consistent = (id, label) => { const sqlSaysSame = !candidates(id), app = compare(read(id), current()); assert.ok(!sqlSaysSame || app === 'same', label + ': SQL declared equal what the comparison finds ' + app); return app; };
@@ -619,34 +627,58 @@ function loadScenario(file, scenario) {
     originalTitle: {state: 'missing', value: null}, credits: {state: 'unknown', signature: null, peopleVersion: null}};
   for (const b of [current(), mixed]) assert.deepEqual(read(store(b)), b, 'a basis round-trips through the table with every state, digest, source, raw title and credits signature');
 
-  // 1. Provenance rows present, nothing changed: SQL proves sameness (an exact fast path), no work.
+  // 1. Provenance rows bound to the real stored values, nothing changed: SQL proves sameness (an exact fast path), no work.
   exec(file, 'PRAGMA foreign_keys=ON;\n' + ['year', 'runtime', 'synopsis', 'genres', 'poster', 'url'].map(n => field(n)).join('\n'));
   const withProv = store(current());
+  assert.ok(FACTS.every(f => read(withProv).facts[f].source === 'field_row' && read(withProv).facts[f].digest === valueDigest(storedValue(metadataRow(), f))), 'the bound digests are the real valueDigest of the stored values');
   assert.equal(candidates(withProv), false, 'unchanged with provenance rows: SQL proves every fact same, not a candidate');
   assert.equal(decide(withProv), 'same');
-  // 2. Display-only change (poster, source URL): not in the basis, no work.
-  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('poster:b') + "' WHERE field='poster'; UPDATE film_metadata_field SET value_digest='" + H('url:b') + "' WHERE field='url';");
-  assert.equal(decide(withProv), 'same', 'a display-only change creates no work');
-  // 3. A real edit with provenance: the field-row digest moves, the Film is a candidate and the comparison says changed.
-  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('synopsis:b') + "' WHERE field='synopsis'");
-  assert.equal(candidates(withProv), true); assert.equal(consistent(withProv, 'edit with provenance'), 'changed');
-  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('synopsis:a') + "' WHERE field='synopsis'");
-  assert.equal(decide(withProv), 'same');
+  // 2. Display-only change (poster, source URL), through the real columns: the invalidation trigger removes those provenance rows; they are not in the basis, so no work.
+  edit("poster='p-b.jpg', url='https://letterboxd.com/film/b/'");
+  assert.deepEqual(Object.keys(provenance()).sort(), ['genres', 'runtime', 'synopsis', 'year'], 'migration 0049 invalidated exactly the poster and url provenance rows');
+  assert.equal(candidates(withProv), false); assert.equal(decide(withProv), 'same', 'a display-only change creates no work');
+  // 3. The review's counterexample: a basis bound while every provenance row existed, then ONE provenance row disappears and the other facts stay equal.
+  //    3a. a real canonical edit through the actual column: the 0049 trigger deletes the synopsis row; the joined digest is NULL.
+  edit("synopsis='b'");
+  assert.equal(provenance().synopsis, undefined, 'the real invalidation trigger removed the non-owner synopsis row');
+  assert.equal(brokenCandidates(withProv), false, 'negative control: NOT (... AND NULL) is NULL and silently drops the Film (the reproduced false negative)');
+  assert.equal(candidates(withProv), true, 'the IS NOT TRUE form keeps it a candidate');
+  assert.equal(consistent(withProv, 'canonical edit invalidating one provenance row'), 'changed', 'and the application comparison finds the real change');
+  edit("synopsis='a'");
+  //    3b. the same row lost while the canonical value is unchanged: still a candidate (not proven same in SQL), and the comparison finds it unchanged, so no work and not stale forever.
+  assert.equal(provenance().synopsis, undefined, 'a row removed by the trigger does not come back by itself');
+  assert.equal(brokenCandidates(withProv), false, 'negative control again for the unchanged value');
+  assert.equal(candidates(withProv), true, 'a missing joined provenance row makes the Film a candidate whatever the value');
+  assert.equal(consistent(withProv, 'one provenance row lost, value unchanged'), 'same', 'the stored-value digest equals the bound digest (one digest contract): unchanged, no work');
+  //    3c. each of the four joined rows lost in turn while everything else stays equal (rows removed directly, as a repair or a manual delete would).
+  for (const name of ['year', 'runtime', 'genres']) {
+    exec(file, `DELETE FROM film_metadata_field WHERE film_id='film:1' AND field='${name}'`);
+    assert.equal(candidates(withProv), true, name + ': losing one provenance row keeps the Film a candidate');
+    assert.equal(consistent(withProv, name + ' provenance row lost'), 'same');
+    exec(file, 'PRAGMA foreign_keys=ON;\n' + field(name));
+  }
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + field('synopsis'));
+  assert.equal(candidates(withProv), false, 'with every provenance row bound again the Film is proven same');
+  // 3d. a digest that disagrees with the stored value is not a bound digest: the current fact is unknown (provenance_mismatch), never equal.
+  exec(file, "UPDATE film_metadata_field SET value_digest='" + H('wrong') + "' WHERE field='runtime'");
+  assert.equal(candidates(withProv), true); assert.equal(compare(read(withProv), current()), 'unknown', 'a provenance digest that contradicts the stored value is unknown, never equal');
+  exec(file, "UPDATE film_metadata_field SET value_digest='" + valueDigest(storedValue(metadataRow(), 'runtime')) + "' WHERE field='runtime'");
+  assert.equal(candidates(withProv), false);
 
-  // 4. NO provenance rows (the review counterexample). The basis holds the stored-value digest with source 'value'.
+  // 4. NO provenance rows. The basis holds the stored-value digest with source 'value'.
   exec(file, "DELETE FROM film_metadata_field WHERE film_id='film:1'");
   const noProv = store(current());
   assert.ok(FACTS.every(f => read(noProv).facts[f].source === 'value'), 'without provenance rows the digests are computed from the stored values');
   assert.equal(candidates(noProv), true, 'SQL cannot prove sameness without a provenance digest: the Film stays a candidate (not stale, not fresh)');
   assert.equal(compare(read(noProv), current()), 'same', 'the application comparison with the same digest contract finds unchanged: no work, not stale forever');
   assert.equal(decide(noProv), 'same');
-  facts.synopsis = 'b'; setFacts();
-  assert.equal(compare(read(noProv), current()), 'changed', 'a real metadata edit without a provenance row is detected (a NULL IS NOT NULL comparison would have missed it)');
+  edit("synopsis='b'");
+  assert.equal(compare(read(noProv), current()), 'changed', 'a real metadata edit without a provenance row is detected');
   assert.equal(consistent(noProv, 'edit without provenance'), 'changed');
-  facts.synopsis = 'a'; setFacts();
+  edit("synopsis='a'");
   assert.equal(decide(noProv), 'same');
-  // The first provenance row appearing later for an unchanged value: the digest contract is the same hash space, so the value digest equals the row digest and the comparison stays same.
-  exec(file, 'PRAGMA foreign_keys=ON;\n' + field('synopsis', {value_digest: P0.sha256(JSON.stringify('a'))}));
+  // A provenance row appearing later for an unchanged value: the digest contract is the same hash space, so the comparison stays same.
+  exec(file, 'PRAGMA foreign_keys=ON;\n' + field('synopsis'));
   assert.equal(compare(read(noProv), current()), 'same', 'a provenance row that agrees with the stored-value digest does not move the comparison');
   assert.equal(candidates(noProv), true, 'the prefilter stays conservative for a stored source of value');
   exec(file, "DELETE FROM film_metadata_field WHERE film_id='film:1'");
@@ -656,23 +688,23 @@ function loadScenario(file, scenario) {
   const unk = store(unknownBasis);
   assert.equal(candidates(unk), true, 'an unknown fact keeps the Film a candidate (P5 must not call it fresh)');
   assert.equal(compare(read(unk), current()), 'unknown', 'unknown is neither equal nor changed');
-  facts.synopsis = 'b'; setFacts();
+  edit("synopsis='b'");
   assert.equal(compare(read(unk), current()), 'changed', 'a proven change stands beside an unknown fact');
-  facts.synopsis = 'a'; setFacts();
+  edit("synopsis='a'");
   const missingGenres = store({...current(), facts: {...current().facts, genres: {state: 'missing', digest: null, source: null}}});
   assert.equal(compare(read(missingGenres), current()), 'changed', 'stored missing, now present: a change');
-  facts.genres = []; setFacts();
+  edit("genres_json='[]'");
   assert.equal(compare(read(missingGenres), current()), 'same', 'missing on both sides is the same, not a perpetual candidate in the application');
-  facts.genres = ['Comedy']; setFacts();
+  edit("genres_json='[\"Comedy\"]'");
   assert.equal(compare({...read(withProv), basisVersion: 2}, current()), 'unknown', 'another basis version is unknown, never equal');
   assert.equal(compare(null, current()), 'unknown', 'no recorded basis (a legacy version) is unknown');
 
   // 6. Observed baseline compares exactly like generated_with: a later change is detected against it.
   const baseline = store(current(), 'observed_baseline');
   assert.equal(decide(baseline), 'same');
-  facts.runtime = 101; setFacts();
+  edit('runtime=101');
   assert.equal(compare(read(baseline), current()), 'changed', 'a change after an observed baseline is detected exactly as against generated_with');
-  facts.runtime = 100; setFacts();
+  edit('runtime=100');
 
   // 7. Credits (signature, with people_version unchanged) and the raw original title.
   exec(file, 'PRAGMA foreign_keys=ON;\nDELETE FROM film_person_credit WHERE person_id=\'person:b\'; ' + credit('person:e', 'actor', 1));
@@ -694,7 +726,7 @@ function loadScenario(file, scenario) {
   // The prefilter is one keyed read per owner: every table is reached by key, and the only scan is over the credit rows of the one Film already selected.
   const lines = plan(file, `SELECT b.id FROM film_prediction_basis b JOIN film f ON f.id = b.film_id
     LEFT JOIN film_metadata_field fy ON fy.film_id = b.film_id AND fy.field = 'year'
-    WHERE b.film_id = 'film:1' AND b.generation_event_id = 'x' AND b.credits_signature IS NOT ${SIG.replace('FILMID', 'b.film_id')}`);
+    WHERE b.film_id = 'film:1' AND b.generation_event_id = 'x' AND (b.credits_signature = ${SIG.replace('FILMID', 'b.film_id')}) IS NOT TRUE`);
   assert.ok(lines.some(l => /film_prediction_basis USING INDEX film_prediction_basis_by_generation \(film_id=\? AND generation_event_id=\?\)/.test(l) || /^SEARCH b USING INDEX film_prediction_basis_by_generation/.test(l)), 'the basis is reached through its by-owner index: ' + lines.join(' ; '));
   assert.ok(lines.some(l => /film_person_credit USING (COVERING )?INDEX film_person_credit_order \(film_id=\?\)/.test(l)), 'the credits signature walks film_person_credit_order by film: ' + lines.join(' ; '));
   assert.ok(lines.every(l => !/^SCAN /.test(l) || /^SCAN \(subquery-\d+\)$/.test(l)), 'no catalog table is scanned: ' + lines.join(' ; '));
