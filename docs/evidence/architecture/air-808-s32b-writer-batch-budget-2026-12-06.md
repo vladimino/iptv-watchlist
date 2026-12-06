@@ -8,18 +8,18 @@ The statements one writer call hands to D1 as ONE batch, captured with their SQL
 
 ## Results
 
-Statements and encoded bytes (SQL text plus bound values) of the batch; planning queries before it. `mutateFilm` adds one alias; `writeFilmFacts` writes one localization source with a receipt.
+Statements and encoded bytes (SQL text plus bound values) of the batch; planning queries before it. `mutateFilm` adds one alias; `writeFilmFacts` writes one localization source. **Both run through `receiptedWrite` with a real pending `receiptMark`, so every figure includes the actual receipt tail (S3.2c correction: the first S3.2b figures were calculated for the tail, not measured; the heavy-with-tail 328 / 330 statements and 655 203 / 656 452 bytes are now measured).**
 
 | Fixture | `mutateFilm` statements / bytes | `writeFilmFacts` statements / bytes | Proof statements | Planning queries (mutate / facts) |
 | --- | --- | --- | --- | --- |
-| baseline: new Film, no aliases | 13 / 4 319 | 16 / 6 702 | 2 | 14 / 23 |
-| 480 accumulated aliases of 100 characters | 253 / 359 663 | 256 / 362 373 | 2 | 14 / 23 |
-| 480 accumulated aliases of 300 characters | 268 / 531 298 | 271 / 533 689 | 2 | 14 / 23 |
-| 1 000 retired ids, 200 owner rows | 72 / 127 390 | 74 / 129 021 | 60 | 56 / 65 |
-| 1 200 owner rows on one Film (more than two keyset pages) | 14 / 4 840 | 16 / 6 456 | 2 | 16 / 25 |
-| all of it: 480 aliases of 300 characters, 1 000 retired ids, 200 owner rows | 326 / 654 316 | 328 / 655 565 | 60 | 56 / 65 |
+| baseline: new Film, no aliases | 15 / 5 206 | 18 / 7 589 | 2 | 15 / 24 |
+| 480 accumulated aliases of 100 characters | 255 / 360 550 | 258 / 363 260 | 2 | 15 / 24 |
+| 480 accumulated aliases of 300 characters | 270 / 532 185 | 273 / 534 576 | 2 | 15 / 24 |
+| 1 000 retired ids, 200 owner rows | 74 / 128 277 | 76 / 129 908 | 60 | 57 / 66 |
+| 1 200 owner rows on one Film (more than two keyset pages) | 16 / 5 727 | 18 / 7 343 | 2 | 17 / 26 |
+| all of it: 480 aliases of 300 characters, 1 000 retired ids, 200 owner rows | 328 / 655 203 | 330 / 656 452 | 60 | 57 / 66 |
 
-Largest single statement in every scenario: 100 bound parameters (the unit's term inserts), 926 bytes of SQL, 519-byte string, 1 464-byte row, against the provider limits the seam records (100 bound parameters, 100 000 bytes of SQL, 2 000 000 bytes per string or row). Local, not D1: 9 to 156 ms elapsed and 9 to 138 ms CPU per call.
+Largest single statement in every scenario: 100 bound parameters (the unit's term inserts), 926 bytes of SQL, 519-byte string, 1 464-byte row, against the provider limits the seam records (100 bound parameters, 100 000 bytes of SQL, 2 000 000 bytes per string or row). Local, not D1: 13 to 174 ms elapsed and 8 to 169 ms CPU per call.
 
 ## What the numbers say
 

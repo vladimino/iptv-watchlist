@@ -17,7 +17,7 @@ const verbOf = text => text.toUpperCase().replace(/\s+/g, ' ').replace(/^INSERT 
 
 const P = {S32: 'S3.2 fenced canonical writers (mutateFilm, writeFilmFacts, projection write, localization source writer)', S33: 'S3.3 both merge writers (mergeFilms, retireFilm)', S34: 'S3.4 legacy repository writers (canonical-repository)', S35: 'S3.5 admission writers (film-admission; ADR 0241 parallel)', S36: 'S3.6 owner apply, revoke and conflict (owner-review-d1)'};
 const pending = slice => ({disposition: 'pending', slice});
-// covered: the site's writer builds the index unit in its own fenced batch (AIR-808 S3.2b: mutateFilm and writeFilmFacts through the fenced unit planner); `test` names the test that proves the per-path fence.
+// covered: the site's writer builds the index unit in its own fenced batch (AIR-808 S3.2b: mutateFilm and writeFilmFacts; S3.2c: recordLocalizationSources and the projection write, through the fenced unit planner); `test` names the test that proves the per-path fence.
 const coveredBy = test => ({disposition: 'covered', test});
 const exempt = reason => ({disposition: 'exempt', reason});
 const SCRIPT = exempt('offline tooling: builds scratch or local databases for tests, benchmarks and local development; never a production runtime writer');
@@ -77,7 +77,7 @@ const INVENTORY = [
 ];
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [
-  ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, pending(P.S32)],
+  ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, coveredBy('tests/film-search-index-localization-writers.mjs')],
   ['src/canonical-repository.js', 'aliasTable', 'INSERT INTO', 1, pending(P.S34 + ': the Film or Person alias copy of a merge')],
   ['src/canonical-repository.js', 'table', 'INSERT INTO', 1, pending(P.S34 + ': the Film or Person localization dimension upsert')],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_CONTRACT_TABLE', 'INSERT INTO', 1, exempt('writes the offline import fence control table, a constant that is not a Film, alias, dimension or owner table')],

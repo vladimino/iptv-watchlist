@@ -20,6 +20,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm} from '../src/canonical-mutations.js';
 import {writeFilmFacts} from '../src/canonical-film-writers.js';
 import {measureStatements} from '../src/film-search-index-writer.js';
+import {receiptedWrite,requestIdOf,digestOf} from '../src/canonical-receipts.js';
 import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS} from '../src/film-owner-evidence.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-index-budget-'));
@@ -29,10 +30,14 @@ const T='2026-12-06T10:00:00.000Z';
 const ID='film:tmdb:603';
 const PROVIDER={params:100,sqlBytes:100000,stringBytes:2000000,rowBytes:2000000};
 const REFERENCE={statements:950,bytes:1000000};
+const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+// The receipt baseline a receipted write needs (watermark and seal), so the measured batch carries the REAL pending-receipt tail.
+const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
 
 const template=path.join(root,'template.sqlite');
 sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(template,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+sqlite(template,BASELINE);
 
 let counter=0;
 // A D1 stand-in whose prepared statements remember their SQL and bound parameters, so the batch can be measured as the provider sees it.
@@ -63,10 +68,16 @@ async function scenario(label,{accumulated=0,length=100,retired=0,owners=0,owner
  if(owners)sqlite(w.file,Array.from({length:owners},(_,i)=>`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','o${String(i).padStart(5,'0')}','${payload}','${ownerLinks==='survivor'?ID:links[(i*7)%links.length]}','verified',1)`).join(';\n'));
  const edges=retired,out={label,accumulated,length,retired,owners};
  for(const path of ['mutateFilm','writeFilmFacts']){
-  w.arm();
   const cpu0=process.cpuUsage(),t0=process.hrtime.bigint(),heap0=process.memoryUsage().heapUsed;
-  if(path==='mutateFilm')await mutateFilm(w.env,{id:ID,expectedRevision:revision++,at:T,film:film({aliases:[{kind:'alternative',value:name(k++,length)}]})});
-  else await writeFilmFacts(w.env,{id:ID,expectedRevision:revision++,at:T,requestId:'req-'+label,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},localization:{sources:[{source:'tmdb',value:'Матрица '+label,sourceVersion:'v-'+label,observedAt:T}]}});
+ const expectedNow=revision++;
+ const requestId=await requestIdOf({origin:'epg',operation:path==='mutateFilm'?'film_mutation':'film_metadata',source:{label,path}});
+ await receiptedWrite(w.env,{requestId,operation:path==='mutateFilm'?'film_mutation':'film_metadata',origin:'epg',target:{kind:'film',id:ID},expectedRevision:expectedNow,digest:await digestOf({label,path}),now:()=>T},{atomic:true,readback:async()=>null,run:async({requestId:rid,attempt,target})=>{
+  const mark={requestId:rid,attempt,now:T,target};
+  w.arm();
+ if(path==='mutateFilm')await mutateFilm(w.env,{id:ID,expectedRevision:expectedNow,at:T,receiptMark:mark,film:film({aliases:[{kind:'alternative',value:name(k++,length)}]})});
+  else await writeFilmFacts(w.env,{id:ID,expectedRevision:expectedNow,at:T,receiptMark:mark,requestId:'req-'+label,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},localization:{sources:[{source:'tmdb',value:'Матрица '+label,sourceVersion:'v-'+label,observedAt:T}]}});
+  return {revision:expectedNow+1};
+}});
   const elapsed=Number(process.hrtime.bigint()-t0)/1e6,cpu=process.cpuUsage(cpu0),heap=process.memoryUsage().heapUsed-heap0;
   const {batch,queries}=w.result();
   assert.ok(batch&&batch.length>0,label+' '+path+': the writer committed one batch');
