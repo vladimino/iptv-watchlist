@@ -1,0 +1,136 @@
+// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. DORMANT: nothing in the Worker imports this module, and nothing here reads or writes while the `person` scope is off.
+//
+// The WRITER PORT contract (`deps.commit`) mirrors the approved conditional receipt+state batch: the port receives the effect AND the exact guarded outcome statement and MUST execute both in ONE fenced batch (the outcome
+// applies only when its guards hold: lease, control generation, plan and refresh epochs, parent Person epoch, no pending causal signal, not retired), under an idempotent request id. It answers one of
+//   'applied'     the effect and the outcome committed together
+//   'noop'        the identical request already committed (replay or a lost acknowledgment): nothing was repeated
+//   'guarded_out' a guard failed: neither the effect nor the outcome was written
+// Any other answer is refused. The production adapter (existing mutatePerson / receipt writers) is deferred; this module never infers success from the effect it asked for.
+// deps: {readPerson(env,personId)->{keys:{tmdb_person?,wikidata?},original,effective:<the PERSISTED fact of the stored display: {recordId,origin,status,source,authority,value,language,provenance,sourceVersion,observedAt}>|null,revision}|null, commit, fetchImpl, aiRunner}
+// A decided display that does not replace the stored one is still a credible alias: keep it as a variant (never the stored display itself).
+const keptAsVariant=(decision,replaced,current)=>decision.display&&!replaced&&decision.display.value!==current?.value?[{value:decision.display.value,source:decision.display.source,kind:decision.display.kind||'alias'},...decision.variants]:decision.variants;
+import {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt as backoff,recheckAt,causeDigest} from './person-enrichment-plan.js';
+import {declaredLanguage} from './localization-resolution.js';
+import {lookup} from './person-enrichment-sources.js';
+import {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf} from './person-enrichment-ai.js';
+import * as Store from './person-enrichment-store.js';
+
+export const CODE_VERSION='pn-1';
+const COMMIT_STATUS=new Set(['applied','noop','guarded_out']);
+const checked=result=>{if(!result||!COMMIT_STATUS.has(result.status))throw Object.assign(new Error('person_commit_contract'),{code:'person_commit_contract'});return result.status;};
+
+// The PERSISTED, value-bound evidence of ONE name, in the shape the shared `candidateOfFact` reads back. External names carry their typed kind, value-bound Russian language evidence (the existing `declaredLanguage`
+// predicate) and the identity-verified response proof {key, responseDigest}; an AI name carries validated:true, model, prompt version, input digest and the accepted value. A name is a DISPLAY only when the shared
+// leaf maps exactly what we persist back to a candidate (`accepted`); otherwise it is kept as a searchable variant only.
+const RUSSIAN_LETTER=/[а-яё]/i;
+function persistedName(entry,{proof=null,ai=null}){
+ const value=clean(entry.value);
+ const provenance=ai?{validated:true,kind:'ru_translation',model:ai.model,promptVersion:ai.promptVersion,inputDigest:ai.inputDigest,acceptedValue:value,confidence:ai.confidence,quality:ai.quality}
+  :{kind:entry.kind,...(proof?{proof:{key:proof.key,responseDigest:proof.responseDigest}}:{})};
+ if(RUSSIAN_LETTER.test(value))Object.assign(provenance,{language:'ru',languageBasis:'explicit',languageValue:value});
+ const name={value,source:entry.source,kind:entry.kind,language:declaredLanguage({value,provenance}),provenance};
+ return {...name,accepted:Boolean(candidateOfFact({origin:'source',recordId:'effect',status:'provisional',...name}))};
+}
+function effectNames(decision,replaceDisplay,current,ctx){
+ const make=entry=>persistedName(entry,ctx);
+ let display=null;
+ if(replaceDisplay&&decision.display){const named=make(decision.display);if(named.accepted)display=named;}
+ const strip=({accepted,...name})=>name;
+ return {display:display?strip(display):null,variants:keptAsVariant(decision,Boolean(display),current).map(make).map(strip)};
+}
+
+export async function stepWork(env,{work,deps,generation,leaseId,now}){
+ const scope=await Store.readScope(env);
+ if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
+ const guards={generation,leaseId,planEpoch:work.planEpoch,refreshEpoch:work.refreshEpoch,parentEpoch:work.parentEpoch};
+ const record=outcome=>Store.recordOutcome(env,{work,outcome,generation,leaseId,now}).then(result=>({ran:true,outcome,...result}));
+ const person=await deps.readPerson(env,work.personId);
+ if(!person)return record({status:'not_applicable',reason:'person_gone'});
+ const key=work.source==='tmdb'?person.keys?.tmdb_person:person.keys?.wikidata;
+ // a missing key is NOT a proven absence of the human: it is non-applicable until a causal re-arm brings a key
+ if(!key)return record({status:'not_applicable',reason:'no_proven_key'});
+ const found=await lookup({source:work.source,key,fetchImpl:deps.fetchImpl});
+ if(found.status==='failed'){
+  const transport=found.reason==='transport'||/^http_(429|5)/.test(found.reason||'');
+  return record({status:'due',reason:found.reason,failureClass:transport?'transport':'repairable',failureSignature:found.reason,retryAt:backoff(now,work.failures+1)});
+ }
+ // a response that does not prove the entity that was asked for is a data problem, never an absence
+ if(found.status==='unverified')return record({status:'deferred_repair',reason:found.reason||'unverified',failureClass:'repairable',failureSignature:'unverified:'+(found.reason||'response'),retryAt:backoff(now,work.failures+1)});
+ if(found.status==='absent'){const digest=found.proof?.responseDigest||await causeDigest({source:work.source,key:String(found.proof?.key||''),status:found.reason||'absent'});return record({status:'complete',reason:'absent',recheckAt:recheckAt(now,'absent'),sourceVersion:digest,digest,codeVersion:CODE_VERSION});}
+ const sourceVersion=found.proof.responseDigest;
+ if(work.refreshEpoch>0&&work.sourceVersion===sourceVersion&&work.status==='due'&&work.reason==='unchanged')return record({status:'complete',reason:'unchanged',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'complete')});
+ const decision=decideName({original:found.original||person.original,candidates:found.candidates});
+ const replaceDisplay=Boolean(decision.display)&&mayReplace(person.effective,decision.display);
+ const names=effectNames(decision,replaceDisplay,person.effective,{proof:found.proof});
+ const effect={
+  display:names.display,
+  // every accepted original and variant is persisted with its own provenance, whether or not the display changes (an owner-protected display still receives credible aliases; Latin-only originals are kept)
+  variants:names.variants,original:decision.original,conflicts:decision.conflicts,
+  proof:found.proof,sourceVersion,
+ };
+ const hasWork=Boolean(effect.display)||effect.variants.length>0||Boolean(effect.original);
+ const outcome={status:decision.display?'complete':'complete_with_gaps',reason:names.display?'written':decision.display?'display_kept':'no_russian_name',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,decision.display&&rankOf(decision.display)>=70?'complete':'gaps'),gaps:decision.display?null:['no_russian_name']};
+ if(!hasWork)return record(outcome);
+ const unitKey=`enrich:pn:${work.personId}:name:${work.source}`;
+ const requestId=await causeDigest({unitKey,sourceVersion,refreshEpoch:work.refreshEpoch,planEpoch:work.planEpoch});
+ const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,guards:{...guards,personRevision:person.revision},effect,outcomeStatement:Store.outcomeStatement({work,outcome,generation,leaseId,now})});
+ const status=checked(result);
+ return {ran:true,outcome,recorded:status==='applied',status,...(status==='guarded_out'?{reason:'guarded_out'}:{})};
+}
+
+// The AI fallback for ONE batch. Each person carries the FACTS the planner read: {personId, cohort, effective, keys:{tmdb_person,wikidata} (typed inventory, null = proven absent), lookups:{tmdb,wikidata}, original, aliases, revision, parentEpoch, planEpoch}.
+// The AI row snapshot (revision, terminal answer) is read HERE, before the model call, and travels in every outcome's guards: a late or replayed response of an older attempt no longer matches and writes nothing.
+// Eligibility is decided per person from those facts and the exact input digest (model + prompt version + input line); a failed, stale or already answered input is never sent. Every item (accepted, null or retry) is ONE conditional
+// outcome through the same fenced port (`effect:null` for state-only), under an idempotent request id.
+export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFAULT_MODEL}){
+ const scope=await Store.readScope(env);
+ if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
+ const eligible=[];
+ for(const base of persons){
+  const row=await Store.readAiState(env,base.personId);
+  const person={...base,aiRevision:row?row.revision:null,answeredDigest:Store.answeredDigestOf(row),aiFailures:row?.failures||0};
+  const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
+  const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
+  const verdict=aiEligible({cohort:person.cohort,effectiveFact:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
+  if(verdict.eligible)eligible.push({person,item,digest});
+ }
+ if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length};
+ const batch=await runBatch({runner:deps.aiRunner,model,items:eligible.map(entry=>entry.item)});
+ const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
+ const results=[];
+ const stateOnly=async(entry,outcome)=>{
+  const person=entry.person;
+  const unitKey=`enrich:pn:${person.personId}:name:ai:${PROMPT_VERSION}`;
+  const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:person.planEpoch,aiRevision:person.aiRevision,status:outcome.status,reason:outcome.reason});
+  const result=await deps.commit(env,{personId:person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:person.planEpoch,parentEpoch:person.parentEpoch,personRevision:person.revision,aiRevision:person.aiRevision},effect:null,
+   outcomeStatement:Store.aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision})});
+  return {id:person.personId,outcome:outcome.reason,status:checked(result)};
+ };
+ const acceptedIds=new Set(batch.accepted.map(item=>item.id));
+ for(const accepted of batch.accepted){
+  const entry=byId.get(accepted.id);
+  const candidate={value:accepted.value,source:'ai',kind:'ru_translation',validated:true};
+  const decision=decideName({original:entry.person.original,candidates:[candidate]});
+  const replaceDisplay=Boolean(decision.display)&&mayReplace(entry.person.effective,candidate);
+  const names=effectNames(decision,replaceDisplay,entry.person.effective,{ai:{model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality}});
+  const outcome={status:'complete',reason:names.display?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION};
+  const unitKey=`enrich:pn:${entry.person.personId}:name:ai:${PROMPT_VERSION}`;
+  const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch,aiRevision:entry.person.aiRevision,status:'complete'});
+  const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
+   effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
+   outcomeStatement:Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision})});
+  results.push({id:accepted.id,status:checked(result)});
+ }
+ for(const rejected of batch.rejected){
+  const entry=byId.get(rejected.id);
+  if(!entry)continue;
+  if(rejected.reason==='null_name')results.push(await stateOnly(entry,{status:'complete_with_gaps',reason:'model_null',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION,gaps:['model_null']}));
+ }
+ for(const id of batch.retry){
+  const entry=byId.get(id);
+  if(!entry)continue;
+  const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||'unanswered';
+  results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,entry.person.aiFailures+1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION}));
+ }
+ return {ran:true,results,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,model,inputDigest:batch.inputDigest};
+}
