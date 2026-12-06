@@ -1,0 +1,334 @@
+// AIR-772 stage 2 compatibility (ADR 0238 decisions 1, 3.1-3.3, 7): the probe-aware, dual-writing chain code against the REAL migration chain, offline only (sqlite D1 stand-in).
+// Three schema states for every consumer: old (version 63: columns and trigger absent, behaviour unchanged), new (version 64) and invalid (partial or unreadable: fail closed, typed).
+// Covers: baseline seeding at claim, rebase, handoff and restart; the atomic dual write of a proof restart; the veto at identity_restarts=5 in the SQL and JS predicates, stopRecovery, the operator and the
+// switch gate; the schema trigger refusing an old writer, a decrease and a sixth restart; a lost acknowledgement; a malformed or unreadable probe; and unchanged old behaviour.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Fence from '../src/canonical-producer-fence.js';
+import * as Chain from '../src/canonical-producer-chain.js';
+import {stopRecovery} from '../src/canonical-producer-events.js';
+import {operatorReads,PRODUCER_OPEN_CHAINS_SQL,producerOpenChainsSql} from '../src/watchlist-membership.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-ledger-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}});
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
+const sqliteRaw=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
+const OPEN=VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
+function template(label,files){
+ const file=path.join(root,label+'.sqlite');
+ sqlite(file,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(file,OPEN);
+ return file;
+}
+const LEDGER_FILE='0064_producer_progress_identity_ledger.sql';
+assert.ok(names.includes(LEDGER_FILE),'the migration file is part of the chain');
+const NEW=template('new',names);
+const OLD=template('old',names.filter(name=>name<LEDGER_FILE));
+assert.equal(Number(rows(OLD,'SELECT version FROM schema_contract WHERE id=1')[0].version),63);
+assert.ok(Number(rows(NEW,'SELECT version FROM schema_contract WHERE id=1')[0].version)>=64);
+
+let copies=0;
+const AT='2026-12-06T10:00:00.000Z';
+const P='run-p',G=10;
+function world(base,{mutate=null,onQuery=null,onBatch=null}={}){
+ const file=path.join(root,'w-'+(copies++)+'.sqlite');fs.copyFileSync(base,file);
+ sqlite(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+P+"',generation="+G+" WHERE id=1");
+ if(mutate)sqlite(file,mutate);
+ const queries=[];
+ const env={DB:d1Standin(file,{onQuery:async text=>{queries.push(text);if(onQuery)await onQuery(text);},onBatch:async s=>{if(onBatch)await onBatch(s);}})};
+ return {file,env,queries};
+}
+const chainRow=file=>rows(file,"SELECT * FROM canonical_producer_chain WHERE programme_run_id='"+P+"'")[0];
+const NONCE='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const IDENTITY='producer_identity_unresolved';
+const at=(i=0)=>new Date(Date.parse(AT)+i*60000).toISOString();
+async function launchAndClaim(w,ledger){
+ const launched=await Chain.launchChain(w.env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+ assert.equal(launched.state,'launched');
+ const row=launched.chain;
+ const claimed=await Chain.claimChain(w.env,{programmeRunId:P,epoch:1,instanceId:launched.instanceId,nonce:NONCE,generation:G,revision:row.revision,at:AT,nowMs:Date.parse(AT),ledger:ledger??Fence.ledgerStateOf(row)});
+ assert.equal(claimed.state,'owned');
+ return claimed.chain;
+}
+const fenceOf=(chain,nonce=chain.claim_nonce??NONCE)=>({kind:'chain',programmeRunId:P,epoch:chain.owner_epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,ledger:Fence.ledgerStateOf(chain)});
+const run=(file,epoch,passNo,a,b,c)=>{
+ const key="epg:"+P+":"+G;
+ sqlite(file,"INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,created_at,updated_at) VALUES ('epg','"+key+"','"+P+":"+G+"',1,1,'"+'0'.repeat(64)+"',10,'passing',2,'"+AT+"','"+AT+"')");
+ for(let pass=2;pass<=passNo;pass++)sqlite(file,"UPDATE canonical_producer_run SET pass_no="+pass+",fingerprint='"+String(pass).repeat(64)+"',revision=revision+1 WHERE run_key='"+key+"'");
+ sqlite(file,"UPDATE canonical_producer_run SET n_applied="+a+",n_noop="+b+",n_kept="+c+",revision=revision+1 WHERE run_key='"+key+"'");
+};
+
+// ---- the probe: three states, folded into the chain read (no extra statement) -----------------------------------------------
+{
+ assert.equal(Fence.ledgerStateOf({}),'old','a synthetic row without a probe is old');
+ assert.equal(Fence.ledgerStateOf({ledger_schema:'new'}),'new');
+ assert.equal(Fence.ledgerStateOf({ledger_schema:'old'}),'old');
+ assert.equal(Fence.ledgerStateOf({ledger_schema:null}),'invalid','a null probe is not old');
+ assert.equal(Fence.ledgerStateOf({ledger_schema:'maybe'}),'invalid','an unknown probe value is invalid');
+ assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'new'}),false,'new without the count is refused');
+ assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'new',identity_restarts:4}),true);
+ assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'new',identity_restarts:5}),false,'the sixth proof restart is vetoed');
+ assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'new',identity_restarts:'4'}),false,'a malformed count is refused');
+ assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'invalid',identity_restarts:0}),false);
+ assert.equal(Fence.proofGatedOpenSql('old'),Fence.PROOF_GATED_OPEN_SQL);
+ assert.match(Fence.proofGatedOpenSql('new'),/identity_restarts<5/);
+ assert.equal(Fence.proofGatedOpenSql('invalid'),'(0)');
+ for(const [label,base,expected] of [['new',NEW,'new'],['old',OLD,'old']]){
+  const w=world(base);
+  const chain=await launchAndClaim(w);
+  assert.equal(chain.ledger_schema,expected,label+' schema is proven by the chain read');
+ }
+ // one chain read carries the probe: the statement count of a claim equals the old shape (no extra statement)
+ const probeOnly=world(NEW);await launchAndClaim(probeOnly);
+ assert.ok(probeOnly.queries.every(text=>!/identity_restarts FROM/.test(text)||/WHERE programme_run_id/.test(text)),'the count is only ever read by key');
+}
+
+// ---- invalid: a partial schema (each piece alone) and an unreadable probe --------------------------------------------------
+for(const [label,mutate] of [
+ ['trigger missing','DROP TRIGGER canonical_producer_chain_identity_ledger;'],
+ ['a baseline column missing','ALTER TABLE canonical_producer_chain DROP COLUMN progress_mark;'],
+ ['the ledger column missing','DROP TRIGGER canonical_producer_chain_identity_ledger;ALTER TABLE canonical_producer_chain DROP COLUMN identity_restarts;'],
+ ['a trigger of the wrong shape',"DROP TRIGGER canonical_producer_chain_identity_ledger;CREATE TRIGGER canonical_producer_chain_identity_ledger BEFORE UPDATE ON canonical_producer_chain BEGIN SELECT 1; END;"],
+]){
+ const w=world(NEW,{mutate});
+ const launched=await Chain.launchChain(w.env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+ assert.equal(launched.chain.ledger_schema,'invalid',label+' is invalid, never old and never new');
+ assert.equal(Fence.proofGatedRecoverable({...launched.chain,owner_state:'stopped',stopped_by:IDENTITY,recovery_class:'fail_closed',recovery_attempts:0,owner_epoch:1,input_generation:G},G),false,label+': no proof restart');
+}
+{
+ // the stop and the recovery of an invalid chain: typed progress_schema_invalid, no write
+ const w=world(NEW,{mutate:'ALTER TABLE canonical_producer_chain DROP COLUMN progress_mark;'});
+ const chain=await launchAndClaim(w);
+ assert.equal(chain.ledger_schema,'invalid');
+ const stopped=await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'});
+ assert.equal(stopped.state,'stopped');
+ const before=JSON.stringify(chainRow(w.file));
+ const out=await Chain.recoverIdentityChain(w.env,{chain:stopped.chain,generation:G,at:at(2),nowMs:Date.parse(at(2))});
+ assert.deepEqual([out.state,out.code],['held','progress_schema_invalid']);
+ assert.equal(JSON.stringify(chainRow(w.file)),before,'an invalid schema writes nothing');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:0,at:at(1),epoch:1,caps:{attempts:5,epochCap:64},ledger:'invalid'}),'owner','the stop of an invalid schema is not promised a recovery');
+ const operator=Chain.producerChainOperator({held:()=>true});
+ const status=await operator(w.env,{mode:'status'});
+ assert.ok(status.body,'the operator answers');
+}
+{
+ // an unreadable schema probe: the consumers read it as invalid
+ assert.equal(await Fence.readLedgerState(async()=>{throw new Error('D1_ERROR');}),'invalid');
+ assert.equal(await Fence.readLedgerState(async()=>null),'invalid');
+ assert.equal(await Fence.readLedgerState(async()=>({ledger_schema:'garbage'})),'invalid');
+ assert.equal(await Fence.readLedgerState(async()=>({ledger_schema:'new'})),'new');
+ const reads=operatorReads({held:()=>true});
+ const w=world(NEW,{onQuery:text=>{if(/canonical_producer_chain_identity_ledger/.test(text))throw new Error('D1_ERROR: unreadable');}});
+ const gate=await reads.producerState(w.env);
+ assert.equal(gate.ok,true);
+ assert.equal(Number(gate.nonTerminal),0,'an unreadable probe uses the closed (0) proof-gated predicate, never the old text');
+}
+
+// ---- old: behaviour unchanged ----------------------------------------------------------------------------------------------
+{
+ const w=world(OLD);
+ const chain=await launchAndClaim(w);
+ assert.equal(chain.ledger_schema,'old');
+ assert.ok(!('progress_generation' in chain),'the old schema has no baseline column');
+ const stopped=await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'});
+ assert.equal(stopped.chain.recovery_attempts,0);
+ const out=await Chain.recoverIdentityChain(w.env,{chain:stopped.chain,generation:G,at:at(2),nowMs:Date.parse(at(2))});
+ assert.equal(out.state,'pending','the old schema restarts through the old SQL');
+ const row=chainRow(w.file);
+ assert.equal(row.recovery_attempts,1);
+ assert.ok(!('identity_restarts' in row));
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:4,at:at(1),epoch:1,caps:{attempts:5,epochCap:64}}),'eligible','the old stopRecovery is unchanged');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:5,at:at(1),epoch:1,caps:{attempts:5,epochCap:64}}),'owner');
+ assert.equal(PRODUCER_OPEN_CHAINS_SQL,producerOpenChainsSql('old'));
+}
+
+// ---- new: baseline seeding at claim, handoff, restart and rebase -----------------------------------------------------------
+{
+ const w=world(NEW);
+ const claimed=await launchAndClaim(w);
+ let row=chainRow(w.file);
+ assert.deepEqual([row.progress_generation,row.progress_pass,row.progress_mark],[G,null,null],'claim seeds (generation, NULL, NULL)');
+ assert.equal(row.identity_restarts,0);
+ // a run row for (P, g): pass 3, U = 4+2+1 = 7
+ run(w.file,1,3,4,2,1);
+ const handed=await Chain.handoffChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),nowMs:Date.parse(at(1))});
+ assert.equal(handed.state,'handed_off');
+ row=chainRow(w.file);
+ assert.deepEqual([row.progress_generation,row.progress_pass,row.progress_mark],[G,3,7],'handoff seeds (generation, run pass_no, U) from the run row in the same UPDATE');
+ assert.equal(row.identity_restarts,0,'a handoff never touches the ledger');
+ // a takeover (an ordinary restart) seeds the same way; the lease is forced to expire first
+ const expired=chainRow(w.file);
+ const later=new Date(Date.parse(expired.lease_expires_at)+60000).toISOString();
+ sqlite(w.file,"UPDATE canonical_producer_run SET n_applied=9,revision=revision+1 WHERE run_key='epg:"+P+":"+G+"'");
+ const taken=await Chain.takeoverChain(w.env,{chain:await Chain.readChain(w.env,P),generation:G,at:later,nowMs:Date.parse(later)});
+ assert.equal(taken.state,'pending');
+ row=chainRow(w.file);
+ assert.deepEqual([row.progress_generation,row.progress_pass,row.progress_mark],[G,3,12],'a takeover re-seeds with the current U');
+ assert.equal(row.identity_restarts,0);
+}
+{
+ // a restart before any run row: pass and mark are NULL, never zero
+ const w=world(NEW);
+ const claimed=await launchAndClaim(w);
+ const handed=await Chain.handoffChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),nowMs:Date.parse(at(1))});
+ assert.equal(handed.state,'handed_off');
+ const row=chainRow(w.file);
+ assert.deepEqual([row.progress_generation,row.progress_pass,row.progress_mark],[G,null,null],'no run row means NULL, never fabricated zeros');
+}
+{
+ // rebase seeds (new generation, NULL, NULL)
+ const w=world(NEW);
+ const claimed=await launchAndClaim(w);
+ sqlite(w.file,"UPDATE published_epg_authority SET generation=11 WHERE id=1");
+ const rebased=await Chain.rebaseChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,generation:11,at:at(1)});
+ assert.equal(rebased.state,'rebased');
+ const row=chainRow(w.file);
+ assert.deepEqual([row.progress_generation,row.progress_pass,row.progress_mark],[11,null,null]);
+}
+
+// ---- new: the atomic dual write, the veto and no sixth proof restart --------------------------------------------------------
+async function stopIdentity(w,chain,i){
+ const stopped=await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:at(i),stoppedBy:IDENTITY,recoveryClass:'fail_closed'});
+ assert.equal(stopped.state,'stopped');
+ return Chain.withIdentityCount(w.env,stopped.chain);
+}
+async function claimNext(w,restarted,i){
+ const claimed=await Chain.claimChain(w.env,{programmeRunId:P,epoch:restarted.epoch,instanceId:restarted.instanceId,nonce:NONCE+i,generation:G,revision:restarted.chain.revision,at:at(i),nowMs:Date.parse(at(i)),ledger:Fence.ledgerStateOf(restarted.chain)});
+ assert.equal(claimed.state,'owned');
+ return claimed.chain;
+}
+{
+ const w=world(NEW);
+ let chain=await launchAndClaim(w);
+ const seen=[];
+ for(let k=1;k<=5;k++){
+  const stopped=await stopIdentity(w,chain,k*10);
+  assert.equal(stopped.identity_restarts,k-1,'the count before restart '+k);
+  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:stopped.recovery_attempts,at:at(k*10),epoch:stopped.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:stopped.identity_restarts}),'eligible');
+  const out=await Chain.recoverIdentityChain(w.env,{chain:stopped,generation:G,at:at(k*10+1),nowMs:Date.parse(at(k*10+1))});
+  assert.equal(out.state,'pending','restart '+k+' is admitted');
+  const row=chainRow(w.file);
+  assert.equal(row.recovery_attempts,k,'the old counter still moves');
+  assert.equal(row.identity_restarts,k,'the dual write moves the ledger in the same UPDATE');
+  seen.push(row.revision);
+  chain=await claimNext(w,out,k*10+2);
+ }
+ // the sixth: stopped again with 5 restarts
+ const sixth=await stopIdentity(w,chain,100);
+ assert.equal(sixth.identity_restarts,5);
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:sixth.recovery_attempts,at:at(100),epoch:sixth.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:5}),'owner','the stop at 5 is not eligible');
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:0,at:at(100),epoch:1,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:null}),'owner','a missing count is not eligible');
+ const out=await Chain.recoverIdentityChain(w.env,{chain:sixth,generation:G,at:at(101),nowMs:Date.parse(at(101))});
+ assert.equal(out.state,'held','no sixth proof restart through the code');
+ assert.equal(chainRow(w.file).identity_restarts,5);
+ // the SQL predicates and the operator and the switch gate agree: the chain is no longer open
+ const count=(sql)=>Number(rows(w.file,sql)[0].n);
+ assert.equal(count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.producerOpenChainPredicate('new')),0,'the SQL predicate vetoes at 5');
+ assert.equal(count(producerOpenChainsSql('new')),0,'the switch gate vetoes at 5');
+ assert.equal(Number((await operatorReads({held:()=>true}).producerState(w.env)).nonTerminal),0,'the switch gate reads the schema state itself');
+ // the ledger is the stronger bound once the old counter can be reset (stage 3): with recovery_attempts back at 2 the old text counts the chain, the veto does not
+ sqlite(w.file,"UPDATE canonical_producer_chain SET recovery_attempts=2,revision=revision+1,updated_at='"+at(102)+"' WHERE programme_run_id='"+P+"'");
+ assert.equal(count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.PRODUCER_OPEN_CHAIN_PREDICATE),1,'the old predicate text would count it (why the veto exists)');
+ assert.equal(count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.producerOpenChainPredicate('new')),0);
+ assert.equal(Number((await operatorReads({held:()=>true}).producerState(w.env)).nonTerminal),0);
+ const reset=await Chain.withIdentityCount(w.env,await Chain.readChain(w.env,P));
+ assert.equal(Fence.proofGatedRecoverable(reset,G),false,'the JS predicate vetoes at 5 although recovery_attempts is 2');
+ const heldOut=await Chain.recoverIdentityChain(w.env,{chain:reset,generation:G,at:at(103),nowMs:Date.parse(at(103))});
+ assert.equal(heldOut.state,'held');
+ assert.equal(chainRow(w.file).owner_state,'stopped');
+ const operator=Chain.producerChainOperator({held:()=>true});
+ const status=await operator(w.env,{mode:'status'});
+ assert.deepEqual(status.body.chains?.items??[],[],'the operator no longer lists the vetoed chain as open');
+ // the monitor input: the same JS predicate
+ assert.equal(Fence.proofGatedRecoverable(sixth,G),false);
+ assert.equal(Fence.proofGatedRecoverable({...sixth,identity_restarts:4,recovery_attempts:4},G),true);
+}
+
+// ---- the schema trigger: old writer, decrease, sixth restart, non-identity increase ------------------------------------------
+{
+ const w=world(NEW);
+ let chain=await launchAndClaim(w);
+ const stopped=await stopIdentity(w,chain,1);
+ const instance=Fence.producerInstanceId(P,stopped.owner_epoch+1);
+ const restartSql=(set)=>"UPDATE canonical_producer_chain SET owner_epoch=owner_epoch+1,owner_instance='"+instance+"',owner_state='pending',claim_nonce=NULL,stopped_by=NULL,recovery_class=NULL,recovery_attempts=recovery_attempts+1,reopen_count=reopen_count+1,"+set+"revision=revision+1,updated_at='"+at(2)+"' WHERE programme_run_id='"+P+"'";
+ const before=JSON.stringify(chainRow(w.file));
+ // an old (pre stage 2) writer: the same restart without the ledger advance is refused by the schema
+ const oldWriter=sqliteRaw(w.file,restartSql(''));
+ assert.notEqual(oldWriter.status,0);
+ assert.match(String(oldWriter.stderr),/producer_identity_ledger_refused/);
+ assert.equal(JSON.stringify(chainRow(w.file)),before,'the refused old-writer restart leaves the row unchanged');
+ // a jump of two is refused
+ assert.match(String(sqliteRaw(w.file,restartSql('identity_restarts=identity_restarts+2,')).stderr),/producer_identity_ledger_refused/);
+ // an increase that is not an identity restart is refused
+ assert.match(String(sqliteRaw(w.file,"UPDATE canonical_producer_chain SET identity_restarts=identity_restarts+1,revision=revision+1,updated_at='"+at(2)+"' WHERE programme_run_id='"+P+"'").stderr),/producer_identity_ledger_refused/);
+ // the correct dual write is accepted, and a decrease is refused afterwards
+ assert.equal(sqliteRaw(w.file,restartSql('identity_restarts=identity_restarts+1,')).status,0);
+ assert.match(String(sqliteRaw(w.file,"UPDATE canonical_producer_chain SET identity_restarts=0,revision=revision+1,updated_at='"+at(3)+"' WHERE programme_run_id='"+P+"'").stderr),/producer_identity_ledger_refused/,'a decrease is refused');
+ // at 5 the schema itself refuses the sixth restart
+ sqlite(w.file,"DROP TRIGGER canonical_producer_chain_identity_ledger;UPDATE canonical_producer_chain SET identity_restarts=5,owner_state='stopped',stopped_by='"+IDENTITY+"',recovery_class='fail_closed',revision=revision+1,updated_at='"+at(4)+"' WHERE programme_run_id='"+P+"'");
+ sqlite(w.file,fs.readFileSync('migrations/'+LEDGER_FILE,'utf8').split('-- 3. The ledger trigger')[1].split('CREATE TRIGGER IF NOT EXISTS schema_contract_no_downgrade')[0].replace(/^[^\n]*\n/,''));
+ const row=chainRow(w.file);
+ const sixthInstance=Fence.producerInstanceId(P,row.owner_epoch+1);
+ const sixth="UPDATE canonical_producer_chain SET owner_epoch=owner_epoch+1,owner_instance='"+sixthInstance+"',owner_state='pending',claim_nonce=NULL,stopped_by=NULL,recovery_class=NULL,identity_restarts=identity_restarts+1,revision=revision+1,updated_at='"+at(5)+"' WHERE programme_run_id='"+P+"'";
+ assert.match(String(sqliteRaw(w.file,sixth).stderr),/producer_identity_ledger_refused/,'the schema refuses a sixth proof restart');
+}
+
+// ---- atomicity: a failure inside the batch leaves neither counter moved; a lost acknowledgement is not a second restart --------
+{
+ const w=world(NEW);
+ let chain=await launchAndClaim(w);
+ const stopped=await stopIdentity(w,chain,1);
+ // a concurrent writer moves the revision between the read and the write: the batch fails whole, both counters unchanged
+ const stale={...stopped,revision:stopped.revision-1};
+ await assert.rejects(()=>Chain.recoverIdentityChain(w.env,{chain:stale,generation:G,at:at(2),nowMs:Date.parse(at(2))}));
+ let row=chainRow(w.file);
+ assert.deepEqual([row.recovery_attempts,row.identity_restarts,row.owner_state],[0,0,'stopped'],'neither counter moved when the batch failed');
+}
+{
+ // the commit lands, the acknowledgement is lost: the reconcile of the next tick finds a pending chain and does not restart again
+ const w=world(NEW);
+ let chain=await launchAndClaim(w);
+ const stopped=await stopIdentity(w,chain,1);
+ const db=w.env.DB;
+ let lost=true;
+ const original=db.batch.bind(db);
+ const lossy={...w.env,DB:new Proxy(db,{get(target,prop){
+  if(prop==='batch')return async statements=>{const result=await original(statements);if(lost&&statements.length>2){lost=false;throw new Error('network connection lost');}return result;};
+  const value=target[prop];return typeof value==='function'?value.bind(target):value;
+ }})};
+ let threw=false;
+ try{await Chain.recoverIdentityChain(lossy,{chain:stopped,generation:G,at:at(2),nowMs:Date.parse(at(2))});}catch{threw=true;}
+ assert.equal(threw,true,'the lost acknowledgement surfaces as a failure');
+ const row=chainRow(w.file);
+ assert.deepEqual([row.owner_state,row.recovery_attempts,row.identity_restarts],['pending',1,1],'the restart committed exactly once, both counters together');
+ const again=await Chain.recoverIdentityChain(w.env,{chain:await Chain.readChain(w.env,P),generation:G,at:at(3),nowMs:Date.parse(at(3))});
+ assert.equal(again.state,'skip','a pending chain is not restarted a second time');
+ assert.deepEqual([chainRow(w.file).recovery_attempts,chainRow(w.file).identity_restarts],[1,1]);
+}
+
+// ---- the backfill and the trigger are compatible with the 0023 chain and version: a chain with attempts keeps its history --------
+{
+ const w=world(OLD);
+ let chain=await launchAndClaim(w);
+ const stopped=await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'});
+ const out=await Chain.recoverIdentityChain(w.env,{chain:stopped.chain,generation:G,at:at(2),nowMs:Date.parse(at(2))});
+ assert.equal(out.state,'pending');
+ const revision=chainRow(w.file).revision;
+ sqlite(w.file,fs.readFileSync('migrations/'+LEDGER_FILE,'utf8'));
+ const row=chainRow(w.file);
+ assert.equal(row.identity_restarts,row.recovery_attempts,'the conservative backfill: identity_restarts = recovery_attempts');
+ assert.equal(row.revision,revision+1,'the backfill raises the revision by exactly one (the 0023 trigger)');
+ assert.equal(row.owner_epoch,out.epoch,'the epoch is untouched');
+ assert.equal(row.ledger_schema,undefined);
+ const after=await Chain.readChain(w.env,P);
+ assert.equal(after.ledger_schema,'new','the probe reads new after the migration');
+}
+
+console.log('canonical-producer-ledger: the probe is three-state and rides on the chain read; seeding, the atomic dual write, the veto at 5, the schema trigger, old behaviour, invalid and unreadable states, lost acknowledgements and the backfill hold');

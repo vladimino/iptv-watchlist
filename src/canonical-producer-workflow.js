@@ -7,11 +7,11 @@ import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,
- snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,recoveryClassOf,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
+ snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,
- readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
+ readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,withIdentityCount,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
@@ -355,7 +355,8 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!row.programmeRunId)return {ready:false};
  const label=snapshotLabel(row.programmeRunId,Number(row.generation));
  const columns={target:Number(row.has_target)===1,outcome:Number(row.has_outcome)===1};
- const [chain,covered]=await Promise.all([readChain(env,row.programmeRunId),epgRunForGeneration(env,{sourceGeneration:label,coverage:true,columns})]);
+ const [chain0,covered]=await Promise.all([readChain(env,row.programmeRunId),epgRunForGeneration(env,{sourceGeneration:label,coverage:true,columns})]);
+ const chain=await withIdentityCount(env,chain0);
  const run=covered?.run??null;
  // AIR-692: ONE conditional indexed read, only when the Monitor remembers an earlier observed generation it never saw proven current. It answers whether that
  // exact generation durably passed (never inferred from the publication); a failure is `{error:true}` and clears nothing.
@@ -387,7 +388,7 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
   if(!published?.ready||!published.programmeRunId)return {ran:false,reason:'epg_not_open'};
   const P=published.programmeRunId,g=Number(published.generation),at=iso(now);
   const counts={launched:0,takeover:0,relaunch:0,reopen:0,recover:0,supersede:0,skipped:0};
-  const chain=await readChain(env,P).catch(()=>null);
+  const chain=await readChain(env,P).then(row=>withIdentityCount(env,row)).catch(()=>null);
   const passed=await epgRunForGeneration(env,{sourceGeneration:snapshotLabel(P,g)}).catch(()=>null);
   const rows=await listNonterminalChains(env).catch(()=>[]);
   try{outcomes=await readOutcomeSchema(env);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
@@ -646,7 +647,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  if(!chain||chain.owner_epoch!==epoch)return {state:'not_owner'};
  let published=await readPublished(ienv);
  if(!published?.ready||published.programmeRunId!==P)return {state:'producer_generation_superseded'};
- const claimed=await doStep('claim',async()=>claimChain(ienv,{programmeRunId:P,epoch,instanceId:producerInstanceId(P,epoch),nonce,generation:Number(published.generation),revision:chain.revision,at:new Date().toISOString(),nowMs:Date.now()}));
+ const claimed=await doStep('claim',async()=>claimChain(ienv,{programmeRunId:P,epoch,instanceId:producerInstanceId(P,epoch),nonce,generation:Number(published.generation),revision:chain.revision,at:new Date().toISOString(),nowMs:Date.now(),ledger:ledgerStateOf(chain)}));
  if(claimed.state!=='owned')return {state:'not_owner'};
  chain=claimed.chain;
  // ADR 0208 (AIR-594): ONE schema probe per invocation, metered like every other read, before any work. `active` makes every terminal batch of this instance append its
@@ -656,7 +657,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
  let outcomes;
  try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';diagnoseFailure(error,{phase:'schema',reason:outcomes,recorder:cause});}
- let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active'};
+ let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active',ledger:ledgerStateOf(chain)};
  if(outcomes==='producer_outcome_schema_unreadable')return {state:'error',code:outcomes};
  if(outcomes!=='active'&&outcomes!=='absent'){
   return stopWithReadback({...ienv,producerFence:fence},'producer_outcome_schema_invalid');

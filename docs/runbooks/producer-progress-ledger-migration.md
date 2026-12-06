@@ -1,0 +1,78 @@
+# Producer progress baseline and identity ledger: migration 0064 preflight and apply plan
+
+Status: **not applied**. This runbook is the exact plan for applying `migrations/0064_producer_progress_identity_ledger.sql` ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), decisions 1, 3.1 and 7; AIR-772 stage 2 compatibility). Applying it to production D1 is a separate owner-gated operation (L3: an owner-approved plan with holdpoints). Nothing in the Worker applies it, a deploy never applies it, and this document grants no production permission.
+
+The migration number is the next free one on `main` at implementation. Open pull requests also reserve `0064`; the file is renumbered at merge if another migration lands first, and its predecessor check then names the new predecessor. Read the [migration registry](../../migrations/README.md) for the live number before using this runbook.
+
+## What changes
+
+| Piece | Contract |
+| --- | --- |
+| Columns on `canonical_producer_chain` | `progress_generation`, `progress_pass`, `progress_mark` (nullable, `CHECK >= 0`): the plan-scoped baseline of ADR 0238 3.1. `identity_restarts` (`NOT NULL DEFAULT 0`, `CHECK >= 0`): the admitted proof-gated restarts (decision 7). |
+| Backfill | `identity_restarts = recovery_attempts` for rows with attempts; `revision` raised by exactly one so the 0023 `canonical_producer_chain_revision` trigger passes. An upper bound of the old shared counter, never more permissive. Rows without attempts are not touched. |
+| Trigger | `canonical_producer_chain_identity_ledger` (BEFORE UPDATE) aborts with `producer_identity_ledger_refused` a decrease of `identity_restarts`, an identity restart (OLD stopped `producer_identity_unresolved`, NEW pending with `stopped_by` NULL) that is not `OLD < 5` and `NEW = OLD + 1`, and an increase that is not such a restart. The literal 5 is the cap of ADR 0226 (`CHAIN_RECOVERY_ATTEMPT_CAP`); changing it needs a new migration. |
+| Not in this file | No table, no index, no flag, no stage-3 semantics, no change to the old counters, the hourly cadence, the epoch cap or any recovery decision. |
+
+## Required order (ADR 0238 decision 1)
+
+1. **Stage-2 code deployed first.** It is probe-aware and dual-writing. Before the migration it behaves exactly as before (the probe answers `old`).
+2. **This migration second**, after the preflight below and under an owner GO.
+3. **Stage-3 activation last** (fast tick, baseline decisions), a separate card after stage-2 evidence and an applied, probed migration.
+
+Why this order: the trigger refuses an identity restart that does not advance `identity_restarts`. Code older than stage 2 cannot do that, so applying the migration under pre-stage-2 code would block every proof restart with `producer_identity_ledger_refused`. With stage-2 code deployed the proof-gated restart keeps working before and after the file.
+
+## Schema states the code distinguishes
+
+Every SQL and JavaScript consumer reads one of three states from a scalar probe folded into the existing chain read (no extra D1 call on the hot path):
+
+- `old`: none of the four columns and no ledger trigger. Behaviour is exactly today's.
+- `new`: all four columns and the trigger by name, table and body. The ledger veto (`identity_restarts < 5`) applies on top of the old checks, the baseline is seeded, and a proof restart writes both counters in one UPDATE.
+- `invalid`: anything else (a partial schema, a trigger of another shape, an unknown or null probe, an unreadable probe). It fails closed: no proof-gated restart, typed `progress_schema_invalid` where the restart is attempted, the stop is not promised a recovery, and the operator, the switch gate and the Monitor count no proof-gated chain as open.
+
+The count `identity_restarts` is read only under `new` and only for the proof-gated stop, by a keyed follow-up read, because SQLite cannot select a column that does not exist.
+
+## Preflight (read-only, before an apply)
+
+Run each against the live D1 through the authorized read path and record the answers in the evidence note. Do not infer them from this repository.
+
+1. `SELECT version FROM schema_contract WHERE id = 1` is exactly the predecessor version (63 at implementation) and the table has one row.
+2. `canonical_producer_chain` text contains none of `progress_generation`, `progress_pass`, `progress_mark`, `identity_restarts`; the seven 0023 triggers, `schema_contract_no_downgrade` and the `canonical_producer_run` table exist; `canonical_producer_chain_identity_ledger` does not.
+3. `SELECT COUNT(*), SUM(recovery_attempts > 0) FROM canonical_producer_chain` and the Film/Person marker (`mode = 'd1'`, `cutover = 'open'`): the guard refuses attempts while the marker is not open.
+4. The deployed Worker is the stage-2 code (its read-only status shows the probe-aware build). If it is older, stop.
+5. No chain is mid-restart: no `pending` or `active` chain that is being claimed during the window; record the open chains and their `recovery_attempts` so the readback can compare.
+6. A fresh D1 export or Time Travel bookmark exists (rollback of data, not of code).
+
+## Apply
+
+One owner-approved operation, one file, in order, with the guard as its first statement. The guard aborts the whole file before any object changes if the predecessor, the shape or the marker is wrong. Never edit a statement to get past a guard. Stop on the first failure and read the schema before doing anything else.
+
+## Readback (after the apply)
+
+1. `version` is 64 and `schema_contract_no_downgrade` is present.
+2. `pragma_table_info('canonical_producer_chain')` shows the four columns with the expected nullability and default.
+3. For every pre-existing chain, `identity_restarts = recovery_attempts` and `revision` is the old revision plus one (rows with attempts only); epochs, owner states and leases are unchanged.
+4. The ledger trigger exists with `tbl_name = 'canonical_producer_chain'` and its body names `identity_restarts` and `producer_identity_ledger_refused`.
+5. The Worker's own probe reads `new`: the read-only Producer status or Monitor fact reports the chain with a `new` ledger state. A chain that reads `invalid` after the apply is a stop, not a rollback trigger on its own: the code fails closed and no restart is admitted.
+
+## Rollback compatibility
+
+- Code rollback to stage-2 code (this release) is safe before and after the apply: it understands all three states.
+- Code rollback to a build older than stage 2 is **not** safe after the apply: its proof restart omits the ledger and the trigger refuses it. A deploy never reverts D1. If that rollback is unavoidable, the proof-gated restart is held until stage-2 code returns; transient and receipt recovery are untouched because the trigger only reacts to the proof-gated stop.
+- The migration has no down step. The added columns are inert for stage-2 code; dropping the trigger or the columns is a new, separately gated migration, never an improvised statement.
+
+## Bounded budget
+
+The probe is a scalar subquery in the existing chain read: no additional D1 statement on the hot path. The only added reads are the keyed `identity_restarts` read for the proof-gated stop (reconcile, stop, Monitor, operator status), the schema probe of the operator count and the switch gate (one small read each), and the baseline seed, which is sub-selects inside an UPDATE that already exists. Nothing changes the subrequest, statement or lease budgets of the chain; `tests/canonical-producer-chain.mjs` keeps asserting the three-statement Monitor read, with the ledger probe allowed only inside the chain read.
+
+## Decision 9 telemetry plan (separate, explicit, not a measurement)
+
+ADR 0238 decision 9 asks for observation before stage 3. This section is a **plan**, not a result: no figure below was measured by this change.
+
+- Observe, from natural runs only, per proof-gated restart: the baseline written at the claim, handoff, restart and rebase (`progress_generation`, `progress_pass`, `progress_mark`), the useful-progress value `U` at the next transition, and `identity_restarts` against `recovery_attempts`.
+- Questions the observation answers: whether `U` is monotone across epochs of one `(P, g)`, how often the sub-selects write NULL (no run row yet), how often a baseline is re-seeded by a rebase, and whether any chain reaches `identity_restarts = 5`.
+- Sources: authorized read-only D1 reads of the chain and run rows and the existing structured logs. No scheduled task, no producer run and no write is created to produce an observation; the §2.6 measurement acceptance of AIR-772 stays open until natural observations exist.
+- Output: a dated evidence note under `docs/evidence/`, with exact snapshots, row counts and limitations. Stage 3 reads that note; this runbook does not.
+
+## Offline proof
+
+`tests/migration-0064-producer-ledger.mjs` (guard refusals, additive apply, backfill under the 0023 triggers, CHECKs, no downgrade, no second apply, terminal chain) and `tests/canonical-producer-ledger.mjs` (three-state probe, seeding values, atomic dual write, veto at 5 in the SQL and JavaScript predicates, `stopRecovery`, operator and switch gate, old-writer refusal by the schema trigger, a decrease, a sixth restart, lost acknowledgement and unchanged `old` behaviour).

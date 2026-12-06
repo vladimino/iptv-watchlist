@@ -13,11 +13,52 @@ export const CHAIN_RECOVERY_WINDOW_MS=24*3600000;
 export const CHAIN_PROGRESS_RELAUNCH_CAP=8;
 // AIR-698 (ADR 0226): the ONE definition of the proof-gated restart bound, shared by the reconcile, the operator and switch-gate predicates and the Monitor facts.
 export const PROOF_GATED_CODE='producer_identity_unresolved';
-export const PROOF_GATED_OPEN_SQL="(owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP+")";
+// AIR-772 stage 2 compatibility (ADR 0238 decisions 1 and 7): the proof-restart LEDGER. `identity_restarts` (schema 64) counts the admitted proof-gated restarts; its bound is the SAME literal as the attempt cap (5) and the
+// schema trigger enforces it for every writer. Three schema states, consistent in every SQL and JS consumer: `old` (the four columns and the trigger absent: today's rules, unchanged), `new` (all four columns AND the trigger:
+// the ledger is a safety veto on top of the old checks) and `invalid` (anything partial or malformed: FAIL CLOSED, no proof-gated restart, typed `progress_schema_invalid`).
+export const IDENTITY_RESTART_CAP=5;
+export const LEDGER_TRIGGER='canonical_producer_chain_identity_ledger';
+export const LEDGER_STATES=Object.freeze(['old','new','invalid']);
+// One scalar subquery of an EXISTING chain read (no extra D1 call): the state is derived from the stored table text and the trigger, the way `unitResultColumnProbe` does. A missing table gives NULL, read as `invalid`.
+export const LEDGER_PROBE_SQL="(SELECT CASE WHEN c.n=4 AND c.t=1 THEN 'new' WHEN c.n=0 AND c.t=0 THEN 'old' ELSE 'invalid' END FROM (SELECT "
+ +"((instr(m.sql,'progress_generation')>0)+(instr(m.sql,'progress_pass')>0)+(instr(m.sql,'progress_mark')>0)+(instr(m.sql,'identity_restarts')>0)) AS n,"
+ +"(SELECT COUNT(*) FROM sqlite_master g WHERE g.type='trigger' AND g.name='"+LEDGER_TRIGGER+"' AND g.tbl_name='canonical_producer_chain' AND instr(g.sql,'identity_restarts')>0 AND instr(g.sql,'producer_identity_ledger_refused')>0) AS t "
+ +"FROM sqlite_master m WHERE m.type='table' AND m.name='canonical_producer_chain') c)";
+// The state of a stored chain row (snake_case). A row that carries no probe at all (a synthetic row of an older caller) is `old`; a probe value outside the three is `invalid`.
+export function ledgerStateOf(chain){
+ const value=chain?.ledger_schema;
+ if(value===undefined||value===null&&chain!==null&&typeof chain==='object'&&!('ledger_schema' in chain))return 'old';
+ return LEDGER_STATES.includes(value)?value:'invalid';
+}
+// The ledger veto of one chain row: `old` adds nothing, `invalid` refuses, `new` also requires `identity_restarts < 5` (a missing or malformed value is refused).
+export function ledgerAllowsProofRestart(chain){
+ const state=ledgerStateOf(chain);
+ if(state==='old')return true;
+ if(state==='invalid')return false;
+ const n=chain.identity_restarts;
+ return Number.isInteger(n)&&n>=0&&n<IDENTITY_RESTART_CAP;
+}
+// The proof-gated open predicate for ONE schema state: `old` is today's text, `new` adds the veto, `invalid` is closed (no proof-gated restart is possible, so such a chain cannot write).
+export function proofGatedOpenSql(state='old'){
+ const base="owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP;
+ if(state==='new')return "("+base+" AND identity_restarts<"+IDENTITY_RESTART_CAP+")";
+ if(state==='invalid')return "(0)";
+ return "("+base+")";
+}
+export const PROOF_GATED_OPEN_SQL=proofGatedOpenSql('old');
+// One bounded probe read for the consumers that count or list chains (operator, switch gate, Monitor): `readRow(sql)` resolves the first row or null. An unreadable or malformed probe is `invalid` (closed).
+export async function readLedgerState(readRow){
+ try{
+  const row=await readRow('SELECT '+LEDGER_PROBE_SQL+' AS ledger_schema');
+  if(!row||typeof row!=='object')return 'invalid';
+  return ledgerStateOf(row);
+ }catch{return 'invalid';}
+}
 // `chain` is a stored row (snake_case); `generation` is the published input generation when the caller knows it (omit it only for the generation-independent open predicate).
 export function proofGatedRecoverable(chain,generation){
  if(chain?.owner_state!=='stopped'||chain.stopped_by!==PROOF_GATED_CODE||chain.recovery_class!=='fail_closed')return false;
  if(!(Number(chain.recovery_attempts)<CHAIN_RECOVERY_ATTEMPT_CAP)||!(Number(chain.owner_epoch)<CHAIN_EPOCH_CAP))return false;
+ if(!ledgerAllowsProofRestart(chain))return false;
  return generation===undefined||Number(chain.input_generation)===Number(generation);
 }
 export const CHAIN_SUBREQUEST_LIMIT=10000;

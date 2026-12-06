@@ -734,6 +734,18 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 
 **Compatibility.** Readers use explicit column lists (`COLUMNS` of `src/canonical-receipts.js` and `src/receipt-operation-key.js`), so a new column is invisible until a reader names it. Every existing writer, with the unchanged applied UPDATE and the plain BUMP, keeps working with the gate `off`. The 0039 contract checks read `sqlite_master`; this migration's guard extends them (the receipt table must carry `operation_key` and no `measure_state`). The offline proof is `tests/film-enrichment-d1-measurement.mjs`; its evidence is the [dated report](../../evidence/catalog-enrichment/film-enrichment-d1-measurement-2026-12-05.md).
 
+## Producer progress baseline and identity ledger (schema v64, [ADR 0238](../../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), Accepted; not applied)
+
+`migrations/0064_producer_progress_identity_ledger.sql` (AIR-772 stage 2 compatibility) follows a complete version 63 and refuses anything else before it changes an object. A deploy never applies it; applying is a separate owner GO ([runbook](../../runbooks/producer-progress-ledger-migration.md)), after the stage-2 code is deployed.
+
+| Object | Contract |
+| --- | --- |
+| `canonical_producer_chain.progress_generation`, `progress_pass`, `progress_mark` | Nullable, `CHECK >= 0`. The plan-scoped baseline of ADR 0238 3.1 (input generation, run `pass_no`, useful progress `U = n_applied + n_noop + n_kept` of run `epg:<P>:<g>`). Stage 2 only seeds it (claim, rebase: generation and NULLs; restart, handoff: generation and the run values through sub-selects); nothing decides on it yet. |
+| `canonical_producer_chain.identity_restarts` | `NOT NULL DEFAULT 0`, `CHECK >= 0`. Admitted proof-gated restarts (decision 7). Backfilled as `recovery_attempts`. |
+| `canonical_producer_chain_identity_ledger` | BEFORE UPDATE trigger: aborts `producer_identity_ledger_refused` on a decrease, on an identity restart that is not `OLD < 5` and `NEW = OLD + 1`, and on an increase that is not an identity restart. |
+
+**Compatibility.** The Worker reads three states through a probe folded into the chain read: `old` (columns and trigger absent: unchanged behaviour), `new` (ledger veto, baseline seeding, atomic dual write), `invalid` (partial or unreadable: fail closed, typed `progress_schema_invalid`). Pre-stage-2 code cannot perform a proof restart once the trigger exists; the deployment order is therefore code first, migration second.
+
 ## Repair outcome (on hold, formerly schema v60, not applied)
 
 **On hold (AIR-770).** Not in the active chain; the file is in [`migrations/on-hold/`](../../../migrations/on-hold/README.md) and reserves no number. A higher `schema_contract.version` proves none of these objects exists. The description below is the frozen design as numbered before the hold.

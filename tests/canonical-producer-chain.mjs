@@ -826,7 +826,7 @@ for(const [label,setup,expected] of [
  assert.equal(seen.length,3,'authority row (with its generation), chain by primary key, run by index: three statements, got '+seen.length);
  assert.ok(seen.every(text=>/^\s*SELECT/i.test(text)),'every statement is a read');
  assert.ok(!seen.some(text=>/schema_contract/i.test(text)),'no schema_contract read');
- assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>/published_epg_authority/.test(text)&&/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text)),'sqlite_master is only the column probe inside the authority statement');
+ assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>(/published_epg_authority/.test(text)&&/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text))||(/canonical_producer_chain_identity_ledger/.test(text)&&/FROM canonical_producer_chain WHERE/.test(text))),'sqlite_master is only the authority column probe and the ledger probe folded into the chain read (no extra statement)');
  assert.ok(!seen.some(text=>/u\.resolved_target|repair_outcome_id IS/.test(text)),'the stock run statement does not name Stage M columns');
  assert.equal(idle.liveCoverage,0,'an empty catalogue is an affirmative zero');
  assert.equal(idle.repair.open,0);
