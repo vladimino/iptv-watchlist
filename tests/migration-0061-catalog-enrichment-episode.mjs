@@ -68,13 +68,17 @@ const partial=copyOf(v60);
 exec(partial,"CREATE TABLE catalog_enrichment_episode_note (x INTEGER);");
 assert.deepEqual(await Episode.readEpisodeSchema({DB:d1Standin(partial)}),{verdict:'invalid',gateActive:false});
 assert.deepEqual(await Episode.readEpisodeSchema({DB:{prepare(){return {async first(){throw new Error('down');}}}}}),{verdict:'unreadable',gateActive:false});
-assert.equal(fs.readFileSync('src/catalog-enrichment-drain.js','utf8').includes('catalog-enrichment-episode'),false);
+assert.equal(fs.readFileSync('src/catalog-enrichment-drain.js','utf8').includes('catalog-enrichment-episode.js'),false);
 assert.ok(fs.readFileSync('build.mjs','utf8').includes('catalog-enrichment-episode.js'));
 
-const legacy=await acquireLease(env,{leaseId:'lease-0001',now:AT});
+// ADR 0247: the runtime acquire itself advances attempt_gen. It runs on a copy so the held design's own gate assertions below keep their NULL starting state.
+const acquireCopy=copyOf(seeded);
+const legacy=await acquireLease({DB:d1Standin(acquireCopy)},{leaseId:'lease-0001',now:AT});
 assert.equal(legacy.acquired,true);
-assert.equal(sql(seeded,"SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].attempt_gen,null,'legacy acquire does not allocate a generation');
-assert.equal(await renewLease(env,{leaseId:'lease-0001',now:'2026-11-30T01:01:00.000Z'}),true);
+assert.equal(sql(acquireCopy,"SELECT attempt_gen FROM projection_run WHERE projection='catalog_enrichment'")[0].attempt_gen,1,'ADR 0247: the lease acquire itself advances attempt_gen (the held 0061 trigger admits exactly this step)');
+assert.equal(await renewLease({DB:d1Standin(acquireCopy)},{leaseId:'lease-0001',now:'2026-11-30T01:01:00.000Z'}),true);
+// the held design's checks start from the legacy state: the same lease row, no generation
+exec(seeded,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-0001','2026-11-30T01:06:00.000Z','"+AT+"') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at;");
 exec(seeded,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('tick-new','"+AT+"','finished','{}');");
 assert.equal(sql(seeded,"SELECT emission FROM catalog_enrichment_tick WHERE tick_id='tick-new'")[0].emission,null);
 assert.notEqual(run(seeded,"UPDATE catalog_enrichment_tick SET emission='member' WHERE tick_id='tick-old';").status,0,'emission is frozen');

@@ -519,6 +519,9 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
+ "receipt-effect-measurement-0063-production.mjs": {
+  "suite": "core"
+ },
  "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
@@ -598,6 +601,12 @@ export const FILES={
  "catalog-enrichment-d1-delivery.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-episode-lib.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-episode-d1.mjs": {
+  "suite": "core"
+ },
  "migration-0066-tick-pending-due.mjs": {
   "suite": "core"
  },
@@ -608,6 +617,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
+ "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {
