@@ -1,6 +1,9 @@
--- Schema v68: the inert Events history import manifest (ADR 0240 decision 8, H1; follow-up 5; AIR-793).
--- INERT. A deploy does not apply this file. Applying it is a separate owner GO (the schema apply of AIR-794). It writes no Event, no manifest row and no disposition: the only row it
--- writes is the schema_contract version. Nothing reads or writes the new tables in the Worker: `src/event-history-import.js` is an offline import tool, no route, producer, Workflow or
+-- STAGED, UNNUMBERED, INERT (AIR-793): the Events history import manifest (ADR 0240 decision 8, H1; follow-up 5).
+-- This file is NOT part of the active chain: every reader of `migrations/NNNN_*.sql` (the migration-window operator, `migrationHead()`, the fixtures that build the full chain, every apply path) reads only the top-level
+-- directory and never `staged/`. It reserves NO number and writes no `schema_contract` version. Under the global D1 schema delivery gate (docs/process/agent-workflow.md) a new numbered migration cannot enter the chain
+-- while earlier ones are unapplied, so it takes the next free number, an exact predecessor guard and the version raise only when the owner schedules the schema apply (AIR-794).
+-- INERT. A deploy does not apply this file. Applying it is a separate owner GO (the schema apply of AIR-794). It writes no Event, no manifest row, no disposition and no schema_contract
+-- row. Nothing reads or writes the new tables in the Worker: `src/event-history-import.js` is an offline import tool, no route, producer, Workflow or
 -- reader calls it, and the legacy R2 / event_publication / merged-reader paths behave the same whether or not this file is applied.
 -- Four tables, all STRICT, owned by the import tool (ADR 0240 decision 8: "a D1 table owned by the import tool; kept or retired at the freeze by an owner decision"):
 --   event_import_pass         one row per listing PASS: a complete forward listing of the whole `events/items/` prefix. A truncated or failed listing is `abandoned`, never `complete`,
@@ -16,14 +19,13 @@
 --                             source. Append-only. The tool never writes one by itself and has no default.
 -- It reuses the write-only assertion sink `event_assert` of 0059 (codes `moved`, `witness`, `incomplete`): no second sink. It does not touch event_record, event_ref, event_source,
 -- event_legacy_key (the import writes archive rows through the guards of 0059 unchanged), event_authority or any 0057 object.
--- It follows a complete version 67 and refuses anything else before it creates an object, and a partial presence of any new object fails closed. The version becomes 68 and never goes
--- down. If another change takes 68 first, this file is renumbered at merge (the on-hold files reserve no number).
+-- It refuses a database without the Event tables, the authority marker and the publication index before it creates an object, and a partial presence of any new object fails closed. When numbered, the predecessor
+-- guard (an exact `schema_contract.version`) is added in front and the version is raised after the last statement.
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 67)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('film', 'event_record', 'event_ref', 'event_source', 'event_legacy_key', 'event_assert', 'event_authority', 'event_authority_assert', 'event_publication', 'film_prediction_pointer')) = 10
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN (
@@ -184,7 +186,3 @@ BEGIN
  SELECT RAISE(ABORT, 'event_import_disposition_no_delete');
 END;
 
-UPDATE schema_contract
-SET version = 68,
-    note = 'Schema v68: the inert Events history import manifest event_import_pass, event_import_manifest, event_import_exception and event_import_disposition (ADR 0240 decision 8, H1). Empty, no backfill, no Event row. Follows a complete version 67.'
-WHERE id = 1 AND version = 67;

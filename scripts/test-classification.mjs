@@ -516,7 +516,7 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
- "migration-0068-event-history-import.mjs": {
+ "event-history-import-schema.mjs": {
   "suite": "core"
  },
  "event-history-import.mjs": {
