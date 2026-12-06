@@ -596,6 +596,21 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
   assert.equal(openChain.body.reason,'producer_chain_open');
   const brokenProducer=await operatorOf({producerState:async()=>{throw new Error('down');}})(made.env,{mode:'switch',confirmGo:true,...pins});
   assert.equal(brokenProducer.body.reason,'producer_unreadable');
+  // AIR-772 stage 2: the REAL handler and the REAL producer read, every other pin valid (baseline proved, drained, held, epoch, generation): an invalid progress schema refuses the switch and never reaches the activation
+  {
+   let activations=0;
+   const spy={...Watchlist,activateMembershipSync:async(...args)=>{activations++;return Watchlist.activateMembershipSync(...args);}};
+   const ledgerTrigger=rows(made.file,"SELECT name FROM sqlite_master WHERE type='trigger' AND name='canonical_producer_chain_identity_ledger'");
+   assert.equal(ledgerTrigger.length,1,'the world carries the ledger trigger (a proven new schema)');
+   sqlite(made.file,'DROP TRIGGER canonical_producer_chain_identity_ledger;');
+   const writesBefore=members(made.file).join(',');
+   const invalidLedger=await operatorOf({repository:spy})(made.env,{mode:'switch',confirmGo:true,...pins});
+   assert.deepEqual([invalidLedger.status,invalidLedger.body.reason,invalidLedger.body.writes],[409,'producer_unreadable',0],'an invalid progress schema is an unreadable producer, never a proven zero');
+   assert.equal(activations,0,'activateMembershipSync was never invoked');
+   assert.equal(members(made.file).join(','),writesBefore);
+   assert.equal((await marker(made)).mode,'producer','the marker did not move');
+   sqlite(made.file,(await import('../src/canonical-producer-fence.js')).LEDGER_TRIGGER_SQL+';');
+  }
   const wrongGen=await operator(made.env,{mode:'switch',confirmGo:true,expectedVersion:1,expectedMarkerGeneration:3});
   assert.equal(wrongGen.body.reason,'marker_generation_moved');
   assert.equal((await marker(made)).mode,'producer','no refused switch changed the marker');

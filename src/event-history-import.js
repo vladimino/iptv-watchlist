@@ -1,5 +1,5 @@
 // AIR-793 / ADR 0240 decision 8 (H1 and H2), follow-up 5. The manifest-driven history import of `events/items/` into the archive rows of migration 0059, over the manifest
-// schema of migration 0067. INERT AND OFFLINE: nothing in the Worker imports this module, no route, Task, flag or cron reaches it, and it runs only where an operator hands it a
+// schema of migration 0068. INERT AND OFFLINE: nothing in the Worker imports this module, no route, Task, flag or cron reaches it, and it runs only where an operator hands it a
 // `source` (a read-only R2 adapter or a test double) and a D1 binding. Importing is invisible to every reader until the Events authority switch (archive rows are hidden while the
 // marker is `r2`, src/event-authority.js `archiveVisible`), so a pass and a re-pass change nothing a user can see.
 //
@@ -29,7 +29,7 @@ import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,F
 export const TOOL_VERSION='events-history-import/1';
 export const MAPPING_VERSION=1;
 export const KEY_PREFIX='events/items/';
-export const IMPORT_SCHEMA=67;
+export const IMPORT_SCHEMA=68;
 export const IMPORT_TABLES=Object.freeze(['event_import_pass','event_import_manifest','event_import_exception','event_import_disposition']);
 const KEY_PATTERN=/^events\/items\/(\d{13})-(.+)\.json$/;
 const ID_PATTERN=/^[A-Za-z0-9_.:-]{1,160}$/;

@@ -9,7 +9,7 @@
 //   stopped     a recorded stop of owner epoch e                                                               id ...-e<e>-stopped
 //   superseded  an in-flight chain (pending, active, released) the hourly reconcile superseded               id ...-e<e>-superseded
 //   held        an eligible stop whose automatic recovery the reconcile held at a fenced current revision      id ...-e<e>-held
-import {PROOF_GATED_CODE} from './canonical-producer-fence.js';
+import {PROOF_GATED_CODE,IDENTITY_RESTART_CAP} from './canonical-producer-fence.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -50,7 +50,7 @@ export function producerEventKey(event){if(Number(event?.pub)===2&&event?.id)ret
 
 // Eligibility for an automatic restart AT THE STOP (ADR 0208 decision 3): the class `recoverChain` restarts, within its attempt cap and its streak window as they
 // stand at the stop. It is a property of the stop, never a promise: when the reconcile later holds it, a separate `held` outcome says so.
-export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStartedAt=null,at,epoch=null,caps={}}={}){
+export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStartedAt=null,at,epoch=null,caps={},ledger='old',identityRestarts=null}={}){
  if(typeof recoveryClass!=='string'||!recoveryClass)return null;
  const gated=recoveryClass==='fail_closed'&&stoppedBy===PROOF_GATED_CODE;
  if(!gated&&!PRODUCER_AUTOMATIC_RECOVERY.includes(recoveryClass))return 'owner';
@@ -58,6 +58,9 @@ export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStar
  if(Number.isInteger(caps.epochCap)&&Number.isInteger(epoch)&&epoch+1>caps.epochCap)return 'owner';
  if(recoveryClass==='authority')return 'eligible';
  // The proof-gated stop is bounded by the epoch and attempt caps only: its restart needs fresh evidence, so the elapsed-time streak window does not apply.
+ // ADR 0238 decision 7 (stage 2): under the proven new schema the identity ledger vetoes too (a missing or malformed count is not eligible); an invalid schema never is.
+ if(gated&&ledger==='invalid')return 'owner';
+ if(gated&&ledger==='new'&&!(Number.isInteger(identityRestarts)&&identityRestarts>=0&&identityRestarts<IDENTITY_RESTART_CAP))return 'owner';
  if(gated)return Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts?'owner':'eligible';
  if(Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts)return 'owner';
  const streak=isTime(streakStartedAt)?streakStartedAt:at;
