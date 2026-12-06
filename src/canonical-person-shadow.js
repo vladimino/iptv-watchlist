@@ -114,73 +114,103 @@ export function incomingRowsOf(id,person){
 }
 const nativeRecordIdsOf=([scheme,value])=>scheme==='tmdb_person'?['person:tmdb_actor/'+value,'person:tmdb_director/'+value]:scheme==='letterboxd_person'?['person:actor/'+value,'person:director/'+value]:[];
 const chunked=(list,size)=>{const out=[];for(let index=0;index<list.length;index+=size)out.push(list.slice(index,index+size));return out;};
-// The neighborhood of a set of incoming records: one bounded set of indexed reads, shared by all of them. {holders:[]} when no existing record holds any of their keys; {bounded:true} when it does not fit.
-async function readNeighborhood(db,keys){
- const empty={holders:[],records:[],rows:[],revisions:new Map(),keyRows:0,keys,nativeIds:[],nativeCount:0};
- if(!keys.length)return empty;
- const found=new Map(); // record id -> holder
- const keyRows=[];
- for(const part of chunked(keys,KEY_LOOKUP_CHUNK)){
-  for(const row of await many(db,'SELECT record_id,person_id FROM person_record_external_id WHERE (scheme,value) IN (VALUES '+part.map(()=>'(?,?)').join(',')+')',part.flat()))keyRows.push(row);
- }
- for(const row of keyRows)found.set(row.record_id,row.person_id);
- const nativeIds=sortedUnique(keys.flatMap(nativeRecordIdsOf));
- let nativeCount=0;
- for(const part of chunked(nativeIds,90)){
-  for(const row of await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+marks(part)+')',part)){nativeCount+=1;found.set(row.record_id,row.person_id);}
- }
- // an evidence row belongs to a record that may itself not be a member row yet: only member records count
- const holders=sortedUnique([...found.values()].filter(Boolean));
- if(!holders.length)return {...empty,keyRows:keyRows.length,nativeIds,nativeCount};
- if(holders.length>NEIGHBOR_HOLDERS_MAX)return {bounded:true};
- const records=await many(db,'SELECT record_id,person_id FROM person_record WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_RECORDS_MAX+1),holders);
- if(records.length>NEIGHBOR_RECORDS_MAX)return {bounded:true};
- const rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_ROWS_MAX+1),holders);
- if(rows.length>NEIGHBOR_ROWS_MAX)return {bounded:true};
+// The neighborhood of a set of incoming records: the CLOSURE of their evidence under the resolver's competing-edge contract. Start from the keys the incoming records carry; every existing record holding any known key (trusted or not, claimed or not; native
+// records by id) puts its holder in; ALL records and evidence rows of those holders are read; every key those rows carry is a known key in turn (it can compete with a third holder) and is looked up the same way, until no new key or holder appears. A closure that does not
+// fit the bounds is NOT judged ({bounded:true}). The read is one consistent snapshot by proof: the holder revisions are read before AND after the evidence and must be equal (a shadow write to a holder bumps it), and the key-lookup row counts and native-record count are
+// returned for the batch fence, so a competing write to a holder, to a key outside the read holders or to a native record fails the batch.
+const NEIGHBOR_KEYS_MAX=200,NEIGHBOR_ROUNDS_MAX=6,NEIGHBOR_SNAPSHOT_TRIES=3;
+const keyId=([scheme,value])=>scheme+'\u0000'+value;
+async function readHolderRevisions(db,holders){
  const revisions=new Map(holders.map(id=>[id,0]));
- for(const row of await many(db,"SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN ("+marks(holders)+')',holders))revisions.set(row.id,Number(row.revision));
- return {holders,records,rows,revisions,keyRows:keyRows.length,keys,nativeIds,nativeCount};
+ if(holders.length)for(const row of await many(db,"SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN ("+marks(holders)+')',holders))revisions.set(row.id,Number(row.revision));
+ return revisions;
 }
-// The decision of the shared resolver for ONE incoming record over the neighborhood; the holder it joins, or null.
-function resolverHolder(id,incoming,nb){
- if(!nb.holders.length)return null;
+async function readNeighborhoodOnce(db,start){
+ const known=new Map(start.map(key=>[keyId(key),key]));
+ const looked=new Set();
+ const keyChunks=[]; // {keys,count}: the exact lookups, asserted again in the batch
+ const found=new Map(); // record id -> holder
+ let holders=[],records=[],rows=[],nativeIds=[],nativeCount=0,pre=new Map();
+ for(let round=0;round<=NEIGHBOR_ROUNDS_MAX;round+=1){
+  const todo=[...known.entries()].filter(([id])=>!looked.has(id)).map(([,key])=>key).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0);
+  if(!todo.length)break;
+  if(round===NEIGHBOR_ROUNDS_MAX||known.size>NEIGHBOR_KEYS_MAX)return {bounded:true};
+  for(const part of chunked(todo,KEY_LOOKUP_CHUNK)){
+   const got=await many(db,'SELECT record_id,person_id FROM person_record_external_id WHERE (scheme,value) IN (VALUES '+part.map(()=>'(?,?)').join(',')+')',part.flat());
+   for(const row of got)found.set(row.record_id,row.person_id);
+   keyChunks.push({keys:part,count:got.length});
+   for(const key of part)looked.add(keyId(key));
+  }
+  const newNative=sortedUnique([...known.values()].flatMap(nativeRecordIdsOf)).filter(id=>!nativeIds.includes(id));
+  for(const part of chunked(newNative,90)){
+   for(const row of await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+marks(part)+')',part)){nativeCount+=1;found.set(row.record_id,row.person_id);}
+  }
+  nativeIds=sortedUnique([...nativeIds,...newNative]);
+  holders=sortedUnique([...found.values()].filter(Boolean));
+  if(holders.length>NEIGHBOR_HOLDERS_MAX)return {bounded:true};
+  if(!holders.length)continue;
+  pre=await readHolderRevisions(db,holders);
+  records=await many(db,'SELECT record_id,person_id FROM person_record WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_RECORDS_MAX+1),holders);
+  if(records.length>NEIGHBOR_RECORDS_MAX)return {bounded:true};
+  rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_ROWS_MAX+1),holders);
+  if(rows.length>NEIGHBOR_ROWS_MAX)return {bounded:true};
+  for(const row of rows){const key=[row.scheme,row.value];if(!known.has(keyId(key)))known.set(keyId(key),key);}
+ }
+ // consistent snapshot: the holders' revisions read just before the evidence of the last round must still hold after it
+ const post=await readHolderRevisions(db,holders);
+ if(!holders.every(id=>pre.get(id)===post.get(id)))return {stale:true};
+ return {holders,records,rows,revisions:post,keyChunks,keys:[...known.values()],nativeIds,nativeCount};
+}
+async function readNeighborhood(db,start){
+ if(!start.length)return {holders:[],records:[],rows:[],revisions:new Map(),keyChunks:[],keys:[],nativeIds:[],nativeCount:0};
+ for(let attempt=0;attempt<NEIGHBOR_SNAPSHOT_TRIES;attempt+=1){
+  const nb=await readNeighborhoodOnce(db,start);
+  if(!nb.stale)return nb;
+ }
+ return {bounded:true};
+}
+// The JOINT decision of the shared resolver for a set of incoming records over one neighborhood: one `canonicalPersons` run over all existing and all incoming records and all their evidence rows (no record is judged alone against the original state).
+// A record is admitted to a holder only when its human holds records of exactly ONE holder, contains every record of that holder, and the resolver leaves no competing edge: incompatible candidates stay singleton humans and join nothing.
+function resolveJoint(items,nb){
+ const out=new Map();
+ if(!nb.holders.length)return out;
  const holderOf=new Map(nb.records.map(row=>[row.record_id,row.person_id]));
+ const incomingIds=new Set(items.map(item=>item.id));
  const model=canonicalPersons({
-  persons:[...nb.records.map(row=>stubRecord(row.record_id)),stubRecord(id)],
-  externalIds:[...nb.rows.map(row=>({recordId:row.record_id,scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1,obtained:row.obtained})),...incoming],
+  persons:[...nb.records.map(row=>stubRecord(row.record_id)),...items.filter(item=>!holderOf.has(item.id)).map(item=>stubRecord(item.id))],
+  externalIds:[...nb.rows.map(row=>({recordId:row.record_id,scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1,obtained:row.obtained})),...items.flatMap(item=>item.rows)],
   credits:[],films:[],decisions:[]
  });
- const human=model.humans.find(item=>item.id===model.humanOf[id]);
- if(!human)return null;
- const members=human.memberIds.filter(member=>member!==id);
- const heldBy=new Set(members.map(member=>holderOf.get(member)));
- if(!members.length||heldBy.size!==1||heldBy.has(undefined))return null;
- const holder=[...heldBy][0];
- // the holder is wholly one human with the incoming record: a resolver that leaves any record of the holder outside it does not support the union
- if(nb.records.some(row=>row.person_id===holder&&!human.memberIds.includes(row.record_id)))return null;
- return holder;
+ for(const item of items){
+  const human=model.humans.find(entry=>entry.id===model.humanOf[item.id]);
+  if(!human)continue;
+  const members=human.memberIds.filter(member=>!incomingIds.has(member));
+  const heldBy=new Set(members.map(member=>holderOf.get(member)));
+  if(!members.length||heldBy.size!==1||heldBy.has(undefined))continue;
+  const holder=[...heldBy][0];
+  if(nb.records.some(row=>row.person_id===holder&&!human.memberIds.includes(row.record_id)))continue;
+  out.set(item.id,holder);
+ }
+ return out;
 }
 // Decisions for a set of records that have no membership and no native sibling holder: Map id -> {holder,fence} for those admitted. One shared neighborhood read.
 export async function admitByResolver(db,items){
  const pending=items.filter(item=>item.rows.length);
  if(!pending.length)return new Map();
  const keys=new Map();
- for(const item of pending)for(const row of item.rows)keys.set(row.scheme+'\u0000'+row.value,[row.scheme,row.value]);
- const nb=await readNeighborhood(db,[...keys.values()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0));
+ for(const item of pending)for(const row of item.rows)keys.set(keyId([row.scheme,row.value]),[row.scheme,row.value]);
+ const nb=await readNeighborhood(db,[...keys.values()]);
  const out=new Map();
  if(nb.bounded)return out;
- for(const item of pending){
-  const holder=resolverHolder(item.id,item.rows,nb);
-  if(holder)out.set(item.id,{holder,fence:nb});
- }
+ for(const [id,holder] of resolveJoint(pending,nb))out.set(id,{holder,fence:nb});
  return out;
 }
 // The facts the decision stood on, asserted in the batch: the revision of every holder read (any shadow write to a holder bumps it) and the count of evidence rows and native records of the keys read.
 export function admissionFenceStatements(sql,nb){
  const out=[];
  if(nb.holders.length)out.push(assertion(sql,"(SELECT COUNT(*) FROM (VALUES "+nb.holders.map(()=>'(?,?)').join(',')+") v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=v.column1),0)=v.column2)=?",[...nb.holders.flatMap(id=>[id,nb.revisions.get(id)]),nb.holders.length]));
- // the rows of ALL the keys read, asserted as one total
- out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record_external_id e WHERE EXISTS (SELECT 1 FROM (VALUES '+nb.keys.map(()=>'(?,?)').join(',')+') k WHERE k.column1=e.scheme AND k.column2=e.value))=?',[...nb.keys.flat(),nb.keyRows]));
+ // every lookup the closure made, asserted again with the row count it returned
+ for(const chunk of nb.keyChunks)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record_external_id e WHERE EXISTS (SELECT 1 FROM (VALUES '+chunk.keys.map(()=>'(?,?)').join(',')+') k WHERE k.column1=e.scheme AND k.column2=e.value))=?',[...chunk.keys.flat(),chunk.count]));
  if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN ('+marks(nb.nativeIds)+'))=?',[...nb.nativeIds,nb.nativeCount]));
  return out;
 }

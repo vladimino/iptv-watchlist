@@ -201,6 +201,41 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(holderOf(file10, LA) ?? null, null, 'nothing of the failed write is stored');
   await writePerson(file10, LA, {externalIds: [nativeKey(LA), Q42]});
   assert.equal(holderOf(file10, LA), LA, 'the replan sees two holders of the key: the record stays its own');
+  // (i) review round 2, closure: A holds Q42 + IMDb nm0000142, a SEPARATE holder B also holds that IMDb key; the incoming L carries only Q42. The IMDb key reached through A competes with B, so the shared resolver over the whole closure keeps L its own record.
+  const seedKey = (f, record, scheme, value) => exec(f, `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('${record}','${record}','${scheme}','${value}',1,0,'tmdb','bridge','${AT}','{}');`);
+  const B = 'person:actor/someone-else';
+  const file11 = world();
+  await writePerson(file11, TA, {externalIds: [nativeKey(TA), Q42]});
+  await writePerson(file11, B, {externalIds: [nativeKey(B)]});
+  seedKey(file11, TA, 'imdb_nm', 'nm0000142'); seedKey(file11, B, 'imdb_nm', 'nm0000142');
+  await writePerson(file11, LA, {externalIds: [nativeKey(LA), Q42]});
+  assert.equal(holderOf(file11, LA), LA, 'transitive competing evidence (A/B share an IMDb key) is part of the neighborhood: no union');
+  // a competing key written outside the read holders while planning fails the batch (the fence covers every lookup of the closure)
+  const file12 = world();
+  await writePerson(file12, TA, {externalIds: [nativeKey(TA), Q42]});
+  seedKey(file12, TA, 'imdb_nm', 'nm0000142');
+  await writePerson(file12, B, {externalIds: [nativeKey(B)]});
+  const late2 = {done: false};
+  const racing2 = envOf(file12, {onBatch: async () => { if (!late2.done) { late2.done = true; seedKey(file12, B, 'imdb_nm', 'nm0000142'); } }});
+  assert.equal(await code(writePerson(file12, LA, {externalIds: [nativeKey(LA), Q42]}, racing2)), 'film_person_precondition', 'a key discovered through the closure is fenced');
+  // (j) joint admission: A holds Q42; two incoming records both carry Q42 but different IMDb keys. Judged alone each would join A; jointly they are incompatible candidates and join nothing.
+  const file13 = world();
+  await writePerson(file13, TA, {externalIds: [nativeKey(TA), Q42]});
+  const C = 'person:actor/first', D = 'person:actor/second';
+  legacyPerson(file13, C, [['wikidata', 'Q42'], ['imdb', 'nm0000999']]);
+  legacyPerson(file13, D, [['wikidata', 'Q42'], ['imdb', 'nm0000888']]);
+  await mutateFilm(envOf(file13), {id: 'film:tmdb:31', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:31', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: C, role: 'actor'}, {personId: D, role: 'actor'}]}});
+  assert.equal(holderOf(file13, C), C, 'jointly incompatible: the first stays its own');
+  assert.equal(holderOf(file13, D), D, 'jointly incompatible: the second stays its own');
+  // a valid independent union: two incoming records with the same compatible key both join the holder
+  const D2 = 'person:director/first';
+  const file14 = world();
+  await writePerson(file14, TA, {externalIds: [nativeKey(TA), Q42]});
+  legacyPerson(file14, C, [['wikidata', 'Q42']]);
+  legacyPerson(file14, D2, [['wikidata', 'Q42']]);
+  await mutateFilm(envOf(file14), {id: 'film:tmdb:31', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:31', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: C, role: 'actor'}, {personId: D2, role: 'actor'}]}});
+  assert.equal(holderOf(file14, C), TA, 'compatible record joins');
+  assert.equal(holderOf(file14, D2), TA, 'compatible record joins');
   // (f) before migration 0058 the veto is exactly the legacy one: the sibling collides.
   const legacy = legacyWorld();
   await writePerson(legacy, TA, {externalIds: [IMDB]});
