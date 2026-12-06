@@ -13,11 +13,72 @@ export const CHAIN_RECOVERY_WINDOW_MS=24*3600000;
 export const CHAIN_PROGRESS_RELAUNCH_CAP=8;
 // AIR-698 (ADR 0226): the ONE definition of the proof-gated restart bound, shared by the reconcile, the operator and switch-gate predicates and the Monitor facts.
 export const PROOF_GATED_CODE='producer_identity_unresolved';
-export const PROOF_GATED_OPEN_SQL="(owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP+")";
+// AIR-772 stage 2 compatibility (ADR 0238 decisions 1 and 7): the proof-restart LEDGER. `identity_restarts` (schema 67) counts the admitted proof-gated restarts; its bound is the SAME literal as the attempt cap (5) and the
+// schema trigger enforces it for every writer. Three schema states, consistent in every SQL and JS consumer: `old` (the four columns and the trigger absent: today's rules, unchanged), `new` (all four columns AND the trigger:
+// the ledger is a safety veto on top of the old checks) and `invalid` (anything partial or malformed: FAIL CLOSED, no proof-gated restart, typed `progress_schema_invalid`).
+export const IDENTITY_RESTART_CAP=5;
+export const LEDGER_TRIGGER='canonical_producer_chain_identity_ledger';
+export const LEDGER_STATES=Object.freeze(['old','new','invalid']);
+// The stored text of the four columns exactly as migration 0067 adds them, and of the trigger exactly as it is created (SQLite stores the statement without its final `;`). `new` requires every one of them verbatim,
+// so a same-name trigger with another body, a comment that merely mentions a token, or a column of another type, nullability, default or CHECK is NOT new. tests/canonical-producer-ledger.mjs asserts these
+// constants against the real migration file and the stored schema text.
+export const LEDGER_COLUMN_DEFS=Object.freeze([
+ 'progress_generation INTEGER CHECK (progress_generation IS NULL OR progress_generation >= 0)',
+ 'progress_pass INTEGER CHECK (progress_pass IS NULL OR progress_pass >= 0)',
+ 'progress_mark INTEGER CHECK (progress_mark IS NULL OR progress_mark >= 0)',
+ 'identity_restarts INTEGER NOT NULL DEFAULT 0 CHECK (identity_restarts >= 0)']);
+export const LEDGER_TRIGGER_SQL="CREATE TRIGGER canonical_producer_chain_identity_ledger\nBEFORE UPDATE ON canonical_producer_chain\nFOR EACH ROW\nWHEN NEW.identity_restarts < OLD.identity_restarts\n OR (\n  OLD.owner_state = 'stopped' AND OLD.stopped_by = 'producer_identity_unresolved'\n  AND NEW.owner_state = 'pending' AND NEW.stopped_by IS NULL\n  AND NOT (OLD.identity_restarts < 5 AND NEW.identity_restarts = OLD.identity_restarts + 1)\n )\n OR (\n  NEW.identity_restarts > OLD.identity_restarts\n  AND NOT (\n   OLD.owner_state = 'stopped' AND OLD.stopped_by = 'producer_identity_unresolved'\n   AND NEW.owner_state = 'pending' AND NEW.stopped_by IS NULL\n  )\n )\nBEGIN\n SELECT RAISE(ABORT, 'producer_identity_ledger_refused');\nEND";
+const sqlLiteral=text=>"'"+String(text).replace(/'/g,"''")+"'";
+// One scalar subquery of an EXISTING chain read (no extra D1 call). `new` needs, together: (1) the REAL column metadata (`pragma_table_info`, names compared case-insensitively) shows exactly the four approved columns, each with its
+// exact name, type, nullability and default; (2) the stored table text holds the four approved definitions exactly once, contiguous and in order, right before the table constraints, exactly as `ALTER TABLE ... ADD COLUMN` leaves them, so the CHECK constraints are the approved ones and a comment
+// or a look-alike elsewhere cannot stand in for them; (3) the exact trigger bound to the chain table. `old` needs none of the four names in any letter case among the real columns, no look-alike token in the table text and no
+// object of the trigger's name. Everything else (partial, malformed, other case, a same-name object of another shape, a missing table giving NULL) is `invalid`.
+const LEDGER_TAIL=', '+LEDGER_COLUMN_DEFS.join(', ')+',\n PRIMARY KEY (programme_run_id)';
+const LEDGER_NAMES=['progress_generation','progress_pass','progress_mark','identity_restarts'];
+export const LEDGER_PROBE_SQL="(SELECT CASE WHEN c.exact_cols=4 AND c.named=4 AND c.tail=1 AND c.trigger_exact=1 THEN 'new' WHEN c.named=0 AND c.token=0 AND c.trigger_any=0 THEN 'old' ELSE 'invalid' END FROM (SELECT "
+ +"(SELECT COUNT(*) FROM pragma_table_info('canonical_producer_chain') p WHERE "
+ +"(p.name='progress_generation' AND p.type='INTEGER' AND p.\"notnull\"=0 AND p.dflt_value IS NULL) OR (p.name='progress_pass' AND p.type='INTEGER' AND p.\"notnull\"=0 AND p.dflt_value IS NULL) "
+ +"OR (p.name='progress_mark' AND p.type='INTEGER' AND p.\"notnull\"=0 AND p.dflt_value IS NULL) OR (p.name='identity_restarts' AND p.type='INTEGER' AND p.\"notnull\"=1 AND p.dflt_value='0')) AS exact_cols,"
+ +"(SELECT COUNT(*) FROM pragma_table_info('canonical_producer_chain') p WHERE lower(p.name) IN ("+LEDGER_NAMES.map(name=>"'"+name+"'").join(',')+")) AS named,"
+ +"((length(m.sql)-length(replace(m.sql,"+sqlLiteral(LEDGER_TAIL)+",'')))="+LEDGER_TAIL.length+") AS tail,"
+ +'('+LEDGER_NAMES.map(name=>"(instr(lower(m.sql),'"+name+"')>0)").join('+')+") AS token,"
+ +"(SELECT COUNT(*) FROM sqlite_master g WHERE g.type='trigger' AND g.name='"+LEDGER_TRIGGER+"' AND g.tbl_name='canonical_producer_chain' AND g.sql="+sqlLiteral(LEDGER_TRIGGER_SQL)+") AS trigger_exact,"
+ +"(SELECT COUNT(*) FROM sqlite_master g WHERE lower(g.name)='"+LEDGER_TRIGGER+"') AS trigger_any "
+ +"FROM sqlite_master m WHERE m.type='table' AND m.name='canonical_producer_chain') c)";
+// The state of a stored chain row (snake_case). ONLY the exact probe values count: a missing probe field, a null, `{}`, or any other value is `invalid` (fail closed), never `old`.
+export function ledgerStateOf(chain){
+ const value=chain?.ledger_schema;
+ return LEDGER_STATES.includes(value)?value:'invalid';
+}
+// The ledger veto of one chain row: `old` adds nothing, `invalid` refuses, `new` also requires `identity_restarts < 5` (a missing or malformed value is refused).
+export function ledgerAllowsProofRestart(chain){
+ const state=ledgerStateOf(chain);
+ if(state==='old')return true;
+ if(state==='invalid')return false;
+ const n=chain.identity_restarts;
+ return Number.isInteger(n)&&n>=0&&n<IDENTITY_RESTART_CAP;
+}
+// The proof-gated open predicate for ONE schema state: `old` is today's text, `new` adds the veto, `invalid` is closed (no proof-gated restart is possible, so such a chain cannot write).
+export function proofGatedOpenSql(state){
+ const base="owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP;
+ if(state==='new')return "("+base+" AND identity_restarts<"+IDENTITY_RESTART_CAP+")";
+ if(state==='old')return "("+base+")";
+ return "(0)";
+}
+export const PROOF_GATED_OPEN_SQL=proofGatedOpenSql('old');
+// One bounded probe read for the consumers that count or list chains (operator, switch gate, Monitor): `readRow(sql)` resolves the first row or null. An unreadable or malformed probe is `invalid` (closed).
+export async function readLedgerState(readRow){
+ try{
+  const row=await readRow('SELECT '+LEDGER_PROBE_SQL+' AS ledger_schema');
+  if(!row||typeof row!=='object')return 'invalid';
+  return ledgerStateOf(row);
+ }catch{return 'invalid';}
+}
 // `chain` is a stored row (snake_case); `generation` is the published input generation when the caller knows it (omit it only for the generation-independent open predicate).
 export function proofGatedRecoverable(chain,generation){
  if(chain?.owner_state!=='stopped'||chain.stopped_by!==PROOF_GATED_CODE||chain.recovery_class!=='fail_closed')return false;
  if(!(Number(chain.recovery_attempts)<CHAIN_RECOVERY_ATTEMPT_CAP)||!(Number(chain.owner_epoch)<CHAIN_EPOCH_CAP))return false;
+ if(!ledgerAllowsProofRestart(chain))return false;
  return generation===undefined||Number(chain.input_generation)===Number(generation);
 }
 export const CHAIN_SUBREQUEST_LIMIT=10000;
