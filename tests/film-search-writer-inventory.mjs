@@ -17,17 +17,19 @@ const verbOf = text => text.toUpperCase().replace(/\s+/g, ' ').replace(/^INSERT 
 
 const P = {S32: 'S3.2 fenced canonical writers (mutateFilm, writeFilmFacts, projection write, localization source writer)', S33: 'S3.3 both merge writers (mergeFilms, retireFilm)', S34: 'S3.4 legacy repository writers (canonical-repository)', S35: 'S3.5 admission writers (film-admission; ADR 0241 parallel)', S36: 'S3.6 owner apply, revoke and conflict (owner-review-d1)'};
 const pending = slice => ({disposition: 'pending', slice});
+// covered: the site's writer builds the index unit in its own fenced batch (AIR-808 S3.2b: mutateFilm and writeFilmFacts through the fenced unit planner); `test` names the test that proves the per-path fence.
+const coveredBy = test => ({disposition: 'covered', test});
 const exempt = reason => ({disposition: 'exempt', reason});
 const SCRIPT = exempt('offline tooling: builds scratch or local databases for tests, benchmarks and local development; never a production runtime writer');
 const INVENTORY = [
   // src/canonical-film-writers.js: the identity/original_title upsert and the localization projection row, the effective-title carrier (other dimensions change no name).
-  ['src/canonical-film-writers.js', 'film', 'INSERT INTO', 1, pending(P.S32)],
-  ['src/canonical-film-writers.js', 'film_dimension', 'INSERT INTO', 3, pending(P.S32)],
-  ['src/canonical-film-writers.js', 'film_dimension', 'UPDATE', 1, pending(P.S32)],
-  ['src/canonical-film-writers.js', 'film_localization_source', 'INSERT INTO', 1, pending(P.S32)],
+  ['src/canonical-film-writers.js', 'film', 'INSERT INTO', 1, coveredBy('tests/film-search-index-unit.mjs')],
+  ['src/canonical-film-writers.js', 'film_dimension', 'INSERT INTO', 3, coveredBy('tests/film-search-index-unit.mjs')],
+  ['src/canonical-film-writers.js', 'film_dimension', 'UPDATE', 1, coveredBy('tests/film-search-index-unit.mjs')],
+  ['src/canonical-film-writers.js', 'film_localization_source', 'INSERT INTO', 1, coveredBy('tests/film-search-index-unit.mjs')],
   // src/canonical-mutations.js: mutateFilm (Film row, aliases) and mergeFilms (copy, delete, redirect, moves).
-  ['src/canonical-mutations.js', 'film', 'INSERT INTO', 1, pending(P.S32)],
-  ['src/canonical-mutations.js', 'film_alias', 'INSERT INTO', 2, pending(P.S32 + '; the merge copy in ' + P.S33)],
+  ['src/canonical-mutations.js', 'film', 'INSERT INTO', 1, coveredBy('tests/film-search-index-unit.mjs')],
+  ['src/canonical-mutations.js', 'film_alias', 'INSERT INTO', 2, pending('S3.3 the merge copy (mutateFilm itself is covered by S3.2b: tests/film-search-index-unit.mjs); ' + P.S33)],
   ['src/canonical-mutations.js', 'film_alias', 'DELETE FROM', 1, pending(P.S33)],
   ['src/canonical-mutations.js', 'film', 'DELETE FROM', 1, pending(P.S33)],
   ['src/canonical-mutations.js', 'film_redirect', 'INSERT INTO', 1, pending(P.S33)],
@@ -119,9 +121,10 @@ for (const [file, table, verb, , disposition] of ALL) {
   if (disposition.disposition === 'pending') assert.ok(typeof disposition.slice === 'string' && /^S3\.\d/.test(disposition.slice), label + ': a pending site names its slice');
   if (disposition.disposition === 'covered') {
     const text = fs.readFileSync(file, 'utf8');
-    assert.match(text, /film-search-index-writer|FilmSearchIndexWriter/, label + ': a covered file uses the seam');
+    assert.match(text, /film-search-index-writer|FilmSearchIndexWriter|film-search-index-unit|FilmSearchIndexUnit/, label + ': a covered file uses the seam or the fenced unit planner');
+    assert.ok(fs.existsSync(disposition.test || ''), label + ': a covered site names the test file of its per-path fence');
     // Importing is not participation: the file must CALL a planner of the seam. Each slice that closes a site adds its own per-path fence assertion (same batch, same fence) in its test.
-    assert.match(text, /(planFilmIndexUnit|planFilmIndexRemoval|mergedNameStatements)\(/, label + ': a covered file calls a seam planner, not only imports it');
+    assert.match(text, /(planFilmIndexUnit|planFilmIndexRemoval|mergedNameStatements|planFilmSearchIndexUnit)\(/, label + ': a covered file calls a seam planner, not only imports it');
   }
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
