@@ -313,6 +313,30 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  // a writer that lands BEFORE the first statement is simply read: the record is coherent and shows the new facts
  { const w=newWorld(),id=await w.film(41);w.state.hook=nth(/FROM film_redirect WHERE from_id IN/,1,writers.metadata(w,id));
    const early=await one(w,id);assert.deepEqual([early.state,early.stable,early.modelMetadata.synopsis],['ready',true,'Replaced mid-read.']);w.state.hook=null; }
+ // the opening revision token precedes the Film row: a real writer landing right before the first revision query is simply read (new, consistent facts), and one landing between the token and the Film row is typed movement,
+ // never the old original title stamped with the new revision
+ { const FILM_ROW=/SELECT id,original_title FROM film WHERE id IN/;
+   { const w=newWorld(),id=await w.film(130);w.state.hook=nth(FILM_REV,1,writers.originalTitle(w,id));
+     const early=await one(w,id);assert.deepEqual([early.state,early.stable,early.modelMetadata.original],['ready',true,'Changed mid-read'],'before the first revision query: the new facts with the new revision');w.state.hook=null; }
+   { const w=newWorld(),id=await w.film(131);w.state.hook=nth(FILM_ROW,1,writers.originalTitle(w,id));
+     const torn=await one(w,id);assert.deepEqual([torn.state,torn.reason,torn.stable,torn.basis],['unknown','revision_moved',false,null],'between the opening token and the Film row: typed movement, not an old title with a new revision');
+     assert.throws(()=>M.assertCommittable(torn),code('prediction_model_input_not_committable'));
+     w.state.hook=null;const settled=await one(w,id);assert.deepEqual([settled.state,settled.modelMetadata.original],['ready','Changed mid-read']); } }
+ // the Persons' revisions are read BEFORE their names, and no name crosses Films
+ { const NAMES=/FROM person_dimension/;
+   { const w=newWorld(),id=await w.film(132),pid='person:director/132-0';w.state.hook=nth(PERSON_REV,1,()=>w.auto('person',pid,'Имя до свидетельства'));
+     const early=await one(w,id);assert.deepEqual([early.inputCoherent,early.modelMetadata.directors],[true,['Имя до свидетельства']],'a name written before the first Person revision read is read with its revision');w.state.hook=null; }
+   { const w=newWorld(),id=await w.film(133),pid='person:director/133-0';w.state.hook=nth(NAMES,1,()=>w.auto('person',pid,'Имя после свидетельства'));
+     const torn=await one(w,id);assert.deepEqual([torn.state,torn.stable,torn.inputCoherent,torn.modelInputDigest],['ready',true,false,null],'a name written between the Person revision read and the name read: the material basis stays, the batch input is not coherent');
+     assert.throws(()=>M.assertBatchInput(torn),code('prediction_model_input_not_coherent'));assert.ok(M.assertCommittable(torn));w.state.hook=null; }
+   // two Films sharing one Person: a write between the first Film's names and the second Film's revision witness must not give the second Film the first Film's old name
+   { const w=newWorld(),a=await w.film(134),b=await w.film(135),shared='person:director/134-0';
+     await mutateFilm(w.e,{id:b,expectedRevision:w.rev('film',b),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:shared,role:'director'}]}});
+     w.state.hook=nth(PERSON_REV,2,()=>w.auto('person',shared,'Общее новое имя'));
+     const got=await read(w,[a,b]);
+     assert.equal(got.get(a).inputCoherent,false,'the first Film read the old name and sees the Person revision move');
+     assert.deepEqual([got.get(b).inputCoherent,got.get(b).modelMetadata.directors.includes('Общее новое имя')],[true,true],'the second Film reads the new name with its own witness, not a cached old one');
+     assert.ok(M.assertCommittable(got.get(a))&&M.assertCommittable(got.get(b)),'display movement keeps both material bases available');w.state.hook=null; } }
  // identity moves WITHOUT any Film revision bump: the append-only retirement ledger and a competing claim are the typed read-set, not a promise that something bumps the revision
  { const w=newWorld(),id=await w.film(42);
    w.state.hook=nth(META,1,()=>w.sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,input_sha256,supersedes_seq,payload_json,recorded_at) VALUES ('r',${q(id)},'retire','abc','42','542','{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request',NULL,NULL,'{}','${AT}')`));

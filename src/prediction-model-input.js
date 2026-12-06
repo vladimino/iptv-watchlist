@@ -254,11 +254,10 @@ async function creditsOf(db,id,first,page){
  }
  return rows;
 }
-async function namesOf(env,personIds,cache){
- const out=new Map(),missing=[];
- for(const id of personIds){if(!PERSON_ID.test(id))continue;if(cache.has(id))out.set(id,cache.get(id));else missing.push(id);}
- for(const batch of batches(missing))for(const [id,name] of (await displayPersonNames(env,batch)).names){out.set(id,name);cache.set(id,name);}
- if(cache.size>2000)cache.clear();
+// Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
+async function namesOf(env,personIds){
+ const out=new Map(),wanted=personIds.filter(id=>PERSON_ID.test(id));
+ for(const batch of batches(wanted))for(const [id,name] of (await displayPersonNames(env,batch)).names)out.set(id,name);
  return out;
 }
 async function titlesOf(env,ids){
@@ -279,11 +278,11 @@ async function readChunk(env,db,chunk,{creditPage}){
  if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
  const redirects=await resolveRedirects(env,chunk);
  const direct=chunk.filter(id=>redirects.get(id).state==='direct');
+ // the opening witnesses come BEFORE the facts they fence: the revision token first (a writer that lands after it and before the Film row is read moves the closing token), then the typed identity read-set, then the owner-review marker
+ const revisionBefore=direct.length?revisionMap(await many(db,REVISION_SQL,[JSON.stringify(direct)])):new Map();
  const films=direct.length?await many(db,FILM_SQL,[JSON.stringify(direct)]):[];
  const filmBy=new Map(films.map(row=>[row.id,row])),existing=direct.filter(id=>filmBy.has(id));
- // the opening witnesses: revision token, typed identity read-set, owner-review marker
  const bind=JSON.stringify(existing);
- const revisionBefore=existing.length?revisionMap(await many(db,REVISION_SQL,[bind])):new Map();
  const proofBefore=await catalogFilmIdentityProofs(env,existing);
  const ready=existing.filter(id=>proofBefore.get(id).state==='ok'),readyBind=JSON.stringify(ready);
  const ownerBefore=await ownerMarkerToken(db);
@@ -295,11 +294,13 @@ async function readChunk(env,db,chunk,{creditPage}){
  const metaBy=new Map(meta.map(row=>[row.film_id,row])),fieldBy=new Map();
  for(const row of fieldRows){if(!fieldBy.has(row.film_id))fieldBy.set(row.film_id,{});fieldBy.get(row.film_id)[row.field]={valueDigest:row.value_digest,tier:row.tier,source:row.source,observedAt:row.observed_at,updatedAt:row.updated_at};}
  // per Film: the complete credits, the resolved names, and the revisions of the credited Persons (display witness)
- const cache=new Map(),assembled=new Map(),failed1=new Map();
+ const assembled=new Map(),failed1=new Map();
  for(const id of ready){
   try{
    const credits=await creditsOf(db,id,firstCredits.get(id)||[],creditPage),people=uniq(credits.map(c=>c.personId));
-   assembled.set(id,{credits,people,names:await namesOf(env,people,cache),personRevisions:await personRevisions(db,people)});
+   // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
+   const witnessed=await personRevisions(db,people);
+   assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed});
   }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
  }
  // the closing witnesses
