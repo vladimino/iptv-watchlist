@@ -1,4 +1,4 @@
-// ADR 0244 Part T (AIR-725, node D1): the DORMANT measured-receipt vocabulary over migration 0062 (`migrations/0062_receipt_effect_measurement.sql`). Nothing in the Worker imports this module and migration 0062 is applied by
+// ADR 0244 Part T (AIR-725, node D1): the DORMANT measured-receipt vocabulary over migration 0063 (`migrations/0063_receipt_effect_measurement.sql`). Nothing in the Worker imports this module and migration 0063 is applied by
 // no deploy (node D2 is a separate owner GO); the writer that uses it is node D3 and the gate stays `off` until node D4. It is the one place that names the scope, the 23 columns and the statements the tests prove.
 //
 // SCOPE (D0 finding F3): a receipt is measured only when its ORIGIN and OPERATION are both in the lists below. The scope is selected by origin and operation, never by "a receipt tail is present":

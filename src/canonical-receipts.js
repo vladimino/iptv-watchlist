@@ -483,7 +483,7 @@ export async function recordBaseline(env,{now=()=>new Date().toISOString(),cap=B
 async function transition(env,gate,row,change,now){
  const where=[row.requestId,row.state,row.attempts];
  const statements={
-  // ADR 0244 (node D1): `settle` writes the exact-proof `settled` measurement with the applied move, for a scoped receipt only. Without it the statement is unchanged (the columns need migration 0061, node D2).
+  // ADR 0244 (node D1): `settle` writes the exact-proof `settled` measurement with the applied move, for a scoped receipt only. Without it the statement is unchanged (the columns need the receipt measurement migration, applied by node D2).
   applied:()=>{const measure=change.settle===true&&isMeasuredScope(row.origin,row.operation)?settledMeasure():null;return [["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=?"+(measure?','+measure.sets:'')+" "+FROM,[change.revision,now,now,...(measure?measure.values:[]),...where]]];},
   failed:()=>[["UPDATE canonical_write_receipt SET state=?,error_class=?,next_attempt_at=?,updated_at=? "+FROM,[change.state,change.errorClass,change.nextAttemptAt,now,...where]]],
   abandoned:()=>[["UPDATE canonical_write_receipt SET state='abandoned',error_class=?,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.errorClass,now,now,...where]]],
@@ -539,20 +539,25 @@ async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy
  const now=clock();
  if(action.action==='mark_applied'){
   // Default (every caller before node D3, and every receipt outside the measured scope): ONE transition, exactly as before ADR 0244 node D1, on a pre-apply and on a migrated gate-off schema alike.
-  if(!(settle===true&&row.state==='pending'&&isMeasuredScope(row.origin,row.operation))){
+  if(!(settle===true&&isMeasuredScope(row.origin,row.operation))){
    await transition(env,gate,row,{kind:'applied',revision:action.revision,settle},now);
    return {state:'applied',settled:'readback'};
   }
-  // OPT-IN scoped settle (node D3 enables it; ADR 0244 decision 15, D0 finding F1): a stale `pending` receipt that valid evidence would settle first moves to `unknown` through the existing `atomic_mark_missing` path, so a settle
-  // is never a move from `pending` (the transition table is not widened). Each transition is decided from a RE-READ of the actual receipt, never from a copy of the row held across a CAS: a lost race, a new attempt (the proof
-  // belongs to ONE attempt and is never reused for another) or a lost reply after a commit is classified by what the database now holds.
+  // OPT-IN scoped settle (node D3 enables it; ADR 0244 decision 15, D0 finding F1), for EVERY state a settle can start from. Each transition is decided from a RE-READ of the actual receipt, never from a copy of the row held across a
+  // CAS: a lost race, a new attempt (the proof belongs to ONE attempt and is never reused for another), an independent actor that already settled this attempt (confirmed by the readback, never by a second write) or a lost reply
+  // after a commit is classified by what the database now holds. Only a stale `pending` receipt needs the separator: it first moves to `unknown` through the existing `atomic_mark_missing` path, so a settle is never a move
+  // from `pending` (the transition table is not widened). A receipt that is already `failed` or `unknown` (the normal historical exact-proof settle) goes straight to the final transition.
   const sameAttempt=back=>back!==null&&back.requestId===row.requestId&&back.attempts===row.attempts&&back.plannedRevision===row.plannedRevision&&back.target.kind===row.target.kind&&back.target.id===row.target.id;
   const appliedAs=back=>sameAttempt(back)&&back.state==='applied'&&back.appliedRevision===action.revision;
-  try{await transition(env,gate,row,{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(row.attempts,policy))},now);}catch{/* the reply may be lost after a commit, or the CAS was lost: the re-read decides */}
-  const middle=await readReceipt(env,row.requestId);
-  if(appliedAs(middle))return {state:'applied',settled:'readback'};
-  if(!sameAttempt(middle)||middle.state!=='unknown')throw failed('film_person_transition');
-  try{await transition(env,gate,middle,{kind:'applied',revision:action.revision,settle},now);}
+  let current=row;
+  if(row.state==='pending'){
+   try{await transition(env,gate,row,{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(row.attempts,policy))},now);}catch{/* the reply may be lost after a commit, or the CAS was lost: the re-read decides */}
+   const middle=await readReceipt(env,row.requestId);
+   if(appliedAs(middle))return {state:'applied',settled:'readback'};
+   if(!sameAttempt(middle)||middle.state!=='unknown')throw failed('film_person_transition');
+   current=middle;
+  }
+  try{await transition(env,gate,current,{kind:'applied',revision:action.revision,settle},now);}
   catch(error){
    let after=null;
    try{after=await readReceipt(env,row.requestId);}catch{throw error;}

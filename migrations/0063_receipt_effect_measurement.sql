@@ -1,4 +1,4 @@
--- Schema v62: the inert receipt effect-measurement columns, the revision witness and the reversible measurement gate (ADR 0244 Part T, decisions 12 to 20; Accepted 2026-12-05, option A: U+T, O-1b, O-2a; node D1, AIR-725).
+-- Schema v63: the inert receipt effect-measurement columns, the revision witness and the reversible measurement gate (ADR 0244 Part T, decisions 12 to 20; Accepted 2026-12-05, option A: U+T, O-1b, O-2a; node D1, AIR-725).
 -- INERT. A deploy does not apply this file; applying it is node D2 (AIR-726), a separate owner GO with its own preflight and readback. Nothing in the Worker reads or writes the new objects: the writer that fills them is node D3
 -- and the gate stays `off` until node D4. Every existing writer and reader keeps working unchanged on a schema with this file and the gate `off`: the new receipt columns are NULL, the witness is not written, no trigger fires an
 -- abort for a receipt whose measurement is NULL, and every reader selects an explicit column list. The number is the next free one on `main` at implementation and is renumbered at merge if another migration lands first.
@@ -23,14 +23,14 @@
 --    immutable once set;
 --  - while measure_gate = `require`, a move to `applied` of a scoped receipt with measure_state NULL is refused ('canonical_receipt_measure_required'): an older Worker's applied UPDATE fails as one atomic batch and the receipt stays
 --    `pending`. While `off`, such a row stays NULL and is read as unknown legacy coverage (gate off or old code), never as proven pre-gate legacy; reactivation rewrites no row.
--- It follows a complete version 61 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) forbids and so aborts the file. The version becomes 62 and never goes down.
+-- It follows a complete version 62 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) forbids and so aborts the file. The version becomes 63 and never goes down.
 -- Every GLOB pattern below is far below the 50-byte D1 limit (see 0021).
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 61)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 62)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('canonical_revision', 'canonical_write_receipt', 'film_metadata_provenance_control')) = 3
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_write_receipt' AND sql LIKE '%operation_key%' AND sql NOT LIKE '%measure_state%')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_revision' AND sql NOT LIKE '%last_request_id%')
@@ -285,6 +285,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 62,
-    note = 'Schema v62: the inert receipt effect-measurement columns, the revision witness and the reversible measurement gate (all NULL or off until the D3 writer and the D4 gate). Follows a complete version 61.'
-WHERE id = 1 AND version = 61;
+SET version = 63,
+    note = 'Schema v63: the inert receipt effect-measurement columns, the revision witness and the reversible measurement gate (all NULL or off until the D3 writer and the D4 gate). Follows a complete version 62.'
+WHERE id = 1 AND version = 62;

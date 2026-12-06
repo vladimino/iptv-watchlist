@@ -2,6 +2,7 @@
 // (src/event-record-store.js), offline scratch sqlite only. Nothing here touches production, R2 or a route.
 import assert from 'node:assert/strict';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {migratedD1} from './event-authority-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
@@ -10,7 +11,7 @@ import * as Reader from '../src/event-record-reader.js';
 const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
 const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
 const HEX=char=>char.repeat(64);
-const world=(options={})=>{const file=migrated();const seen=[];const env={DB:d1Standin(file,{onQuery:text=>{seen.push(text);},onBatch:statements=>{seen.push(...statements.map(item=>item.text));},...options})};return {file,env,seen};};
+const world=(options={})=>{const file=migratedD1();const seen=[];const env={DB:d1Standin(file,{onQuery:text=>{seen.push(text);},onBatch:statements=>{seen.push(...statements.map(item=>item.text));},...options})};return {file,env,seen};};
 const reverse13=ms=>String(9999999999999-ms).padStart(13,'0');
 // An archive row as the future import tool will write it: the legacy `at` is both times, the sort key is the legacy key order.
 const archive=(file,id,at,{type='watchlist',details={},refs=[]}={})=>{
@@ -32,11 +33,11 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  assert.deepEqual(await Reader.readEventsAfter(env,{after:0}),{events:[],head:{seq:0},more:false});
  const absent={DB:d1Standin(migrated(58))};
  for(const call of [()=>Reader.readEventFeed(absent),()=>Reader.readEventsAfter(absent,{after:0}),()=>Reader.readFilmEvents(absent,{filmId:'film:1'}),()=>Reader.readEventRefs(absent,{id:'x'})])
-  assert.equal(await code(call()),'event_record_unavailable','an absent schema is the explicit degraded error');
- const partial=migrated();exec(partial,'DROP TRIGGER event_ref_no_delete;');
+  assert.equal(await code(call()),'event_authority_legacy','a database below the marker migration is the legacy route: every D1 reader refuses (hidden, never answered from D1)');
+ const partial=migratedD1();exec(partial,'DROP TRIGGER event_ref_no_delete;');
  assert.equal(await code(Reader.readEventFeed({DB:d1Standin(partial)})),'event_record_unavailable','a partial schema is refused');
- assert.equal(await code(Reader.readEventFeed({})),'event_record_unavailable','no binding');
- assert.equal(await code(Reader.readEventFeed({DB:{prepare(){throw new Error('boom');},batch:async()=>{throw new Error('boom');}}})),'event_record_unavailable','a failing database');
+ assert.equal(await code(Reader.readEventFeed({})),'event_authority_legacy','no binding is no database: the legacy route, so the D1 reader refuses');
+ assert.equal(await code(Reader.readEventFeed({DB:{prepare(){throw new Error('boom');},batch:async()=>{throw new Error('boom');}}})),'event_authority_unavailable','a failing database cannot prove the authority: explicit degraded error, never legacy');
 }
 
 // ---- no read writes -------------------------------------------------------------------------------------------------------------

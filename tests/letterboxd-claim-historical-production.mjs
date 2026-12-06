@@ -361,8 +361,10 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
  // The shared preflight's revision read runs on the schema BEFORE the additive witness migration and on the migrated one, and returns the same four columns.
  {const {REVISION_READ_SQL}=await import('../scripts/letterboxd-claim-cohort-preflight.mjs');assert.doesNotMatch(REVISION_READ_SQL,/\*/,'no SELECT * of canonical_revision');
   const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-  const before=path.join(root,'pre-witness.sqlite');sqlite(before,names.filter(name=>!name.startsWith('0062_')).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
-  assert.ok(!rows(before,"SELECT name FROM pragma_table_info('canonical_revision')").some(item=>item.name==='last_request_id'),'the pre-0062 schema has no witness column');
+  const before=path.join(root,'pre-witness.sqlite');const measureAt=names.findIndex(name=>/^\d{4}_receipt_effect_measurement\.sql$/.test(name));assert.ok(measureAt>0,'the receipt measurement migration is in the chain');
+  // the prefix is EVERYTHING BEFORE that migration (found by its semantic name), never the full chain with a hole
+  sqlite(before,names.slice(0,measureAt).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+  assert.ok(!rows(before,"SELECT name FROM pragma_table_info('canonical_revision')").some(item=>item.name==='last_request_id'),'the schema before the receipt measurement migration has no witness column');
   const read=file=>rows(file,REVISION_READ_SQL.replace(/\(\?\)/,"('[\"film:x\"]')").replace(/LIMIT \?/,'LIMIT 5'));
   assert.deepEqual(read(before),[]);assert.deepEqual(read(template),[]);
   for(const file of [before,template]){sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:x',1,'"+U+"')");assert.deepEqual(Object.keys(read(file)[0]),['kind','id','revision','updated_at'],'four columns');sqlite(file,"DELETE FROM canonical_revision WHERE id='film:x'");}}

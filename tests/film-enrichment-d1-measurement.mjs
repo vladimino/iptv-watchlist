@@ -1,4 +1,4 @@
-// AIR-725 (ADR 0244 node D1): the OFFLINE proof of migration 0062 (receipt effect measurement, request-id witness, reversible gate) on the REAL migration chain, on the sqlite3-CLI D1 stand-in.
+// AIR-725 (ADR 0244 node D1): the OFFLINE proof of migration 0063 (receipt effect measurement, request-id witness, reversible gate) on the REAL migration chain, on the sqlite3-CLI D1 stand-in.
 // No Worker, R2, D1 or Cloudflare access, no number reserved, nothing applied. It carries the eleven mandatory tests of docs/evidence/catalog-enrichment/film-enrichment-d0-inventory-2026-12-05.md section 4.3
 // (numbers in the comments below), plus: historical rows are preserved, a wrong or repeated predecessor is refused, unknown (NULL) is never zero, scoped exclusions, immutability, and the cost evidence (statements, rows written,
 // index use). The tests assert SEMANTICS (the database refuses or accepts the exact statement); they pin neither the migration number nor the count of unrelated objects.
@@ -19,7 +19,7 @@ const M=await load('canonical-receipt-measure.js');
 const {emptyCounts}=await load('film-metadata-provenance.js');
 const {receiptedWrite,reconcileReceipts,defineOperation,digestOf}=R;
 
-const FILE='0062_receipt_effect_measurement.sql';
+const FILE='0063_receipt_effect_measurement.sql';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-d1-measure-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
@@ -144,7 +144,7 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  assert.deepEqual(rows(file,'SELECT last_request_id,last_request_revision FROM canonical_revision')[0],{last_request_id:null,last_request_revision:null});
  assert.deepEqual(rows(file,'SELECT id,mode,revision,updated_at,updated_by FROM film_metadata_provenance_control'),oldControl);
  assert.deepEqual(control(file),{mode:'off',revision:1,gate:'off',gateRevision:1});
- assert.equal(Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),62);
+ assert.equal(Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),Number(/SET version = (\d+)/.exec(fs.readFileSync('migrations/'+FILE,'utf8'))[1]),'the migration sets its own version');
  // an old-code writer (no measurement, plain BUMP, the unchanged applied tail) works on the migrated schema with the gate off (test 10, compatibility)
  pendingRow(file,'old-code',{id:'film:tmdb:3'});
  const done=await commit(file,{id:'film:tmdb:3',requestId:'old-code',bump:'plain',tail:'old'});
@@ -654,8 +654,8 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
   }
  }
  // C. the enabled path decides each step from a RE-READ of the receipt. `armed(file,rule)` runs raw SQL just before the Nth matching receipt UPDATE batch, or loses the reply after it commits.
- const scenario=async(label,{way,when,sql=null,loseReply=null,expect})=>{
-  const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id);
+ const scenario=async(label,{way,when,sql=null,loseReply=null,expect,from=null,at=LATER})=>{
+  const {file,id,requestId}=await fresh({mode:'enforce',gate:'require'});seedRevision(file,id);if(from)toState(file,requestId,from);
   let seen=0;
   const inner=d1Standin(file,{onBatch:async statements=>{
    const text=statements.map(item=>item.text).find(item=>when.test(item));
@@ -663,10 +663,10 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
   }});
   const env={DB:loseReply?{...inner,prepare:inner.prepare.bind(inner),async batch(statements){const out=await inner.batch(statements);if(statements.some(item=>loseReply.test(item.text)))throw new Error('D1_ERROR: network connection lost');return out;}}:inner};
   let result,error=null;
-  if(way==='reconcile')result=await reconcileReceipts(env,{operations:operationsOf(),now:()=>LATER,limit:5,settle:true});
-  else{try{result=await receiptedWrite(env,{requestId,operation:'film_facts',origin:'epg',target:{kind:'film',id},expectedRevision:0,digest:'a'.repeat(64),now:()=>LATER,settle:true},{atomic:true,readback:async(_e,_t,row)=>({evidence:evidenceOf(row)}),run:async()=>{throw new Error('no run');},revalidate:async()=>'stale'});}catch(caught){error=caught;}}
+  if(way==='reconcile')result=await reconcileReceipts(env,{operations:operationsOf(),now:()=>at,limit:5,settle:true});
+  else{try{result=await receiptedWrite(env,{requestId,operation:'film_facts',origin:'epg',target:{kind:'film',id},expectedRevision:0,digest:'a'.repeat(64),now:()=>at,settle:true},{atomic:true,readback:async(_e,_t,row)=>({evidence:evidenceOf(row)}),run:async()=>{throw new Error('no run');},revalidate:async()=>'stale'});}catch(caught){error=caught;}}
   const row=receipt(file,requestId);
-  expect({way,result,error,row,requestId},label);
+  expect({way,result,error,row,requestId,file},label);
   return row;
  };
  for(const way of ['reconcile','existing-request']){
@@ -688,6 +688,19 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
   // the first transition lost its CAS to an independent actor that settled the receipt: the re-read reports the real applied state and writes nothing more
   await scenario('applied by another actor '+way,{way,when:/SET state='unknown'/,sql:"UPDATE canonical_write_receipt SET state='unknown',error_class='atomic_mark_missing',next_attempt_at='"+LATER+"' WHERE request_id='%';UPDATE canonical_write_receipt SET state='applied',applied_revision=1,error_class=NULL,next_attempt_at=NULL,settled_at='"+AT+"',measure_state='settled',"+ZERO.join(',')+" WHERE request_id='%'",expect:({row},label)=>{
    assert.deepEqual([row.state,row.measure_state],['applied','settled'],label);}});
+ }
+
+ // C. the DIRECT historical settle (the receipt is already failed or unknown, no separator): the same re-read rules through both entry points
+ const THIRTEEN='2026-12-05T13:00:00.000Z';
+ for(const from of ['failed','unknown'])for(const way of ['reconcile','existing-request']){
+  await scenario('direct '+from+' lost reply after the settle '+way,{way,from,at:THIRTEEN,when:/never/,loseReply:/SET state='applied'/,expect:({way,result,error,row},label)=>{
+   assert.deepEqual([row.state,row.measure_state,row.applied_revision],['applied','settled',1],label);
+   if(way==='reconcile')assert.deepEqual([result.applied.length,result.failed.length],[1,0],label);else assert.equal(error,null,label+': the outcome is the actual applied state');}});
+  await scenario('direct '+from+' concurrent new attempt '+way,{way,from,at:THIRTEEN,when:/SET state='applied'/,sql:(from==='unknown'?"UPDATE canonical_write_receipt SET state='failed',error_class='film_person_unavailable',next_attempt_at='"+THIRTEEN+"' WHERE request_id='%';":'')+"UPDATE canonical_write_receipt SET state='pending',attempts=attempts+1,next_attempt_at='"+THIRTEEN+"' WHERE request_id='%'",expect:({row},label)=>{
+   assert.deepEqual([row.state,row.attempts,row.measure_state],['pending',2,null],label+': the proof of the old attempt is never reused');}});
+  await scenario('direct '+from+' independent same-attempt settle '+way,{way,from,at:THIRTEEN,when:/SET state='applied'/,sql:"UPDATE canonical_write_receipt SET state='applied',applied_revision=1,error_class=NULL,next_attempt_at=NULL,settled_at='"+AT+"',measure_state='settled',"+ZERO.join(',')+" WHERE request_id='%'",expect:({way,result,error,row,requestId,file},label)=>{
+   assert.deepEqual([row.state,row.measure_state,rows(file,"SELECT settled_at FROM canonical_write_receipt WHERE request_id='"+requestId+"'")[0].settled_at],['applied','settled',AT],label+': the independent write stands, ours was not applied on top');
+   if(way==='reconcile')assert.deepEqual([result.applied.length,result.failed.length],[1,0],label);else assert.equal(error,null,label);}});
  }
 }
 
