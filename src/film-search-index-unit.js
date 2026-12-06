@@ -21,8 +21,8 @@ import {filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNam
 import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
 import {ownerTokenStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
-const DIMENSION_SQL="SELECT film_id id,status,source,source_version,provenance_json,value,authority,updated_at FROM film_dimension WHERE dimension='localization' AND film_id=?";
-const SOURCE_SQL='SELECT film_id id,source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=?';
+const DIMENSION_SQL="SELECT film_id AS id,status,source,source_version,provenance_json,value,authority,updated_at FROM film_dimension WHERE dimension='localization' AND film_id=?";
+const SOURCE_SQL='SELECT film_id AS id,source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=?';
 
 // The localization rows after this write: the stored dimension row (or the one this write replaces it with) and the stored source rows overlaid by the sources this write writes.
 function rowsAfter(id,stored,localization){

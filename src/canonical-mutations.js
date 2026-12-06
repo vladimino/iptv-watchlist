@@ -80,7 +80,8 @@ async function commit(env,gate,statements,entities,tail=[],index=[]){
  if(!db||typeof db.batch!=='function')throw failed('film_person_unavailable');
  // The writer's own statements are capped; the receipt tail (AIR-374 P3-0a, at most two statements, after the revision bump) rides on top of the cap.
  if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)throw failed('film_person_bounded');
- try{await db.batch([...statements,...index,...tail].map(([sql,params])=>db.prepare(sql).bind(...params)));}
+ // The index unit (AIR-808 S3.2b) rides BEFORE the writer's last statement (its revision bump) so the bump stays immediately in front of the receipt tail, as every receipt reader expects.
+ try{await db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements),...tail].map(([sql,params])=>db.prepare(sql).bind(...params)));}
  catch(error){
   dropGateReuse(env);
   const message=String(error?.message||error);
@@ -226,7 +227,7 @@ export async function mutateFilm(env,input){
  }
  statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
- // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (after the writer's own statements, before the receipt tail) and outside the project statement cap, which
+ // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (before the writer's revision bump, so the bump stays right before the receipt tail) and outside the project statement cap, which
  // bounds the writer's own statements only. `null` while the index tables are absent: the batch is then exactly the old one.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql,pending:{originalTitle:film.originalTitle,aliases:(film.aliases||[]).map(item=>text(item.value))}});
  await commit(env,gate,statements,entities,tail,index?index.statements:[]);
