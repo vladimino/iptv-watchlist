@@ -242,3 +242,49 @@ flowchart TD
 ## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
 
 The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice.
+
+## Proposed target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Proposed; not current behavior)
+
+Today the show rows carry only a source reference (a member's document id, or `tmdb_<n>`), and readers bridge to a Film by Letterboxd and TMDB keys (the `storageIds` of the Film aggregate, `completedShowsByTmdb`, `memberTmdbOwners`) or decode the whole programme document. Discovery assigns a showing only to a programme member or a Film with a `discovery_admission` row, so an admitted Film from another source cannot receive one. The proposal keeps the published generation as the only authority and adds one nullable relation column, written with the row. Nothing below exists yet; the shaded nodes are the proposal.
+
+```mermaid
+flowchart TD
+    publish["EPG publish commit:<br/>INSERT SELECT of the staged rows"]
+    assign["Discovery conditional insert:<br/>decision, slot, trusted claim names a Film"]
+    claim[("Identity: trusted claim to film.id<br/>(redirect followed to the survivor)")]
+    rows[("published_epg_show:<br/>film_id = source reference,<br/>canonical_film_id = film.id or NULL")]
+    unbound["Row stays unbound:<br/>absent, unresolved, conflict or unavailable identity,<br/>no Film is ever created"]
+    binder["Binder, Discovery cheap pass under its lease:<br/>current pinned run only, writes only canonical_film_id"]
+    publish -->|"binds in the same statement"| rows
+    assign -->|"binds in the same statement"| rows
+    claim -.->|"found only"| publish
+    claim -.->|"found only"| assign
+    rows -->|"identity not resolved"| unbound
+    unbound -->|"a claim now names a Film"| binder --> rows
+    classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class rows,unbound,binder proposed
+```
+
+```mermaid
+flowchart TD
+    ask["Consumer asks for N Films by film.id:<br/>Film page, search, Predictions, Enrichment"]
+    pin{"Marker d1 / open and a pinned run?"}
+    unavailable["unavailable: typed 503, never an empty list"]
+    read["At most two statements, row cap, fence before and after:<br/>rows by canonical_film_id for the pinned run"]
+    shows{"Rows found?"}
+    pure["filmAvailability (ADR 0114):<br/>computed, never stored,<br/>runtime read from canonical metadata"]
+    proof{"No unbound row carries one of the Film's source references?"}
+    absent["absent: complete indexed empty result"]
+    unknown["unknown: unbound_rows"]
+    window["Filter and sort driver:<br/>pinned run by start_ms over now minus 72 h to now plus 24 h,<br/>grouped by canonical_film_id; bounded by broadcasts, not by the catalog"]
+    ask --> pin
+    pin -->|"no"| unavailable
+    pin -->|"yes"| read --> shows
+    shows -->|"yes"| pure
+    shows -->|"no"| proof
+    proof -->|"yes"| absent
+    proof -->|"no"| unknown
+    window -.->|"valued Films first, the rest in film_id order"| ask
+```
+
+The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. The R2 mirrors and their degraded read ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)) are unchanged by the proposal.
