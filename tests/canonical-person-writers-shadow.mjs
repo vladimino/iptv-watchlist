@@ -474,6 +474,42 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(legacy, `SELECT COUNT(*) FROM person_alias WHERE person_id='${TA}'`), 0, 'no legacy alias without its shadow');
 }
 
+// ---- 5e. first admission through the receipted Person path carries the stored typed facts (review at 114b985) ----
+{
+  const LA = 'person:actor/777', TA = 'person:tmdb_actor/555';
+  const Q42 = {scheme: 'wikidata', value: 'Q42', trusted: true};
+  const stored = (f, id, keys) => exec(f, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');` + keys.map(([scheme, value]) => `INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',1,0,NULL);`).join(''));
+  const holder = (f, id) => one(f, `SELECT person_id FROM person_record WHERE record_id='${id}'`);
+  const seed = async (f) => { await writePerson(f, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000999', trusted: true}]}); };
+  // an old conflicting IMDb plus a newly added Q42: no incorrect union, the old fact is preserved in the shadow
+  const conflict = world();
+  await seed(conflict);
+  stored(conflict, LA, [['imdb', 'nm0000142']]);
+  await writePerson(conflict, LA, {externalIds: [Q42]});
+  assert.equal(holder(conflict, LA), LA, 'a stored conflicting IMDb keeps the record its own despite the new Q42');
+  assert.equal(one(conflict, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm' AND value='nm0000142'`), 1, 'the old fact is copied in the same batch');
+  // a compatible old key still admits
+  const compatible = world();
+  await seed(compatible);
+  stored(compatible, LA, [['imdb', 'nm0000999']]);
+  await writePerson(compatible, LA, {externalIds: [Q42]});
+  assert.equal(holder(compatible, LA), TA, 'a compatible stored key plus Q42 joins the holder');
+  // a retracted old key is not copied
+  const retract = world();
+  await seed(retract);
+  stored(retract, LA, [['imdb', 'nm0000142']]);
+  await writePerson(retract, LA, {externalIds: [Q42], removeExternalIds: [{scheme: 'imdb', value: 'nm0000142'}]});
+  assert.equal(holder(retract, LA), TA, 'the retracted conflicting key no longer blocks');
+  // the native-record fence of a 50-credit unit stays within D1 100 binds
+  const wide = world();
+  await seed(wide);
+  const ids = Array.from({length: 50}, (_, index) => 'person:actor/' + (9000 + index));
+  ids.forEach((id, index) => stored(wide, id, [['letterboxd_person', id.split('/')[1]], ...(index === 0 ? [['wikidata', 'Q42'], ['imdb', 'nm0000999']] : [])]));
+  await mutateFilm(envOf(wide, {maxBinds: 100}), {id: 'film:tmdb:31', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:31', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: ids.map((personId, ordinal) => ({personId, role: 'actor', ordinal}))}});
+  assert.equal(one(wide, `SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:31'`), 50);
+  assert.equal(holder(wide, ids[0]), TA, 'the bridged record was admitted under the 100-bind fence');
+}
+
 // ---- 5d. integrated parity: every fact the standing writers commit to the legacy authority has its shadow, across ALL writer paths (review P1 #2 and #3) ----
 // Behavioral inventory, not a file scan: one world is driven through every standing writer entry point (the Person writer, credit upsert and removal, a Film merge, the receipted person_state path, and a credit-only and a state-only FIRST admission of a legacy Person
 // that has no record yet), then the legacy authority is compared with the shadow fact by fact: no legacy key, alias, credit or touched Person may lack its shadow, and each writer's record is a seed of the S3 delta through the manifest alone.

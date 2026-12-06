@@ -211,7 +211,7 @@ export function admissionFenceStatements(sql,nb){
  if(nb.holders.length)out.push(assertion(sql,"(SELECT COUNT(*) FROM (VALUES "+nb.holders.map(()=>'(?,?)').join(',')+") v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=v.column1),0)=v.column2)=?",[...nb.holders.flatMap(id=>[id,nb.revisions.get(id)]),nb.holders.length]));
  // every lookup the closure made, asserted again with the row count it returned
  for(const chunk of nb.keyChunks)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record_external_id e WHERE EXISTS (SELECT 1 FROM (VALUES '+chunk.keys.map(()=>'(?,?)').join(',')+') k WHERE k.column1=e.scheme AND k.column2=e.value))=?',[...chunk.keys.flat(),chunk.count]));
- if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN ('+marks(nb.nativeIds)+'))=?',[...nb.nativeIds,nb.nativeCount]));
+ if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(nb.nativeIds),nb.nativeCount]));
  return out;
 }
 export async function planRecord(db,recordId,incoming=[]){
@@ -229,6 +229,19 @@ export async function planRecord(db,recordId,incoming=[]){
  return decided?{...plan,holder:decided.holder,bridge:decided}:plan;
 }
 // The holder this legacy write is planned under, for the legacy identity veto (a trusted key another legacy Person owns is not a collision when that Person's record is held by the SAME holder). null before the schema exists or when it is not ready: the veto then stays exactly as it was.
+// FIRST admission of a legacy Person through a Person write (review at 114b985): a Person with no record yet has already stored typed facts the pending write does not mention. The effective person of the decision is the stored keys, minus the
+// write's retractions, overridden by its upserts, so the SAME resolver judges the whole of what the record will carry and the same batch copies it (under the legacy revision fence of the write). A Person that already has a record is unchanged.
+export async function firstAdmissionPerson(env,plan,id,person){
+ if(plan.state!=='ready'||!PERSON_ID.test(id))return person;
+ const db=database(env);
+ if(await one(db,'SELECT 1 AS ok FROM person_record WHERE record_id=?',[id]))return person;
+ const stored=await many(db,'SELECT scheme,value,trusted,conflicting FROM person_external_id WHERE person_id=? ORDER BY scheme,value LIMIT 200',[id]);
+ const gone=new Set((person.removeExternalIds||[]).map(item=>JSON.stringify([String(item.scheme),String(item.value)])));
+ const merged=new Map();
+ for(const row of stored)if(!gone.has(JSON.stringify([row.scheme,row.value])))merged.set(JSON.stringify([row.scheme,row.value]),{scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1});
+ for(const item of person.externalIds||[])merged.set(JSON.stringify([String(item.scheme),String(item.value)]),item);
+ return {...person,externalIds:[...merged.values()]};
+}
 export async function plannedHolderOf(env,plan,id,person){
  if(plan.state!=='ready'||!PERSON_ID.test(id))return null;
  return planRecord(database(env),id,incomingRowsOf(id,person));

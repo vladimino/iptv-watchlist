@@ -451,9 +451,9 @@ Offline proof: `tests/identity-evidence-refusal.mjs`. Rollback is a code revert;
 
 Current: predictions are keyed by a legacy storage key and read through Ratings coverage; model input comes from the EPG programme copy or admission payload. Accepted target (not delivered): one current prediction per `film.id`, model input read from canonical metadata and credits, no Ratings or EPG dependency for a prediction read or write, historical holders reconciled into lineage evidence. This is the accepted target, not a live runtime claim; the [current prediction diagrams](prediction-pipeline.md) describe the current behavior until the delivery cards change it.
 
-### S4: identity-first writers and the causal shadow (AIR-755, dormant)
+### S4: identity-first writers and the causal shadow (AIR-755)
 
-The fenced writers `mutatePerson`, `mutateFilm` (credits) and `mergeFilms` append the Person shadow (record, trusted key evidence, aliases, credits, native-first claims) to their own batch, derived from the legacy write, with the schema verdict and the authority generation proven in the batch. Legacy stays authority before O3; an absent schema leaves the legacy write unchanged. Details, errors, the statement allowance and the O3 rollback boundary: [canonical Person reference](../reference/domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755). No production activation is part of S4.
+The fenced writers `mutatePerson`, `mutateFilm` (credits) and `mergeFilms` append the Person shadow (record, trusted key evidence, aliases, credits, native-first claims) to their own batch, derived from the legacy write, with the schema verdict and the authority generation proven in the batch. Legacy stays authority before O3; an absent schema leaves the legacy write unchanged. Migration 0058 is applied in production, so after deployment the shadow writes are schema-gated and ACTIVE in the standing writers (a runtime effect, not a flag, mode or migration); the owner-graph switch, readers and the O3 authority flip remain dormant. Details, errors, the statement allowance and the O3 rollback boundary: [canonical Person reference](../reference/domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755). No production activation is part of S4.
 
 ## Person name enrichment (AIR-756, inert)
 

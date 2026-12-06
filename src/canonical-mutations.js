@@ -11,7 +11,7 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
-import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,planCreditAdmissions,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
+import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,planCreditAdmissions,plannedHolderOf,firstAdmissionPerson,readShadowPlan} from './canonical-person-shadow.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 
 export const MUTATION_STATEMENT_CAP=60;
@@ -269,7 +269,8 @@ export async function mutatePerson(env,input){
  const tail=receiptTail(input.receiptMark,{kind:'person',id});
  const gate=bindProducerFence(env,assertWritable(await readWriterGate(env)));
  const shadowPlan=await readShadowPlan(env);
- const plannedHolder=await plannedHolderOf(env,shadowPlan,id,person);
+ const shadowPerson=await firstAdmissionPerson(env,shadowPlan,id,person);
+ const plannedHolder=await plannedHolderOf(env,shadowPlan,id,shadowPerson);
  const entities=[{kind:'person',id,expected}];
  const statements=head(gate,entities);
  // ADR 0211 decision 3 (AIR-605): optional caller guards, the same bounded shape as mutateFilm's, asserted INSIDE the batch (an invalidated Film plan, a stale epoch, a lost lease or a moved control generation refuse the Person unit).
@@ -288,7 +289,7 @@ export async function mutatePerson(env,input){
  for(const item of person.externalIds||[])statements.push(['INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(person_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
  for(const item of person.aliases||[])statements.push(['INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO NOTHING',[id,item.kind||'name',text(item.value),json(item.provenance)]]);
  // AIR-755: the shadow of this write (record, evidence, aliases, claims), identity first, in the same batch; before the legacy BUMP.
- const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at,planned:plannedHolder});
+ const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person:shadowPerson,at,planned:plannedHolder});
  statements.push(...shadow);
  statements.push([BUMP,['person',id,at]]);
  await commit(env,gate,statements,entities,tail,[],MUTATION_STATEMENT_CAP+shadow.length);
