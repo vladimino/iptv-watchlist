@@ -171,5 +171,82 @@ const revision=file=>Number(rows(file,`SELECT revision FROM canonical_revision W
  assert.equal(displayTitleOf(ID,{dimensions:[],sources:[]},token([])).title,null,'no input: no title');
 }
 
+// 11. AIR-808 S3.2b review P1.1: the projection-only bounds (16 owner rows, 32 ancestors, depth 8) are NOT Film invariants. A general writer serves a survivor BEYOND them (70 retired ids, 20
+// owner rows, a redirect chain deeper than 8), proves the complete evidence in its own batch in provider-safe chunks, never refuses an unrelated edit, and a change of the evidence between plan
+// and commit (a redirect added or removed, an owner commit) refuses the WHOLE batch with nothing written. The projection keeps its bounds.
+{
+ const retired=count=>Array.from({length:count},(_,k)=>'film:tmdb:'+(1000+k));
+ const heavy=async(extra=0)=>{
+  const world=fresh();
+  await seed(world.env,{originalTitle:'The Matrix'});
+  sqlite(world.file,retired(70).map(id=>`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('${id}','${ID}','${T}')`).join(';\n'));
+  const links=[ID,...retired(70)];
+  for(let k=0;k<20+extra;k++)ownerEntry(world.file,'owner_'+String(k).padStart(2,'0'),k<20?'Матрица (владелец)':'Другое имя',{link:links[(k*7)%links.length]});
+  return world;
+ };
+ const racing=(world,act)=>{let done=false;const db=world.env.DB;return {DB:{...db,prepare:db.prepare.bind(db),batch:async statements=>{if(!done&&statements.length>3){done=true;act();}return db.batch(statements);},first:db.first?.bind(db),all:db.all?.bind(db),get:db.get?.bind(db)}};};
+ const edit=(env,over={})=>mutateFilm(env,{id:ID,expectedRevision:1,at:T,film:{contractVersion:1,originalTitle:'The Matrix',externalIds:[{scheme:'tmdb',value:'603',trusted:true}],aliases:[{kind:'alternative',value:'Matrix'}]},...over});
+ const unchanged=(world,before)=>{
+  assert.equal(revision(world.file),before.revision,'the Film revision did not move');
+  assert.deepEqual(rows(world.file,'SELECT COUNT(*) c FROM film_alias')[0],before.aliases,'no alias written');
+  assert.deepEqual(unitRows(world.file),before.unit,'the index unit did not move');
+ };
+ const snapshot=world=>({revision:revision(world.file),aliases:rows(world.file,'SELECT COUNT(*) c FROM film_alias')[0],unit:unitRows(world.file)});
+
+ // beyond the projection bounds: an unrelated alias edit commits, the owner title wins, and the readback is exact
+ {
+  const world=await heavy();
+  await edit(world.env);
+  assert.equal(await exact(world.env,{displayTitle:'Матрица (владелец)',originalTitle:'The Matrix',aliases:['Matrix']}),'exact','70 retired ids and 20 owner rows do not refuse the edit');
+  const last=world.batches.at(-1);
+  assert.equal(last.filter(text=>/\(from_id,to_film_id\) IN \(VALUES/.test(text)).length,Math.ceil(70/40),'the 70 redirect edges are proved in chunks of 40');
+  assert.equal(last.filter(text=>/generation<>\d+\) AND/.test(text)).length,Math.ceil(71/30),'the 71 links are proved in chunks of 30');
+ }
+ // writeFilmFacts on the same survivor
+ {
+  const world=await heavy();
+  const done=await writeFilmFacts(world.env,{id:ID,expectedRevision:1,at:T,requestId:'req-heavy',film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},localization:{sources:[{source:'tmdb',value:'Матрица',sourceVersion:'tmdb:2026-12',observedAt:T}]}});
+  assert.equal(done.written,true);
+  assert.equal(await exact(world.env,{displayTitle:'Матрица (владелец)',originalTitle:'The Matrix',aliases:[]}),'exact','the same survivor through writeFilmFacts');
+ }
+ // an owner CONFLICT beyond the bound: no title, neither value indexed, the other names stay
+ {
+  const world=await heavy(1);
+  await edit(world.env);
+  assert.equal(await exact(world.env,{displayTitle:null,originalTitle:'The Matrix',aliases:['Matrix']}),'exact','21 owner rows with two distinct values are an owner conflict');
+ }
+ // a chain deeper than the projection depth (foreign keys off for the fixture only): the closure is still complete
+ {
+  const world=fresh();
+  await seed(world.env,{originalTitle:'The Matrix'});
+  const chainIds=Array.from({length:12},(_,k)=>'film:tmdb:'+(2000+k));
+  sqlite(world.file,'PRAGMA foreign_keys=OFF;\n'+chainIds.map((id,k)=>`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('${id}','${k===0?ID:chainIds[k-1]}','${T}')`).join(';\n'));
+  ownerEntry(world.file,'deep_owner','Матрица (глубокий владелец)',{link:chainIds[11]});
+  await edit(world.env);
+  assert.equal(await exact(world.env,{displayTitle:'Матрица (глубокий владелец)',originalTitle:'The Matrix',aliases:['Matrix']}),'exact','an owner row 12 redirects away is found');
+ }
+ // a redirect ADDED between plan and commit (a merge into the closure) refuses the whole batch
+ {
+  const world=await heavy();
+  const before=snapshot(world);
+  await assert.rejects(edit(racing(world,()=>sqlite(world.file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:9999','${ID}','${T}')`))),error=>['film_person_precondition','film_person_revision_conflict','film_person_fence'].includes(error.code));
+  unchanged(world,before);
+ }
+ // a redirect REMOVED between plan and commit refuses the whole batch
+ {
+  const world=await heavy();
+  const before=snapshot(world);
+  await assert.rejects(edit(racing(world,()=>sqlite(world.file,"DELETE FROM film_redirect WHERE from_id='film:tmdb:1005'"))),error=>['film_person_precondition','film_person_revision_conflict','film_person_fence'].includes(error.code));
+  unchanged(world,before);
+ }
+ // an owner commit between plan and commit refuses the whole batch
+ {
+  const world=await heavy();
+  const before=snapshot(world);
+  await assert.rejects(edit(racing(world,()=>sqlite(world.file,"UPDATE owner_review_authority SET generation=2 WHERE id=1;UPDATE owner_review_entry SET generation=2"))),error=>['film_person_precondition','film_person_revision_conflict','film_person_fence'].includes(error.code));
+  unchanged(world,before);
+ }
+}
+
 fs.rmSync(root,{recursive:true,force:true});
 console.log('film-search-index-unit: the fenced Film writers keep the search index unit in their own batch: inert while absent, fail closed on a partial schema or an unproven owner domain, owner evidence and conflicts resolved, owner fence in the batch, outside the project cap');

@@ -7,7 +7,7 @@
 //
 // Contract (Coordinator decisions of the AIR-808 S3.2a review):
 //  - both index tables ABSENT (a genuine pre-0060 schema): nothing is read and nothing is added, the writer path is byte for byte the old one (`null`);
-//  - tables PRESENT: the owner domain must be provably D1-authoritative (`readOwnerReviewToken` fails closed with the typed `localization_owner_unavailable`); the unit is replaced
+//  - tables PRESENT: the owner domain must be provably D1-authoritative (`readOwnerReviewToken` fails closed with the typed `localization_owner_unavailable`); the evidence is read WITHOUT the projection-only bounds (any number of retired ids and owner rows, chunked and paged) and proved in the batch by `ownerEvidenceStatements`; the unit is replaced
 //    in the writer's OWN fenced batch together with the owner-review predicates (marker generation, consumed owner rows, redirect closure), so an owner commit, a re-link or a merge
 //    between plan and commit refuses the whole batch. A lower tier is NEVER indexed on missing proof and freshness is not deferred to a reconciler;
 //  - a PARTIAL or damaged schema FAILS CLOSED (`film_search_index_schema_inconsistent`): a writer must not change the authority silently without the index it believes it maintains.
@@ -19,7 +19,7 @@
 import {database,failed,many} from './film-person-authority.js';
 import {filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
 import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
-import {ownerTokenStatements,readOwnerReviewToken} from './film-owner-evidence.js';
+import {ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
 const DIMENSION_SQL="SELECT film_id AS id,status,source,source_version,provenance_json,value,authority,updated_at FROM film_dimension WHERE dimension='localization' AND film_id=?";
 const SOURCE_SQL='SELECT film_id AS id,source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=?';
@@ -50,8 +50,8 @@ export function displayTitleOf(id,rows,token){
 
 // input: {id, assertSql, pending?:{originalTitle?, aliases?}, localization?:{sources?:[{source,value,sourceVersion,provenance,observedAt}], dimension?:{status,source,sourceVersion,provenanceJson,value,authority,updatedAt}}}
 // Returns null when the index is absent, else {statements, rows, tier, token}: `statements` are the owner-review predicates followed by the unit replacement, to be appended to the
-// writer's fenced batch. Read only. Throws typed `failed` codes: `film_search_index_schema_inconsistent`, `localization_owner_unavailable`, `film_person_bounded` (redirect/owner bounds of
-// the evidence read), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
+// writer's fenced batch. Read only. Throws typed `failed` codes: `film_search_index_schema_inconsistent`, `localization_owner_unavailable`, `film_person_bounded` (only a redirect CYCLE in the
+// evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
 export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
@@ -60,7 +60,8 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}
  if(state==='absent')return null;
  if(state!=='present')throw failed('film_search_index_schema_inconsistent');
- const token=await readOwnerReviewToken(env,id);
+ // UNBOUNDED evidence: the projection-only fan-in, entry and depth bounds are not Film invariants, so a general writer never refuses an unrelated edit because of them.
+ const token=await readOwnerReviewToken(env,id,{bounded:false});
  let names,dimensions,sources;
  try{
   [names,dimensions,sources]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id])]);
@@ -72,5 +73,5 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  let unit;
  try{unit=planFilmIndexUnit({filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases});}
  catch(error){throw failed('film_search_index_unplannable',error);}
- return {statements:[...ownerTokenStatements(token,assertSql),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token};
+ return {statements:[...ownerEvidenceStatements(token,assertSql),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token};
 }
