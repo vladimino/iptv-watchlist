@@ -522,6 +522,9 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
+ "receipt-effect-measurement-0063-production.mjs": {
+  "suite": "core"
+ },
  "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
