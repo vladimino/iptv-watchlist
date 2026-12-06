@@ -568,6 +568,9 @@ export const FILES={
  "catalog-enrichment-d1-delivery.mjs": {
   "suite": "core"
  },
+ "migration-0064-tick-pending-due.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },

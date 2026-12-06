@@ -47,6 +47,22 @@ const bucket=(hook=null)=>{const objects=new Map();return {objects,puts:0,async 
  assert.deepEqual(row(file,'ce-00000001-0'),{a:1,d:1});
 }
 
+// ---- the ordinary lost reply of the ATOMIC batch: the publication batch commits and the reply is lost (the D1 binding throws after the commit) ----
+{
+ const file=migratedD1();
+ tick(file,'ce-00000001-0');
+ const real=d1Standin(file);let armed=true,batches=0;
+ const lossy=new Proxy(real,{get(target,key){if(key==='batch')return async(...args)=>{const result=await target.batch(...args);if(args[0].some(item=>/UPDATE catalog_enrichment_tick SET delivered_at/.test(item.text))){batches++;if(armed){armed=false;throw new Error('reply lost after commit');}}return result;};const value=target[key];return typeof value==='function'?value.bind(target):value;}});
+ const stats=await S.deliverTicks({DB:lossy},{nowMs:T0+HOUR});
+ assert.equal(batches,1,'one publication batch ran and committed');
+ assert.deepEqual(stats,{taken:1,delivered:1,failed:0,conflicts:0},'the durable marker settles the ambiguous result: delivered, not failed');
+ assert.equal(events(file).length,1,'one Event');const seq=sql(file,'SELECT seq FROM event_record')[0].seq;
+ assert.deepEqual(row(file,'ce-00000001-0'),{a:1,d:1},'one attempt, marker set');
+ const next=await S.deliverTicks({DB:lossy},{nowMs:T0+3*HOUR});
+ assert.deepEqual(next,{taken:0,delivered:0,failed:0,conflicts:0},'the next pass finds the marker and does nothing');
+ assert.equal(batches,1,'no second batch');assert.equal(sql(file,'SELECT seq FROM event_record')[0].seq,seq,'same seq, no rewrite');assert.equal(row(file,'ce-00000001-0').a,1,'attempts unchanged');
+}
+
 // ---- a different body under the same id is a conflict: nothing is overwritten, the row backs off ----
 {
  const file=migratedD1();
