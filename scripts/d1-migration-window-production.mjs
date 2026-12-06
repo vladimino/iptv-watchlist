@@ -823,12 +823,13 @@ export function chainReportV58(state,{root=ROOT}={}){
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:[]};
 }
 // Counts only (never rows) of what each file must leave empty or unchanged; a table that does not exist yet is `{present:false}`, an unreadable one stops the read.
-const V58_EMPTY_TABLES=['event_record','event_ref','event_source','event_legacy_key','event_assert','film_search_term','film_search_sort','film_prediction_fingerprint','film_prediction_fingerprint_generation','film_prediction_version','film_prediction_basis','film_prediction_assessment','film_prediction_lineage','film_prediction_reconciliation','prediction_profile_record','prediction_profile_chunk','person_enrichment_state'];
+// Tables the window itself creates are taken from the pinned reference, never from a hand-written list: every `table` object in v67 that v58 does not have must be empty after its file.
+const createdTables=root=>{const {at}=loadV58Reference(root);return [...at.get(V58_END)].filter(([name,spec])=>spec[0]==='table'&&!at.get(V58_BASE).has(name)).map(([name])=>name).sort();};
 const V58_COUNTED_TABLES=['film_identity_evidence','canonical_write_receipt','canonical_revision','enrichment_signal','catalog_enrichment_scope','catalog_enrichment_tick','canonical_producer_chain','event_authority'];
-async function windowFactsV58(binding,state){
+async function windowFactsV58(binding,state,root){
  const tables=new Set(state.tables);
  const counts={};
- for(const name of [...V58_EMPTY_TABLES,...V58_COUNTED_TABLES]){
+ for(const name of [...new Set([...createdTables(root),...V58_COUNTED_TABLES])]){
   if(!tables.has(name)){counts[name]={present:false};continue;}
   // COUNT only: several of these tables are WITHOUT ROWID, so no rowid is read
   counts[name]={present:true,n:(await factOf(binding,'SELECT COUNT(*) AS n FROM '+name,'n')).n};
@@ -843,7 +844,7 @@ async function windowFactsV58(binding,state){
 }
 async function readV58(binding,opts){
  const state=await readState(binding,opts);
- state.windowFacts=await windowFactsV58(binding,state);
+ state.windowFacts=await windowFactsV58(binding,state,opts.root||ROOT);
  state.chain=chainReportV58(state,opts);
  return state;
 }
