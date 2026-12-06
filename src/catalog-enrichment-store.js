@@ -358,9 +358,9 @@ async function publishTickEventD1(env,event,row,now){
  }
 }
 // The retry schedule as SQL, so the oldest DUE row is read first: a row is due one hour after its end for each failed attempt. A row that keeps failing sits behind its own due time and can neither starve nor hide a newer due row
-// (the read used to take the oldest cap*4 rows by end time and filter due afterwards, so more than that many backed-off old rows closed the path). With migration 0065 applied the read is an index SEARCH of the pending set; without it, one pass over the retained history (see above).
+// (the read used to take the oldest cap*4 rows by end time and filter due afterwards, so more than that many backed-off old rows closed the path). With migration 0066 applied the read is an index SEARCH of the pending set; without it, one pass over the retained history (see above).
 const DUE_MS="(CAST(strftime('%s',finished_at) AS INTEGER)*1000+CAST(substr(finished_at,21,3) AS INTEGER)+delivery_attempts*"+DELIVERY_RETRY_MS+")";
-// The owed-tick read. Migration 0065 (inert until applied) is a partial expression index on exactly this predicate and this due expression, so the read is a SEARCH of the pending set instead of a scan and a sort of the retained tick table; without the index the same rows come back in the same order, only slower.
+// The owed-tick read. Migration 0066 (inert until applied) is a partial expression index on exactly this predicate and this due expression, so the read is a SEARCH of the pending set instead of a scan and a sort of the retained tick table; without the index the same rows come back in the same order, only slower.
 export const dueQuery=columns=>"SELECT "+columns+" FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL AND "+DUE_MS+"<=? ORDER BY "+DUE_MS+",tick_id LIMIT ?";
 export const DUE_QUERY=dueQuery("tick_id,started_at,finished_at,state,counts_json,delivery_attempts");
 // -> {taken, delivered, failed, conflicts}. Only the delivery of terminal rows; a `started` row is never delivered. `skipped` names a refusal that delivered nothing: `bucket_unavailable` (legacy route without R2),
