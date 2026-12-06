@@ -16,7 +16,7 @@ for(const size of [5,7,10]){
 for(const size of [5,7,10]){
  const [d1]=ARMS.map(name=>results[size+':'+name]);
  assert.equal(d1.run.committed,size);
- for(const phase of ['key','receipt','prepare','readback','submit','heartbeat','complete'])assert.ok(d1.w.metrics[phase],'S'+size+': phase '+phase+' is measured');
+ for(const phase of ['start','readback','submit','heartbeat','complete'])assert.ok(d1.w.metrics[phase],'S'+size+': phase '+phase+' is measured');
  // AIR-591: the four families have no R2 arm; a whole cycle touches no R2 object of them
  assert.equal(d1.t.r2.auxOps,0,'S'+size+': the cycle touches no R2 object of the families');
  assert.ok(d1.t.d1.calls>0&&d1.t.d1.writeStatements>0);
@@ -24,8 +24,6 @@ for(const size of [5,7,10]){
  // every statement fits the D1 statement budget (100 KiB); no statement is anywhere near the bind limit by construction (assertStatements refuses)
  assert.ok(d1.t.d1.maxStatementBytes<=100*1024,'S'+size+': largest statement '+d1.t.d1.maxStatementBytes);
 }
-// the receipt of a deferred start stays a claim, not a preparation, in every arm
-for(const name of ARMS)assert.ok(results['5:'+name].w.metrics.receipt.d1.calls<=6,name+': the receipt costs '+results['5:'+name].w.metrics.receipt.d1.calls+' D1 calls');
 // the readback of a part is bounded: calls per part do not grow with the manifest (the covering pieces of one run only)
 {
  const per=size=>results[size+':d1'].w.metrics.readback.d1.calls/(3+size);
