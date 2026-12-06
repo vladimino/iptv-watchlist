@@ -43,8 +43,6 @@ export async function arm(name,{films=40,seed=null}={}){
   cur.phase=name2;const m=at(),q0=w.stats.queries,b0=w.stats.batches,r0=rowStats.read,w0=rowStats.written,t0=performance.now();
   try{return await work();}finally{m.ms+=performance.now()-t0;m.d1.calls+=w.stats.queries-q0+w.stats.batches-b0;m.d1.batches+=w.stats.batches-b0;m.d1.rowsRead+=rowStats.read-r0;m.d1.rowsWritten+=rowStats.written-w0;cur.phase=null;}
  };
- w.instances=[];
- w.env.PREDICTION_START_WORKFLOW={async create({id,params}){w.instances.push({id,params});return {id};},async get(id){if(w.instances.some(item=>item.id===id))return {id};throw new Error('instance.not_found');}};
  vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
  w.tool=async(toolName,args)=>{const m=at();if(m)m.requests++;w.ctx.__a={name:toolName,args:withTaskId(toolName,args)};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
  w.step={do:async(name2,config,fn)=>fn()};
@@ -57,11 +55,10 @@ export async function arm(name,{films=40,seed=null}={}){
 const body=result=>JSON.parse(result.content[0].text);
 // The cycle of one Task run. Returns the summary; the per-phase metrics are in `w.metrics`.
 export async function cycle(w,{manifestSize=5,groupSize=5,complete='manifest_spent',skipRefusal=false}={}){
- const key=body(await w.phase('key',()=>w.tool('prediction_batch_key',{}))).invocationKey;
- const receipt=await w.phase('receipt',()=>w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize,deferred:true,invocationKey:key,capacity:{remainingPercent:100}}));
- if(receipt.status!==200)throw new Error('receipt '+receipt.status+' '+JSON.stringify(receipt.data).slice(0,200));
+ // ADR 0195 start (the deferred start of ADR 0193 is retired): one labelled start whose answer is the compact envelope of the stored manifest.
+ const receipt=await w.phase('start',()=>w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize,taskId:'task00',answer:'envelope',capacity:{remainingPercent:100}}));
+ if(receipt.status!==200)throw new Error('start '+receipt.status+' '+JSON.stringify(receipt.data).slice(0,200));
  const runId=receipt.data.runId;
- await w.phase('prepare',()=>w.ctx.runPredictionStartWorkflow(w.env,w.instances[w.instances.length-1].params,w.step));
  // the readback: envelope, profile, contract and every film part ONCE (the film part also says whether a fingerprint travels with the submit)
  const plans={};let envelope;
  await w.phase('readback',async()=>{
