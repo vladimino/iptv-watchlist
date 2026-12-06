@@ -350,6 +350,9 @@ export const FILES={
  "canonical-person-writer-inventory.mjs": {
   "suite": "core"
  },
+ "canonical-person-reconciliation.mjs": {
+  "suite": "core"
+ },
  "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
@@ -602,6 +605,9 @@ export const FILES={
   "suite": "core"
  },
  "migration-0066-tick-pending-due.mjs": {
+  "suite": "core"
+ },
+ "availability-source-refs.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {

@@ -10,11 +10,8 @@ export const MEMBERSHIP_VERSION = 1;
 // per insert and at most 4 inserts (96 records); the exact-evidence assertion binds one composite string per key row plus the Person ids (88 + 8 = 96). A decision beyond a cap is never truncated:
 // There is NO chain here: a trusted key held by more Persons than one batch carries cannot be merged in provable steps (every step must see the whole holder set), so a larger decision is refused
 // (`film_person_bounded`) and is the explicit prerequisite of card S3 (see the contract).
-export const MERGE_PERSON_CAP = 8;
-export const MERGE_RECORD_CAP = 96;
+export const MERGE_PERSON_CAP = 19;
 export const SPLIT_GROUP_CAP = 6;
-export const KEY_ROWS_CAP = 88;
-export const MEMBER_ROWS_PER_STATEMENT = 24;
 export const SCOPED_FACT_KINDS = ['owner_name', 'owner_preferred', 'ai_localization', 'person_decision'];
 const SCHEME_RANK = ['tmdb_person', 'letterboxd_person'];
 
@@ -139,7 +136,7 @@ export function planSplit(input) {
 }
 
 // A merge plan: the records of every involved Person, the survivor, and the records whose membership changes.
-// persons: [{id, recordIds, keys}]. Fails closed (never guesses) on more than MERGE_RECORD_CAP moving records or MERGE_PERSON_CAP Persons, a repeated Person or fewer than two Persons.
+// persons: [{id, recordIds, keys}]. Fails closed (never guesses) on more than MERGE_PERSON_CAP Persons, a repeated Person or fewer than two Persons.
 export function planMerge({persons = []} = {}) {
   const list = Array.isArray(persons) ? persons : [];
   const ids = sorted(list.map(person => person?.id));
@@ -149,7 +146,23 @@ export function planMerge({persons = []} = {}) {
   const moving = [];
   for (const person of list) if (person.id !== survivor) for (const recordId of person.recordIds || []) moving.push({recordId, from: person.id, to: survivor});
   if (!moving.length) return {ok: false, reason: 'nothing_moves'};
-  if (moving.length > MERGE_RECORD_CAP) return {ok: false, reason: 'bounded', moving: moving.length};
   moving.sort((a, b) => text(a.recordId, b.recordId));
   return {ok: true, survivor, retired: ids.filter(id => id !== survivor), moving};
+}
+
+// A CHAINED merge step (AIR-754): a human of more Persons than one atomic batch can fence is joined in steps. Every step is a subset of ONE resolver human that is itself connected by the human's own links
+// (a link joins the members of the subset it lists; a link of the step's basis must join at least two of them). Nothing outside the human is ever joined and the later steps reach the rest through the survivor.
+// links: [{basis, personIds: [recordId]}] of the resolver human; personOfRecord: recordId -> the Person holding it now; personIds: the Persons of the step.
+export function connectedStep({links = [], personOfRecord = {}, personIds = [], basis} = {}) {
+  const inStep = new Set(personIds);
+  const parent = new Map(personIds.map(id => [id, id]));
+  const find = id => { let at = id; while (parent.get(at) !== at) at = parent.get(at); return at; };
+  let basisJoin = false;
+  for (const link of links) {
+    const held = [...new Set((link.personIds || []).map(record => personOfRecord[record]).filter(id => inStep.has(id)))];
+    if (held.length < 2) continue;
+    if (link.basis === basis) basisJoin = true;
+    for (const id of held.slice(1)) parent.set(find(id), find(held[0]));
+  }
+  return basisJoin && new Set(personIds.map(find)).size === 1;
 }
