@@ -1563,6 +1563,9 @@ export const FILES={
  "identity-evidence-state.mjs": {
   "suite": "core"
  },
+ "identity-evidence-refusal.mjs": {
+  "suite": "core"
+ },
  "identity-evidence-fence-paths.mjs": {
   "suite": "core"
  },
