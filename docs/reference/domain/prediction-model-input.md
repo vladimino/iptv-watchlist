@@ -4,71 +4,72 @@ Status: **dormant** (AIR-833, node P3 of [ADR 0245](../../adr/0245-d1-native-pre
 
 ## What it does
 
-`readModelInputs(env, filmIds)` returns, per `film.id`, the existing `modelMetadata` shape, a state per field, coverage, and the **material basis** in the exact representation P1 persists (`film_prediction_basis`, migration 0062). `buildModelInput(snapshot)` is the pure core, `persistedBasisOf(record)` the columns to store, `assertCommittable(record)` the commit guard and `compareBasis(stored, current)` the pure comparison. It writes nothing, reads no R2, programme, admission payload, ratings or EPG table, and calls no network. A historical key is not accepted: it must be resolved to `film.id` by admission (ADR 0241) first.
+`readModelInputs(env, filmIds, {creditPage})` returns, per `film.id`, the existing `modelMetadata` shape, a state per field, coverage, and the **material basis** in the exact representation P1 persists (`film_prediction_basis`, [#1286](https://github.com/vladimino/iptv-watchlist/pull/1286), migration 0063 as pinned at `f0a070b`). `buildModelInput(snapshot)` is the pure core, `persistedBasisOf(record)` the columns to store, `basisFromRow(row)` the stored side, `assertCommittable(record)` the commit guard, `assertBatchInput(record)` the batch-input guard and `compareBasis(stored, current)` the pure comparison. It writes nothing, reads no R2, programme, admission payload, ratings, alias or EPG table, and calls no network. A historical key is not accepted: it must be resolved to `film.id` by admission (ADR 0241) first.
 
-Identity, redirects, the effective display title, typed external ids and resolved Person names come from the **canonical reader** (`readFilms`, `src/canonical-read-model.js`): owner evidence with its authority proof, reviewed over automatic precedence, `owner_conflict`, redirect and cycle outcomes, the marker generation check. This module re-implements none of that. It adds only the facts that reader does not carry (synopsis, poster, per-field provenance rows) and the basis. The reader's own `in_watchlist` flag is read and ignored.
+Nothing of the canonical policy is re-implemented here. Identity and the retirement ledger come from the catalog identity seam, redirects from `resolveRedirects`, the display title from `displayTitles`, Person names from `displayPersonNames`:
 
-The shape keeps the legacy `modelMetadata` keys: `id`, `letterboxdUri`, `tmdbUri`, `title`, `original`, `year`, `genres`, `synopsis`, `directors`, `actors`, `runtime`. `id` is `film.id` (the legacy work key is a historical spelling, not model input and not in the basis). A missing scalar is `null`, a missing list `[]`; the field state, not the value, says whether it was missing.
+| Concern | Shared seam | What it checks |
+| --- | --- | --- |
+| Identity | `catalogFilmIdentityProofs` (`src/canonical-catalog-reader.js`, bulk form of `catalogFilmIdentityBridge` and `catalogStartedFilm`, sharing their predicates) | not a redirect source; every tmdb/letterboxd claim of the Film trusted and non-conflicting, one value per scheme; no other Film and no untrusted or conflicting row claims either value; no active retirement of its movie id (an owner restore supersedes it); `canonical_identity` agrees with its trusted TMDB claim. A Film with no external claim is `ok` (its identity is `film.id`) |
+| Redirects | `resolveRedirects` | redirected, cycle, too deep |
+| Display title | `displayTitles` | owner evidence with its authority proof, reviewed, automatic, `owner_conflict` |
+| Person names | `displayPersonNames` (`src/canonical-read-model.js`, the Person counterpart of `displayTitles`, without a filmography) | the same precedence, resolved in bounded batches |
+
+Refusals are typed and carry no basis: `redirected`, `redirect_cycle`, `identity_conflict` (with `detail`: `claim_conflict`, `claimed_elsewhere`, `canonical_identity_disagrees`), `retired` (`tmdb_retirement`). An ambiguous TMDB claim is a refusal, not a silent `missing`. The test proves each answer equal to the bridge and to the started-Film reader on real fixtures, and that an owner restore makes the Film ready again.
+
+The shape keeps the legacy `modelMetadata` keys: `id`, `letterboxdUri`, `tmdbUri`, `title`, `original`, `year`, `genres`, `synopsis`, `directors`, `actors`, `runtime`. `id` is `film.id`. A missing scalar is `null`, a missing list `[]`; the field state, not the value, says whether it was missing.
 
 ## Field-by-field source mapping
 
-| Field | Material (decision 7) | Canonical source | Basis representation (P1 column) | Missing means |
+| Field | Material (decision 7) | Canonical source | Basis columns (P1) | Missing means |
 | --- | --- | --- | --- | --- |
-| `originalTitle` | Yes | `film.original_title` via `readFilms` | raw text (`original_title`) | NULL or blank |
-| `year`, `runtime`, `synopsis`, `genres` | Yes | `film_metadata`; provenance row `film_metadata_field` | `year_digest`, `runtime_digest`, `synopsis_digest`, `genres_digest` = the field row `value_digest` when the row binds the stored value, otherwise NULL | no `film_metadata` row, NULL, blank or empty array |
-| `directors`, `actors` | Yes (credits) | `film_person_credit` via `readFilms`; names are the resolved canonical Person name | `credits_signature` = `role:person_id` joined by `|` in (role, ordinal) order, NULL when none or unreadable | no credit rows of that role |
-| `localizedTitle` (`title`) | No | effective localization of `readFilms`, else the original title | never | none and no original |
+| `originalTitle` | Yes | `film.original_title` | `original_title_state`, raw `original_title` | NULL or blank |
+| `year`, `runtime`, `synopsis`, `genres` | Yes | `film_metadata`; provenance row `film_metadata_field` | `<f>_state`, `<f>_digest` (SHA-256 of the canonical JSON of the stored value), `<f>_digest_source` (`field_row` when a row binds the stored value, else `value`) | no `film_metadata` row, NULL, blank or empty array |
+| `directors`, `actors` | Yes (credits) | `film_person_credit`, paged by (role, ordinal); names from `displayPersonNames` | `credits_state`, `credits_signature` = `role:person_id` joined by `\|` in (role, ordinal) order; `credits_people_version` diagnostic | no credit rows |
+| `localizedTitle` (`title`) | No | `displayTitles`, else the original title | never | none and no original |
 | `poster` | No | `film_metadata.poster` | never | not in the shape |
-| source URLs | No | `film_metadata.url` (letterboxd.com only), the typed TMDB external id | never | no URL / no trusted claim |
-| search aliases | No | not read | never | - |
-| availability, shows, lanes, Watchlist membership, EPG publication | No (priority only) | not used | never | - |
+| source URLs | No | `film_metadata.url` (letterboxd.com only), the identity seam's TMDB id | never | no URL / no trusted claim |
+| search aliases, availability, shows, lanes, Watchlist membership, EPG publication | No | not read | never | - |
 
-`FIELD_SOURCES` and `KNOWN_GAPS` carry the same table in code, and `classifyField` throws for an unclassified field. Credit **identity** is `person_id`; the credited name is display. A transliteration or name change creates no work, an added, removed or re-ordered credit does. `film_metadata.people_version` is a format stamp and is reported in `coverage.identity` only, never in the key.
+`FIELD_SOURCES` and `KNOWN_GAPS` carry the same table in code, and `classifyField` throws for an unclassified field. Credit **identity** is `person_id`; the credited name is display. A transliteration or name change creates no work, an added, removed or re-ordered credit does.
 
-### Field and proof states
+### States
 
-- `state`: `present`; `missing` (read, no value; **not** proof the fact does not exist); `partial` (credits: some credited people have no usable name, which is usable coverage, not identity); `unknown` (read failed, provenance row contradicts the stored value, owner conflict).
-- `proof` of a basis field: `bound` (a field row binds the stored value), `unproven` (a value is stored, no row binds it; digest NULL, a computed digest is a diagnostic only), `missing`, `raw` (original title), `signature` (credits), `unknown`.
-- `explicit_absent` is **never produced**: no canonical source records proven absence (G1).
+- Fact state (`*_state`): `present`, `missing` (read, no value; **not** proof the fact does not exist), `unknown` (read failed, or the provenance row contradicts the stored value). A value column is NULL exactly when the state is not `present`, which the P1 table enforces by CHECK. `explicit_absent` is never produced (G1).
+- Field state in a record also has `partial` for credits whose names are partly unusable; `coverage` separates `material`, `model` (what the model is given, with reasons) and `identity` (credit identity counts, `peopleVersion`).
+- `proof` (diagnostic): `bound`, `unproven` (stored value, no provenance row: digest source `value`, no authoritative provenance claimed), `missing`, `raw`, `signature`, `unknown`.
 
-`coverage` separates `material` (present / missing / unknown names), `model` (what the model is actually given, with the reason, e.g. `no_metadata_row`, `no_credits`) and `identity` (credit identity counts, `peopleVersion`), so a Film whose credits exist but whose names are unusable is not reported as having no credits.
+## Material basis and comparison
 
-## Material basis and the two freshness levels
+`persistedBasisOf(record)` is exactly `BASIS_COLUMNS`: `basis_version` (1) and the state/digest/source columns above. There is no aggregate digest and no role: the version that was generated records `generated_with`, P10 records `observed_baseline`; this module assigns and writes neither. No SHA is computed in SQL. A test round-trips the output through the **exact P1 DDL** (`tests/prediction-basis-p1-0063.fixture.sql`, every CHECK), for both roles, and fails if a P1 column changes.
 
-`basis` is `{contract:'prediction_basis/v1', yearDigest, runtimeDigest, synopsisDigest, genresDigest, originalTitle, creditsSignature, proof}`. There is **no aggregate digest and no role**: the version that was generated records `generated_with`, P10 records `observed_baseline`; this module assigns and writes neither, and never backdates one. No SHA is computed in SQL; comparison is by column in SQL (`IS NOT`) or by `compareBasis`.
+`compareBasis(stored, current)` returns `same`, `changed` or `unknown` with the facts. Per fact from the two states: a stored or current `unknown` (or an invalid state, or a present state with no digest) is `unknown`; present against missing either way is `changed`; missing against missing is `same`; present against present compares the digests of the **stored value**, whatever the source. So an unchanged value that lost or never had a provenance row is `same`, a real edit with no provenance row is `changed`, a stored `unknown` followed by `missing` is not equal, and a proven change stands over an unknown fact. A stored row of another `basis_version`, or no stored basis, is `unknown` (a legacy version is neither fresh nor stale by claim). The role does not change the comparison. P1's SQL prefilter proves `same` only for `field_row` digests equal to the current field row, an equal raw title and an equal signature; every other candidate is decided by `compareBasis`.
 
-- `modelInputDigest`: over everything the model is shown. It serves the batch-level check (`inputHash`, `filmInputHash`) for work in flight and moves with a display edit, as the existing check does (decision 7 level 1).
-- the basis: material fields only. It serves committed-version freshness and does not move with a display edit or an EPG publication (level 2).
+`modelInputDigest` (decision 7 level 1) is over everything the model is shown and serves the batch check (`inputHash`, `filmInputHash`); the basis serves committed-version freshness (level 2). A display edit moves the first, not the second.
 
-`compareBasis(stored, current)` returns `same`, `changed` or `unknown` with the changed and unknown fields. A NULL is never read as equal to a present value; it equals NULL only where the current read **proves** the field missing.
+## Coherence: two guarantees
 
-- no stored basis, or a different contract: `unknown` (a legacy version is neither fresh nor stale by claim);
-- current `unknown` or `unproven`: that field is `unknown`;
-- stored NULL against a bound digest: `unknown`, not `same`;
-- a proven change stands over an unknown field; the role of the stored basis does not change the comparison.
+1. **Material basis (`stable`).** Read at the start and again after the last read: the Film revision token (`canonical_revision`, bumped atomically by every canonical Film writer), the typed identity read-set (claims, redirect, retirement ledger, `canonical_identity`) and the `film_person` marker. Any movement gives a typed `unknown` (`revision_moved`, `identity_moved`) with no basis and `assertCommittable` throws, so it is never eligible as `generated_with` or `observed_baseline`. Identity is fenced by the actual read-set, not by a promise that a writer bumps the Film revision: the append-only retirement ledger and a competing claim are tested without any revision bump.
+2. **Batch input (`inputCoherent`).** Additionally the revisions of the credited Persons and the owner-review marker generation, because resolved names and the title are display, not material. A moved display leaves the record `ready` with a committable basis but `inputCoherent: false`, `modelInputDigest: null` and `assertBatchInput` throws: a stable material basis is not a coherent batch input.
 
-Already-proven staleness (decision 7, B1 case 1) is evaluated by P10 before a baseline is written; the module exposes per-field `tier`, `observedAt` and `updatedAt` for that.
-
-## Coherence
-
-The reads are separate statements, so a coherent record is proven, not assumed. The film revision token (`canonical_revision`, bumped in the same atomic batch as every canonical Film writer) is read before the canonical read, again after the last addressed read, and the authority marker is checked once more. A record is `stable` only if the token is equal at all points. A moved token produces a typed `unknown` record (`revision_moved`) with **no basis**; `assertCommittable` throws for it, so it can never be committed as `generated_with` or `observed_baseline`, and the caller retries. The token fences every writer that bumps `canonical_revision`; it is not a claim about a writer outside that contract, and Person name revisions (display) are not part of it. Tests prove each interleaving deterministically (before the canonical read, between it and the addressed reads, after the addressed reads).
+Tests drive the interleavings deterministically through the real writers (`mutateFilm` credits, original title and claims; `recordLocalizationSources` for a Person name) at three points (before the first statement, after the opening witnesses, after the addressed reads). A writer outside the canonical writers is not fenced (G5). P2/P6 commit CAS remains separate.
 
 ## Access pattern and bounds
 
-Films are read in chunks of 50 (`FILM_CHUNK`, an engineering batch size, not a limit). Per chunk: the canonical reader, plus three addressed statements (`film_metadata`, `film_metadata_field`, the revision token twice), each by `film_id IN (SELECT value FROM json_each(?))` and reached through a primary key or index (plans asserted). The count does not scale per Film beyond the canonical reader's own fixed-size chunks.
+Films are read in chunks of 50 (`FILM_CHUNK`, an engineering batch size, not a limit). Per chunk: redirects, the identity seam (fixed statements), addressed `film`, `film_metadata`, `film_metadata_field` and revision statements by `film_id IN (SELECT value FROM json_each(?))`, the titles, and the first credit page of every Film in one window statement. Per Film: further keyset credit pages `(role, ordinal)` while a page is full (`CREDIT_PAGE` 200, option `creditPage` 1..1000), Person names in batches of 80, and the Person revision witness. No Film's cast is read in one statement, and none is truncated or capped. Cost depends on the Films asked for, never on the catalog size (asserted), and the plans scan no real table (the one exception is the shared retirement predicate's `NOT EXISTS` over the owner's append-only ledger, evaluated only for retire rows of the asked movie ids).
 
-There is **no credit ceiling**: a large cast is read and fingerprinted in full. A failure in a chunk is isolated: the chunk is read again one Film at a time, the failing Film becomes `unknown` (`read_failed`, with the error code) and its neighbours are served unchanged. Typed refusals: redirected, redirect cycle, identity conflict, not found, invalid id, and the canonical gate errors (generation moved, not authoritative, held). No fallback to a whole document.
+Failure isolation: a failure that belongs to one Film (a credit page, names, the Person witness) makes that Film `unknown` (`read_failed`, with the error code: an honest incomplete result) and leaves its neighbours byte-identical; a failing chunk statement is retried Film by Film. One Film's redirect ancestry that exceeds the owner fan-in makes only its **title** `unknown` (typed reason `canonical_read_owner_fanin`); its material basis and its neighbours are served. A failure of the shared authority (marker not open or moved, owner evidence unreadable) fails the whole call closed. There is no fallback to a whole document.
 
 ## Known gaps (recorded, not closed by a permanent projection)
 
 - **G1** No canonical source records proven absence of a field or of credits.
 - **G2** `film.original_title` has no `film_metadata_field` row, tier or change time.
 - **G3** Credits have no per-Film credit version or change time.
-- **G4** `film_metadata_field` covers year, runtime, synopsis, poster, url and genres, and exists only with migration 0049; without a binding row a stored value is `unproven`.
-- **G5** The persisted representation follows P1 (#1286) as written. Two interface points need P1 to confirm or amend: NULL does not distinguish absent from unknown (the adapter never reads NULL as equal to a present value), and the contract has no version column for the signature format. Neither blocks this dormant delivery.
+- **G4** `film_metadata_field` covers year, runtime, synopsis, poster, url and genres, and exists only with migration 0049; without a binding row the digest is computed from the stored value (source `value`).
+- **G5** Coherence is fenced for the canonical writers (revision token, identity read-set, Person revisions, owner-review generation). A writer outside them, or an owner-review entry written in place inside one marker generation, is not fenced.
 
-G1 to G4 on the enrichment side belong to AIR-769 (ADR 0244 decision 11); P3 introduces no competing metadata authority.
+G1 to G4 on the enrichment side belong to AIR-769 (ADR 0244 decision 11); P3 introduces no competing metadata authority. X1 (the canonical catalog identity cut-over) is reused through the shared seam without a dependency on its merge.
 
 ## Verification
 
-`tests/prediction-model-input.mjs` (core suite): real migrated schema, every field and proof state, edits without EPG, display-only, EPG and Watchlist rows present, owner tier, unknown and legacy provenance, deterministic torn-read interleavings, large cast and per-Film failure isolation, statement bounds and query plans, forbidden-table scan, dormancy, and the P0 cases of matrix rows 23 to 25. Evidence: [AIR-833 P3 evidence](../../evidence/prediction/air-833-p3-model-input-adapter-2026-12-05.md).
+`tests/prediction-model-input.mjs` (core suite): real migrated schema, every field and state, identity states equal to the single-Film seams, edits without EPG, display-only, EPG and Watchlist rows present, owner tier, the P1 round trip, deterministic interleavings through real writers, paged and large casts, group against single equality, per-Film failure and fan-in isolation, fail-closed shared authority, statement bounds and plans, forbidden-table scan, dormancy, and the P0 cases of matrix rows 23 to 25. Evidence: [AIR-833 P3 evidence](../../evidence/prediction/air-833-p3-model-input-adapter-2026-12-05.md).

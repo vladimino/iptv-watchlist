@@ -222,6 +222,18 @@ export async function displayTitles(env,requested){
  return {generation:gate.generation,resolverVersion:filmTitlePolicyId(FILM_TITLE_POLICY),titles};
 }
 
+// AIR-833 (ADR 0245 decision 5): the current display name of up to CANONICAL_READ_MAX_IDS Persons, by the SAME `resolved()` responsibility readPersons uses (owner evidence, owner_conflict as a typed outcome,
+// then the reviewed dictionary and automatic tiers), WITHOUT readPersons' filmography. A caller with a large cast resolves it in bounded batches of CANONICAL_READ_CHUNK. Reads only; the marker generation is
+// re-read after the reads. -> {generation, names: Map(personId -> {value, tier, source, held, rejected, ownerConflict?})}
+export async function displayPersonNames(env,requested){
+ const gate=await gateD1(env);
+ const db=database(env);
+ const list=ids(requested,PERSON);
+ const names=await resolved(env,db,'person',list);
+ await confirm(env,gate);
+ return {generation:gate.generation,names};
+}
+
 const personRole=id=>id.slice('person:'.length,id.indexOf('/'));
 // Persons by id set: the role-specific record, typed external ids, aliases, the resolved name and a bounded filmography (CANONICAL_FILMOGRAPHY_CAP
 // credit rows for the whole call, `truncated` says so). The film titles of the filmography are resolved in bulk with the same precedence.
