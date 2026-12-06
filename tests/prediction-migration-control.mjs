@@ -1,5 +1,5 @@
-// AIR-834 rework 2 (ADR 0245 decision 16, P18): offline proof of the CONSUMER side of the explicit journal and closure contracts (src/prediction-migration-control.js) against the contract
-// fixture on the real schema. The reference writer is built from the module's own statement builders; S2 will integrate exactly those into the real old writers. No production, no migration.
+// AIR-834 rework 2 (ADR 0245 decision 16, P18): offline proof of the CONSUMER side of the explicit journal and closure contracts (src/prediction-migration-control.js) against the REAL
+// schema of migration 0068 (S1). The reference writer is built from the module's own statement builders; S2 will integrate exactly those into the real old writers. No production, no migration.
 import assert from 'node:assert/strict';
 import * as MC from '../src/prediction-migration-control.js';
 import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
@@ -7,9 +7,8 @@ import * as P0 from './prediction-p0/index.mjs';
 
 const world=async({active=1}={})=>{
  const w=await flowWorld({films:4});
- for(const ddl of MC.CONTRACT_DDL)sql(w.file,ddl);
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
- sql(w.file,`INSERT INTO prediction_migration_control(id,state,journal_active,activated_seq,main_gen0,aux_gen0,recovery_rev0) VALUES(1,'open',${active},0,${g},${a},${r})`);
+ sql(w.file,`UPDATE prediction_migration_control SET journal_active=${active},main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);   // the control row is created by migration 0068; ENABLE sets the baselines
  w.ids=['film:m1','film:m2','film:m3'];
  sql(w.file,"INSERT INTO film(id,contract_version,updated_at) VALUES ('film:m1',1,'t'),('film:m2',1,'t'),('film:m3',1,'t')");
  return w;
@@ -147,7 +146,8 @@ const fenceAndDrain=async(w,cp0,{films=[]}={})=>{
  assert.ok(!r.ok&&r.problems.length,JSON.stringify(r.problems));
  const h=await world();sql(h.file,'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
  r=await MC.verifyCoverage(h.db,await MC.readControl(h.db));assert.ok(!r.ok&&r.problems[0].code==='counter_without_commit');
- const bare=await flowWorld({films:2});await assert.rejects(()=>MC.readControl(bare.db),/migration_control_unavailable|control_marker_missing/);
+ const bare=await flowWorld({films:2});sql(bare.file,'DROP TABLE prediction_change_journal;DROP TABLE prediction_change_commit;DROP TABLE prediction_migration_control');   // an absent S1 schema (before S1_APPLY)
+ await assert.rejects(()=>MC.readControl(bare.db),/migration_control_unavailable|control_marker_missing/);
 }
 // 5. Reversible closure with exact atomic transitions, the irreversible boundary, and the singleton bypasses (including INSERT OR REPLACE).
 {
@@ -189,10 +189,13 @@ const fenceAndDrain=async(w,cp0,{films=[]}={})=>{
 {
  const w=await world({active:0});await commit(w,{commitId:'quiet',events:[fp('film:1','t1')]});
  assert.equal(sql(w.file,'SELECT COUNT(*) n FROM prediction_change_journal')[0].n,0);
- const bare=await flowWorld({films:2});
+ const bare=await flowWorld({films:2});sql(bare.file,'DROP TABLE prediction_change_journal;DROP TABLE prediction_change_commit;DROP TABLE prediction_migration_control');
  await assert.rejects(()=>bare.db.batch([MC.writerGuardStatement()].map(([s,p])=>bare.db.prepare(s).bind(...p))));
  assert.match(MC.TASK_SPLIT.find(t=>t.id==='S2').gate,/AFTER S1_APPLY is read back/);
 }
+// Under the real S1 fence the domain marker is `fenced`, so the 0024 recovery triggers refuse every recovery write (no third recovery authority; asserted in tests/migration-0068-prediction-control.mjs).
+// The completion fence is defense in depth: these cases model a writer OUTSIDE that gate (the four 0024 triggers dropped on the scratch copy) and prove the flip still compares exact facts.
+const ungated=w=>sql(w.file,['prediction_recovery_cohort_insert_open','prediction_recovery_cohort_update_open','prediction_recovery_intent_insert_open','prediction_recovery_intent_update_open'].map(n=>'DROP TRIGGER IF EXISTS '+n).join(';'));
 // 7. The final fence compares EXACT facts of the whole identity read-set, cohorts and intents; each mutation refuses the flip in the same batch.
 {
  const make=async(extraFilms=[])=>{
@@ -218,13 +221,13 @@ const fenceAndDrain=async(w,cp0,{films=[]}={})=>{
   'retirement of an addressed Film movie id':w=>sql(w.file,`INSERT INTO tmdb_retirement_decision(request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES('r1','${w.ids[0]}','retire','LID1','500','501','{}','{"by":"owner","at":"t","source":"s"}','owner_request','{}','t')`),
   'marker epoch (reopen and fence again)':async w=>{for(const s of [MC.reopenStatements(1),MC.fenceStatements(2)])await w.db.batch(s.map(([q,p])=>w.db.prepare(q).bind(...p)));},
  };
- for(const [name,move] of Object.entries(moves)){const x=await make();try{await move(x.w);}catch(e){assert.fail(name+': fixture mutation failed: '+String(e.message).slice(0,200));}await assert.rejects(()=>probe(x),/prediction_domain_cas|CHECK/i,name+': refused in the same batch');}
+ for(const [name,move] of Object.entries(moves)){const x=await make();try{ungated(x.w);await move(x.w);}catch(e){assert.fail(name+': fixture mutation failed: '+String(e.message).slice(0,200));}await assert.rejects(()=>probe(x),/prediction_domain_cas|CHECK/i,name+': refused in the same batch');}
  // the Film/Person authority marker is part of the read-set (its real transitions need the cutover prerequisites, so a moved marker is modelled by a token that saw another generation)
  {const x=await make();assert.match(x.token.control.identity.facts.marker,/"generation":0/);
   const moved=structuredClone(x.token);moved.control.identity.facts.marker=moved.control.identity.facts.marker.replace('"generation":0','"generation":1');
   await assert.rejects(()=>probe({w:x.w,token:moved}),/prediction_domain_cas|CHECK/i,'a moved Film/Person marker refuses the flip');}
  // more than 200 VALID active intents (RECOVERY_LIMITS allows 300): read in pages, never refused, fenced page by page
- {const x=await make();
+ {const x=await make();ungated(x.w);   // retained-state fixtures are added after the drain: a writer outside the gate
   for(let c=0;c<5;c++){const cid='pr_'+String(c).repeat(24);
    sql(x.w.file,`INSERT INTO prediction_recovery_cohort(cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES('${cid}','q${c}${'k'.repeat(20)}','${'a'.repeat(64)}','${'b'.repeat(64)}','prediction_only',50,'active','2026-12-06T00:00:00.000Z','2026-12-07T00:00:00.000Z')`);
    sql(x.w.file,Array.from({length:50},(_,i)=>`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('${cid}','b${c}x${i}','${x.w.ids[0]}',NULL,NULL,'prediction_only','tok-${c}-${i}','active','2026-12-06T00:00:00.000Z','2026-12-07T00:00:00.000Z')`).join(';\n'));}
@@ -233,11 +236,11 @@ const fenceAndDrain=async(w,cp0,{films=[]}={})=>{
   const cov=await MC.verifyCoverage(x.w.db,ctl),hi=await high(x.w),cp=MC.startPass(ctl);
   const done=await MC.completion(x.w.db,{...cp,afterSeq:hi,appliedSeq:hi},{ack:ackAt(x.w,cp,hi),coverage:cov,finalParity:await parityOf(x.w,x.films),films:x.films,identityScope:{total:x.films.length,covered:x.films.length}});
   assert.ok(done.exact,done.reasons.join());
-  sql(x.w.file,"UPDATE prediction_recovery_intent SET state='cancelled', closed_at='2026-12-06T02:00:00.000Z' WHERE film_id='b3x7'");
+  ungated(x.w);sql(x.w.file,"UPDATE prediction_recovery_intent SET state='cancelled', closed_at='2026-12-06T02:00:00.000Z' WHERE film_id='b3x7'");
   await assert.rejects(()=>probe({w:x.w,token:done.completionToken}),/prediction_domain_cas|CHECK/i,'one intent in a later page moved: refused');}
  // exact page multiples (100/200/300 retained rows): the terminal page is empty, and the tail guard must start after the LAST NONEMPTY key, never count every row
  for(const target of [100,200,300])for(const what of ['intents','cohorts']){
-  const x=await make();const have=(await MC.readControl(x.w.db))[what].reduce((n,p)=>n+p.n,0);
+  const x=await make();ungated(x.w);const have=(await MC.readControl(x.w.db))[what].reduce((n,p)=>n+p.n,0);
   const stamp="'2026-12-06T00:00:00.000Z','2026-12-07T00:00:00.000Z'";
   if(what==='intents'){
    const need=target-have,cohorts=Math.ceil(need/50);
@@ -256,7 +259,7 @@ const fenceAndDrain=async(w,cp0,{films=[]}={})=>{
   await probe({w:x.w,token:done.completionToken});
   // unchanged facts fence successfully (above); a row appended after the last key is refused
   const tail=`INSERT INTO prediction_recovery_cohort(cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES('pr_ffffffffffffffffffffffff','nzzzzzzzzzzzzzzzzzzzzz','${'a'.repeat(64)}','${'b'.repeat(64)}','prediction_only',1,'active',${stamp})`;
-  sql(x.w.file,tail);
+  ungated(x.w);sql(x.w.file,tail);
   if(what==='intents')sql(x.w.file,`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('pr_ffffffffffffffffffffffff','tail','${x.w.ids[0]}',NULL,NULL,'prediction_only','tk-tail','active',${stamp})`);
   await assert.rejects(()=>probe({w:x.w,token:done.completionToken}),/prediction_domain_cas|CHECK/i,what+': tail insertion refused at exact multiple '+target);
  }

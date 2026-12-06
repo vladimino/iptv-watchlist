@@ -2,10 +2,11 @@
 // CONSUMER side of two explicit contracts whose PRODUCER side (schema S1, writer integration S2) is separate inert delivery work:
 //   1. a temporary committed change journal: typed per-family events with immutable evidence, one commit group per write, commit-level idempotency BEFORE the source mutation;
 //   2. a reversible-until-first-new-commit legacy closure marker (`open` / `fenced`), checked in the SAME batch by every instrumented old writer.
-// CONTRACT_DDL is the fixture of the offline proof. It is NOT a migration and nothing applies it. Reference: docs/reference/data/prediction-migration-control-contract.md.
+// The schema is migrations/0068_prediction_migration_control.sql (inert, unapplied). Reference: docs/reference/data/prediction-migration-control-contract.md.
 import {sha256Hex} from './sha256-sync.js';
 
-export const MIGRATION_CONTROL_VERSION=2;
+export const MIGRATION_CONTROL_VERSION=3;
+export const FENCED_MODE='fenced';
 export const STREAMS=Object.freeze(['main','aux','recovery']);
 export const MAX_PAGE=500;
 export const MAX_ADDRESSED_FILMS=200;
@@ -31,23 +32,7 @@ export const EVENT_TYPES=Object.freeze({
  deletion:{identity:['family','key','reason'],content:false},
 });
 
-export const CONTRACT_DDL=Object.freeze([
- `CREATE TABLE prediction_migration_control (id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL CHECK (state IN ('open','fenced')),
-   journal_active INTEGER NOT NULL CHECK (journal_active IN (0,1)), activated_seq INTEGER NOT NULL, main_gen0 INTEGER NOT NULL, aux_gen0 INTEGER NOT NULL, recovery_rev0 INTEGER NOT NULL,
-   fence_epoch INTEGER NOT NULL DEFAULT 0, new_commits INTEGER NOT NULL DEFAULT 0 CHECK (new_commits>=0)) STRICT`,
- // Reversible until the first new-authority commit (ADR 0245 decision 16); irreversible after it; the row can neither be deleted nor re-inserted.
- `CREATE TRIGGER prediction_migration_control_no_delete BEFORE DELETE ON prediction_migration_control BEGIN SELECT RAISE(ABORT,'control_row_is_permanent'); END`,
- // the singleton no-replace pattern: INSERT OR REPLACE fires BEFORE INSERT even though the implicit delete fires no delete trigger (recursive_triggers is off)
- `CREATE TRIGGER prediction_migration_control_no_second_insert BEFORE INSERT ON prediction_migration_control WHEN EXISTS (SELECT 1 FROM prediction_migration_control) BEGIN SELECT RAISE(ABORT,'control_row_is_permanent'); END`,
- `CREATE TRIGGER prediction_migration_control_monotone BEFORE UPDATE ON prediction_migration_control WHEN NEW.fence_epoch<OLD.fence_epoch OR NEW.new_commits<OLD.new_commits OR NEW.id<>OLD.id BEGIN SELECT RAISE(ABORT,'control_counters_are_monotone'); END`,
- `CREATE TRIGGER prediction_migration_control_one_way BEFORE UPDATE ON prediction_migration_control WHEN OLD.new_commits>0 AND (NEW.state<>'fenced' OR NEW.new_commits<OLD.new_commits OR NEW.journal_active<>OLD.journal_active) BEGIN SELECT RAISE(ABORT,'closed_after_new_authority_commit'); END`,
- `CREATE TRIGGER prediction_migration_control_activation_fixed BEFORE UPDATE ON prediction_migration_control WHEN OLD.journal_active=1 AND (NEW.journal_active<>1 OR NEW.activated_seq<>OLD.activated_seq OR NEW.main_gen0<>OLD.main_gen0 OR NEW.aux_gen0<>OLD.aux_gen0 OR NEW.recovery_rev0<>OLD.recovery_rev0) BEGIN SELECT RAISE(ABORT,'activation_is_fixed'); END`,
- `CREATE TABLE prediction_change_commit (commit_id TEXT PRIMARY KEY, stream TEXT NOT NULL CHECK (stream IN ('main','aux','recovery')), generation INTEGER NOT NULL, group_digest TEXT NOT NULL,
-   event_count INTEGER NOT NULL CHECK (event_count>=0), writer TEXT NOT NULL, committed_at TEXT NOT NULL, UNIQUE (stream, generation)) STRICT`,
- `CREATE TABLE prediction_change_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, commit_id TEXT NOT NULL REFERENCES prediction_change_commit(commit_id), family TEXT NOT NULL, event_key TEXT NOT NULL,
-   kind TEXT NOT NULL CHECK (kind IN ('added','changed','removed','commit')), evidence_digest TEXT NOT NULL, evidence_json TEXT NOT NULL, UNIQUE (commit_id, event_key)) STRICT`,
- `CREATE INDEX prediction_change_journal_commit ON prediction_change_journal(commit_id)`,
-]);
+// The producer schema is migration 0068 (S1, AIR-862); the offline proof runs against that real migration, not a fixture.
 
 const canon=value=>{
  if(Array.isArray(value))return '['+value.map(canon).join(',')+']';
@@ -100,15 +85,24 @@ export function eventStatements({commitId,events}){
 const cas=(sql,params=[])=>['UPDATE prediction_domain_cas SET ok=(SELECT '+sql+') WHERE id=1',params];
 // Every transition names the epoch it expects and checks, in the same batch, that THAT transition happened (state and the exact resulting epoch), so a delayed or repeated statement
 // from an earlier fence cannot act on a later one (the expected-generation pattern of the Film/Person authority, not a new token system).
+const CTL_AT="prediction_migration_control WHERE id=1 AND ";
+// S1: the SAME batch that fences the control row moves the domain and aux markers to the widened mode `fenced` (generation UNCHANGED: it is the journaled stream counter) so uninstrumented old code, which treats every non-`d1` mode as unavailable, fails closed;
+// `reopen` restores the recorded prior modes atomically. The marker triggers of migration 0068 refuse any other way into or out of `fenced`.
 export const fenceStatements=(expectedEpoch)=>{
  if(!Number.isInteger(expectedEpoch))throw failed('expected_epoch');
- return [['UPDATE prediction_migration_control SET state=\'fenced\', fence_epoch=fence_epoch+1 WHERE id=1 AND state=\'open\' AND fence_epoch=? AND new_commits=0',[expectedEpoch]],
-  cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'fenced\' AND fence_epoch=? AND new_commits=0',[expectedEpoch+1])];
+ const fenced=CTL_AT+"state='fenced' AND fence_epoch=? AND new_commits=0";
+ return [['UPDATE prediction_migration_control SET state=\'fenced\', fence_epoch=fence_epoch+1, fenced_domain_mode=(SELECT mode FROM prediction_domain_authority WHERE id=1), fenced_aux_mode=(SELECT mode FROM prediction_aux_authority WHERE id=1) WHERE id=1 AND state=\'open\' AND fence_epoch=? AND new_commits=0',[expectedEpoch]],
+  ['UPDATE prediction_domain_authority SET mode=\'fenced\' WHERE id=1 AND mode<>\'fenced\' AND EXISTS (SELECT 1 FROM '+fenced+')',[expectedEpoch+1]],
+  ['UPDATE prediction_aux_authority SET mode=\'fenced\' WHERE id=1 AND mode<>\'fenced\' AND EXISTS (SELECT 1 FROM '+fenced+')',[expectedEpoch+1]],
+  cas('(SELECT COUNT(*) FROM '+fenced+' AND fenced_domain_mode IN (\'r2\',\'d1\') AND fenced_aux_mode IN (\'r2\',\'closed\',\'d1\')) * (SELECT COUNT(*) FROM prediction_domain_authority WHERE id=1 AND mode=\'fenced\') * (SELECT COUNT(*) FROM prediction_aux_authority WHERE id=1 AND mode=\'fenced\')',[expectedEpoch+1])];
 };
 export const reopenStatements=(expectedEpoch)=>{
  if(!Number.isInteger(expectedEpoch))throw failed('expected_epoch');
+ const open=CTL_AT+"state='open' AND fence_epoch=? AND new_commits=0";
  return [['UPDATE prediction_migration_control SET state=\'open\', fence_epoch=fence_epoch+1 WHERE id=1 AND state=\'fenced\' AND fence_epoch=? AND new_commits=0',[expectedEpoch]],
-  cas('COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\' AND fence_epoch=? AND new_commits=0',[expectedEpoch+1])];
+  ['UPDATE prediction_domain_authority SET mode=(SELECT fenced_domain_mode FROM prediction_migration_control WHERE id=1) WHERE id=1 AND mode=\'fenced\' AND EXISTS (SELECT 1 FROM '+open+')',[expectedEpoch+1]],
+  ['UPDATE prediction_aux_authority SET mode=(SELECT fenced_aux_mode FROM prediction_migration_control WHERE id=1) WHERE id=1 AND mode=\'fenced\' AND EXISTS (SELECT 1 FROM '+open+')',[expectedEpoch+1]],
+  cas('(SELECT COUNT(*) FROM '+open+' ) * (SELECT COUNT(*) FROM prediction_domain_authority d WHERE d.id=1 AND d.mode=(SELECT fenced_domain_mode FROM prediction_migration_control WHERE id=1)) * (SELECT COUNT(*) FROM prediction_aux_authority a WHERE a.id=1 AND a.mode=(SELECT fenced_aux_mode FROM prediction_migration_control WHERE id=1))',[expectedEpoch+1])];
 };
 export const newAuthorityCommitStatements=(expectedEpoch)=>{
  if(!Number.isInteger(expectedEpoch))throw failed('expected_epoch');

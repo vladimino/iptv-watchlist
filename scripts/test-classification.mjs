@@ -519,6 +519,9 @@ export const FILES={
  "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
+ "migration-0068-prediction-control.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
