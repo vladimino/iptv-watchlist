@@ -224,8 +224,23 @@ const BASE={kind:'film',id:ID,at:T};
  };
  const before=JSON.stringify(unitRows(file));
  await assert.rejects(()=>receipted('stale',1,0));
- assert.equal(JSON.stringify(unitRows(file)),before,'refused receipted batch: the index snapshot is unchanged');
+ assert.equal(JSON.stringify(unitRows(file)),before,'a stale revision fails the leading CAS: the index snapshot is unchanged');
  assert.equal(revision(file),1);
+ // A FAILING RECEIPT TAIL: current revision, valid inputs, a real pending receipt, but a mark of the wrong attempt (valid shape). The batch reaches the tail: the index replacement comes before
+ // the revision bump, which comes before the receipt UPDATE and its changes() assertion, and the whole batch is refused with nothing written (source, dimension, revision, receipt and index).
+ const state=()=>JSON.stringify({sources:rows(file,'SELECT source,value,observed_at FROM film_localization_source ORDER BY source'),dimension:rows(file,"SELECT status,source,value FROM film_dimension WHERE dimension='localization'"),revision:revision(file),index:unitRows(file),applied:rows(file,"SELECT COUNT(*) c FROM canonical_write_receipt WHERE state='applied'")[0].c});
+ const preState=state();let submitted=null;
+ const wrongRequest=await requestIdOf({origin:'epg',operation:'film_dimension',source:{tag:'wrong-attempt'}});
+ const tailEnv={DB:{...env.DB,batch:async list=>{const texts=list.map(item=>item.text??item.sql);if(texts.some(text=>/film_search_/.test(text)))submitted=texts;return env.DB.batch(list);}}};
+ const tailError=await receiptedWrite(env,{requestId:wrongRequest,operation:'film_dimension',origin:'epg',target,expectedRevision:1,digest:await digestOf({tag:'wrong-attempt'}),now:()=>T},{atomic:true,readback:async()=>null,run:async({requestId:rid,attempt,target:t})=>writeFilmLocalizationProjection(tailEnv,{id:ID,expectedRevision:1,at:T,requestId:rid,sources,receiptMark:{requestId:rid,attempt:attempt+1,now:T,target:t},inputs:await readProjectionInputs(env,ID,sources)})}).then(()=>null,error=>error);
+ assert.equal(tailError?.code,'film_person_precondition','the failing receipt tail is a typed refusal');
+ assert.ok(submitted,'the refused batch contained the index replacement');
+ const at=pattern=>submitted.findIndex(text=>pattern.test(text));
+ const indexAt=at(/INSERT INTO film_search_(term|sort)/),bumpAt=at(/INSERT INTO canonical_revision/),receiptAt=at(/canonical_write_receipt/),changesAt=at(/changes\(\)/);
+ assert.ok(indexAt>=0&&bumpAt>indexAt&&receiptAt>bumpAt&&changesAt>=receiptAt,'order: index unit, then the revision bump, then the receipt tail and its changes() assertion '+JSON.stringify([indexAt,bumpAt,receiptAt,changesAt]));
+ const afterState=JSON.parse(state()),before0=JSON.parse(preState);
+ assert.deepEqual({...afterState},{...before0},'nothing written: sources, dimension, revision, index and applied receipts are identical');
+ assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_write_receipt WHERE request_id='"+wrongRequest+"' AND state='applied'")[0].c,0,'the receipt is not applied');
  const ok=await receipted('ok',1,1);
  assert.equal(ok.state,'applied');
  assert.equal(await exact(env,{displayTitle:'Матрица',originalTitle:'The Matrix',aliases:[]}),'exact');

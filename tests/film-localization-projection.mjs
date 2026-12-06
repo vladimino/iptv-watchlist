@@ -16,6 +16,7 @@ const MS=await load('canonical-metadata-sync-producer.js');
 const {mergeFilms,metadataLocked}=await load('canonical-mutations.js');
 const {loadLocalizationInputs,resolveLocalization}=await load('localization-sources.js');
 const {producerRequestId,reconcileOwnOrigin}=await load('canonical-producer-adapters.js');
+const {filmSearchIndexReadback}=await load('film-search-index-writer.js');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-projection-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -44,6 +45,9 @@ const FID='film:tmdb:1656',OTHER='film:tmdb:9999',PID='person:director/michael-m
 const seedFilm=(file,id=FID,tmdb='1656')=>exec(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ("+q(id)+",1,"+q('tmdb:'+tmdb)+",NULL,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ("+q(id)+",'tmdb',"+q(tmdb)+",1,0,NULL);");
 const revision=(file,id=FID)=>Number(one(file,"SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id="+q(id)+"),0)")??0);
 const locRow=(file,id=FID)=>rows(file,"SELECT status,source,value,authority FROM film_dimension WHERE dimension='localization' AND film_id="+q(id))[0]||null;
+// AIR-808 S3.2c: the derived search index of the Film (migration 0060 is in the chain of this fixture): a snapshot of its rows and the exact readback against an expected display title (the fixture Film has no original title and no alias).
+const indexSnap=(file,id=FID)=>JSON.stringify([rows(file,"SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id="+q(id)+" ORDER BY kind,term,name_id"),rows(file,"SELECT sort_key,unnamed FROM film_search_sort WHERE film_id="+q(id))]);
+const indexState=async(env,displayTitle,id=FID)=>(await filmSearchIndexReadback(env.DB,{filmId:id,displayTitle,originalTitle:null,aliases:[]})).state;
 const dimRow=(file,dim,id=FID)=>rows(file,"SELECT status,source,provenance_json,value,authority FROM film_dimension WHERE dimension="+q(dim)+" AND film_id="+q(id))[0]||null;
 const sourceRows=(file,id=FID)=>rows(file,"SELECT source,value,observed_at FROM film_localization_source WHERE film_id="+q(id)+" ORDER BY source");
 const ownerPayload=value=>JSON.stringify({localization:{status:'reviewed',value,provenance:{authority:'owner'},updatedAt:T}});
@@ -160,19 +164,24 @@ const oldReader=async(env,id=FID)=>resolveLocalization((await loadLocalizationIn
  const file=database();seedFilm(file);addOwner(file,{value:'Жара'});
  let fire=true;
  const env={DB:d1Standin(file,{onBatch:async statements=>{if(fire&&statements.some(item=>/film_localization_source/.test(item.text))){fire=false;ownerCommit(file,{value:null});}}})};
- const before=revision(file);
+ const before=revision(file),indexBefore=indexSnap(file);
  await assert.rejects(()=>write(env,file,[src('tmdb','Схватка',T1)]),code('localization_owner_moved'));
  assert.deepEqual([sourceRows(file),locRow(file),revision(file)],[[],null,before],'nothing of the refused batch is written');
+ assert.equal(indexSnap(file),indexBefore,'the index of the refused batch is unchanged');
  const replanned=await write(env,file,[src('tmdb','Схватка',T1)]);
  assert.deepEqual([replanned.effective.tier,locRow(file)?.value],['automatic','Схватка'],'after the owner removal the replan writes the automatic projection');
+ assert.equal(await indexState(env,'Схватка'),'exact','the replan moved the index with it');
  // (b) a new owner value lands between plan and commit: refused, then kept
  const file2=database();seedFilm(file2);addOwner(file2,{value:'Жара'});ownerCommit(file2,{value:null});
  let fire2=true;
  const env2={DB:d1Standin(file2,{onBatch:async statements=>{if(fire2&&statements.some(item=>/film_localization_source/.test(item.text))){fire2=false;addOwner(file2,{value:'Новая',generation:2});exec(file2,'UPDATE owner_review_authority SET generation=3 WHERE id=1;UPDATE owner_review_entry SET generation=3');}}})};
+ const indexBefore2=indexSnap(file2);
  await assert.rejects(()=>write(env2,file2,[src('tmdb','Схватка',T1)]),code('localization_owner_moved'));
  assert.equal(locRow(file2),null);
+ assert.equal(indexSnap(file2),indexBefore2,'the index of the refused batch is unchanged');
  assert.equal((await write(env2,file2,[src('tmdb','Схватка',T1)])).effective.tier,'owner');
  assert.deepEqual(locRow(file2),{status:'reviewed',source:'owner',value:'Новая',authority:'owner'},'the replan materializes the new owner value');
+ assert.equal(await indexState(env2,'Новая'),'exact','the replan moved the index to the new owner value');
  // (c) a concurrent dictionary review (W1, the Film revision moves): the revision CAS refuses; the replan keeps the reviewed row
  const file3=database();seedFilm(file3);
  let fire3=true;
@@ -548,9 +557,12 @@ const unit=async(env,sources,id=FID)=>({id,at:T,sources,inputs:await P.readProje
  const owned=await write(env2,file2,[src('discovery','Скаут',T1)]);
  assert.deepEqual([owned.effective.tier,owned.changes],['owner',['source:epg:preserved','source:discovery','dimension:localization']]);
  assert.equal(locRow(file2).authority,'owner');
+ assert.equal(await indexState(env2,'Жара'),'exact','the owner projection write moved the index to the owner value in the same batch');
  ownerCommit(file2,{value:null});
  const revoked=await write(env2,file2,[src('discovery','Скаут 2',T2)],{requestId:'req-2'});
  assert.deepEqual([revoked.effective.value,revoked.effective.source,locRow(file2).source],['Эфир','epg','epg'],'epg outranks discovery: the legacy candidate decides, durable in its source row');
+ assert.equal(await indexState(env2,'Эфир'),'exact','after the revocation the index follows the preserved legacy candidate (epg), not the lower-ranked discovery value or the stale owner value');
+ assert.notEqual(await indexState(env2,'Скаут 2'),'exact');
  // (c) a candidate that cannot be recorded losslessly (no version, an unparseable clock) HOLDS: nothing is written, nothing is lost
  for(const [label,over] of [['no version',{version:''}],['unparseable clock',{at:'yesterday'}]]){
   const f=database();seedFilm(f);legacyRow(f,over);addOwner(f);
