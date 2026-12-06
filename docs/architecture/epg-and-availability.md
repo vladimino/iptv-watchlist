@@ -251,15 +251,15 @@ Today the show rows carry only a legacy source key (a member's Letterboxd id, or
 flowchart TD
     publish["EPG publish commit moves the generation:<br/>INSERT SELECT of the staged rows,<br/>typed references staged by the publisher"]
     assign["Discovery guarded insert, assign and replay:<br/>same decision hash, slot, lease and fence,<br/>never moves the generation"]
-    resolver{"Identity resolver itself:<br/>survivor found or redirected, LID and TMDB agree,<br/>marker open, AIR-624 only via the state it reads"}
+    resolver{"Identity resolver itself, one contract:<br/>found or redirected, no competing claim, LID and TMDB agree,<br/>marker open, shared AIR-624 veto once wired"}
     rows[("published_epg_show: film_id legacy key,<br/>source_lid, source_tmdb, canonical_film_id")]
-    unattached["canonical_film_id stays NULL:<br/>never attached, references kept, no Film created"]
+    unattached["canonical_film_id stays NULL:<br/>refused or identity moved before the write,<br/>publish not aborted, no Film created"]
     binder["Binder, Discovery cheap pass under its lease:<br/>current run only, initial attachment WHERE NULL,<br/>never unbinds, never reassigns"]
-    stale["Stale association after revocation, conflict or split:<br/>excluded from availability for every consumer,<br/>coverage incomplete"]
-    correction["Existing owner-gated identity correction:<br/>named compare-and-set statement,<br/>coordinates kept, receipt is the evidence"]
+    stale["Attached row the resolver would now refuse:<br/>excluded from availability for every consumer,<br/>coverage incomplete"]
+    correction["Existing owner-gated identity correction:<br/>named compare-and-set while the same predicate holds,<br/>coordinates kept, receipt is the evidence"]
     publish --> resolver
     assign --> resolver
-    resolver -->|"found"| rows
+    resolver -->|"found and read-set still current"| rows
     resolver -->|"otherwise"| unattached
     unattached --> binder
     binder -->|"resolver now answers found"| rows
