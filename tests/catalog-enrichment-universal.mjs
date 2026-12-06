@@ -296,6 +296,22 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  // addressed: ONLY due unfinished identity or core work; in occurrence order; none of the negatives
  assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301'],'a due core item and a new Film behind its anchor row are addressed by film_id');
  assert.ok(picked.addressed.every(item=>item.personal===true),'a known unsettled occurrence is a positive fact');
+ // B: terminal core is not readiness. A terminal-but-EMPTY core with another source's core still due stays an obligation; a Film with usable fields and a terminal core earns no precedence for another due core
+ {
+  const x=world();
+  const LATE='2026-12-04T00:00:00.000Z';
+  let more=tmdbFilm(320)+tmdbFilm(321);
+  more+=filmRow('film:tmdb:320',{reason:null,due:LATE})+partRow('film:tmdb:320',{status:'complete',due:LATE})+partRow('film:tmdb:320',{source:'letterboxd',status:'due',due:LATE});
+  more+=filmRow('film:tmdb:321',{reason:null,due:LATE})+partRow('film:tmdb:321',{status:'complete',due:LATE})+partRow('film:tmdb:321',{source:'letterboxd',status:'due',due:LATE});
+  more+="INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:321',1,1999,100,'text','p.jpg','https://x.test/f','[\"Drama\"]','{}','"+T+"');";
+  sql(x.file,more+"DELETE FROM enrichment_signal;");
+  const occ={state:'present',complete:true,films:new Set(['film:tmdb:320','film:tmdb:321']),ordered:[{filmId:'film:tmdb:320',dueAt:T},{filmId:'film:tmdb:321',dueAt:T}]};
+  const got=await D.dueFilms(x.env,{now:clock(),window:3,universal:true,occurrences:occ});
+  assert.deepEqual(got.addressed.map(item=>item.filmId),['film:tmdb:320','film:tmdb:321'],'one terminal core row is not readiness: the canonical derivation needs every counted core row terminal, so a still-due core keeps both obligations (a Film whose core is fully terminal with usable fields is never a candidate, as 302 shows)');
+  sql(x.file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb:321' AND part='core';");
+  const done=await D.dueFilms(x.env,{now:clock(),window:3,universal:true,occurrences:occ});
+  assert.deepEqual(done.addressed.map(item=>item.filmId),['film:tmdb:320'],'once every core row is terminal and the fields are usable the Film is ready and earns no precedence; empty terminal metadata stays an obligation only while core work is due');
+ }
  // without the reader (no occurrence summary) nothing is addressed and the pick is the ordinary one
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'unknown'}})).addressed,[]);
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'absent'}})).addressed,[]);

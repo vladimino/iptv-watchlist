@@ -539,9 +539,18 @@ export function evaluateCatalogEnrichment(facts, now) {
     issues.push(issue('catalog_enrichment_run_abandoned', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment run ' + (facts.run?.instance || '') + ' was abandoned: no drainer lease and no movement for ' + (recordAt === null ? 'an unknown time' : hours(now - recordAt) + ' h'), {metrics: {phase: facts.run?.phase ?? null}}));
   }
   // 2. Due work that is not progressing: runnable Films (their retry has passed, scope enabled, not blocked) while no run committed a unit for the one existing producer no-progress window.
-  const oldest = time(facts.due?.oldestDueSince), progress = time(facts.progressAt);
-  if (typed.due > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
-    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', typed.due + ' Film(s) have due Catalog Enrichment work and no unit was committed for ' + hours(progress === null ? now - oldest : now - progress) + ' h', {metrics: {due: typed.due}}));
+  // AIR-811: the owed work is the drainer's own eligibility (`facts.work`): runnable signals, merged-away `present` rows and a due catch-up page count beside the due Films, so work without a Film state is not invisible. An age comes
+  // from the oldest of the due Films, the signals and the catch-up pass; merged-away rows have none, so the last run record stands in. No new clock: nothing here is stored by the Monitor.
+  const ownedExtra = (facts.work?.signals ?? 0) + (facts.work?.moot ?? 0) + (facts.work?.catchup ? 1 : 0);
+  const owed = typed.due + ownedExtra;
+  const ages = [time(facts.due?.oldestDueSince), time(facts.work?.oldestAt), ownedExtra > 0 && typed.due === 0 ? time(facts.run?.at) : null].filter(value => value !== null);
+  const oldest = ages.length ? Math.min(...ages) : null, progress = time(facts.progressAt);
+  if (owed > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
+    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', (typed.due > 0 ? typed.due + ' Film(s) have' : 'Runnable work (' + ownedExtra + ' signal, merged-away or catch-up item(s)) has') + ' due Catalog Enrichment work and no unit was committed for ' + hours(progress === null ? now - oldest : now - progress) + ' h', {metrics: {due: typed.due, work: ownedExtra}}));
+  }
+  // AIR-811: an unknown capability (a partial staged schema or an unreadable control) is reported, never read as healthy or as the old behaviour: nothing runs while it lasts.
+  if (facts.universal && (facts.universal.schema === 'malformed' || facts.universal.schema === 'unavailable')) {
+    issues.push(issue('catalog_enrichment_capability_unknown', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment universal schema is ' + facts.universal.schema + ': the drainer takes no work until it is repaired or rolled back', {metrics: {schema: facts.universal.schema}}));
   }
   // 3. An upstream source with a transport streak for 24 h while work is due: one issue per source, so the counts are source-specific.
   for (const [source, streak] of Object.entries(facts.transport || {})) {

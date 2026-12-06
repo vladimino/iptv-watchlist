@@ -8,6 +8,7 @@
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
+import {usableCoreReadiness} from './film-readiness.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
@@ -105,9 +106,37 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  if(!ids.length)return [];
  let rows;
  try{
-  rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps')) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),now]);
+  rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),now]);
  }catch{return [];}
- const due=new Set(rows.map(row=>row.film_id));
+ // Readiness is the ONE canonical derivation (ADR 0244 decision 7, `usableCoreReadiness`), evaluated per candidate from indexed facts keyed by `film.id`: a stable alias, the `core` rows across sources and the usable fields. A terminal
+ // core row alone is not readiness: terminal-but-empty metadata with another core still due stays an obligation, while a ready Film with only a refresh or another source's due core row earns no precedence. An unreadable fact is unsettled
+ // and never selects (the ordinary service still works the Film).
+ const candidates=[...new Set(rows.map(row=>row.film_id))];
+ const due=new Set();
+ if(candidates.length){
+  try{
+   const json=JSON.stringify(candidates);
+   const [claims,coreRows,metadata]=await Promise.all([
+    many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[json]),
+    many(handle,"SELECT film_id,status FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
+    many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
+   ]);
+   const aliased=new Set(claims.map(row=>row.film_id)),metaOf=new Map(metadata.map(row=>[row.film_id,row]));
+   const coreOf=new Map();
+   for(const row of coreRows){if(!coreOf.has(row.film_id))coreOf.set(row.film_id,[]);coreOf.get(row.film_id).push({status:row.status});}
+   const fieldOf=meta=>{
+    const out={};
+    for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?{status:'absent'}:{status:'present',value};}
+    let genres=null;try{genres=meta?JSON.parse(meta.genres_json):null;}catch{genres=undefined;}
+    out.genres=genres===undefined?{status:'unknown'}:genres===null?{status:'absent'}:{status:'present',value:genres};
+    return out;
+   };
+   for(const id of candidates){
+    const state=usableCoreReadiness({stableAlias:aliased.has(id),core:{rows:coreOf.get(id)||[]},fields:fieldOf(metaOf.get(id))}).state;
+    if(state==='not_ready')due.add(id);
+   }
+  }catch{return [];}
+ }
  return occurrences.ordered.filter(item=>due.has(item.filmId)&&!skip.has(item.filmId)).slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true}));
 }
 // The occurrence reader is injected (the Worker bundle cannot import the ADR 0232 module here): `registerOccurrenceReader` is called ONCE by the Worker at load, so every caller (the drain, the wake, the safety net) reads
@@ -142,7 +171,7 @@ const STREAMS=Object.freeze({
 });
 // RANGE EXHAUSTED is distinguished from PAGE BUDGET EXHAUSTED: `incomplete` is true when a stream stopped at its page budget with more of its range unread and found nothing, so "nothing found" is not "nothing there". The caller keeps a
 // `cursors` map for the run: an incomplete stream continues from its cursor at the next pick (real forward progress past a head of rows that are not runnable), and a stream that found work or exhausted its range starts again at its head.
-export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
+export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
  const handle=database(env);
  const examined={live:0,history:0},picked=new Map(),blocked=[];
  let pages=0,incomplete=false;
@@ -178,7 +207,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),maxP
   out[klass].push({...entry,personal:fact.personal,available:fact.available});
  }
  // AIR-811 (O-2a): addressed obligations are selected by film_id AHEAD of the window; the caller works them first and then continues with the ordinary classes in the same pick (work-conserving).
- if(universal)out.addressed=await addressedFilms(handle,{now,occurrences,skip,limit:window});
+ if(universal)out.addressed=await addressedFilms(handle,{now,occurrences,skip:new Set([...skip,...addressedSkip]),limit:window});
  return out;
 }
 // A new code version is a repair event: deferred repairable items of an OLDER version are pending a wake even while their retry is in the future. The reconcile counts this as runnable work, so a deploy alone starts the
@@ -298,7 +327,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
- const skip=new Set();
+ const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  let occurrenceCursor=null;
  try{
   result=await loop();
@@ -351,7 +380,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      }
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
-   const due=await dueFilms(env,{now:clock(),skip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
+   const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
    let cleared=0;
    if(due.blocked.length){try{cleared=await deferBlocked(env,{blocked:due.blocked,leaseId,generation,now:clock()});counts.deferred+=cleared;}catch{/* the in-run pass still excludes them: they are not picked */}}
    // O-2a: an addressed obligation (a due identity or core item of a known unsettled occurrence) is worked FIRST; a Film with a positive personal fact is `live`, so the background share is unchanged. The pick is work-conserving:
@@ -409,7 +438,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     for(const item of step.report.transport){const entry=(counts.bySource[item.source]||={requests:0,transport:0,failed:0,cooldownSkips:0});entry.transport++;}
     for(const item of step.report.failed){const entry=(counts.bySource[item.source]||={requests:0,transport:0,failed:0,cooldownSkips:0});entry.failed++;}
    }
-   if(['idle','blocked','not_admitted','absent','redirected'].includes(step.state)||(step.state==='done'&&!step.report.units.length))skip.add(pick.filmId);
+   if(['idle','blocked','not_admitted','absent','redirected'].includes(step.state)||(step.state==='done'&&!step.report.units.length))(pickAddressed&&['idle','done'].includes(step.state)?addressedSkip:skip).add(pick.filmId);
    if(step.state==='partial'&&held){
     // the Film stopped at a held write boundary with its progress durable; no further Film is started in this run (each would stop at the same boundary), and the run parks for a SHORT re-check, not until a lease expiry
     counts.yields++;
