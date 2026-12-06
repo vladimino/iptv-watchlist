@@ -258,6 +258,8 @@ The Film/Person authority and fences above are unchanged. ADR 0241 specifies tha
 
 **S2 (AIR-807) is delivered dormant and adds no persistence:** the unified commit reuses `film`, `film_external_id`, `film_alias`, `film_rated_admission`, `film_identity_evidence`, `canonical_revision` and `canonical_write_receipt`, one `mutateFilm`-style fenced batch and the operation-key protocol; the two admission keys share the existing admission origin and the applied tail covers both owned receipts of the pair (the lid key and the tmdb key). No table, SQL number, marker, flag or scheduler was added or reserved, no migration applies, and no live writer calls it. If a later slice proves a new schema is needed, it is proposed as a separate inert schema slice.
 
+**Delivered inert (AIR-756, 5 December 2026).** Migration `0064_person_enrichment.sql` (not applied) adds the typed Person scope, signal kinds and `person_enrichment_state` of Catalog Enrichment; no authority moves. See the [D1 schema contract](../reference/data/d1-schema.md#person-enrichment-inert-schema-schema-v63-not-applied).
+
 ## Personal facts: actual storage versus the accepted target (not current behavior)
 
 [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) is **Accepted** (2026-12-06, design only); nothing below is delivered runtime, and no production operation is authorized by it. Today all mutable Personal JSON is rows of `ratings_document` (60,000-byte parts, whole-document read and CAS), facts are keyed by `tmdb-<n>` or `lb-<lid>` through the `links.json` alias map, `ratings_view` is a per-alias projection, and every fenced write bumps one shared generation. The accepted target keys current facts by `film.id` at write, keeps scan floors and append-only rating history, and replaces the document store in stages derived from today's transaction boundaries. Evidence: [AIR-829 inventory](../evidence/architecture/air-829-personal-domain-inventory-and-feasibility-2026-12-05.md).
@@ -285,5 +287,3 @@ flowchart LR
     class facts,hist,viewings,reads target
 ```
 
-
-**Delivered inert (AIR-756, 5 December 2026).** Migration `0064_person_enrichment.sql` (not applied) adds the typed Person scope, signal kinds and `person_enrichment_state` of Catalog Enrichment; no authority moves. See the [D1 schema contract](../reference/data/d1-schema.md#person-enrichment-inert-schema-schema-v63-not-applied).
