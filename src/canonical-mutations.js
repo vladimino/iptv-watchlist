@@ -10,6 +10,7 @@
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 
 export const MUTATION_STATEMENT_CAP=60;
 const FILM_ID=/^film:.+/;
@@ -74,12 +75,12 @@ async function wakeEnrichment(env,statements){
   if(await CatalogEnrichmentRunner.hasRunnable(env,{now}))await CatalogEnrichmentRunner.kick(env);
  }catch{}
 }
-async function commit(env,gate,statements,entities,tail=[]){
+async function commit(env,gate,statements,entities,tail=[],index=[]){
  const db=database(env);
  if(!db||typeof db.batch!=='function')throw failed('film_person_unavailable');
  // The writer's own statements are capped; the receipt tail (AIR-374 P3-0a, at most two statements, after the revision bump) rides on top of the cap.
  if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)throw failed('film_person_bounded');
- try{await db.batch([...statements,...tail].map(([sql,params])=>db.prepare(sql).bind(...params)));}
+ try{await db.batch([...statements,...index,...tail].map(([sql,params])=>db.prepare(sql).bind(...params)));}
  catch(error){
   dropGateReuse(env);
   const message=String(error?.message||error);
@@ -105,7 +106,7 @@ async function commit(env,gate,statements,entities,tail=[]){
 }
 
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
-export const fenced={assertSql,FENCE,REVISION,BUMP,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),commit:(env,gate,statements,entities,tail)=>commit(env,gate,statements,entities,tail),filmId,personId,revisionOf,text,json};
+export const fenced={assertSql,FENCE,REVISION,BUMP,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),commit:(env,gate,statements,entities,tail,index)=>commit(env,gate,statements,entities,tail,index),filmId,personId,revisionOf,text,json};
 
 // AIR-599 / ADR 0207 decision 4b: ONLY the Letterboxd producer fence (kind `letterboxd`, the Sync epoch) is bound by the writers that did not bind a producer fence before
 // (the rated admission and the receipt transitions). Any other fence kind on the env is left alone there, so no other producer's batches change.
@@ -225,7 +226,10 @@ export async function mutateFilm(env,input){
  }
  statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
- await commit(env,gate,statements,entities,tail);
+ // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (after the writer's own statements, before the receipt tail) and outside the project statement cap, which
+ // bounds the writer's own statements only. `null` while the index tables are absent: the batch is then exactly the old one.
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql,pending:{originalTitle:film.originalTitle,aliases:(film.aliases||[]).map(item=>text(item.value))}});
+ await commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1};
 }
 

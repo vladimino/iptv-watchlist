@@ -17,6 +17,7 @@
 //   existing ones; that is documented in ADR 0120 and NOT added here (no migration in this change).
 import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {resolveLocalization} from './localization-sources.js';
 import {planMetadataClear,planMetadataProvenance,readProvenance} from './film-metadata-provenance.js';
 
@@ -61,6 +62,8 @@ function dimensionParams(id,state){
  if(!plain(state)||!state.status||!state.updatedAt||!state.dimension)throw failed('film_person_invalid');
  return [id,state.dimension,state.status,state.source??null,state.sourceVersion??null,json(state.provenance),state.value??null,state.provenance?.authority??null,state.lastError??null,state.failureReason??null,state.retryAt??null,state.attempts??0,state.nextAction??'none',state.updatedAt];
 }
+// The dimension row a dimensionParams list writes, as the index unit reads it (AIR-808 S3.2b): params are [id, dimension, status, source, source_version, provenance_json, value, authority, ..., updated_at].
+const dimensionRowOf=params=>({status:params[2],source:params[3],sourceVersion:params[4],provenanceJson:params[5],value:params[6],authority:params[7],updatedAt:params[params.length-1]});
 const sameDimension=(stored,params)=>!!stored&&DIM_COLUMNS.split(',').filter(name=>name!=='updated_at').every((name,index)=>(stored[name]??null)===(params[DIM_COLUMNS.split(',').indexOf(name)+1]??null));
 
 const META_FIELDS=[['year','year'],['runtime','runtime'],['synopsis','synopsis'],['poster','poster'],['url','url'],['peopleVersion','people_version'],['r2Key','r2_key'],['contentSha256','content_sha256']];
@@ -212,22 +215,25 @@ export function planFilmFacts(snapshot,input){
   statements.push(["UPDATE film_dimension SET provenance_json=json_set(COALESCE(provenance_json,'{}'),'$.titleSource',json(?)) WHERE film_id=? AND dimension='identity'",[JSON.stringify({source,at}),id]]);
  }
  // (e) effective localization, in the same batch as the source write
+ let localizationAfter=null;
  if(input.localization?.state!==undefined){
   const state=input.localization.state;
   if(!plain(state)||state.dimension!=='localization')throw failed('film_person_invalid');
   const params=dimensionParams(id,state),row=snapshot.dimensions.localization;
   if(blank(state.value)&&state.status!=='reviewed'&&row&&!blank(row.value))skipped.push({field:'localization',reason:'blank'});
   else if(strong(row)&&!(row.authority==='owner'?(params[2]==='reviewed'&&params[7]==='owner'):(params[2]==='reviewed'&&(params[7]==='dictionary'||params[7]==='owner'||params[3]==='dictionary'))))skipped.push({field:'localization',reason:row.authority==='owner'?'owner_kept':'reviewed_kept'});
-  else{if(!sameDimension(row,params))changes.push('dimension:localization');statements.push([dimensionUpsert(),params]);}
+  else{if(!sameDimension(row,params))changes.push('dimension:localization');statements.push([dimensionUpsert(),params]);localizationAfter={dimension:dimensionRowOf(params)};}
  }else if(input.localization?.sources!==undefined){
   const {write,skipped:notWritten}=normaliseSources(input.localization.sources,input.requestId,snapshot.sources);
   skipped.push(...notWritten);
+  localizationAfter={sources:write};
   for(const item of write){statements.push([SOURCE_UPSERT,[id,item.source,item.value,item.sourceVersion,JSON.stringify(item.provenance??null),input.requestId,item.observedAt,at]]);changes.push('source:'+item.source);}
   const effective=effectiveLocalization(snapshot,write);
   if(effective.tier==='automatic'){
    const state={dimension:'localization',status:'provisional',source:effective.source,sourceVersion:effective.sourceVersion??null,provenance:effective.provenance??null,value:effective.value,updatedAt:effective.at||at,attempts:0,nextAction:'none'};
    const params=dimensionParams(id,state),row=snapshot.dimensions.localization;
    if(!sameDimension(row,params)){changes.push('dimension:localization');statements.push([dimensionUpsert(),params]);}
+   localizationAfter={sources:write,dimension:dimensionRowOf(params)};
   }else if(effective.tier!=='none')skipped.push({field:'localization',reason:effective.tier==='owner'?'owner_kept':'reviewed_kept'});
  }
  // (b) film_metadata
@@ -299,7 +305,7 @@ export function planFilmFacts(snapshot,input){
   statements.push(['DELETE FROM watchlist_film WHERE film_id=?',[id]]);
  }else if(input.watchlist!==undefined)throw failed('film_person_invalid');
  if(statements.length+guards.length+(control?1:0)+4>MUTATION_STATEMENT_CAP)throw failed('film_person_bounded');
- return {id,statements,changes,skipped,guards,control,counts,noop:changes.length===0&&!commandRow};
+ return {id,statements,changes,skipped,guards,control,counts,noop:changes.length===0&&!commandRow,index:{originalTitle,localization:localizationAfter}};
 }
 
 // The fenced write of the film-side producer facts of ONE Film. Refuses before the database unless the marker is open. A call whose rows are all
@@ -341,7 +347,10 @@ export async function writeFilmFacts(env,input){
  for(const guard of plan.guards)statements.push([fenced.assertSql(guard.sql),guard.params]);
  statements.push(...plan.statements);
  statements.push([fenced.BUMP,['film',id,at]]);
- await fenced.commit(env,gate,statements,entities,tail);
+ // AIR-808 S3.2b: the derived search index unit, planned over the Film's names AFTER this write and the localization rows this write adds, in the same fenced batch and outside the project
+ // statement cap (that cap bounds the writer's own statements). `null` while the index tables are absent: the batch is then exactly the old one.
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:plan.index.originalTitle},localization:plan.index.localization});
+ await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1,written:true,changes:plan.changes,skipped:plan.skipped,...(plan.counts?{provenance:plan.counts}:{})};
 }
 
