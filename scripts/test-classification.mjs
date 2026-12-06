@@ -516,7 +516,7 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
- "migration-0066-producer-ledger.mjs": {
+ "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -587,6 +587,12 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-events.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-d1-delivery.mjs": {
+  "suite": "core"
+ },
+ "migration-0066-tick-pending-due.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {
