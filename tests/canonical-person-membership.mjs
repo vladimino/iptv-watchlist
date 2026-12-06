@@ -722,7 +722,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   const ownerWorld = ({mode = 'd1', writes = 'open', generation = 5, rows = [[LA, {roleLinks: [{id: TA, roleId: 'tmdb_actor/190', reason: 'owner_same_person', requestId: 'r1', at: T}]}]], ids = [TA, LA], state = 'unlinked'} = {}) => {
     const file = world();
     exec(file, `UPDATE owner_review_authority SET mode='${mode}',generation=${generation},writes='${writes}' WHERE id=1;`);
-    for (const [key, payload] of rows) exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${key}','${(typeof payload === 'string' ? payload : JSON.stringify(payload)).replace(/'/g, "''")}',NULL,'${state}',${generation});`);
+    for (const [key, payload, rowGeneration = generation] of rows) exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${key}','${(typeof payload === 'string' ? payload : JSON.stringify(payload)).replace(/'/g, "''")}',NULL,'${state}',${rowGeneration});`);
     return file;
   };
   const owned = async (options = {}) => { const file = ownerWorld(options); await seed(file, options.ids || [TA, LA]); return file; };
@@ -757,7 +757,6 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   for (const [label, options] of [
     ['a held entry', {state: 'held'}],
     ['a link to a record outside the set', {rows: [[LA, {roleLinks: [{id: LD, at: T}]}]]}],
-    ['a link with no id', {rows: [[LA, {roleLinks: [{roleId: 'tmdb_actor/190'}]}]]}],
     ['a link to itself', {rows: [[LA, {roleLinks: [{id: LA}]}]]}],
     ['an entry with no links', {rows: [[LA, {localization: {value: 'x'}}]]}],
   ]) {
@@ -767,7 +766,16 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.equal(dumpAll(file), frozen, label + ': nothing written');
   }
   // 5. the owner authority must be D1-authoritative and its rows readable; held writes still read
-  for (const [label, options] of [['mode r2', {mode: 'r2'}], ['a malformed payload', {rows: [[LA, '{not json']]}]]) {
+  for (const [label, options] of [
+    ['mode r2', {mode: 'r2'}],
+    ['a malformed payload', {rows: [[LA, '{not json']]}],
+    ['a payload that is not an object', {rows: [[LA, '[]']]}],
+    ['roleLinks that is not a list', {rows: [[LA, {roleLinks: 'x'}]]}],
+    ['a link with no id', {rows: [[LA, {roleLinks: [{roleId: 'tmdb_actor/190'}]}]]}],
+    ['a link that is not a Person record id', {rows: [[LA, {roleLinks: [{id: 'film:tmdb:1'}]}]]}],
+    ['a stale row generation (ADR 0081 decision 3)', {rows: [[LA, {roleLinks: [{id: TA, at: T}]}, 4]]}],
+    ['mixed row generations', {rows: [[LA, {roleLinks: [{id: TA, at: T}]}], [TA, {}, 4]]}],
+  ]) {
     const file = await owned(options);
     const frozen = dumpAll(file);
     assert.equal(await code(mergeOwner(file)), 'person_owner_authority_unavailable', label);
@@ -795,13 +803,21 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.equal(count(file, 'person_merge'), 0, label + ': no ledger row');
     assert.equal(dumpAll(file), frozen, label + ': nothing written');
   }
+  // 7b. same-count replacement by a stale-generation row between the read and the batch fails the batch (the row generations are fenced, not only the marker and the count)
+  {
+    const file = await owned();
+    const frozen = dumpAll(file);
+    const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file, "UPDATE owner_review_entry SET generation=4 WHERE kind='person';"); } }})};
+    assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:stale', personIds: [TA, LA], expectedRevisions: revisions(file, [TA, LA]), basis: 'owner', at: AT})), 'film_person_precondition');
+    assert.equal(dumpAll(file), frozen);
+  }
   // 9. the ledger digest binds the exact owner evidence: another generation, or a stored link that does not concern the decided set, changes what is proven
   {
     const digestOf = async options => { const file = await owned(options); await mergeOwner(file); return sql(file, 'SELECT evidence_digest d FROM person_merge')[0].d; };
     const base = await digestOf({});
     assert.equal(base, await digestOf({}), 'the digest is deterministic');
     assert.notEqual(base, await digestOf({generation: 6}), 'the digest binds the owner-review generation');
-    assert.equal(base, await digestOf({rows: [[LA, {roleLinks: [{id: TA, roleId: 'tmdb_actor/190', reason: 'owner_same_person', requestId: 'r1', at: T}, {id: LD, at: T}]}]]}), 'a link to a record outside the decided set is not part of the evidence');
+    assert.notEqual(base, await digestOf({rows: [[LA, {roleLinks: [{id: TA, roleId: 'tmdb_actor/190', reason: 'owner_same_person', requestId: 'r1', at: T}, {id: LD, at: T}]}]]}), 'an owner edge to a record that is not stored is explicit pending evidence, not erased');
   }
   // 10. a marker that moves while the rows are read is not a consistent read
   {
@@ -810,6 +826,77 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     const env = {DB: d1Standin(file, {onQuery: async text => { if (/FROM owner_review_entry/.test(text) && reads++ === 0) exec(file, 'UPDATE owner_review_authority SET generation=generation+1 WHERE id=1;'); }})};
     assert.equal(await code(Members.mergePersons(env, {mergeId: 'm:moving', personIds: [TA, LA], expectedRevisions: revisions(file, [TA, LA]), basis: 'owner', at: AT})), 'person_owner_authority_unavailable');
     assert.equal(count(file, 'person_merge'), 0);
+  }
+  // 11. the owner edges are candidate evidence the proposed set may not filter (PR #1311 P1.2): the writer judges the closure over the stored edges, in both directions and transitively, with the full resolver
+  {
+    const B = 'person:actor/zed', C = 'person:actor/abe', C2 = 'person:director/zed';
+    const link = (id, extra = {}) => ({roleLinks: [{id, at: T, reason: 'owner_same_person', ...extra}]});
+    const person = (file, id) => exec(file, `INSERT OR IGNORE INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');`);
+    const graph = async (rows, ids) => { const file = ownerWorld({rows}); ids.forEach(id => person(file, id)); await seed(file, ids); return file; };
+    // competing slugs: A is linked to both B and C (two native Letterboxd values); the resolver accepts the pair C/A first and refuses B/A, so A+B is NOT the human the full resolver would make
+    for (const [label, rows] of [
+      ['links stored on A', [[TA, {roleLinks: [{id: B, at: T}, {id: C, at: T}]}]]],
+      ['links stored on the other side', [[B, link(TA)], [C, link(TA)]]],
+    ]) {
+      const file = await graph(rows, [TA, B, C]);
+      const frozen = dumpAll(file);
+      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven', label + ': A+B accepts the alternative the full resolver refuses');
+      assert.equal(dumpAll(file), frozen, label + ': nothing written');
+      assert.equal((await merge(file, [TA, C], {basis: 'owner'})).already, false, label + ': A+C is what the resolver makes');
+      assert.deepEqual(members(file, TA).includes(C) || members(file, C).includes(TA), true);
+    }
+    // a transitive owner edge: A-B and B-C2 (the same Letterboxd value as B; every stored record carries a native key, so a compatible third record is always also a key holder) make ONE human of three records; A+B alone is incomplete, A+B+C2 is the human
+    {
+      const file = await graph([[TA, link(B)], [B, link(C2)]], [TA, B, C2]);
+      const frozen = dumpAll(file);
+      assert.equal(await code(merge(file, [TA, B], {basis: 'owner'})), 'person_merge_unproven', 'a transitive owner edge is part of the group');
+      assert.equal(dumpAll(file), frozen);
+      assert.equal((await merge(file, [TA, B, C2], {basis: 'owner'})).already, false);
+    }
+    // an owner edge to a record that is not stored is pinned absent: its later admission replans instead of merging on a stale closure
+    {
+      const file = await graph([[TA, link(B)], [B, link(C2)]], [TA, B]);
+      assert.equal(sql(file, "SELECT COUNT(*) n FROM person_record WHERE record_id='" + C2 + "'")[0].n, 0);
+      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; person(file, C2); await seed(file, [C2]); } }})};
+      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:late-holder', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition', 'a target admitted after the read');
+      assert.equal(count(file, 'person_merge'), 0);
+    }
+    // an owner edge to a record that is stored only AFTER the read, and that no key or credit connects: pinned absent, so the admission replans
+    {
+      const G = 'person:actor/ghost';
+      const file = await graph([[TA, link(B)], [B, link(G)]], [TA, B]);
+      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; person(file, G); try { exec(file, `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${G}','${G}','letterboxd','${AT}','${AT}');`); } catch (error) { console.error('GHOSTERR', error.message); throw error; } } }})};
+      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:ghost', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition', 'a pending target admitted after the read');
+      assert.equal(count(file, 'person_merge'), 0);
+    }
+    // a stored record reached ONLY through an owner edge moves to another Person after the read: its holder is fenced
+    {
+      const file = await graph([[TA, {roleLinks: [{id: B, at: T}, {id: C, at: T}]}]], [TA, B, C]);
+      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file, `UPDATE person_record SET person_id='${LD}' WHERE record_id='${B}';`); } }})};
+      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:moved', personIds: [TA, C], expectedRevisions: revisions(file, [TA, C]), basis: 'owner', at: AT})), 'film_person_precondition', 'a reached record moved after the read');
+      assert.equal(count(file, 'person_merge'), 0);
+    }
+    // more owner rows than the bound is a technical refusal, not an identity verdict
+    {
+      const file = ownerWorld({rows: [[LA, link(TA)]]});
+      await seed(file, [TA, LA]);
+      exec(file, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2100) INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT 'person','person:actor/bulk'||i,'{}',NULL,'unlinked',5 FROM n;");
+      assert.equal(await code(merge(file, [TA, LA], {basis: 'owner'})), 'film_person_bounded');
+    }
+    // a late owner change (a new row for the third record) after the read fails the batch
+    {
+      const file = await graph([[TA, link(B)]], [TA, B, C]);
+      const racing = {DB: d1Standin(file, {onBatch: async () => { if (!racing.done) { racing.done = true; exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${C}','${JSON.stringify(link(TA))}',NULL,'unlinked',5);`); } }})};
+      assert.equal(await code(Members.mergePersons(racing, {mergeId: 'm:late-owner', personIds: [TA, B], expectedRevisions: revisions(file, [TA, B]), basis: 'owner', at: AT})), 'film_person_precondition');
+      assert.equal(count(file, 'person_merge'), 0);
+    }
+    // a closure over the cap is a TECHNICAL refusal, never an identity verdict
+    {
+      const rows = Array.from({length: 70}, (_, index) => ['person:actor/chain' + index, link('person:actor/chain' + (index + 1))]);
+      const file = ownerWorld({rows: [[TA, link('person:actor/chain0')], ...rows]});
+      await seed(file, [TA, LA]);
+      assert.equal(await code(merge(file, [TA, LA], {basis: 'owner'})), 'film_person_bounded');
+    }
   }
   // 8. an owner `same` never joins two distinct native values of one scheme (ADR 0242): the stored link is not accepted
   {

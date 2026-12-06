@@ -15,8 +15,8 @@
 // Where each basis is validated:
 //   same_key, external_bridge  the resolver, over the stored key rows and the other holders of those keys;
 //   co_credit                  the resolver, over the stored credits, names, Film identities and the other credits of the same (Film, role);
-//   owner                      NOT available. An owner decision is authenticated by the owner-review authority and stored in the Person-level fact tables of card S5; a writer cannot prove one before that
-//                              exists, so `decisions` is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed. The pure resolver still models owner decisions.
+//   owner                      the resolver, over the owner `same` decisions the owner-review authority STORED (a consistent, generation-pinned snapshot; the closure over the stored edges in both directions and the stored
+//                              records it reaches), never over caller input: `decisions` is refused with `person_owner_authority_unavailable` whatever basis is claimed (src/canonical-person-owner.js).
 // A split regroups only the separated records, from their complete current evidence (keys, credits, other holders; a rejected bridge row links nothing), and fails closed
 // (`person_split_unproven`) when an outside record would join a separated one or the grouping changes once the other holders are read.
 //
@@ -32,7 +32,7 @@ import {assertWritable, database, failed, many, one, readWriterGate} from './fil
 import {fenced} from './canonical-mutations.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
-import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerTokenStatements, readOwnerPersonToken} from './canonical-person-owner.js';
+import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerClosure, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
 import {KEY_ROWS_CAP, MEMBER_ROWS_PER_STATEMENT, MERGE_PERSON_CAP, MERGE_RECORD_CAP, SPLIT_GROUP_CAP, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
@@ -199,7 +199,7 @@ const nativeOf = alias => {
 };
 
 // scope: {column: 'person_id' | 'record_id', values: [...]} selects the decided records; outsideSql excludes them from the neighbours (it names the column `person_id` unqualified).
-async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots}) {
+async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots, extra = []}) {
   const decided = scope.column + ' IN (' + marks(scope.values) + ')';
   const explicit = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', scope.values);
   // ADR 0242: the native key of every decided STORED record is evidence whether or not an explicit row exists, so it joins the candidate keys, and the records whose own id carries a candidate native key are holders too (indexed primary-key lookups).
@@ -208,6 +208,13 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
   for (const row of decidedRecords) {
     const key = nativeKeyOf(row.record_id);
     if (key) keySet.set(key.scheme + '\n' + key.value, key);
+  }
+  // AIR-756: records an owner edge reaches (`extra`) are candidate evidence like any neighbour: their holders, native and explicit keys join the candidate keys and their holding Persons are read and fenced.
+  const extraTuples = extra.length ? await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (' + marks(extra) + ') AND ' + outsideSql + ' ORDER BY record_id', [...extra, ...outsideParams]) : [];
+  if (extra.length) {
+    const reachedKeys = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE record_id IN (' + marks(extra) + ') ORDER BY scheme,value', extra);
+    for (const row of reachedKeys) keySet.set(row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value});
+    for (const id of extra) { const key = nativeKeyOf(id); if (key) keySet.set(key.scheme + '\n' + key.value, key); }
   }
   const keys = [...keySet.values()].sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   const slots = withSlots ? await many(db, 'SELECT DISTINCT film_id,role FROM film_person_credit_record WHERE ' + decided + ' ORDER BY film_id,role', scope.values) : [];
@@ -219,8 +226,8 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
   const nativeCandidates = sortedUnique(keys.flatMap(row => nativeRecordIds(row.scheme, row.value)));
   const nativeList = JSON.stringify(nativeCandidates);
   const nativeHolders = nativeCandidates.length ? await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ' ORDER BY record_id', [nativeList, ...outsideParams]) : [];
-  const recordIds = sortedUnique([...keyHolders.map(row => row.record_id), ...slotHolders.map(row => row.record_id), ...nativeHolders.map(row => row.record_id)]);
-  const personIds = sortedUnique([...keyHolders.map(row => row.person_id), ...slotHolders.map(row => row.person_id), ...nativeHolders.map(row => row.person_id)]);
+  const recordIds = sortedUnique([...keyHolders.map(row => row.record_id), ...slotHolders.map(row => row.record_id), ...nativeHolders.map(row => row.record_id), ...extraTuples.map(row => row.record_id)]);
+  const personIds = sortedUnique([...keyHolders.map(row => row.person_id), ...slotHolders.map(row => row.person_id), ...nativeHolders.map(row => row.person_id), ...extraTuples.map(row => row.person_id)]);
   if (recordIds.length > NEIGHBOR_RECORDS_CAP || personIds.length > NEIGHBOR_PERSONS_CAP) throw failed('film_person_bounded');
   // The revisions come AFTER the holders and BEFORE the evidence they fence.
   const revisions = [];
@@ -235,6 +242,7 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
   }
   return {
     persons, externalIds, credits, revisions, personIds, keyList, slotList, nativeList,
+    extraTuples: JSON.stringify(extraTuples.map(row => [row.record_id, row.person_id])), extraCount: extraTuples.length, storedExtra: extraTuples.map(row => row.record_id),
     nativeTuples: JSON.stringify(nativeHolders.map(row => [row.record_id, row.person_id])), nativeCount: nativeHolders.length,
     keyTuples: JSON.stringify(keyHolders.map(row => [row.scheme, row.value, row.record_id, row.person_id])), keyCount: keyHolders.length,
     slotTuples: JSON.stringify(slotHolders.map(row => [row.film_id, row.role, row.record_id, row.person_id])), slotCount: slotHolders.length,
@@ -280,8 +288,7 @@ const OWNER_UNAVAILABLE = OWNER_AUTHORITY_UNAVAILABLE;
 // MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
 // input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
 //         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?}
-// There is no owner basis and no `decisions` input: an owner decision is authenticated by the owner-review authority, which stores it in the Person-level fact tables of card S5. Until that exists a
-// writer cannot prove one, so any `decisions` is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed. The pure resolver still models owner decisions.
+// basis `owner` judges the owner `same` decisions the owner-review authority stored, read by the writer itself (closure over the stored edges); there is no `decisions` input: any is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed.
 // Refused: `person_merge_unproven` (the stored evidence, together with the other holders of the keys and credits it stands on, does not make exactly the listed Persons one human by that basis),
 // `film_person_precondition` (a Person is a redirect, or the stored evidence, its neighbours or the history of the set changed since the read), `film_person_revision_conflict` (a lost revision race),
 // `person_merge_id_reused` (the id names a different command), `person_decision_consumed` (a replay carrying a receipt).
@@ -330,23 +337,40 @@ export async function mergePersons(env, input) {
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
   };
   const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
-  const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit'});
+  let nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit'});
+  let pending = [];
   if (basis === OWNER_MERGE_BASIS) {
-    owner = await readOwnerPersonToken(env, sortedUnique([...recordIds, ...nb.persons.map(person => person.id)]));
-    for (const person of owner.persons) ownerLinks.set(person.id, person.roleLinks);
+    // The owner edges are candidate evidence, never filtered by the proposed set: read the whole stored `person` row set, take the closure of the set and its neighbours over the edges in both directions, and bring
+    // every STORED record the closure reaches into the evidence (holders, keys, revisions: fixpoint). A reached record that is not stored is explicit: it is pinned absent in the batch, so its later admission replans.
+    const snapshot = await readOwnerPersonSnapshot(env);
+    let extra = [];
+    const tried = new Set();
+    for (let round = 0; ; round++) {
+      if (round > 6) throw failed('film_person_bounded');
+      const covered = new Set([...recordIds, ...nb.persons.map(person => person.id)]);
+      const closure = ownerClosure(snapshot, [...covered]);
+      const reached = closure.ids.filter(id => !covered.has(id));
+      const fresh = reached.filter(id => !tried.has(id));
+      if (!fresh.length) { owner = {snapshot, closure}; pending = reached; break; }
+      for (const id of fresh) tried.add(id);
+      extra = sortedUnique([...extra, ...fresh]);
+      nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit', extra});
+    }
+    for (const person of owner.closure.persons) ownerLinks.set(person.id, person.roleLinks);
   }
   const human = humanOf(resolve(nb));
   if (!human || human.memberIds.some(id => !setRecords.has(id)) || !human.links.some(link => link.basis === basis)) throw failed('person_merge_unproven');
   const parent = await latestMerge(db, ids);
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
-  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.generation, links: owner.links, counts: owner.counts}} : {})});
+  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples, nb.extraTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowCount, links: owner.closure.links, pending}} : {})});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: survivor});
   const expected = new Map(entities.map(entity => [entity.id, entity.expected]));
   const moving = plan.moving;
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
   statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
-  if (owner) statements.push(...ownerTokenStatements(owner, assertion));
+  // A record the owner edges reach is evidence like a key holder: its native key joins the candidate keys, so the holder fence pins where it is stored AND that a not-yet-stored target stays absent (its admission replans).
+  if (owner) statements.push(...ownerSnapshotStatements(owner.snapshot, assertion));
   // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).
   const na = nativeOf('a'), nb2 = nativeOf('b');
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
