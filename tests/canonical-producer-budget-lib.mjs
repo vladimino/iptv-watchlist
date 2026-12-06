@@ -19,6 +19,7 @@ export const AT='2026-11-16T10:00:00.000Z';
 export const P='run-p';
 const template=path.join(root,'t.sqlite');
 assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 let n=0;
 function database(){
  const file=path.join(root,'b-'+(n++)+'.sqlite');
