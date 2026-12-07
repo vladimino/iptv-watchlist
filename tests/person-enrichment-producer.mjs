@@ -48,7 +48,7 @@ const wdStored=(value='Брюс Уиллис')=>storedFact({source:'wikidata',va
 const tmdbStored=(value='Брюс Вилис')=>storedFact({source:'tmdb',value,language:'ru',provenance:{kind:'ru_translation',proof:{key:'62',responseDigest:'b'.repeat(64)},language:'ru',languageBasis:'explicit',languageValue:value}});
 const ownerStored=value=>storedFact({origin:'dimension',status:'reviewed',authority:'owner',source:'owner',value,recordId:'o1'});
 const bridgeStored=value=>storedFact({origin:'dimension',status:'provisional',source:'dictionary',value});
-const person=(over={})=>({keys:{tmdb_person:'62',wikidata:'Q2680'},original:'Bruce Willis',effective:null,revision:1,...over});
+const person=(over={})=>({keys:{tmdb_person:'62',wikidata:'Q2680'},original:'Bruce Willis',effective:null,revision:0,...over});
 const depsOf=(file,over={})=>({readPerson:async()=>person(),commit:portOf(file),fetchImpl:respond(TMDB),...over});
 const prime=async file=>{
  const env=envOf(file);
@@ -159,7 +159,7 @@ for(const [source,body] of [['tmdb',{id:999,name:'Sandra Bullock',also_known_as:
 
 // ---- the AI fallback ----
 const aiFacts=async(over={})=>{
- const p={personId:'person:tmdb_actor/62',cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:['Song Kang-ho'],revision:1,parentEpoch:0,planEpoch:0,...over};
+ const p={personId:'person:tmdb_actor/62',cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:['Song Kang-ho'],revision:0,parentEpoch:0,planEpoch:0,...over};
  return p;
 };
 {
@@ -195,7 +195,7 @@ const aiFacts=async(over={})=>{
  const aiRunner=async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:10,completion_tokens:5}});
  const result=await stepAi(env,{persons:[await aiFacts({effective:bridgeStored('Старое')})],deps:{aiRunner,commit:async(e,input)=>{seen=input;return portOf(file)(e,input);}},generation:7,leaseId:LEASE,now:AT});
  assert.equal(seen.effect.display.value,'Сон Кан Хо');assert.equal(seen.effect.display.source,'ai');assert.equal(seen.effect.proof.model,DEFAULT_MODEL);assert.equal(seen.effect.proof.promptVersion,PROMPT_VERSION);assert.equal(seen.effect.proof.quality,'shape_only');assert.equal(seen.effect.proof.inputDigest.length,64);
- assert.equal(seen.guards.personRevision,1);assert.equal(seen.guards.parentEpoch,0);
+ assert.equal(seen.guards.personRevision,0);assert.equal(seen.guards.parentEpoch,0);
  assert.deepEqual(result.written,['person:tmdb_actor/62']);
 }
 // partial batch: null is a final durable outcome, an unanswered item gets a retry outcome, a stale parent epoch writes nothing
