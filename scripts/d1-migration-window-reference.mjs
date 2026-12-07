@@ -96,10 +96,70 @@ export function buildV56Reference(root=ROOT){
   return data;
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
+// The v58 window reference (AIR-873): fingerprints of versions 58..67 (0059..0067) over the base v58. It rewrites neither the 38..54 nor the v56 reference.
+// The known `canonical_producer_chain` drift (the AIR-603/AIR-719 one-token difference, confirmed again by a read-only production observation on 6 Dec 2026) is carried as a PREPARED alternate
+// and nothing more: it is the one token of ACCEPTED_ALTERNATES, derived by applying the unchanged chain with that one token swapped in 0023 on scratch SQLite, so both fingerprints are exact:
+// `hash` for versions 58..66 and `derivedHash` for 67, the same table after the ALTERs of 0067. The operator accepts it only when an explicit owner decision is recorded in the operator
+// (`V58_ALTERNATE_DECISION`, currently null); without it the drift is `changed`. No other difference is ever accepted, in either variant.
+export const V58_ALTERNATE_TABLE='canonical_producer_chain';
+const driftedChainFile=(root,name)=>{
+ const text=fs.readFileSync(path.join(root,'migrations',name),'utf8');
+ if(!name.startsWith('0023_'))return text;
+ const {canonical,observed}=ACCEPTED_ALTERNATES.canonical_producer_chain.token;
+ if(text.split(canonical).length!==2)throw new Error('the canonical token must occur exactly once in 0023');
+ return text.replace(canonical,observed);
+};
+// The migration texts of the whole chain up to `upTo` with the one-token drift applied to 0023 (a fixture of what production holds; the repository files are never changed).
+export const driftedMigrationTexts=(root=ROOT,upTo=67)=>fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=upTo).sort().map(name=>({name,version:Number(name.slice(0,4)),text:driftedChainFile(root,name)}));
+const alternateHashes=root=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air873-drift-'));
+ try{
+  const file=path.join(directory,'chain.sqlite');
+  const out={};
+  for(const {version,text} of driftedMigrationTexts(root,67)){
+   sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(text).map(sql=>sql+';').join('\n')+'\n');
+   if(version===58)out.hash=snapshot(file).get(V58_ALTERNATE_TABLE)[2];
+   if(version===66&&snapshot(file).get(V58_ALTERNATE_TABLE)[2]!==out.hash)throw new Error('the drifted table changed before 0067');
+   if(version===67)out.derivedHash=snapshot(file).get(V58_ALTERNATE_TABLE)[2];
+  }
+  return out;
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+};
+export function buildV58Reference(root=ROOT){
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air873-reference-'));
+ try{
+  const file=path.join(directory,'chain.sqlite');
+  const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=67).sort();
+  const hashes=alternateHashes(root);
+  let previous=null;
+  const data={format:1,window:'v58',baseVersion:58,endVersion:67,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',hash:hashes.hash,derivedHash:hashes.derivedHash,derivedFromVersion:67,fromVersion:58,toVersion:67,
+   reason:'AIR-603/AIR-719 one-token drift in the CHECK of updated_at (substr(created_at, 11, 1) for substr(updated_at, 11, 1)), confirmed by a read-only production observation on 6 Dec 2026; prepared, accepted only on an explicit owner decision recorded in the operator'}},steps:{}};
+  for(const name of names){
+   const version=Number(name.slice(0,4));
+   sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
+   if(version<58)continue;
+   const now=snapshot(file);
+   if(version>58)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
+    const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
+    if(match&&!now.has(match[1])&&!(previous&&previous.has(match[1])))data.transient.push(match[1]);
+   }
+   if(version===58)data.base=Object.fromEntries([...now].sort(([a],[b])=>a<b?-1:1));
+   else{
+    const set={},del=[];
+    for(const [objectName,value] of now)if(!previous.has(objectName)||JSON.stringify(previous.get(objectName))!==JSON.stringify(value))set[objectName]=value;
+    for(const objectName of previous.keys())if(!now.has(objectName))del.push(objectName);
+    data.steps[String(version)]={set:Object.fromEntries(Object.entries(set).sort(([a],[b])=>a<b?-1:1)),del:del.sort()};
+   }
+   previous=now;
+  }
+  data.transient=[...new Set(data.transient)].sort();
+  return data;
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+}
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
 if(invoked){
- const v56=process.argv.includes('--v56');
- const text=serialize(v56?buildV56Reference():buildReference());
- if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
+ const v56=process.argv.includes('--v56'),v58=process.argv.includes('--v58');
+ const text=serialize(v58?buildV58Reference():v56?buildV56Reference():buildReference());
+ if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v58?'scripts/d1-migration-window-v58-reference.json':v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
  else process.stdout.write(text);
 }

@@ -71,14 +71,14 @@ export const operatorSha256=()=>sha256(fs.readFileSync(OPERATOR_PATH));
 export const stepOf=version=>MANIFEST.find(item=>item.version===version)||null;
 
 // The statements of one unchanged file, checked for their shape and position: guard first, version update last, nothing a schema-only file may not contain.
-export function stepStatements(item,bytes=fileBytes(item)){
+export function stepStatements(item,bytes=fileBytes(item),allowed=[]){
  if(!filePinned(item,bytes))throw new OperatorStop('file_not_pinned',3,{file:item.file});
  const statements=migrationStatements(bytes.toString('utf8'));
  const first=statements[0]||'',last=statements[statements.length-1]||'';
  const shaped=statements.length>=3
   &&/^INSERT INTO schema_contract \(id, version, note\)\s+SELECT [01], 0, 'refused'\s+WHERE NOT\b/i.test(first)
   &&new RegExp('^UPDATE schema_contract\\s+SET version = '+item.to+'\\b[\\s\\S]*\\bWHERE id = 1 AND version = '+item.from+'$','i').test(last)
-  &&statements.slice(1,-1).every(sql=>/^(CREATE|DROP|ALTER|INSERT)\b/i.test(sql))
+  &&statements.slice(1,-1).every(sql=>/^(CREATE|DROP|ALTER|INSERT)\b/i.test(sql)||allowed.some(pattern=>pattern.test(sql)))
   &&!statements.some(sql=>!/^CREATE TRIGGER\b/i.test(sql)&&/\b(COMMIT|ROLLBACK|ATTACH|DETACH|VACUUM|PRAGMA|SAVEPOINT|RELEASE|BEGIN)\b/i.test(sql.replace(/'(?:[^']|'')*'/g,"''")));
  if(!shaped)throw new OperatorStop('file_refused',3,{file:item.file});
  return statements;
@@ -359,8 +359,9 @@ async function write(binding,statements,ctx,before,item,{clock,root}){
  }
 }
 
-export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT}={}){
+export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT,gates={}}={}){
  if(params.window==='v56')return executeV56(command,{binding,ctx,params,clock,root});
+ if(params.window==='v58')return executeV58(command,{binding,ctx,params,clock,root,gates});
  ctx.applied=ctx.applied||[];
  const done=ctx.applied;
  const startedMs=clock();
@@ -428,28 +429,28 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v56=parsed.window==='v56';
- if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:v56?{window:'v56'}:{}};}
+ const v56=parsed.window==='v56',v58=parsed.window==='v58';
+ if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v56?V56_TARGETS:TARGETS,base=v56?V56_BASE:BASE_VERSION,end=v56?V56_END:CHECKPOINT_B;
+ const targets=v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
- if(v56){
+ if(v56||v58){
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(parsed.quietUntil||''))throw new OperatorStop('usage',2);
   quietUntilMs=Date.parse(parsed.quietUntil);
   if(!Number.isFinite(quietUntilMs))throw new OperatorStop('usage',2);
  }else if(parsed.quietUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56?{window:'v56',quietUntilMs}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58?{window:v58?'v58':'v56',quietUntilMs}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -493,7 +494,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const details={...(stop.details||{})};delete details.applied;
@@ -745,6 +746,335 @@ async function executeV56(command,{binding,ctx,params,clock,root}){
   if(item.to>=through)return {operation:'apply',window:'v56',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v56View(after)};
   observedMs=clock();
   current=await readV56(binding,{clock,root});
+ }
+}
+
+// ---- AIR-873: one ordered window v58 -> v67 (checkpoints A..E). The 38..54 and v56 manifests above are not rewritten. ----
+// Step 1 (this section): the exact manifest of 0059..0067, its pinned reference and a strictly read-only `--status`. `--apply` of this window is refused (`window_apply_not_enabled`) until the per-file
+// guards and the apply path of the next step exist; merging this section authorizes nothing. 0068 and later belong to the schema delivery gate of docs/process/agent-workflow.md, never to this manifest.
+export const V58_BASE=58;
+export const V58_END=67;
+// Checkpoints (AIR-873): A 0059+0060 -> v60, B 0061+0062 -> v62, C 0063+0064 -> v64, D 0065+0066 -> v66, E 0067 -> v67. Every confirmed even version is a legal stop; the five checkpoints are not five required windows.
+export const V58_CHECKPOINTS={A:60,B:62,C:64,D:66,E:67};
+export const V58_TARGETS=Object.values(V58_CHECKPOINTS);
+export const V58_REFERENCE_FILE='scripts/d1-migration-window-v58-reference.json';
+export const V58_MANIFEST=[
+ step(59,'event_record','d77e6d7d61fd3dc6fd07a046ee68eea770405ef6','496ac17003aa8668cf3c54978f485b36f5fe0bb8291bbb099793184cd2757da9','AIR-794 / AIR-776'),
+ step(60,'film_search_index','bf54372e9f9bfc9182d0f0090b00828953e743c7','9e766e6e392a11ce685d9391453d96f9717e5a8337e19649b616ec8960a70d37','AIR-780'),
+ step(61,'typed_refusal_ledger','7e84dcef16ad4f43b22242df7054fe852cd7cb2d','4c791c0f86518a0887e2f058d185d814bcd2a9517816ffe420f812237f645b77','AIR-830'),
+ step(62,'event_authority','4ba9c8a2832e3c354bb57d4043dbc6c74bd9415f','863ba23964fe288f73ea8966c7e2d2d23f319c30ac8b8dc4f3409852fc2bbd2b','AIR-794 / AIR-796'),
+ step(63,'receipt_effect_measurement','42245dd717eb39a8746bbaa583c437a6ffefc130','ba767d3fedb1468a063fd929fa381194f5ebbe214c2650d442c79d7a26d9f544','AIR-726 / AIR-725'),
+ step(64,'film_predictions_relational','b66d2124735f7238f9f0883760f59b7ec14db9a8','13a57911be83460a8fe7ab4dd15672be4efa76094edcb58b6671d188b83782ad','AIR-832'),
+ step(65,'person_enrichment','05fe49b24a58b6ac62aa387cfa80dfe4dbb8563a','a9ac9330e2985abb4a7d4af65b1dd912e8798f48a8f205f2094ec9d221124308','AIR-761 / AIR-756'),
+ step(66,'catalog_enrichment_tick_pending_due','3fe26167de55046a53487d661b31af6db4655e2a','951432c46b2b89157fbd018eb3454b8e418649303e84092801998a3641e693c6','AIR-794 / AIR-737'),
+ step(67,'producer_progress_identity_ledger','bd92b7d112e6be3e42f6770ca097ef1e3e1a3abc','504c9e292c45d8f4ae7ceae4ac8052aa775a5656901f49e153ff2f203993f22d','AIR-772 stage 2'),
+];
+// The only statements of the v58 window that are not CREATE/DROP/ALTER/INSERT, each pinned to its exact text and file: the sqlite_sequence bookkeeping of the 0061 rebuild and the
+// intrinsic 0067 backfill (the only data change the AIR-873 GO covers). Anything else in any of the nine files is `file_refused`.
+export const V58_EXTRA_STATEMENTS={
+ 61:[/^DELETE FROM sqlite_sequence WHERE name = 'film_identity_evidence_v61'$/],
+ 67:[/^UPDATE canonical_producer_chain\s+SET identity_restarts = recovery_attempts,\s+revision = revision \+ 1\s+WHERE recovery_attempts > 0$/],
+};
+export const v58StepStatements=(item,bytes=fileBytes(item))=>stepStatements(item,bytes,V58_EXTRA_STATEMENTS[item.version]||[]);
+export const checkpointOf=version=>Object.entries(V58_CHECKPOINTS).find(([,to])=>version<=to)?.[0]||null;
+export const v58ManifestText=(root=ROOT)=>V58_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv58-reference '+v58ReferenceSha256(root)+'\n';
+export const v58ManifestSha256=(root=ROOT)=>sha256(v58ManifestText(root));
+export const v58ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V58_REFERENCE_FILE));
+export const v58ReferenceSha256=(root=ROOT)=>sha256(v58ReferenceBytes(root));
+const v58Cache=new Map();
+// The one PREPARED alternate (AIR-873 review, 6 Dec 2026): the AIR-603/AIR-719 one-token drift of `canonical_producer_chain`, as a pair of exact fingerprints derived from a fixture chain: `hash` for versions
+// 58..66 and `derivedHash` for 67 (the same table after the four ALTERs of 0067). It is pinned here as well as in the reference, so a reference file cannot add another. It is NOT accepted by default:
+// acceptance needs the explicit owner decision recorded in V58_ALTERNATE_DECISION (recorded below). No other difference is ever accepted, in either variant, and no normalization is applied.
+export const V58_ALTERNATE={name:'canonical_producer_chain',type:'table',hash:'68a792a519e37cfe',derivedHash:'a26493a21c2a2b71',fromVersion:58,toVersion:67,derivedFromVersion:67};
+// Owner decision A (6 Dec 2026, 21:29 Madrid): preserve exactly this known exception for v58-v67 without rebuilding the table. It accepts the two pinned fingerprints above and nothing else.
+// It is not an authorization for a production write, a control change, the 0060 Search gate or an L3 apply.
+export const V58_ALTERNATE_DECISION=Object.freeze({decision:'A',table:'canonical_producer_chain',date:'2026-12-06',record:'https://trello.com/c/ErCrobvC#comment-6b15c5bf402bea196424632f',approvalSource:'https://github.com/vladimino/iptv-watchlist/pull/1319#issuecomment-7464395558'});
+export function loadV58Reference(root=ROOT){
+ const bytes=v58ReferenceBytes(root),key=sha256(bytes);
+ if(v58Cache.has(key))return v58Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v58'||data.baseVersion!==V58_BASE||data.endVersion!==V58_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||['type','hash','derivedHash','fromVersion','toVersion','derivedFromVersion'].some(field=>entry[field]!==V58_ALTERNATE[field]))throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V58_BASE,current);
+ for(let version=V58_BASE+1;version<=V58_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v58Cache.set(key,loaded);
+ return loaded;
+}
+// Same contract as chainReport/chainReportV56 over versions 58..67, with no alternate at all.
+export function chainReportV58(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[]};
+ if(version===null||version<V58_BASE||version>V58_END)return empty;
+ const {at,transient:transientNames}=loadV58Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V58_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V58_END;v++)if(at.get(v).has(name)&&!at.get(V58_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ // the one prepared alternate: this table, this type, the exact fingerprint of the variant of THIS version (the derived one from 0067 on), and only with the recorded owner decision
+ const alternateOf=(name,found,spec)=>name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===(version>=V58_ALTERNATE.derivedFromVersion?V58_ALTERNATE.derivedHash:V58_ALTERNATE.hash);
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&alternateOf(name,found,spec)){
+   // the drift is known; without the owner decision it stays `changed` and the chain is not verified
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+// The Search compatibility gate for 0060 (AIR-808 / ADR 0243). 0060 turns the already deployed S3.2b/c maintenance paths of src/film-search-index-unit.js ON merely by creating both tables, and there is
+// no maintenance flag. Until the Search coordinator delivers either full writer coverage or a really inert compatibility gate, this stays null and every apply that would reach 0060 refuses
+// (`search_compat_unconfirmed`); since 0061..0067 follow 0060 in order, none of them can be reached either. A non-null value is the identifier of the delivered gate, it is part of the operator digest the GO names.
+export const V58_SEARCH_COMPAT_GATE=null;
+// Tables the window itself creates are taken from the pinned reference, never from a hand-written list: every `table` object in v67 that v58 does not have must be empty after its file
+// (event_authority is the one table a file seeds: the marker row r2/0 of 0062).
+const createdTables=root=>{const {at}=loadV58Reference(root);return [...at.get(V58_END)].filter(([name,spec])=>spec[0]==='table'&&!at.get(V58_BASE).has(name)).map(([name])=>name).sort();};
+const tablesCreatedBy=(version,root)=>{const {at}=loadV58Reference(root);return [...at.get(version)].filter(([name,spec])=>spec[0]==='table'&&!at.get(V58_BASE).has(name)).map(([name])=>name);};
+const V58_SEEDED={event_authority:1};
+// Aggregate witnesses of the large legacy tables (reading 20k rows through the HTTP API at every preflight is not sensible): a count plus sums over several columns. They detect a lost,
+// added or altered row, not a swap that keeps every sum; the byte-level evidence is the offline proof of each file and the Time Travel bookmark taken before every file. Small tables use a full-row digest.
+const AGG={
+ film_identity_evidence:"COUNT(*) AS n, COALESCE(SUM(seq),0) AS a, COALESCE(SUM(COALESCE(length(evidence_key),-1)+COALESCE(length(CAST(source_ref AS TEXT)),-1)+COALESCE(length(CAST(object_value AS TEXT)),-1)),0) AS b, COALESCE(SUM(COALESCE(length(CAST(film_id AS TEXT)),-1)+COALESCE(length(CAST(observed_at AS TEXT)),-1)+COALESCE(length(CAST(recorded_at AS TEXT)),-1)+COALESCE(source_order,0)),0) AS c",
+ canonical_write_receipt:"COUNT(*) AS n, COALESCE(SUM(COALESCE(applied_revision,-1)+COALESCE(planned_revision,-1)),0) AS a, COALESCE(SUM(attempts),0) AS b, COALESCE(SUM(length(request_id)+length(content_digest)),0) AS c, COALESCE(SUM(COALESCE(length(CAST(updated_at AS TEXT)),-1)),0) AS d",
+ canonical_revision:"COUNT(*) AS n, COALESCE(SUM(revision),0) AS a, COALESCE(SUM(length(id)+length(kind)),0) AS b, COALESCE(SUM(COALESCE(length(CAST(updated_at AS TEXT)),-1)),0) AS c",
+};
+const DIGEST={
+ enrichment_signal:'kind, subject, source, part, version, acked_version, state, cause_digest, cause_ref, armed_at, attempts, last_error, retry_at',
+ catalog_enrichment_scope:'scope, activated, enabled, cutoff_at, bootstrap_state, bootstrap_cursor, revision, updated_at',
+ catalog_enrichment_tick:'tick_id, started_at, finished_at, state, counts_json, delivered_at, delivery_attempts, pub_mode',
+ film_metadata_provenance_control:'id, mode, revision, updated_at, updated_by',
+ canonical_producer_chain:'programme_run_id, input_generation, run_key, release_pin, owner_epoch, owner_instance, claim_nonce, owner_state, lease_expires_at, handoff_count, takeover_count, rebase_count, relaunch_count, reopen_count, stopped_by, recovery_class, recovery_attempts, streak_started_at, next_attempt_at, progress_relaunches, revision, created_at, updated_at',
+};
+async function windowFactsV58(binding,state,root,{clock}){
+ const tables=new Set(state.tables);
+ const facts={counts:{},agg:{},digest:{}};
+ for(const name of createdTables(root))facts.counts[name]=tables.has(name)?(await factOf(binding,'SELECT COUNT(*) AS n FROM '+name,'n')).n:null;
+ for(const [name,columns] of Object.entries(AGG))if(tables.has(name))facts.agg[name]=await factOf(binding,'SELECT '+columns+' FROM '+name,...(columns.match(/ AS ([a-z]+)/g)||[]).map(entry=>entry.slice(4)));
+ for(const [name,columns] of Object.entries(DIGEST))if(tables.has(name))facts.digest[name]=await digestOf(binding,'SELECT '+columns+' FROM '+name);
+ // 0067 expects exactly this transformation of the chain rows: the intrinsic backfill raises `revision` by one on every row that has attempts. Nothing else on a row may move.
+ if(tables.has('canonical_producer_chain')){
+  const rows=await rowsOf(binding,'SELECT '+DIGEST.canonical_producer_chain+' FROM canonical_producer_chain');
+  facts.producerExpectedAfter67=sha256(stable(sortedRows(rows.map(row=>Number(row.recovery_attempts)>0?{...row,revision:Number(row.revision)+1}:row))));
+  facts.producerRows=rows.length;
+  facts.producerWithAttempts=rows.filter(row=>Number(row.recovery_attempts)>0).length;
+  facts.producerNonTerminal=(await factOf(binding,"SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE owner_state IN ('pending','active','released')",'n')).n;
+ }
+ if(tables.has('film_identity_evidence'))facts.evidenceSequence=(await rowsOf(binding,"SELECT seq FROM sqlite_sequence WHERE name = 'film_identity_evidence'")).map(row=>num(row.seq));
+ // 0063 columns: every measurement column must be NULL after it (inert, gate off); read only once the column exists.
+ facts.measure={};
+ if(await columnCount(binding,'canonical_write_receipt','measure_state'))facts.measure.receiptsMeasured=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE measure_state IS NOT NULL OR measure_run_key IS NOT NULL OR measure_gen IS NOT NULL','n')).n;
+ if(await columnCount(binding,'canonical_revision','last_request_id'))facts.measure.witnesses=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_revision WHERE last_request_id IS NOT NULL OR last_request_revision IS NOT NULL','n')).n;
+ if(await columnCount(binding,'film_metadata_provenance_control','measure_gate'))facts.measure.gate=(await rowsOf(binding,'SELECT measure_gate AS gate, measure_gate_revision AS revision FROM film_metadata_provenance_control')).map(row=>[row.gate,num(row.revision)]);
+ // 0067 columns: after it every row must carry identity_restarts = recovery_attempts and an empty baseline (stage 2 only seeds the ledger).
+ facts.ledger={};
+ if(await columnCount(binding,'canonical_producer_chain','identity_restarts')){
+  facts.ledger.mismatch=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE identity_restarts <> recovery_attempts','n')).n;
+  facts.ledger.baselineSet=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE progress_generation IS NOT NULL OR progress_pass IS NOT NULL OR progress_mark IS NOT NULL','n')).n;
+ }
+ // Catalog Enrichment and the shared projector: a held lease, a tick that is still running, or a Person scope row.
+ const iso=new Date(clock()).toISOString();
+ if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso))throw new OperatorStop('unknown_state',3,{reason:'clock'});
+ facts.enrichmentLease=tables.has('projection_run')?(await factOf(binding,"SELECT COUNT(*) AS n FROM projection_run WHERE lease_id IS NOT NULL AND lease_until > '"+iso+"'",'n')).n:null;
+ facts.ticksRunning=tables.has('catalog_enrichment_tick')?(await factOf(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE state NOT IN ('finished','stopped')",'n')).n:null;
+ facts.personScope=tables.has('catalog_enrichment_scope')?(await factOf(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE scope = 'person'",'n')).n:null;
+ // 0061: the commit witness is empty outside a transaction; a row means a writer is inside a fenced batch right now
+ facts.identityWitness=tables.has('identity_evidence_commit_witness')?(await factOf(binding,'SELECT COUNT(*) AS n FROM identity_evidence_commit_witness','n')).n:null;
+ facts.eventAuthority=tables.has('event_authority')?(await rowsOf(binding,'SELECT mode, generation FROM event_authority')).map(row=>[row.mode,num(row.generation)]):null;
+ return facts;
+}
+async function readV58(binding,opts){
+ const state=await readState(binding,opts);
+ state.windowFacts=await windowFactsV58(binding,state,opts.root||ROOT,opts);
+ state.chain=chainReportV58(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
+ return state;
+}
+// What every version of the window must show: a table a file created holds no row (event_authority exactly its r2/0 marker after 0062), no measurement column is set, the Person scope is absent.
+export function inertProblemsV58(facts,version,root=ROOT){
+ const problems=[];
+ if(!facts)return ['facts_unreadable'];
+ if(!Number.isInteger(version)||version<V58_BASE||version>V58_END)return ['version_outside_window'];
+ for(const name of createdTables(root)){
+  const count=facts.counts[name];
+  const exists=tablesCreatedBy(version,root).includes(name);
+  if(exists&&count!==(V58_SEEDED[name]??0))problems.push(name+':rows='+count);
+  if(!exists&&count!==null&&count!==undefined)problems.push(name+':present_early');
+ }
+ if(version>=62&&stable(facts.eventAuthority)!==stable([['r2',0]]))problems.push('event_authority:not_r2_generation_0');
+ if(version>=63){
+  if(facts.measure?.receiptsMeasured!==0)problems.push('receipt_measurement:set_or_unreadable');
+  if(facts.measure?.witnesses!==0)problems.push('revision_witness:set_or_unreadable');
+  // the gate column defaults to `off` with revision 1 (0063): any other value means the gate was flipped, which no file of this window may do
+  if(stable(facts.measure?.gate)!==stable([['off',1]]))problems.push('measure_gate:not_off_revision_1');
+ }
+ if(version>=65&&facts.personScope!==0)problems.push('person_scope:present');
+ if(version>=67){
+  if(facts.ledger?.mismatch!==0)problems.push('identity_ledger:not_equal_to_attempts');
+  if(facts.ledger?.baselineSet!==0)problems.push('progress_baseline:set');
+ }
+ return problems;
+}
+export function decideV58(state,{through,start=null,nowMs=Date.now(),apply=false,root=ROOT,searchCompat=V58_SEARCH_COMPAT_GATE}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V58_BASE||version>V58_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified'};
+ if(!V58_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ const item=V58_MANIFEST.find(entry=>entry.version===version+1);
+ const facts=state.windowFacts;
+ // refused BEFORE any write when the target passes 0060: a checkpoint is never left half-way at v59 by a gate that is already known to be missing
+ if(item.version<=60&&through>=60&&!searchCompat)return {decision:'search_compat_unconfirmed',next:item.version};
+ const inert=inertProblemsV58(facts,version,root);
+ if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(','),next:item.version};
+ const busy=busyReason(state,item,{nowMs});
+ if(busy)return {decision:busy,next:item.version};
+ if(!Number.isFinite(facts?.enrichmentLease)||!Number.isFinite(facts?.ticksRunning))return {decision:'state_unreadable',next:item.version};
+ if(facts.enrichmentLease>0)return {decision:'enrichment_lease_held',next:item.version};
+ // 0061 rebuilds the evidence ledger and recreates the two 0056 fence triggers byte for byte. The writers are NOT required to be off (production has all three on, generation 2; the operator
+ // never changes a control): what must hold is that no fenced batch is in flight, i.e. the commit witness is empty. 0065 and 0066 touch the Catalog Enrichment tables: no tick may still be running.
+ if(item.version===61){
+  if(state.tables.includes('identity_evidence_commit_witness')&&!Number.isFinite(facts.identityWitness))return {decision:'state_unreadable',detail:'identity_witness',next:item.version};
+  if(facts.identityWitness>0)return {decision:'identity_witness_outstanding',next:item.version};
+ }
+ if((item.version===65||item.version===66)&&facts.ticksRunning>0)return {decision:'enrichment_tick_running',next:item.version};
+ // 0067 alters the chain table and backfills rows: the strict drained interval, no chain that can still be claimed, released or renewed.
+ if(item.version===67){
+  if(!Number.isFinite(facts.producerNonTerminal))return {decision:'state_unreadable',detail:'producer_chains',next:item.version};
+  if(facts.producerNonTerminal>0)return {decision:'producer_not_drained',next:item.version};
+ }
+ if(!facts.agg.film_identity_evidence||!facts.agg.canonical_write_receipt||!facts.agg.canonical_revision||!facts.digest.enrichment_signal||!facts.digest.catalog_enrichment_tick||!facts.digest.canonical_producer_chain)return {decision:'state_unreadable',detail:'before_image',next:item.version};
+ return {decision:'apply',next:item.version};
+}
+// What one file must leave untouched or change exactly as specified. Everything else is `intervening_write`/`readback_mismatch`.
+export function preservedProblemsV58(before,after,item,root=ROOT,{expectApplied=true}={}){
+ const problems=[];
+ const created=new Set(tablesCreatedBy(item.to,root));
+ const pick=map=>Object.fromEntries(Object.entries(map).filter(([name])=>!created.has(name)&&name!=='film_metadata_provenance_control'));
+ if(stable(pick(before.markers))!==stable(pick(after.markers)))problems.push('markers');
+ if(stable(pick(before.control))!==stable(pick(after.control)))problems.push('control');
+ if(stable(before.preserved)!==stable(after.preserved))problems.push('preserved_tables');
+ for(const key of Object.keys(AGG))if(stable(before.windowFacts.agg[key])!==stable(after.windowFacts.agg[key]))problems.push('agg:'+key);
+ for(const key of ['enrichment_signal','catalog_enrichment_scope','catalog_enrichment_tick','film_metadata_provenance_control'])if(before.windowFacts.digest[key]!==after.windowFacts.digest[key])problems.push('digest:'+key);
+ if(stable(before.windowFacts.evidenceSequence)!==stable(after.windowFacts.evidenceSequence))problems.push('evidence_sequence');
+ // the chain: unchanged by every file but 0067, which must produce exactly the expected backfill
+ const chainBefore=before.windowFacts.digest.canonical_producer_chain,chainAfter=after.windowFacts.digest.canonical_producer_chain;
+ // a REJECTED batch rolled back whole: the unchanged predecessor image is the expectation, never the backfill result
+ if(item.version===67&&expectApplied){if(chainAfter!==before.windowFacts.producerExpectedAfter67)problems.push('digest:canonical_producer_chain_backfill');}
+ else if(chainBefore!==chainAfter)problems.push('digest:canonical_producer_chain');
+ return problems;
+}
+const imageOfV58=state=>({markersDigest:sha256(stable(state.markers||null)),controlDigest:sha256(stable(state.control||null)),preserved:state.preserved,agg:state.windowFacts?.agg,digest:state.windowFacts?.digest,producerExpectedAfter67:state.windowFacts?.producerExpectedAfter67,evidenceSequence:state.windowFacts?.evidenceSequence});
+const v58View=state=>state?{...(({dormantBaseline,retired54,...rest})=>rest)(view(state)),window:'v58',baselineNote:'the 38-54 dormant baseline and the 0054 retirement facts do not apply to this window; inert is the v58 verdict',facts:state.windowFacts,inert:{ok:inertProblemsV58(state.windowFacts,state.schemaVersion).length===0,problems:inertProblemsV58(state.windowFacts,state.schemaVersion)},beforeImage:imageOfV58(state)}:null;
+const V58_EXTERNAL='Each batch re-reads the D1 quiet facts immediately before it is sent. The two-minute Discovery reconcile, the Letterboxd slots, a Catalog Enrichment drain, the predictions runner and the EPG and Discovery Workflows are not paused by this operator; a lease or row they take before the boundary read stops the file. Work that starts after that read is outside what D1 can show: it is not proven by this operator or by the GO, and the L3 plan must supply a per-file live preflight with an expiry and a safe stop (runbook section External quiet facts). 0067 additionally requires the stage-2 Producer code to be the serving version.';
+// Named Controller holdpoints that this operator cannot observe and therefore never asserts. They are printed by `status` and by every apply result: the operation is NOT accepted by D1 alone.
+export const V58_HOLDPOINTS=[
+ {checkpoint:'E',name:'serving_worker_probe',requirement:'the serving Worker reports the stage-2 Producer probe `ledgerSchema: new` after the readback of 0067, and the drained interval held from before the first read until the end of that readback',observedBy:'Controller, outside this operator'},
+ {checkpoint:'all',name:'external_quiet_proof',requirement:'the per-file external quiet proof of the L3 plan was valid through the readback',observedBy:'Controller; the operator enforces only the expiry it was given'},
+ {checkpoint:'A',name:'search_compat_gate',requirement:'compatible code that keeps the Film search index empty through v67 is deployed and old versions are excluded (AIR-808)',observedBy:'Search coordinator and Controller; the operator refuses while the constant is unset'},
+];
+// `gates` is a programmatic dependency of the tests only: the command line never sets it, so a GO cannot bypass the constant above.
+async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
+ ctx.window='v58';
+ const searchCompat=gates.searchCompat??V58_SEARCH_COMPAT_GATE;
+ const alternateDecision='alternateDecision' in gates?gates.alternateDecision:V58_ALTERNATE_DECISION;
+ const opts={clock,root,alternateDecision};
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV58(binding,opts);
+ const digest=v58ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V58_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ const planOf=through=>V58_MANIFEST.filter(item=>item.from>=current.schemaVersion&&item.to<=through).map(item=>item.version);
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V58_END).sort();
+  return {operation:'status',window:'v58',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v58ReferenceSha256(root),filesPinned:pins,searchCompatGate:searchCompat,alternateDecision,controllerHoldpoints:V58_HOLDPOINTS,
+   files:V58_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,checkpoint:checkpointOf(item.version),scope:item.scope})),
+   checkpoints:V58_CHECKPOINTS,treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v58View(current),
+   plan:Object.fromEntries(V58_TARGETS.map(target=>[target,{remaining:current.schemaVersion===null?null:planOf(target),...decideV58(current,{through:target,nowMs:decidedMs,root,searchCompat})}])),
+   unobservable:['Workflow instances, including one that has not taken a D1 lease yet','Scheduled Tasks','EPG orchestration documents','an in-flight Watchlist promotion','deployed Worker version and which compatible code it carries','D1 account/UUID are checked by the transport'],
+   externalValidity:V58_EXTERNAL};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ let observedMs=startedMs;
+ for(;;){
+  const verdict=decideV58(current,{through,start:done.length?current.schemaVersion:start,nowMs:clock(),apply:true,root,searchCompat});
+  if(verdict.decision==='already_at_target'&&done.length)return {operation:'apply',window:'v58',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v58View(current),controllerHoldpoints:V58_HOLDPOINTS};
+  if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[...done],...(verdict.detail?{detail:verdict.detail}:{}),state:v58View(current)});
+  const item=V58_MANIFEST.find(entry=>entry.version===verdict.next);
+  const statements=v58StepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+  const boundaryMs=clock();
+  if(nearHourlyTick(boundaryMs))throw new OperatorStop('hourly_tick_window',3,{applied:[...done],at:new Date(boundaryMs).toISOString()});
+  if(boundaryMs-observedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[...done],elapsedMs:boundaryMs-observedMs});
+  if(!Number.isFinite(params.quietUntilMs)||boundaryMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[...done],file:path.basename(item.file)});
+  const freshStartMs=clock();
+  // A recovery bookmark before every final reread: each file has its own point, taken after the quiet proof was read and before the send.
+  if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),['before'+item.version]:mark};}
+  const fresh=await readV58(binding,opts);
+  const sendMs=clock();
+  if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[...done],state:v58View(fresh),beforeImage:imageOfV58(current)});
+  const again=decideV58(fresh,{through,start:item.from,nowMs:sendMs,apply:true,root,searchCompat});
+  if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[...done],...(again.detail?{detail:again.detail}:{}),state:v58View(fresh),beforeImage:imageOfV58(current)});
+  if(again.next!==item.version)throw new OperatorStop('intervening_write',3,{applied:[...done],reason_detail:'next_file_changed',state:v58View(fresh),beforeImage:imageOfV58(current)});
+  if(nearHourlyTick(sendMs))throw new OperatorStop('hourly_tick_window',3,{applied:[...done],at:new Date(sendMs).toISOString()});
+  if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[...done],elapsedMs:sendMs-freshStartMs});
+  if(sendMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[...done],file:path.basename(item.file)});
+  // no write between the earlier read and this one: a changed legacy image is an intervening writer, not a state to build on
+  if(stable(imageOfV58(current))!==stable(imageOfV58(fresh)))throw new OperatorStop('intervening_write',3,{applied:[...done],state:v58View(fresh),beforeImage:imageOfV58(current)});
+  current=fresh;
+  ctx.beforeImage=imageOfV58(current);
+  ctx.submitted={version:item.version,file:path.basename(item.file)};
+  ctx.track('unknown');
+  try{await binding.batch(statements);}
+  catch(error){
+   if(error instanceof OperatorStop){ctx.track('none');throw error;}
+   let after=null;try{after=await readV58(binding,opts);}catch{after=null;}
+   // Only a PROVEN statement rejection whose read-back equals the before-state may end as "not applied"; the file's own guard and one atomic batch make that the only clean outcome.
+   const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV58(current,after,item,root,{expectApplied:false}).length===0&&inertProblemsV58(after.windowFacts,after.schemaVersion,root).length===0;
+   ctx.track(clean?'none':'unknown');
+   throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{file:item.file,fileOutcome:clean?'not_applied':'unknown',applied:[...done],state:v58View(after),beforeImage:ctx.beforeImage||null});
+  }
+  let after;
+  try{after=await readV58(binding,opts);}
+  catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_unreadable',applied:[...done]});}
+  const problems=[];
+  if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
+  if(!after.chain.verified)problems.push('chain');
+  problems.push(...preservedProblemsV58(current,after,item,root));
+  problems.push(...inertProblemsV58(after.windowFacts,after.schemaVersion,root).map(name=>'inert:'+name));
+  if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[...done],state:v58View(after)});}
+  ctx.track('committed');
+  const acceptedMs=clock();
+  done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(acceptedMs).toISOString()});
+  ctx.submitted=null;
+  // ACCEPTANCE. The file is committed and read back; whether the operation may be accepted as a whole is judged on the clock AFTER the readback. The external quiet proof is a promise
+  // about an interval that ends only here: a readback that matches D1 after the proof expired is a committed file, not an accepted operation (no retry, no restore, no rollback).
+  // Checkpoint E (0067) is the strict drained interval: the hourly tick guard and the drain facts must also hold at readback.
+  if(acceptedMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired_at_readback',3,{file:item.file,fileOutcome:'committed',applied:[...done],state:v58View(after)});
+  if(item.version===67){
+   if(nearHourlyTick(acceptedMs))throw new OperatorStop('hourly_tick_at_readback',3,{file:item.file,fileOutcome:'committed',applied:[...done],state:v58View(after)});
+   if(after.windowFacts.producerNonTerminal!==0)throw new OperatorStop('drain_violated_at_readback',3,{file:item.file,fileOutcome:'committed',applied:[...done],state:v58View(after)});
+  }
+  if(item.to>=through)return {operation:'apply',window:'v58',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v58View(after),controllerHoldpoints:V58_HOLDPOINTS};
+  observedMs=clock();
+  current=await readV58(binding,opts);
  }
 }
 
