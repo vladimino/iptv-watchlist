@@ -102,7 +102,7 @@ export function availabilityWindowSnapshotSql(){
  +'SELECT json_extract(c.value,\'$[0]\') AS root FROM json_each(?) c JOIN published_epg_show s ON s.programme_run_id=? AND s.canonical_film_id IS NULL AND s.source_tmdb IS NOT NULL AND s.source_tmdb=json_extract(c.value,\'$[1]\')'
  +') GROUP BY root)) AS unbound,'
  +'(SELECT COUNT(*) FROM (SELECT 1 FROM published_epg_show WHERE programme_run_id=? AND source_lid IS NULL AND source_tmdb IS NULL LIMIT 1)) AS referenceLess,'
- +'(SELECT IFNULL(json_group_array(json_array(from_id,to_film_id)),\'[]\') FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))) AS redirects';
+ +'(SELECT IFNULL(json_group_array(json_array(from_id,to_film_id)),\'[]\') FROM film_redirect WHERE from_id IN (SELECT canonical_film_id FROM sel) OR from_id IN (SELECT value FROM json_each(?))) AS redirects';
 }
 
 const parseJsonColumn=(value,fallback)=>{if(value==null)return fallback;try{const parsed=typeof value==='string'?JSON.parse(value):value;return parsed??fallback;}catch{return fallback;}};
@@ -376,7 +376,7 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,budgetLimit,perFi
  for(const storedId of storedIds){
   const verdict=verdicts.get(storedId);
   const storedRows=rows.filter(row=>row.canonicalFilmId===storedId);
-  if(!verdict||verdict.verdict==='unavailable'){incompleteFilms.push({filmId:storedId,reasons:[verdict?.reason||'canonical_read_unavailable']});continue;}
+  if(!verdict||verdict.verdict==='unavailable'){incompleteFilms.push({filmId:storedId,reasons:[plannedIds.includes(storedId)?verdict?.reason||'canonical_read_unavailable':'identity_moved']});continue;}
   if(verdict.verdict!=='found'&&verdict.verdict!=='redirected'){
    incompleteFilms.push({filmId:storedId,reasons:[storedRows.length?'stale_binding':verdict.reason||'identity_'+verdict.verdict]});
    refusedStored.push(storedId);
@@ -404,6 +404,26 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,budgetLimit,perFi
    const group=bySurvivor.get(current)||bySurvivor.get(verdicts.get(current)?.filmId);
    if(group){group.reasons.add('stale_binding');break;}
   }
+ }
+ // A stored Film that appeared after the driver planned the selection (a late bind inside the same generation) was never
+ // captured: its rows are withheld above, and every survivor it may belong to fails closed too — via the snapshot's own
+ // redirect edges when they reach a returned survivor, conservatively all returned groups when the association is unknown.
+ const plannedSet=new Set(plannedIds);
+ const unplannedStored=storedIds.filter(id=>!plannedSet.has(id));
+ if(unplannedStored.length){
+  let unknownAssociation=false;
+  for(const storedId of unplannedStored){
+   let current=storedId,group=bySurvivor.get(current)||bySurvivor.get(verdicts.get(current)?.filmId);
+   for(let hop=0;!group&&hop<=IDENTITY_MAX_REDIRECT_HOPS;hop++){
+    const next=edges.get(current);
+    if(!next)break;
+    current=next;
+    group=bySurvivor.get(current)||bySurvivor.get(verdicts.get(current)?.filmId);
+   }
+   if(group)group.reasons.add('identity_moved');
+   else unknownAssociation=true;
+  }
+  if(unknownAssociation)for(const group of bySurvivor.values())group.reasons.add('identity_moved');
  }
  const films=[...bySurvivor.values()].map(group=>{
   const reasons=new Set(group.reasons);

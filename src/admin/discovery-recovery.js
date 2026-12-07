@@ -760,7 +760,7 @@ async function diExecuteD1(request,env,url){
    let availabilityCorrection=null;
    if(result.outcome==='written'&&parsed.effect==='assign'&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'){
     try{
-     availabilityCorrection=availabilityOldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId:availabilityOldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}],pin:availabilityPin}):{moved:0,survivor:null,reason:availabilityPin?availabilityOldReason||'no_previous_film':'no_published_pin'};
+     availabilityCorrection=availabilityOldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId:availabilityOldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}],pin:availabilityPin,lease}):{moved:0,survivor:null,reason:availabilityPin?availabilityOldReason||'no_previous_film':'no_published_pin'};
     }catch{availabilityCorrection={moved:0,survivor:null,reason:'correction_unavailable'};}
    }
    return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,observed.identity,command),availabilityCorrection});

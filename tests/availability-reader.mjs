@@ -287,21 +287,24 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
 // ---- 6. The named correction statement (decision 6, review P1.4 pin/authorized sets) ----
 {
  const PIN={programmeRunId:'run-1',generation:5};
+ const LEASE={id:'lease-test-1'};
+ const leaseSeed=file=>sqlite(file,"UPDATE discovery_lease SET lease_id='lease-test-1',expires_at="+(Date.now()+3600000)+" WHERE id=1");
  const file=world();
+ leaseSeed(file);
  film(file,'film:a',{tmdb:'101',lid:'AAA1'});
  film(file,'film:b',{tmdb:'202',lid:'BBB2'});
  show(file,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});                 // all refs of B: moves
  show(file,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',lid:'AAA1',tmdb:'202',channelId:'c2'}); // lid contradicts B: stays
  show(file,{filmId:'AAA1',start:NOW-3*H,end:NOW-2*H,canon:'film:a',channelId:'c3'});            // reference-less: stays
  show(file,{filmId:'AAA1',start:NOW-4*H,end:NOW-3*H,canon:'film:a',tmdb:'202',channelId:'c4',run:'run-old'}); // earlier generation: stays
- const corr=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ const corr=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.deepEqual([corr.moved,corr.survivor],[1,'film:b'],'only the current-run row whose every reference is B\'s moves');
  const after=canonOf(file);
  assert.deepEqual(after.map(r=>r.canonical_film_id),['film:a','film:b','film:a'],'coordinates and the other rows are preserved');
  assert.equal(canonOf(file,'run-old')[0].canonical_film_id,'film:a','earlier generations are not rewritten');
- const again=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ const again=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.equal(again.moved,0,'a repeated correction is idempotent');
- const already=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:b',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ const already=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:b',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.deepEqual([already.moved,already.reason],[0,'already_current']);
  // the corrected read now shows the moved row under B and stale-excludes it under A
  const out=await read(file,['film:a','film:b']);
@@ -311,40 +314,62 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  const off=world();film(off,'film:a',{tmdb:'101'});film(off,'film:b',{tmdb:'202'});
  show(off,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
  const before=canonOf(off);
- assert.deepEqual(await Binding.correctAvailabilityBinding(envOf(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN}),{moved:0,survivor:null,reason:'inert_setting_off'});
+ assert.deepEqual(await Binding.correctAvailabilityBinding(envOf(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE}),{moved:0,survivor:null,reason:'inert_setting_off'});
  assert.deepEqual(canonOf(off),before);
  const legacy=legacyWorld();film(legacy,'film:a',{tmdb:'101'});film(legacy,'film:b',{tmdb:'202'});
- assert.equal((await Binding.correctAvailabilityBinding(envOn(legacy),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN})).reason,'inert_schema_absent');
- assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'tmdb_1',tuples:[{lid:null,tmdb:'202'}],pin:PIN})).reason,'invalid_old_film');
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(legacy),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE})).reason,'inert_schema_absent');
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'tmdb_1',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE})).reason,'invalid_old_film');
  assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}]})).reason,'invalid_pin','no pin, no correction');
  // pin: a generation moved since the decision was addressed to leaves every row untouched, in the new run too
- const pinned=world();film(pinned,'film:a',{tmdb:'101'});film(pinned,'film:b',{tmdb:'202'});
+ const pinned=world();leaseSeed(pinned);film(pinned,'film:a',{tmdb:'101'});film(pinned,'film:b',{tmdb:'202'});
  show(pinned,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
  show(pinned,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',tmdb:'202',channelId:'c2',run:'run-2'});
  sqlite(pinned,"UPDATE published_epg_authority SET programme_run_id='run-2',generation=6");
- const movedPin=await Binding.correctAvailabilityBinding(envOn(pinned),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ const movedPin=await Binding.correctAvailabilityBinding(envOn(pinned),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.equal(movedPin.moved,0,'a moved generation transfers nothing, least of all in the new run');
  assert.deepEqual(canonOf(pinned).map(r=>r.canonical_film_id),['film:a']);
  assert.equal(canonOf(pinned,'run-2')[0].canonical_film_id,'film:a');
  // retired alias: B owns 202 and a retired 303; only the 202 row moves, the retired-alias row stays stale under A
- const retired=world();
+ const retired=world();leaseSeed(retired);
  film(retired,'film:a',{tmdb:'101'});
  film(retired,'film:b',{tmdb:'202',lid:'BBB2'});
  sqlite(retired,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:b','tmdb','303',1,0);INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('req-303','film:b','retire','BBB2','303','1303','{}','{"by":"owner","at":"${AT}","source":"test"}','owner_request','{}','${AT}')`);
  show(retired,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
  show(retired,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',tmdb:'303',channelId:'c2'});
- const corrRetired=await Binding.correctAvailabilityBinding(envOn(retired),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ const corrRetired=await Binding.correctAvailabilityBinding(envOn(retired),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.equal(corrRetired.moved,1,'only the row whose reference is authorized for B moves');
  assert.deepEqual(canonOf(retired).map(r=>r.canonical_film_id),['film:b','film:a'],'the retired-alias row is not transferred by its raw claim row');
  // guard: identity moves between the resolve and the correction write -> no row moves
- const raced=world();film(raced,'film:a',{tmdb:'101',lid:'AAA1'});film(raced,'film:b',{tmdb:'202'});
+ const raced=world();leaseSeed(raced);film(raced,'film:a',{tmdb:'101',lid:'AAA1'});film(raced,'film:b',{tmdb:'202'});
  show(raced,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
  const resolved=(await Binding.resolveAttachments(envOn(raced),[{lid:null,tmdb:'202'}])).attached[0];
- const statement=Binding.correctionStatement('film:a',resolved,{pin:PIN});
+ const statement=Binding.correctionStatement('film:a',resolved,{pin:PIN,lease:LEASE});
  assert.ok(statement,'the correction statement builds');
  sqlite(raced,"UPDATE film_external_id SET film_id='film:a',value='999' WHERE value='202'");
  assert.equal((await many(envOf(raced).DB,statement[0],statement[1])).length,0,'the captured-read-set guard refuses a moved identity');
  assert.equal(canonOf(raced)[0].canonical_film_id,'film:a');
+ // lease: missing, lost (another holder) and expired leases move nothing at commit
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN})).reason,'invalid_lease','no lease, no correction');
+ const lostLease=world();leaseSeed(lostLease);film(lostLease,'film:a',{tmdb:'101'});film(lostLease,'film:b',{tmdb:'202'});
+ show(lostLease,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(lostLease),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:{id:'lease-other'}})).moved,0,'a lease this invocation no longer holds moves nothing');
+ assert.equal(canonOf(lostLease)[0].canonical_film_id,'film:a');
+ const expiredLease=world();film(expiredLease,'film:a',{tmdb:'101'});film(expiredLease,'film:b',{tmdb:'202'});
+ const expiry=Date.now()+3600000;
+ sqlite(expiredLease,"UPDATE discovery_lease SET lease_id='lease-test-1',expires_at="+expiry+" WHERE id=1");
+ show(expiredLease,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(expiredLease),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE,nowMs:expiry+1000})).moved,0,'an expired lease moves nothing at commit');
+ assert.equal(canonOf(expiredLease)[0].canonical_film_id,'film:a');
+ // exact authorized sets: the resolver caps authorized aliases to 8 per scheme; the ninth LID alias never transfers
+ const capped=world();leaseSeed(capped);
+ film(capped,'film:a',{tmdb:'101'});
+ film(capped,'film:b',{tmdb:'202'});
+ for(let i=1;i<=9;i++)sqlite(capped,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:b','letterboxd','L0"+i+"',1,0);");
+ show(capped,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',lid:'L01',tmdb:'202'});
+ show(capped,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',lid:'L09',tmdb:'202',channelId:'c2'});
+ const corrCapped=await Binding.correctAvailabilityBinding(envOn(capped),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
+ assert.equal(corrCapped.moved,1,'only the row whose LID is inside the capture\'s authorized set moves');
+ assert.deepEqual(canonOf(capped).map(r=>r.canonical_film_id),['film:b','film:a'],'the ninth-alias row stays, although its raw claim row is trusted');
 }
 
 // ---- 7. Unavailable is typed, never an empty list: marker, no run, held identity, old schema, budget ----
@@ -441,6 +466,37 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  assert.equal(ra.coverage,'incomplete');
  assert.ok(ra.reasons.includes('identity_moved'),'window capture movement fails closed in the guarded snapshot');
  assert.equal(ra.shows.length,0);
+ // late binding between driver and guarded snapshot: a new row stored directly on the resolved survivor B
+ // (driver planned only its ancestor A) must not leave B's group known_only
+ const late=world();
+ film(late,'film:b',{tmdb:'202',lid:'BBB2'});
+ film(late,'film:anc',{});
+ redirect(late,'film:anc','film:b');
+ show(late,{filmId:'BBB2',start:NOW-2*H,end:NOW-H,canon:'film:anc',lid:'BBB2',tmdb:'202'});
+ let lateInjected=false;
+ const lateEnv={DB:d1Standin(late,{onQuery:async text=>{
+  if(!lateInjected&&text.includes('guardFailed')){lateInjected=true;show(late,{filmId:'BBB2',start:NOW-H,end:NOW,canon:'film:b',lid:'BBB2',tmdb:'202',channelId:'c9'});}
+ }})};
+ const lateOut=await Reader.readAvailabilityWindow(lateEnv,{nowMs:NOW,asOfMs:NOW});
+ assert.equal(lateInjected,true);
+ const lb=lateOut.films.find(f=>f.filmId==='film:b');
+ assert.equal(lb.coverage,'incomplete','an unplanned late binding on the survivor fails closed, never known_only');
+ assert.ok(lb.reasons.includes('identity_moved'));
+ assert.equal(lb.shows.length,1,'only the planned ancestor row is shown; the late row is withheld');
+ assert.ok(lateOut.incompleteFilms.some(item=>item.filmId==='film:b'&&item.reasons.includes('identity_moved')),'the unplanned stored Film is listed typed incomplete');
+ // unknown association: an unplanned stored Film with no edge to any returned survivor marks every group incomplete
+ const orphan=world();
+ film(orphan,'film:a',{tmdb:'101',lid:'AAA1'});
+ film(orphan,'film:other',{tmdb:'505'});
+ show(orphan,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',lid:'AAA1',tmdb:'101'});
+ let orphanInjected=false;
+ const orphanEnv={DB:d1Standin(orphan,{onQuery:async text=>{
+  if(!orphanInjected&&text.includes('guardFailed')){orphanInjected=true;show(orphan,{filmId:'tmdb_505',start:NOW-H,end:NOW,canon:'film:other',tmdb:'505',channelId:'c9'});}
+ }})};
+ const orphanOut=await Reader.readAvailabilityWindow(orphanEnv,{nowMs:NOW,asOfMs:NOW});
+ const oa=orphanOut.films.find(f=>f.filmId==='film:a');
+ assert.equal(oa.coverage,'incomplete','with the association unknown every returned group fails closed');
+ assert.ok(oa.reasons.includes('identity_moved'));
 }
 
 // ---- 9. Indexed probes (actual plans) and dormant surface ----
