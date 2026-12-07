@@ -1221,8 +1221,26 @@ export function decideV67(state,{through,start=null,apply=false}={}){
  if(facts.intents>0)return {decision:'prediction_intent_in_flight',next:item.version};
  return {decision:'apply',next:item.version};
 }
+// AIR-863 review: the window is Predictions-only, so it does NOT use the historical `readState` (all 16 authority markers, controls, metadata sets, catalog counts and global quiet facts). It reads the schema
+// contract and the full schema definition (verified against the pinned reference, unchanged) and ONLY the two affected markers; an unrelated authority or control change can neither stop it nor make a committed 0068 uncertain.
+const V67_MARKERS=['prediction_domain_authority','prediction_aux_authority'];
+async function readStateV67(binding){
+ try{
+  const contract=(await rowsOf(binding,'SELECT id, version, typeof(version) AS kind FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version),kind:row.kind}));
+  const master=await rowsOf(binding,"SELECT type, name, tbl_name AS tbl, sql FROM sqlite_master WHERE type IN ('table','index','trigger','view')");
+  if(!master.length)throw new OperatorStop('unknown_state',3,{reason:'empty_schema'});
+  const tables=new Set(master.filter(row=>row.type==='table').map(row=>row.name));
+  const schemaVersion=contract.length===1&&contract[0].id===1&&contract[0].kind==='integer'?contract[0].version:null;
+  const markers={};
+  for(const name of V67_MARKERS)if(tables.has(name))markers[name]=sortedRows(await rowsOf(binding,'SELECT * FROM '+name));
+  return {contract,schemaVersion,master,tables:[...tables].sort(),markers,control:{},preserved:{},quiet:null,retired:null,chain:null};
+ }catch(error){
+  if(error instanceof OperatorStop)throw error;
+  throw new OperatorStop('unknown_state',3);
+ }
+}
 async function readV67(binding,opts){
- const state=await readState(binding,opts);
+ const state=await readStateV67(binding);
  state.windowFacts=await windowFactsV67(binding,state,opts);
  state.chain=chainReportV67(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
  return state;

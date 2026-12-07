@@ -1,6 +1,6 @@
 # Predictions migration control: migration 0068 apply plan (S1_APPLY, `--window v67`)
 
-**Status:** offline preparation for [AIR-863](https://trello.com/c/xGwo1ZKa) (S1_APPLY of [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16, node P18). **Not applied. Not authorized.** Nothing here applies, enables, fences, schedules or changes a flag; the apply needs its own exact owner L3 GO that names the two digests and the quiet-proof expiry below, recorded before the numbered `0068` file merges (the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068)). The schema contract is [prediction-migration-control-contract.md](../reference/data/prediction-migration-control-contract.md); the later closure is [prediction-cutover-closure.md](prediction-cutover-closure.md).
+**Status:** offline preparation for [AIR-863](https://trello.com/c/bSQOfx7l) (S1_APPLY of [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16, node P18). **Not applied. Not authorized.** Nothing here applies, enables, fences, schedules or changes a flag; the apply needs its own exact owner L3 GO that names the two digests and the quiet-proof expiry below, recorded before the numbered `0068` file merges (the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068)). The schema contract is [prediction-migration-control-contract.md](../reference/data/prediction-migration-control-contract.md); the later closure is [prediction-cutover-closure.md](prediction-cutover-closure.md).
 
 ## What it is
 
@@ -27,7 +27,7 @@ node scripts/d1-migration-window-production.mjs --target iptv --window v67 --app
 
 ## Scope: the affected writers, not the platform
 
-The affected writers are the Predictions domain, aux and recovery writers: the window rebuilds the two single-row markers (`prediction_domain_authority`, `prediction_aux_authority`) under their own names and adds the control and journal tables. It therefore requires only Predictions facts. It does **not** require Producer, Discovery, projector, import or enrichment quiet, has no hourly-tick guard and adds no global quiet ritual.
+The window reads the schema contract and the full schema definition (unchanged, verified against the pinned reference) and **only** `prediction_domain_authority` and `prediction_aux_authority` plus the Predictions facts below. It does not call the historical whole-platform state read, so another domain's marker, control row or generation changing between the observations or after the batch is neither an `intervening_write` nor a `write_uncertain` (regression in `tests/d1-migration-window-v67.mjs`). The affected writers are the Predictions domain, aux and recovery writers: the window rebuilds the two single-row markers (`prediction_domain_authority`, `prediction_aux_authority`) under their own names and adds the control and journal tables. It therefore requires only Predictions facts. It does **not** require Producer, Discovery, projector, import or enrichment quiet, has no hourly-tick guard and adds no global quiet ritual.
 
 ## Preflight (every fact read again after the bookmark, immediately before the batch)
 
@@ -65,7 +65,16 @@ Read-only, five `SELECT`s, zero writes, reported by the owner review: database `
 
 ## What the GO must contain
 
-The exact head SHA of the merged operator and file, the two digests printed by `--status` at that head, the `--quiet-until` instant and the owner's attestation behind it, the Worker version serving at the time, and the statement that no enable, fence, flag, Task or Access change is included. The ENABLE and S2 writer integration remain separate cards.
+The GO is recorded **before the numbered `0068` merges** and names the reviewed candidate head (the exact head at which independent review and CI passed, recorded by the Controller), not a future merged head. Its digests are concrete values, with no placeholder:
+
+| Pin | Value at this package |
+| --- | --- |
+| `0068` file SHA-256 / Git blob | `1c0a4254ebefa70221b5547e6d75f4192743684a8b2d4ec25c0a7491fedad80f` / `d71dc0af5f06945419a0b076027dd210993ac14d` |
+| `--manifest-sha256` (file pin and v67 reference) | `50c2ac146642c73fa41e614b630b379fce99c3577d47dfe07c955417b6f68813` |
+| `--operator-sha256` (operator file) | `f2fd01627db9045a258d419eb5869038c4ded1edf16adc36fd18bed7809a7df2` |
+| v67 reference file SHA-256 | `f8de5fcf7739492c041d9de58d0b6ec6345ad97a9509f6900df039bdd9b1e183` |
+
+Any later edit of the operator, the reference or the migration changes these values and needs a new review and a new GO. After the merge, `--status` is run again and its printed digests, `filesPinned` and bytes must equal the values above before the apply; a difference is a stop. The GO also names the `--quiet-until` instant and the owner's attestation behind it, which must cover the whole apply **and its readback** (the 60 s preflight, the batch and the readback), and the Worker version serving at the time. It states that no enable, fence, flag, Task or Access change is included; the operator makes no Task change. ENABLE and the S2 writer integration remain separate cards.
 
 ## Acceptance after the readback
 

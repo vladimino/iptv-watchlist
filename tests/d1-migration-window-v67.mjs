@@ -147,12 +147,44 @@ ${leases?`INSERT INTO prediction_lease (name,token,expires_at,document_json) VAL
  assert.equal(e3.details.reason,'readback_mismatch');assert.ok(e3.details.problems.includes('markers'));
  // a quiet-proof expiry between the final read and the send stops before the batch
  const late=(()=>{const file=populated();return {file,db:d1Standin(file)};})();
- let ticks=0;const clock=()=>NOW+(ticks++>=6?7200000:0);
- await stop(run(late.db,params({quietUntilMs:NOW+3600000}),{clock}),'quiet_proof_expired');assert.equal(version(late.file),67);
+ let jumped=false;const clock=()=>NOW+(jumped?45000:0);
+ await stop(run(late.db,params({quietUntilMs:NOW+30000}),{clock,ctx:{track(){},readBookmark:async()=>{jumped=true;return {bookmark:'m'};}}}),'quiet_proof_expired');assert.equal(version(late.file),67);
+ // a slow preflight (the observation older than 60 s at the send) is stale, not sent
+ const slow=(()=>{const file=populated();return {file,db:d1Standin(file)};})();
+ let jumped2=false;
+ await stop(run(slow.db,params(),{clock:()=>NOW+(jumped2?61000:0),ctx:{track(){},readBookmark:async()=>{jumped2=true;return {bookmark:'m'};}}}),'preflight_stale');assert.equal(version(slow.file),67);
  // an intervening Predictions write between the first read and the final reread stops before the batch
  const racing=(()=>{const file=populated();return {file,db:d1Standin(file)};})();
  let reads=0;
- const binding={prepare:text=>{const st=racing.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {async all(){if(String(text).includes('FROM schema_contract ORDER BY')){reads++;if(reads===2)sqliteRun(racing.file,"UPDATE prediction_domain_cas SET ok=1");if(reads===2)sqliteRun(racing.file,"UPDATE prediction_recovery_revision SET revision=revision+1");}return bound.all();},first:()=>bound.first()};}};},batch:s=>racing.db.batch(s)};
+ const binding={prepare:text=>{const st=racing.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {...bound,async all(){if(String(text).includes('FROM schema_contract ORDER BY')){reads++;if(reads===2)sqliteRun(racing.file,"UPDATE prediction_domain_cas SET ok=1");if(reads===2)sqliteRun(racing.file,"UPDATE prediction_recovery_revision SET revision=revision+1");}return bound.all();},first:()=>bound.first()};}};},batch:s=>racing.db.batch(s)};
  await stop(run(binding),'intervening_write');assert.equal(version(racing.file),67);
+}
+// AIR-863 review P1: an unrelated authority marker or control row changing between the observations, or after the batch, never stops the window and never makes a committed 0068 uncertain
+{
+ const unrelated=file=>sqliteRun(file,"UPDATE owner_review_authority SET generation=generation+1 WHERE id=1; UPDATE catalog_enrichment_scope SET revision=revision+1;");
+ const mk=()=>{const file=populated();return {file,db:d1Standin(file)};};
+ // 1. between the first read and the final reread
+ const a=mk();let reads=0;
+ const bindA={prepare:text=>{const st=a.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {...bound,async all(){if(String(text).includes('FROM schema_contract ORDER BY')){reads++;if(reads===2)unrelated(a.file);}return bound.all();},first:()=>bound.first()};}};},batch:s=>a.db.batch(s)};
+ const outA=await run(bindA);assert.equal(outA.writeState,'committed');assert.equal(version(a.file),68);
+ // 2. between the batch and the readback
+ const b=mk();
+ const outB=await run({prepare:text=>b.db.prepare(text),async batch(statements){await b.db.batch(statements);unrelated(b.file);}});
+ assert.equal(outB.writeState,'committed');assert.equal(version(b.file),68);assert.equal(outB.after.inert.ok,true);
+ // 3. the window never reads the unrelated markers: no query names them
+ const c=mk();const seen=[];
+ await run({prepare:text=>{seen.push(String(text));return c.db.prepare(text);},batch:s=>c.db.batch(s)});
+ const reads3=seen.filter(text=>/^\s*SELECT/i.test(text));
+ for(const text of reads3){assert.ok(!/FROM\s+(?!prediction_|schema_contract|sqlite_master|pragma_)\w*_authority\b/i.test(text),'unrelated marker read: '+text.slice(0,80));assert.ok(!/FROM\s+(film|film_metadata|catalog_enrichment_scope|canonical_producer_chain)\b/i.test(text),'unrelated table read: '+text.slice(0,80));}
+ // the Predictions mutation negative is retained: a marker change between the observations still stops
+ const d=mk();let r4=0;
+ const bindD={prepare:text=>{const st=d.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {...bound,async all(){if(String(text).includes('FROM schema_contract ORDER BY')){r4++;if(r4===2)sqliteRun(d.file,"UPDATE prediction_aux_authority SET generation=generation+1 WHERE id=1");}return bound.all();},first:()=>bound.first()};}};},batch:s=>d.db.batch(s)};
+ await stop(run(bindD),'intervening_write');assert.equal(version(d.file),67);
+}
+// the digests the GO names are printed verbatim in the runbook and cannot drift from the files
+{
+ const runbook=fs.readFileSync('docs/runbooks/prediction-migration-control-0068-apply.md','utf8');
+ for(const value of [Op.v67ManifestSha256(),Op.operatorSha256(),Op.v67ReferenceSha256(),Op.V67_MANIFEST[0].sha256,Op.V67_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
+ assert.ok(runbook.includes('https://trello.com/c/bSQOfx7l'));assert.ok(!runbook.includes('xGwo1ZKa'),'AIR-863 links to its own card');
 }
 console.log('d1-migration-window-v67 ok');
