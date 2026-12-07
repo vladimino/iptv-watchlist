@@ -94,6 +94,10 @@ The four admission Film insertion paths maintain the index unit in their own fen
 
 Placement: the index and owner-proof statements stand immediately BEFORE the revision bump (`placeIndex` finds the bump, it is never assumed to be last), outside `MUTATION_STATEMENT_CAP`; the receipt tails, including both tails of the unified admission, stay AFTER the bump and no digest or operation key changes. Evidence: `tests/film-search-index-admission-writers.mjs` (ordering, COALESCE keep/fill, replay, rollback, exact readback, budget) and `docs/evidence/architecture/air-808-s35-admission-batch-budget-2026-12-07.md`.
 
+### Legacy repository exemption (AIR-808, owner decision A, 7 December 2026)
+
+`src/canonical-repository.js` (applyFilm, retireFilm, applyLink, adoptRetired, the localization upsert; 10 inventory entries / 14 SQL sites) is the frozen ADR 0218 W2/W3 importer for schema v3/v4. It is a justified **offline exemption**, not a covered writer, and no legacy index maintenance is planned: no Worker route, job or cron constructs it (only `scripts/offline-import.mjs` and `scripts/d1-backfill.mjs` call `createCanonicalRepository`, behind `verifyImportFence`, which refuses a schema outside the frozen contract before any write). `tests/film-search-writer-inventory.mjs` asserts that reachability permanently: a new importer or constructor under `src/` fails the test, so a runtime writer cannot appear silently. Removing the dead code is AIR-875, after AIR-808.
+
 ### Writer batch cost and the activation measurement obligation (AIR-808 S3.2b)
 
 The fenced canonical Film writers (`mutateFilm`, `writeFilmFacts`) replace the Film's index unit in their own batch. [The measurement](../../evidence/architecture/air-808-s32b-writer-batch-budget-2026-12-06.md) (`tests/film-search-index-unit-budget.mjs`, the complete captured batch through `measureStatements`) gives the cost model; it is a measured budget of fixed fixtures on a local SQLite stand-in, **not a runtime ceiling and not a D1 latency claim**:

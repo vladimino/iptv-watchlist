@@ -20,6 +20,8 @@ const pending = slice => ({disposition: 'pending', slice});
 // covered: the site's writer builds the index unit in its own fenced batch (AIR-808 S3.2b: mutateFilm and writeFilmFacts; S3.2c: recordLocalizationSources and the projection write, through the fenced unit planner); `test` names the test that proves the per-path fence.
 const coveredBy = test => ({disposition: 'covered', test});
 const exempt = reason => ({disposition: 'exempt', reason});
+// AIR-808 owner decision A (07.12.2026): the frozen legacy importer is out of scope; it is a justified OFFLINE exemption, not a covered writer. The reachability evidence is asserted below, not assumed.
+const LEGACY = exempt('frozen legacy repository (ADR 0218 W2/W3, schema v3/v4 only): called solely by scripts/offline-import.mjs and scripts/d1-backfill.mjs behind verifyImportFence, never by the Worker; no production runtime writer');
 const SCRIPT = exempt('offline tooling: builds scratch or local databases for tests, benchmarks and local development; never a production runtime writer');
 const INVENTORY = [
   // src/canonical-film-writers.js: the identity/original_title upsert and the localization projection row, the effective-title carrier (other dimensions change no name).
@@ -39,14 +41,14 @@ const INVENTORY = [
   ['src/canonical-mutations.js', 'film_dimension', 'DELETE FROM', 3, coveredBy('tests/film-search-index-merge-writer.mjs')],
   ['src/canonical-mutations.js', 'film_dimension', 'UPDATE', 1, coveredBy('tests/film-search-index-merge-writer.mjs')],
   // src/canonical-repository.js: the legacy repository (applyFilm, retireFilm/applyLink, localization upsert).
-  ['src/canonical-repository.js', 'film', 'INSERT INTO', 1, pending(P.S34)],
-  ['src/canonical-repository.js', 'film_alias', 'INSERT INTO', 2, pending(P.S34)],
-  ['src/canonical-repository.js', 'film_alias', 'DELETE FROM', 1, pending(P.S34)],
-  ['src/canonical-repository.js', 'film', 'DELETE FROM', 1, pending(P.S34)],
-  ['src/canonical-repository.js', 'film_redirect', 'INSERT INTO', 2, pending(P.S34)],
-  ['src/canonical-repository.js', 'film_redirect', 'UPDATE', 1, pending(P.S34)],
-  ['src/canonical-repository.js', 'film_dimension', 'INSERT INTO', 2, pending(P.S34)],
-  ['src/canonical-repository.js', 'film_dimension', 'DELETE FROM', 2, pending(P.S34)],
+  ['src/canonical-repository.js', 'film', 'INSERT INTO', 1, LEGACY],
+  ['src/canonical-repository.js', 'film_alias', 'INSERT INTO', 2, LEGACY],
+  ['src/canonical-repository.js', 'film_alias', 'DELETE FROM', 1, LEGACY],
+  ['src/canonical-repository.js', 'film', 'DELETE FROM', 1, LEGACY],
+  ['src/canonical-repository.js', 'film_redirect', 'INSERT INTO', 2, LEGACY],
+  ['src/canonical-repository.js', 'film_redirect', 'UPDATE', 1, LEGACY],
+  ['src/canonical-repository.js', 'film_dimension', 'INSERT INTO', 2, LEGACY],
+  ['src/canonical-repository.js', 'film_dimension', 'DELETE FROM', 2, LEGACY],
   // src/film-admission.js: three Film inserts and the Letterboxd short-code alias.
   ['src/film-admission.js', 'film', 'INSERT INTO', 3, coveredBy('tests/film-search-index-admission-writers.mjs')],
   ['src/film-admission.js', 'film_alias', 'INSERT INTO', 2, coveredBy('tests/film-search-index-admission-writers.mjs')],
@@ -78,8 +80,8 @@ const INVENTORY = [
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [
   ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, coveredBy('tests/film-search-index-localization-writers.mjs')],
-  ['src/canonical-repository.js', 'aliasTable', 'INSERT INTO', 1, pending(P.S34 + ': the Film or Person alias copy of a merge')],
-  ['src/canonical-repository.js', 'table', 'INSERT INTO', 1, pending(P.S34 + ': the Film or Person localization dimension upsert')],
+  ['src/canonical-repository.js', 'aliasTable', 'INSERT INTO', 1, LEGACY],
+  ['src/canonical-repository.js', 'table', 'INSERT INTO', 1, LEGACY],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_CONTRACT_TABLE', 'INSERT INTO', 1, exempt('writes the offline import fence control table, a constant that is not a Film, alias, dimension or owner table')],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_SESSION_TABLE', 'INSERT INTO', 1, exempt('writes the offline import session control table, a constant that is not a Film, alias, dimension or owner table')],
   ['src/film-dimension-import-fence.js', 'OFFLINE_IMPORT_SESSION_TABLE', 'DELETE FROM', 1, exempt('deletes the offline import session control row, a constant that is not a Film, alias, dimension or owner table')],
@@ -154,10 +156,26 @@ for (const [file, table, verb, , disposition] of ALL) {
   }
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
-assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1]).sort(), [
+assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/') && entry[0] !== 'src/canonical-repository.js').map(entry => entry[0] + ' ' + entry[1]).sort(), [
   'src/film-dimension-import-fence.js OFFLINE_IMPORT_CONTRACT_TABLE', 'src/film-dimension-import-fence.js OFFLINE_IMPORT_SESSION_TABLE', 'src/film-dimension-import-fence.js OFFLINE_IMPORT_SESSION_TABLE',
   'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film',
 ]);
+// The legacy repository exemption holds only while NO runtime path can reach its writers (AIR-808 decision A). Permanent detection: a new caller under src/ fails here, so a runtime writer cannot appear silently.
+{
+  const REPO = 'src/canonical-repository.js';
+  assert.ok(ALL.filter(entry => entry[0] === REPO).every(entry => entry[4].disposition === 'exempt'), 'every legacy repository site is a justified exemption');
+  const srcFiles = files.filter(f => f.startsWith('src/') && f !== REPO);
+  const importers = srcFiles.filter(f => /from\s+['"]\.\/canonical-repository\.js['"]/.test(fs.readFileSync(f, 'utf8'))).sort();
+  assert.deepEqual(importers, ['src/film-dimension-import-fence.js', 'src/film-dimension-retirement.js'], 'only the constants re-export and the retirement planner import the legacy repository under src/');
+  for (const file of importers) {
+    const names = [...fs.readFileSync(file, 'utf8').matchAll(/(?:import|export)\s*\{([^}]*)\}\s*from\s*['"]\.\/canonical-repository\.js['"]/g)].flatMap(m => m[1].split(',').map(n => n.trim()));
+    assert.ok(names.length > 0 && names.every(n => /^[A-Z_]+$|^(protectedReasons|provisionalLocalization|replaceableIdentity|replaceableLocalization)$/.test(n)), file + ': imports only constants and pure row predicates, never createCanonicalRepository: ' + names);
+  }
+  assert.deepEqual(srcFiles.filter(f => /createCanonicalRepository\s*\(/.test(fs.readFileSync(f, 'utf8'))), [], 'no file under src/ constructs the legacy repository');
+  const callers = files.filter(f => !f.startsWith('src/') && /createCanonicalRepository\s*\(/.test(fs.readFileSync(f, 'utf8'))).sort();
+  assert.deepEqual(callers, ['scripts/d1-backfill.mjs', 'scripts/offline-import.mjs'], 'only the two offline tools construct it');
+  for (const file of callers) assert.match(fs.readFileSync(file, 'utf8'), /verifyImportFence\(/, file + ' verifies the import fence (schema v3/v4 contract) before it writes');
+}
 // The seam itself writes the index tables only, and nothing else under src/ does (S3 slices call the seam; no other file may write the derived tables).
 for (const file of files.filter(f => f.startsWith('src/') && f !== 'src/film-search-index-writer.js' && f !== 'src/domain/film-search-index.js')) {
   assert.equal(/(INSERT\s+INTO|DELETE\s+FROM|UPDATE)\s+film_search_(term|sort)/i.test(fs.readFileSync(file, 'utf8')), false, file + ' writes a derived index table outside the builder');

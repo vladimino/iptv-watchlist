@@ -1,5 +1,5 @@
 // AIR-808 dark compatibility gate (ADR 0243): while the static gate of src/film-search-index-writer.js is closed (the shipped state), migration 0060 can be applied without any writer
-// changing behavior. For every deployed writer path that plans the search index unit (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection), on the
+// changing behavior. For every deployed writer path that plans the search index unit (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach), on the
 // sqlite3-CLI D1 stand-in over the real migration chain, the statements and the reads are IDENTICAL with the tables absent, both present or partial: no index planning, no owner
 // evidence read for the index, no term or sort write, no refusal because of a partial schema; the index tables stay empty. The active path has its own offline tests behind the
 // explicit offline test mode (tests/film-search-index-offline-mode.mjs), which this file deliberately does not import. No production access.
@@ -18,6 +18,10 @@ import {displayTitleOf,planFilmSearchIndexUnit} from '../src/film-search-index-u
 import {fenced} from '../src/canonical-mutations.js';
 import {writeFilmFacts} from '../src/canonical-film-writers.js';
 import {admitRatedFilm} from '../src/film-admission.js';
+import {admitUnified} from '../src/film-admission-unified.js';
+import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
+import {planIdentityEvidence} from '../src/identity-evidence.js';
+import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 import {filmSearchIndexMaintenanceActive,FILM_SEARCH_INDEX_MAINTENANCE} from '../src/film-search-index-writer.js';
 import {closeFilmSearchGate} from '../scripts/bundle-scope.mjs';
 
@@ -58,9 +62,9 @@ function template(kind,owner){
 }
 let n=0;
 // A tracer records every bound batch statement and every read with its BOUND values.
-function traced(kind,owner='d1'){
+function traced(kind,owner='d1',from=null){
  const file=path.join(root,'w-'+(n++)+'.sqlite');
- fs.copyFileSync(template(kind,owner),file);
+ fs.copyFileSync(from||template(kind,owner),file);
  const base=d1Standin(file);
  const reads=[],batches=[];
  const prepare=sql=>{const prepared=base.prepare(sql);
@@ -137,6 +141,66 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  }
  assert.equal(runs.v59.batches.flat().some(([text])=>/film_search_/.test(text)),false,label+': the legacy batch names no index table');
  if(runs.v59.outcome.ok)assert.ok(runs.v59.reads.some(([,params])=>params.length>0),label+': the tracer records BOUND direct reads');
+}
+
+// 1b. The admission writers of AIR-808 S3.5 on the D1 admission route (unified mint and attach, the D1 rated writer, the lid-only mint): the same bound batches, the same bound reads, the same outcome (receipts,
+// both unified tails and the revision included) and the same canonical rows on v59, v67 and v67 with a partial index schema. No search-only read or write, no refusal, the index tables stay empty.
+{
+ // The admission fixtures are the ones of tests/film-search-index-admission-writers.mjs: the real chain (through v59, or through v67), then the open authorities and the receipt baseline, then the D1 admission route.
+ const OPEN_ADMISSION="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
+  +BASELINE+"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;"
+  +"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-25T10:00:00.000Z';";
+ const admissionTemplates={};
+ const admissionTemplate=kind=>{
+  if(admissionTemplates[kind])return admissionTemplates[kind];
+  const file=path.join(root,'adm-'+kind+'.sqlite');
+  const upTo=chain.filter(name=>kind==='v59'?Number(name.slice(0,4))<=LEGACY_LAST:true);
+  sqlite(file,upTo.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+  sqlite(file,OPEN_ADMISSION);
+  if(kind==='v67partial')sqlite(file,'DROP TABLE film_search_sort');
+  return admissionTemplates[kind]=file;
+ };
+ const sha=c=>c.repeat(64);
+ // A fixed clock far ahead of any wall-clock comparison of the stand-in, so the three schemas see the same timestamps on every run.
+ const clock=()=>{const t0=Date.parse('2099-01-01T12:00:00.000Z');let k=0;return ()=>new Date(t0+(k++)*10).toISOString();};
+ const pair={lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'The Matrix',year:1999};
+ const unified=async env=>{
+  const evidence=await planIdentityEvidence({subject:{kind:'letterboxd_lid',value:pair.lid},relation:'same_work',object:{kind:'tmdb_movie',value:pair.tmdb},polarity:'asserts',route:'ratings_diary',method:'page_check',sourceRoot:pair.proofDigest,sourceRef:'check:'+pair.lid,observedAt:'2026-11-25T11:59:00.000Z'});
+  return admitUnified(env,{pair,evidence,now:clock()});
+ };
+ const ratedD1=env=>admitRatedFilm(env,{receiptKey:'tmdb_603',receipt:{tmdb:'603',sourceCode:'sc603',archiveSha256:sha('a'),title:'The Matrix',year:1999,filmPath:'/film/x/',verifiedAt:'2026-11-01T09:00:00.000Z'},expectedRevision:0,at:'2026-11-07T10:00:00.000Z',requestId:'dark-rated-d1'});
+ const lidOnly=async env=>{
+  const proof={proofVersion:1,lid:'Ab1',finalUrl:'https://letterboxd.com/film/some-short-1999/',slug:'some-short-1999',canonicalPath:'/film/some-short-1999/',shortlink:'Ab1',typeMarker:'video.movie',idBlockOutcome:'absent',completenessOutcome:'complete',title:'Some Short',year:1999,redirectStatus:301,pageStatus:200,checkedAt:'2026-11-25T11:59:00.000Z'};
+  proof.proofDigest=await lidOnlyProofDigest(proof);
+  const links={fence:{key:'letterboxd/facts/links.json',parts:0,etag:null},tmdbAlias:null};
+  return admitVerifiedLidOnly(env,{lid:'Ab1',route:'watchlist_admission',reacquire:async()=>({ok:true,proof,links}),now:clock()});
+ };
+ const cases={unifiedMint:{run:unified,expect:'admitted'},unifiedAttach:{run:unified,seed:true,expect:'attached'},ratedD1:{run:ratedD1,expect:'admitted'},lidOnly:{run:lidOnly,expect:'admitted_lid_only'}};
+ for(const [name,spec] of Object.entries(cases)){
+  const runs={};
+  for(const kind of ['v59','v67','v67partial']){
+   const w=traced(kind,'d1',admissionTemplate(kind));
+   if(spec.seed)await seed(w.env,{originalTitle:'Seed'});
+   w.batches.length=0;w.reads.length=0;
+   const out=await outcomeOf(()=>spec.run(w.env));
+   runs[kind]={outcome:JSON.parse(JSON.stringify(out)),batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file)};
+   if(kind!=='v59'){
+    assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,name+' '+kind+': no term row');
+    if(kind==='v67')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_sort')[0].c,0,name+' '+kind+': no sort row');
+   }
+  }
+  const legacy=runs.v59;
+  const text=JSON.stringify(legacy.outcome);
+  assert.ok(text.includes(spec.expect),name+': the closed-gate call commits on the legacy schema: '+text.slice(0,300));
+  assert.ok(legacy.batches.some(batch=>batch.some(([sql])=>/^\s*INSERT INTO film \(/i.test(sql))||(spec.seed&&batch.some(([sql])=>/canonical_revision/.test(sql)))),name+': a Film batch ran');
+  assert.equal(legacy.batches.flat().some(([sql])=>/film_search_/.test(sql)),false,name+': the legacy batch names no index table');
+  for(const kind of ['v67','v67partial']){
+   assert.deepEqual(runs[kind].outcome,legacy.outcome,name+' '+kind+': the same outcome (receipts, tails and revision semantics)');
+   assert.deepEqual(runs[kind].batches,legacy.batches,name+' '+kind+': the very same bound batches');
+   assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read)');
+   assert.deepEqual(runs[kind].rows,legacy.rows,name+' '+kind+': the same canonical rows, receipts and revision');
+  }
+ }
 }
 
 // 2. A merge at v59 and at v67 (both tables, partial): the legacy merge, no index or merged-name statement, empty index, normal outcome and canonical rows.

@@ -1,8 +1,8 @@
 // AIR-808 S3.5 (ADR 0243): the admission writers maintain the derived Film search index in their OWN fenced batch. Offline: the real migrations through 0067 on the sqlite3-CLI D1 stand-in,
 // the explicit offline test mode of the maintenance gate (tests/film-search-index-offline-mode.mjs), no Worker, network, R2 or production.
 // Covered: the unified admission mint and attach (the index unit stands before the revision bump and BOTH receipt tails stay after it), the original-title COALESCE that keeps a stored non-null title
-// (an exact empty string included), the legacy r2 route, the D1 rated writer, the lid-only mint, replay and refusals that open no batch, a rolled-back batch that leaves no index row, a lost fence, and
-// the dark gate (closed: the legacy batches exactly).
+// (an exact empty string included), the legacy r2 route, the D1 rated writer, the lid-only mint, replay and refusals that open no batch, the REAL unified commit rolled back by a failing second receipt
+// tail (Film, aliases, term, sort, revision and receipts together) and by a lost revision fence at the commit boundary, and the actual batch budget. The closed gate is proven in tests/film-search-index-dark-gate.mjs.
 import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,7 +16,7 @@ import {admitRatedFilm} from '../src/film-admission.js';
 import {RATED_ADMISSION_ORIGIN} from '../src/canonical-rated-admission-producer.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
-import {filmSearchIndexReadback} from '../src/film-search-index-writer.js';
+import {filmSearchIndexReadback,measureStatements} from '../src/film-search-index-writer.js';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-index-admission-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -150,34 +150,66 @@ for(const mode of ['d1','r2']){
  assert.equal(await exact(f.env,'film:lb:Ab1',{originalTitle:'Some Short',displayTitle:null,aliases:[]}),'exact','exact readback of the lid-only Film');
 }
 
-// ===== 8. a failed batch leaves no index row (rolled back with the Film) =====
+// ===== 8. the REAL Film/index commit is atomic: a failing second receipt tail and a lost revision fence roll the whole batch back =====
+const attempt=async run=>{try{return await run();}catch(error){return {outcome:'threw',error};}};
+const isCommit=statements=>statements.some(text=>/^\s*INSERT INTO film \(/i.test(text)||/INSERT INTO film_search_term/.test(text));
+const counts=file=>rows(file,"SELECT (SELECT COUNT(*) FROM film) film,(SELECT COUNT(*) FROM film_alias) alias,(SELECT COUNT(*) FROM film_search_term) term,(SELECT COUNT(*) FROM film_search_sort) sort,(SELECT COUNT(*) FROM canonical_revision WHERE kind='film') revision,(SELECT COUNT(*) FROM canonical_write_receipt WHERE state='applied') applied")[0];
 {
- const f=fresh('d1',{onBatch:async()=>{throw new Error('provider refused');}});
- await assert.rejects(()=>go(f.env,proofPair()));
- assert.equal(rows(f.file,'SELECT COUNT(*) c FROM film')[0].c,0,'no Film row either: the whole batch rolled back');
- assert.equal(rows(f.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,'no term row');
- assert.equal(rows(f.file,'SELECT COUNT(*) c FROM film_search_sort')[0].c,0,'no sort row');
+ // The batch is built, reaches SQLite, executes the Film row, the aliases, the index unit and the bump, and the SECOND applied receipt tail then aborts it (an existing SQLite trigger on the receipt table).
+ const f=fresh('d1');
+ sqlite(f.file,"CREATE TRIGGER fail_second_tail BEFORE UPDATE ON canonical_write_receipt WHEN NEW.state='applied' AND (SELECT COUNT(*) FROM canonical_write_receipt WHERE state='applied')>=1 BEGIN SELECT RAISE(ABORT,'second receipt tail refused'); END;");
+ const out=await attempt(()=>go(f.env,proofPair()));
+ assert.notEqual(out.outcome,'admitted',JSON.stringify(out));
+ const commits=f.batches.filter(isCommit);
+ assert.ok(commits.length>=1,'the actual unified Film commit batch was reached (not only the operation-key reservations)');
+ for(const batch of commits){
+  assert.ok(indexAt(batch).length>0&&bumpOf(batch)>=0&&tailAt(batch).length===2,'the aborted batch really carried the Film row, the index unit, the bump and both tails');
+ }
+ assert.deepEqual(counts(f.file),{film:0,alias:0,term:0,sort:0,revision:0,applied:0},'Film, aliases, term, sort, revision and the applied receipts rolled back together');
+}
+{
+ // A lost fence at the commit boundary: another writer takes the Film revision AFTER the plan and BEFORE the batch (the real stale-revision race). The head assertion fails and nothing of this batch stays.
+ let raced=false;const after=[];
+ const g=fresh('d1',{onBatch:async statements=>{
+  if(raced)after.push(counts(g.file));
+  if(!raced&&isCommit(statements.map(item=>item.text??item.sql))){raced=true;sqlite(g.file,"UPDATE canonical_revision SET revision=7 WHERE kind='film' AND id='"+FID+"'");}
+ }});
+ seedFilm(g.file,FID,'Seed','tmdb:603');
+ sqlite(g.file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID+"','tmdb','603',1,0,'{}')");
+ const out=await attempt(()=>go(g.env,proofPair()));
+ assert.ok(raced,'the race was injected at the commit boundary');
+ assert.ok(after.length>0,'a later batch ran after the lost fence');
+ assert.deepEqual({term:after[0].term,sort:after[0].sort},{term:0,sort:0},'the lost fence left no index row of the aborted batch');
+ assert.equal(after[0].alias,0,'nor the short-code alias of the aborted batch (a replan on the raced revision commits it later, with its own exact unit)');
+ assert.equal(rows(g.file,`SELECT original_title FROM film WHERE id='${FID}'`)[0].original_title,'Seed');
+ assert.equal(revision(g.file,FID)>=7,true,'the raced revision survives');
+ if(out.outcome==='attached')assert.equal(await exact(g.env,FID,{originalTitle:'Seed',displayTitle:null,aliases:['Ab1']}),'exact','a replan on the raced revision, if it commits, leaves an exact unit');
 }
 
 // ===== 9. the actual full batch on a representative workload: an attach to a Film with 40 stored aliases =====
 {
  // maxBinds 100 is the provider's per-statement bound parameter limit: a statement over it fails the whole batch in the stand-in.
- const f=fresh('d1',{maxBinds:100});
+ let captured=null;
+ const f=fresh('d1',{maxBinds:100,onBatch:async list=>{if(list.some(item=>/INSERT INTO film_search_term/.test(item.text??item.sql??'')))captured=list.map(item=>({sql:item.__sql,params:item.__params}));}});
+ // the bound tracer of the merge budget: the ACTUAL statements with their bound values (not the rendered text)
+ const traced={DB:{...f.db,prepare(sql){const prepared=f.db.prepare(sql);return {...prepared,bind(...params){const statement=prepared.bind(...params);statement.__sql=sql;statement.__params=params;return statement;}};}}};
  seedFilm(f.file,FID,'Seed','tmdb:603');
  sqlite(f.file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID+"','tmdb','603',1,0,'{}')");
  const stored=Array.from({length:40},(_,i)=>'Alternative title number '+String(i).padStart(2,'0')+' of the representative film');
  sqlite(f.file,stored.map(value=>"INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('"+FID+"','alternative','"+value+"','{}');").join(''));
- const out=await go(f.env,proofPair());
+ const out=await go(traced,proofPair());
  assert.equal(out.outcome,'attached',JSON.stringify(out));
  const batch=f.batches.find(statements=>statements.some(text=>/INSERT INTO film_search_term/.test(text)));
  assert.ok(batch,'the representative batch');
- const encoder=new TextEncoder();
+ assert.ok(captured&&captured.length>0,'the traced batch was captured');
+ const total=measureStatements(captured);
  const index=indexAt(batch).map(at=>batch[at]);
- const sqlBytes=batch.reduce((sum,text)=>sum+encoder.encode(text).length,0);
- const maxStatement=Math.max(...batch.map(text=>encoder.encode(text).length));
- assert.ok(maxStatement<=100000,'one statement stays under the provider statement size: '+maxStatement);
+ assert.ok(total.maxParams<=100,'at most 100 bound parameters per statement ('+total.maxParams+')');
+ assert.ok(total.maxSqlBytes<=100000,'at most 100000 bytes of SQL per statement ('+total.maxSqlBytes+')');
+ assert.ok(total.maxStringBytes<=2000000&&total.maxRowBytes<=2000000,'string and row limits');
+ const sqlBytes=total.sqlBytes,maxStatement=total.maxStatementBytes;
  assert.equal(await exact(f.env,FID,{originalTitle:'Seed',displayTitle:null,aliases:[...stored,'Ab1']}),'exact','the whole alias set is indexed');
- console.log('film-search-index-admission-writers budget: attach to 40 aliases, statements='+batch.length+' (index '+index.length+') sqlBytes='+sqlBytes+' maxStatement='+maxStatement+' (rendered text, bound values inlined; no statement exceeds 100 binds)');
+ console.log('film-search-index-admission-writers budget: attach to 40 aliases, statements='+batch.length+' (index '+index.length+') sqlBytes='+total.sqlBytes+' boundBytes='+total.boundBytes+' maxStatement='+total.maxStatementBytes+' maxParams='+total.maxParams+' (the bound tracer of the merge budget; not a cap)');
 }
 
 console.log('film-search-index-admission-writers: ok');
