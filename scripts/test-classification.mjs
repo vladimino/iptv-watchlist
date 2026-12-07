@@ -571,6 +571,9 @@ export const FILES={
  "d1-migration-window-v67.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v68.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },

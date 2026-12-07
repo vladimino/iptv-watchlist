@@ -55,7 +55,7 @@ export const RETIRED_TABLES=['identity_assertion','identity_rule_version','ident
 export const TICK_GUARD_MINUTES=5;
 // The quiet-window observation is valid only briefly: the apply re-reads the real clock before every file and refuses when the reads took longer.
 export const PREFLIGHT_MAX_MS=60000;
-const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window','--quiet-until':'quietUntil'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window','--quiet-until':'quietUntil','--flag-off-until':'flagOffUntil'};
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const gitBlob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+bytes.length+'\0'),bytes])).digest('hex');
 // Comments are dropped from both sides: the operator sends the extracted statements (no comments), a database built from the raw file keeps them.
@@ -362,6 +362,7 @@ async function write(binding,statements,ctx,before,item,{clock,root}){
 export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT,gates={}}={}){
  if(params.window==='v56')return executeV56(command,{binding,ctx,params,clock,root});
  if(params.window==='v67')return executeV67(command,{binding,ctx,params,clock,root});
+ if(params.window==='v68')return executeV68(command,{binding,ctx,params,clock,root});
  if(params.window==='v58')return executeV58(command,{binding,ctx,params,clock,root,gates});
  ctx.applied=ctx.applied||[];
  const done=ctx.applied;
@@ -430,28 +431,35 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67';
+ const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68';
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
+ const targets=v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
- if(v56||v58||v67){
+ if(v56||v58||v67||v68){
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(parsed.quietUntil||''))throw new OperatorStop('usage',2);
   quietUntilMs=Date.parse(parsed.quietUntil);
   if(!Number.isFinite(quietUntilMs))throw new OperatorStop('usage',2);
  }else if(parsed.quietUntil!==undefined)throw new OperatorStop('usage',2);
+ // v68 only: the expiry of the Controller's existing safe flag observation (effective AVAILABILITY_SOURCE_REFS=off on the serving Worker) for exactly this invocation. Required there; no other window takes it, and the operator itself cannot see the Worker environment.
+ let flagOffUntilMs=null;
+ if(v68){
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(parsed.flagOffUntil||''))throw new OperatorStop('usage',2);
+  flagOffUntilMs=Date.parse(parsed.flagOffUntil);
+  if(!Number.isFinite(flagOffUntilMs))throw new OperatorStop('usage',2);
+ }else if(parsed.flagOffUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67?{window:v67?'v67':v58?'v58':'v56',quietUntilMs}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68?{window:v68?'v68':v67?'v67':v58?'v58':'v56',quietUntilMs,...(v68?{flagOffUntilMs}:{})}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -495,7 +503,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const details={...(stop.details||{})};delete details.applied;
@@ -1316,6 +1324,222 @@ async function executeV67(command,{binding,ctx,params,clock,root}){
  done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
  ctx.submitted=null;
  return {operation:'apply',window:'v67',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v67View(after)};
+}
+
+// ---- AIR-850: one single-file window v68 -> v69 (0069, the availability typed source references E2 of ADR 0248; the E1a schema of AIR-846). The 38..54, v56, v58 and v67 manifests above are not rewritten. ----
+// PROVISIONAL PACKAGE: merging this section authorizes nothing and admits no numbered file. `--apply` of this window is the E2 schema apply and needs its own owner L3 GO naming the manifest digest, the operator digest, the quiet-proof expiry and the flag-off observation expiry, after schema delivery Controller admission. The affected writers are the EPG publisher and Discovery (assign, replay and, after E3, the binder), so the window reads only the Availability facts below (authority pointer/generation, stage presence, show/stage counts and reference counts, the Discovery lease by real expiry; the lease token never leaves this function): no global quiet ritual, no whole-platform state read. The serving Worker's effective AVAILABILITY_SOURCE_REFS is outside D1: the Controller's existing safe flag observation, attested by --flag-off-until, is the dormant-boundary proof; the operator cannot see the Worker environment and invents no control plane. Everything else (one atomic batch, pinned bytes, bookmark, fresh reread, readback, stop on unknown) is the v67 pattern.
+export const V68_BASE=68;
+export const V68_END=69;
+export const V68_TARGETS=[69];
+export const V68_REFERENCE_FILE='scripts/d1-migration-window-v68-reference.json';
+export const V68_MANIFEST=[
+ step(69,'availability_source_refs','537b9559dbfbd0c8e9491b78c60151e3c931b69d','15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0','AIR-850'),
+];
+export const v68ManifestText=(root=ROOT)=>V68_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv68-reference '+v68ReferenceSha256(root)+'\n';
+export const v68ManifestSha256=(root=ROOT)=>sha256(v68ManifestText(root));
+export const v68ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V68_REFERENCE_FILE));
+export const v68ReferenceSha256=(root=ROOT)=>sha256(v68ReferenceBytes(root));
+const v68Cache=new Map();
+// The prior accepted AIR-873 alternate, unchanged and not broadened: `canonical_producer_chain` at its derived fingerprint (the table after 0067; neither 0068 nor 0069 touches it), under the recorded V58 owner decision. The same fingerprint is the only accepted one before and after the file. No other object, hash or range is ever accepted.
+export function loadV68Reference(root=ROOT){
+ const bytes=v68ReferenceBytes(root),key=sha256(bytes);
+ if(v68Cache.has(key))return v68Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v68'||data.baseVersion!==V68_BASE||data.endVersion!==V68_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V58_ALTERNATE.type||entry.derivedHash!==V58_ALTERNATE.derivedHash||entry.fromVersion!==V68_BASE||entry.toVersion!==V68_END)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V68_BASE,current);
+ for(let version=V68_BASE+1;version<=V68_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v68Cache.set(key,loaded);
+ return loaded;
+}
+export function chainReportV68(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnapproved:[]};
+ if(version===null||version<V68_BASE||version>V68_END)return empty;
+ const {at,transient:transientNames}=loadV68Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V68_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V68_END;v++)if(at.get(v).has(name)&&!at.get(V68_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V58_ALTERNATE.derivedHash){
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+// The inert-state probe of E1a/E1b, the same text as SOURCE_REFS_PROBE_SQL in src/discovery-authority.js and src/published-epg.js, inlined so the operator stays standalone.
+const AVAILABILITY_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+// The Availability facts of the window. Counts and codes only: the Discovery lease is judged by its real expiry against the clock (a row that exists but has expired, or holds no lease id, is not a writer) and its token never leaves this function. A present stage row is a prepared or in-flight publication: the apply waits for its natural completion rather than racing the publish commit; preservation across the reread catches anything that moved meanwhile.
+async function windowFactsV68(binding,state,{clock}){
+ const tables=new Set(state.tables);
+ const nowMs=clock();
+ if(!Number.isFinite(nowMs))throw new OperatorStop('unknown_state',3,{reason:'clock'});
+ const facts={authority:null,stageCount:null,showRows:null,stageRows:null,discoveryLease:null,discoveryLive:null,refsProbe:null,showRefs:null,stageRefs:null};
+ if(tables.has('published_epg_authority')){
+  const rows=await rowsOf(binding,'SELECT programme_run_id, generation FROM published_epg_authority');
+  facts.authority=rows.length===1?{programmeRunId:rows[0].programme_run_id===null?null:String(rows[0].programme_run_id),generation:num(rows[0].generation)}:null;
+ }
+ if(tables.has('published_epg_stage'))facts.stageCount=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_stage','n')).n;
+ if(tables.has('published_epg_show'))facts.showRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_show','n')).n;
+ if(tables.has('published_epg_stage_row'))facts.stageRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_stage_row','n')).n;
+ if(tables.has('discovery_lease')){
+  const rows=await rowsOf(binding,'SELECT lease_id, expires_at FROM discovery_lease WHERE id = 1');
+  if(rows.length===1){
+   const expiresAt=num(rows[0].expires_at),held=rows[0].lease_id!==null&&rows[0].lease_id!==undefined;
+   facts.discoveryLease={held,expiresAt};
+   facts.discoveryLive=!held?0:(Number.isFinite(expiresAt)?(expiresAt>nowMs?1:0):null);
+  }
+ }
+ facts.refsProbe=(await factOf(binding,AVAILABILITY_REFS_PROBE_SQL,'n')).n;
+ if(facts.refsProbe===2){
+  facts.showRefs=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_show WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL OR canonical_film_id IS NOT NULL','n')).n;
+  facts.stageRefs=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL','n')).n;
+ }
+ return facts;
+}
+// What the file must leave untouched in the window: the published authority row (pointer and generation), the show/stage counts and the stage presence.
+const preservedProblemsV68=(before,after)=>{
+ const problems=[];
+ if(stable(before.windowFacts?.authority)!==stable(after.windowFacts?.authority))problems.push('authority');
+ for(const key of ['stageCount','showRows','stageRows'])if(before.windowFacts?.[key]!==after.windowFacts?.[key])problems.push(key);
+ return problems;
+};
+// Inert: before the file no typed-reference column exists (the probe counts zero; the chain report says the same by definition); after it both tables carry the columns, every pre-existing row is still reference-less, and the authority is a single row.
+export function inertProblemsV68(state){
+ const problems=[],facts=state.windowFacts,version=state.schemaVersion;
+ if(!facts)return ['facts_unreadable'];
+ if(!facts.authority)problems.push('authority:not_single_row');
+ if(version>=V68_END){
+  if(facts.refsProbe!==2)problems.push('refs_probe:not_two');
+  if(facts.showRefs!==0)problems.push('show_refs_not_empty');
+  if(facts.stageRefs!==0)problems.push('stage_refs_not_empty');
+ }else if(facts.refsProbe!==0)problems.push('refs_present_early');
+ return problems;
+}
+export function decideV68(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V68_BASE||version>V68_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified',...(state.chain?.knownAlternateUnapproved?.length?{detail:'alternate_decision_missing'}:{})};
+ if(!V68_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ const item=V68_MANIFEST[0];
+ const facts=state.windowFacts;
+ if(!facts||!facts.authority||facts.stageCount===null||facts.showRows===null||facts.stageRows===null||!facts.discoveryLease||facts.discoveryLive===null||facts.discoveryLive===undefined)return {decision:'state_unreadable',next:item.version};
+ const inert=inertProblemsV68(state);
+ if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(','),next:item.version};
+ if(facts.stageCount>0)return {decision:'publish_stage_present',detail:'stageRows='+facts.stageCount,next:item.version};
+ if(facts.discoveryLive>0)return {decision:'discovery_busy',detail:'discovery_lease@'+facts.discoveryLease.expiresAt,next:item.version};
+ return {decision:'apply',next:item.version};
+}
+// The window is Availability-only, so it does NOT use the historical `readState` (all 16 authority markers, controls, metadata sets, catalog counts and global quiet facts). It reads the schema contract and the full schema definition (verified against the pinned reference, unchanged) and only the Availability facts above; an unrelated authority or control change can neither stop it nor make a committed 0069 uncertain.
+async function readStateV68(binding){
+ try{
+  const contract=(await rowsOf(binding,'SELECT id, version, typeof(version) AS kind FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version),kind:row.kind}));
+  const master=await rowsOf(binding,"SELECT type, name, tbl_name AS tbl, sql FROM sqlite_master WHERE type IN ('table','index','trigger','view')");
+  if(!master.length)throw new OperatorStop('unknown_state',3,{reason:'empty_schema'});
+  const tables=new Set(master.filter(row=>row.type==='table').map(row=>row.name));
+  const schemaVersion=contract.length===1&&contract[0].id===1&&contract[0].kind==='integer'?contract[0].version:null;
+  return {contract,schemaVersion,master,tables:[...tables].sort(),markers:{},control:{},preserved:{},quiet:null,retired:null,chain:null};
+ }catch(error){
+  if(error instanceof OperatorStop)throw error;
+  throw new OperatorStop('unknown_state',3);
+ }
+}
+async function readV68(binding,opts){
+ const state=await readStateV68(binding);
+ state.windowFacts=await windowFactsV68(binding,state,opts);
+ state.chain=chainReportV68(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
+ return state;
+}
+const imageOfV68=state=>({authority:state.windowFacts?state.windowFacts.authority:null,facts:state.windowFacts?{stageCount:state.windowFacts.stageCount,showRows:state.windowFacts.showRows,stageRows:state.windowFacts.stageRows,refsProbe:state.windowFacts.refsProbe,showRefs:state.windowFacts.showRefs,stageRefs:state.windowFacts.stageRefs}:null});
+const v68View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v68',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV68(state).length===0,problems:inertProblemsV68(state)},beforeImage:imageOfV68(state)}:null;
+async function executeV68(command,{binding,ctx,params,clock,root}){
+ ctx.window='v68';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV68(binding,{clock,root});
+ const digest=v68ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V68_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V68_END).sort();
+  return {operation:'status',window:'v68',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v68ReferenceSha256(root),filesPinned:pins,
+   files:V68_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v68View(current),
+   plan:{69:{remaining:current.schemaVersion===null?null:current.schemaVersion<69?[69]:[],...decideV68(current,{through:69})}},
+   unobservable:['an in-flight EPG publish that has not yet written its stage row','an in-flight Worker request that has not taken the Discovery lease yet','Workflow instances','Scheduled Tasks','deployed Worker version','the serving Worker\'s effective AVAILABILITY_SOURCE_REFS (outside D1; only the Controller attestation behind --flag-off-until proves it)','D1 account and UUID, checked by the transport'],
+   externalValidity:'The apply re-reads the Availability facts (authority pointer/generation, stage presence, show/stage counts, reference counts, the Discovery lease by real expiry) immediately before the batch, after the Time Travel bookmark. The external proofs are the --quiet-until expiry (no EPG publish commit or Discovery assignment in the batch-plus-readback interval) and the --flag-off-until expiry (the serving Worker\'s effective AVAILABILITY_SOURCE_REFS read off through the existing safe flag observation); the operator cannot see either and refuses when an expiry has passed.'};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ const item=V68_MANIFEST[0];
+ const verdict=decideV68(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v68',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v68View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v68View(current)});
+ const statements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ if(!Number.isFinite(params.quietUntilMs)||boundaryMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ if(!Number.isFinite(params.flagOffUntilMs)||boundaryMs>=params.flagOffUntilMs)throw new OperatorStop('flag_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread, judged on a clock taken after both.
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before69:mark};}
+ const fresh=await readV68(binding,{clock,root});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v68View(fresh),beforeImage:imageOfV68(current)});
+ const again=decideV68(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:again.detail}:{}),state:v68View(fresh),beforeImage:imageOfV68(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(sendMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ if(sendMs>=params.flagOffUntilMs)throw new OperatorStop('flag_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ if(preservedProblemsV68(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v68View(fresh),beforeImage:imageOfV68(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV68(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ try{await binding.batch(statements);}
+ catch(error){
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV68(binding,{clock,root});}catch{after=null;}
+  // Only a PROVEN statement rejection whose readback equals the before-state (version, chain, preserved facts, no new object) may end as "not applied". Everything else is unknown; nothing is retried or restored.
+  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV68(current,after).length===0&&inertProblemsV68(after).length===0;
+  ctx.track(clean?'none':'unknown');
+  throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{file:item.file,fileOutcome:clean?'not_applied':'unknown',applied:[],state:v68View(after),beforeImage:ctx.beforeImage||null});
+ }
+ let after;
+ try{after=await readV68(binding,{clock,root});}
+ catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
+ const problems=[];
+ if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
+ if(!after.chain.verified)problems.push('chain');
+ problems.push(...preservedProblemsV68(current,after));
+ problems.push(...inertProblemsV68(after).map(name=>'inert:'+name));
+ if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[],state:v68View(after)});}
+ ctx.track('committed');
+ done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+ ctx.submitted=null;
+ return {operation:'apply',window:'v68',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v68View(after)};
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;

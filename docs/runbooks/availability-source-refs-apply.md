@@ -1,73 +1,82 @@
 # Availability typed source references: schema apply plan (E2, AIR-850)
 
-**Status:** offline preparation only. **Not applied, no migration number assigned, no owner GO.**
-The staged file `migrations/staged/availability-source-refs.sql` ([AIR-846](https://trello.com/c/W8bNBEmt),
-E1a; [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md)
-decisions 2, 9 and 12) stays outside the active chain, byte-identical to the reviewed E1a bytes.
-This page is the exact candidate the schema delivery Controller numbers, pins and puts to the owner
-when the queue admits it; until then nothing in it applies, activates a writer, changes a flag or a
-Task, or forces a producer run. E3 (turning `AVAILABILITY_SOURCE_REFS` on) is a separate operation
+**Status:** provisional exact operator package prepared ([AIR-850](https://trello.com/c/s1l6mDEw)). **Not admitted, not applied, no owner GO.**
+The numbered file `migrations/0069_availability_source_refs.sql` (provisional number for predecessor
+v68; [AIR-846](https://trello.com/c/W8bNBEmt), E1a;
+[ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md)
+decisions 2, 9 and 12) carries the reviewed E1a guard and DDL verbatim; the staged copy has moved
+into it and no longer exists. This page is the exact package the schema delivery Controller admits
+(confirming or re-pinning the provisional number) and puts to the owner; until admission and the
+exact L3 GO nothing in it applies, activates a writer, changes a flag or a Task, or forces a
+producer run. E3 (turning `AVAILABILITY_SOURCE_REFS` on) is a separate operation
 after this apply, and AIR-849/E1c continues independently. The schema contract is
-[d1-schema.md](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-staged-migration-inert-not-applied).
+[d1-schema.md](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-provisional-inert-not-applied).
 
-## The candidate, derived mechanically
+## The numbered file, derived mechanically
 
-At preparation the actual predecessor is v68 (migration 0068 applied 7 Dec 2026), so the worked
-candidate below reads 68 to 69. **69 is not reserved**: the Controller assigns the next free number
-by readiness of the exact packages, the predecessor is re-read live at numbering, and the guard,
-bump and pins are recomputed. The derivation never changes a DDL byte:
+The provisional predecessor is v68 (migration 0068 applied 7 Dec 2026), so the worked package reads
+68 to 69. **69 is provisional, not reserved**: at admission the Controller re-reads the actual
+predecessor; if it is still v68 the number stands, otherwise guard, bump, reference and pins are
+recomputed and re-reviewed before merge. The derivation never changes a DDL byte:
 
 1. a predecessor guard: one `schema_contract` row, `version` exactly the predecessor, the
    `schema_contract_no_downgrade` trigger present, both `published_epg_show` and
    `published_epg_stage_row` present, none of the five new columns and none of the four index names
    present (a refusal inserts the forbidden `id 0` contract row and aborts the file);
-2. the staged file **verbatim**: its own structural guard, then five `ALTER TABLE … ADD COLUMN …
-   TEXT` (nullable, no default) and the four partial indexes of ADR 0248 decision 9;
+2. the staged file's structural guard and DDL **verbatim** (its header comments are replaced by the
+   numbered header): five `ALTER TABLE … ADD COLUMN … TEXT` (nullable, no default) and the four
+   partial indexes of ADR 0248 decision 9;
 3. the house version tail: `CREATE TRIGGER IF NOT EXISTS schema_contract_no_downgrade …` (already
    present, so a no-op re-assertion) and `UPDATE schema_contract SET version = <next> … WHERE id = 1
    AND version = <predecessor>`, with a note naming AIR-850 and the predecessor it followed.
 
-`tests/availability-source-refs-apply-candidate.mjs` builds exactly this text from the staged file
-and proves it on scratch SQLite over the real chain 0001 to 0068. At numbering, the same derivation
-with the assigned predecessor replaces the test constants; the DDL part does not change.
+`tests/availability-source-refs-apply-candidate.mjs` proves the actual numbered file on scratch
+SQLite over the real chain prefix to v68, and `tests/d1-migration-window-v68.mjs` proves the
+operator window below. If the predecessor has moved at admission, the same derivation is re-run
+with the assigned predecessor; the DDL part does not change.
 
 | Piece | Value at preparation |
 | --- | --- |
-| Staged file | `migrations/staged/availability-source-refs.sql`, 4,806 bytes, SHA-256 `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00`, Git blob `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
-| Candidate form | guard (predecessor 68) + staged file verbatim + trigger re-assertion + bump to 69; 13 statements in one atomic batch |
-| Number / predecessor at apply | assigned by the schema delivery Controller at admission; never inferred from this page |
-| Operator / reference | to be created at numbering: one new single-file window of the existing `scripts/d1-migration-window-production.mjs` following the v67 pattern (base-version window name, pinned file + generated reference, bookmark, fresh reread, atomic batch, readback, stop on unknown), plus its generated `scripts/d1-migration-window-v<base>-reference.json`. The v38–v54, v56, v58 and v67 manifests are not rewritten. |
+| Numbered file (provisional) | `migrations/0069_availability_source_refs.sql`, 5,157 bytes, SHA-256 `15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0`, Git blob `537b9559dbfbd0c8e9491b78c60151e3c931b69d` (the operator sends its 13 extracted statements as one atomic batch). The staged E1a bytes it carries were SHA-256 `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00`, Git blob `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9`. |
+| Candidate form | predecessor guard (68) + staged structural guard and DDL verbatim + trigger re-assertion + bump to 69; 13 statements in one atomic batch |
+| Number / predecessor at admission | confirmed or re-pinned by the schema delivery Controller at admission; never inferred from this page alone |
+| Operator / reference | the existing `scripts/d1-migration-window-production.mjs` with its fifth manifest selected by `--window v68` (base-version window name, pinned file + generated reference `scripts/d1-migration-window-v68-reference.json`, bookmark, fresh reread, atomic batch, readback, stop on unknown), following the v67 pattern scoped to the Availability facts. The v38–v54, v56, v58 and v67 manifests are not rewritten. |
 | Target | production D1 `iptv`; the UUID and serving Worker version are re-observed at preflight and must equal the GO (historical snapshots in dated evidence are not preflight evidence) |
 
 ## Admission steps (Controller, before any apply)
 
 1. Re-read live schema and the repository chain; confirm the actual predecessor and that no earlier
    unapplied numbered migration exists (the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068)).
-2. Assign the next free number `N`; write `migrations/NNNN_availability_source_refs.sql` by the
-   derivation above (header: schema vN, predecessor N−1, inert, deploy does not apply it, E3
-   separate); move the staged file out (it leaves `staged/` in the same PR, its bytes preserved as
-   the DDL inside the numbered file).
-3. Extend the operator with the new window and generate its reference from the unchanged chain;
-   update the candidate test to the assigned predecessor, the registry
+2. Confirm the provisional number 0069 against the actual queue, or re-pin the whole package to the
+   assigned number/predecessor (regenerate the guard, bump, reference and pins; the DDL does not
+   change). The staged file has already moved into the numbered file in this package.
+3. The operator window (`--window v68`), its generated reference and the candidate/operator tests
+   are prepared in this package; at admission, re-verify them against the confirmed
+   predecessor/number, the registry
    ([migrations/README.md](../../migrations/README.md)) and the schema contract section.
 4. Independent exact-HEAD review and CI; record the exact owner L3 GO **before** the numbered file
-   merges, naming the pins below, the `--quiet-until` instant and its attestation, and the serving
-   Worker version. Merge, then the required post-merge test/build and Deploy checks.
+   merges, naming the pins below, the `--quiet-until` instant and its attestation, the
+   `--flag-off-until` instant and the serving Worker version with its effective
+   `AVAILABILITY_SOURCE_REFS=off` observation. Merge, then the required post-merge test/build and
+   Deploy checks.
 5. Re-run `--status`; its printed digests, `filesPinned` and target identity must equal the GO. A
    difference is a stop.
 6. Apply once (below), read back, and record dated evidence. The apply proves schema presence only;
    `AVAILABILITY_SOURCE_REFS` stays off and E3 remains separate.
 
 ```bash
-node scripts/d1-migration-window-production.mjs --target iptv --window v<N-1> --status
+node scripts/d1-migration-window-production.mjs --target iptv --window v68 --status
 ```
 
 ```bash
-node scripts/d1-migration-window-production.mjs --target iptv --window v<N-1> --apply --through N --start N-1 --confirm apply --manifest-sha256 <64 hex> --operator-sha256 <64 hex> --quiet-until <UTC ...Z>
+node scripts/d1-migration-window-production.mjs --target iptv --window v68 --apply --through 69 --start 68 --confirm apply --manifest-sha256 <64 hex> --operator-sha256 <64 hex> --quiet-until <UTC ...Z> --flag-off-until <UTC ...Z>
 ```
 
-These commands are a template until step 3 exists; `--status` of every existing window stays
-read-only and unchanged by this preparation.
+`--status` of this window is strictly read-only (a `SELECT` per fact, zero writes) and of every
+existing window stays unchanged by this preparation. `--apply` exists only with the exact pins and
+future `--quiet-until` and `--flag-off-until` expiries of the admitted plan; a second `--apply`
+after success is refused (`start_mismatch`), never re-applied. If admission re-pins the number, the
+window name, through/start and digests are recomputed with it.
 
 ## Risk class and operational cost
 
@@ -107,7 +116,8 @@ created or altered and no run is forced to manufacture a window.
    bookmark reread; an intervening publish or assignment is `intervening_write` (refused before the
    send) and the apply is re-planned at the next natural gap. An interrupted stage by itself does
    not block correctness: E1a proves a stage begun before the schema publishes reference-less after
-   it, never mixed.
+   it, never mixed. The operator nevertheless refuses while a stage row is present
+   (`publish_stage_present`) and waits for the natural completion instead of racing the commit.
 4. **Targeted quiet.** The GO's `--quiet-until` must cover the reread, the batch and the readback;
    the operator refuses an expired proof or an observation older than 60 s.
 5. **Dormant boundary.** Immediately before the batch, read the serving Worker's effective
@@ -138,7 +148,7 @@ any mismatch:
 
 | Reason | Meaning | Write state |
 | --- | --- | --- |
-| predecessor or chain mismatch, `intervening_write`, `start_mismatch`, pin/digest mismatch, `quiet_proof_expired`, `preflight_stale`, `flag_not_off`, partial schema | refused before the send | none |
+| predecessor or chain mismatch, `intervening_write`, `start_mismatch`, pin/digest mismatch, `quiet_proof_expired`, `preflight_stale`, `flag_not_off`, `publish_stage_present`, `discovery_busy`, partial schema | refused before the send | none |
 | `statement_failed` | the batch was rejected and the readback equals the before-state | none (proven) |
 | `write_uncertain` | the response was lost, the readback is unreadable or differs | unknown: stop; a new `--status` and an owner decision; **never** an automatic retry or restore |
 
@@ -160,10 +170,11 @@ produced by the numbering step and change with any later edit:
 | Pin | Value |
 | --- | --- |
 | Staged file SHA-256 / Git blob (preparation) | `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00` / `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
-| Numbered file SHA-256 / Git blob | computed at numbering |
-| `--manifest-sha256` (file pin and reference) | computed at numbering |
-| `--operator-sha256` (operator file) | computed at numbering |
-| Reference file SHA-256 | computed at numbering |
+| Numbered file SHA-256 / Git blob | `15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0` / `537b9559dbfbd0c8e9491b78c60151e3c931b69d` |
+| `--manifest-sha256` (file pin and v68 reference) | `f5fe3b2afffe1191c4e6a18570e96a75dacd236ea98a010cb398c1e1cf2486d9` |
+| `--operator-sha256` (operator file) | `0f770ad11ae946434383bed321f3e980eb83e70ee13cdd21cd084a63ff4dbda9` |
+| v68 reference file SHA-256 | `4d63325dc9072a205e99b109c8454407d34f49ed79967a870d6cf0ac846ad3fd` |
+| Staged E1a bytes carried (provenance) | `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00` / `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
 
 The GO also names the `--quiet-until` instant and the attestation behind it, the target identity
 and serving Worker version observed for it (including that version's effective
@@ -190,5 +201,9 @@ Discovery member assignment on the candidate schema write the same legacy rows w
 and the E1a references with it on; the bounded readback above returns the applied values. The
 candidate's publisher/Discovery fixtures are E1a compatibility fixtures and do not prove E1b
 on-path binding semantics; `tests/availability-source-refs.mjs` and the AIR-848 binder tests stay
-the authority for writer semantics, and this candidate changes no writer byte. Dated record:
+the authority for writer semantics, and this candidate changes no writer byte. The exact operator
+package is proven by `tests/d1-migration-window-v68.mjs` (pins and reference regeneration equality,
+read-only status, populated apply, refusal classifications, atomic/lost/readback failures, quiet
+and flag-off expiry, intervening and unrelated writes); see also the
+[numbered package evidence](../evidence/d1-migration/air-850-numbered-package-2026-12-07.md). Dated record:
 [evidence](../evidence/d1-migration/air-850-availability-source-refs-candidate-2026-12-07.md).

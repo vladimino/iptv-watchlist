@@ -1215,7 +1215,8 @@ try{
 // the cursor survives, a completed lap is stored and RESTS (the stored clock is carried forward unchanged by a chunk that skips the binder), a refused guarded call keeps the stored state, a lap starts again only after the rest,
 // another run starts clean, the setting off writes no field, and the replay is not starved.
 try{
- const STAGED_REFS=fs.readFileSync('migrations/staged/availability-source-refs.sql','utf8');
+ // The typed-reference columns come from the numbered migration 0069's DDL statements (this fixture's chain ends at 0011, so that file's predecessor guard cannot apply here).
+ const NUMBERED_REFS=fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8').split('\n').filter(line=>/^ALTER TABLE|^CREATE INDEX/.test(line)).join('\n');
  const Binding=await import('../src/availability-binding.js');
  const decided=[],decisions={},catalog={};
  for(let index=0;index<9;index++){
@@ -1224,7 +1225,7 @@ try{
   catalog['tmdb_'+tmdb]={id:'tmdb_'+tmdb,tmdbId:tmdb,canonicalIdentity:'tmdb:'+tmdb,title:'Film '+key,original:'Film '+key,year:2005};
  }
  const {file,env}=await fixture({decided,decisions,catalog,extraHot:30});
- sql(file,STAGED_REFS);
+ sql(file,NUMBERED_REFS);
  sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-12-07T00:00:00Z','x','2026-12-07T00:00:00Z')`);
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  const clock={offset:0};
