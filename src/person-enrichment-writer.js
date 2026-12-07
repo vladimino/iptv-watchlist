@@ -18,7 +18,7 @@
 //                so a replay after the revision moved is `guarded_out` as well: there is nothing to repeat.
 // Anything else (the marker not open, a moved authority, an unreachable database, a refused shape) THROWS and never reads as a success. The request id contains the Person revision the unit read, so a
 // receipt abandoned for a moved Person never blocks the plan that follows it.
-import {database, failed, one, assertWritable, readAuthority} from './film-person-authority.js';
+import {database, failed, many, one, assertWritable, readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY, defineOperation, digestOf, receiptedWrite} from './canonical-receipts.js';
@@ -66,10 +66,10 @@ const SOURCE_UPSERT = 'INSERT INTO person_localization_source (person_id,source,
 const ALIAS_UPSERT = "INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT ?,?,'name',json_extract(j.value,'$.value'),json_extract(j.value,'$.source'),json_extract(j.value,'$.language'),json_extract(j.value,'$.type'),?,json_extract(j.value,'$.provenance') FROM json_each(?) j WHERE 1 ON CONFLICT(record_id,kind,value,source) DO UPDATE SET language=excluded.language,type=excluded.type,observed_at=excluded.observed_at,provenance_json=excluded.provenance_json WHERE excluded.observed_at>person_record_alias.observed_at";
 
 // The statements of ONE effect, in batch order. `request` is stamped in every stored provenance, which is how a readback finds what this request wrote.
-function effectStatements({personId, recordId, effect, at, request}) {
+function effectStatements({personId, recordId, effect, at, request, scope}) {
   const out = [];
   const display = effect.display ? nameRow(effect.display) : null;
-  if (display) out.push([SOURCE_UPSERT, [recordId, display.source, display.value, text(effect.sourceVersion, 200), JSON.stringify(display.provenance ?? {}), request, at, at]]);
+  if (display) out.push([SOURCE_UPSERT, [recordId, display.source, display.value, text(effect.sourceVersion, 200), JSON.stringify(scope && display.source === 'ai' ? {...(display.provenance ?? {}), scope} : (display.provenance ?? {})), request, at, at]]);
   const seen = new Set();
   const aliases = [];
   const add = row => { const id = row.source + '\u0000' + row.value; if (seen.has(id) || (display && row.source === display.source && row.value === display.value)) return; seen.add(id); aliases.push(row); };
@@ -90,10 +90,13 @@ async function writeEffect(env, input, ctx, at) {
   const db = database(env);
   const recordId = await carrierRecord(db, personId, input.source, effect.proof?.key);
   if (!recordId) throw failed('film_person_precondition');
+  // An AI name is a Person-level fact over the member records its input described (ADR 0236 decision 1), not a fact of the one record that carries the row: the scope is stored in its provenance, read under the same Person
+  // revision fence, and a later split that separates those records leaves it the name of NONE of the resulting Persons (planFactScopes; the reader never presents a spanning scope as a name).
+  const scope = input.source === 'ai' ? (await many(db, 'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [personId])).map(row => row.record_id) : null;
   const entities = [{kind: 'person', id: personId, expected: input.guards.personRevision}];
   const statements = fenced.head(gate, entities);
   statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)'), [recordId, personId]]);
-  for (const statement of effectStatements({personId, recordId, effect, at, request: ctx.requestId})) statements.push(statement);
+  for (const statement of effectStatements({personId, recordId, effect, at, request: ctx.requestId, scope})) statements.push(statement);
   statements.push(outcomeStatement, outcomeApplied, [fenced.BUMP, ['person', personId, at]]);
   const tail = fenced.receiptTail({requestId: ctx.requestId, attempt: ctx.attempt, now: at, target: ctx.target}, {kind: 'person', id: personId});
   await fenced.commit(env, gate, statements, entities, tail);
@@ -134,7 +137,8 @@ export async function commitPersonEnrichment(env, input, {now, policy = RETRY_PO
   const route = await writerRoute(env);
   if (route.writer !== 'canonical') throw failed('film_person_not_open');
   if (input.effect === null) {
-    // Nothing canonical to write: the guarded outcome alone, exactly as the store builds it.
+    // Nothing canonical to write: the guarded outcome alone, exactly as the store builds it. The store's statement carries the captured Person revision (`personRevision`), so a change of only the canonical
+    // revision after the plan refuses it as well; no receipt and no extra round trip.
     return {status: (await Store.runStatement(env, input.outcomeStatement)) ? 'applied' : 'guarded_out'};
   }
   const clock = typeof now === 'function' ? now : () => input.at;

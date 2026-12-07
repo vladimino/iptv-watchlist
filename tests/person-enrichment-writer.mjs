@@ -6,6 +6,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Members from '../src/canonical-person-store.js';
+import * as Membership from '../src/canonical-person-membership.js';
 import * as Store from '../src/person-enrichment-store.js';
 import {stepWork,stepAi} from '../src/person-enrichment-producer.js';
 import {commitPersonEnrichment} from '../src/person-enrichment-writer.js';
@@ -118,6 +119,50 @@ const receipts=file=>sql(file,"SELECT operation,state,planned_revision,applied_r
  const nul=await stepAi(env2,{persons:[aiFacts({revision:before2})],deps:{aiRunner:runner(null),commit:(e,input)=>commitPersonEnrichment(e,input)},generation:7,leaseId:LEASE,now:AT});
  assert.equal(nul.results[0].status,'applied');assert.equal(state(file2,'ai').status,'complete_with_gaps');
  assert.deepEqual([sources(file2).length,rev(file2),receipts(file2).length],[0,before2,0],'a state-only outcome writes no canonical fact and no receipt');
+}
+// P1 (review of #1330): an AI name over SEVERAL member records is a Person-level fact with a scope; after a legitimate detach it is the name of NEITHER resulting Person
+{
+ const LA='person:actor/bruce-willis',AI_RU='Брюс Уиллис';
+ const file=await world();const env=envOf(file);
+ exec(file,`INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}');INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${LA}','actor/bruce-willis',1,'${AT}');`);
+ const credit=[{filmId:'film:tmdb:1',role:'actor',source:'tmdb',sourceOrdinal:0,observedAt:AT}];
+ await Members.writeRecordEvidence(env,{at:AT,personId:PID,expectedRevision:rev(file),records:[{recordId:PID,source:'tmdb',credits:credit}]});
+ await Members.writeRecordEvidence(env,{at:AT,personId:LA,expectedRevision:0,records:[{recordId:LA,source:'letterboxd',externalIds:[{scheme:'letterboxd_person',value:'bruce-willis',trusted:true,source:'letterboxd',obtained:'credit',observedAt:AT}],aliases:[{value:'Bruce Willis',source:'letterboxd',type:'credit',observedAt:AT}],credits:credit}]});
+ const revs=id=>Number(sql(file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${id}'),0) r`)[0].r);
+ const merged=await Membership.mergePersons(env,{mergeId:'m:both',personIds:[PID,LA],expectedRevisions:{[PID]:revs(PID),[LA]:revs(LA)},basis:'co_credit',evidence:{note:'fixture'},at:AT});
+ const survivor=merged.survivor||merged.personId||merged.id;
+ const members=sql(file,`SELECT record_id FROM person_record WHERE person_id='${survivor}' ORDER BY record_id`).map(r=>r.record_id);
+ assert.deepEqual(members,[LA,PID].sort(),'one Person with two member records');
+ const aiFacts={personId:survivor,cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:[],revision:revs(survivor),parentEpoch:0,planEpoch:0};
+ await prime(file);
+ const parent=sql(file,`SELECT plan_epoch FROM person_enrichment_state WHERE person_id='${survivor}' AND part='person'`)[0];
+ aiFacts.parentEpoch=Number(parent?.plan_epoch??0);aiFacts.revision=revs(survivor);
+ const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:AI_RU,confidence:'high'}))),usage:{prompt_tokens:200,completion_tokens:60}};};
+ const done=await stepAi(env,{persons:[aiFacts],deps:{aiRunner:runner,commit:(e,input)=>commitPersonEnrichment(e,input)},generation:7,leaseId:LEASE,now:AT});
+ assert.deepEqual(done.written,[survivor]);
+ const row=sources(file).find(r=>r.source==='ai');
+ assert.equal(row.person_id,members[0],'the row sits on the lowest member record');
+ assert.deepEqual(JSON.parse(row.provenance_json).scope,members,'but its stored scope is every member record the input described');
+ const Reader=await import('../src/canonical-person-reader.js');
+ assert.equal((await Reader.readCanonicalPerson(env,survivor)).name.value,AI_RU,'while the scope is whole it is the Person\'s provisional name');
+ const split=await Membership.splitPerson(env,{splitId:'s:both',personId:survivor,expectedRevision:revs(survivor),separate:[LA],reverts:'m:both',basis:'split',at:AT,facts:[{factId:'ai:'+row.person_id,kind:'ai_localization',scope:JSON.parse(row.provenance_json).scope}]});
+ assert.deepEqual(split.scopes.held.map(item=>item.factId),['ai:'+row.person_id],'the split holds the spanning AI fact for neither Person');
+ const personOf=record=>sql(file,`SELECT person_id FROM person_record WHERE record_id='${record}'`)[0].person_id;
+ assert.notEqual(personOf(PID),personOf(LA),'the detach produced two Persons');
+ for(const id of [personOf(PID),personOf(LA)]){
+  const person=await Reader.readCanonicalPerson(env,id);
+  assert.notEqual(person.name.status,'provisional',id+': a scope spanning Persons is no preferred name');assert.notEqual(person.name.value,AI_RU);
+  assert.equal(person.aliases.some(a=>a.value===AI_RU),id===personOf(row.person_id),id+': only the holder of the row keeps it, as a searchable alias (type unverified), never as a name');
+ }
+}
+// P2 (review of #1330): a state-only outcome is refused when ONLY the canonical Person revision moved after the plan
+{
+ const file=await world();const env=await prime(file);
+ const aiFacts={personId:PID,cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'송강호',aliases:[],revision:rev(file),parentEpoch:0,planEpoch:0};
+ const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:null,confidence:'high'}))),usage:{prompt_tokens:200,completion_tokens:60}};};
+ const moved=async(e,input)=>{exec(file,`UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${PID}'`);return commitPersonEnrichment(e,input);};
+ const result=await stepAi(env,{persons:[aiFacts],deps:{aiRunner:runner,commit:moved},generation:7,leaseId:LEASE,now:AT});
+ assert.equal(result.results[0].status,'guarded_out');assert.equal(state(file,'ai'),undefined,'no state row was written');
 }
 // scope off: no effect at all (stepWork never reaches the port)
 {
