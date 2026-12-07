@@ -9,6 +9,7 @@
 // The registry DIFFERENTIAL_COVERAGE (what handoffReadiness trusts) is checked here against the scenarios that really ran. No Worker, R2, TMDB or production access.
 // DIFFERENTIAL_REGISTRY_SOURCE points the test at a mutant copy of the registry; DIFFERENTIAL_INJECT adds a deliberately unclassified difference
 // (tests/canonical-differential-mutation.mjs).
+import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';

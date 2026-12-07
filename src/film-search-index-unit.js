@@ -114,6 +114,8 @@ export function mergedSourceRows(to,fromSources,toSources){
 // `localizationRow` is the raw film_dimension row of the source that the merge moves to the survivor (or null when the survivor keeps its own): the caller's reconcile decision, not re-derived here.
 export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
+ // AIR-808 dark gate (ADR 0243): closed means the exact legacy merge, whatever the schema state: no schema probe, no owner read, no merged-name statement.
+ if(!filmSearchIndexMaintenanceActive())return null;
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let state;

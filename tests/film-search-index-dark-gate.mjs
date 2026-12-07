@@ -62,9 +62,11 @@ function traced(kind,owner='d1'){
  fs.copyFileSync(template(kind,owner),file);
  const base=d1Standin(file);
  const reads=[],batches=[];
- const prepare=sql=>{const prepared=base.prepare(sql);const read=(name,params)=>(...a)=>{reads.push([sql,params]);return prepared[name](...a);};
-  const wrap=params=>{const bound=params.length?prepared.bind(...params):prepared;return {__sql:sql,__params:params,first:(...a)=>{reads.push([sql,params]);return bound.first(...a);},all:(...a)=>{reads.push([sql,params]);return bound.all(...a);},run:(...a)=>{reads.push([sql,params]);return bound.run(...a);},_bound:bound};};
-  return {bind:(...params)=>{const w=wrap(params);const statement=prepared.bind(...params);statement.__sql=sql;statement.__params=params;return statement;},first:(...a)=>{reads.push([sql,[]]);return prepared.first(...a);},all:(...a)=>{reads.push([sql,[]]);return prepared.all(...a);},run:(...a)=>{reads.push([sql,[]]);return prepared.run(...a);},read};};
+ const prepare=sql=>{const prepared=base.prepare(sql);
+  // The ACTUAL bound statement is returned (text and params kept for batch()); its direct first/all/run record the SQL and bound values.
+  const record=(statement,params)=>{statement.__sql=sql;statement.__params=params;for(const method of ['first','all','run']){const original=statement[method]?.bind(statement);if(original)statement[method]=(...a)=>{reads.push([sql,params]);return original(...a);};}return statement;};
+  const direct=method=>(...a)=>{reads.push([sql,[]]);return prepared[method](...a);};
+  return {bind:(...params)=>record(prepared.bind(...params),params),first:direct('first'),all:direct('all'),run:direct('run')};};
  const DB={...base,prepare,batch:async list=>{batches.push(list.map(item=>[item.__sql??item.text??item.sql,item.__params??[]]));return base.batch(list);}};
  return {file,env:{DB},reads,batches};
 }
@@ -132,6 +134,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   assert.deepEqual(runs[kind].rows,runs.v59.rows,label+' '+kind+': the same canonical rows');
  }
  assert.equal(runs.v59.batches.flat().some(([text])=>/film_search_/.test(text)),false,label+': the legacy batch names no index table');
+ if(runs.v59.outcome.ok)assert.ok(runs.v59.reads.some(([,params])=>params.length>0),label+': the tracer records BOUND direct reads');
 }
 
 // 2. A merge at v59 and at v67 (both tables, partial): the legacy merge, no index or merged-name statement, empty index, normal outcome and canonical rows.

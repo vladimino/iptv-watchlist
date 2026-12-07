@@ -1,6 +1,7 @@
 // AIR-808 S3.3 (ADR 0243 decision 3): mergeFilms maintains the derived search index in its OWN fenced merge batch, on the sqlite3-CLI D1
 // stand-in over the real migration chain. No Worker, R2, TMDB or production access. The index is inert while its tables are absent; with the tables present the owner domain must be
 // provably D1-authoritative, a partial schema fails closed, an owner conflict never indexes a lower tier, and an owner commit between plan and commit refuses the whole batch.
+import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
