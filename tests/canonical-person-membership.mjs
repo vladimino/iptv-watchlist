@@ -1479,4 +1479,94 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.equal(await code(check(file, dec(file, {id: 'r9', action: 'reverse'}))), 'person_owner_authority_unavailable');
 }
 
+// 3.14 the receipt adapter of the authenticated owner commands (AIR-756 slice 6): one atomic receipted batch per stored decision; replay, settlement, forgery and refusals end to end
+{
+  const Cmd = await import('../src/canonical-person-owner-commands.js');
+  const Receipts = await import('../src/canonical-receipts.js');
+  const T = '2026-12-07T09:00:00.000Z';
+  const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+  const BASELINE = "INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'" + EMPTY + "','" + EMPTY + "','2026-11-11T09:00:01.000Z');";
+  const fixture = async decisions => {
+    const file = world({enforce: true});
+    exec(file, BASELINE);
+    await seed(file, [TA]);
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [bridgeRow(TA)]}, {recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD)]}, {recordId: LA, source: 'tmdb', externalIds: []}]});
+    exec(file, "UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+    const seen = decisions.map(item => ({...item, revision: item.revision === 'now' ? rev(file, TA) : item.revision === 'next' ? rev(file, TA) + 1 : item.revision}));
+    exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${TD}','${JSON.stringify({decisions: seen}).replace(/'/g, "''")}',NULL,'unlinked',5);`);
+    return file;
+  };
+  const reject = {id: 'c-reject', action: 'reject', personId: TA, revision: 'now', scheme: 'imdb_nm', value: IMDB, recordId: TD, at: T};
+  const detach = {id: 'c-detach', action: 'detach', personId: TA, revision: 'now', recordIds: [LA], at: T};
+  const receipts = file => sql(file, 'SELECT operation,origin,target_id,state,planned_revision,applied_revision,attempts,error_class FROM canonical_write_receipt ORDER BY request_id');
+  const run = (file, id, extra = {}) => Cmd.applyOwnerCommand(envOf(file), {origin: 'owner_editor', decisionId: id, now: AT, ...extra});
+  // 1. reject: one atomic receipted batch, the receipt is applied in the same batch as the mutation and carries the captured revision
+  {
+    const file = await fixture([reject, detach]);
+    const before = rev(file, TA);
+    const out = await run(file, 'c-reject');
+    assert.equal(out.state, 'applied');
+    assert.deepEqual(plain(receipts(file)), [{operation: 'person_owner_command', origin: 'owner_editor', target_id: TA, state: 'applied', planned_revision: before, applied_revision: before + 1, attempts: 1, error_class: null}]);
+    assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 1);
+    // replay: the effect exists, no second receipt, no second batch
+    assert.equal((await run(file, 'c-reject')).state, 'noop');
+    assert.equal(receipts(file).length, 1);
+    assert.equal(rev(file, TA), before + 1);
+    // 2. a stale captured revision: the writer's own fence refuses, nothing is written and no receipt claims otherwise
+    const stale = await run(file, 'c-detach').then(item => item, error => ({error: error.code}));
+    assert.deepEqual(plain(stale), {error: 'film_person_revision_conflict'});
+    assert.deepEqual(receipts(file).map(item => [item.state, item.error_class, item.planned_revision]).sort(), [['applied', null, before], ['failed', 'film_person_revision_conflict', before]], 'the refused command is a failed receipt planned against the CAPTURED revision, known not applied');
+    assert.equal(sql(file, `SELECT COUNT(*) n FROM person_merge WHERE merge_id='owner:c-detach'`)[0].n, 0);
+  }
+  // 3. unknown decision, forged id and a held gate
+  {
+    const file = await fixture([reject]);
+    assert.equal(await code(run(file, 'nope')), 'person_owner_decision_unproven');
+    assert.equal(receipts(file).length, 0);
+    exec(file, "UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;");
+    assert.equal(await code(run(file, 'c-reject')), 'film_person_held', 'a held gate defers, it never falls back');
+    assert.equal(receipts(file).length, 0);
+  }
+  // 4. detach: the stable split identity and the settled receipt
+  {
+    const file = await fixture([detach]);
+    const out = await run(file, 'c-detach');
+    assert.equal(out.state, 'applied');
+    assert.equal(sql(file, `SELECT COUNT(*) n FROM person_merge WHERE merge_id='owner:c-detach' AND kind='split'`)[0].n, 1);
+    assert.equal((await run(file, 'c-detach')).state, 'noop');
+  }
+  // 5. settlement: a lost mark leaves a pending receipt; reconciliation without evidence never applies it (needs review), an edited decision is abandoned as a moved source
+  {
+    const file = await fixture([reject]);
+    const plan = await Cmd.planOwnerCommand(envOf(file), 'c-reject');
+    const digest = await Cmd.decisionDigest(plan.decision);
+    const requestId = await Receipts.requestIdOf({origin: 'owner_editor', operation: 'person_owner_command', source: {event: 'owner:c-reject', target: {kind: 'person', id: TA}, digest}});
+    const ops = Receipts.operationRegistry([Cmd.ownerCommandOperation({replan: async () => 'c-reject'})]);
+    // the receipt is reserved (pending) and the batch never ran
+    await Receipts.receiptedWrite(envOf(file), {requestId, operation: 'person_owner_command', origin: 'owner_editor', target: {kind: 'person', id: TA}, expectedRevision: plan.decision.revision, digest, now: () => AT}, {atomic: true, readback: ops.get('person_owner_command').readback, revalidate: ops.get('person_owner_command').revalidate, run: async () => { throw Object.assign(new Error('lost'), {code: 'film_person_unavailable'}); }}).catch(() => null);
+    assert.ok(receipts(file).length === 1 && receipts(file)[0].state !== 'applied', JSON.stringify(receipts(file)));
+    // the same request id replays the same stored decision and lands it
+    const outcome = await Receipts.reconcileReceipts(envOf(file), {operations: ops, now: () => '2026-12-05T10:10:00.000Z', settle: true});
+    assert.equal(outcome.replayed.length, 1);
+    assert.deepEqual(plain(receipts(file)).map(item => [item.state, item.planned_revision, item.applied_revision, item.attempts]), [['applied', 2, 3, 2]], 'the same request id replayed the stored decision and landed it atomically');
+    assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 1);
+    // a pending receipt of a decision that was EDITED since is a moved source: abandoned, never applied; a Person that moved since the owner decided is stale: abandoned for repair, never refreshed
+    for (const [name, mutate, errorClass] of [
+      ['edited', file => exec(file, `UPDATE owner_review_entry SET payload_json=replace(payload_json,'"at":"${T}"','"at":"2026-12-09T09:00:00.000Z"') WHERE kind='person';`), 'producer_source_changed'],
+      ['moved', file => exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA}';`), 'stale_revision_needs_repair'],
+    ]) {
+      const file = await fixture([reject]);
+      const original = await Cmd.planOwnerCommand(envOf(file), 'c-reject');
+      const originalDigest = await Cmd.decisionDigest(original.decision);
+      const id = await Receipts.requestIdOf({origin: 'owner_editor', operation: 'person_owner_command', source: {event: 'owner:c-reject', target: {kind: 'person', id: TA}, digest: originalDigest}});
+      const spec = Cmd.ownerCommandOperation({replan: async () => 'c-reject'});
+      await Receipts.receiptedWrite(envOf(file), {requestId: id, operation: 'person_owner_command', origin: 'owner_editor', target: {kind: 'person', id: TA}, expectedRevision: original.decision.revision, digest: originalDigest, now: () => AT}, {atomic: true, readback: spec.readback, revalidate: spec.revalidate, run: async () => { throw Object.assign(new Error('lost'), {code: 'film_person_unavailable'}); }}).catch(() => null);
+      mutate(file);
+      await Receipts.reconcileReceipts(envOf(file), {operations: Receipts.operationRegistry([spec]), now: () => '2026-12-05T10:10:00.000Z', settle: true});
+      assert.deepEqual(plain(receipts(file)).map(item => [item.state, item.error_class]), [['abandoned', errorClass]], name);
+      assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 0, name + ': nothing written');
+    }
+  }
+}
+
 console.log('Canonical Person S2/S2b: native-first resolver, reversible merge and split, per-row rejection passed');
