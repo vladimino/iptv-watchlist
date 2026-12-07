@@ -33,7 +33,8 @@ import {ownedAttemptCondition,runOperationKey} from './receipt-operation-key.js'
 import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated-admission-producer.js';
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
-import {hasLidAdmissionTable} from './film-admission.js';
+import {hasLidAdmissionTable,placeIndex} from './film-admission.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
 import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision} from './claim-ledger-veto.js';
 
@@ -321,7 +322,10 @@ export async function commitUnifiedAdmission(env,{plan,proof,at,requestId,marks,
  const condition=d1BatchCondition(admission);
  const entities=[{kind:'film',id:plan.id,expected:plan.revision}];
  const statements=[...fenced.head(gate,entities),...unifiedStatements({plan,proof:normalized,at,requestId,admissionCondition:condition,marks,evidence,digest})];
- await fenced.commit(env,gate,statements,entities,[]);
+ // AIR-808 S3.5: the search index unit rides before the revision bump; both receipt tails stay AFTER it (the position of the bump is found, never assumed). `null` while the dark gate is closed.
+ // the original title only FILLS a missing one (`COALESCE(film.original_title,excluded.original_title)`), the alias is the short code this batch writes
+ const index=await planFilmSearchIndexUnit(env,{id:plan.id,assertSql:fenced.assertSql,pending:{originalTitle:normalized.title,aliases:[normalized.sourceCode],keepOriginalTitle:true}});
+ await fenced.commit(env,gate,statements,entities,[],placeIndex(statements,index));
  return {id:plan.id,revision:plan.revision+1,minted:plan.outcome==='mint',added:[...plan.add]};
 }
 

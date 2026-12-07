@@ -57,7 +57,7 @@ export async function recordLocalizationSources(env,input){
  }
  statements.push([fenced.BUMP,[spec.entity,id,at]]);
  // AIR-808 S3.2c: a Film's automatic source can change its effective title, so the derived search index unit is replaced in THIS batch (the owner evidence proof rides with it; a Person has
- // no index). Inert while the index tables are absent. The source rows written here, as bound (`provenanceJson` is the stored text), overlay the stored rows of the resolution.
+ // no index). Inert while the maintenance gate is closed or the index tables are absent. The source rows written here, as bound (`provenanceJson` is the stored text), overlay the stored rows of the resolution.
  const index=spec.entity==='film'?await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,localization:{sources:write.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenanceJson:item.provenance,observedAt:item.observedAt}))}}):null;
  await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1,written:write.map(item=>item.source),skipped};

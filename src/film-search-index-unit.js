@@ -1,6 +1,6 @@
 // AIR-808 S3.2b (ADR 0243 decision 3): the fenced index unit of ONE canonical Film write, planned for the writer that is about to commit.
 //
-// WRITER-FREE and INERT while the index tables are absent: the caller passes its own fence builder (`assertSql`, canonical-mutations' `fenced.assertSql`), so this module imports no
+// WRITER-FREE and INERT while the maintenance gate is closed or the index tables are absent: the caller passes its own fence builder (`assertSql`, canonical-mutations' `fenced.assertSql`), so this module imports no
 // writer and can be scoped in front of the canonical writers in the Worker bundle. It composes only existing pieces: the schema state and the unit planner of the seam
 // (src/film-search-index-writer.js), the owner-review evidence read and its batch predicates (src/film-owner-evidence.js, the one implementation the projection also uses) and the
 // existing canonical title resolution (src/localization-resolution.js, policy `fixed_order/v1`).
@@ -71,9 +71,11 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  try{
   [names,dimensions,sources]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id])]);
  }catch(error){throw failed('film_person_unavailable',error);}
- const after=nameInputsAfter(names,pending);
+ // `pending.keepOriginalTitle` (AIR-808 S3.5, the admission writers): `original_title=COALESCE(film.original_title,excluded.original_title)` keeps ANY stored non-null title, an exact empty string
+ // included, and only fills a missing one; the other writers replace the stored title (`COALESCE(excluded,stored)`).
+ const after=pending.keepOriginalTitle===true?{...nameInputsAfter(names,{aliases:pending.aliases}),originalTitle:names.originalTitle??(typeof pending.originalTitle==='string'?pending.originalTitle:null)}:nameInputsAfter(names,pending);
  // `film.original_title=COALESCE(excluded,stored)` replaces the stored title by ANY non-null incoming value, an empty string included (nameInputsAfter keeps only non-empty ones).
- if(pending.originalTitle==='')after.originalTitle='';
+ if(pending.keepOriginalTitle!==true&&pending.originalTitle==='')after.originalTitle='';
  const {title,tier}=displayTitleOf(id,rowsAfter(id,{dimensions,sources},localization),token);
  let unit;
  try{unit=planFilmIndexUnit({filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases});}
@@ -102,7 +104,7 @@ export function mergedSourceRows(to,fromSources,toSources){
  return [...rows.values()];
 }
 
-// The merge unit of ONE merge of `from` into `to`, planned for mergeFilms before it commits. Returns null while the index tables are absent (the batch is then exactly the old one); a partial schema
+// The merge unit of ONE merge of `from` into `to`, planned for mergeFilms before it commits. Returns null while the maintenance gate is closed or the index tables are absent (the batch is then exactly the old one); a partial schema
 // fails closed (`film_search_index_schema_inconsistent`); the owner domain must be provably D1-authoritative (`localization_owner_unavailable`).
 //   proof     owner evidence of BOTH Films (the survivor's closure and the source's closure, each unbounded and proved set-wise) plus the marker generation: placed BEFORE the first mutation, so a closure that
 //             moved, a re-linked owner row or an owner commit between plan and commit refuses the whole batch before anything is written;
