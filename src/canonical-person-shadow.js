@@ -12,14 +12,12 @@
 // Stored: ids, keys and ordinals the legacy write already carries; no new payload, name or personal data.
 import {database,failed,many,one} from './film-person-authority.js';
 import {canonicalPersons} from './domain/canonical-person.js';
-import {KEYS_PER_CLAIM_CHUNK,OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
+import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
 // The shadow adds statements to the writer's own batch (legacy statements are capped at MUTATION_STATEMENT_CAP). The shadow of one writer call is at most this many more; a call that needs more is refused `film_person_bounded` before the database is touched.
 // Derived, not chosen: the legacy writer accepts at most MUTATION_STATEMENT_CAP (60) statements, so at most 58 evidence rows (one statement each) and 58 aliases (10 per statement, 6 statements); the fixed part (proof, record, fences, claims, bumps, redirect) is at most 14. 58+6+14 = 78, rounded to 80.
-export const SHADOW_STATEMENT_ALLOWANCE=80;
 // Credit persons of one Film write: one D1 statement binds at most 100 values and the id list is bound once per statement.
-export const SHADOW_CREDIT_PERSONS_MAX=80;
 const PERSON_ID=/^person:.+/;
 const assertion=(sql,condition,params=[])=>[sql.assertSql(condition),params];
 const marks=list=>list.map(()=>'?').join(',');
@@ -259,7 +257,6 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
  if(holder!==id)out.push(['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT record_id,person_id,? FROM person_record WHERE record_id=? AND person_id<>record_id ON CONFLICT(from_id) DO NOTHING',[at,id]]);
  // The legacy BUMP revises the legacy Person `id`; the holder is revised here unless it is that Person.
  if(holder!==id)out.push([sql.BUMP,['person',holder,at]]);
- if(out.length>SHADOW_STATEMENT_ALLOWANCE)throw failed('film_person_bounded');
  return out;
 }
 
@@ -271,7 +268,6 @@ export async function stateShadowStatements(env,sql,plan,{id,at}){
  const out=await personShadowStatements(env,sql,plan,{id,person,at,planned});
  if(plan.state==='absent')return out;
  out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
- if(out.length>SHADOW_STATEMENT_ALLOWANCE)throw failed('film_person_bounded');
  return out;
 }
 
@@ -307,29 +303,25 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
  if(plan.state==='absent')return out;
  const ids=sortedUnique(upsert.map(item=>item.personId));
  const touched=sortedUnique([...ids,...remove.map(item=>item.personId)]);
- if(ids.length>SHADOW_CREDIT_PERSONS_MAX||touched.length>SHADOW_CREDIT_PERSONS_MAX)throw failed('film_person_bounded');
  // A legacy removal retracts only the legacy-origin contribution of that (record, role), and runs BEFORE the mirror: a remove and an upsert of the same pair in one call leaves the new legacy credit mirrored. A contribution of another source is not the legacy removal's to delete.
  if(remove.length){
   const pairs=sortedUnique(remove.map(item=>item.personId+'\n'+item.role));
-  out.push(["DELETE FROM film_person_credit_record WHERE film_id=? AND source='"+LEGACY_ORIGIN+"' AND (record_id||char(10)||role) IN ("+marks(pairs)+")",[filmId,...pairs]]);
+  out.push(["DELETE FROM film_person_credit_record WHERE film_id=? AND source='"+LEGACY_ORIGIN+"' AND (record_id||char(10)||role) IN (SELECT value FROM json_each(?))",[filmId,JSON.stringify(pairs)]]);
  }
  if(ids.length){
-  const where='p.id IN ('+marks(ids)+')';
-  out.push(...admitStatements(where,ids,at));
-  out.push(...legacyFactsStatements(where,ids,at));
-  out.push(redirectStatement('r.record_id IN ('+marks(ids)+')',ids,at));
-  out.push(mirrorStatement('l.film_id=?',' AND l.person_id IN ('+marks(ids)+')',[filmId,...ids],at));
+  const list=JSON.stringify(ids),member='(SELECT value FROM json_each(?))';
+  const where='p.id IN '+member;
+  out.push(...admitStatements(where,[list],at));
+  out.push(...legacyFactsStatements(where,[list],at));
+  out.push(redirectStatement('r.record_id IN '+member,[list],at));
+  out.push(mirrorStatement('l.film_id=?',' AND l.person_id IN '+member,[filmId,list],at));
  }
  if(touched.length){
-  out.push(bumpStatement('r.record_id IN ('+marks(touched)+')',touched,at));
+  out.push(bumpStatement('r.record_id IN (SELECT value FROM json_each(?))',[JSON.stringify(touched)],at));
   // every typed key the credited records now carry: their native keys AND the bridge keys admitted with them (legacy facts), through the shared holder derivation.
   out.push(...claimsOfList(nativeKeysOf(ids)));
-  for(let index=0;index<ids.length;index+=KEYS_PER_CLAIM_CHUNK){
-   const part=ids.slice(index,index+KEYS_PER_CLAIM_CHUNK);
-   out.push(...claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id IN ('+marks(part)+')',part,[]));
-  }
+  out.push(...claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)],[]));
  }
- if(out.length>SHADOW_STATEMENT_ALLOWANCE)throw failed('film_person_bounded');
  return out;
 }
 

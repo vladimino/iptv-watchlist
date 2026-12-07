@@ -31,15 +31,15 @@ const envOf=file=>({DB:d1Standin(file)});
 // AIR-572 RCA (production 24 Nov 2026, P518, 4,042 units): (a) the stop/hand-off lost its revision CAS because the fence was COPIED after the release pin while the slice commits renewed the
 // lease through the original object (`producer_cas_lost`), and (b) the instance stopped `producer_budget_infeasible` after its first full invocation (about 37 statements per unit). Since the
 // fix every Producer operation is admitted at an a-priori ceiling with the end reserve kept, on ONE instance meter (claim and end path included).
-// Fixture on the REAL Workflow path, membership marker `sync`/1 as deployed: heterogeneous units (0 to 12 actors, 1 to 3 directors, one Film over the credit cap = a planner refusal),
+// Fixture on the REAL Workflow path, membership marker `sync`/1 as deployed: heterogeneous units (0 to 12 actors, 1 to 3 directors, every fifth Film carries a duplicated credit = a per-unit planner refusal (ADR 0249: a long list is no longer refused)),
 // then a second generation in which only the LAST films change (cheap no-ops first, expensive credit changes later). Asserted per instance: total metered spend inside the headroom,
 // each admitted operation's real cost under its ceiling, the end path under the reserve; and the chain completes with every unit durable, no shadow Film, membership untouched.
 export const producerFixture=(file,generation,{changed=0,run='run-p'}={})=>{
  const films=[];
  for(let i=1;i<=40;i++){
   const swap=generation>10&&i>40-changed;
-  const n=i%5===0?51:i%13;
-  films.push({id:'tmdb_'+i,title:'Film '+i,directors:Array.from({length:1+(i%3)},(_,d)=>({id:'director/d'+i+'_'+d,name:'Director'})),actors:Array.from({length:n},(_,c)=>({id:'actor/a'+(i*100+c+(swap?50:0)),name:'Actor'}))});
+  const n=i%5===0?3:i%13,dup=i%5===0;
+  films.push({id:'tmdb_'+i,title:'Film '+i,directors:Array.from({length:1+(i%3)},(_,d)=>({id:'director/d'+i+'_'+d,name:'Director'})),actors:Array.from({length:dup?n+1:n},(_,c)=>({id:'actor/a'+(i*100+(dup&&c===n?0:c)+(swap?50:0)),name:'Actor'}))});
  }
  const doc=JSON.stringify({films}).replace(/'/g,"''");
  return "DELETE FROM published_epg_member;DELETE FROM published_epg_document;"+

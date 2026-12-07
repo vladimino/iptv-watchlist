@@ -34,12 +34,12 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
  const {file}=world;
  assert.equal((await driveChain(world,{generation:10})).last.state,'complete');
  assert.equal(sqlite(file,producerFixture(file,11,{changed:8,run:'run-q'})).status,0);
- const first=await driveChain(world,{generation:11,limitCalls:1850,programmeRunId:'run-q'});
+ const first=await driveChain(world,{generation:11,limitCalls:1750,programmeRunId:'run-q'});
  assert.equal(first.last.state,'complete',JSON.stringify(first.last));
  assert.equal(sqlite(file,producerFixture(file,12,{changed:16,run:'run-q'})).status,0);
  const reopened=await Chain.reopenChain(world.env,{chain:await Chain.readChain(world.env,'run-q'),generation:12,at:AT,nowMs:Date.parse(AT)});
  assert.equal(reopened.state,'pending');
- const capped=await driveChain(world,{generation:12,limitCalls:1850,programmeRunId:'run-q'});
+ const capped=await driveChain(world,{generation:12,limitCalls:1750,programmeRunId:'run-q'});
  assert.equal(capped.last.state,'stopped',JSON.stringify(capped.last));assert.equal(capped.last.code,'producer_chain_epoch_cap');
  assert.equal(one(file,"SELECT owner_state||'/'||stopped_by||'/'||recovery_class FROM canonical_producer_chain WHERE programme_run_id='run-q'"),'stopped/producer_chain_epoch_cap/fail_closed');
  assert.equal(Number(one(file,"SELECT owner_epoch FROM canonical_producer_chain WHERE programme_run_id='run-q'")),Fence.CHAIN_EPOCH_CAP);

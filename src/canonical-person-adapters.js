@@ -22,7 +22,6 @@ import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js
 export const PERSON_STATE_OPERATION='person_state';
 export const FILM_CREDITS_OPERATION='film_credits';
 // mutateFilm is capped at 60 statements and a credit upsert costs one each, beside six fixed ones (fence, revision, redirect, existence, Film upsert, bump): a unit carries at most this many credits.
-export const CREDITS_PER_UNIT_MAX=50;
 const ROLES=new Set(['director','actor']);
 // The typed refusals the planners throw about the CONTENT or the state of the target (not about reading it): a malformed unit, a redirected Film, a missing credit Person, an oversized list.
 export const CONTENT_REFUSALS=new Set(['film_person_invalid','film_person_redirect','film_person_reference','film_person_bounded']);
@@ -34,9 +33,9 @@ export function personStateContent(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('person:')||!plain(input.person)||(!input.person.identity&&!input.person.localization))throw failed('film_person_invalid');
  return input.person;
 }
-// A Film's credit membership is an ORDERED list (a new credit is appended in the producer's order), without duplicates, of at most CREDITS_PER_UNIT_MAX.
+// A Film's credit membership is an ORDERED list (a new credit is appended in the producer's order), without duplicates (no count ceiling of our own, ADR 0249).
 export function filmCreditsContent(input){
- if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.credits)||!input.credits.length||input.credits.length>CREDITS_PER_UNIT_MAX)throw failed('film_person_invalid');
+ if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.credits)||!input.credits.length)throw failed('film_person_invalid');
  const seen=new Set(),out=[];
  for(const credit of input.credits){
   if(!plain(credit)||typeof credit.personId!=='string'||!credit.personId.startsWith('person:')||!ROLES.has(credit.role))throw failed('film_person_invalid');

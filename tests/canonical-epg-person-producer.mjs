@@ -30,7 +30,7 @@ const {producerRequestId}=await load('canonical-producer-adapters.js');
 const {planEpgUnits,applyEpgUnits}=await load('canonical-epg-producer.js');
 const {writeFilmFacts}=await load('canonical-film-writers.js');
 const {planEpgPersonUnits,applyEpgPersonUnits,reconcileEpgRun,epgPersonReplan,EPG_UNIT_HARD_CAP}=P;
-const {applyPersonState,applyFilmCredits,unitDigest,CREDITS_PER_UNIT_MAX,PERSON_STATE_OPERATION,FILM_CREDITS_OPERATION}=A;
+const {applyPersonState,applyFilmCredits,unitDigest,PERSON_STATE_OPERATION,FILM_CREDITS_OPERATION}=A;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-person-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -98,10 +98,8 @@ if(section('1')){
   assert.throws(()=>plan(bad),code('film_person_invalid'),JSON.stringify(Object.keys(bad)));
  // A Person may hold the same role on a Film once, and two roles are two credits.
  assert.equal(planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:[{personId:PID(1),role:'actor'},{personId:PID(1),role:'director'}]}]}).units[0].input.credits.length,2);
- const many=Array.from({length:CREDITS_PER_UNIT_MAX},(_,i)=>({personId:PID(i),role:'actor'}));
- assert.equal(planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:many}]}).units[0].input.credits.length,CREDITS_PER_UNIT_MAX);
- assert.throws(()=>planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:[...many,{personId:PID(999),role:'actor'}]}]}),code('film_person_bounded'));
- assert.ok(CREDITS_PER_UNIT_MAX+5<=60,'a credit unit fits the 60 statement cap of mutateFilm');
+ const many=Array.from({length:129},(_,i)=>({personId:PID(i),role:'actor'}));
+ assert.equal(planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:many}]}).units[0].input.credits.length,129,'a list longer than the former 50-credit bound is planned whole (ADR 0249; the stored catalog maximum is 129)');
  assert.equal(EPG_UNIT_HARD_CAP,50);
  // The digests: a Person's observation time is content, the unit write clock is not; a credit list's order is content.
  const d1=await unitDigest(PERSON_STATE_OPERATION,{id:PID(1),at:T,person:state('A')}),d2=await unitDigest(PERSON_STATE_OPERATION,{id:PID(1),at:iso(99999),person:state('A')}),d3=await unitDigest(PERSON_STATE_OPERATION,{id:PID(1),at:T,person:state('B')});
@@ -443,7 +441,7 @@ if(section('9d')){
  assert.deepEqual([out.counts.failed,out.failures],[1,[{id:FID(1),code:'film_person_reference'}]]);
  assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='"+FID(1)+"'"),0,'a vanished Film is not recreated');
  assert.equal(receipts(file)[0].state,'abandoned');
- await assert.rejects(()=>unitDigest(FILM_CREDITS_OPERATION,{id:FID(1),credits:Array.from({length:CREDITS_PER_UNIT_MAX+1},(_,i)=>({personId:PID(i),role:'actor'}))}),code('film_person_invalid'));
+ assert.equal(typeof await unitDigest(FILM_CREDITS_OPERATION,{id:FID(1),credits:Array.from({length:129},(_,i)=>({personId:PID(i),role:'actor'}))}),'string','a 129-credit unit digests (no count ceiling)');
 }
 // 9e. The reconcile of the origin also settles `film_facts` receipts of the Film layer (ADR 0125) from the Film plan, and one pass covers every kind.
 if(section('9e')){

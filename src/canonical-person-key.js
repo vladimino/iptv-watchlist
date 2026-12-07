@@ -93,17 +93,12 @@ export function claimsOfKeys(keysSql,keyParams,bumped){
   ["INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT h.scheme,h.value,h.pid,"+claimRevisionSql('h.pid',bumped)+" FROM (SELECT k.scheme AS scheme,k.value AS value,"+holderSql('k')+" AS pid FROM ("+keysSql+") k) h WHERE h.pid IS NOT NULL ON CONFLICT(scheme,value) DO NOTHING",[...bumped,...keyParams]],
  ];
 }
-// The claims of a LIST of keys, set-based: two statements per chunk of KEYS_PER_CLAIM_CHUNK keys however many keys (a unit that writes many identifiers must not spend two statements on each). keys: [[scheme,value],...].
-export const KEYS_PER_CLAIM_CHUNK=40;
+// The claims of a LIST of keys, set-based (ADR 0249): ONE bound JSON list and two statements however many keys (no chunk of our own; the bind limit is satisfied by the single JSON parameter). keys: [[scheme,value],...].
 export function claimsOfList(keys,bumped=[]){
  if(!Array.isArray(keys)||!Array.isArray(bumped)||bumped.some(id=>typeof id!=='string'))throw failed('film_person_invalid');
- const out=[];
- for(let index=0;index<keys.length;index+=KEYS_PER_CLAIM_CHUNK){
-  const part=keys.slice(index,index+KEYS_PER_CLAIM_CHUNK);
-  if(part.some(([scheme,value])=>!validKey(scheme,value)))throw failed('film_person_invalid');
-  out.push(...claimsOfKeys(part.map((_,position)=>position===0?'SELECT ? AS scheme,? AS value':'SELECT ?,?').join(' UNION ALL '),part.flat(),bumped));
- }
- return out;
+ if(!keys.length)return [];
+ if(keys.some(([scheme,value])=>!validKey(scheme,value)))throw failed('film_person_invalid');
+ return claimsOfKeys("SELECT json_extract(value,'$[0]') AS scheme,json_extract(value,'$[1]') AS value FROM json_each(?)",[JSON.stringify(keys)],bumped);
 }
 export function claimStatements(scheme,value,bumped=[]){
  if(!validKey(scheme,value)||!Array.isArray(bumped)||bumped.some(id=>typeof id!=='string'))throw failed('film_person_invalid');

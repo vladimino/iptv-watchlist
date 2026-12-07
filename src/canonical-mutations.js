@@ -174,6 +174,26 @@ function head(gate,entities){
  return out;
 }
 
+// ADR 0249: set-based legacy credit statements (one DELETE, at most two INSERTs per call). Semantics: an existing credit keeps its ordinal; a credit with an explicit ordinal is placed first; the credits without one are appended
+// after the highest ordinal of their role in list order. A pair listed twice counts once (its first occurrence).
+function creditStatements(filmId,remove,upsert){
+ const out=[];
+ for(const item of [...remove,...upsert])if(!ROLES.has(item.role))throw failed('film_person_invalid');
+ if(remove.length)out.push(['DELETE FROM film_person_credit WHERE film_id=? AND EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,\'$[0]\')=film_person_credit.person_id AND json_extract(value,\'$[1]\')=film_person_credit.role)',[filmId,JSON.stringify(remove.map(item=>[personId(item.personId),item.role]))]]);
+ const explicit=[],appended=[];
+ for(const item of upsert){
+  const person=personId(item.personId);
+  if(item.ordinal!==undefined&&item.ordinal!==null){
+   if(!Number.isInteger(item.ordinal)||item.ordinal<0)throw failed('film_person_invalid');
+   explicit.push([person,item.role,item.ordinal]);
+  }else appended.push([person,item.role]);
+ }
+ if(explicit.length)out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,o FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,json_extract(value,\'$[2]\') AS o,MIN(key) FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,JSON.stringify(explicit),filmId]]);
+ if(appended.length)out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,(SELECT COALESCE(MAX(m.ordinal),-1)+1 FROM film_person_credit m WHERE m.film_id=? AND m.role=r)+ROW_NUMBER() OVER (PARTITION BY r ORDER BY k)-1 FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,MIN(key) AS k FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,filmId,JSON.stringify(appended),filmId]]);
+ return out;
+}
+
+
 // One Film: its row, typed external ids, aliases and credits. Absent fields are left as they are.
 // input: {id, expectedRevision, at, film:{contractVersion, canonicalIdentity?, originalTitle?, externalIds?, removeExternalIds?, aliases?},
 //         credits?:{upsert?:[{personId,role,ordinal?}], remove?:[{personId,role}]}, requireExisting?:true, guards?:[{sql,params}]}
@@ -230,17 +250,8 @@ export async function mutateFilm(env,input){
  for(const item of film.removeExternalIds||[])statements.push(['DELETE FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[id,text(item.scheme),String(item.value)]]);
  for(const item of film.externalIds||[])statements.push(['INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(film_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
  for(const item of film.aliases||[])statements.push(['INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(film_id,kind,value) DO NOTHING',[id,item.kind||'title',text(item.value),json(item.provenance)]]);
- for(const item of input.credits?.remove||[]){
-  if(!ROLES.has(item.role))throw failed('film_person_invalid');
-  statements.push(['DELETE FROM film_person_credit WHERE film_id=? AND person_id=? AND role=?',[id,personId(item.personId),item.role]]);
- }
- for(const item of input.credits?.upsert||[]){
-  if(!ROLES.has(item.role))throw failed('film_person_invalid');
-  const person=personId(item.personId);
-  if(item.ordinal!==undefined&&(!Number.isInteger(item.ordinal)||item.ordinal<0))throw failed('film_person_invalid');
-  // An existing credit keeps its ordinal. A new one without an ordinal is appended after the highest of its role.
-  statements.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,?,?,COALESCE(?,(SELECT COALESCE(MAX(ordinal),-1)+1 FROM film_person_credit WHERE film_id=? AND role=?)) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit WHERE film_id=? AND person_id=? AND role=?)',[id,person,item.role,item.ordinal??null,id,item.role,id,person,item.role]]);
- }
+ // ADR 0249: credits travel as bound JSON lists, so the statement count does not depend on the list size.
+ statements.push(...creditStatements(id,input.credits?.remove||[],input.credits?.upsert||[]));
  // AIR-755: the shadow of the credit changes, after the legacy credit statements, in the same batch.
  const shadow=shadowPlan?creditShadowStatements({assertSql,BUMP},shadowPlan,{filmId:id,upsert:input.credits?.upsert||[],remove:input.credits?.remove||[],at}):[];
  statements.push(...shadow);

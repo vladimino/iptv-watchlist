@@ -5,10 +5,9 @@ import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm, mutatePerson, mergeFilms as mergeIndexedFilms, MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+import {mutateFilm, mutatePerson, mergeFilms as mergeIndexedFilms} from '../src/canonical-mutations.js';
 // AIR-808 S3.2b: until S3.3 a merge of an INDEXED Film fails closed on the Film foreign key; these tests are about the Person shadow, so every merge starts without index rows (as tests/film-metadata-provenance.mjs does).
 const mergeFilms = async (env, input) => { for (const table of ['film_search_term', 'film_search_sort']) await env.DB.prepare('DELETE FROM ' + table).run(); return mergeIndexedFilms(env, input); };
-import {SHADOW_STATEMENT_ALLOWANCE} from '../src/canonical-person-shadow.js';
 import {recordPersonState} from '../src/canonical-person-state.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
@@ -492,26 +491,29 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   for (const id of [TA, LA, TD, CO, ST]) assert.ok(delta.seeds.includes(id), id + ' is not a seed of the causal delta');
 }
 
-// ---- 6. the shadow stays within its statement allowance ----
+// ---- 6. ADR 0249: a Film credit list of the catalog's real size is one atomic batch whose statement count does not depend on the list ----
 {
-  const file = world();
-  const seen = new Set();
-  const env = envOf(file, {onBatch: async statements => { seen.add(statements.length); }});
-  await writePerson(file, TA, {externalIds: [nativeKey(TA), ...Array.from({length: 10}, (_, i) => ({scheme: 'imdb_nm', value: 'nm' + i, trusted: true}))], aliases: Array.from({length: 10}, (_, i) => ({kind: 'name', value: 'N' + i}))}, env);
-  assert.ok(Math.max(...seen) <= MUTATION_STATEMENT_CAP + SHADOW_STATEMENT_ALLOWANCE, 'the batch stays within the writer cap plus the shadow allowance');
-}
-
-// ---- 6b. the largest input the legacy writer accepts is never refused by the shadow (review P1 #5) ----
-{
-  for (const count of [31, 40, 45]) {
+  // 129 is the largest stored credit list of the catalog (production census 2026-12-07); the former 50-credit bound is gone.
+  const sizes = [];
+  for (const count of [5, 129]) {
     const file = world();
+    const ids = Array.from({length: count}, (_, i) => 'person:tmdb_actor/' + (7000 + i));
+    for (const id of ids) await writePerson(file, id, {externalIds: [nativeKey(id)]});
     const seen = [];
-    const env = envOf(file, {onBatch: async statements => { seen.push(statements.length); }});
-    const aliases = Array.from({length: count}, (_, i) => ({kind: 'name', value: 'Name ' + i}));
-    await writePerson(file, TA, {externalIds: [nativeKey(TA), ...Array.from({length: 6}, (_, i) => ({scheme: 'imdb_nm', value: 'nm' + i, trusted: true}))], aliases}, env);
-    assert.equal(one(file, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TA}'`), count, count + ' aliases: all stored');
-    assert.ok(Math.max(...seen) <= MUTATION_STATEMENT_CAP + SHADOW_STATEMENT_ALLOWANCE, count + ' aliases within cap plus allowance (' + Math.max(...seen) + ')');
+    const env = envOf(file, {maxBinds: 100, onBatch: async statements => { seen.push(statements.length); }});
+    await filmWrite(file, 'film:tmdb:900', {upsert: ids.map(personId => ({personId, role: 'actor'}))}, env);
+    sizes.push(Math.max(...seen));
+    assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:900'"), count, count + ' credits stored');
+    assert.deepEqual(sql(file, "SELECT person_id FROM film_person_credit WHERE film_id='film:tmdb:900' ORDER BY ordinal").map(row => row.person_id), ids, 'billing order kept as the ordinals');
+    assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='film:tmdb:900' AND source='legacy'"), count, 'every credit is mirrored in the shadow');
+    // a second write of the same list changes nothing and a removal of half of it is one statement too
+    await filmWrite(file, 'film:tmdb:900', {upsert: ids.map(personId => ({personId, role: 'actor'}))}, env);
+    assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:900'"), count, 'replay adds no credit');
+    await filmWrite(file, 'film:tmdb:900', {remove: ids.slice(0, count >> 1).map(personId => ({personId, role: 'actor'}))}, env);
+    assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:900'"), count - (count >> 1), 'half removed');
+    assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='film:tmdb:900' AND source='legacy'"), count - (count >> 1), 'the legacy shadow follows the removal');
   }
+  assert.equal(sizes[0], sizes[1], 'the statement count of the batch does not grow with the credit list (' + sizes.join(' vs ') + ')');
 }
 
 console.log('canonical person writers shadow (AIR-755): identity first, same-batch shadow, legacy compatibility, fail-closed gates, credits and merge: ok');
