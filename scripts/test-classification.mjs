@@ -404,6 +404,9 @@ export const FILES={
  "canonical-producer-ledger.mjs": {
   "suite": "core"
  },
+ "canonical-producer-telemetry.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -652,6 +655,12 @@ export const FILES={
   "suite": "core"
  },
  "availability-source-refs.mjs": {
+  "suite": "core"
+ },
+ "availability-binding.mjs": {
+  "suite": "core"
+ },
+ "availability-binding-discovery.mjs": {
   "suite": "core"
  },
  "staged-catalog-enrichment-episode.mjs": {

@@ -1437,4 +1437,46 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   }
 }
 
+// 3.13 registration validation of an owner decision (AIR-756 slice 5a): the editor core checks the REAL stored state; read-only
+{
+  const Reg = await import('../src/canonical-person-owner-registration.js');
+  const T = '2026-12-07T09:00:00.000Z';
+  const world13 = async () => {
+    const file = world({enforce: true});
+    await seed(file, [TA]);
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [bridgeRow(TA)]}, {recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD)]}]});
+    exec(file, "UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+    return file;
+  };
+  const check = (file, decision, entry) => Reg.validateOwnerRegistration(envOf(file), {decision, entry});
+  const dec = (file, extra = {}) => ({id: 'r1', action: 'reject', personId: TA, revision: rev(file, TA), scheme: 'imdb_nm', value: IMDB, recordId: TD, at: T, ...extra});
+  const file = await world13();
+  const frozen = JSON.stringify([count(file, 'person_merge'), rev(file, TA), sql(file, 'SELECT COUNT(*) n FROM owner_review_entry')]);
+  assert.deepEqual(plain(await check(file, dec(file))), {ok: true, already: false, decision: dec(file)});
+  // refusals: malformed, stale revision, other holder, native row, nothing to reverse, a detach that separates everything
+  assert.equal(await code(check(file, dec(file, {id: 'bad id'}))), 'person_owner_decision_invalid');
+  assert.equal(await code(check(file, {...dec(file), action: 'x'})), 'person_owner_decision_invalid');
+  assert.equal(await code(check(file, dec(file, {revision: rev(file, TA) + 1}))), 'person_owner_decision_stale');
+  assert.equal(await code(check(file, dec(file, {personId: LA}))), 'person_owner_decision_stale');
+  assert.equal(await code(check(file, dec(file, {recordId: TA, scheme: 'tmdb_person', value: '190'}))), 'person_native_key_fixed');
+  assert.equal(await code(check(file, dec(file, {action: 'reverse'}))), 'person_owner_decision_state', 'no active rejection to reverse');
+  assert.equal(await code(check(file, dec(file, {value: 'nm0000999'}))), 'person_owner_decision_state', 'no such row');
+  assert.equal(await code(check(file, {id: 'd1', action: 'detach', personId: TA, revision: rev(file, TA), at: T, recordIds: [TA, TD]})), 'person_owner_decision_state', 'nothing would remain');
+  assert.equal(await code(check(file, {id: 'd1', action: 'detach', personId: TA, revision: rev(file, TA), at: T, recordIds: [LA]})), 'person_owner_decision_state', 'a record the Person does not hold');
+  assert.equal((await check(file, {id: 'd1', action: 'detach', personId: TA, revision: rev(file, TA), at: T, recordIds: [TD]})).ok, true);
+  assert.equal(await code(check(file, {id: 'd2', action: 'detach', personId: TA, revision: rev(file, TA), at: T, recordIds: [TD]}, {roleLinks: [{id: TD}]})), 'person_owner_decision_conflict');
+  assert.equal(JSON.stringify([count(file, 'person_merge'), rev(file, TA), sql(file, 'SELECT COUNT(*) n FROM owner_review_entry')]), frozen, 'registration check writes nothing');
+  // after the rejection (the owner saw the new revision) the reversal is valid and a second rejection is not
+  await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt: T, expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
+  assert.equal((await check(file, dec(file, {id: 'r2', action: 'reverse'}))).ok, true);
+  assert.equal(await code(check(file, dec(file, {id: 'r3'}))), 'person_owner_decision_state', 'already rejected');
+  // a stored decision: same content is already, other content under the same id is refused
+  const stored = dec(file, {id: 'r2', action: 'reverse'});
+  exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${TD}','${JSON.stringify({decisions: [stored]})}',NULL,'unlinked',5);`);
+  assert.deepEqual(plain(await check(file, stored)), {ok: true, already: true, decision: stored});
+  assert.equal(await code(check(file, {...stored, at: '2026-12-08T09:00:00.000Z'})), 'person_owner_decision_id_reused');
+  exec(file, "UPDATE owner_review_authority SET mode='r2' WHERE id=1;");
+  assert.equal(await code(check(file, dec(file, {id: 'r9', action: 'reverse'}))), 'person_owner_authority_unavailable');
+}
+
 console.log('Canonical Person S2/S2b: native-first resolver, reversible merge and split, per-row rejection passed');

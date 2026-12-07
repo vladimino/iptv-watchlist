@@ -432,12 +432,37 @@ async function sourceRefsPresent(db){
 }
 const COPY_SHOW_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
 const COPY_SHOW_REFS_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
-function copyStatements(target,stageId,refs=false){
+// AIR-848 (E1b): `attached` is the list of statements that copy the show rows WITH their canonical Film (src/availability-binding.js `attachedCopyStatements`: one statement per plan, then the remainder with NULL).
+// Absent (the default, and every stage without references), the third statement is the E1a / legacy copy byte for byte.
+function copyStatements(target,stageId,refs=false,attached=null){
  return [
   ['INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) SELECT ?,doc_kind,item_ordinal,payload_json FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'document\'',[target,stageId]],
   ['INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) SELECT ?,doc_kind,item_ordinal,film_id FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'member\'',[target,stageId]],
-  [refs?COPY_SHOW_REFS_SQL:COPY_SHOW_SQL,[target,stageId]],
+  ...(refs&&Array.isArray(attached)&&attached.length?attached:[[refs?COPY_SHOW_REFS_SQL:COPY_SHOW_SQL,[target,stageId]]]),
  ];
+}
+// AIR-848 / ADR 0248 decision 3 (E1b). The attachment of the staged show rows to their canonical Film, planned AFTER the stage is validated and BEFORE the commit batch. It resolves every distinct typed reference
+// tuple of the stage through the shared resolver (the binding module is bundled as `AvailabilityBinding`, or supplied as `options.availabilityBinding` by an offline caller) and returns the copy statements that
+// write `canonical_film_id` only while each tuple's captured read-set is still exactly current. It never throws and never blocks the publish: no module, no tuple, an unreadable resolver, an exhausted budget or a
+// refused verdict is NULL for the affected rows (the remainder statement), and the binder attaches them later. Reference-less stages and stages the call did not create have no tuples (E1a).
+async function planAttachment(db,spec,options){
+ const binding=options?.availabilityBinding||(typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null);
+ if(!binding||typeof binding.resolveAttachments!=='function')return null;
+ try{
+  const tuples=new Map();
+  for(const show of spec.logical.shows){
+   if(show.sourceLid==null&&show.sourceTmdb==null)continue;
+   tuples.set(JSON.stringify([show.sourceLid??null,show.sourceTmdb??null]),{lid:show.sourceLid??null,tmdb:show.sourceTmdb??null});
+  }
+  if(!tuples.size)return null;
+  const outcome=await binding.resolveAttachments(db,[...tuples.values()]);
+  // A tuple that cannot fit a plan even alone is left unattached (its rows go through the remainder statement as NULL); every statement is checked at its ACTUAL size (SQL plus parameters) before it is submitted,
+  // and a set of statements that does not fit is not sent at all (the generation then publishes unattached, as without a module).
+  const {plans,oversize}=binding.buildPlansDetailed(outcome.attached);
+  const statements=plans.length?binding.attachedCopyStatements(spec.target,spec.stageId,plans):null;
+  if(statements&&statements.some(statement=>binding.statementBytes(statement)>MAX_STATEMENT_BYTES))return null;
+  return {statements,summary:{references:tuples.size,attached:outcome.attached.length-oversize.length,unattached:outcome.unattached.length+oversize.length,oversize:oversize.length,plans:plans.length,statements:outcome.statements,budgetExhausted:outcome.budgetExhausted===true}};
+ }catch{return null;}
 }
 function claimStillHeld(stage,claim,now,ttl){
  const stamp=new Date(now).toISOString();
@@ -479,7 +504,7 @@ async function commitPublish(db,stage,claim,authority,expected,now,ttl){
   [FENCE_SQL,[]],
   ...(paused&&!cert?[[PAUSE_CLEAR_SQL,[stage.target]]]:[]),
   ['INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (?,?,?,?,?)',[stage.target,stage.phase,stage.publishedAt,stage.sha,stamp]],
-  ...copyStatements(stage.target,stage.id,stage.refs===true),
+  ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
@@ -507,13 +532,14 @@ async function commitReplace(db,stage,claim,authority,kind,now,ttl){
   ['UPDATE published_epg_authority SET generation=generation+1, watchlist_generation=CASE WHEN ?=\'watchlist\' THEN watchlist_generation+1 ELSE watchlist_generation END WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND programme_run_id=?',[kind,generation,stage.target]],
   [FENCE_SQL,[]],
   ...clears,
-  ...copyStatements(stage.target,stage.id,stage.refs===true),
+  ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
   ['UPDATE published_epg_generation SET payload_sha256=? WHERE programme_run_id=?',[stage.sha,stage.target]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
 }
 async function stageCommit(db,spec,options){
+ let attachment=null;
  const now=Number.isFinite(options.now)?options.now:Date.now();
  const ttl=Number.isFinite(options.claimTtlMs)?options.claimTtlMs:CLAIM_TTL_MS;
  if(ttl<1000||ttl>60*60*1000)throw failed('published_epg_lease');
@@ -540,9 +566,21 @@ async function stageCommit(db,spec,options){
   for(let index=0;index<chunks.length;index++)await writeChunk(db,{...stage,owner},chunks[index],index,claim,now,ttl);
   await validate(db,{...stage,owner},claim,now,ttl);
   if(typeof options.afterValidate==='function')await options.afterValidate({db,stage:{...stage,owner},claim,now});
+  // AIR-848: only a stage this call created WITH references (stage.refs) is planned for attachment; the same-run replacement is inert (E1a).
+  const planned=stage.refs===true&&!spec.replace?await planAttachment(db,spec,options):null;
+  if(planned)attachment=planned.summary;
   try{
    if(spec.replace)await commitReplace(db,{...stage,owner,epgFence:options.epgFence??null,guards:options.guards??null},claim,authority,spec.replace,now,ttl);
-   else await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl);
+   else{
+    try{await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null,attached:planned?.statements??null},claim,authority,spec.expected,now,ttl);}
+    catch(error){
+     // The attachment statements are the only part of the commit batch that is new. A refused fence is the ordinary stale-publish answer and is never retried. Any other failure of a batch that carried
+     // them is retried ONCE without them (the batch is one transaction, so nothing of the first attempt remains): the ordinary publish must survive, and the binder attaches the rows later.
+     if(!planned?.statements||error?.code==='published_epg_fence'||error?.code==='published_epg_conflict')throw error;
+     attachment={...attachment,fallback:true};
+     await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl);
+    }
+   }
   }catch(error){
    if(error?.code==='published_epg_fence'){
     const committed=await one(db,'SELECT 1 AS ok FROM published_epg_generation WHERE programme_run_id=?',[spec.replace?spec.stageId:stage.target]);
@@ -556,7 +594,8 @@ async function stageCommit(db,spec,options){
    throw error;
   }
  }
- return readAuthority(db);
+ const after=await readAuthority(db);
+ return attachment?{...after,attachment}:after;
 }
 
 // ADR 0185. The EPG checkpoint marker is `d1` when the checkpoint rows are the authority of `stage=complete`. Only then the certificate also requires the checkpoint
@@ -658,7 +697,7 @@ export async function publishGeneration(env,input,options={}){
  const logical=logicalRows(programme,watchlist,programmeText,watchlistText,refsRequested);
  const authority=await stageCommit(db,{refsRequested,stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
  if(phase==='published'&&authority.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
- return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation};
+ return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.attachment?{attachment:authority.attachment}:{})};
 }
 
 async function replacePart(env,target,kind,programme,watchlist,options){

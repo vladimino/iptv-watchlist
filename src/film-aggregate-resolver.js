@@ -417,21 +417,80 @@ function ledgerContract(snapshot,keys){
  return {pairs:sorted(keys.ledger).map(key=>{const [lid,tmdb]=JSON.parse(key);return {lid,tmdb,...ledgerFingerprint(snapshot,key)};})};
 }
 const LEDGER_PROPOSITION="e.relation='same_work' AND e.subject_kind='letterboxd_lid' AND e.object_kind='tmdb_movie' AND e.subject_value=json_extract(j.value,'$[0]') AND e.object_value=json_extract(j.value,'$[1]')";
+// The validated tuples of a captured ledger: [lid, tmdb, rows, maxSeq] per queried pair. One validation for the stand-alone guard and for the full read-set guard below.
+function ledgerTuples(ledger){
+ const pairs=ledger?.pairs;
+ if(!Array.isArray(pairs)||pairs.length>IDENTITY_MAX_LEDGER_ROWS)throw new Error('ledger_capture_invalid');
+ return pairs.map(p=>{
+  if(!p||typeof p.lid!=='string'||!p.lid||typeof p.tmdb!=='string'||!p.tmdb||!Number.isSafeInteger(p.rows)||p.rows<0||p.rows>IDENTITY_MAX_LEDGER_ROWS||!Number.isSafeInteger(p.maxSeq)||p.maxSeq<0)throw new Error('ledger_capture_invalid');
+  return [p.lid,p.tmdb,p.rows,p.maxSeq];
+ });
+}
+// The ledger half of the guard over any SQL expression that yields the JSON array of tuples (`?` for the stand-alone form).
+const ledgerGuardSql=tuples=>"NOT EXISTS (SELECT 1 FROM json_each("+tuples+") j WHERE "
+ +"(SELECT COUNT(*) FROM (SELECT 1 FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+" LIMIT "+(IDENTITY_MAX_LEDGER_ROWS+1)+"))<>json_extract(j.value,'$[2]') "
+ +"OR (SELECT IFNULL(MAX(e.seq),0) FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+")<>json_extract(j.value,'$[3]'))";
 // The ledger half of the captured-read-set write guard (ADR 0248 decision 3): one boolean SQL expression with ONE bind (a JSON array of [lid, tmdb, rows, maxSeq]), so it composes with
 // the marker, claim, redirect, revision, retirement and write bindings of E1b inside D1's 100-bind limit whatever the pair count (at most IDENTITY_MAX_LEDGER_ROWS, the same cap as the
 // capture). True while no captured pair has a different ledger row count or highest `seq`. Per pair it seeks film_identity_evidence_subject; the count probe stops at
 // IDENTITY_MAX_LEDGER_ROWS + 1 rows (a captured count is at most the cap), so a concurrent flood cannot turn the guard into an unbounded COUNT, and any append still differs. Reads only.
 export function ledgerCaptureGuard(ledger){
- const pairs=ledger?.pairs;
- if(!Array.isArray(pairs)||pairs.length>IDENTITY_MAX_LEDGER_ROWS)throw new Error('ledger_capture_invalid');
- const tuples=pairs.map(p=>{
-  if(!p||typeof p.lid!=='string'||!p.lid||typeof p.tmdb!=='string'||!p.tmdb||!Number.isSafeInteger(p.rows)||p.rows<0||p.rows>IDENTITY_MAX_LEDGER_ROWS||!Number.isSafeInteger(p.maxSeq)||p.maxSeq<0)throw new Error('ledger_capture_invalid');
-  return [p.lid,p.tmdb,p.rows,p.maxSeq];
- });
- const sql="NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE "
-  +"(SELECT COUNT(*) FROM (SELECT 1 FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+" LIMIT "+(IDENTITY_MAX_LEDGER_ROWS+1)+"))<>json_extract(j.value,'$[2]') "
-  +"OR (SELECT IFNULL(MAX(e.seq),0) FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+")<>json_extract(j.value,'$[3]'))";
- return {sql:'('+sql+')',params:[JSON.stringify(tuples)]};
+ const tuples=ledgerTuples(ledger);
+ return {sql:'('+ledgerGuardSql('?')+')',params:[JSON.stringify(tuples)]};
+}
+
+// AIR-848 (ADR 0248 decision 3, E1b). The FULL captured-read-set write guard: one boolean SQL expression that is true only while EVERYTHING the resolver read for one capture is still exactly what it read, never a weaker
+// predicate than `identityDigest`. It is the SQL twin of the digest: the marker (`d1`, `open`, the captured generation), the set of Films present, every redirect row of the Film keys, every Film revision, every claim row of the
+// Film keys (all five columns, so a trust or conflict flip moves it), every claim row of the queried (scheme, value) pairs of ANY Film (a new competing owner), every retirement decision of the queried movie ids
+// (including a restore) and the pair-veto ledger fingerprint (row count and highest `seq` per pair, so a ledger-only change invalidates it with claims, counts and revisions unchanged).
+// Each row category is compared as an exact SET: the captured count equals the current count over the same keys AND every captured row exists with all its columns. Counts alone, or revisions alone, are never the guard.
+// Bounded: every key list is capped by the resolver (at most IDENTITY_MAX_FILMS Films and IDENTITY_MAX_CLAIM_ROWS claim rows), every count reads at most cap + 1 rows by a seek on an existing key
+// (film PK, film_redirect PK, canonical_revision PK, film_external_id PK and film_external_id_by_scheme_value, tmdb_retirement_decision_movie, film_identity_evidence_subject); nothing scans a table.
+// It reads only. It does not evaluate a verdict again and it calls nothing external: a false guard means identity moved, and the writer then writes NULL (or leaves the row for the binder).
+// `captureGuardPayload(capture)` is the compact JSON the guard reads (one bind, or one column of a plan); `captureGuardSql(expr)` is the expression over any SQL text yielding that JSON.
+const GUARD_COUNT_CAP=IDENTITY_MAX_CLAIM_ROWS+1;
+export function captureGuardPayload(capture){
+ const snapshot=capture?.snapshot,keys=capture?.keys;
+ if(!snapshot||!keys||!Number.isSafeInteger(capture.generation)||!Array.isArray(keys.films)||!Array.isArray(keys.pairs)||!Array.isArray(keys.movies))throw new Error('capture_invalid');
+ if(!Array.isArray(keys.ledger)||!capture.ledger)throw new Error('capture_invalid');
+ const bit=value=>value?1:0;
+ return {
+  g:capture.generation,
+  fk:keys.films,f:snapshot.films,
+  r:snapshot.redirects.map(row=>[row.from,row.to]),
+  v:snapshot.revisions.map(row=>[row.film,row.revision]),
+  o:snapshot.owned.map(row=>[row.film,row.scheme,row.value,bit(row.trusted),bit(row.conflicting)]),
+  pk:keys.pairs.map(key=>JSON.parse(key)),
+  c:snapshot.claimed.map(row=>[row.film,row.scheme,row.value,bit(row.trusted),bit(row.conflicting)]),
+  mk:keys.movies,
+  d:snapshot.decisions.map(row=>[row.seq,row.film,row.kind,row.movie,row.tv,row.supersedes]),
+  l:ledgerTuples(capture.ledger),
+ };
+}
+export function captureGuardSql(expression){
+ const part=path=>"json_extract(c.j,'$."+path+"')";
+ const list=path=>"(SELECT value FROM json_each("+part(path)+"))";
+ const each=path=>"json_each("+part(path)+")";
+ const size=path=>"json_array_length("+part(path)+")";
+ // The exact-set check of one category: the number of current rows over the captured keys, read to cap + 1, equals the captured count, and every captured row exists with every column.
+ const exact=(path,currentRows,rowExists)=>"(SELECT COUNT(*) FROM (SELECT 1 FROM "+currentRows+" LIMIT "+GUARD_COUNT_CAP+"))="+size(path)
+  +" AND NOT EXISTS (SELECT 1 FROM "+each(path)+" x WHERE NOT EXISTS (SELECT 1 FROM "+rowExists+"))";
+ const at=index=>"json_extract(x.value,'$["+index+"]')";
+ const conditions=[
+  "(SELECT COUNT(*) FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation="+part('g')+")=1",
+  exact('f','film WHERE id IN '+list('fk'),"film WHERE id=x.value"),
+  exact('r','film_redirect WHERE from_id IN '+list('fk'),"film_redirect WHERE from_id="+at(0)+" AND to_film_id="+at(1)),
+  exact('v',"canonical_revision WHERE kind='film' AND id IN "+list('fk'),"canonical_revision WHERE kind='film' AND id="+at(0)+" AND revision="+at(1)),
+  exact('o','film_external_id WHERE film_id IN '+list('fk'),"film_external_id WHERE film_id="+at(0)+" AND scheme="+at(1)+" AND value="+at(2)+" AND trusted="+at(3)+" AND conflicting="+at(4)),
+  exact('c',"json_each("+part('pk')+") k INNER JOIN film_external_id e ON e.scheme=json_extract(k.value,'$[0]') AND e.value=json_extract(k.value,'$[1]')","film_external_id WHERE film_id="+at(0)+" AND scheme="+at(1)+" AND value="+at(2)+" AND trusted="+at(3)+" AND conflicting="+at(4)),
+  exact('d','tmdb_retirement_decision WHERE movie_id IN '+list('mk'),"tmdb_retirement_decision WHERE seq="+at(0)+" AND film_id="+at(1)+" AND kind="+at(2)+" AND movie_id="+at(3)+" AND tv_id="+at(4)+" AND supersedes_seq IS "+at(5)),
+  ledgerGuardSql(part('l')),
+ ];
+ return "EXISTS (SELECT 1 FROM (SELECT "+expression+" AS j) c WHERE "+conditions.join(' AND ')+")";
+}
+// One bind: the guard over the payload of one capture. It composes with a row write inside D1's 100-bind limit whatever the size of the read-set.
+export function captureWriteGuard(capture){
+ return {sql:captureGuardSql('?'),params:[JSON.stringify(captureGuardPayload(capture))]};
 }
 
 // The final identity fence (decision 4): the same statement over the same key set, after every section read. {ok:true} | {ok:false, reason}.
