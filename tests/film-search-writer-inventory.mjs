@@ -56,8 +56,8 @@ const INVENTORY = [
   ['src/film-admission-unified.js', 'film', 'INSERT INTO', 1, coveredBy('tests/film-search-index-admission-writers.mjs')],
   ['src/film-admission-unified.js', 'film_alias', 'INSERT INTO', 1, coveredBy('tests/film-search-index-admission-writers.mjs')],
   // Owner title authority: whole-set replace of owner_review_entry.
-  ['src/owner-review-d1.js', 'owner_review_entry', 'DELETE FROM', 1, pending(P.S36)],
-  ['src/owner-review-d1.js', 'owner_review_entry', 'INSERT INTO', 1, pending(P.S36)],
+  ['src/owner-review-d1.js', 'owner_review_entry', 'DELETE FROM', 1, coveredBy('tests/film-search-index-owner-writer.mjs')],
+  ['src/owner-review-d1.js', 'owner_review_entry', 'INSERT INTO', 1, coveredBy('tests/film-search-index-owner-writer.mjs')],
   // Exemptions with a reason.
   ['src/film-localization-reconciler.js', 'film_dimension', 'DELETE FROM', 1, exempt('writes the localization PROJECTION row back to its pre-image or to the resolver output; the authoritative title (owner evidence, sources) is unchanged, and the index is derived from the authority, not from the projection. The index-only repair outcome of this reconciler is S3b')],
   ['src/film-localization-reconciler.js', 'film_dimension', 'UPDATE', 1, exempt('same: projection row only; see S3b')],
@@ -152,7 +152,7 @@ for (const [file, table, verb, , disposition] of ALL) {
     assert.match(text, /film-search-index-writer|FilmSearchIndexWriter|film-search-index-unit|FilmSearchIndexUnit/, label + ': a covered file uses the seam or the fenced unit planner');
     assert.ok(fs.existsSync(disposition.test || ''), label + ': a covered site names the test file of its per-path fence');
     // Importing is not participation: the file must CALL a planner of the seam. Each slice that closes a site adds its own per-path fence assertion (same batch, same fence) in its test.
-    assert.match(text, /(planFilmIndexUnit|planFilmIndexRemoval|mergedNameStatements|planFilmSearchIndexUnit|planFilmSearchMergeUnit)\(/, label + ': a covered file calls a seam planner, not only imports it');
+    assert.match(text, /(planFilmIndexUnit|planFilmIndexRemoval|mergedNameStatements|planFilmSearchIndexUnit|planFilmSearchMergeUnit|planOwnerIndexUnits)\(/, label + ': a covered file calls a seam planner, not only imports it');
   }
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
