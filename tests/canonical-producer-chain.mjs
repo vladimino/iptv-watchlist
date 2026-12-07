@@ -347,7 +347,7 @@ function rpcStep(){
  const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},stub,{hold:false});
  assert.equal(result.state,'complete','the Workflow runs through an RPC-shaped step');
  assert.deepEqual(seen.slice(0,2),['nonce','claim'],'the first steps are the nonce and the claim, in order');
- assert.equal(seen.at(-1),'work');
+ assert.equal(seen.at(-1),'work','no extra platform step: the observation travels with the work result');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
 }
 
@@ -598,7 +598,22 @@ for(const [label,setup,expected] of [
  publish(file,['nobody']);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('14141414-1414-1414-1414-141414141414'):fn()},{hold:false});
+ // AIR-772 stage 2, decision 9: the REAL workflow emits ONE claim event and ONE epoch end event for a certified stop: typed, bounded, durable timestamps, no asserted notice, no raw id. The scenarios
+ // (progress, replay, lost acknowledgement, hand-off without a successor) are in tests/canonical-producer-telemetry.mjs.
+ const telemetry=[];
+ const realLog=console.log;
+ console.log=line=>{try{const o=JSON.parse(line);if(['canonical_producer_claimed','canonical_producer_epoch_end','canonical_producer_recovery_transition'].includes(o?.event))telemetry.push(o);}catch{}};
+ let result;
+ try{result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('14141414-1414-1414-1414-141414141414'):fn()},{hold:false});}finally{console.log=realLog;}
+ assert.deepEqual(telemetry.map(o=>o.event),['canonical_producer_claimed','canonical_producer_epoch_end'],'one claim and one epoch end, in order');
+ assert.deepEqual([telemetry[0].epoch,telemetry[0].ledger,telemetry[0].progressMark],[1,'old',null]);
+ assert.equal(telemetry[0].claimObserved,false);
+ assert.deepEqual([telemetry[1].transition,telemetry[1].endObserved,'notice' in telemetry[1]],['stopped',false,false],'a certified stop, no asserted notice');
+ const storedStop=one(file,'SELECT updated_at FROM canonical_producer_chain');
+ assert.equal(telemetry[1].at,storedStop,'the end time is the stored stop time, not the summary clock');
+ assert.equal(telemetry[0].eid.split(':')[0],telemetry[1].eid.split(':')[0],'the events of one epoch share the correlation key');
+ assert.notEqual(telemetry[0].eid,telemetry[1].eid);
+ for(const o of telemetry){assert.ok(JSON.stringify(o).length<1100);assert.ok(!JSON.stringify(o).includes(P),'no raw programme run id');}
  assert.equal(result.state,'stopped');
  assert.equal(result.code,'producer_identity_unresolved');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'stopped');
