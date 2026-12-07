@@ -169,7 +169,7 @@ const results=read(prod);
  await dryRun({env:{DB:db},at:T,runId:'probe',films:[{id:ID(1),facts:facts('Title 1')},{id:ID(6),facts:facts('New')}],departed:[ID(9),ID(1)],personRows:[{id:'person:tmdb:1',roleId:'role:1',contractVersion:1}],credits:[{filmId:ID(1),credits:[{personId:'person:tmdb:1',role:'director'}]}],clock:steady()});
  const planned=new Set(COPY_PLAN.map(item=>item.table));
  // AIR-631: every Film snapshot probes the provenance control row; the schema-21 scratch copy has no such table, which the writer reads as `absent` (today's behaviour), so it is probed on purpose and carried nowhere.
- const PROBED_ABSENT=new Set(['film_metadata_provenance_control']);
+ const PROBED_ABSENT=new Set(['film_metadata_provenance_control','json_each']); // json_each is the SQLite table-valued function of a bound JSON list (ADR 0249), not a table
  assert.deepEqual([...seen].filter(table=>!planned.has(table)&&!PROBED_ABSENT.has(table)),[],'the harness reads a table the copy plan does not carry');
 }
 

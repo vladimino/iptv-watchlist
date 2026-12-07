@@ -91,7 +91,7 @@ const POSITIONS=(texts,patterns)=>patterns.map(pattern=>texts.findIndex(text=>pa
  await merge(env,file);
  const mergeBatch=batches.slice(before).find(texts=>texts.some(text=>/INSERT INTO film_redirect/.test(text)));
  assert.ok(mergeBatch,'the merge is one batch');
- const [proof,names,removal,del,unit,bump]=POSITIONS(mergeBatch,[/owner_review_/,/merged_title/,/DELETE FROM film_search_term WHERE film_id = 'film:tmdb:604'/,/^DELETE FROM film WHERE id=/,/^INSERT INTO film_search_sort/,/INSERT INTO canonical_revision/]);
+ const [proof,names,removal,del,unit,bump]=POSITIONS(mergeBatch,[/owner_review_/,/merged_title/,/DELETE FROM film_search_term WHERE film_id = 'film:tmdb:604'/,/^DELETE FROM film WHERE id=/,/^INSERT INTO film_search_sort/,/INSERT INTO canonical_revision \(kind,id,revision,updated_at\) VALUES \('film'/]);
  assert.ok(proof>=0&&proof<names&&names<del&&removal>=0&&removal<del,'owner proof first, names before the Film delete, source index removal before the Film delete');
  const firstMutation=mergeBatch.findIndex(text=>/^(INSERT INTO film_external_id|UPDATE film_external_id|DELETE FROM film_external_id)/.test(text));
  assert.ok(proof<firstMutation,'the owner proof precedes the first mutation');
