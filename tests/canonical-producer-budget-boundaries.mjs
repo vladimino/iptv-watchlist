@@ -27,8 +27,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
  assert.ok(traces.some(t=>/^invocation>receipt>sweep_read/.test(t)),'a successor started with the cursor past the last unit');
  assert.ok(traces.some(t=>/>complete$/.test(t)||/>complete>receipt$/.test(t)),'an instance ran out of budget at the completion');
 }
-// CHAIN_EPOCH_CAP: the same programme run re-published (a REOPEN keeps counting epochs) at a narrow limit exhausts the cap, and the hand-off the cap refuses STOPS the chain on the
-// record (fail_closed) instead of answering a hand-off without a successor and leaving an active chain to a lapsing lease.
+// ADR 0238 decision 4: a REOPEN keeps counting epochs, and under a proven new schema no recoverable path is bounded by the epoch: the re-published run completes at the narrow limit.
 {
  const world=producerWorld();
  const {file}=world;
@@ -39,9 +38,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
  assert.equal(sqlite(file,producerFixture(file,12,{changed:16,run:'run-q'})).status,0);
  const reopened=await Chain.reopenChain(world.env,{chain:await Chain.readChain(world.env,'run-q'),generation:12,at:AT,nowMs:Date.parse(AT)});
  assert.equal(reopened.state,'pending');
- const capped=await driveChain(world,{generation:12,limitCalls:1750,programmeRunId:'run-q'});
- assert.equal(capped.last.state,'stopped',JSON.stringify(capped.last));assert.equal(capped.last.code,'producer_chain_epoch_cap');
- assert.equal(one(file,"SELECT owner_state||'/'||stopped_by||'/'||recovery_class FROM canonical_producer_chain WHERE programme_run_id='run-q'"),'stopped/producer_chain_epoch_cap/fail_closed');
- assert.equal(Number(one(file,"SELECT owner_epoch FROM canonical_producer_chain WHERE programme_run_id='run-q'")),Fence.CHAIN_EPOCH_CAP);
+ const again=await driveChain(world,{generation:12,limitCalls:1850,programmeRunId:'run-q'});
+ assert.equal(again.last.state,'complete',JSON.stringify(again.last));
  assert.equal(one(file,"SELECT group_concat(film_id) FROM watchlist_film"),'film:tmdb:999');
 }

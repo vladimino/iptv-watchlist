@@ -413,6 +413,24 @@ export const FILES={
  "canonical-producer-telemetry.mjs": {
   "suite": "core"
  },
+ "canonical-producer-admission.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-fast-path.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-plan-discontinuity.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-handoff-scenarios.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-combined-tick.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-stage3-matrix.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },

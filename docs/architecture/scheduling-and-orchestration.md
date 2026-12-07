@@ -402,6 +402,31 @@ stateDiagram-v2
 
 The hourly cron does not run the D1 enrichment projector (ADR 0155). After the EPG mirror reconcile, `EpgOrchestration.ensure` also calls `reconcileProducerChain` ([ADR 0141](../adr/0141-producer-workflow-chain-protocol.md)). That call stays dormant unless the Film/Person marker is `d1`/`open` **and** the `PRODUCER_WORKFLOW` binding exists; it never throws into `ensure`. There is no new cron, flag or Scheduled Task. With the marker at `open` (generation 2 as of 16 Nov 2026 UTC) the fenced adapters are the only canonical Film/Person writers. The hourly projector no longer runs; its former compare-only behaviour at `open` is historical, and the Producer Workflow chain is the EPG-origin producer when the binding exists. Natural EPG runs after `open` are recorded in [AIR-551 H5](../evidence/d1-migration/air-551-h5-natural-run-2026-11-22.md) and [AIR-579](../evidence/d1-migration/air-579-post-0036-natural-run-2026-11-24.md). The 16 November flip note did not observe one. A projector batch built before the move carries a fence assertion on the marker generation and fails whole, so the two writers never overlap. No timing of the existing cron changes. The enrichment-projection sequence on this page labels compare-only at `open`; it does not claim a completed Producer Workflow run.
 
+### Producer fast recovery on the existing two-minute tick ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md), AIR-772 stage 3)
+
+The existing `1-59/2 * * * *` firing (the Discovery-only cron of [ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)) now starts `reconcileProducerRecovery` as an **independent promise with its own catch**, next to the unchanged `reconcileDiscoveryRecovery`. There is no new cron, Scheduled Task, flag or durable sleep, and the hourly `reconcileProducerChain` stays the residual fallback for everything the fast path leaves out (initial launch, supersede, relaunch, reopen, authority and proof-gated restarts). The fast path takes part only on a **proven new ledger schema**; under an old or invalid schema it does nothing and the hourly rules of today apply. On a proven new schema both actors share one lease boundary (inclusive: expired at lease + margin, the same instant the due function's lease floor opens), read the real clock at the decision and at the CAS (never the nominal fire time or a time taken before the reads), and create the successor with the same revalidated series: after an uncertain create answer the retry is for the same deterministic id and only while the marker is open, the published pair is unchanged, the chain is still pending at that epoch without a claim, and (for an ensure) the lease has not elapsed; an observed claim is no create. The hourly path keeps its bare create under an old or invalid schema.
+
+```mermaid
+flowchart TD
+    tick["Cron 1-59/2: one firing"] --> disc["reconcileDiscoveryRecovery<br/>(unchanged)"]
+    tick --> fast["reconcileProducerRecovery<br/>independent promise, own catch"]
+    fast --> gate{"Real clock; hold, binding,<br/>Film/Person marker open,<br/>published (P, g), chain by key"}
+    gate -->|"any unreadable or closed"| idle["typed non-decision, no write"]
+    gate -->|"readable"| ledger{"Ledger schema<br/>proven new?"}
+    ledger -->|"no"| idle
+    ledger -->|"yes"| due["Due function:<br/>notBefore = max of lease floor,<br/>ladder 0/2/4/8/15 min, Retry-After"]
+    due --> rule{"Eligibility rules 1 to 11"}
+    rule -->|"stopped transient or receipt, due"| rec["recoverChain: revision CAS"]
+    rule -->|"pending or active, lease expired, due"| take["takeoverChain: revision CAS"]
+    rule -->|"pending, lease valid, age at least one tick"| ens["ensure-successor:<br/>revalidate P/g, schema, epoch, id,<br/>no claim, valid lease, then create"]
+    rule -->|"live owner, in flight, not due,<br/>authority or fail-closed classes"| idle
+    rec --> create["create deterministic instance,<br/>revalidated before a retry;<br/>an observed claim is no create"]
+    take --> create
+    hourly["Hourly reconcileProducerChain<br/>same due function, same CAS"] --> due
+```
+
+The streak is accounted **inside the epoch-creating CAS** (restart adds one without credit; credit needs progress of the same generation and pass; a handoff only resets on credit), so no path skips it and `owner_epoch` is a fencing identity, not a budget. Details and the contract: [Canonical Producer chain and recovery](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) and the [Scheduled Task contract](../reference/scheduled-tasks.md), which is **unchanged** (this path is Worker cron, not a Scheduled Task).
+
 ## Timing and authority
 
 The timetable and enabled status belong to the external automation registry. The Worker does not store that recurrence and does not display a next Task time; it keeps its own discovery wait gate apart from registry clocks; see [Scheduled Task timing](../reference/scheduled-tasks.md#timing-nominal-trigger-versus-server-gate). Historical records of successful scheduling are not a live status check; production task changes or manual invocations require separate owner approval. A GitHub deployment does not trigger any of these workflows.
