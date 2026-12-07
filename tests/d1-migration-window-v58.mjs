@@ -55,7 +55,7 @@ const status=async upTo=>{
  assert.throws(()=>Op.parseArgs(A(...swap('--quiet-until','2026-12-07 15:00'))),error=>error.reason==='usage');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v58')).params.window,'v58');
  assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v59')),error=>error.reason==='usage');
- assert.equal(Op.V58_SEARCH_COMPAT_GATE,null,'the 0060 Search compatibility gate is not confirmed: the constant stays null until the Search coordinator delivers it');
+ assert.equal(Op.V58_SEARCH_COMPAT_GATE,'search-dark-0060:990dfcd6561bbc1cf2bd8edbd7bb2b796ed7a97e','the delivered 0060 Search compatibility gate (PR #1321) is pinned');
 }
 
 for(let version=58;version<=67;version++){
@@ -134,7 +134,7 @@ const world=(upTo=58,{drift=false}={})=>{
 };
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
 const params=(through,start,over={})=>({window:'v58',through,start,manifestSha256:Op.v58ManifestSha256(),operatorSha256:Op.operatorSha256(),quietUntilMs:NOW+3600000,...over});
-const GATES={searchCompat:'test-gate'};
+const GATES={searchCompat:'test-gate'},ABSENT={searchCompat:null};
 const run=(binding,p,{ctx={track(){}},gates=GATES}={})=>Op.execute('apply',{binding,ctx,params:p,clock:at(NOW),gates});
 const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason)+' '+JSON.stringify(error.details||{}).slice(0,400));return error;}assert.fail('expected '+reason);};
 const count=(file,table)=>Number(sql(file,'SELECT COUNT(*) AS n FROM '+table)[0].n);
@@ -143,14 +143,17 @@ const count=(file,table)=>Number(sql(file,'SELECT COUNT(*) AS n FROM '+table)[0]
  const {file,db}=world();
  assert.equal(count(file,'film_identity_evidence'),19816);assert.equal(count(file,'canonical_write_receipt'),6034);assert.equal(count(file,'canonical_revision'),4984);
  assert.equal(count(file,'enrichment_signal'),1060);assert.equal(count(file,'catalog_enrichment_tick'),44);assert.equal(count(file,'canonical_producer_chain'),22);
- const out=await Op.execute('status',{binding:db,clock:at(NOW),params:{window:'v58'}});
+ const out=await Op.execute('status',{binding:db,clock:at(NOW),params:{window:'v58'},gates:ABSENT});
  assert.equal(out.chain.verified,true);assert.equal(out.inert.ok,true,JSON.stringify(out.inert));
  assert.equal(out.facts.producerRows,22);assert.equal(out.facts.producerWithAttempts,3);assert.equal(out.facts.producerNonTerminal,0);
  assert.equal(out.facts.agg.film_identity_evidence.n,19816);assert.equal(out.facts.agg.canonical_write_receipt.n,6034);assert.equal(out.facts.agg.canonical_revision.n,4984);
- // the 0060 gate: without it nothing past 0059 can be reached, and so nothing after it either
+ // the 0060 gate (offline absent-gate regression by property presence, never a CLI bypass): without it nothing past 0059 can be reached, and so nothing after it either
  for(const target of Op.V58_TARGETS)assert.equal(out.plan[target].decision,'search_compat_unconfirmed',String(target));
- await stop(Op.execute('apply',{binding:db,ctx:{track(){}},params:params(60,58),clock:at(NOW)}),'search_compat_unconfirmed');
+ await stop(Op.execute('apply',{binding:db,ctx:{track(){}},params:params(60,58),clock:at(NOW),gates:ABSENT}),'search_compat_unconfirmed');
  assert.equal(version(file),58,'refused with nothing written');
+ // the pinned default (no `gates` at all, as on the command line) lifts the refusal and names the delivery
+ const pinned=await Op.execute('status',{binding:db,clock:at(NOW),params:{window:'v58'}});
+ assert.equal(pinned.plan[67].decision,'apply');assert.equal(pinned.searchCompatGate,Op.V58_SEARCH_COMPAT_GATE);
  const withGate=await Op.execute('status',{binding:db,clock:at(NOW),params:{window:'v58'},gates:GATES});
  assert.equal(withGate.plan[67].decision,'apply');assert.deepEqual(withGate.plan[67].remaining,[59,60,61,62,63,64,65,66,67]);
 }

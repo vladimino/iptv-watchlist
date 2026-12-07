@@ -835,9 +835,11 @@ export function chainReportV58(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
 // The Search compatibility gate for 0060 (AIR-808 / ADR 0243). 0060 turns the already deployed S3.2b/c maintenance paths of src/film-search-index-unit.js ON merely by creating both tables, and there is
-// no maintenance flag. Until the Search coordinator delivers either full writer coverage or a really inert compatibility gate, this stays null and every apply that would reach 0060 refuses
-// (`search_compat_unconfirmed`); since 0061..0067 follow 0060 in order, none of them can be reached either. A non-null value is the identifier of the delivered gate, it is part of the operator digest the GO names.
-export const V58_SEARCH_COMPAT_GATE=null;
+// no maintenance flag. The gate is DELIVERED: PR #1321 (merge 990dfcd6561bbc1cf2bd8edbd7bb2b796ed7a97e) put a static default-off dark compatibility gate in front of those paths (offline override stripped from the
+// production bundle, real v59 -> 0060 -> v67 regression with an empty index), post-merge CI/CD 4/4 SUCCESS, Worker iptv version f08f8ca7-e14b-4e05-b876-9d7985281eac serving 100% (Controller acceptance in AIR-873,
+// 7 Dec 2026). The identifier below is part of the operator digest the owner GO names; it is a pin of that delivery, not a GO. Only the offline tests can supply another value (including an absent gate) through the
+// `gates` parameter of `execute`; the command line and the runtime cannot. With no gate every apply that would reach 0060 refuses (`search_compat_unconfirmed`) before any write.
+export const V58_SEARCH_COMPAT_GATE='search-dark-0060:990dfcd6561bbc1cf2bd8edbd7bb2b796ed7a97e';
 // Tables the window itself creates are taken from the pinned reference, never from a hand-written list: every `table` object in v67 that v58 does not have must be empty after its file
 // (event_authority is the one table a file seeds: the marker row r2/0 of 0062).
 const createdTables=root=>{const {at}=loadV58Reference(root);return [...at.get(V58_END)].filter(([name,spec])=>spec[0]==='table'&&!at.get(V58_BASE).has(name)).map(([name])=>name).sort();};
@@ -989,7 +991,7 @@ export const V58_HOLDPOINTS=[
 // `gates` is a programmatic dependency of the tests only: the command line never sets it, so a GO cannot bypass the constant above.
 async function executeV58(command,{binding,ctx,params,clock,root,gates={}}){
  ctx.window='v58';
- const searchCompat=gates.searchCompat??V58_SEARCH_COMPAT_GATE;
+ const searchCompat='searchCompat' in gates?gates.searchCompat:V58_SEARCH_COMPAT_GATE;
  const alternateDecision='alternateDecision' in gates?gates.alternateDecision:V58_ALTERNATE_DECISION;
  const opts={clock,root,alternateDecision};
  ctx.applied=ctx.applied||[];
