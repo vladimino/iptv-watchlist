@@ -82,6 +82,12 @@ The executable tests of the active path run in an explicit offline test mode (`t
 
 **Exit (a later, separately reviewed change):** the constant is removed only when every writer of the inventory (`tests/film-search-writer-inventory.mjs`) is covered, independently of the backfill and of reader activation (ADR 0243). Later slices (S3.3 to S3.6) keep the guard.
 
+### Merge writer (AIR-808 S3.3)
+
+Active only when the dark gate above is open (offline test mode); with the gate closed `mergeFilms` is the exact legacy merge.
+
+`mergeFilms` maintains the index in the same fenced batch as the merge: owner proof of both closures first, preserved retired names after the alias copy (`merged_title` for the original and authoritative resolved display title, `merged_owner_candidate` for each candidate of an owner conflict, never a winner), the retired Film's `film_search_term` and `film_search_sort` rows before its Film delete, and the survivor's unit from the post-merge original title, aliases, merged localization sources and owner evidence over the union of both closures. An owner commit or redirect race between plan and commit refuses the whole batch; a partial schema or an unavailable owner domain fails closed; the generated `merged_*` alias rows of the retired Film are appended (deduplicated) to a colliding survivor row, never dropped, and every touched row is measured by the database in the same transaction (`film_search_index_row_too_large` only for the guard's own rollback); a repeated merge writes nothing. Absent tables keep the old path. The legacy repository merge path is outside this slice. Measurement: [the merge batch budget](../../evidence/architecture/air-808-s33-merge-batch-budget-2026-12-06.md).
+
 ### Writer batch cost and the activation measurement obligation (AIR-808 S3.2b)
 
 The fenced canonical Film writers (`mutateFilm`, `writeFilmFacts`) replace the Film's index unit in their own batch. [The measurement](../../evidence/architecture/air-808-s32b-writer-batch-budget-2026-12-06.md) (`tests/film-search-index-unit-budget.mjs`, the complete captured batch through `measureStatements`) gives the cost model; it is a measured budget of fixed fixtures on a local SQLite stand-in, **not a runtime ceiling and not a D1 latency claim**:

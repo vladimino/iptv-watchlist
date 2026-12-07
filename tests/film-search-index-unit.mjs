@@ -151,14 +151,13 @@ const revision=file=>Number(rows(file,`SELECT revision FROM canonical_revision W
  assert.equal(rows(file,'SELECT COUNT(*) c FROM film_alias')[0].c,aliases.length);
 }
 
-// 9. Until the merge writers are wired (slice S3.3), a merge of an INDEXED Film fails closed on the Film foreign key and changes nothing.
+// 9. The merge writers are wired (slice S3.3): a merge of an INDEXED Film no longer fails on the Film foreign key; its per-path proof is tests/film-search-index-merge-writer.mjs.
 {
  const {file,env}=fresh();
  await seed(env,{originalTitle:'The Matrix'});
  await mutateFilm(env,{id:'film:tmdb:604',expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Another',externalIds:[{scheme:'tmdb',value:'604',trusted:true}]}});
- const before=JSON.stringify([rows(file,'SELECT * FROM film ORDER BY id'),rows(file,'SELECT * FROM film_search_term ORDER BY film_id,kind,term'),rows(file,'SELECT * FROM film_redirect')]);
- await assert.rejects(mergeFilms(env,{from:'film:tmdb:604',to:ID,expected:{from:1,to:1},at:T,evidence:{verified:true}}),code('film_person_reference'));
- assert.equal(JSON.stringify([rows(file,'SELECT * FROM film ORDER BY id'),rows(file,'SELECT * FROM film_search_term ORDER BY film_id,kind,term'),rows(file,'SELECT * FROM film_redirect')]),before,'nothing changed');
+ assert.equal((await mergeFilms(env,{from:'film:tmdb:604',to:ID,expected:{from:1,to:1},at:T,evidence:{verified:true}})).merged,true);
+ assert.equal(rows(file,"SELECT COUNT(*) c FROM film_search_term WHERE film_id='film:tmdb:604'")[0].c,0,'the retired Film leaves no index row');
 }
 
 // 10. PURE: the display title resolution. One owner value, a conflict, the reviewed row and the automatic order, with the same resolver the projection uses.

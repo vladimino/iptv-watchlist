@@ -121,9 +121,16 @@ const MERGED_ALIAS_UPSERT="INSERT INTO film_alias (film_id,kind,value,provenance
 // refusal (`film_search_index_row_too_large`).
 export function mergedAliasRowGuard(assertSql,{to,aliases}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_merge_assert_sql');
- return aliases.map(({kind,value})=>[assertSql('NOT EXISTS (SELECT 1 FROM film_alias WHERE film_id=? AND kind=? AND value=? AND LENGTH(CAST(film_id AS BLOB))+LENGTH(CAST(kind AS BLOB))+LENGTH(CAST(value AS BLOB))+LENGTH(CAST(COALESCE(provenance_json,\'\') AS BLOB))>?)'),[to,kind,value,D1_MAX_ROW_BYTES]])
-  .map(([sql,params])=>({sql,params}));
+ // The failing statement is `abs(-9223372036854775808)`, the one SQLite error ("integer overflow") no fence, revision or owner proof can raise: a rolled-back batch whose cause is
+ // this overflow is a row-size refusal and nothing else, while a lost fence, revision or owner race keeps its own refusal. The size is measured by the database on the composed row.
+ return aliases.map(({kind,value})=>({sql:'SELECT abs(CASE WHEN EXISTS (SELECT 1 FROM film_alias WHERE film_id=? AND kind=? AND value=? AND LENGTH(CAST(film_id AS BLOB))+LENGTH(CAST(kind AS BLOB))+LENGTH(CAST(value AS BLOB))+LENGTH(CAST(COALESCE(provenance_json,\'\') AS BLOB))>?) THEN -9223372036854775808 ELSE 0 END)',params:[to,kind,value,D1_MAX_ROW_BYTES]}));
 }
+
+// True when a failed batch was rolled back by the merged-alias row guard (see above): the error itself or its cause carries the SQLite overflow of the guard statement.
+export function isMergedRowOverflow(error){
+ return [error,error?.cause].some(item=>/integer overflow/i.test(String(item?.message??'')));
+}
+export const MERGED_ALIAS_KINDS=Object.freeze([MERGED_TITLE,MERGED_OWNER_CANDIDATE]);
 
 // PURE. The alias facts a merge preserves on the survivor before the source rows are deleted (ADR 0243 decision 3, both merge writers). Inputs are the source's authoritative names:
 // `originalTitle` (film.original_title), `displayTitle` (the authoritative display title resolved at merge time, never the possibly stale projection row) and `ownerCandidates`
@@ -131,7 +138,7 @@ export function mergedAliasRowGuard(assertSql,{to,aliases}){
 // {source,fromFilmId,at,names,sourceKey?}: the same text in two roles of one source Film is one contribution with both names, and the same text from another source Film or another
 // owner source key is ANOTHER contribution (its own statement) on the same alias, never discarded. Returns `{statements, aliases}`: the upserts followed by the whole-row guard of
 // every touched alias (`assertSql` is required, so a writer cannot forget it). The final row size is measured by the database inside the transaction, not modelled here.
-export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle=null,ownerCandidates=[],assertSql}){
+export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle=null,ownerCandidates=[],copiedAliases=[],assertSql}){
  for(const [label,id] of [['from',from],['to',to]])if(typeof id!=='string'||!FILM_ID.test(id))throw new TypeError('film_search_index_merge_'+label);
  if(typeof at!=='string'||!at)throw new TypeError('film_search_index_merge_at');
  const facts=new Map();
@@ -157,6 +164,8 @@ export function mergedNameStatements({from,to,at,originalTitle=null,displayTitle
   statements.push(checked(MERGED_ALIAS_UPSERT,[to,fact.kind,fact.text,'['+contribution+']',contribution,contribution]));
   aliases.set(fact.kind+'\u0000'+fact.text,{kind:fact.kind,value:fact.text});
  }
+ // The generated alias rows the merge copies from the retired Film (their provenance is appended on a collision, never dropped) are guarded too: the row is measured as composed.
+ for(const item of copiedAliases)if(MERGED_ALIAS_KINDS.includes(item.kind)&&typeof item.value==='string')aliases.set(item.kind+'\u0000'+item.value,{kind:item.kind,value:item.value});
  const touched=[...aliases.values()];
  return {statements:[...statements,...mergedAliasRowGuard(assertSql,{to,aliases:touched})],aliases:touched};
 }
