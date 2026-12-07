@@ -75,6 +75,14 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
   ['the page names another code (url-field)',itemOf(),checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Zz9"'),landing:LANDING}}),['refused','original_code_mismatch','definite']],
   ['the page names another code (shortlink)',itemOf(),checkOf({fetched:{html:sub('<head>','<head><link rel="shortlink" href="https://boxd.it/Zz9">'),landing:LANDING}}),['refused','original_code_mismatch','definite']],
   ['two codes on one page',itemOf(),checkOf({fetched:{html:sub('<input id="url-field-film-0"','<input id="url-field-film-1" type="text" value="https://boxd.it/Zz9" readonly><input id="url-field-film-0"'),landing:LANDING}}),['refused','code_conflict','definite']],
+  ['a present but unreadable code field (foreign host)',itemOf(),checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://elsewhere.test/1Vuo"'),landing:LANDING}}),['refused','code_invalid','definite']],
+  ['a canonical path disagreeing with the landing',itemOf(),checkOf({fetched:{html:sub('<head>','<head><link rel="canonical" href="https://letterboxd.com/film/another-film/">'),landing:LANDING}}),['refused','canonical_mismatch','definite']],
+  ['an og:url naming another path',itemOf(),checkOf({fetched:{html:sub('property="og:url" content="https://letterboxd.com/film/toy-soldiers/"','property="og:url" content="https://letterboxd.com/film/other-film/"'),landing:LANDING}}),['refused','og_url_disagrees_with_landing','definite']],
+  ['an og:url on a foreign host',itemOf(),checkOf({fetched:{html:sub('property="og:url" content="https://letterboxd.com/film/toy-soldiers/"','property="og:url" content="https://elsewhere.test/film/toy-soldiers/"'),landing:LANDING}}),['refused','og_url_foreign','definite']],
+  ['an unreadable og:url (query)',itemOf(),checkOf({fetched:{html:sub('property="og:url" content="https://letterboxd.com/film/toy-soldiers/"','property="og:url" content="https://letterboxd.com/film/toy-soldiers/?x=1"'),landing:LANDING}}),['refused','og_url_invalid','definite']],
+  ['a code-less page without follow provenance',itemOf(),checkOf({fetched:{html:REAL.replace(/<input id="url-field-film-0"[^>]*>/,''),landing:LANDING}}),['refused','follow_provenance_missing','definite']],
+  ['a code-less page whose follow was for another code',itemOf(),checkOf({fetched:{html:REAL.replace(/<input id="url-field-film-0"[^>]*>/,''),landing:LANDING,followCode:'Zz9'}}),['refused','original_code_mismatch','definite']],
+  ['a mismatched follow provenance beside a page-named code',itemOf(),checkOf({fetched:{html:REAL,landing:LANDING,followCode:'Zz9'}}),['refused','original_code_mismatch','definite']],
   ['a changed intended movie',itemOf({intendedTmdb:'603'}),checkOf(),['refused','source_changed','definite']],
   ['a historical alias naming another movie',itemOf({historicalTmdb:'603'}),checkOf(),['refused','historical_alias_conflict','definite']],
   ['a malformed item code',itemOf({code:'bad code!'}),checkOf(),['refused','invalid_code','definite']],
@@ -90,6 +98,10 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
  assert.deepEqual([await classify(itemOf(),checkOf({fetched:{html:REAL,landing:'not a url'}})).then(r=>[r.state,r.reason])],[['refused','landing_invalid']]);
  assert.deepEqual([await classify(itemOf(),checkOf({observedAt:'not-a-date'})).then(r=>[r.state,r.reason,r.retryClass])],[['refused','invalid_observation_time','transport']]);
  assert.deepEqual([await classify(itemOf(),{observedAt:AT}).then(r=>[r.state,r.reason])],[['refused','check_missing']]);
+ // the legitimate redirect fallback: a code-less page verifies on the captured follow's own code
+ const fallback=await classify(itemOf(),checkOf({fetched:{html:REAL.replace(/<input id="url-field-film-0"[^>]*>/,''),landing:LANDING,followCode:'1Vuo'}}));
+ assert.deepEqual([fallback.state,fallback.tmdb,fallback.code],['verified','10750','1Vuo'],JSON.stringify(fallback));
+ assert.match(fallback.proofDigest,/^[0-9a-f]{64}$/);
 }
 
 // ===== integration harness (the real migration chain, a sqlite D1 stand-in) =====
@@ -193,6 +205,11 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
   ['TV page',checkOf({fetched:{html:sub('data-tmdb-type="movie"','data-tmdb-type="tv"'),landing:LANDING}}),['refused','tmdb_not_movie',true]],
   ['another code on the page',checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Zz9"'),landing:LANDING}}),['refused','original_code_mismatch',true]],
   ['TMDB document disagrees',checkOf({detail:{detail:{...DETAIL,id:'99999'}}}),['refused','detail_id_mismatch',true]],
+  ['a canonical path disagreeing with the landing',checkOf({fetched:{html:sub('<head>','<head><link rel="canonical" href="https://letterboxd.com/film/another-film/">'),landing:LANDING}}),['refused','canonical_mismatch',true]],
+  ['an og:url naming another path',checkOf({fetched:{html:sub('property="og:url" content="https://letterboxd.com/film/toy-soldiers/"','property="og:url" content="https://letterboxd.com/film/other-film/"'),landing:LANDING}}),['refused','og_url_disagrees_with_landing',true]],
+  ['a present but unreadable code field',checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://elsewhere.test/1Vuo"'),landing:LANDING}}),['refused','code_invalid',true]],
+  ['a code-less page with no follow provenance',checkOf({fetched:{html:REAL.replace(/<input id="url-field-film-0"[^>]*>/,''),landing:LANDING}}),['refused','follow_provenance_missing',true]],
+  ['a code-less page followed for another code',checkOf({fetched:{html:REAL.replace(/<input id="url-field-film-0"[^>]*>/,''),landing:LANDING,followCode:'Zz9'}}),['refused','original_code_mismatch',true]],
  ];
  for(const [name,check,want]of refusedCases){
   const f=fresh();const before=snapshot(f.file);
@@ -209,7 +226,17 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  assert.equal(snapshot(g.file),beforeG,'closed marker: no effect');
 }
 
-// ===== 9. simultaneous calls for one pair converge to one Film with both claims =====
+// ===== 9. the legitimate redirect fallback admits through the real coordinator =====
+{
+ const f=fresh();
+ const fallbackCheck=checkOf({fetched:{html:REAL.replace(/<input id="url-field-film-0"[^>]*>/,''),landing:LANDING,followCode:'1Vuo'}});
+ const out=await admit(f.env,{check:fallbackCheck});
+ assert.deepEqual([out.outcome,out.id,out.added],['admitted',FID,['tmdb','letterboxd']],'a code-less page on its own captured follow admits: '+JSON.stringify(out));
+ assert.deepEqual(claims(f.file).map(row=>row.scheme+'|'+row.value),['letterboxd|1Vuo','tmdb|10750']);
+ assert.equal(rows(f.file,'SELECT COUNT(*) AS n FROM film_identity_evidence')[0].n,1);
+}
+
+// ===== 10. simultaneous calls for one pair converge to one Film with both claims =====
 {
  const f=fresh();
  const both=await Promise.all([admit(f.env),admit(f.env)]);

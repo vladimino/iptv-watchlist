@@ -29,11 +29,20 @@
 //     is the evidence row's source scope, so archive provenance survives the admission;
 //   - the follow answer is a complete film page naming exactly one TMDB movie id of type `movie`, with a
 //     page title and exactly one page year (the existing typed check states of the rated-admission domain);
-//   - every code THE PAGE ITSELF names agrees with the item's code: a present shortlink naming another code,
-//     a page code field naming another code, or two different codes on one page refuse as
-//     `original_code_mismatch` / `code_conflict`. A page that names no code of its own proves nothing either
-//     way about the code (the live step's follow is the provenance; the future wiring passes the follow answer
-//     it made for this code, never a borrowed check);
+//   - every code AND path the page itself names agrees with this item and its landing, and present-but-
+//     unreadable evidence refuses (the parser distinguishes a present invalid or conflicting field from
+//     absence; this proof keeps that distinction): a present shortlink or page code field naming another
+//     code is `original_code_mismatch`, two different codes on one page are `code_conflict`, an unreadable
+//     page code field is `code_invalid` / `code_foreign`, a canonical path disagreeing with the landing is
+//     `canonical_mismatch`, and an `og:url` that conflicts, is unreadable, or names another path refuses as
+//     `og_url_conflict` / `og_url_invalid` / `og_url_foreign` / `og_url_disagrees_with_landing` — the live
+//     step's own-checks rebuilt over the additive real-markup fields, never only the legacy projection;
+//   - when the page names NO code of its own, the legitimate redirect fallback is allowed only on captured
+//     follow provenance: `fetched.followCode`, the explicit code whose `boxd.it/<code>` request this very
+//     follow performed, populated by the actual follow at composition (never synthesized from the item and
+//     never borrowed from another item's check). Missing provenance refuses `follow_provenance_missing`, a
+//     provenance naming another code refuses `original_code_mismatch`, in fallback mode and whenever a
+//     captured followCode is present at all. A page that names the item's code itself needs no followCode;
 //   - the TMDB movie document for that id agrees with the page title and year (`movieDetailAgrees`);
 //   - a durable intended movie or a historical alias carried by the item, when present, must be the movie
 //     the proof names (`source_changed` / `historical_alias_conflict`, the live step's names);
@@ -84,10 +93,12 @@ function landingOf(fetched){
 
 // Pure except the proof root's digest (and `now` is only consulted for the observation stamp): ONE archive
 // item plus its completed check answers -> the typed verdict. `check` is `{fetched, detail, observedAt?}`:
-// `fetched` is the follow answer for the item's own code (`{html, landing}` or a `{stop}` / `{review}` answer
-// in the live step's shapes) and `detail` is the TMDB movie answer (`{detail}` or a `{stop}` / `{review}`
-// answer in the same shapes). `tools` are the page tools ({parseFilm, attr, extractYear}); without them the
-// page cannot be read and the verdict is a non-terminal refusal, never a guess.
+// `fetched` is the follow answer for the item's own code (`{html, landing, followCode?}` or a `{stop}` /
+// `{review}` answer in the live step's shapes; `followCode` is the code that follow actually requested —
+// required exactly when the page names no code of its own, see the header) and `detail` is the TMDB movie
+// answer (`{detail}` or a `{stop}` / `{review}` answer in the same shapes). `tools` are the page tools
+// ({parseFilm, attr, extractYear}); without them the page cannot be read and the verdict is a non-terminal
+// refusal, never a guess.
 //   {state:'verified', code, archiveSha256, tmdb, title, year, path, slug, proofDigest, legacyDigest, observedAt}
 //   {state:'unavailable', reason, retryClass}   a transport stop: no attempt is spent by this verdict
 //   {state:'refused', reason, retryClass}       definite or gone: the existing reason names, kept for the caller
@@ -116,12 +127,24 @@ export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
  if(seen.state==='tmdb_unavailable')return {state:'unavailable',reason:seen.outcome||seen.state,retryClass:'transport'};
  if(seen.state!=='tmdb_movie')return {state:'refused',reason:seen.outcome||seen.state,retryClass:seen.retryClass||'definite',tmdb:seen.tmdbId??null};
  const tmdb=seen.tmdbId;
- // The item's own code, against every code the page itself names. Absence of a page-named code is not a
- // mismatch (the follow is the provenance, as in the live step); a named different code, or two codes on
- // one page, can never prove THIS item.
+ // The item's own code and landing, against EVERY present observation of both, legacy and real-markup alike
+ // (the live step's own-checks over the full parser output): a present field that disagrees, conflicts or
+ // cannot be read refuses; only genuine absence falls through to the captured-follow fallback below.
  if(evidence.shortlinkPresent&&evidence.shortCode!==item.code)return bad('original_code_mismatch',{tmdb});
+ if(evidence.canonicalPath&&evidence.canonicalPath!==evidence.path)return bad('canonical_mismatch',{tmdb});
+ if(evidence.ogPathState==='conflict')return bad('og_url_conflict',{tmdb});
+ if(evidence.ogPathState==='invalid'||evidence.ogPathState==='foreign')return bad('og_url_'+evidence.ogPathState,{tmdb});
+ if(evidence.ogPathState==='ok'&&evidence.ogPath!==evidence.path)return bad('og_url_disagrees_with_landing',{tmdb});
  if(evidence.boxdCodeState==='conflict')return bad('code_conflict',{tmdb});
+ if(evidence.boxdCodeState==='invalid'||evidence.boxdCodeState==='foreign')return bad('code_'+evidence.boxdCodeState,{tmdb});
  if(evidence.boxdCodeState==='ok'&&evidence.boxdCode!==item.code)return bad('original_code_mismatch',{tmdb});
+ // The captured follow's own provenance. Present, it must name this item whatever the page says; absent,
+ // it is required exactly when the page itself named no code (no shortlink, no readable page code field),
+ // because then the follow is the only tie between this answer and the item's original code.
+ const followCode=fetched.followCode===undefined?null:fetched.followCode;
+ if(followCode!==null&&followCode!==item.code)return bad('original_code_mismatch',{tmdb});
+ const pageNamesCode=evidence.shortlinkPresent||evidence.boxdCodeState==='ok';
+ if(!pageNamesCode&&followCode!==item.code)return bad(followCode===null?'follow_provenance_missing':'original_code_mismatch',{tmdb});
  if(intended!==null&&intended!==tmdb)return bad('source_changed',{tmdb,intendedTmdb:intended});
  if(historical!==null&&historical!==tmdb)return bad('historical_alias_conflict',{tmdb,historicalTmdb:historical});
  const observedAt=check.observedAt??clockOf(now)();
