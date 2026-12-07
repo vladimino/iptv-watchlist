@@ -9,13 +9,19 @@
 // generation is the one the response reports.
 // One commit is one batch, and a document above that budget is refused before
 // any row is deleted. The R2 object is a mirror written after each commit.
-// This module does not import. The Worker bundle wraps it.
+// AIR-808 S3.6 (ADR 0243 decision 3): with the search index maintenance enabled the commit also carries the index units of the Films whose owner evidence changes and their proofs, in the same
+// batch (src/film-search-index-unit.js planOwnerIndexUnits); while the static gate is closed the batch is exactly the legacy one. The only import is that planner (the Worker bundle supplies it).
+import {planOwnerIndexUnits} from './film-search-index-unit.js';
 
 export const OWNER_REVIEWS_KEY='admin/owner-reviews.json';
 export const OWNER_REVIEW_MAX_STATEMENTS=950;
 export const OWNER_REVIEW_MAX_BATCH_BYTES=1000000;
 export const OWNER_REVIEW_MAX_STATEMENT_BYTES=90000;
 const FENCE_SQL='UPDATE owner_review_cas SET ok=changes() WHERE id=1';
+// The canonical fence builder of the Film writers (src/canonical-mutations.js `fenced.assertSql`): the same text, so the index proofs of this batch are ordinary Film fence rows. tests/film-search-index-owner-writer.mjs pins the identity.
+export const assertSql=condition=>'INSERT INTO film_person_cas (id,ok) VALUES (1,(SELECT CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ('+condition+') THEN 1 ELSE 0 END)) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
+const DELETE_SQL='DELETE FROM owner_review_entry';
+const ROW_SQL='INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ';
 const JSON_PUT={httpMetadata:{contentType:'application/json'}};
 const D1_BOUND_PARAMETERS=100;
 const ENTRY_SQL='SELECT kind, source_key, payload_json, identity_link, identity_state, generation FROM owner_review_entry ORDER BY kind, source_key';
@@ -195,14 +201,31 @@ function entriesOf(document){
  for(const [sourceKey,slice] of Object.entries(document.people))rows.push(['person',sourceKey,slice]);
  return rows;
 }
-async function replaceStatements(db,document,generation){
- const statements=[['DELETE FROM owner_review_entry',[]]];
+// The classified rows the batch writes: the document entries with their identity link and state, read once.
+async function classifiedRows(db,document){
+ const rows=[];
  for(const [kind,sourceKey,slice] of entriesOf(document)){
   const link=await classify(db,kind,sourceKey);
-  statements.push(['INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES (?,?,?,?,?,?)',[kind,sourceKey,payload(slice),link.identityLink,link.identityState,generation]]);
+  rows.push({kind,sourceKey,payload:payload(slice),link:link.identityLink,state:link.identityState});
  }
- return statements;
+ return rows;
 }
+// The legacy shape: one INSERT per row.
+function replaceStatements(rows,generation){
+ return [[DELETE_SQL,[]],...rows.map(row=>[ROW_SQL+'(?,?,?,?,?,?)',[row.kind,row.sourceKey,row.payload,row.link,row.state,generation]])];
+}
+// The shape of a commit that also carries index units: SIXTEEN rows per INSERT (6 x 16 = 96 bound parameters, under the provider limit of 100), so the index units fit the supported owner edit envelope
+// (one INSERT per row would spend the 950 statements on the rows alone). The rows, their order and their generation are the same.
+const ROWS_PER_INSERT=16;
+function replaceStatementsPacked(rows,generation){
+ const out=[[DELETE_SQL,[]]];
+ for(let at=0;at<rows.length;at+=ROWS_PER_INSERT){
+  const part=rows.slice(at,at+ROWS_PER_INSERT);
+  out.push([ROW_SQL+part.map(()=>'(?,?,?,?,?,?)').join(','),part.flatMap(row=>[row.kind,row.sourceKey,row.payload,row.link,row.state,generation])]);
+ }
+ return out;
+}
+const INDEX_REFUSALS={film_search_index_unplannable:'owner_review_too_large'};
 
 async function publishMirror(db,bucket,document,generation){
  const mode='d1';
@@ -239,10 +262,17 @@ export async function commit(env,{expectedRevision=null,document}={}){
   if(expectedRevision!==revisionOf(gate.generation))return {ok:false,reason:'version_conflict'};
   if(entriesOf(next).length+3>OWNER_REVIEW_MAX_STATEMENTS)return {ok:false,reason:'owner_review_too_large'};
   const generation=gate.generation+1;
+  const rows=await classifiedRows(db,next);
+  // AIR-808 S3.6: the units of the Films whose owner evidence changes and their proofs; null while the static gate is closed (the legacy batch exactly). A typed refusal is an owner refusal, never a deferred reconcile.
+  let index;
+  try{index=await planOwnerIndexUnits(env,{assertSql,rows,generation});}
+  catch(error){return {ok:false,reason:INDEX_REFUSALS[error?.code]||'owner_review_unavailable'};}
   const statements=[
    ['UPDATE owner_review_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND writes=\'open\' AND generation=?',[generation,gate.generation]],
    [FENCE_SQL,[]],
-   ...await replaceStatements(db,next,generation),
+   ...(index?index.proofs:[]),
+   ...(index?replaceStatementsPacked(rows,generation):replaceStatements(rows,generation)),
+   ...(index?index.units:[]),
   ];
   if(overBudget(statements))return {ok:false,reason:'owner_review_too_large'};
   try{await fenced(db,statements);}catch(error){return {ok:false,reason:error.code==='owner_review_cas'?'version_conflict':'commit_unknown'};}

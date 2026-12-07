@@ -16,10 +16,10 @@
 // Resolution: the owner decision is the verified `owner_review_entry` evidence of the Film and its redirect ancestors (more than one distinct value is an OWNER CONFLICT: the
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
-import {database,failed,many} from './film-person-authority.js';
-import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
-import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
-import {ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
+import {database,failed,many,readAuthority} from './film-person-authority.js';
+import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,planFilmIndexUnitsPacked,readFilmNameInputs} from './film-search-index-writer.js';
+import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-resolution.js';
+import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
 const DIMENSION_SQL="SELECT film_id AS id,status,source,source_version,provenance_json,value,authority,updated_at FROM film_dimension WHERE dimension='localization' AND film_id=?";
 const SOURCE_SQL='SELECT film_id AS id,source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=?';
@@ -155,4 +155,121 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
 export async function mergeIndexRefusal(error,index){
  // Only the guard's own rollback is a row-size refusal; a lost fence, revision or owner proof keeps its real refusal (the database measured the composed row in the transaction).
  return index&&isMergedRowOverflow(error)?failed('film_search_index_row_too_large',error):error;
+}
+
+
+// ---- AIR-808 S3.6 (ADR 0243 decision 3): the owner apply, revoke and conflict path (src/owner-review-d1.js commit) -----------------------------------------------------------------------------
+// The owner write replaces the whole owner set in ONE batch. The index units of the Films whose OWNER EVIDENCE actually changes are planned here, from the rows the batch is about to write (never the
+// stale projection, never a chosen winner of an owner conflict: `displayTitleOf` is the one resolver) and ride in that same batch, so an owner edit is searchable when it commits. Read only.
+//  - affected Films: the verified Film owner rows before and after are compared per LINK (a row is its source key and exact payload); every link whose set differs is resolved through the redirect chain
+//    to its canonical Film. Removed, re-linked and redirected links, a held to verified move and its reverse are all just a differing set; Person rows and unchanged Film rows are never looked at again;
+//  - proofs, placed BEFORE the first mutation by the caller: the Film authority marker, per affected Film the Film row and its revision (the name inputs and localization rows are covered by the Film
+//    revision CAS of every Film writer) and the redirect closure of every consumed link (counts into the links and the edges themselves, in provider-safe chunks). The owner marker generation CAS of the
+//    commit proves that the owner rows read here are the ones replaced; a concurrent owner, Film or merge write moves one of these facts and the whole batch is refused.
+// Input: {assertSql, rows: the post-write owner rows [{kind, sourceKey, payload, link, state}], generation: the NEW marker generation}.
+// Returns null while the maintenance gate is closed (before any read) or the index tables are absent; else {proofs, units, films}. Throws typed `failed` codes of the planner.
+const ownerChunks=(list,size)=>{const out=[];for(let at=0;at<list.length;at+=size)out.push(list.slice(at,at+size));return out;};
+const ownerMarks=list=>list.map(()=>'?').join(',');
+const OWNER_FILM_ROWS_SQL="SELECT source_key,identity_link,payload_json FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND source_key>? ORDER BY source_key LIMIT "+EVIDENCE_READ_PAGE;
+const FILM_AUTHORITY_CONDITION="EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)";
+const PROOF_FILMS=40;
+
+async function storedOwnerRows(db){
+ const out=[];
+ let after='';
+ for(;;){
+  const page=await many(db,OWNER_FILM_ROWS_SQL,[after]);
+  out.push(...page);
+  if(page.length<EVIDENCE_READ_PAGE)return out;
+  after=page[page.length-1].source_key;
+ }
+}
+// The links whose verified row set differs. A row is identified by its source key and its exact payload text (the evidence the resolver reads).
+function changedLinks(before,after){
+ const sets=rows=>{const out=new Map();for(const row of rows){if(!out.has(row.identity_link))out.set(row.identity_link,new Set());out.get(row.identity_link).add(row.source_key+'\u0000'+row.payload_json);}return out;};
+ const a=sets(before),b=sets(after),links=[];
+ for(const link of new Set([...a.keys(),...b.keys()])){
+  const x=a.get(link)||new Set(),y=b.get(link)||new Set();
+  if(x.size!==y.size||[...x].some(key=>!y.has(key)))links.push(link);
+ }
+ return links;
+}
+// The canonical Film each link belongs to: the Film row itself, or the end of its redirect chain; null when no Film row is there. A redirect cycle is refused. Chunked per level, never per link.
+async function survivorsOf(db,links){
+ const out=new Map();
+ let frontier=new Map(links.map(link=>[link,link]));
+ const seen=new Map(links.map(link=>[link,new Set([link])]));
+ while(frontier.size){
+  const ids=[...new Set(frontier.values())];
+  const films=new Set(),redirects=new Map();
+  for(const part of ownerChunks(ids,EVIDENCE_READ_IDS))for(const row of await many(db,`SELECT id FROM film WHERE id IN (${ownerMarks(part)})`,part))films.add(row.id);
+  for(const part of ownerChunks(ids.filter(id=>!films.has(id)),EVIDENCE_READ_IDS))for(const row of await many(db,`SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (${ownerMarks(part)})`,part))redirects.set(row.from_id,row.to_film_id);
+  const next=new Map();
+  for(const [origin,id] of frontier){
+   if(films.has(id)){out.set(origin,id);continue;}
+   const to=redirects.get(id);
+   if(typeof to!=='string'){out.set(origin,null);continue;}
+   if(seen.get(origin).has(to))throw failed('film_person_bounded');
+   seen.get(origin).add(to);
+   next.set(origin,to);
+  }
+  frontier=next;
+ }
+ return out;
+}
+
+export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
+ if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
+ // The dark compatibility gate: closed means the exact legacy owner commit, before anything is read.
+ if(!filmSearchIndexMaintenanceActive())return null;
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ let state;
+ try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}
+ if(state==='absent')return null;
+ if(state!=='present')throw failed('film_search_index_schema_inconsistent');
+ const after=rows.filter(row=>row.kind==='film'&&row.state==='verified'&&typeof row.link==='string'&&row.link).map(row=>({source_key:row.sourceKey,identity_link:row.link,payload_json:row.payload,identity_state:'verified'}));
+ let before;
+ try{before=await storedOwnerRows(db);}catch(error){throw failed('localization_owner_unavailable',error);}
+ const changed=changedLinks(before,after);
+ if(!changed.length)return {proofs:[],units:[],films:[]};
+ let survivors;
+ try{survivors=await survivorsOf(db,changed);}catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
+ const films=[...new Set([...survivors.values()].filter(id=>typeof id==='string'&&id.startsWith('film:')))].sort();
+ if(!films.length)return {proofs:[],units:[],films:[]};
+ const authority=await readAuthority(env);
+ if(authority.state!=='open')throw failed('film_person_unavailable');
+ // The Film revisions are read BEFORE the name and localization rows of each Film, so a Film write between the two reads moves the revision the batch proves.
+ const revisions=new Map();
+ try{for(const part of ownerChunks(films,EVIDENCE_READ_IDS))for(const row of await many(db,`SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (${ownerMarks(part)})`,part))revisions.set(row.id,Number(row.revision));}
+ catch(error){throw failed('film_person_unavailable',error);}
+ const unitRows=[],links=[],edges=[];
+ for(const id of films){
+  // the closure and the CURRENT (before) rows come from the one unbounded reader; the token the resolver sees carries the AFTER rows of the same links at the new generation
+  const current=await readOwnerReviewToken(env,id,{bounded:false});
+  const inClosure=new Set(current.links);
+  const rowsAfter=after.filter(row=>inClosure.has(row.identity_link)).sort((x,y)=>x.source_key<y.source_key?-1:x.source_key>y.source_key?1:0);
+  const byLink=ownerCandidatesFromEntries(rowsAfter);
+  const token={generation,links:current.links,rows:rowsAfter.map(row=>({sourceKey:row.source_key,link:row.identity_link,payload:row.payload_json})),values:current.links.flatMap(link=>byLink.get(link)||[]),edges:current.edges};
+  const planned=await planFilmSearchIndexUnit(env,{id,assertSql,token});
+  unitRows.push(planned.rows);
+  links.push(...current.links);
+  edges.push(...current.edges);
+ }
+ const proofs=[[assertSql(FILM_AUTHORITY_CONDITION),[authority.generation]]];
+ for(const part of ownerChunks(films,PROOF_FILMS)){
+  proofs.push([assertSql(`(SELECT COUNT(*) FROM film WHERE id IN (${ownerMarks(part)}))=?`),[...part,part.length]]);
+  const revised=part.filter(id=>(revisions.get(id)||0)>0),unrevised=part.filter(id=>!((revisions.get(id)||0)>0));
+  if(revised.length)proofs.push([assertSql(`(SELECT COUNT(*) FROM canonical_revision WHERE kind='film' AND (id,revision) IN (VALUES ${revised.map(()=>'(?,?)').join(',')}))=?`),[...revised.flatMap(id=>[id,revisions.get(id)]),revised.length]]);
+  if(unrevised.length)proofs.push([assertSql(`NOT EXISTS (SELECT 1 FROM canonical_revision WHERE kind='film' AND id IN (${ownerMarks(unrevised)}))`),unrevised]);
+ }
+ const into=new Map();
+ for(const [,to] of edges)into.set(to,(into.get(to)||0)+1);
+ for(const part of ownerChunks(links,EVIDENCE_PROOF_LINKS))proofs.push([assertSql(`(SELECT COUNT(*) FROM film_redirect WHERE to_film_id IN (${ownerMarks(part)}))=?`),[...part,part.reduce((sum,link)=>sum+(into.get(link)||0),0)]]);
+ for(const part of ownerChunks(edges,EVIDENCE_PROOF_EDGES))proofs.push([assertSql(`(SELECT COUNT(*) FROM film_redirect WHERE (from_id,to_film_id) IN (VALUES ${part.map(()=>'(?,?)').join(',')}))=?`),[...part.flat(),part.length]]);
+
+ let units;
+ try{units=planFilmIndexUnitsPacked(unitRows);}
+ catch(error){throw failed('film_search_index_unplannable',error);}
+ return {proofs,units:units.map(item=>[item.sql,item.params]),films};
 }
