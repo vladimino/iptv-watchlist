@@ -273,6 +273,9 @@ export const FILES={
  "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-archive-unified.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },

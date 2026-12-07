@@ -1,0 +1,185 @@
+// AIR-828 / ADR 0241 (Accepted), slice S5c. The rated-archive LID-first adoption: ONE archive candidate's own
+// boxd.it code, proved by the accepted page/TMDB movie check, admitted through the unified coordinator (S2)
+// with BOTH verified claims, the proof evidence and both receipts in its one fenced batch. DORMANT: nothing
+// imports this module from a Worker route, job, cron, Producer, Admin action or the live rated-archive step,
+// it is not bundled, it writes nothing at import, and it makes no request of its own: the caller hands it the
+// completed check answers (the page follow of the item's own code and the TMDB movie document answer).
+// Adds no table, queue, scheduler, flag, schema or SQL file, and writes no rating, candidate row or archive
+// document: admission identity only, so an unverified rating is never mutated here (the future wiring keeps
+// the candidate claim, the rating write and the queue decision around it, exactly as the live step does).
+//
+// WHERE IT PLUGS IN (when a later, separately authorized slice wires it). The rated-archive step keeps its
+// queue decision over the whole archive (duplicate movie, namesakes, already-imported ids) and its candidate
+// row compare-and-swap; for the one accepted item it hands this adapter the item, the follow answer FOR THAT
+// ITEM'S CODE and the TMDB answer. This adapter re-proves that one check from the raw answers (no verdict is
+// trusted from the caller), decides nothing about a Film itself, and calls the coordinator's pair-known entry
+// (`admitUnified` with the verified pair and this check's evidence). Ownership, mint, attach, conflict, the
+// ledger veto and the claim predicates stay with the coordinator and are re-asserted in its fenced batch.
+//
+// THE OLD-WRITER FENCE IS INJECTED, SOURCE-SPECIFIC AND FAIL-CLOSED. Activation must never run this adapter
+// beside the live rated writer for the same item (no dual writers, ADR 0227), and no global toggle may
+// activate it together with the other S5 sources. The composing slice supplies
+// `fenceOldWriter: async () => boolean` proving, for the rated-archive source only, that the old writer is
+// fenced; anything but an exact `true` (missing, false, another value, a throw) refuses BEFORE any admission
+// effect with `old_writer_not_fenced`. There is no flag, control row or default here: an uncomposed adapter
+// cannot admit. The admission marker `d1` is still enforced by the coordinator beneath this fence.
+//
+// WHAT PROVES THE ITEM (all of it, from the raw answers; anything missing is a typed refusal, never a guess):
+//   - the item names its own code (the archive candidate's boxd.it code) and its archive digest; the digest
+//     is the evidence row's source scope, so archive provenance survives the admission;
+//   - the follow answer is a complete film page naming exactly one TMDB movie id of type `movie`, with a
+//     page title and exactly one page year (the existing typed check states of the rated-admission domain);
+//   - every code THE PAGE ITSELF names agrees with the item's code: a present shortlink naming another code,
+//     a page code field naming another code, or two different codes on one page refuse as
+//     `original_code_mismatch` / `code_conflict`. A page that names no code of its own proves nothing either
+//     way about the code (the live step's follow is the provenance; the future wiring passes the follow answer
+//     it made for this code, never a borrowed check);
+//   - the TMDB movie document for that id agrees with the page title and year (`movieDetailAgrees`);
+//   - a durable intended movie or a historical alias carried by the item, when present, must be the movie
+//     the proof names (`source_changed` / `historical_alias_conflict`, the live step's names);
+//   - the causal root of the check is the one common attach root of the page (route-independent, so the same
+//     page checked by Diary, Watchlist or rated archive is one root, never independent corroboration); when
+//     that root cannot be computed from these answers the check refuses (`proof_root_unavailable`), it never
+//     falls back to a fabricated or legacy-only root.
+// Title and year come from the PAGE and its TMDB document only: the archive item's remembered name and year
+// are never agreement evidence, and no link is ever inferred from title/year or from a reverse lookup of
+// another code (that inferred route is S6, not this slice).
+//
+// THE EVIDENCE ROW is the coordinator's positive page check of this pair: subject the letterboxd id (the
+// item's code), object the tmdb movie, route `letterboxd_rated_archive`, method `page_check`, rooted in the
+// proof root above, scoped to the archive digest. Historical rated rows written under the short-code subject
+// are NOT rewritten or migrated by this slice; they stay lineage for the historical reconciliation (S9/S10).
+//
+// Outcomes mirror the coordinator's vocabulary. A transport stop in either answer is
+// `{outcome:'source_unavailable', terminal:false}` (the caller keeps the candidate's place and charges
+// nothing); a definite or gone disagreement is `{outcome:'refused', terminal:true}` for definite and
+// `terminal:false` for gone, with the existing reason names preserved so the caller's review classes apply.
+// Systemic failures of the coordinator (a closed or moved admission marker, the fence, the database) THROW
+// as they do there and stop the caller's pass; per-item refusals above never do.
+import {pageEvidence} from './letterboxd-identity.js';
+import {planIdentityEvidence} from './identity-evidence.js';
+import {tmdbCheckState} from './domain/letterboxd-rated-admission.js';
+import {attachRoot} from './domain/letterboxd-attach-root.js';
+import {admitUnified} from './film-admission-unified.js';
+
+export const RATED_UNIFIED_ROUTE='letterboxd_rated_archive';
+export const RATED_UNIFIED_SOURCE='rated_archive_unified';
+// The archive candidate code: the rated queue's own spelling of a boxd.it code (src/domain/letterboxd-rated-admission.js).
+const CODE=/^[A-Za-z0-9]{1,16}$/;
+const HEX64=/^[0-9a-f]{64}$/;
+const TMDB=/^[1-9][0-9]{0,11}$/;
+const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
+const sha256Hex=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+
+const baseOf=item=>({code:typeof item?.code==='string'?item.code:null,archiveSha256:typeof item?.archiveSha256==='string'?item.archiveSha256:null});
+const refused=(item,reason,extra={})=>({outcome:'refused',terminal:true,reason,...baseOf(item),...extra});
+const unavailable=(item,reason,extra={})=>({outcome:'source_unavailable',terminal:false,reason,...baseOf(item),...extra});
+
+// The catalogue of one follow answer: a URL object (the live follow returns one) or its href string.
+function landingOf(fetched){
+ try{return fetched?.landing instanceof URL?fetched.landing:new URL(String(fetched?.landing??''));}
+ catch{return null;}
+}
+
+// Pure except the proof root's digest (and `now` is only consulted for the observation stamp): ONE archive
+// item plus its completed check answers -> the typed verdict. `check` is `{fetched, detail, observedAt?}`:
+// `fetched` is the follow answer for the item's own code (`{html, landing}` or a `{stop}` / `{review}` answer
+// in the live step's shapes) and `detail` is the TMDB movie answer (`{detail}` or a `{stop}` / `{review}`
+// answer in the same shapes). `tools` are the page tools ({parseFilm, attr, extractYear}); without them the
+// page cannot be read and the verdict is a non-terminal refusal, never a guess.
+//   {state:'verified', code, archiveSha256, tmdb, title, year, path, slug, proofDigest, legacyDigest, observedAt}
+//   {state:'unavailable', reason, retryClass}   a transport stop: no attempt is spent by this verdict
+//   {state:'refused', reason, retryClass}       definite or gone: the existing reason names, kept for the caller
+export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
+ const bad=(reason,extra={})=>({state:'refused',reason,retryClass:'definite',...extra});
+ if(!plain(item)||typeof item.code!=='string'||!CODE.test(item.code))return bad('invalid_code');
+ if(typeof item.archiveSha256!=='string'||!HEX64.test(item.archiveSha256))return bad('invalid_archive');
+ if(!plain(check))return bad('check_missing');
+ const intended=item.intendedTmdb!==undefined&&item.intendedTmdb!==null?String(item.intendedTmdb):null;
+ const historical=item.historicalTmdb!==undefined&&item.historicalTmdb!==null?String(item.historicalTmdb):null;
+ if((intended!==null&&!TMDB.test(intended))||(historical!==null&&!TMDB.test(historical)))return bad('invalid_intent');
+ if(!tools||typeof tools.parseFilm!=='function')return {state:'refused',reason:'page_tools_missing',retryClass:'transport'};
+ const fetched=check.fetched;
+ if(!plain(fetched))return bad('check_missing');
+ let evidence=null;
+ if(typeof fetched.html==='string'&&fetched.landing!==undefined&&fetched.landing!==null&&!fetched.stop&&!fetched.review){
+  const landing=landingOf(fetched);
+  if(!landing)return bad('landing_invalid');
+  try{evidence=pageEvidence(fetched.html,landing,tools);}
+  catch{evidence=null;}
+ }
+ // The one typed composition of the accepted check (page observation, page title/year demand, TMDB document
+ // agreement) — the same states the dormant Diary composition returns, so a transport stop, a TV page, a
+ // disagreement and a missing page keep their established classes and reasons.
+ const seen=tmdbCheckState({fetched,evidence,detail:check.detail});
+ if(seen.state==='tmdb_unavailable')return {state:'unavailable',reason:seen.outcome||seen.state,retryClass:'transport'};
+ if(seen.state!=='tmdb_movie')return {state:'refused',reason:seen.outcome||seen.state,retryClass:seen.retryClass||'definite',tmdb:seen.tmdbId??null};
+ const tmdb=seen.tmdbId;
+ // The item's own code, against every code the page itself names. Absence of a page-named code is not a
+ // mismatch (the follow is the provenance, as in the live step); a named different code, or two codes on
+ // one page, can never prove THIS item.
+ if(evidence.shortlinkPresent&&evidence.shortCode!==item.code)return bad('original_code_mismatch',{tmdb});
+ if(evidence.boxdCodeState==='conflict')return bad('code_conflict',{tmdb});
+ if(evidence.boxdCodeState==='ok'&&evidence.boxdCode!==item.code)return bad('original_code_mismatch',{tmdb});
+ if(intended!==null&&intended!==tmdb)return bad('source_changed',{tmdb,intendedTmdb:intended});
+ if(historical!==null&&historical!==tmdb)return bad('historical_alias_conflict',{tmdb,historicalTmdb:historical});
+ const observedAt=check.observedAt??clockOf(now)();
+ if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt)))return {state:'refused',reason:'invalid_observation_time',retryClass:'transport'};
+ const slug=String(evidence.path||'').replace(/^\/film\/|\/$/g,'');
+ const root=await attachRoot({lid:item.code,slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail});
+ if(!root)return bad('proof_root_unavailable',{tmdb});
+ // The live step's legacy digest of the same check, kept as route provenance on the evidence row only
+ // (replay compatibility with rows the old writer recorded; the root above is the proof).
+ const legacyDigest=await sha256Hex({code:item.code,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],source:'letterboxd_rated_archive_page'});
+ return {state:'verified',code:item.code,archiveSha256:item.archiveSha256,tmdb,title:evidence.title,year:evidence.years[0],path:evidence.path,slug,proofDigest:root.root,legacyDigest,observedAt};
+}
+
+// The positive page-check evidence of a verified verdict: exactly the row the coordinator accepts for this
+// pair (subject the letterboxd id, object the tmdb movie), on the rated-archive route and scoped to the
+// archive, rooted in the proof digest. `sourceRef` keeps the archive and the legacy digest as provenance.
+export async function ratedArchiveEvidence(verified){
+ if(!verified||verified.state!=='verified')throw Object.assign(new Error('rated_archive_not_verified'),{code:'film_person_invalid'});
+ return planIdentityEvidence({
+  subject:{kind:'letterboxd_lid',value:verified.code},
+  relation:'same_work',
+  object:{kind:'tmdb_movie',value:verified.tmdb},
+  polarity:'asserts',
+  route:RATED_UNIFIED_ROUTE,
+  method:'page_check',
+  sourceRoot:verified.proofDigest,
+  sourceRef:'rated-archive-unified:'+verified.archiveSha256.slice(0,12)+':legacy:'+verified.legacyDigest,
+  sourceScope:verified.archiveSha256,
+  observedAt:verified.observedAt,
+ });
+}
+
+// ONE archive item through the unified coordinator. `input` is `{item, check, tools, now?, policy?}` and
+// `options` is `{fenceOldWriter}` (see the header: required, exact-true, source-specific). The result is the
+// coordinator's own outcome (admitted | attached | present | conflict | refused | wait | redirect |
+// deferred | unknown | failed | history_exhausted) plus `{code, archiveSha256}`, or this adapter's typed
+// refusal / source-unavailable outcome when the check itself does not verify. Nothing is written on a
+// refusal before the coordinator is called, and no rating or candidate state is written on any outcome.
+export async function admitRatedArchiveUnified(env,{item,check,tools,now,policy}={},options={}){
+ // The fence is read before anything else that could matter, and only an exact true proceeds: a missing or
+ // throwing fence is the same refusal, before any read of a Film and before any effect.
+ let fenced=false;
+ try{fenced=typeof options.fenceOldWriter==='function'&&await options.fenceOldWriter()===true;}
+ catch{fenced=false;}
+ if(!fenced)return refused(item,'old_writer_not_fenced');
+ const seen=await classifyRatedArchiveCheck(item,check,{tools,now});
+ if(seen.state==='unavailable')return {...unavailable(item,seen.reason),retryClass:seen.retryClass};
+ if(seen.state!=='verified'){
+  const out={...refused(item,seen.reason,{retryClass:seen.retryClass})};
+  if(seen.retryClass==='transport')out.terminal=false;
+  else if(seen.retryClass==='gone')out.terminal=false;
+  if(seen.tmdb)out.tmdb=seen.tmdb;
+  return out;
+ }
+ let evidence;
+ try{evidence=await ratedArchiveEvidence(seen);}
+ catch{return refused(item,'evidence_invalid',{tmdb:seen.tmdb});}
+ const pair={tmdb:seen.tmdb,lid:seen.code,kind:'page_check',proofDigest:seen.proofDigest,sourceCode:seen.code,title:seen.title,year:seen.year};
+ const out=await admitUnified(env,{pair,evidence,now,policy});
+ return {...out,code:seen.code,archiveSha256:seen.archiveSha256};
+}

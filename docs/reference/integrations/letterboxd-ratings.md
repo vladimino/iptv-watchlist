@@ -239,6 +239,20 @@ Classification of one answer: a challenge, 403 and 429 are transport stops (the 
 
 Rollback is a code revert; no schema or data is involved. The tests are `tests/letterboxd-real-markup-h1.mjs` (the three stored real controls through the real parser, plus negative mutations) and `tests/letterboxd-identity-resolve.mjs`.
 
+### Rated-archive unified admission (dormant)
+
+The rated-archive adoption of ADR 0241 slice S5c (`src/letterboxd-rated-archive-unified.js`, [AIR-828](https://trello.com/c/ZKT4AMr0)) is dormant and not bundled: the live identity step, its queue decision, candidate rows, intents and rating writes are unchanged, and nothing calls the adapter. It admits **one archive item's identity only** — no rating fact, candidate state or archive document is written on any outcome, so an unverified rating can never be mutated by it. The composing slice hands it the item (the candidate's own `boxd.it` code and the archive digest), the follow answer it made for that code and the TMDB movie answer; the adapter trusts no verdict from the caller.
+
+| Question | Answer |
+| --- | --- |
+| What proves the item? | The existing typed check composition of the rated-admission domain (complete page, exactly one `movie` id, page title and one page year, agreeing TMDB movie document), plus the item's own-code ties: any code the page itself names (shortlink or `url-field-film-N`) must equal the item's code — another code is `original_code_mismatch`, two page codes are `code_conflict`. A durable intended or historical movie the proof contradicts is `source_changed` / `historical_alias_conflict`. |
+| What never proves it? | The archive item's remembered title or year, a slug, a title/year candidate, or a reverse lookup of another code (the inferred route stays S6). A page naming no code of its own proves nothing either way about the code; the follow for the item's code is the provenance, as in the live step. When the common attach root cannot be computed the verdict refuses (`proof_root_unavailable`); there is no legacy-root fallback admission. |
+| What is written on success? | Through S2's coordinator only: both verified claims, the keep-first admission row, the positive `same_work(letterboxd_lid, tmdb_movie)` evidence on route `letterboxd_rated_archive` scoped to the archive digest (the legacy rated digest in `sourceRef`), and both ordered receipts — one fenced batch. An existing owner of any id spelling is reused by either claim; two owners refuse with nothing written. |
+| What stays unchanged? | Ratings authority and the candidate queue: import idempotency, `admitting` intents, retry/review classes of the caller, and the owner Admin/review boundaries are the future wiring's, around the admission. Historical short-code evidence rows are not migrated (S9/S10 lineage); the ADR 0184 bridge is not retired. |
+| What gates activation? | The injected source-specific `fenceOldWriter` must resolve to exactly `true` or the adapter refuses `old_writer_not_fenced` before any effect — there is no flag or global toggle to flip for several sources at once — and the coordinator's admission marker `d1`. Activation needs its own owner GO for the rated-archive source only (see [the runbook](../../runbooks/letterboxd-baseline-import.md#rated-archive-unified-admission-air-828-slice-s5c-dormant-activation-gate)). |
+
+Transport stops in either answer are `source_unavailable` (no attempt spent, the candidate keeps its place); definite disagreements keep the live step's reason names (`tmdb_not_movie`, `detail_*_mismatch`, `tmdb_contradiction` for a TMDB 404, `page_unreadable`). Rollback is a code revert; no schema or data is involved. Offline proof: `tests/letterboxd-rated-archive-unified.mjs`.
+
 ### The lid-only page proof and the `lid_only` coordinator kind (AIR-672, [ADR 0217](../../adr/0217-source-independent-film-admission.md) decisions 2 to 7, delivery step 3; dormant)
 
 **Nothing live calls any of this.** H1 stays disabled, `film_lid_admission` (migration `0048`) is not applied, and the TMDB-proved path is unchanged.
