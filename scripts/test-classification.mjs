@@ -1403,6 +1403,12 @@ export const FILES={
  "film-search-index-localization-writers.mjs": {
   "suite": "core"
  },
+ "film-search-index-offline-mode.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-dark-gate.mjs": {
+  "suite": "core"
+ },
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
