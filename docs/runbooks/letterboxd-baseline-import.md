@@ -105,3 +105,17 @@ Order inside the A2 plan, under marker `closed` and after the drain of every old
 6. **Rollback before the flip:** `rollbackImport` (marker `r2` or `closed`) deletes the D1 copies and the manifest in one batch; R2 was never changed, nothing is lost. **After the flip:** no rollback; roll-forward on code that honours the marker.
 
 What a reader sees after the flip: the D1 documents only (an absent key is absent after a complete import); `registry.json` is neither written nor read as authority; the old R2 documents are frozen history.
+
+## Rated-archive unified admission (AIR-828 slice S5c, dormant; activation gate)
+
+The dormant adapter (`src/letterboxd-rated-archive-unified.js`) admits one rated-archive item's identity through the unified coordinator: the item's own code re-proved by its page/TMDB check, both claims, evidence and both receipts in one fenced batch. **Nothing in this runbook authorizes wiring or activating it.** No step below is executed by a deploy, and no archive import, backfill or production verification is part of the dormant delivery.
+
+Activation, when proposed, needs all of the following as one separately owner-approved plan for the rated-archive source only:
+
+1. **Owner GO for this source.** No global toggle exists or may be used to activate it together with the Watchlist or Diary adoptions; each S5 source keeps its own gate.
+2. **The old-writer fence, proven live.** The composing wiring must supply `fenceOldWriter` resolving to exactly `true` for this source only — proof that the live rated writer cannot also admit the same item (no dual writers, ADR 0227). An uncomposed or unproven fence refuses `old_writer_not_fenced` before any effect; that refusal is the safe state, not an error to retry around.
+3. **A fresh L0 preflight at activation time:** the admission marker mode and generation, the current rated writer state for the in-scope candidates, and the absence of unresolved attempts for the affected keys. Marker or writer state from any earlier slice is history, not evidence.
+4. **Bounded verification under the existing step.** The queue decision, candidate compare-and-swap, intents and the rating write stay the rated step's, around the admission; a bounded run on natural candidate work only — no manufactured import, backfill, retry or lease reset to prove it.
+5. **Rollback boundary stated before cutover.** A code revert stops the dormant adapter (nothing calls it), but does not revert any D1 admission it committed; recovery of a committed admission is a fenced, owner-approved procedure, never a revert assumption.
+
+Until that plan exists and is approved, the correct operational posture is unchanged: the live rated step admits as today, and the adapter is reachable from no route, job or Admin action.

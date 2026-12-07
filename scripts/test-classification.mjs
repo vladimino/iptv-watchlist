@@ -266,6 +266,9 @@ export const FILES={
  "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-archive-unified.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },
@@ -350,6 +353,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-reader.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-parity.mjs": {
   "suite": "core"
  },
  "canonical-person-state-mutation.mjs": {
@@ -524,6 +530,9 @@ export const FILES={
  "canonical-person-0058-production.mjs": {
   "suite": "core"
  },
+ "canonical-person-o2-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -684,6 +693,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
+ "availability-reader.mjs": {
   "suite": "core"
  },
  "staged-catalog-enrichment-episode.mjs": {
