@@ -5,7 +5,7 @@
 // written only by the Access-protected owner path and replaced as one document under one `owner_review_authority.generation`): the `roleLinks` of a stored entry are the owner's `same` decisions between that
 // record and the linked one (the AIR-126 contract, which the pure resolver already reads). The writers read the rows themselves, so a caller can neither supply nor forge a decision. There is no stored owner
 // `different` verdict: ADR 0242 turns a legitimate `different` into a row rejection or a native-closed detach, which are their own commands. Those commands are authenticated the same way: the entry payload may
-// carry `decisions` (AIR-756 slice 4, no schema change): `{id, action: 'reject'|'reverse', scheme, value, recordId, at}` or `{id, action: 'detach', recordIds, at}`. A writer is handed only a decision ID; it
+// carry `decisions` (AIR-756 slice 4, no schema change): `{id, action: 'reject'|'reverse', personId, revision, scheme, value, recordId, at}` or `{id, action: 'detach', personId, revision, recordIds, at}` (personId and revision are the holder and Person revision the owner saw). A writer is handed only a decision ID; it
 // reads the decision from the snapshot, derives source, time and provenance from it, and refuses an ID that is not stored (`person_owner_decision_unproven`). Decision IDs are unique across the snapshot.
 //
 // The snapshot is the authority consistency contract of src/owner-review-d1.js `readFenced` (ADR 0081 decision 3), bounded: the marker is D1-authoritative, EVERY `person` row carries the generation read, the marker
@@ -20,7 +20,6 @@ export const OWNER_UNAVAILABLE = 'person_owner_authority_unavailable';
 export const OWNER_ROWS_CAP = 2000;
 export const DECISION_UNPROVEN = 'person_owner_decision_unproven';
 const ACTIONS = new Set(['reject', 'reverse', 'detach']);
-const DETACH_CAP = 20;
 const text = (value, cap) => typeof value === 'string' && value.length > 0 && value.length <= cap;
 const isWrites = value => value === 'open' || value === 'held';
 const isId = value => typeof value === 'string' && value.startsWith('person:');
@@ -49,28 +48,27 @@ function linksOf(sourceKey, state, payload) {
 // One stored decision: a plain object of the documented shape, else a damaged snapshot. `recordId` of a reject/reverse decision names the row's record; a detach lists the records to separate.
 function decisionOf(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !text(entry.id, 64) || !ACTIONS.has(entry.action) || !text(entry.at, 32)) throw failed(OWNER_UNAVAILABLE);
+  // The decided Person and its revision are what the owner saw when deciding; they are the authorization of the operation, never refreshed by a caller.
+  if (!isId(entry.personId) || !Number.isSafeInteger(entry.revision) || entry.revision < 0) throw failed(OWNER_UNAVAILABLE);
   if (entry.action === 'detach') {
-    if (!Array.isArray(entry.recordIds) || !entry.recordIds.length || entry.recordIds.length > DETACH_CAP || !entry.recordIds.every(isId) || new Set(entry.recordIds).size !== entry.recordIds.length) throw failed(OWNER_UNAVAILABLE);
-    return {id: entry.id, action: 'detach', at: entry.at, recordIds: [...entry.recordIds].sort()};
+    if (!Array.isArray(entry.recordIds) || !entry.recordIds.length || !entry.recordIds.every(isId) || new Set(entry.recordIds).size !== entry.recordIds.length) throw failed(OWNER_UNAVAILABLE);
+    return {id: entry.id, action: 'detach', at: entry.at, personId: entry.personId, revision: entry.revision, recordIds: [...entry.recordIds].sort()};
   }
   if (!isId(entry.recordId) || !text(entry.scheme, 32) || !text(entry.value, 200)) throw failed(OWNER_UNAVAILABLE);
-  return {id: entry.id, action: entry.action, at: entry.at, recordId: entry.recordId, scheme: entry.scheme, value: entry.value};
+  return {id: entry.id, action: entry.action, at: entry.at, personId: entry.personId, revision: entry.revision, recordId: entry.recordId, scheme: entry.scheme, value: entry.value};
 }
 
-// REGISTRATION check for the owner editor (a later slice calls it before storing an entry): the decisions of one payload must not contradict each other or the `same` links. Two decisions on one row
-// (the same action on the same scheme/value/record twice, or the same ID twice; a rejection and its later reversal are not a contradiction) and a detach that separates two records the entry links as `same` are refused instead of being resolved automatically.
+// REGISTRATION check for the owner editor (a later slice calls it before storing an entry). A small preliminary helper, not a history policy: it reports a repeated decision ID and a detach that separates two records
+// the entry links as `same`, and never resolves them; a later correction of a row that has an earlier action is legitimate, and final validation belongs to the editor.
 export function ownerDecisionConflicts(payload) {
   const list = Array.isArray(payload?.decisions) ? payload.decisions : [];
-  const seen = new Set(), rows = new Set(), same = new Set((Array.isArray(payload?.roleLinks) ? payload.roleLinks : []).map(link => link?.id));
+  const seen = new Set(), same = new Set((Array.isArray(payload?.roleLinks) ? payload.roleLinks : []).map(link => link?.id));
   const conflicts = [];
   for (const entry of list) {
     const d = decisionOf(entry);
     if (seen.has(d.id)) conflicts.push(['duplicate_id', d.id]);
     seen.add(d.id);
-    if (d.action === 'detach') { if (d.recordIds.filter(id => same.has(id)).length) conflicts.push(['detach_of_same', d.id]); continue; }
-    const key = [d.action, d.recordId, d.scheme, d.value].join('\u0000');
-    if (rows.has(key)) conflicts.push(['row_decided_twice', d.id]);
-    rows.add(key);
+    if (d.action === 'detach' && d.recordIds.some(id => same.has(id))) conflicts.push(['detach_of_same', d.id]);
   }
   return conflicts;
 }
