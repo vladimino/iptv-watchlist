@@ -17,7 +17,7 @@
 - Derived chain inside this writer contract: per-credit/per-id legacy statements -> `MUTATION_STATEMENT_CAP=60` -> `CREDITS_PER_UNIT_MAX=50` -> `SHADOW_STATEMENT_ALLOWANCE=80` (58 rows + 6 alias statements + 14 fixed, rounded) -> `SHADOW_CREDIT_PERSONS_MAX=80` (an id list bound once per statement under 100 binds), `ADMIT_EXPLICIT_MAX=20` (explicit admissions per credit write) -> `PERSON_ITEMS_PER_UNIT_MAX=40` (2 binds per trusted id under 100 binds) and key lookup chunk 40.
 - The evidence-neighborhood reads carry further constants (8 holders, 200 records, 600 rows, 200 keys, 6 rounds). The accepted 2400/3200/default chain measurements establish aggregate call cost. They do not establish that any of these numbers is a justified limit.
 
-## Decision (proposed)
+## Decision
 
 1. A bound on writer input must name its source: a provider limit, a measured cost, or a concrete correctness risk with its causal chain. A count derived from another of our constants, or a stored-data shape, is not a justification.
 2. Remove, as normative limits of the Person/credit contract, the input and statement-count ceilings that exist only because of the derived chain above: the 50-credit cap per Film (ADR 0126 decision 5), the 40 external ids plus aliases per Person unit, the 80-statement shadow allowance, the 80 credited-Persons ceiling and `ADMIT_EXPLICIT_MAX=20` (already retired together with the explicit credit admissions in the AIR-755 implementation). Use a bound JSON list (`json_each(?)`) or set-based statement only where it removes a real bind limit or simplifies the SQL; a broad SQL rewrite is not a condition of this decision. Credit order (ordinals), the existing receipt tail and the revision/authority fences stay exactly as they are.
