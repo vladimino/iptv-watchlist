@@ -17,6 +17,7 @@ import {filmSearchIndexReadback} from '../src/film-search-index-writer.js';
 import {displayTitleOf,planFilmSearchIndexUnit} from '../src/film-search-index-unit.js';
 import {fenced} from '../src/canonical-mutations.js';
 import {writeFilmFacts} from '../src/canonical-film-writers.js';
+import {admitRatedFilm} from '../src/film-admission.js';
 import {filmSearchIndexMaintenanceActive,FILM_SEARCH_INDEX_MAINTENANCE} from '../src/film-search-index-writer.js';
 import {closeFilmSearchGate} from '../scripts/bundle-scope.mjs';
 
@@ -87,6 +88,7 @@ const outcomeOf=async run=>{try{return {ok:await run()};}catch(error){if(process
 const calls={
  mutateFilm:(env,rev)=>mutateFilm(env,{id:ID,expectedRevision:rev,at:T,film:{contractVersion:1,originalTitle:'The Matrix',externalIds:[{scheme:'tmdb',value:'603',trusted:true}],aliases:[{kind:'alternative',value:'Matrix'}]}}),
  writeFilmFacts:(env,rev)=>writeFilmFacts(env,{id:ID,expectedRevision:rev,at:T,requestId:'dark-facts',film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},localization:{sources:[{source:'tmdb',value:'Матрица',sourceVersion:'v1',provenance:{query:'label'},observedAt:'2026-12-06T09:00:00.000Z'}]}}),
+ admitRatedFilm:(env,rev)=>admitRatedFilm(env,{receiptKey:'tmdb_603',receipt:{tmdb:'603',sourceCode:'sc603',archiveSha256:'a'.repeat(64),title:'The Matrix',year:1999,filmPath:'/film/x/',verifiedAt:'2026-11-01T09:00:00.000Z'},expectedRevision:rev,at:T,requestId:'dark-admit'}),
  recordLocalizationSources:(env,rev)=>recordLocalizationSources(env,{kind:'film',id:ID,at:T,expectedRevision:rev,requestId:'dark-sources',sources:[src('wikidata','Матрица')]}),
  writeFilmLocalizationProjection:async(env,rev)=>{const sources=[src('tmdb','Матрица ТМДБ')];return writeFilmLocalizationProjection(env,{id:ID,expectedRevision:rev,at:T,requestId:'dark-projection',sources,inputs:await readProjectionInputs(env,ID,sources)});},
 };

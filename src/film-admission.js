@@ -13,8 +13,16 @@ import {fenced} from './canonical-mutations.js';
 import {ADMISSION_READ_CHUNK,loadAdmissionRows,readAdmissions} from './canonical-catalog-reader.js';
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,legacyBatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {evidenceInsertStatement} from './identity-evidence.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl} from './domain/letterboxd-lid-only-digest.js';
 const writeFenced=fenced.commit;
+// AIR-808 S3.5 (ADR 0243): the search index unit of an admitted Film moves in the SAME fenced batch, before the revision bump (the receipt tail stays after it). The Film row keeps a stored original
+// title (`COALESCE(film.original_title,excluded.original_title)`), so the pending title only fills a missing one; the aliases are the ones the batch writes. `null` while the dark gate is closed
+// (the shipped state) or the tables are absent: the batch is then exactly the legacy one, and no index-only read happens.
+export async function admissionIndexUnit(env,{id,title,aliases=[]}){
+ return planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:title,aliases,keepOriginalTitle:true}});
+}
+export const placeIndex=(statements,index)=>index?{insert:[[statements.findIndex(item=>item[0]===fenced.BUMP),index.statements]]}:[];
 export const RETENTION_WATERMARK_SCHEMA=25;
 
 export const RATED_RECEIPT_KEY='letterboxd/admissions/verified-films.json';
@@ -115,7 +123,8 @@ export async function admitRatedFilm(env,input){
  statements.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,'letterboxd_short_code',?,?) ON CONFLICT(film_id,kind,value) DO NOTHING",[id,admission.sourceCode,stable({source:'letterboxd_rated_admission',archiveSha256:admission.archiveSha256})]]);
  statements.push(["INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET archive_sha256=excluded.archive_sha256,title=COALESCE(excluded.title,film_rated_admission.title),year=COALESCE(excluded.year,film_rated_admission.year),request_id=excluded.request_id,updated_at=excluded.updated_at WHERE film_rated_admission.tmdb=excluded.tmdb AND film_rated_admission.source_code=excluded.source_code",[id,admission.tmdb,admission.sourceCode,admission.archiveSha256,admission.title,admission.year,RATED_RECEIPT_KEY,admission.receiptFilmKey,admission.verifiedAt,requestId,at]]);
  statements.push([fenced.BUMP,['film',id,at]]);
- try{await writeFenced(env,gate,statements,entities,tail);}
+ const index=await admissionIndexUnit(env,{id,title:admission.title,aliases:[admission.sourceCode]});
+ try{await writeFenced(env,gate,statements,entities,tail,placeIndex(statements,index));}
  catch(error){
   const message=String(error?.cause?.message||'');
   if(error?.code==='film_person_unavailable'&&/UNIQUE constraint failed: film_rated_admission/i.test(message))throw failed('admission_conflict',error);
@@ -181,8 +190,9 @@ async function admitRatedFilmD1(env,input,{admission,expected,at,requestId,gate,
  statements.push(lidAdmission?[fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=?)'),[admission.sourceCode]]:[fenced.assertSql("NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='film_lid_admission')"),[]]);
  if(input.evidence!==undefined&&input.evidence!==null)statements.push(evidenceInsertStatement(input.evidence,{filmId:id,requestId,at}));
  statements.push([fenced.BUMP,['film',id,at]]);
+ const index=await admissionIndexUnit(env,{id,title:admission.title,aliases:[admission.sourceCode]});
  try{
-  await writeFenced(env,gate,statements,entities,tail);
+  await writeFenced(env,gate,statements,entities,tail,placeIndex(statements,index));
  }
  catch(error){
   const message=String(error?.cause?.message||'');
@@ -282,8 +292,9 @@ export async function admitLidOnlyFilm(env,input){
  statements.push(["INSERT INTO film_lid_admission (lid,film_id,route,admitted_at,receipt_key,proof_version,final_url,slug,canonical_path,shortlink,type_marker,id_block_outcome,completeness_outcome,title,year,proof_digest,checked_at,redirect_status,page_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   [lid,id,input.route,at,'admission:lid:'+lid,proof.proofVersion,proof.finalUrl,proof.slug,proof.canonicalPath,proof.shortlink,proof.typeMarker,proof.idBlockOutcome,proof.completenessOutcome,proof.title,proof.year,proof.proofDigest,proof.checkedAt,proof.redirectStatus,proof.pageStatus]]);
  statements.push([fenced.BUMP,['film',id,at]]);
+ const index=await admissionIndexUnit(env,{id,title:proof.title,aliases:[]});
  try{
-  await writeFenced(env,gate,statements,entities,tail);
+  await writeFenced(env,gate,statements,entities,tail,placeIndex(statements,index));
  }
  catch(error){
   const message=String(error?.cause?.message||'');

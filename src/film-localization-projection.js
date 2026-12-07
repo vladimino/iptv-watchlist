@@ -189,7 +189,7 @@ export async function writeFilmLocalizationProjection(env,input){
  statements.push(...ownerTokenStatements(token));
  statements.push(...plan.statements);
  // AIR-808 S3.2c: the effective title can change with the rows written here, so the derived search index unit is replaced in THIS batch. The owner evidence it consumes is the token
- // above, already proved by the predicates of this batch (no second read, no second proof). Inert while the index tables are absent.
+ // above, already proved by the predicates of this batch (no second read, no second proof). Inert while the maintenance gate is closed or the index tables are absent.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:plan.localization});
  statements.push([fenced.BUMP,['film',id,at]]);
  try{await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);}

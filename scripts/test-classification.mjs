@@ -1415,6 +1415,9 @@ export const FILES={
  "film-search-index-merge-writer.mjs": {
   "suite": "core"
  },
+ "film-search-index-admission-writers.mjs": {
+  "suite": "core"
+ },
  "film-search-index-offline-mode.mjs": {
   "suite": "core"
  },
