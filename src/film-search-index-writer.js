@@ -53,7 +53,7 @@ export async function filmSearchIndexSchemaState(db){
 // no merged-name addition, no term or sort write or cleanup, and no refusal because of the index schema. The gate is a static constant, not a runtime flag, route, table or schedule;
 // there is no override in the deployed code. Exit (a later, separately reviewed change): the constant is removed only when every writer on the inventory
 // (tests/film-search-writer-inventory.mjs) is covered, independently of backfill and of reader activation (ADR 0243). The offline test mode below lets the executable tests of the
-// active path run; it is a slot nothing in the Worker sets.
+// active path run; it is a slot nothing in the Worker sets, and the production bundle removes it at build time (closeFilmSearchGate in scripts/bundle-scope.mjs).
 export const FILM_SEARCH_INDEX_MAINTENANCE=false;
 const OFFLINE_TEST_SLOT=Symbol.for('iptv.film-search-index.offline-test-mode');
 export function filmSearchIndexMaintenanceActive(){

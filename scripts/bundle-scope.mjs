@@ -30,6 +30,17 @@ export function scopePersonIdentity(files=['src/domain/canonical-person.js','src
  return 'const PersonIdentity=(()=>{\n'+body+'return {projectPersonIdentity,resolvePersonReference,filmsForPerson,personSurfaces,personFold};\n})();\n';
 }
 
+// AIR-808 (ADR 0243): the production bundle carries the search-index maintenance gate as the static literal only. The offline test slot that the executable tests use is removed from the
+// bundled copy of src/film-search-index-writer.js, so nothing at runtime can open the gate. The transform fails the build when the expected source shape is not found.
+export function closeFilmSearchGate(source){
+ const slot="const OFFLINE_TEST_SLOT=Symbol.for('iptv.film-search-index.offline-test-mode');\n";
+ const open='return FILM_SEARCH_INDEX_MAINTENANCE===true||globalThis[OFFLINE_TEST_SLOT]===true;';
+ if(source.split(slot).length!==2||source.split(open).length!==2)throw new Error('film-search-index-writer.js: the offline test slot of the maintenance gate was not found exactly once; update closeFilmSearchGate');
+ const closed=source.replace(slot,'').replace(open,'return FILM_SEARCH_INDEX_MAINTENANCE===true;');
+ if(/OFFLINE_TEST_SLOT|offline-test-mode|globalThis/.test(closed.slice(closed.indexOf('export const FILM_SEARCH_INDEX_MAINTENANCE'),closed.indexOf('export function filmSearchIndexMaintenanceActive')+200)))throw new Error('film-search-index-writer.js: the bundled maintenance gate still names the test slot');
+ return closed;
+}
+
 // AIR-374 P3c: a canonical producer module that imports several already-scoped bindings. EVERY single-line import is removed and `preamble` (destructuring of the scopes already in the Worker) takes its place, so the module sees the same
 // names it has offline. `export {a,b};` re-export lines are dropped and `a`/`b` are handed over too (they must be bindings of the scope or of the preamble). The scope exports every `export function|const|async function`.
 // AIR-648: `options.transform(source)` rewrites the source BEFORE the import checks (a module with a Node-only loader supplies the Worker binding instead; any import left after it still fails the build), and
@@ -86,7 +97,7 @@ export function loadDiscoveryAuthority(run){
  leaf('FilmOwnerEvidence',scopedImports('src/film-owner-evidence.js','FilmOwnerEvidence','const {database,failed,many,one}=FilmPersonAuthority;\nconst {ownerCandidatesFromEntries}=LocalizationResolution;\nconst {digestOf}=CanonicalDigest;'));
  leaf('FilmSearch',scoped('src/domain/film-search.js','FilmSearch'));
  leaf('FilmSearchIndex',scopedImports('src/domain/film-search-index.js','FilmSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'));
- leaf('FilmSearchIndexWriter',scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,planFilmSearchReplace,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {FILM_TITLE_POLICY}=FilmTitlePolicy;'));
+ leaf('FilmSearchIndexWriter',scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,planFilmSearchReplace,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {FILM_TITLE_POLICY}=FilmTitlePolicy;',{transform:closeFilmSearchGate}));
  leaf('FilmSearchIndexUnit',scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many}=FilmPersonAuthority;\nconst {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs}=FilmSearchIndexWriter;\nconst {localizationInputsFromRows,resolveLocalization}=LocalizationResolution;\nconst {ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'));
  run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;'));
  run(scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'));
