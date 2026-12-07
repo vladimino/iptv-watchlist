@@ -296,7 +296,8 @@ for(const shape of ['transport','cas']){
  const run=await execute(world,launched.epoch,{steps,limitCalls:edge});
  assert.deepEqual(run.result,{state:'dormant',code:'producer_stop_unverified'},shape+' '+JSON.stringify(run.result));
  const full=steps.marks[0];
- assert.deepEqual(full.value,{state:'dormant',code:'producer_stop_unverified'},'the original callback spent its full table and returned dormant');
+ // The raw step value also carries the small telemetry observation (AIR-772 decision 9) next to the result; the result itself is unchanged.
+ {const {telemetryObs,...value}=full.value;assert.ok(telemetryObs&&typeof telemetryObs==='object','the observation travels with the work result');assert.deepEqual(value,{state:'dormant',code:'producer_stop_unverified'},'the original callback spent its full table and returned dormant');}
  const tableBooked=Fence.STOP_TRIES*C.stop+Fence.READBACK_MAX*C.read;
  assert.ok(full.spent.calls<=C.entry+tableBooked&&full.spent.statements<=C.entry+tableBooked,shape+' original callback '+JSON.stringify(full.spent));
  for(const mark of steps.marks.slice(1))assert.ok(mark.spent.calls<=C.replay&&mark.spent.statements<=C.replay,shape+' same-memory re-invocation '+mark.attempt+' '+JSON.stringify(mark.spent));

@@ -410,6 +410,9 @@ export const FILES={
  "canonical-producer-ledger.mjs": {
   "suite": "core"
  },
+ "canonical-producer-telemetry.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
