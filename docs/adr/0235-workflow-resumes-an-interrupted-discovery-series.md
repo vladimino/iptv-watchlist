@@ -7,6 +7,8 @@
 **Related work:** [AIR-744](https://trello.com/c/LDuOWUZn), [ADR 0088](0088-guarded-interrupted-discovery-recovery.md), [ADR 0089](0089-shared-orchestration-reliability-contract.md)
 **Supersedes:** The Workflow half of ADR 0088 decisions 1 and 5. The HTTP confirm stays refused. ADR 0088's proof gate is unchanged.
 
+**Amended by:** [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md), Accepted 2026-12-07 (option A+; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1342#pullrequestreview-6229805715)): only decision 3's held-until-generation clause for a matching held checkpoint. The proof shape is amended through ADR 0088 decision 3; all other limits and decisions stand.
+
 ## Context
 
 On 30 November 2026 the Discovery instance `discovery_c9e2365f0e41465fb30198f41bcbaa77_20` (version `621a858b-322b-4bbc-88a5-6da8b18ba984`) ended `complete` at 20:38:33 UTC. Chunk steps 31, 40 and 45 each died on attempt 1 with `Worker exceeded memory limit`. The platform retried each step; the retry found the dead hop's lease and answered `busy`. The following owned chunk saved `paused` / `interrupted` (`checked` 0, not useful progress). The next plan returned `stop` / `interrupted`, and every later reconcile treated that continuation as a terminal stop until the next EPG commit. The stored recovery gate was already `eligible` (`cheap_pass`, budget 9). The allocation inside the chunk was not measured.
