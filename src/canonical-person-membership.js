@@ -15,8 +15,8 @@
 // Where each basis is validated:
 //   same_key, external_bridge  the resolver, over the stored key rows and the other holders of those keys;
 //   co_credit                  the resolver, over the stored credits, names, Film identities and the other credits of the same (Film, role);
-//   owner                      NOT available. An owner decision is authenticated by the owner-review authority and stored in the Person-level fact tables of card S5; a writer cannot prove one before that
-//                              exists, so `decisions` is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed. The pure resolver still models owner decisions.
+//   owner                      the resolver, over the owner `same` decisions the owner-review authority STORED (a consistent, generation-pinned snapshot; a stored link that leaves the decided set refuses the command
+//                              never over caller input: `decisions` is refused with `person_owner_authority_unavailable` whatever basis is claimed (src/canonical-person-owner.js).
 // A split regroups only the separated records, from their complete current evidence (keys, credits, other holders; a rejected bridge row links nothing), and fails closed
 // (`person_split_unproven`) when an outside record would join a separated one or the grouping changes once the other holders are read.
 //
@@ -32,9 +32,12 @@ import {assertWritable, database, failed, many, one, readWriterGate} from './fil
 import {fenced} from './canonical-mutations.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
+import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
 import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
+// `owner` is not a basis a caller can claim on its own word: it is accepted only when the owner-review authority STORED an owner `same` between the decided records (src/canonical-person-owner.js).
+export const OWNER_MERGE_BASIS = 'owner';
 const PERSON_ID = /^person:.+/;
 const KEY_SCHEMES = new Set(['tmdb_person', 'imdb_nm', 'wikidata', 'letterboxd_person']);
 
@@ -279,20 +282,20 @@ const filmFence = films => {
   return [assertion('(SELECT COUNT(*) FROM json_each(?) v WHERE ' + verified('v.value') + ')=? AND (SELECT COUNT(*) FROM json_each(?) v WHERE ' + verified('v.value') + ')=0', [JSON.stringify(yes), yes.length, JSON.stringify(no)])];
 };
 
-const OWNER_UNAVAILABLE = 'person_owner_authority_unavailable';
+const OWNER_UNAVAILABLE = OWNER_AUTHORITY_UNAVAILABLE;
 
 // MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
 // input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
 //         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?}
-// There is no owner basis and no `decisions` input: an owner decision is authenticated by the owner-review authority, which stores it in the Person-level fact tables of card S5. Until that exists a
-// writer cannot prove one, so any `decisions` is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed. The pure resolver still models owner decisions.
+// basis `owner` judges the owner `same` decisions the owner-review authority stored, read by the writer itself (a link that leaves the set is refused); there is no `decisions` input: any is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed.
 // Refused: `person_merge_unproven` (the stored evidence, together with the other holders of the keys and credits it stands on, does not make exactly the listed Persons one human by that basis),
 // `film_person_precondition` (a Person is a redirect, or the stored evidence, its neighbours or the history of the set changed since the read), `film_person_revision_conflict` (a lost revision race),
 // `person_merge_id_reused` (the id names a different command), `person_decision_consumed` (a replay carrying a receipt).
 export async function mergePersons(env, input) {
   const mergeId = text(input?.mergeId, 200), at = text(input?.at, 32);
   const basis = input?.basis;
-  if (!MERGE_BASES.includes(basis) || !Array.isArray(input.personIds)) throw failed('film_person_invalid');
+  if (!(MERGE_BASES.includes(basis) || basis === OWNER_MERGE_BASIS) || !Array.isArray(input.personIds)) throw failed('film_person_invalid');
+  // A caller never supplies a decision, whatever the basis: an owner decision is what the owner-review authority stored (readOwnerPersonSnapshot below).
   if (input.decisions !== undefined) throw failed(OWNER_UNAVAILABLE);
   const ids = sortedUnique(input.personIds.map(personId));
   if (ids.length !== input.personIds.length) throw failed('film_person_invalid');
@@ -323,13 +326,26 @@ export async function mergePersons(env, input) {
   const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
   const recordIds = facts.flatMap(item => item.recordIds);
   const setRecords = new Set(recordIds);
-  const resolve = nb => canonicalPersons({persons: [...identity.persons, ...(nb ? nb.persons : [])], externalIds: [...identity.externalIds, ...(nb ? nb.externalIds : [])], credits: [...identity.credits, ...(nb ? nb.credits : [])], films: identity.films, decisions: []});
+  // The owner `same` decisions: the stored links of the owner-review rows of the decided records and of their neighbours (read below, after the neighbourhood is known). Other bases judge no owner decision.
+  let owner = null;
+  const ownerLinks = new Map();
+  const withLinks = person => (ownerLinks.has(person.id) ? {...person, roleLinks: ownerLinks.get(person.id)} : person);
+  const resolve = nb => canonicalPersons({persons: [...identity.persons, ...(nb ? nb.persons : [])].map(withLinks), externalIds: [...identity.externalIds, ...(nb ? nb.externalIds : [])], credits: [...identity.credits, ...(nb ? nb.credits : [])], films: identity.films, decisions: []});
   const humanOf = model => {
     const humans = new Set(recordIds.map(id => model.humanOf[id] ?? null));
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
   };
   const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
   const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit'});
+  if (basis === OWNER_MERGE_BASIS) {
+    // The stored owner `same` links of the decided records (one bounded, generation-pinned read of the existing owner rows). A relevant link that leaves the decided set (an owner link to another record, stored or not)
+    // is evidence the proposed set does not contain: the command is refused with nothing written, never completed by dropping the link or by picking a winner (the owner corrects it explicitly).
+    const snapshot = await readOwnerPersonSnapshot(env);
+    const incident = ownerIncident(snapshot, recordIds);
+    if (incident.outside.length) throw failed('person_merge_unproven');
+    owner = {snapshot, incident};
+    for (const person of incident.persons) ownerLinks.set(person.id, person.roleLinks);
+  }
   const human = humanOf(resolve(nb));
   // `chained`: one step of a human of more Persons than one batch can fence. The records must still be ONE resolver human (no record outside it is joined) and the step must be connected by that human's links;
   // the rest of the human stays with its Persons and is reached by the next step.
@@ -340,13 +356,15 @@ export async function mergePersons(env, input) {
   if (!proven) throw failed('person_merge_unproven');
   const parent = await latestMerge(db, ids);
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
-  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions});
+  const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowCount, links: owner.incident.links}} : {})});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: survivor});
   const expected = new Map(entities.map(entity => [entity.id, entity.expected]));
   const moving = plan.moving;
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
   statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
+  // A record the owner edges reach is evidence like a key holder: its native key joins the candidate keys, so the holder fence pins where it is stored AND that a not-yet-stored target stays absent (its admission replans).
+  if (owner) statements.push(...ownerSnapshotStatements(owner.snapshot, assertion));
   // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).
   const na = nativeOf('a'), nb2 = nativeOf('b');
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
@@ -375,10 +393,13 @@ export async function mergePersons(env, input) {
 // to none (planFactScopes); the returned `scopes` is that plan, which the writers of the Person state (card S5) apply. The separated set must be CLOSED UNDER NATIVE KEYS (ADR 0242 decision 3): the actor and the director record of one native key leave together or not at all (`person_split_native_key`). A bridge key shared with a staying record does not refuse
 // the split (detaching is how a wrong link is corrected); the key then maps to no Person until its wrong row is rejected. A Person with many records has no continuation here: it is the explicit prerequisite of card S3 (offline reconciliation), never truncated.
 export async function splitPerson(env, input) {
-  const splitId = text(input?.splitId, 200), at = text(input?.at, 32), person = personId(input?.personId);
+  const at = text(input?.at, 32);
   if (!Array.isArray(input.separate) || !input.separate.length) throw failed('film_person_invalid');
   if (input.decisions !== undefined) throw failed(OWNER_UNAVAILABLE);
   const separate = sortedUnique(input.separate.map(personId));
+  // An owner detach is identified by its stored decision (`owner:<id>` is the one stable split command identity) and is authorized for the holder and revision the owner saw: the caller supplies neither.
+  const owner = await ownerCommand(env, input, d => d.action === 'detach' && d.recordIds.length === separate.length && d.recordIds.every((id, index) => id === separate[index]));
+  const splitId = owner ? 'owner:' + owner.decision.id : text(input?.splitId, 200), person = owner ? owner.decision.personId : personId(input?.personId);
   const guards = guardsOf(input);
   const reverts = input.reverts === undefined ? null : text(input.reverts, 200);
   const authority = await readyAuthority(env);
@@ -398,7 +419,7 @@ export async function splitPerson(env, input) {
     await commit(env, gate, statements, [], []);
     return {splitId, personId: person, already: true};
   }
-  const expectedRevision = fenced.revisionOf(input.expectedRevision);
+  const expectedRevision = owner ? owner.decision.revision : fenced.revisionOf(input.expectedRevision);
   const [facts] = await personFacts(db, [person]);
   const identity = await readIdentity(db, [person], {withCredits: true});
   const base = {personId: person, recordIds: facts.recordIds, separate, persons: identity.persons, externalIds: identity.externalIds, credits: identity.credits, films: identity.films};
@@ -413,13 +434,14 @@ export async function splitPerson(env, input) {
   const created = groups.map(group => group.personId);
   const entities = [{kind: 'person', id: person, expected: expectedRevision}, ...created.map(id => ({kind: 'person', id, expected: 0}))];
   const parent = await latestMerge(db, [person]);
-  const digest = await evidenceDigest({kind: 'split', personId: person, separate, reverts, groups: groups.map(group => group.recordIds), staying: plan.staying, links: plan.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions});
+  const digest = await evidenceDigest({kind: 'split', ...(owner ? {ownerDecision: owner.decision.id} : {}), personId: person, separate, reverts, groups: groups.map(group => group.recordIds), staying: plan.staying, links: plan.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions});
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: person});
   const all = [person, ...created];
   const moving = groups.flatMap(group => group.recordIds.map(recordId => ({recordId, to: group.personId})));
   const statements = fenced.head(gate, entities);
   statements.push(assertion('EXISTS (SELECT 1 FROM canonical_person_authority WHERE id=1 AND generation=? AND mode=?)', [authority.generation, authority.mode]));
   statements.push(assertion('EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id IN (' + marks(all) + '))', [person, ...all]));
+  if (owner) statements.push(...owner.pins(assertion));
   statements.push(parentGuard([person], parent), ...guards, ...identityFence([person], identity), ...outsideFence(outsideSql, [person], nb), ...filmFence(identity.films));
   if (reverts !== null) statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND reverted_by IS NULL AND survivor_person_id=?)", [reverts, person]));
   statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=?)=?', [person, facts.recordIds.length]));
@@ -445,6 +467,23 @@ export async function splitPerson(env, input) {
   return {splitId, personId: person, created: groups, staying: plan.staying, scopes: planFactScopes({facts: input.facts, groups: after}), revisions: {[person]: expectedRevision + 1, ...Object.fromEntries(created.map(id => [id, 1]))}, already: false};
 }
 
+// An authenticated owner command (AIR-756 slice 4): the caller names only a stored decision ID. The decision, its time and its provenance come from the owner-review snapshot, so a caller can neither forge nor
+// reshape one; a caller that also supplies source, observedAt or provenance is refused. The decided Person and revision (what the owner saw) are the authorization: a caller supplies no revision. Returns {obtained, source, observedAt, provenance, statements}; `statements` pin the snapshot in the writer's batch.
+async function ownerCommand(env, input, match) {
+  if (input.ownerDecision === undefined) return null;
+  if (input.source !== undefined || input.observedAt !== undefined || input.provenance !== undefined || input.expectedRevisions !== undefined || input.expectedRevision !== undefined || input.splitId !== undefined || input.personId !== undefined) throw failed('film_person_invalid');
+  const snapshot = await readOwnerPersonSnapshot(env);
+  const d = ownerDecision(snapshot, input.ownerDecision, match);
+  return {obtained: 'owner', source: 'owner', observedAt: d.at, provenance: {ownerDecision: d.id}, decision: d, pins: assertion => ownerSnapshotStatements(snapshot, assertion)};
+}
+
+// The revision fence of an owner command is the one the owner saw: the decided holder at the decided revision. A row now held by another Person was not what the owner decided about.
+function ownerEntities(owner, holder) {
+  if (!owner) return null;
+  if (holder !== owner.decision.personId) throw failed('film_person_revision_conflict');
+  return [{kind: 'person', id: holder, expected: owner.decision.revision}];
+}
+
 const EVENT_STORED = "EXISTS (SELECT 1 FROM json_each(person_record_external_id.provenance_json,'$.events') WHERE json_each.value=json(?))";
 const HISTORY_OK = "EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND provenance_json IS NOT NULL AND json_valid(provenance_json)=1 AND json_type(provenance_json,'$.events')='array')";
 
@@ -458,7 +497,9 @@ export async function rejectKeyRow(env, input) {
   if (!KEY_SCHEMES.has(scheme)) throw failed('film_person_invalid');
   // ADR 0242: a native row is fixed; only a bridge assertion can be rejected.
   if (isNativeRow(recordId, scheme, value)) throw failed('person_native_key_fixed');
-  const event = stableJson({type: 'conflict', source: text(input.source, 64), obtained: 'owner', observedAt: text(input.observedAt, 32), trusted: 0, provenance: input.provenance === undefined ? null : input.provenance});
+  const owner = await ownerCommand(env, input, d => d.action === 'reject' && d.recordId === recordId && d.scheme === scheme && d.value === value);
+  const given = owner ?? {obtained: 'caller', source: text(input.source, 64), observedAt: text(input.observedAt, 32), provenance: input.provenance === undefined ? null : input.provenance};
+  const event = stableJson({type: 'conflict', source: given.source, obtained: given.obtained, observedAt: given.observedAt, trusted: 0, provenance: given.provenance === undefined ? null : given.provenance});
   const guards = guardsOf(input);
   const authority = await readyAuthority(env);
   const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
@@ -474,10 +515,11 @@ export async function rejectKeyRow(env, input) {
     return {scheme, value, recordId, already: true};
   }
   const ids = [row.person_id];
-  const entities = expectedOf(input, ids);
+  const entities = ownerEntities(owner, row.person_id) ?? expectedOf(input, ids);
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: row.person_id});
   const statements = prefix(gate, entities, authority, ids);
   statements.push(...guards, assertion('EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND person_id=?)', [recordId, scheme, value, row.person_id]));
+  if (owner) statements.push(...owner.pins(assertion));
   statements.push(assertion(HISTORY_OK, [recordId, scheme, value]));
   statements.push(['UPDATE person_record_external_id SET conflicting=1,trusted=0,provenance_json=json_insert(provenance_json,\'$.events[#]\',json(?)) WHERE record_id=? AND scheme=? AND value=? AND NOT ' + EVENT_STORED, [event, recordId, scheme, value, event]]);
   // The claim is re-derived from the records and the remaining evidence (ADR 0242).
@@ -504,8 +546,9 @@ function legitimateTrust(history, rejectedNow) {
   let trust = history.observation.trusted, rejected = false;
   for (const event of history.events) {
     if (!event || typeof event !== 'object' || Array.isArray(event)) return null;
-    if (event.type === 'observation') { if (!bit(event.trusted)) return null; trust = event.trusted; }
-    else if (event.type === 'conflict') rejected = true;
+    // The current writer never appends an observation to a rejected row (the upsert changes trust only on a non-conflicting row) and every rejection carries trust 0: an event that says otherwise is an impossible history, not evidence.
+    if (event.type === 'observation') { if (!bit(event.trusted) || rejected) return null; trust = event.trusted; }
+    else if (event.type === 'conflict') { if (event.trusted !== 0) return null; rejected = true; }
     else if (event.type === 'reversal') { if (!rejected || event.trusted !== trust) return null; rejected = false; }
     else return null;
   }
@@ -523,9 +566,10 @@ export async function reverseKeyRowRejection(env, input) {
   if (!row) throw failed('film_person_precondition');
   let history;
   try { history = JSON.parse(row.provenance_json || ''); } catch { throw failed('film_person_precondition'); }
-  const decision = {source: text(input.source, 64), observedAt: text(input.observedAt, 32), provenance: input.provenance === undefined ? null : input.provenance};
+  const owner = await ownerCommand(env, input, d => d.action === 'reverse' && d.recordId === recordId && d.scheme === scheme && d.value === value);
+  const decision = owner ?? {obtained: 'caller', source: text(input.source, 64), observedAt: text(input.observedAt, 32), provenance: input.provenance === undefined ? null : input.provenance};
   const identity = item => stableJson({type: 'reversal', source: item?.source, obtained: item?.obtained, observedAt: item?.observedAt, provenance: item?.provenance});
-  const wanted = identity({...decision, obtained: 'owner'});
+  const wanted = identity(decision);
   const consumed = Array.isArray(history?.events) ? history.events.find(item => item?.type === 'reversal' && identity(item) === wanted) : undefined;
   if (consumed) {
     if (input.receiptMark !== undefined) throw failed('person_decision_consumed');
@@ -536,12 +580,13 @@ export async function reverseKeyRowRejection(env, input) {
   }
   const restored = legitimateTrust(history, row.conflicting === 1);
   if (restored === null) throw failed('film_person_precondition');
-  const event = stableJson({type: 'reversal', source: decision.source, obtained: 'owner', observedAt: decision.observedAt, trusted: restored, provenance: decision.provenance});
+  const event = stableJson({type: 'reversal', source: decision.source, obtained: decision.obtained, observedAt: decision.observedAt, trusted: restored, provenance: decision.provenance});
   const ids = [row.person_id];
-  const entities = expectedOf(input, ids);
+  const entities = ownerEntities(owner, row.person_id) ?? expectedOf(input, ids);
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: row.person_id});
   const statements = prefix(gate, entities, authority, ids);
   statements.push(...guards, assertion('EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=? AND person_id=? AND conflicting=1 AND provenance_json=?)', [recordId, scheme, value, row.person_id, row.provenance_json]));
+  if (owner) statements.push(...owner.pins(assertion));
   statements.push(assertion(HISTORY_OK, [recordId, scheme, value]));
   statements.push(['UPDATE person_record_external_id SET conflicting=0,trusted=?,provenance_json=json_insert(provenance_json,\'$.events[#]\',json(?)) WHERE record_id=? AND scheme=? AND value=? AND conflicting=1 AND provenance_json=?', [restored, event, recordId, scheme, value, row.provenance_json]]);
   statements.push(...claimStatements(scheme, value, ids));

@@ -27,7 +27,7 @@
 //    same-D1 witness joins the batch, so visibility and the marker cannot disagree. An external witness uses the returned `visible`
 //    result and its own idempotent acknowledgement; no cross-store atomicity is claimed.
 //  - No GET path calls this module. It writes only through publishEvent().
-import {requireD1Route,d1BatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
+import {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
 export const EVENT_RECORD_SCHEMA_VERSION=59;
 export const EVENT_RECORD_TABLES=Object.freeze(['event_record','event_ref','event_source','event_legacy_key','event_assert']);
 export const EVENT_RECORD_INDEXES=Object.freeze(['event_record_type_feed','event_record_live_seq','event_ref_by_film','event_source_by_ref']);
@@ -128,7 +128,14 @@ export function eventBody({id,type,occurredAt,phase=null,details,refs=[],sources
  return {id:String(id),type:String(type),occurredAt:eventOccurredAt(occurredAt),phase:phase??null,details:details??{},refs:refs.map(refOf).sort(refOrder),sources:sources.map(sourceOf).sort(sourceOrder)};
 }
 export const admissionDigest=input=>digestOf(eventBody(input));
+// AIR-793: the immutable sort_key of an ARCHIVE row (ADR 0240 decision 3): reverse13(legacy `at`) || '1' || the legacy id. The table CHECK recomputes it.
+export function archiveSortKey(id,occurredAt){
+ const at=Date.parse(eventOccurredAt(occurredAt));
+ if(!Number.isFinite(at))return null;
+ return String(9999999999999-at).padStart(13,'0')+'1'+String(id);
+}
 
+export const validateEvent=event=>validate(event);
 function validate(event){
  const id=String(event?.id??''),type=String(event?.type??'');
  // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
@@ -182,6 +189,11 @@ export const RECORD_INSERT="INSERT INTO event_record (seq,id,type,origin,origin_
  +"SELECT n.seq,?,?,'live',1,?,n.pub,"
  +"printf('%013d',9999999999999-(CAST(strftime('%s',substr(n.pub,1,19)) AS INTEGER)*1000+CAST(substr(n.pub,21,3) AS INTEGER)))||'0'||printf('%016d',9999999999999999-n.seq),"
  +"?,0,?,?,?,?,? FROM n";
+// AIR-793: the ARCHIVE admission of one imported legacy Event (origin 'archive', occurred_at = published_at = the legacy `at`, sort_key = the legacy key order). Used only by the
+// history import under the LEGACY (`r2`) fence: it is invisible to every reader until the switch (ADR 0240 decision 8). seq is computed like the live insert, so a replay consumes none.
+export const ARCHIVE_INSERT="INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count) "
+ +"WITH n AS (SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))+1 AS seq) "
+ +"SELECT n.seq,?,?,'archive',0,?,?,?,?,0,?,?,?,?,? FROM n";
 const REF_ROW='('+Array(REF_COLUMNS).fill('?').join(',')+')';
 const refStatement=count=>"INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by,film_id) VALUES "+Array(count).fill(REF_ROW).join(',');
 const SOURCE_STATEMENT="INSERT INTO event_source (event_id,gen,kind,ord,ref) VALUES (?,?,?,?,?)";
@@ -231,9 +243,11 @@ export async function readEvent(env,id){
  return state?await verified(state):null;
 }
 
-function insertStatements(env,event,gen,legacyKey){
+function insertStatements(env,event,gen,legacyKey,archive=null){
  const refs=[...event.refs].sort(refOrder),sources=[...event.sources].sort(sourceOrder);
- const statements=[env.DB.prepare(RECORD_INSERT).bind(event.id,event.type,event.occurred,gen,gen,event.phase,event.detailsText,refs.length,sources.length)];
+ const statements=[archive
+  ?env.DB.prepare(ARCHIVE_INSERT).bind(event.id,event.type,event.occurred,event.occurred,archiveSortKey(event.id,event.occurred),gen,gen,event.phase,event.detailsText,refs.length,sources.length)
+  :env.DB.prepare(RECORD_INSERT).bind(event.id,event.type,event.occurred,gen,gen,event.phase,event.detailsText,refs.length,sources.length)];
  for(const source of sources){const body=sourceOf(source);statements.push(env.DB.prepare(SOURCE_STATEMENT).bind(event.id,gen,body.kind,body.ord,body.ref));}
  // Rows are grouped by the parameter count and by the bytes of bound text, so a statement stays inside the transport budget.
  let part=[],bytes=0;
@@ -251,7 +265,7 @@ function insertStatements(env,event,gen,legacyKey){
   part.push(ref);bytes+=size;
  }
  flush();
- if(legacyKey)statements.push(env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,NULL,NULL)").bind(legacyKey,event.id));
+ if(legacyKey)statements.push(env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,?,?)").bind(legacyKey,event.id,archive?.etag??null,archive?.uploadedAt??null));
  return statements;
 }
 
@@ -327,14 +341,15 @@ const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:
 // write (a foreign key refuses an unknown one); it is stored apart from the reference as written and never enters the digest. A source
 // reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
 // gate, never a silent loss.
-export async function publishEvent(env,event,{witness=[],registerLegacyKey=true}={}){
+export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null}={}){
  const input=validate(event);
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
  // batch then asserts `d1` at that generation at commit (src/event-authority.js).
- const authority=await requireD1Route(env);
+ // AIR-793: `archive` ({authority, legacyKey, etag, uploadedAt}) is the history import's entry: a LEGACY-fenced archive admission or lifecycle mutation (the marker must prove `r2`).
+ const authority=archive?archive.authority:await requireD1Route(env);
  for(let attempt=1;;attempt++){
-  try{return await attemptOnce(env,input,gen,witness,registerLegacyKey,authority);}
+  try{return await attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive);}
   catch(error){
    if(error?.code==='event_record_contended'&&attempt<MAX_ATTEMPTS)continue;
    throw error;
@@ -370,14 +385,14 @@ async function runBatch(env,statements){
  catch(error){throw errorOf(error).error;}
  return results;
 }
-async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority){
+async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive=null){
  const state=await snapshot(env,input.id);
- const fence=fenceStatement(env,d1BatchCondition(authority));
+ const fence=fenceStatement(env,archive?legacyBatchCondition(authority):d1BatchCondition(authority));
  const acknowledge=witnessStatements(env,witness);
  if(!state){
-  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
-  const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
-  const inserts=insertStatements(env,input,gen,legacyKey);
+  if(!archive&&input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
+  const legacyKey=archive?archive.legacyKey:registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
+  const inserts=insertStatements(env,input,gen,legacyKey,archive);
   // Index 2 reads the parent insert's own change count: this call inserted the parent (first visibility) or found it already visible. The fence is statement 0.
   const statements=[fence,inserts[0],env.DB.prepare('SELECT changes() AS inserted').bind(),...inserts.slice(1),
    assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete'),...acknowledge];

@@ -14,6 +14,7 @@ import {
  readChain,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
+import {recoveryTransitionEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
 import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
@@ -406,6 +407,8 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    try{const out=await recordHeldOutcome(env,{chain:row,at});if(out.state==='recorded')counts.held=(counts.held||0)+1;}
    catch(error){producerEventLog({event:'canonical_producer_held_failed',code:String(error?.code||'error').slice(0,60)});}
   };
+  // ADR 0238 decision 9: one typed event per CONFIRMED durable restart transition (a `pending` answer), built from the row this tick read and the row the transition returned. No read, no write, never part of the tick.
+  const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS}));}catch{/* telemetry is never part of the reconcile */}};
   const start=async(result)=>{
    if(!result||result.state==='skipped'||result.state==='skip'||result.state==='live'||result.state==='wait'||result.state==='held')return;
    const id=result.instanceId||producerInstanceId(P,result.epoch);
@@ -422,9 +425,9 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
   }
   const expired=Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<now;
   if((chain.owner_state==='pending'||chain.owner_state==='active')&&expired){
-   const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now});counts.takeover++;await start(t);
+   const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now});counts.takeover++;tele('takeover',t);await start(t);
   }else if(chain.owner_state==='released'){
-   const t=await relaunchChain(env,{chain,generation:g,at,nowMs:now});counts.relaunch++;await start(t);
+   const t=await relaunchChain(env,{chain,generation:g,at,nowMs:now});counts.relaunch++;tele('relaunch',t);await start(t);
   }else if(chain.owner_state==='complete'||chain.owner_state==='stopped'){
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
    if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
@@ -439,7 +442,7 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
      const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
      if(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g){
       const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
-      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});await start(t);}
+      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});tele('identity_restart',t);await start(t);}
       if(t.state==='held'){
        // typed fail-closed results of the restart itself: the schema went invalid, or the schema trigger refused the restart (the ledger bound)
        if(t.code==='progress_schema_invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
@@ -448,10 +451,10 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
      }else counts.identityWait=(counts.identityWait||0)+1;
     }
    }else if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
-    const t=await recoverChain(env,{chain,generation:g,at,nowMs:now});if(t.state==='pending'){counts.recover++;await start(t);}
+    const t=await recoverChain(env,{chain,generation:g,at,nowMs:now});if(t.state==='pending'){counts.recover++;tele('recover',t);await start(t);}
     if(t.state==='held')await held(chain);
    }else{
-    const t=await reopenChain(env,{chain,generation:g,at,nowMs:now,quiet});if(t.state==='pending'){counts.reopen++;await start(t);}
+    const t=await reopenChain(env,{chain,generation:g,at,nowMs:now,quiet});if(t.state==='pending'){counts.reopen++;tele('reopen',t);await start(t);}
     if(t.state==='held'&&chain.owner_state==='stopped')await held(chain);
    }
   }
@@ -565,6 +568,10 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
 // belongs to the stop ceiling (`CHAIN_COST.stop`), not to the readback count, and a verifying read before the first write counts as a readback. An execution that did not write its own
 // entry marker (a replay, or a failure before the entry) is bounded by the REDUCED table (`REPLAY_TRIES`, `REPLAY_READS`), the one booked per re-entry in the epoch reserve.
  let entered=false;
+ // AIR-772 decision 9: the durable terminal row of this epoch, captured at the confirmed transition sites for the telemetry (the `tele` record is created at the claim, before any of these run).
+ let tele=null;
+ const noteEnd=end=>{if(tele&&end)tele.end=end;};
+ const noteStop=(settled,row,observed)=>{if(settled?.state==='stopped'&&row)noteEnd({result:'stopped',at:row.updated_at,class:row.recovery_class,stoppedBy:row.stopped_by,observed});};
  const certify=(row,stoppedBy)=>{
   if(!row||row.owner_epoch!==epoch)return {state:'not_owner'};
   if(row.owner_state==='stopped'){
@@ -590,7 +597,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    if(row===undefined)return unverified;
    if(finalizer&&isPendingSuccessor(row))return ensureSuccessor(row);
    const settled=certify(row,stoppedBy);
-   if(settled)return settled;
+   if(settled){noteStop(settled,row,true);return settled;}
    refresh(row);
   }
   for(let attempt=0;attempt<tries;attempt++){
@@ -604,7 +611,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    const row=await observeRow(wrote?.state==='stopped'?(wrote.chain??null):undefined);
    if(row===undefined)return unverified;
    const settled=certify(row,stoppedBy);
-   if(settled)return settled;
+   if(settled){noteStop(settled,row,wrote?.state!=='stopped');return settled;}
    refresh(row);
   }
   return unverified;
@@ -646,6 +653,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const ensureSuccessor=async row=>{
   markEnd();
   const created=await createInstance(env,row.owner_instance,{programmeRunId:P,epoch:epoch+1},{revalidate:successorCheck(epoch+1,row.owner_instance,Number(row.input_generation)),revalidateFirst:true});
+  // The pending successor row proves a COMMITTED hand-off (its CAS may be this execution's earlier one): observed, stored `updated_at`.
+  if(created.ok||created.reason==='create_uncertain'||created.reason==='workflow_unavailable')noteEnd({result:created.ok?'handoff':'handoff_unverified',at:row.updated_at,observed:true});
   return created.ok||created.reason==='create_uncertain'||created.reason==='workflow_unavailable'?handoffResult(created,epoch+1):{state:'not_owner'};
  };
  const nonce=await doStep('nonce',async()=>crypto.randomUUID());
@@ -656,9 +665,18 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  if(!chain||chain.owner_epoch!==epoch)return {state:'not_owner'};
  let published=await readPublished(ienv);
  if(!published?.ready||published.programmeRunId!==P)return {state:'producer_generation_superseded'};
- const claimed=await doStep('claim',async()=>claimChain(ienv,{programmeRunId:P,epoch,instanceId:producerInstanceId(P,epoch),nonce,generation:Number(published.generation),revision:chain.revision,at:new Date().toISOString(),nowMs:Date.now(),ledger:ledgerStateOf(chain)}));
+ // The claim event is built INSIDE the cached step from the pending row read before the claim and the row the claim returned, so a replay (fresh memory, cached claim) re-emits the byte-identical event
+ // with the same durable timestamps instead of one built from a different pre-read row and a fresh clock. A missing proof gives a null field and `claimObserved`, never an invented time.
+ const claimed=await doStep('claim',async()=>{const result=await claimChain(ienv,{programmeRunId:P,epoch,instanceId:producerInstanceId(P,epoch),nonce,generation:Number(published.generation),revision:chain.revision,at:new Date().toISOString(),nowMs:Date.now(),ledger:ledgerStateOf(chain)});
+  if(result?.state!=='owned')return result;
+  let telemetry=null;try{telemetry=claimEvent({pending:chain,claimed:result.chain});}catch{telemetry=null;}
+  return {...result,telemetry};});
  if(claimed.state!=='owned')return {state:'not_owner'};
  chain=claimed.chain;
+ const claimedChain=claimed.chain;
+ // AIR-772 decision 9: ONE observation record per execution, plain and serialisable (it is cached with the `telemetry` step). Only durable timestamps and facts of this execution's own commits are put in it.
+ tele={claimedAt:claimed.telemetry?.claimedAt??null,progress:newProgress(),end:null};
+ try{emitTelemetry(claimed.telemetry);}catch{/* telemetry is never part of the work */}
  // ADR 0208 (AIR-594): ONE schema probe per invocation, metered like every other read, before any work. `active` makes every terminal batch of this instance append its
  // outcome row; a proven `absent` schema writes none (today's batches). An unreadable probe writes nothing at all and returns: the claimed lease lapses and the hourly
  // reconcile takes the chain over (the fenced recovery of any failed terminal batch). An inconsistent schema stops the chain on the record (fail_closed), without an outcome row.
@@ -706,6 +724,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // A hand-off the epoch cap refuses writes nothing in `handoffChain`; the chain is then STOPPED on the record (`producer_chain_epoch_cap`, fail_closed, visible to the monitor)
  // instead of answering a hand-off without a successor and leaving an active chain to a lapsing lease.
  const handOver=async(scoped,reason)=>{
+  const revisionBefore=Number(fence.revision);
   const hand=await endHand(scoped,{fence,revision:fence.revision,at:new Date().toISOString(),nowMs:Date.now()});
   if(hand.state==='handed_off'){
    // ADR 0238 2.5: `handoff` means a verified create or attach, or an observed claim of the successor; otherwise the honest result is `handoff_unverified` and the chain stays `pending`
@@ -717,6 +736,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    const row=hand.chain;
    const fresh=!hand.uncertain&&Boolean(row&&row.owner_epoch===hand.epoch&&row.owner_instance===hand.instanceId&&row.owner_state==='pending'&&row.claim_nonce==null&&Number(row.input_generation)===expected);
    const created=await createInstance(env,hand.instanceId,{programmeRunId:P,epoch:hand.epoch},{revalidate:successorCheck(hand.epoch,hand.instanceId,expected),revalidateFirst:!fresh});
+   // The time is the hand-off's own only when the row PROVES it: pending, unclaimed, this successor instance and exactly one revision past the row the CAS started from. An already claimed successor's `updated_at` is its claim or renewal time, never the hand-off time.
+   const proven=Boolean(row&&row.owner_epoch===hand.epoch&&row.owner_state==='pending'&&row.claim_nonce==null&&row.owner_instance===hand.instanceId&&Number(row.revision)===revisionBefore+1);
+   noteEnd({result:created.ok?'handoff':'handoff_unverified',at:proven?row.updated_at:null,observed:hand.uncertain===true});
    return handoffResult(created,hand.epoch,reason);
   }
   if(hand.state==='stopped'){
@@ -727,10 +749,11 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // ADR 0238 2.1: the time boundary is not the budget boundary. With acknowledged progress the successor resumes at the cursor (`reason: deadline`); without it the stop is the transient
  // `producer_timeout`, never `producer_budget_infeasible` (reserved for a budget that provably cannot fit) and never a receipt conflict. The stop result is inspected: a skipped answer or
  // a chain that does not show this epoch stopped with this code is never reported as a durable stop (honest `dormant`; the lease and the existing fenced takeover apply). Since ADR 0238 2.4 the stop goes through `stopWithReadback` (bounded retry and readback, `certify`).
- const leaseSummary=result=>{
+ const leaseSummary=(result,obs)=>{
   const tailMs=Number.isFinite(fence.leaseRenewedAtMs)?Math.max(0,Math.round(clock()-fence.leaseRenewedAtMs)):null;
   const gapMax=Math.max(Number.isFinite(fence.leaseGapMaxMs)?Math.round(fence.leaseGapMaxMs):0,tailMs??0);
   const over=cls=>Object.entries(scopes).reduce((sum,[kind,entry])=>sum+(LEASE_SCOPES[kind].cls===cls?entry.over:0),0);
+  try{emitTelemetry(epochEndEvent({claimed:claimedChain,obs}));}catch{/* telemetry is never part of the end path */}
   producerEventLog({event:'canonical_producer_lease_summary',epoch,result:typeof result?.state==='string'?result.state.slice(0,24):'unknown',renewals:fence.leaseRenewals||0,boundaryRenewals:lease.boundaryRenewals,
    renewalFailed:lease.renewFailed,renewalGapMaxMs:gapMax,renewalLatencyMaxMs:Math.round(lease.renewLatencyMaxMs),tailMs,
    scopes:Object.fromEntries(Object.entries(scopes).map(([kind,entry])=>[kind,{n:entry.n,failed:entry.failed,maxMs:entry.n?Math.round(entry.maxMs):null,over:entry.over}])),
@@ -860,7 +883,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const plan=await scope('plan',()=>buildEpgPlan(scoped,passParams));
   {const gate=await boundary(scoped,'plan');if(gate)return gate;}
   let drained;
-  const reconciled=()=>{totals.progressed=true;};
+  const reconciled=()=>{totals.progressed=true;if(tele)tele.progress.durableAcks=Math.min(tele.progress.durableAcks+1,100000);};
   try{drained=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped),scope);}
   catch(error){
    diagnoseFailure(error,{phase:'receipt',recorder:cause});
@@ -874,6 +897,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    admit,
    // Durable progress is ACKNOWLEDGED progress: a committed slice, a committed settle, a committed completion (the driver calls this after each commit succeeded).
    onDurable:reconciled,
+   onSlice:slice=>{if(tele)noteSlice(tele.progress,slice);},
+   onComplete:({run})=>{if(tele&&typeof run?.completed_at==='string')noteEnd({result:'complete',at:run.completed_at,observed:false});},
    beforePassComplete:async()=>{
     const done=await drainEpgReceipts(scoped,plan,fence,admit,reconciled,()=>drainGate(scoped),scope);
     return done?.yield===true?(done.deadline===true?{yield:true,deadline:true}:{yield:true}):undefined;
@@ -884,9 +909,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   if(pass.state==='already_complete'){
    {const gate=await boundary(scoped,'pass');if(gate)return gate;}
    const row=await scope('chain_read',()=>readChain(scoped,P));
-   if(row?.owner_state==='complete')return {state:'complete',pass};
+   if(row?.owner_state==='complete'){if(row.owner_epoch===epoch)noteEnd({result:'complete',at:row.updated_at,observed:true});return {state:'complete',pass};}
    {const gate=await boundary(scoped,'complete_read');if(gate)return gate;}
-   try{await scope('complete_chain',()=>completeChain(scoped,{fence,revision:fence.revision,at:nowIso()}));}
+   try{const done=await scope('complete_chain',()=>completeChain(scoped,{fence,revision:fence.revision,at:nowIso()}));if(done?.chain?.owner_state==='complete'&&done.chain.owner_epoch===epoch)noteEnd({result:'complete',at:done.chain.updated_at,observed:false});}
    catch(error){
     diagnoseFailure(error,{phase:'complete',recorder:cause});
     const code=error?.code||'producer_not_owner';
@@ -921,11 +946,18 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  };
  const endFailure=async stoppedBy=>stopWithReadback({...ienv,producerFence:fence},stoppedBy,{verify:true,finalizer:true});
  let outcome;
+ // The observation record travels WITH the existing work step result (no extra platform step or state): `telemetryObs` is a small plain object, stripped before the result is used. A cached work result keeps the
+ // observation of the execution that produced it; a result without it (an older cached step, a platform rejection) falls back to the memory of this execution, whose absent facts are null.
+ const carry=value=>value&&typeof value==='object'&&!Array.isArray(value)?{...value,telemetryObs:{...tele,progress:{...tele.progress},end:tele.end?{...tele.end}:null}}:value;
  try{
-  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;try{return (await enter())||await work();}catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});return {producerStepFailed:true,stoppedBy:failureCause(error)};}});
+  outcome=await doStep('work',async()=>{entered=false;attemptDeadline=clock()+PRODUCER_STEP_TIMEOUT_MS-PRODUCER_ATTEMPT_SAFETY_MS;if(tele.progress.attemptStartedAt===null)tele.progress.attemptStartedAt=nowIso();try{const gate=await enter();if(gate)return carry(gate);tele.progress.workObserved=true;return carry(await work());}catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});return carry({producerStepFailed:true,stoppedBy:failureCause(error)});}});
  }catch(error){diagnoseFailure(error,{phase:'step',recorder:cause});outcome={producerStepFailed:true,stoppedBy:failureCause(error)};}
+ let workObs=null;
+ if(outcome&&typeof outcome==='object'&&'telemetryObs' in outcome){const {telemetryObs,...rest}=outcome;workObs=telemetryObs&&typeof telemetryObs==='object'&&telemetryObs.progress&&typeof telemetryObs.progress==='object'?telemetryObs:null;outcome=rest;}
  const result=outcome?.producerStepFailed===true?await endFailure(outcome.stoppedBy):outcome;
- leaseSummary(result);
+ // The end observed in THIS memory (a stop or a hand-off made by the body) wins; otherwise the end cached with the work result (a replay of a cached work step).
+ const obs=workObs?{...workObs,end:tele.end??workObs.end??null}:tele;
+ leaseSummary(result,obs);
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
  return result;
 }

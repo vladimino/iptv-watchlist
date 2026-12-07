@@ -17,7 +17,7 @@
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
 import {database,failed,many} from './film-person-authority.js';
-import {filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
+import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
 import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
 import {ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
@@ -57,6 +57,8 @@ export function displayTitleOf(id,rows,token){
 // evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
 export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
+ // The dark compatibility gate (film-search-index-writer.js): closed means the exact legacy writer path, whatever the schema state, before anything is read.
+ if(!filmSearchIndexMaintenanceActive())return null;
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let state;

@@ -228,6 +228,9 @@ export const FILES={
  "d1-migration-window-v56.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v58.mjs": {
+  "suite": "core"
+ },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
@@ -265,6 +268,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-lid-only-proof.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
  "letterboxd-real-markup-h1.mjs": {
@@ -398,6 +404,9 @@ export const FILES={
  "canonical-producer-ledger.mjs": {
   "suite": "core"
  },
+ "canonical-producer-telemetry.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -519,6 +528,31 @@ export const FILES={
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
+ "event-history-import-schema.mjs": {
+  "suite": "core"
+ },
+ "event-history-import.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-mapper.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-transport.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-client.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-793 library: an in-memory stand-in for the read-only R2 listing and conditional read, and a scratch D1 over every real migration. Executing this file runs no check; the event-history-import tests and tests/events-history-map.mjs import it."
+ },
+ "events-history-map.mjs": {
+  "suite": "core"
+ },
+ "receipt-effect-measurement-0063-production.mjs": {
+  "suite": "core"
+ },
  "migration-0067-producer-ledger.mjs": {
   "suite": "core"
  },
@@ -577,6 +611,19 @@ export const FILES={
  "catalog-enrichment-universal.mjs": {
   "suite": "core"
  },
+ "personal-facts-support.mjs": {
+  "suite": "support",
+  "note": "AIR-836 shared fixtures of the Personal relational facts tests"
+ },
+ "personal-facts-writer.mjs": {
+  "suite": "core"
+ },
+ "personal-facts-reader.mjs": {
+  "suite": "core"
+ },
+ "personal-reassignment.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },
@@ -601,10 +648,25 @@ export const FILES={
  "catalog-enrichment-d1-delivery.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-episode-lib.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-episode-d1.mjs": {
+  "suite": "core"
+ },
  "migration-0066-tick-pending-due.mjs": {
   "suite": "core"
  },
  "availability-source-refs.mjs": {
+  "suite": "core"
+ },
+ "availability-binding.mjs": {
+  "suite": "core"
+ },
+ "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
+ "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {
@@ -1351,6 +1413,12 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-localization-writers.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-offline-mode.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-dark-gate.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {

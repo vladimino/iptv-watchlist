@@ -505,5 +505,11 @@ const walk = async (env, input) => {
   walkEnrichment('src');
   assert.deepEqual(enrichmentImporters, [], 'no module outside the Person Enrichment modules imports them');
   assert.ok(!/person-enrichment/.test(build), 'the build does not bundle the Person Enrichment modules');
+  // the owner `same` evidence module (AIR-756 S5) is read only by the dormant membership writers; nothing else in src imports it and the build does not bundle it
+  const ownerImporters = [];
+  const walkOwner = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkOwner(full); else if (/\.(js|mjs)$/.test(entry.name) && entry.name !== 'canonical-person-owner.js' && /canonical-person-owner/.test(fs.readFileSync(full, 'utf8'))) ownerImporters.push(entry.name); } };
+  walkOwner('src');
+  assert.deepEqual(ownerImporters, ['canonical-person-membership.js', 'canonical-person-owner-registration.js'], 'only the dormant membership writers and the dormant registration check import the owner evidence module');
+  assert.ok(!/canonical-person-owner|canonical-person-membership/.test(build), 'the build does not bundle the owner evidence module, the registration check or the membership writers');
 }
 console.log('canonical-person-reader: ok');
