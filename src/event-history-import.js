@@ -1,0 +1,809 @@
+// AIR-793 / ADR 0240 decision 8 (H1 and H2), follow-up 5. The manifest-driven history import of `events/items/` into the archive rows of migration 0059, over the manifest
+// schema of the staged, unnumbered migrations/staged/event-history-import.sql. INERT AND OFFLINE: nothing in the Worker imports this module, no route, Task, flag or cron reaches it, and it runs only where an operator hands it a
+// `source` (a read-only R2 adapter or a test double) and a D1 binding. Importing is invisible to every reader until the Events authority switch (archive rows are hidden while the
+// marker is `r2`, src/event-authority.js `archiveVisible`), so a pass and a re-pass change nothing a user can see.
+//
+// The tool never lists, reads or writes anything by itself in production: this card delivers it with proofs against doubles. A real run is a separate owner-approved L3 plan (AIR-794).
+//
+// THE PROTOCOL
+//  1. LISTING PASSES. A pass pages one complete ascending listing of `events/items/` (the legacy key order) and upserts the manifest per page, in one batch with the pass counters and
+//     the continuation cursor, so an interrupted pass resumes at the page after the last committed one. Only a pass that listed every page to the end is `complete`; a failed, out of
+//     order or truncated listing is `abandoned` and can neither classify an object as absent nor count as a baseline. A key is new (first listed by this pass), changed (its etag
+//     differs from the listed one, anywhere in the key space, behind the cursor included once a later pass lists it) or unchanged; a key a complete pass did not list is the row whose
+//     `last_pass` is below that pass (reported, never dropped).
+//  2. READ PASS. Each `listed`/`changed` key is read with a conditional GET (`If-Match` the listed etag). The tool records the digest and the size of the bytes ACTUALLY read, bound to
+//     the etag of the response. 404 (gone) and 412 (changed) leave the row for the next listing pass; a size or etag the response contradicts is the same. The mapper then classifies
+//     the object: `held` (mappable) or an exception row (code and evidence, never a body) with the manifest row `exception`.
+//  3. APPLY PASS. A `held` key is re-read conditionally and must reproduce the recorded digest, then ONE batch (the legacy `r2` fence, the shared publisher's classification and
+//     completeness assertions, the manifest update as the acknowledgement) writes the archive Event. A key whose id is already known is a lawful revision only if the closed per-type
+//     table of ADR 0240 decision 4 allows it (watchlist removal rating fill-once, Discovery report_failed -> provisional -> final); anything else is an exception. Several keys naming
+//     one id are never guessed: identical mapped bodies register an alias, different bodies are `conflict_multi_key` exceptions until an owner disposition bound to each exact etag exists.
+//  4. PARITY. `verifyParity` reads D1 back and the legacy objects again, and reports every difference (the reconstructed legacy body, the feed order, the key and id sets). The final
+//     fenced pass under the writers' quiescence is the later L3 operation; this module only provides the comparison.
+//
+// WHAT THE MAPPER NEVER DOES: drop a field, invent a ref, guess an owner disposition, coerce a value it cannot reproduce, or accept an object whose reconstructed legacy body differs
+// from the stored one. An object the mapper cannot reproduce is an exception with evidence.
+import {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
+import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent} from './event-record-store.js';
+
+export const TOOL_VERSION='events-history-import/1';
+export const MAPPING_VERSION=1;
+export const KEY_PREFIX='events/items/';
+export const IMPORT_TABLES=Object.freeze(['event_import_pass','event_import_manifest','event_import_exception','event_import_disposition']);
+const KEY_PATTERN=/^events\/items\/(\d{13})-(.+)\.json$/;
+const ID_PATTERN=/^[A-Za-z0-9_.:-]{1,160}$/;
+const TOKEN=/^[a-z][a-z0-9_]{0,39}$/;
+// Names the served shape reserves (src/event-record-reader.js RESERVED_FIELDS): an object carrying one at the top level cannot be served back as it was stored.
+const RESERVED_TOP=Object.freeze(['rev','seq','occurredAt','phase','refs','refsMore','origin','__proto__']);
+const WATCHLIST_ROLES=Object.freeze(['added','removed']);
+const RATINGS_ROLES=Object.freeze(['added','updated','rated','resolved']);
+const FILM_KEYS=Object.freeze(['id','title','year','tmdb','rating','ratingObservedAt','explainedBy','previousRating']);
+const RATINGS_FILM_KEYS=Object.freeze(['id','title','year','tmdb','rating','from']);
+const MARK_FILM_KEYS=Object.freeze(['id','title','year','tmdb']);
+const BIND_CHUNK=90;
+const WRITE_CODES=/event_[a-z_]+/;
+
+const fault=(code,extra={})=>Object.assign(new Error(code),{code},extra);
+const bytesOf=value=>new TextEncoder().encode(String(value)).length;
+const nowIso=()=>new Date().toISOString();
+const isObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
+const sorted=value=>{
+ if(Array.isArray(value))return '['+value.map(sorted).join(',')+']';
+ if(isObject(value))return '{'+Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>JSON.stringify(key)+':'+sorted(value[key])).join(',')+'}';
+ return JSON.stringify(value??null);
+};
+export async function bytesDigest(bytes){
+ const hash=await crypto.subtle.digest('SHA-256',bytes);
+ return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+// ---- the legacy key --------------------------------------------------------------------------------------------------------------
+// -> {ok:true, id, ms} | {ok:false, code}. `ms` is the epoch time the 13 reverse digits encode.
+export function parseLegacyKey(key){
+ const match=KEY_PATTERN.exec(String(key??''));
+ if(!match)return {ok:false,code:'unmappable_key'};
+ const id=match[2];
+ if(id.length>160)return {ok:false,code:'id_over_bound'};
+ if(!ID_PATTERN.test(id))return {ok:false,code:'unmappable_key'};
+ const ms=9999999999999-Number(match[1]);
+ if(!Number.isFinite(Date.parse(new Date(ms).toISOString()))||ms<0)return {ok:false,code:'unmappable_key'};
+ return {ok:true,id,ms};
+}
+
+// ---- the per-type lossless map ---------------------------------------------------------------------------------------------------
+// The kind of a source spelling is a classification of how it was WRITTEN, not an identity proof (film_id stays null; resolution to a canonical film is a separate writer).
+const sourceKindOf=(type,body,id)=>/^tmdb_\d+$/.test(id)?'tmdb':(type==='ratings'||(type==='watchlist'&&own(body,'outcome')))?'letterboxd':'other';
+const textOk=value=>value===null||value===undefined||typeof value==='string';
+const yearOk=value=>value===null||value===undefined||typeof value==='string'||(typeof value==='number'&&Number.isFinite(value));
+const tmdbOk=value=>value===null||value===undefined||typeof value==='string'||(Number.isSafeInteger(value)&&value>=0);
+const ratingOk=value=>value===null||value===undefined||(typeof value==='number'&&Number.isFinite(value));
+function unmappable(reason,evidence={}){return {ok:false,code:'unmappable_shape',evidence:{reason,...evidence}};}
+function filmRef(entry,{role,ord,sourceKind,keys,rename={}}){
+ if(!isObject(entry))return {shape:'entry_not_object'};
+ const extra=Object.keys(entry).filter(key=>!keys.includes(key));
+ if(extra.length)return {shape:'entry_unknown_fields',fields:extra.sort()};
+ if(typeof entry.id!=='string'||!entry.id.length)return {shape:'entry_without_id'};
+ if(!textOk(entry.title)||!yearOk(entry.year)||!tmdbOk(entry.tmdb)||!ratingOk(entry.rating)||!ratingOk(entry.previousRating)||!ratingOk(entry.from)||!textOk(entry.ratingObservedAt))return {shape:'entry_value_type'};
+ if(entry.explainedBy!==undefined&&entry.explainedBy!==null&&!Array.isArray(entry.explainedBy))return {shape:'entry_value_type'};
+ const ref={role,ord,sourceKind,sourceRef:entry.id,title:entry.title??null,year:entry.year??null};
+ for(const key of ['tmdb','rating','ratingObservedAt','explainedBy','previousRating'])if(entry[key]!==undefined&&entry[key]!==null)ref[key]=key==='tmdb'?String(entry[key]):entry[key];
+ if(rename.from&&entry.from!==undefined&&entry.from!==null)ref.previousRating=entry.from;
+ return {ref};
+}
+// Lists of film entries move into refs ONLY when non-empty (an empty list or a scalar stays in details as written, so nothing is lost); a list whose entries do not fit is the whole
+// object's `unmappable_shape`, never a partial move.
+function moveLists(holder,roles,{keys,sourceKind,rename}){
+ const refs=[],rest={...holder};
+ for(const role of roles){
+  if(!Array.isArray(holder[role])||!holder[role].length)continue;
+  const entries=[];
+  for(let ord=0;ord<holder[role].length;ord++){
+   const made=filmRef(holder[role][ord],{role,ord,sourceKind,keys,rename});
+   if(made.shape)return {failed:{entry:made.shape,role,ord,fields:made.fields}};
+   entries.push(made.ref);
+  }
+  refs.push(...entries);
+  delete rest[role];
+ }
+ return {refs,rest};
+}
+// -> {ok:true, event, normalized:[...], stats} | {ok:false, code, evidence}
+export function mapLegacyObject(key,bytes){
+ const parsed=parseLegacyKey(key);
+ if(!parsed.ok)return {ok:false,code:parsed.code,evidence:{reason:'key_grammar'}};
+ let text;
+ try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}catch{return {ok:false,code:'invalid_utf8',evidence:{size:bytes.length}};}
+ let body;
+ try{body=JSON.parse(text);}catch{return {ok:false,code:'invalid_json',evidence:{size:bytes.length}};}
+ if(!isObject(body))return {ok:false,code:'invalid_json',evidence:{reason:'not_an_object'}};
+ if(body.id!==parsed.id)return {ok:false,code:'id_key_mismatch',evidence:{bodyIdType:typeof body.id}};
+ if(typeof body.type!=='string'||!TOKEN.test(body.type))return {ok:false,code:'invalid_event',evidence:{reason:'type'}};
+ const occurred=typeof body.at==='string'?eventOccurredAt(body.at):null;
+ if(!occurred)return {ok:false,code:'invalid_event',evidence:{reason:'at'}};
+ if(Date.parse(occurred)!==parsed.ms)return {ok:false,code:'at_key_mismatch',evidence:{keyMs:parsed.ms,atMs:Date.parse(occurred)}};
+ const reserved=RESERVED_TOP.filter(name=>own(body,name));
+ if(reserved.length)return unmappable('reserved_top_level_field',{fields:reserved});
+ const type=body.type;
+ let details={},refs=[],sources=[],phase=null;
+ const rest=Object.fromEntries(Object.entries(body).filter(([name])=>!['id','type','at'].includes(name)));
+ if(type==='watchlist'){
+  const moved=moveLists(rest,WATCHLIST_ROLES,{keys:FILM_KEYS,sourceKind:sourceKindOf(type,body,''),rename:{}});
+  if(moved.failed)return unmappable('watchlist_list',moved.failed);
+  ({refs}=moved);details=moved.rest;
+  // The reference spelling decides tmdb kinds per id (a tmdb_<n> id is a tmdb reference whatever the family).
+  refs=refs.map(ref=>({...ref,sourceKind:sourceKindOf(type,body,ref.sourceRef)}));
+ }else if(type==='ratings'&&isObject(rest.details)){
+  const moved=moveLists(rest.details,RATINGS_ROLES,{keys:RATINGS_FILM_KEYS,sourceKind:'letterboxd',rename:{from:true}});
+  if(moved.failed)return unmappable('ratings_group',moved.failed);
+  refs=moved.refs.map(ref=>({...ref,sourceKind:sourceKindOf(type,body,ref.sourceRef)}));
+  details={...rest,details:moved.rest};
+ }else if((type==='started'||type==='unstarted')&&isObject(rest.film)){
+  const made=filmRef(rest.film,{role:'film',ord:0,sourceKind:sourceKindOf(type,body,String(rest.film.id??'')),keys:MARK_FILM_KEYS});
+  if(made.shape)return unmappable('mark_film',{entry:made.shape,fields:made.fields});
+  refs=[made.ref];
+  const {film,...others}=rest;
+  details=others;
+ }else details=rest;
+ if(type==='discovery'){
+  phase=body.kind==='report_failed'?'report_failed':body.kind==='hour'?(body.provisional===true?'provisional':'final'):null;
+ }
+ const event={id:parsed.id,type,occurredAt:occurred,phase,details:JSON.parse(JSON.stringify(details)),refs,sources};
+ let checked;
+ try{checked=validateEvent(event);}
+ catch(error){
+  const code=error?.code==='event_inline_bound_exceeded'?'inline_bound_exceeded':'invalid_event';
+  return {ok:false,code,evidence:{reason:String(error?.code??'validate'),refs:refs.length,sources:sources.length,detailsBytes:bytesOf(JSON.stringify(details))}};
+ }
+ // THE SELF-PROOF: the mapped Event must reproduce the stored object, up to the three named normalizations. A difference is an exception, never a silently lossy admission.
+ const original=canonicalLegacy(body),rebuilt=canonicalLegacy(reconstructLegacy(event));
+ if(original!==rebuilt)return unmappable('round_trip_difference',{originalDigestInput:original.length,rebuiltDigestInput:rebuilt.length});
+ const normalized=[];
+ if(body.at!==occurred)normalized.push('at_milliseconds');
+ if(original!==sorted({...body,at:occurred}))normalized.push('film_fields');
+ return {ok:true,event,normalized,stats:{refs:refs.length,sources:sources.length,detailsBytes:bytesOf(checked.detailsText),fieldBytes:maxFieldBytes(event)}};
+}
+const maxFieldBytes=event=>{
+ let max=0;
+ for(const ref of event.refs)for(const value of [ref.sourceRef,ref.title,ref.tmdb,ref.ratingObservedAt,ref.explainedBy==null?null:JSON.stringify(ref.explainedBy)])if(value!=null)max=Math.max(max,bytesOf(value));
+ return max;
+};
+// The inverse of the map, from the mapped (or stored) Event back to the legacy object.
+export function reconstructLegacy(event){
+ const body={...event.details,id:event.id,type:event.type,at:event.occurredAt};
+ const byRole=new Map();
+ for(const ref of [...event.refs].sort((a,b)=>a.role<b.role?-1:a.role>b.role?1:a.ord-b.ord)){
+  if(!byRole.has(ref.role))byRole.set(ref.role,[]);
+  byRole.get(ref.role).push(ref);
+ }
+ const film=ref=>{
+  const out={id:ref.sourceRef,title:ref.title??null,year:ref.year??null};
+  for(const key of ['tmdb','rating','ratingObservedAt','previousRating'])if(ref[key]!=null)out[key]=ref[key];
+  if(ref.explainedBy!=null)out.explainedBy=typeof ref.explainedBy==='string'?JSON.parse(ref.explainedBy):ref.explainedBy;
+  return out;
+ };
+ if(event.type==='watchlist'){
+  for(const role of WATCHLIST_ROLES)if(byRole.has(role))body[role]=byRole.get(role).map(film);
+ }else if(event.type==='ratings'&&isObject(body.details)){
+  const groups={};
+  for(const role of RATINGS_ROLES)if(byRole.has(role))groups[role]=byRole.get(role).map(ref=>{const out=film(ref);if(out.previousRating!==undefined){out.from=out.previousRating;delete out.previousRating;}return out;});
+  body.details={...body.details,...groups};
+ }else if((event.type==='started'||event.type==='unstarted')&&byRole.has('film')){
+  const {id,title,year,tmdb}=film(byRole.get('film')[0]);
+  body.film={id,title,year,...(tmdb!==undefined?{tmdb}:{})};
+ }
+ return body;
+}
+// The comparison form of a legacy object: sorted JSON, with the documented normalizations applied to BOTH sides (a null optional film field equals an absent one; a numeric tmdb
+// equals its decimal text, because the served shape is text; `at` is compared in its 24-character form).
+export function canonicalLegacy(body){
+ const copy=JSON.parse(JSON.stringify(body));
+ const film=entry=>{
+  if(!isObject(entry))return entry;
+  const out={...entry};
+  for(const key of ['tmdb','rating','ratingObservedAt','previousRating','from','explainedBy'])if(out[key]===null||out[key]===undefined)delete out[key];
+  if(out.tmdb!==undefined)out.tmdb=String(out.tmdb);
+  if(out.title===undefined)out.title=null;
+  if(out.year===undefined)out.year=null;
+  return out;
+ };
+ const lists=holder=>{for(const role of [...WATCHLIST_ROLES,...RATINGS_ROLES])if(Array.isArray(holder[role]))holder[role]=holder[role].map(film);};
+ if(copy.type==='watchlist')lists(copy);
+ if(copy.type==='ratings'&&isObject(copy.details))lists(copy.details);
+ if((copy.type==='started'||copy.type==='unstarted')&&isObject(copy.film))copy.film=film(copy.film);
+ if(typeof copy.at==='string'){const at=eventOccurredAt(copy.at);if(at)copy.at=at;}
+ return sorted(copy);
+}
+
+// ---- the database ----------------------------------------------------------------------------------------------------------------
+const rows=async(env,sql,...binds)=>(await env.DB.prepare(sql).bind(...binds).all()).results??[];
+const first=async(env,sql,...binds)=>(await rows(env,sql,...binds))[0]??null;
+const chunks=(list,size)=>{const out=[];for(let i=0;i<list.length;i+=size)out.push(list.slice(i,i+size));return out;};
+
+// The import runs only while the Events authority proves `r2` with the marker installed (the archive batch carries the legacy fence): any other state is refused before any write.
+export async function importAuthority(env){
+ const authority=await readEventAuthority(env);
+ if(eventRoute(authority)!=='legacy'||authority.proof!=='explicit_r2')throw fault('import_authority_not_r2',{proof:authority.proof,mode:authority.mode});
+ return authority;
+}
+// EVERY write batch of the tool starts with the legacy `r2` fence (src/event-authority.js): a switch that lands between the authority read and the batch aborts the whole batch, and the
+// refusal surfaces as `event_authority_stale`. The archive publisher fences its own batch; this covers the manifest, pass, exception and disposition writes.
+async function fenced(env,authority,statements){
+ try{return await env.DB.batch([fenceStatement(env,legacyBatchCondition(authority)),...statements]);}
+ catch(error){
+  if(FENCE_VIOLATION.test(String(error?.message??error)))throw fault('event_authority_stale');
+  throw error;
+ }
+}
+// Object-based, never a schema_contract floor: the file is staged and unnumbered, so a version says nothing about whether it was applied. All four tables present is the ready state; absent or partial is `import_schema_absent`.
+export async function requireImportSchema(env){
+ const head=await first(env,"SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ("+IMPORT_TABLES.map(name=>"'"+name+"'").join(',')+")) AS tables");
+ if(!head||Number(head.tables)!==IMPORT_TABLES.length)throw fault('import_schema_absent',{version:head?.version??null,tables:head?.tables??null});
+}
+
+// ---- 1. listing passes -----------------------------------------------------------------------------------------------------------
+// source.list({cursor}) -> {objects:[{key, etag, size, uploaded}], next: string|null}. `next === null` is the proven end of the listing (a truncated or otherwise incomplete answer must
+// throw in the adapter). Keys must ascend strictly across pages. -> {passId, state, complete, pages, listed, new, changed, unchanged, absent}
+const UPSERT="INSERT INTO event_import_manifest (legacy_key,event_id,etag,size,uploaded_at,first_pass,last_pass,state) VALUES (?,?,?,?,?,?,?,'listed') "
+ +"ON CONFLICT (legacy_key) DO UPDATE SET last_pass=excluded.last_pass,uploaded_at=excluded.uploaded_at,"
+ +"etag=excluded.etag,size=excluded.size,"
+ +"state=CASE WHEN event_import_manifest.etag=excluded.etag THEN event_import_manifest.state WHEN event_import_manifest.state='listed' THEN 'listed' ELSE 'changed' END";
+export async function listingPass(env,source,{kind='baseline',clock=nowIso,maxPages=Infinity}={}){
+ const authority=await importAuthority(env);
+ await requireImportSchema(env);
+ let pass=await first(env,"SELECT * FROM event_import_pass WHERE state='listing' ORDER BY pass_id DESC LIMIT 1");
+ if(pass&&(pass.tool_version!==TOOL_VERSION||pass.kind!==kind)){
+  await fenced(env,authority,[env.DB.prepare("UPDATE event_import_pass SET state='abandoned', cursor=NULL WHERE pass_id=? AND state='listing'").bind(pass.pass_id)]);
+  pass=null;
+ }
+ if(!pass){
+  await fenced(env,authority,[env.DB.prepare("INSERT INTO event_import_pass (kind,state,tool_version,started_at) VALUES (?,'listing',?,?)").bind(kind,TOOL_VERSION,clock())]);
+  pass=await first(env,"SELECT * FROM event_import_pass WHERE state='listing' ORDER BY pass_id DESC LIMIT 1");
+ }
+ const passId=Number(pass.pass_id);
+ let cursor=pass.cursor??null;
+ let previous=cursor===null?null:(await first(env,"SELECT max(legacy_key) AS key FROM event_import_manifest WHERE last_pass=?",passId))?.key??null;
+ const abandon=async()=>{try{await fenced(env,authority,[env.DB.prepare("UPDATE event_import_pass SET state='abandoned', cursor=NULL WHERE pass_id=? AND state='listing'").bind(passId)]);}catch{}};
+ try{
+  for(let pages=0;pages<maxPages;pages++){
+   const page=await source.list({cursor});
+   const objects=Array.isArray(page?.objects)?page.objects:null;
+   if(!objects||!(page.next===null||typeof page.next==='string'))throw fault('listing_malformed');
+   for(const object of objects){
+    if(typeof object?.key!=='string'||!object.key.startsWith(KEY_PREFIX))throw fault('listing_foreign_key',{key:String(object?.key).slice(0,120)});
+    if(previous!==null&&object.key<=previous)throw fault('listing_order',{key:object.key});
+    if(typeof object.etag!=='string'||!object.etag.length||!Number.isInteger(object.size)||object.size<0)throw fault('listing_malformed');
+    if(!/^events\/items\/.*\.json$/.test(object.key)||object.key.length<20||object.key.length>240)throw fault('listing_unrecordable_key',{key:object.key.slice(0,120)});
+    previous=object.key;
+   }
+   const known=new Map();
+   for(const part of chunks(objects.map(object=>object.key),BIND_CHUNK))
+    for(const row of await rows(env,"SELECT legacy_key,etag FROM event_import_manifest WHERE legacy_key IN ("+part.map(()=>'?').join(',')+")",...part))known.set(row.legacy_key,row.etag);
+   let added=0,changed=0,unchanged=0;
+   const statements=[];
+   for(const object of objects){
+    const before=known.get(object.key);
+    if(before===undefined)added++;else if(before!==object.etag)changed++;else unchanged++;
+    const parsed=parseLegacyKey(object.key);
+    statements.push(env.DB.prepare(UPSERT).bind(object.key,parsed.ok?parsed.id:null,object.etag,object.size,object.uploaded==null?null:String(object.uploaded).slice(0,40),passId,passId));
+   }
+   const end=page.next===null;
+   statements.push(env.DB.prepare(end
+    ?"UPDATE event_import_pass SET state='complete', cursor=NULL, pages=pages+1, listed=listed+?, new_count=new_count+?, changed_count=changed_count+?, unchanged_count=unchanged_count+?, absent_count=(SELECT count(*) FROM event_import_manifest WHERE last_pass<?), completed_at=? WHERE pass_id=? AND state='listing'"
+    :"UPDATE event_import_pass SET cursor=?, pages=pages+1, listed=listed+?, new_count=new_count+?, changed_count=changed_count+?, unchanged_count=unchanged_count+? WHERE pass_id=? AND state='listing'")
+    .bind(...(end?[objects.length,added,changed,unchanged,passId,clock(),passId]:[page.next,objects.length,added,changed,unchanged,passId])));
+   statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+   await fenced(env,authority,statements);
+   cursor=page.next;
+   if(end)break;
+  }
+ }catch(error){await abandon();throw error;}
+ return passSummary(env,passId);
+}
+export async function passSummary(env,passId){
+ const row=await first(env,"SELECT pass_id,kind,state,pages,listed,new_count,changed_count,unchanged_count,absent_count FROM event_import_pass WHERE pass_id=?",passId);
+ if(!row)return null;
+ return {passId:Number(row.pass_id),kind:row.kind,state:row.state,complete:row.state==='complete',pages:Number(row.pages),listed:Number(row.listed),new:Number(row.new_count),changed:Number(row.changed_count),unchanged:Number(row.unchanged_count),absent:Number(row.absent_count)};
+}
+export const latestCompletePass=async env=>{const row=await first(env,"SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1");return row?Number(row.pass_id):null;};
+// The keys the latest complete pass did not list (still in the manifest, still owed a decision): a range read by pass.
+export async function absentKeys(env){
+ const latest=await latestCompletePass(env);
+ return latest===null?[]:(await rows(env,"SELECT legacy_key,etag,state FROM event_import_manifest WHERE last_pass<? ORDER BY legacy_key",latest)).map(row=>({key:row.legacy_key,etag:row.etag,state:row.state}));
+}
+
+// ---- 2. the conditional read pass ------------------------------------------------------------------------------------------------
+// source.get(key, {ifMatch}) -> {status: 200|404|412, body?: Uint8Array, etag?: string}
+async function readOnce(source,row){
+ const answer=await source.get(row.legacy_key,{ifMatch:row.etag});
+ if(!answer||![200,404,412].includes(answer.status))throw fault('read_unexpected_status',{key:row.legacy_key,status:answer?.status??null});
+ if(answer.status!==200)return {status:answer.status};
+ if(!(answer.body instanceof Uint8Array))throw fault('read_malformed',{key:row.legacy_key});
+ // The bytes are bound to the etag of the response; a response that contradicts the listing (another etag, another size) is a changed object, not evidence.
+ if(answer.etag!==row.etag||answer.body.length!==Number(row.size))return {status:412,contradicted:true};
+ return {status:200,body:answer.body,etag:answer.etag,digest:await bytesDigest(answer.body)};
+}
+const SUPERSEDE="UPDATE event_import_exception SET state='resolved', resolution='superseded' WHERE legacy_key=? AND etag<>? AND state='open'";
+const ZERO_STATS=()=>({maxRefs:0,maxSources:0,maxDetailsBytes:0,maxFieldBytes:0});
+const capOf=limit=>Number.isFinite(limit)?Math.max(1,Math.floor(limit)):1000000;
+const mergeCounts=(into,from)=>{for(const name of Object.keys(from))into[name]=(into[name]||0)+from[name];};
+const mergeStats=(into,from)=>{for(const name of Object.keys(into))into[name]=Math.max(into[name],from[name]);};
+// -> {read, held, exceptions, gone, changed, examined, next, remaining, absent}. Resumable and BOUNDED WITHOUT STICKING: it scans the `listed`/`changed` rows of the latest complete pass in key order, strictly after
+// `after` (null = from the start), at most `limit` rows. A row the source answers 404/412 for stays pending (the next listing pass decides it) but the scan moves past it: `next` is the key to pass as `after`
+// to continue, or null when the scan reached the end of the key space. A key the latest complete pass did not list is `absent` (reported, never retried here, never dropped). `readSweep` drives the loop.
+export async function readPass(env,source,{limit=Infinity,after=null,clock=nowIso}={}){
+ const authority=await importAuthority(env);
+ await requireImportSchema(env);
+ const latest=await latestCompletePass(env);
+ if(latest===null)throw fault('read_needs_complete_pass');
+ const report={read:0,held:0,exceptions:0,gone:[],changed:[],examined:0,next:null,remaining:0,absent:0,normalized:{},stats:ZERO_STATS()};
+ const cap=capOf(limit);
+ const pending=await rows(env,"SELECT legacy_key,etag,size,state FROM event_import_manifest WHERE state IN ('listed','changed') AND last_pass>=? AND legacy_key>? ORDER BY legacy_key LIMIT ?",latest,after??'',cap+1);
+ const batch=pending.slice(0,cap);
+ report.next=pending.length>cap?batch[batch.length-1].legacy_key:null;
+ for(const row of batch){
+  report.examined++;
+  const got=await readOnce(source,row);
+  if(got.status===404){report.gone.push(row.legacy_key);continue;}
+  if(got.status===412){report.changed.push(row.legacy_key);continue;}
+  report.read++;
+  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const bind=[got.etag,got.digest,got.body.length,row.legacy_key,row.etag];
+  const statements=[env.DB.prepare(SUPERSEDE).bind(row.legacy_key,row.etag)];
+  if(mapped.ok){
+   statements.push(env.DB.prepare("UPDATE event_import_manifest SET state='held', read_etag=?, read_digest=?, read_size=? WHERE legacy_key=? AND etag=?").bind(...bind));
+   statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+   report.held++;
+   mergeCounts(report.normalized,Object.fromEntries(mapped.normalized.map(name=>[name,1])));
+   mergeStats(report.stats,{maxRefs:mapped.stats.refs,maxSources:mapped.stats.sources,maxDetailsBytes:mapped.stats.detailsBytes,maxFieldBytes:mapped.stats.fieldBytes});
+  }else{
+   statements.push(env.DB.prepare("UPDATE event_import_manifest SET state='exception', read_etag=?, read_digest=?, read_size=? WHERE legacy_key=? AND etag=?").bind(...bind));
+   statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+   statements.push(env.DB.prepare("INSERT OR IGNORE INTO event_import_exception (legacy_key,etag,code,evidence,raised_pass) VALUES (?,?,?,?,?)")
+    .bind(row.legacy_key,row.etag,mapped.code,JSON.stringify({...mapped.evidence,digest:got.digest,size:got.body.length}),latest));
+   report.exceptions++;
+  }
+  await fenced(env,authority,statements);
+ }
+ report.remaining=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest WHERE state IN ('listed','changed') AND last_pass>=?",latest)).n);
+ report.absent=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest WHERE last_pass<?",latest)).n);
+ return report;
+}
+// One whole scan of the read queue with a VERDICT (the operator loop):
+//   continue       `maxRows` ran out before the end: call again with `after: next, carry: <this result>` (the keys already reported gone/changed travel with it).
+//   done           nothing readable is pending and no key is absent.
+//   relist         readable keys remain that the source no longer serves under the listed etag (404/412): run a new listing pass, then sweep again. A key the new complete pass does not list
+//                  becomes `absent`; one it lists under a new etag is read again.
+//   stop_absent    nothing readable is pending, but keys the latest complete pass did not list are still owed an owner decision (`absentKeys`); the tool never drops them.
+export async function readSweep(env,source,{after=null,pageSize=200,maxRows=Infinity,carry=null,clock=nowIso}={}){
+ const total={read:0,held:0,exceptions:0,gone:[...(carry?.gone??[])],changed:[...(carry?.changed??[])],examined:0,next:null,remaining:0,absent:0,normalized:{},stats:ZERO_STATS(),verdict:'done'};
+ let cursor=after;
+ for(;;){
+  const room=maxRows-total.examined;
+  if(room<=0){total.next=cursor;total.verdict='continue';return total;}
+  const part=await readPass(env,source,{limit:Math.min(pageSize,room),after:cursor,clock});
+  for(const name of ['read','held','exceptions','examined'])total[name]+=part[name];
+  total.gone.push(...part.gone);total.changed.push(...part.changed);
+  mergeCounts(total.normalized,part.normalized);mergeStats(total.stats,part.stats);
+  total.remaining=part.remaining;total.absent=part.absent;
+  cursor=part.next;
+  if(cursor===null)break;
+ }
+ total.next=null;
+ total.verdict=total.remaining>0?'relist':total.absent>0?'stop_absent':'done';
+ return total;
+}
+
+// ---- 3. the apply pass -----------------------------------------------------------------------------------------------------------
+const STATE_OF={published:'imported',replayed:'imported',settled:'imported',mutated:'imported'};
+// applied_gen is read from the Event row itself (the admission digest never changes, also after a lawful revision); applied_digest is the digest of the mapped body this key applied.
+const MANIFEST_APPLY="UPDATE event_import_manifest SET state=?, applied_etag=?, applied_digest=?, applied_gen=(SELECT gen FROM event_record WHERE id=?), mapping_version=? WHERE legacy_key=? AND etag=? AND read_etag=? AND read_digest=? AND state IN ('held','imported','alias')";
+function evidenceOf(mapped,got){return {digest:got.digest,size:got.body.length,type:mapped.event.type,refs:mapped.stats.refs,detailsBytes:mapped.stats.detailsBytes};}
+async function exceptionFor(env,authority,row,code,evidence,passId){
+ await fenced(env,authority,[
+  env.DB.prepare("UPDATE event_import_manifest SET state='exception' WHERE legacy_key=? AND etag=? AND state IN ('held','imported','alias')").bind(row.legacy_key,row.etag),
+  env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind(),
+  env.DB.prepare("INSERT OR IGNORE INTO event_import_exception (legacy_key,etag,code,evidence,raised_pass) VALUES (?,?,?,?,?)").bind(row.legacy_key,row.etag,code,JSON.stringify(evidence),passId),
+ ]);
+}
+async function fetchBound(source,row){
+ const got=await readOnce(source,{legacy_key:row.legacy_key,etag:row.etag,size:row.read_size});
+ if(got.status!==200)return {skip:got.status};
+ if(got.digest!==row.read_digest)return {skip:412,digestMoved:true};
+ return got;
+}
+const skipReason=got=>got.digestMoved?'digest_moved':got.skip===404?'gone':'changed';
+// What the apply pass works on: a `held` key, or a key an undecided conflict group moved to `exception` that now carries a conflict disposition for exactly its version (the owner has decided it;
+// the group resumes from the manifest and disposition facts alone). Only keys the latest complete pass listed.
+const APPLY_COLUMNS="m.legacy_key,m.etag,m.size,m.uploaded_at,m.event_id,m.read_etag,m.read_digest,m.read_size,m.state,m.applied_digest,"
+ +"(SELECT count(*) FROM event_import_exception x WHERE x.legacy_key=m.legacy_key AND x.etag=m.etag AND x.code='conflict_multi_key' AND x.state='open') AS conflict_open,"
+ +"(SELECT count(*) FROM event_import_exception x WHERE x.legacy_key=m.legacy_key AND x.etag=m.etag AND x.code<>'conflict_multi_key' AND x.state='open') AS other_open";
+const APPLY_PENDING="(m.state='held' OR (m.state='exception' AND EXISTS (SELECT 1 FROM event_import_exception x WHERE x.legacy_key=m.legacy_key AND x.etag=m.etag AND x.code='conflict_multi_key' AND x.state='open')"
+ +" AND EXISTS (SELECT 1 FROM event_import_disposition d WHERE d.legacy_key=m.legacy_key AND d.etag=m.etag AND d.scope='conflict')))";
+// -> {imported, aliased, evidence, exceptions, skipped:[{key,reason}], waiting:[{eventId,...}], examined, next, pending, absent}. Bounded like readPass: `limit` rows after `after`, `next` continues.
+export async function applyPass(env,source,{limit=Infinity,after=null,clock=nowIso}={}){
+ const authority=await importAuthority(env);
+ await requireImportSchema(env);
+ const latest=await latestCompletePass(env);
+ if(latest===null)throw fault('apply_needs_complete_pass');
+ const report={imported:0,aliased:0,evidence:0,exceptions:0,skipped:[],waiting:[],outcomes:{},examined:0,next:null,pending:0,absent:0};
+ const cap=capOf(limit);
+ const pending=await rows(env,"SELECT "+APPLY_COLUMNS+" FROM event_import_manifest m WHERE "+APPLY_PENDING+" AND m.last_pass>=? AND m.legacy_key>? ORDER BY m.legacy_key LIMIT ?",latest,after??'',cap+1);
+ const batch=pending.slice(0,cap);
+ report.next=pending.length>cap?batch[batch.length-1].legacy_key:null;
+ const done=new Set();
+ for(const row of batch){
+  report.examined++;
+  if(done.has(row.legacy_key))continue;
+  const siblings=row.event_id?await rows(env,"SELECT "+APPLY_COLUMNS+" FROM event_import_manifest m WHERE m.event_id=? ORDER BY m.legacy_key",row.event_id):[row];
+  if(siblings.length>1){await applyGroup(env,source,authority,siblings,report,latest,done);continue;}
+  done.add(row.legacy_key);
+  await applyOne(env,source,authority,row,report,latest);
+ }
+ report.pending=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest WHERE state IN ('listed','changed','held')")).n);
+ report.absent=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest WHERE last_pass<?",latest)).n);
+ return report;
+}
+// One whole scan of the apply queue with a VERDICT:
+//   continue        `maxRows` ran out before the end: call again with `after: next, carry: <this result>` (the skipped keys and waiting groups travel with it, so the verdict at the end still names them: a changed key is `relist`, a same-etag digest move stays `stop`).
+//   done            no key is waiting to be applied (unread keys are the read pass's; `openExceptions` counts the exceptions still open, which block the switch).
+//   relist          a key moved or vanished since it was read (`skipped` gone/changed): run a new listing pass, sweep the reads, then apply again.
+//   owner_decision  a conflict group is waiting for exact-etag dispositions (`waiting` names the id, the keys and what is missing); nothing is guessed.
+//   stop            a key's bytes differ under the SAME etag (`digest_moved`) or the queue did not drain for an unexplained reason: do not retry, report the `skipped`/`waiting` evidence.
+export async function applySweep(env,source,{after=null,pageSize=200,maxRows=Infinity,carry=null,clock=nowIso}={}){
+ const total={imported:0,aliased:0,evidence:0,exceptions:0,skipped:[...(carry?.skipped??[])],waiting:[...(carry?.waiting??[])],outcomes:{},examined:0,next:null,pending:0,absent:0,verdict:'done'};
+ let cursor=after;
+ for(;;){
+  const room=maxRows-total.examined;
+  if(room<=0){total.next=cursor;total.verdict='continue';return total;}
+  const part=await applyPass(env,source,{limit:Math.min(pageSize,room),after:cursor,clock});
+  for(const name of ['imported','aliased','evidence','exceptions','examined'])total[name]+=part[name];
+  total.skipped.push(...part.skipped);total.waiting.push(...part.waiting);mergeCounts(total.outcomes,part.outcomes);
+  total.pending=part.pending;total.absent=part.absent;
+  cursor=part.next;
+  if(cursor===null)break;
+ }
+ total.next=null;
+ const left=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest m WHERE "+APPLY_PENDING+" AND m.last_pass>=(SELECT max(pass_id) FROM event_import_pass WHERE state='complete')")).n);
+ total.openExceptions=Number((await first(env,"SELECT count(*) AS n FROM event_import_exception WHERE state='open'")).n);
+ const openConflicts=Number((await first(env,"SELECT count(*) AS n FROM event_import_exception WHERE state='open' AND code='conflict_multi_key'")).n);
+ total.verdict=total.skipped.some(item=>item.reason==='digest_moved')?'stop':total.skipped.length?'relist':total.waiting.length||openConflicts?'owner_decision':left===0?'done':'stop';
+ return total;
+}
+async function applyOne(env,source,authority,row,report,passId){
+ const got=await fetchBound(source,row);
+ if(got.skip){report.skipped.push({key:row.legacy_key,reason:skipReason(got)});return null;}
+ const mapped=mapLegacyObject(row.legacy_key,got.body);
+ if(!mapped.ok){await exceptionFor(env,authority,row,mapped.code,{...mapped.evidence,digest:got.digest,size:got.body.length},passId);report.exceptions++;return null;}
+ const digest=await digestOf(eventBody({...mapped.event}));
+ const witness=[];
+ witness.push({statement:env.DB.prepare(MANIFEST_APPLY).bind('imported',row.etag,digest,mapped.event.id,MAPPING_VERSION,row.legacy_key,row.etag,row.read_etag,row.read_digest),changes:1,
+  settled:{sql:"SELECT 1 FROM event_import_manifest WHERE legacy_key=? AND applied_etag=? AND applied_digest=? AND state IN ('imported','alias')",binds:[row.legacy_key,row.etag,digest]}});
+ try{
+  const published=await publishEvent(env,mapped.event,{witness,registerLegacyKey:true,archive:{authority,legacyKey:row.legacy_key,etag:row.etag,uploadedAt:row.uploaded_at??null}});
+  report.outcomes[published.outcome]=(report.outcomes[published.outcome]||0)+1;
+  report.imported++;
+  return published;
+ }catch(error){
+  const code=String(error?.code??'');
+  if(code==='event_identity_conflict'||code==='event_record_incomplete'||code==='event_inline_bound_exceeded'||code==='event_invalid_id')
+   await exceptionFor(env,authority,row,code==='event_identity_conflict'?'unclassified_change':code==='event_inline_bound_exceeded'?'inline_bound_exceeded':'invalid_event',{...evidenceOf(mapped,got),refused:code},passId),report.exceptions++;
+  else throw error;
+  return null;
+ }
+}
+const RESOLVE_CONFLICT="UPDATE event_import_exception SET state='resolved', resolution='disposition' WHERE legacy_key=? AND etag=? AND code='conflict_multi_key' AND state='open'";
+const RETURN_TO_HELD="UPDATE event_import_manifest SET state='held' WHERE legacy_key=? AND etag=? AND state='exception'";
+// Several keys name one id. Two keys of one id cannot carry the same mapped body (the key encodes `at`, and `at` is part of the body), so every such group is a conflict: an owner
+// disposition bound to every EXACT etag decides which key is the Event (`canonical`) and what each other key is (`evidence`, optionally registered as an alias). Nothing here chooses a canonical key.
+//  - The group is decided when every undecided-or-held member has a disposition for its current etag and exactly ONE member (held, previously excepted, or already imported) is `canonical`; an imported
+//    key that carries no canonical disposition blocks the group (the owner must decide it too). Imported members stay as they are: a restart after a successful canonical apply finishes the other keys
+//    without a new canonical choice, and a sibling found by a later complete pass (or a changed etag) simply needs its own exact-etag disposition.
+//  - Undecided: every held member becomes a `conflict_multi_key` exception (evidence only) and the group is reported in `waiting`; members already excepted are left alone.
+//  - Decided: the canonical key is applied through the shared publisher (an owner choice the immutable Event contract refuses for an admitted identity is a concrete `unclassified_change` exception,
+//    never a silent change); only then does each other member commit, in one fenced batch that also closes its conflict exception by the disposition.
+async function applyGroup(env,source,authority,siblings,report,passId,done){
+ const keys=siblings.map(sibling=>sibling.legacy_key);
+ for(const key of keys)done.add(key);
+ const dispositions=new Map((await rows(env,"SELECT legacy_key,etag,decision,register_alias FROM event_import_disposition WHERE scope='conflict' AND legacy_key IN ("+keys.map(()=>'?').join(',')+")",...keys)).map(row=>[row.legacy_key+'\n'+row.etag,row]));
+ const decisionOf=row=>dispositions.get(row.legacy_key+'\n'+row.etag);
+ const members=siblings.filter(sibling=>sibling.state==='held'||(sibling.state==='exception'&&Number(sibling.conflict_open)>0));
+ const imported=siblings.filter(sibling=>sibling.state==='imported');
+ const canonicalRows=[...members,...imported].filter(row=>decisionOf(row)?.decision==='canonical');
+ const undecided=members.filter(row=>!decisionOf(row));
+ const importedUndisposed=imported.filter(row=>decisionOf(row)?.decision!=='canonical');
+ const blocked=members.filter(row=>Number(row.other_open)>0);
+ const decided=members.length>0&&!undecided.length&&canonicalRows.length===1&&!importedUndisposed.length&&!blocked.length;
+ const load=async row=>{
+  const got=await fetchBound(source,row);
+  if(got.skip){report.skipped.push({key:row.legacy_key,reason:skipReason(got)});return null;}
+  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  if(!mapped.ok){if(row.state==='held'){await exceptionFor(env,authority,row,mapped.code,{...mapped.evidence,digest:got.digest},passId);report.exceptions++;}return null;}
+  return {got,mapped,digest:await digestOf(eventBody({...mapped.event}))};
+ };
+ if(!decided){
+  const mappedBy=new Map();
+  for(const row of members.filter(member=>member.state==='held')){
+   const item=await load(row);
+   if(!item)return;
+   mappedBy.set(row.legacy_key,item);
+  }
+  for(const row of members.filter(member=>member.state==='held')){
+   const siblingsEvidence=siblings.filter(sibling=>sibling.legacy_key!==row.legacy_key).map(sibling=>({key:sibling.legacy_key,etag:sibling.etag,digest:sibling.read_digest??null,state:sibling.state}));
+   await exceptionFor(env,authority,row,'conflict_multi_key',{digest:row.read_digest,siblings:siblingsEvidence,differing:diffFields(row,mappedBy,siblings),decided:members.filter(item=>decisionOf(item)).length,canonical:canonicalRows.length},passId);
+   report.exceptions++;
+  }
+  report.waiting.push({eventId:siblings[0].event_id,keys:members.map(row=>row.legacy_key),undecided:undecided.map(row=>row.legacy_key),canonical:canonicalRows.length,
+   importedWithoutCanonicalDisposition:importedUndisposed.map(row=>row.legacy_key),otherOpenExceptions:blocked.map(row=>row.legacy_key)});
+  return;
+ }
+ const canonical=canonicalRows[0];
+ // An alias already issued for a key is permanent (the 0059 same-id registration cannot be removed). A decision that keeps such a key as evidence WITHOUT an alias cannot be implemented: it is a named
+ // blocker (`unclassified_change`, `refused: alias_already_registered`) and nothing of the group is applied; retaining the alias (`register_alias` true) is idempotent and proceeds.
+ for(const row of members){
+  if(row.legacy_key===canonical.legacy_key||Number(decisionOf(row).register_alias)===1)continue;
+  if(!await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))continue;
+  const evidence={refused:'alias_already_registered',digest:row.read_digest??null,decision:'evidence'};
+  if(row.state==='held')await exceptionFor(env,authority,row,'unclassified_change',evidence,passId);
+  else await fenced(env,authority,[env.DB.prepare("INSERT OR IGNORE INTO event_import_exception (legacy_key,etag,code,evidence,raised_pass) VALUES (?,?,?,?,?)").bind(row.legacy_key,row.etag,'unclassified_change',JSON.stringify(evidence),passId)]);
+  report.exceptions++;
+  report.waiting.push({eventId:siblings[0].event_id,keys:[row.legacy_key],blocker:'alias_already_registered'});
+  return;
+ }
+ if(canonical.state!=='imported'){
+  if(canonical.state==='exception')await fenced(env,authority,[env.DB.prepare(RESOLVE_CONFLICT).bind(canonical.legacy_key,canonical.etag),env.DB.prepare(RETURN_TO_HELD).bind(canonical.legacy_key,canonical.etag)]);
+  const outcome=await applyOne(env,source,authority,{...canonical,state:'held'},report,passId);
+  if(!outcome)return;
+ }
+ for(const row of members){
+  if(row.legacy_key===canonical.legacy_key)continue;
+  const item=await load(row);
+  if(!item)return;
+  const decision=decisionOf(row),alias=Number(decision.register_alias)===1;
+  // The evidence key and (only when the owner said so, explicitly) its alias commit together, under the legacy fence. An alias row carries what was applied through it.
+  const statements=[env.DB.prepare(RESOLVE_CONFLICT).bind(row.legacy_key,row.etag),env.DB.prepare(RETURN_TO_HELD).bind(row.legacy_key,row.etag)];
+  if(alias){
+   statements.push(env.DB.prepare(MANIFEST_APPLY).bind('alias',row.etag,item.digest,row.event_id,MAPPING_VERSION,row.legacy_key,row.etag,row.read_etag,row.read_digest),
+    env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind(),
+    env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,?,?)").bind(row.legacy_key,row.event_id,row.etag,row.uploaded_at??null));
+   report.aliased++;
+  }else{
+   statements.push(env.DB.prepare("UPDATE event_import_manifest SET state='evidence' WHERE legacy_key=? AND etag=? AND state='held'").bind(row.legacy_key,row.etag),env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+   report.evidence++;
+  }
+  await fenced(env,authority,statements);
+ }
+}
+function diffFields(row,mappedBy,siblings){
+ const mine=mappedBy.get(row.legacy_key)?.mapped?.event;
+ if(!mine)return [];
+ const fields=new Set();
+ for(const sibling of siblings){
+  const other=mappedBy.get(sibling.legacy_key)?.mapped?.event;
+  if(!other||sibling.legacy_key===row.legacy_key)continue;
+  for(const name of new Set([...Object.keys(mine.details),...Object.keys(other.details),'occurredAt','phase']))
+   if(name==='occurredAt'||name==='phase'?mine[name]!==other[name]:sorted(mine.details[name])!==sorted(other.details[name]))fields.add(name);
+  if(sorted(mine.refs)!==sorted(other.refs))fields.add('refs');
+ }
+ return [...fields].sort();
+}
+
+// ---- owner dispositions ----------------------------------------------------------------------------------------------------------
+// Recorded ONLY from an owner decision the caller supplies (never defaulted, never inferred). Bound to the exact (key, etag); append-only.
+export async function recordDisposition(env,{scope,legacyKey,etag,decision,registerAlias,approvalSource,clock=nowIso}){
+ const authority=await importAuthority(env);
+ await requireImportSchema(env);
+ const exists=await first(env,"SELECT 1 AS ok FROM event_import_manifest WHERE legacy_key=? AND etag=?",legacyKey,etag);
+ if(!exists)throw fault('disposition_unknown_version');
+ await fenced(env,authority,[env.DB.prepare("INSERT INTO event_import_disposition (scope,legacy_key,etag,decision,register_alias,approval_source,decided_at) VALUES (?,?,?,?,?,?,?)")
+  .bind(scope,legacyKey,etag,decision,registerAlias?1:0,approvalSource,clock())]);
+}
+// Exceptions that carry an `evidence_only` disposition for exactly their key and version move to `evidence` (the object stays in R2 as the evidence of record; no Event is made). Conflict
+// dispositions (`scope='conflict'`) are not applied here: the apply pass resumes the group from them.
+export async function applyExceptionDispositions(env,{clock=nowIso}={}){
+ const authority=await importAuthority(env);
+ await requireImportSchema(env);
+ const open=await rows(env,"SELECT x.exception_id,x.legacy_key,x.etag FROM event_import_exception x JOIN event_import_disposition d ON d.legacy_key=x.legacy_key AND d.etag=x.etag AND d.scope='exception' WHERE x.state='open' ORDER BY x.exception_id");
+ let resolved=0;
+ for(const item of open){
+  await fenced(env,authority,[
+   env.DB.prepare("UPDATE event_import_exception SET state='resolved', resolution='disposition' WHERE exception_id=? AND state='open'").bind(item.exception_id),
+   env.DB.prepare("UPDATE event_import_manifest SET state='evidence' WHERE legacy_key=? AND etag=? AND state='exception' AND NOT EXISTS (SELECT 1 FROM event_import_exception y WHERE y.legacy_key=? AND y.etag=? AND y.state='open')").bind(item.legacy_key,item.etag,item.legacy_key,item.etag),
+  ]);
+  resolved++;
+ }
+ return {resolved};
+}
+
+// ---- the legacy removal-link obligations ------------------------------------------------------------------------------------------
+// ADR 0240 / AIR-783 left one pre-apply question open: the legacy `linkLegacyRemovalRefs` (src/enrichment.js) attaches removal Events to a version-1 queue entry by the LETTERBOXD id
+// of a removed film. Its candidates are the queue entries that are `legacy`, `rated` with a confirmed half-star rating and not yet `legacyLink.done`. This disposition answers it from
+// EXISTING FACTS, with no index and no DDL: the candidates come from the queue document the operator supplies (read-only), the matches from the imported history (`event_ref`
+// role `removed`, the film's source reference, the Event's canonical legacy key). The lookup is a one-time operator query over a bounded corpus (a scan of `event_ref`, never a
+// runtime path), so an index by (role, source_ref) is not needed and none is added. It is computed BEFORE any switch and is not deferred to the reader or writer slices.
+//   obligations: none      no candidate: there is nothing to replace.
+//   no_match               a candidate no imported removal Event lists: the legacy scan would attach nothing and only close the entry (`legacyLink.done`), a settled outcome.
+//   match                  a candidate with imported removal Events: the attach is a real, still-owed obligation (listed with the Event ids and legacy keys); it blocks the switch.
+const CONFIRMED_HALF_STAR=value=>{const rating=Number(value);return value!=null&&value!==''&&Number.isFinite(rating)&&rating>=.5&&rating<=5&&rating*2%1===0?rating:null;};
+export const legacyLinkCandidate=entry=>!!entry&&entry.legacy===true&&entry.state==='rated'&&CONFIRMED_HALF_STAR(entry.rating)!=null&&entry.legacyLink?.done!==true;
+// The grammar of a reference the legacy scan accepts (src/enrichment.js REMOVAL_EVENT_KEY, the `events/items/` branch).
+const LEGACY_LINK_KEY=/^events\/items\/\d{13}-[A-Za-z0-9_-]{1,160}\.json$/;
+export async function legacyLinkDisposition(env,queue){
+ await requireImportSchema(env);
+ const films=queue&&typeof queue==='object'&&queue.films&&typeof queue.films==='object'&&!Array.isArray(queue.films)?queue.films:null;
+ if(!films)throw fault('legacy_link_queue_unreadable');
+ const candidates=Object.entries(films).filter(([,entry])=>legacyLinkCandidate(entry)).map(([id])=>id).sort();
+ const matches=new Map();
+ for(const part of chunks(candidates,BIND_CHUNK)){
+  const found=await rows(env,"SELECT r.source_ref AS film,e.id AS event_id,e.occurred_at AS occurred_at,k.legacy_key AS legacy_key FROM event_ref r "
+   +"JOIN event_record e ON e.id=r.event_id AND e.gen=r.gen JOIN event_legacy_key k ON k.event_id=e.id "
+   +"WHERE r.role='removed' AND e.type='watchlist' AND e.origin='archive' AND r.source_ref IN ("+part.map(()=>'?').join(',')+") ORDER BY e.occurred_at,k.legacy_key",...part);
+  for(const row of found){
+   if(!LEGACY_LINK_KEY.test(row.legacy_key))continue;
+   if(!matches.has(row.film))matches.set(row.film,[]);
+   const list=matches.get(row.film);
+   if(!list.some(item=>item.eventId===row.event_id))list.push({eventId:row.event_id,legacyKey:row.legacy_key,occurredAt:row.occurred_at});
+  }
+ }
+ const entries=candidates.map(film=>({film,disposition:matches.has(film)?'match':'no_match',events:matches.get(film)??[]}));
+ const match=entries.filter(entry=>entry.disposition==='match').length;
+ return {candidates:candidates.length,noMatch:entries.length-match,match,settled:match===0,entries};
+}
+
+// ---- the switch conditions -------------------------------------------------------------------------------------------------------
+// PROGRESS READINESS (`ready`): the manifest is settled as of a STABLE listing. Blockers: no complete pass, a listing still open, the latest complete pass being a `baseline` (nothing has re-listed the
+// source since the objects were applied) or an unstable one (it still found new, changed or absent keys), an object not yet read or applied, an open exception, an absent key still owed a decision, and
+// the legacy removal-link obligations (unassessed until the operator supplies the queue document, open while any candidate has a matching imported Event). A newer ABANDONED pass counts for nothing:
+// it is neither evidence nor a blocker of its own for READINESS (the rows it touched are caught by `unread`), but it voids ACCEPTANCE (below). FINAL ACCEPTANCE (`accepted`) is a separate, stricter fact: the latest complete pass is a `final` pass
+// that is stable, and the supplied `verifyParity` result is ok and was computed against exactly that pass. Neither runs or authorizes the switch; the final fenced pass is the L3 operation.
+export async function switchReadiness(env,{legacyLink,parity}={}){
+ await requireImportSchema(env);
+ const latest=await latestCompletePass(env);
+ const pass=latest===null?null:await first(env,"SELECT pass_id,kind,new_count,changed_count,absent_count FROM event_import_pass WHERE pass_id=?",latest);
+ const count=async(sql,...binds)=>Number((await first(env,sql,...binds)).n);
+ const stable=!!pass&&pass.kind!=='baseline'&&Number(pass.new_count)===0&&Number(pass.changed_count)===0&&Number(pass.absent_count)===0;
+ const blockers={
+  noCompletePass:latest===null,
+  openListing:await count("SELECT count(*) AS n FROM event_import_pass WHERE state='listing'"),
+  baselineOnly:!!pass&&pass.kind==='baseline',
+  passUnstable:!!pass&&pass.kind!=='baseline'&&!stable,
+  unread:await count("SELECT count(*) AS n FROM event_import_manifest WHERE state IN ('listed','changed')"),
+  held:await count("SELECT count(*) AS n FROM event_import_manifest WHERE state='held'"),
+  openExceptions:await count("SELECT count(*) AS n FROM event_import_exception WHERE state='open'"),
+  absent:latest===null?0:await count("SELECT count(*) AS n FROM event_import_manifest WHERE last_pass<?",latest),
+  legacyLinkUnassessed:legacyLink===undefined,
+  legacyLinkOpen:legacyLink===undefined?0:legacyLink.match,
+ };
+ const ready=latest!==null&&!blockers.openListing&&!blockers.baselineOnly&&!blockers.passUnstable&&!blockers.unread&&!blockers.held&&!blockers.openExceptions&&!blockers.absent&&!blockers.legacyLinkUnassessed&&!blockers.legacyLinkOpen;
+ // Acceptance binds to the latest ATTEMPTED pass: an abandoned or still open listing newer than the last complete one (a final attempt that failed before reaching new keys, for instance) voids it
+ // until a fresh complete `final` pass and its parity exist.
+ const newerAttempt=latest!==null&&await count("SELECT count(*) AS n FROM event_import_pass WHERE pass_id>?",latest)>0;
+ const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest};
+ return {ready,accepted:ready&&!Object.values(acceptance).some(Boolean),latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance};
+}
+export async function manifestCounts(env){
+ const states=await rows(env,"SELECT state,count(*) AS n FROM event_import_manifest GROUP BY state ORDER BY state");
+ return Object.fromEntries(states.map(row=>[row.state,Number(row.n)]));
+}
+
+// ---- 4. parity -------------------------------------------------------------------------------------------------------------------
+const storedRef=row=>({role:row.role,ord:Number(row.ord),sourceKind:row.source_kind,sourceRef:row.source_ref,title:row.title??null,year:row.year==null?null:row.year,tmdb:row.tmdb??null,
+ rating:row.rating==null?null:Number(row.rating),previousRating:row.previous_rating==null?null:Number(row.previous_rating),ratingObservedAt:row.rating_observed_at??null,explainedBy:row.explained_by??null});
+// Compares D1 with the legacy objects, one disposition per manifest object (ADR 0240 H2). Every manifest key must be accounted for (imported, alias or evidence; anything else is `unaccounted`) and
+// its object re-read under its listed etag must still carry the digest read at import. Then, per state:
+//   imported   the canonical key: registered in event_legacy_key with its etag, the Event is archive origin, its admission `gen` equals the manifest `applied_gen`, the mapped body's digest equals
+//              `applied_digest` (same mapping version), the Event reconstructed from D1 equals the legacy body, sort_key and published_at follow the archive rule; a key of a multi-key id also has its
+//              exact canonical disposition.
+//   alias      a version the owner kept resolvable: its exact `evidence`+alias disposition, the registration, the `applied_gen` of the Event it resolves to and its own `applied_digest`.
+//   evidence   a version kept only as evidence: its exact disposition (`evidence_only` for an exception, `evidence` without alias for a conflict) and the object unchanged.
+// The archive feed order must equal the ascending legacy key order of the canonical keys; ANY difference (an equal-millisecond tie included) is a hard `feed_order` mismatch, reported with whether it is
+// confined to equal-millisecond groups, never repaired, never waived. No archive row may lack a manifest key. -> {ok, pass, checked, mismatches:[{key, kind}], order}. `pass` is the complete pass the
+// result was computed against (`switchReadiness` binds acceptance to it).
+export async function verifyParity(env,source){
+ await requireImportSchema(env);
+ const pass=await latestCompletePass(env);
+ const manifest=await rows(env,"SELECT legacy_key,etag,size,state,read_digest,event_id,applied_etag,applied_digest,applied_gen,mapping_version FROM event_import_manifest ORDER BY legacy_key");
+ const dispositionRows=await rows(env,"SELECT scope,legacy_key,etag,decision,register_alias FROM event_import_disposition");
+ const dispositions=new Map();
+ for(const row of dispositionRows)dispositions.set(row.legacy_key+'\n'+row.etag,row);
+ const idCount=new Map();
+ for(const row of manifest)if(row.event_id)idCount.set(row.event_id,(idCount.get(row.event_id)||0)+1);
+ const mismatches=[];
+ let checked=0;
+ const canonicalKeys=[];
+ for(const row of manifest){
+  if(!['imported','alias','evidence'].includes(row.state)){mismatches.push({key:row.legacy_key,kind:'unaccounted',state:row.state});continue;}
+  checked++;
+  const mismatch=kind=>mismatches.push({key:row.legacy_key,kind});
+  const got=await readOnce(source,{legacy_key:row.legacy_key,etag:row.etag,size:row.size});
+  if(got.status!==200){mismatch(got.status===404?'gone':'changed_since_import');continue;}
+  if(got.digest!==row.read_digest){mismatch('digest_moved');continue;}
+  const disposition=dispositions.get(row.legacy_key+'\n'+row.etag);
+  if(row.state==='evidence'){
+   const lawful=disposition&&((disposition.scope==='exception'&&disposition.decision==='evidence_only')||(disposition.scope==='conflict'&&disposition.decision==='evidence'&&Number(disposition.register_alias)===0));
+   if(!lawful)mismatch('evidence_undisposed');
+   // Consistent with the disposition: an evidence-only key must not resolve to an Event. An alias issued earlier is permanent, so a registered evidence key is reported, never accepted.
+   if(await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))mismatch('evidence_registered');
+   continue;
+  }
+  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  if(!mapped.ok){mismatch('unmappable_now');continue;}
+  if(row.applied_etag!==row.etag||Number(row.mapping_version)!==MAPPING_VERSION)mismatch('applied_stale');
+  if(await digestOf(eventBody({...mapped.event}))!==row.applied_digest)mismatch('applied_digest');
+  // The registration keeps the etag of the ADMISSION (a lawful revision applied later moves the manifest's applied_etag, never the alias), so only its existence for this Event is compared.
+  if(!await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=? AND event_id=?",row.legacy_key,row.event_id))mismatch(row.state==='alias'?'alias_unregistered':'canonical_unregistered');
+  const stored=await readEvent(env,row.event_id);
+  if(!stored){mismatch('missing_event');continue;}
+  if(stored.row.gen!==row.applied_gen)mismatch('applied_gen');
+  if(row.state==='alias'){
+   // An alias key is a conflicting version the owner chose to keep resolvable: its body is not the Event's by design, so its disposition, registration and applied facts are what is proven.
+   if(!(disposition&&disposition.scope==='conflict'&&disposition.decision==='evidence'&&Number(disposition.register_alias)===1))mismatch('alias_undisposed');
+   continue;
+  }
+  if(idCount.get(row.event_id)>1&&!(disposition&&disposition.scope==='conflict'&&disposition.decision==='canonical'))mismatch('canonical_undisposed');
+  const d1Event={id:stored.row.id,type:stored.row.type,occurredAt:stored.row.occurred_at,details:JSON.parse(stored.row.details),refs:stored.refs.map(storedRef),sources:stored.sources.map(source=>({kind:source.kind,ord:Number(source.ord),ref:source.ref}))};
+  if(stored.row.origin!=='archive')mismatch('not_archive');
+  canonicalKeys.push(row.legacy_key);
+  // The reconstructed legacy body of the D1 Event equals the stored object, except the revision a lawful mutation applied (the legacy body is then compared to the CURRENT revision).
+  if(canonicalLegacy(reconstructLegacy(d1Event))!==canonicalLegacy(reconstructLegacy(mapped.event)))mismatch('body_difference');
+  if(stored.row.sort_key!==archiveSortKey(stored.row.id,stored.row.occurred_at))mismatch('sort_key');
+  if(stored.row.published_at!==stored.row.occurred_at)mismatch('published_at');
+ }
+ // Order: the archive feed (sort_key ascending) lists the same ids as the canonical legacy keys in key order. A difference is reported, never repaired.
+ const feed=(await rows(env,"SELECT id FROM event_record WHERE origin='archive' ORDER BY sort_key")).map(row=>row.id);
+ const legacy=canonicalKeys.map(key=>parseLegacyKey(key).id);
+ const orderMatches=feed.length===legacy.length&&feed.every((id,index)=>id===legacy[index]);
+ let tieOnly=false;
+ if(!orderMatches&&feed.length===legacy.length){
+  // Informational detail of the difference, not a waiver: is every misplaced id inside its own equal-millisecond group (the id-versus-`<id>.json` tie edge)?
+  const byTime=new Map();
+  canonicalKeys.forEach((key,index)=>{const ms=parseLegacyKey(key).ms;if(!byTime.has(ms))byTime.set(ms,[]);byTime.get(ms).push(legacy[index]);});
+  let at=0;tieOnly=true;
+  for(const [,ids] of [...byTime.entries()].sort((a,b)=>a[0]-b[0])){
+   const slice=feed.slice(at,at+ids.length);at+=ids.length;
+   if([...slice].sort().join('\n')!==[...ids].sort().join('\n'))tieOnly=false;
+  }
+ }
+ if(!orderMatches)mismatches.push({key:null,kind:'feed_order',feed:feed.length,legacy:legacy.length,tieOnly,firstDifference:feed.findIndex((id,index)=>id!==legacy[index])});
+ const orphans=Number((await first(env,"SELECT count(*) AS n FROM event_record e WHERE e.origin='archive' AND NOT EXISTS (SELECT 1 FROM event_import_manifest m WHERE m.event_id=e.id AND m.state IN ('imported','alias'))")).n);
+ if(orphans)mismatches.push({key:null,kind:'archive_without_manifest',count:orphans});
+ return {ok:!mismatches.length,pass,checked,mismatches,order:{feed:feed.length,legacy:legacy.length,matches:orderMatches,tieOnly}};
+}
+
+// ---- the offline corpus measurement ----------------------------------------------------------------------------------------------
+// No database: lists and reads a source, maps every object with the real mapper and reports the measured normalized sizes, refs, sources, normalizations and exceptions. Used by the
+// CLI `map` command and the proofs; it writes nothing anywhere.
+export async function measureCorpus(source,{maxPages=Infinity}={}){
+ const report={objects:0,bytes:0,mapped:0,exceptions:{},types:{},normalized:{},stats:{maxRefs:0,maxSources:0,maxDetailsBytes:0,maxFieldBytes:0},idsByKeys:{},gone:0,changed:0};
+ let cursor=null,previous=null;
+ for(let pages=0;pages<maxPages;pages++){
+  const page=await source.list({cursor});
+  for(const object of page.objects){
+   if(previous!==null&&object.key<=previous)throw fault('listing_order',{key:object.key});
+   previous=object.key;
+   report.objects++;
+   const got=await readOnce(source,{legacy_key:object.key,etag:object.etag,size:object.size});
+   if(got.status===404){report.gone++;continue;}
+   if(got.status!==200){report.changed++;continue;}
+   report.bytes+=got.body.length;
+   const parsed=parseLegacyKey(object.key);
+   if(parsed.ok)(report.idsByKeys[parsed.id]=report.idsByKeys[parsed.id]||[]).push(object.key);
+   const mapped=mapLegacyObject(object.key,got.body);
+   if(!mapped.ok){report.exceptions[mapped.code]=(report.exceptions[mapped.code]||0)+1;continue;}
+   report.mapped++;
+   report.types[mapped.event.type]=(report.types[mapped.event.type]||0)+1;
+   for(const name of mapped.normalized)report.normalized[name]=(report.normalized[name]||0)+1;
+   report.stats.maxRefs=Math.max(report.stats.maxRefs,mapped.stats.refs);report.stats.maxSources=Math.max(report.stats.maxSources,mapped.stats.sources);
+   report.stats.maxDetailsBytes=Math.max(report.stats.maxDetailsBytes,mapped.stats.detailsBytes);report.stats.maxFieldBytes=Math.max(report.stats.maxFieldBytes,mapped.stats.fieldBytes);
+  }
+  cursor=page.next;
+  if(cursor===null)break;
+ }
+ const multi=Object.entries(report.idsByKeys).filter(([,keys])=>keys.length>1);
+ report.logicalIds=Object.keys(report.idsByKeys).length;
+ report.multiKeyIds=multi.length;
+ delete report.idsByKeys;
+ report.limits={INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,PHASE_RANK:Object.keys(PHASE_RANK)};
+ return report;
+}
+export {FENCE_VIOLATION,WRITE_CODES};
