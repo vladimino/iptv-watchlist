@@ -1663,7 +1663,7 @@ const bindingOf=context=>context?.availabilityBinding||(typeof availabilityBindi
 export const slotTuple=(isMember,film,tmdb)=>({lid:evidencedLid(isMember,film),tmdb:String(tmdb)});
 // The legacy storage key of the row: the member's Letterboxd id, else `tmdb_<n>` (never the decision's film id when that is neither).
 export const storageKeyOf=(isMember,film,tmdb)=>isMember?String(film):'tmdb_'+String(tmdb);
-// The slot insert, bound, may carry at most this much beyond its plan and SQL (run, observation key, hash, film ids, coordinates are all short): the ACTUAL statement is measured before it is used.
+// The ACTUAL bound slot statement (SQL plus its real parameters) is measured by `slotStatementFits` before it is submitted.
 async function resolveSlotTuples(env,binding,tuples){
  const out=new Map();
  if(!binding||!tuples.length)return out;
@@ -1672,13 +1672,14 @@ async function resolveSlotTuples(env,binding,tuples){
   for(const item of attached){
    const plan=binding.singlePlan(item);
    if(plan===null)continue;                                              // a plan that cannot fit alone: the tuple is not resolved, nothing oversize is ever sent
-   if(binding.statementBytes([boundSlotInsertSql(binding),[plan,item.survivor,...new Array(24).fill('x'.repeat(200))]])>binding.ATTACH_STATEMENT_BYTES)continue;
    out.set(JSON.stringify([item.lid??null,item.tmdb??null]),{survivor:item.survivor,plan});
   }
  }catch{/* an unreadable resolver is no resolution, never an abort */}
  return out;
 }
 const tupleId=tuple=>JSON.stringify([tuple.lid??null,tuple.tmdb??null]);
+// A bound slot statement is submitted only when its actual encoded size is within the cap; otherwise the slot is deferred (not written, nothing aborts, every fence unchanged) and counted `statement_deferred`.
+const slotStatementFits=(statement,refs)=>!refs?.bound||refs.binding.statementBytes(statement)<=refs.binding.ATTACH_STATEMENT_BYTES;
 const SLOT_BATCH=STATEMENT_CAP-2;
 // `refs.bound` (resolver-eligible rows of the active path): `film` is the STORAGE key; `refs.decisionFilm` is the decision's film id for the decision guard.
 function slotInsert(run,film,key,tmdb,hash,slot,refs=null){
@@ -1716,7 +1717,7 @@ export async function assignObservationSlots(env,spec,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
  const db=database(env),key=String(spec?.observationKey??'');
- const outcomes={assigned:0,present:0,evidence_drift:0,slot_taken:0,film_absent:0,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0};
+ const outcomes={assigned:0,present:0,evidence_drift:0,slot_taken:0,film_absent:0,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0,statement_deferred:0};
  const result={assigned:[],skipped:[],outcomes,reason:null};
  const stop=reason=>{result.reason=reason;return result;};
  let gate=await readAuthority(env);
@@ -1742,35 +1743,43 @@ export async function assignObservationSlots(env,spec,context={}){
  const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:observation.confirmed_tmdb_id};
  const slots=(await many(db,"SELECT channel_id, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? ORDER BY ordinal",[key])).map(item=>({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms}));
  const held=await heldSlotRows(db,run,key,slots);
+ // Active path (setting on, columns present, binding in scope): the typed Letterboxd id and the storage key come from the ACTUAL programme membership of the decision's film (never from the legacy sealed-TMDB match, which
+ // would drop a member's id before the shared resolver can compare both references), and duplicate detection uses that same storage key. Otherwise everything is the legacy path, byte for byte.
+ const refsOn=await sourceRefsActive(env,db);
+ const binding=refsOn?bindingOf(context):null;
+ const isMember=!!member;
+ const storage=binding?storageKeyOf(isMember,film,tmdb):film;
  const pending=[];
  for(const slot of slots){
-  if([film,'tmdb_'+tmdb].includes(held.get(slot.channelId+':'+slot.startMs))){outcomes.present++;continue;}   // the decision's film id, or the storage key of the active path
+  if(held.get(slot.channelId+':'+slot.startMs)===storage){outcomes.present++;continue;}
   if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'evidence_drift',minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
   pending.push(slot);
  }
  if(!pending.length)return result;
- const refsOn=await sourceRefsActive(env,db);
- const binding=refsOn?bindingOf(context):null;
- // Active path (setting on, columns present, binding in scope): ELIGIBILITY is the shared resolver's verdict alone, and the row keeps the legacy storage key. Otherwise the legacy Film test decides, as before.
- const memberOk=!!member&&filmPresent;
- const tuple=slotTuple(memberOk,film,tmdb);
+ // ELIGIBILITY is the shared resolver's verdict alone on the active path; otherwise the legacy Film test decides, as before.
+ const tuple=slotTuple(isMember,film,tmdb);
  const resolved=binding?(await resolveSlotTuples(env,binding,[tuple])).get(tupleId(tuple))||null:null;
  const eligible=binding?resolved!==null:filmPresent;
  if(!eligible){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
  const hash=row.decision_hash;
- const storage=binding?storageKeyOf(memberOk,film,tmdb):film;
  const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
- for(let index=0;index<pending.length;index+=SLOT_BATCH){
-  const group=pending.slice(index,index+SLOT_BATCH);
+ // The ACTUAL statements (SQL plus real parameters) are built here and a slot whose statement does not fit the cap is deferred, not written.
+ const built=[],writable=[];
+ for(const slot of pending){
+  const statement=slotInsert(run,storage,key,tmdb,hash,slot,refs);
+  if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
+  built.push(statement);writable.push(slot);
+ }
+ for(let index=0;index<built.length;index+=SLOT_BATCH){
   await commit(db,[
    fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
    [FENCE_SQL,[]],
-   ...group.map(slot=>slotInsert(run,storage,key,tmdb,hash,slot,refs)),
+   ...built.slice(index,index+SLOT_BATCH),
   ]);
   gate={...gate,generation:gate.generation+1};
  }
- const after=await heldSlotRows(db,run,key,pending);
- for(const slot of pending){
+ const after=await heldSlotRows(db,run,key,writable);
+ for(const slot of writable){
   if(after.get(slot.channelId+':'+slot.startMs)===storage){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
   const holder=await one(db,'SELECT film_id FROM published_epg_show WHERE programme_run_id=? AND channel_id=? AND start_ms=?',[run,slot.channelId,slot.startMs]);
   if(holder){outcomes.slot_taken++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}
@@ -1812,7 +1821,7 @@ export async function replayUnassignedSlots(env,spec={},context={}){
  const startAfter=typeof spec.after==='string'?spec.after:'';
  const stop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
  const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
- const outcomes={assigned:0,present:0,evidence_drift:0,film_absent:0,guard_skipped:0};
+ const outcomes={assigned:0,present:0,evidence_drift:0,film_absent:0,guard_skipped:0,statement_deferred:0};
  const result={observations:0,pages:0,after:startAfter,complete:false,stale:false,outcomes,drifts:[]};
  let gate=await readAuthority(env);
  assertOpen(gate);
@@ -1839,8 +1848,8 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   const binding=refsOn?bindingOf(context):null;
   // One resolution of the page's distinct reference tuples (shared statement budget); a tuple the resolver does not settle keeps the E1a row with no attachment.
   const tuples=new Map();
-  const memberOkOf=(film,tmdb)=>members.has(film)&&sealed!==null&&sealed.get(film)===tmdb;
-  if(binding)for(const row of rows){const tuple=slotTuple(memberOkOf(String(row.film_id),String(row.tmdb_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
+  // Active path: ACTUAL programme membership gives the typed Letterboxd id and the storage key (the sealed-TMDB match is the legacy test only).
+  if(binding)for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
   const resolvedTuples=await resolveSlotTuples(env,binding,[...tuples.values()]);
   const statements=[];
   for(const row of rows){
@@ -1855,9 +1864,12 @@ export async function replayUnassignedSlots(env,spec={},context={}){
    for(const slot of free){
     if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;if(result.drifts.length<500&&Number.isFinite(slotMinutes(slot.startMs,slot.endMs)))result.drifts.push({key,minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
     // Active path: eligibility is the resolver's verdict alone and the row keeps the legacy storage key; otherwise the legacy Film test decides, as before.
-    const memberOk=memberOkOf(film,tmdb),tuple=slotTuple(memberOk,film,tmdb),resolved=binding?resolvedTuples.get(tupleId(tuple))||null:null;
+    const isMember=members.has(film),tuple=slotTuple(isMember,film,tmdb),resolved=binding?resolvedTuples.get(tupleId(tuple))||null:null;
     if(binding?resolved===null:!filmPresent){outcomes.film_absent++;continue;}
-    statements.push(slotInsert(run,binding?storageKeyOf(memberOk,film,tmdb):film,key,tmdb,row.decision_hash,slot,refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null));
+    const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
+    const statement=slotInsert(run,binding?storageKeyOf(isMember,film,tmdb):film,key,tmdb,row.decision_hash,slot,refs);
+    if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;continue;}      // the ACTUAL statement does not fit the cap: deferred, not written
+    statements.push(statement);
    }
   }
   // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began.

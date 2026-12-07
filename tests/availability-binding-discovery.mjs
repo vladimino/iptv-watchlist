@@ -338,4 +338,56 @@ for (const setting of [null, 'off', 'ON']) {
   assert.equal(after.written, 0, 'and while the veto stands the binder still binds nothing');
 }
 
+// ---- 11. Actual membership feeds the typed LID and the storage key (the sealed-TMDB match is the legacy test only): a member whose later verified decision names another TMDB id ----
+{
+  // mem1 is a programme member sealed with 101; a later verified decision names mem1 and 202.
+  const item = obs('m', {shows: slotShows(['c', 1, 90])});
+  const disagree = file => { film(file, 'film:a', {tmdb: '101', lid: 'mem1'}); film(file, 'film:b', {tmdb: '202'}); };
+  const w = await discoveryWorld([item], {seed: disagree});
+  await decide(w, item, {tmdbId: '202'});
+  const refused = await Authority.assignObservationSlots(w.env, {observationKey: 'm'}, withBinding(w));
+  assert.equal(refused.outcomes.assigned, 0); assert.equal(refused.outcomes.film_absent, 1, 'the LID resolves to A and TMDB 202 to B: the shared predicate refuses the disagreement (the LID is not erased first)');
+  assert.equal(refRows(w.file).length, 0, 'no tmdb_202 row bound to B');
+  const wr = await discoveryWorld([item], {seed: disagree});
+  await decide(wr, item, {tmdbId: '202'});
+  assert.equal((await Authority.replayUnassignedSlots(wr.env, {}, withBinding(wr))).outcomes.assigned, 0, 'replay refuses it too');
+  assert.equal(refRows(wr.file).length, 0);
+  // After a legitimate correction both references resolve to the SAME Film: the member storage key and LID are kept.
+  const same = file => { film(file, 'film:a', {tmdb: '101', lid: 'mem1'}); sqlite(file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:a','tmdb','202',1,0)"); };
+  for (const mode of ['assign', 'replay']) {
+    const x = await discoveryWorld([item], {seed: same});
+    await decide(x, item, {tmdbId: '202'});
+    const out = mode === 'assign' ? await Authority.assignObservationSlots(x.env, {observationKey: 'm'}, withBinding(x)) : await Authority.replayUnassignedSlots(x.env, {}, withBinding(x));
+    assert.equal(out.outcomes.assigned, 1, mode);
+    assert.deepEqual(refRows(x.file), [{film_id: 'mem1', source_lid: 'mem1', source_tmdb: '202', canonical_film_id: 'film:a'}], mode + ': the member storage key and typed LID are kept, bound to the one Film');
+    if (mode === 'assign') assert.equal((await Authority.assignObservationSlots(x.env, {observationKey: 'm'}, withBinding(x))).outcomes.present, 1, 'duplicate detection uses the selected storage key');
+  }
+  // The off path keeps its own duplicate detection (the decision's film id only).
+  const off = await discoveryWorld([memberItem], {seed: seedA, setting: 'off'});
+  await decide(off, memberItem);
+  await Authority.assignObservationSlots(off.env, {observationKey: 'a'}, withBinding(off));
+  assert.equal((await Authority.assignObservationSlots(off.env, {observationKey: 'a'}, withBinding(off))).outcomes.present, 2);
+}
+
+// ---- 12. The ACTUAL bound slot statement is measured: when it does not fit the cap the slot is deferred, nothing is written, nothing aborts ----
+{
+  let measured = 0;
+  const tooBig = {...Binding, statementBytes: statement => { if (statement[0].startsWith('WITH g(ok)')) { measured++; return Binding.ATTACH_STATEMENT_BYTES + 1; } return Binding.statementBytes(statement); }};
+  const a = await discoveryWorld([memberItem], {seed: seedA});
+  await decide(a, memberItem);
+  const assigned = await Authority.assignObservationSlots(a.env, {observationKey: 'a'}, {...a.context, availabilityBinding: tooBig});
+  assert.equal(assigned.outcomes.assigned, 0); assert.equal(assigned.outcomes.statement_deferred, 2, 'assign defers the slots whose statement does not fit');
+  assert.deepEqual([...new Set(assigned.skipped.map(item => item.reason))], ['statement_deferred']);
+  assert.equal(refRows(a.file).length, 0);
+  const r = await discoveryWorld([memberItem], {seed: seedA});
+  await decide(r, memberItem);
+  const replayed = await Authority.replayUnassignedSlots(r.env, {}, {...r.context, availabilityBinding: tooBig});
+  assert.equal(replayed.outcomes.assigned, 0); assert.equal(replayed.outcomes.statement_deferred, 2, 'replay defers them too'); assert.equal(refRows(r.file).length, 0);
+  assert.ok(measured >= 4, 'the constructed statements were the ones measured (' + measured + ')');
+  // The same statements, fitting, are written.
+  const ok = await discoveryWorld([memberItem], {seed: seedA});
+  await decide(ok, memberItem);
+  assert.equal((await Authority.assignObservationSlots(ok.env, {observationKey: 'a'}, withBinding(ok))).outcomes.assigned, 2);
+}
+
 console.log('availability binding discovery (AIR-848): assignment and replay under the guard, widened eligibility, same Film from every admission source, refusals and identity movement, off and absent-schema inert, binder NULL-to-survivor with keyset restart, bounded plans');
