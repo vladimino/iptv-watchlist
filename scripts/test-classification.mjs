@@ -228,6 +228,9 @@ export const FILES={
  "d1-migration-window-v56.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v58.mjs": {
+  "suite": "core"
+ },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
@@ -265,6 +268,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-lid-only-proof.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
  "letterboxd-real-markup-h1.mjs": {
@@ -520,6 +526,28 @@ export const FILES={
   "suite": "core"
  },
  "migration-0062-event-authority.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-schema.mjs": {
+  "suite": "core"
+ },
+ "event-history-import.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-mapper.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-transport.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-client.mjs": {
+  "suite": "core"
+ },
+ "event-history-import-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-793 library: an in-memory stand-in for the read-only R2 listing and conditional read, and a scratch D1 over every real migration. Executing this file runs no check; the event-history-import tests and tests/events-history-map.mjs import it."
+ },
+ "events-history-map.mjs": {
   "suite": "core"
  },
  "receipt-effect-measurement-0063-production.mjs": {
