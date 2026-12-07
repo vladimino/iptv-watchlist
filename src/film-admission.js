@@ -16,13 +16,6 @@ import {evidenceInsertStatement} from './identity-evidence.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl} from './domain/letterboxd-lid-only-digest.js';
 const writeFenced=fenced.commit;
-// AIR-808 S3.5 (ADR 0243): the search index unit of an admitted Film moves in the SAME fenced batch, before the revision bump (the receipt tail stays after it). The Film row keeps a stored original
-// title (`COALESCE(film.original_title,excluded.original_title)`), so the pending title only fills a missing one; the aliases are the ones the batch writes. `null` while the dark gate is closed
-// (the shipped state) or the tables are absent: the batch is then exactly the legacy one, and no index-only read happens.
-export async function admissionIndexUnit(env,{id,title,aliases=[]}){
- return planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:title,aliases,keepOriginalTitle:true}});
-}
-export const placeIndex=(statements,index)=>index?{insert:[[statements.findIndex(item=>item[0]===fenced.BUMP),index.statements]]}:[];
 export const RETENTION_WATERMARK_SCHEMA=25;
 
 export const RATED_RECEIPT_KEY='letterboxd/admissions/verified-films.json';
@@ -71,6 +64,16 @@ export async function resolveAdmissionFilm(env,tmdb){
 }
 
 const unavailable=error=>error?.code==='film_person_unavailable'&&/no such table/i.test(String(error.cause?.message||''));
+
+// AIR-808 S3.5 (ADR 0243): the search index unit of an admitted Film moves in the SAME fenced batch, before the revision bump (the receipt tail stays after it). The Film row keeps a stored original
+// title (`COALESCE(film.original_title,excluded.original_title)`), so the pending title only fills a missing one; the aliases are the ones the batch writes. `null` while the dark gate is closed
+// (the shipped state) or the tables are absent: the batch is then exactly the legacy one, and no index-only read happens.
+export async function admissionIndexUnit(env,{id,title,aliases=[]}){
+ return planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:title,aliases,keepOriginalTitle:true}});
+}
+export function placeIndex(statements,index){
+ return index?{insert:[[statements.findIndex(item=>item[0]===fenced.BUMP),index.statements]]}:[];
+}
 
 // The fenced admission of ONE verified rated-only Film (a later card calls it; nothing does today). One atomic batch proves the marker
 // generation (`open` only), the revision of the resolved Film and that the typed movie id is still unclaimed or held only by that Film's own trusted row, upserts the Film row and its
