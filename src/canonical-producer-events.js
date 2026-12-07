@@ -55,13 +55,18 @@ export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStar
  const gated=recoveryClass==='fail_closed'&&stoppedBy===PROOF_GATED_CODE;
  if(!gated&&!PRODUCER_AUTOMATIC_RECOVERY.includes(recoveryClass))return 'owner';
  // Every restart opens the next epoch; a stop in the last epoch the cap allows can never be restarted (`restart` answers producer_chain_epoch_cap).
- if(Number.isInteger(caps.epochCap)&&Number.isInteger(epoch)&&epoch+1>caps.epochCap)return 'owner';
+ // ADR 0238 decisions 4 and 10 (stage 3, proven new schema): the epoch is a fencing identity and a transient or receipt stop is eligible whatever its attempts, window or epoch (the due function paces it); the proof-gated and
+ // owner classes keep their own rules below. Old and invalid schemas keep today's cap.
+ const unbounded=ledger==='new'&&(recoveryClass==='transient'||recoveryClass==='receipt');
+ if(unbounded)return 'eligible';
+ if(ledger==='new'&&gated){/* the ledger alone bounds the proof-gated restart: no epoch cap here */}
+ else if(Number.isInteger(caps.epochCap)&&Number.isInteger(epoch)&&epoch+1>caps.epochCap)return 'owner';
  if(recoveryClass==='authority')return 'eligible';
  // The proof-gated stop is bounded by the epoch and attempt caps only: its restart needs fresh evidence, so the elapsed-time streak window does not apply.
  // ADR 0238 decision 7 (stage 2): under the proven new schema the identity ledger vetoes too (a missing or malformed count is not eligible); an invalid schema never is.
  if(gated&&ledger==='invalid')return 'owner';
  if(gated&&ledger==='new'&&!(Number.isInteger(identityRestarts)&&identityRestarts>=0&&identityRestarts<IDENTITY_RESTART_CAP))return 'owner';
- if(gated)return Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts?'owner':'eligible';
+ if(gated)return ledger==='new'?'eligible':(Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts?'owner':'eligible');
  if(Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts)return 'owner';
  const streak=isTime(streakStartedAt)?streakStartedAt:at;
  if(Number.isFinite(caps.windowMs)&&isTime(streak)&&isTime(at)&&Date.parse(at)-Date.parse(streak)>=caps.windowMs)return 'owner';

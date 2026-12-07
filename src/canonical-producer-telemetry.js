@@ -13,7 +13,7 @@
 //   eid / corr / epoch      stable event identity, the wide pseudonymous join key of (P, epoch), and the epoch (a positive integer; anything else yields NO event)
 //   onsetAt / onsetSource   the first observable signal of a recovery: a stop's `updated_at`, `lease_expires_at` + the boundary margin for a dead owner, or the release/complete `updated_at`; NEVER an attempt start
 //   transitionAt            the durable admission time (`updated_at` of the pending row our CAS wrote; null unless the row proves exactly one revision past the row read)
-//   notBefore / dueDelayMs  the stored `next_attempt_at` of the stopped row and how long after it the transition committed
+//   notBefore / dueDelayMs  the due time of the transition (stage 3: the due function's `notBefore`; before it the stored `next_attempt_at`) and how long after it the transition committed
 //   admittedAt / claimedAt  the durable pending-row time and the committed claim time (null when the claim was OBSERVED, not committed by this execution)
 //   attemptStartedAt        the ACTUAL start of the work callback (wall clock of the callback, cached with the step result); null when never observed (a replay in fresh memory)
 //   firstDurableProgressAt  the `updated_at` of the first ACKNOWLEDGED run row whose useful progress U grew inside one (run, pass_no); null when none was observed
@@ -139,7 +139,7 @@ function onsetOf(before,marginMs){
 
 // The confirmed restart/takeover/relaunch/reopen. The transition is attributed only when the row read back shows EXACTLY the expected one: the same programme run, a pending chain at the next epoch and exactly one revision past
 // the row the reconcile read (our CAS). Anything else (another writer moved the row) yields no event.
-export function recoveryTransitionEvent({transition,before,after,marginMs}={}){
+export function recoveryTransitionEvent({transition,before,after,marginMs,notBeforeMs}={}){
  if(!TELEMETRY_TRANSITIONS.includes(transition)||!before||!after||after.owner_state!=='pending')return null;
  if(after.programme_run_id!==before.programme_run_id)return null;
  const beforeEpoch=whole(before.owner_epoch),afterEpoch=whole(after.owner_epoch);
@@ -149,11 +149,35 @@ export function recoveryTransitionEvent({transition,before,after,marginMs}={}){
  const exact=whole(after.revision)===(whole(before.revision)===null?-1:whole(before.revision)+1);
  const {onsetAt,onsetSource}=onsetOf(before,marginMs);
  const transitionAt=exact?iso(after.updated_at):null;
- const notBefore=iso(before.next_attempt_at);
+ // Stage 3: under the proven new schema the reconcile passes the DUE FUNCTION's notBefore (lease, ladder and retry floors); otherwise the stored hour-scale `next_attempt_at` as before. Unknown stays null.
+ const notBefore=Number.isFinite(notBeforeMs)?new Date(notBeforeMs).toISOString():iso(before.next_attempt_at);
  return {event:'canonical_producer_recovery_transition',v:TELEMETRY_SCHEMA_VERSION,eid:eventId(corr,'transition'),corr,epoch:afterEpoch,transition,
   class:klass(before.recovery_class),stoppedBy:before.owner_state==='stopped'?code(before.stopped_by):null,
   onsetAt,onsetSource,transitionAt,transitionObserved:!exact,platformTimeoutMs:PLATFORM_TIMEOUT_MS,platformRetryMs:PLATFORM_RETRY_MS,notBefore,dueDelayMs:notBefore===null?null:delta(transitionAt,notBefore),
   onsetToTransitionMs:delta(transitionAt,onsetAt),recoveryAttempts:whole(after.recovery_attempts),...ledgerFacts(after)};
+}
+
+// ADR 0238 decision 9 (stage 3): the degradation and recovery NOTICES. Derived from the chain state at a CONFIRMED durable epoch-creating transition (the row read before and the row the CAS returned,
+// exactly one revision apart), under a proven new schema only: one `degraded` notice when the streak's `recovery_attempts` crosses the threshold, one `recovered` notice when credit resets a streak that
+// had reached it. Both are keyed by the streak (`streak_started_at`), never by a retry, so a streak that stays above the threshold emits nothing more. The threshold is an observability parameter, not a gate.
+export const STREAK_NOTICE_THRESHOLD=4;
+export function streakNoticeEvent({before,after,threshold=STREAK_NOTICE_THRESHOLD}={}){
+ if(!before||!after||after.programme_run_id!==before.programme_run_id)return null;
+ if(ledgerStateOf(after)!=='new'||ledgerStateOf(before)!=='new')return null;
+ const bRev=whole(before.revision),aRev=whole(after.revision);
+ if(bRev===null||aRev!==bRev+1)return null;
+ const afterEpoch=whole(after.owner_epoch);
+ const corr=correlationKey(after.programme_run_id,afterEpoch);
+ if(corr===null)return null;
+ const was=whole(before.recovery_attempts),now=whole(after.recovery_attempts);
+ if(was===null||now===null)return null;
+ let kind=null,started=null;
+ if(was<threshold&&now>=threshold){kind='degraded';started=iso(after.streak_started_at);}
+ else if(was>=threshold&&now===0){kind='recovered';started=iso(before.streak_started_at);}
+ if(kind===null||started===null)return null;
+ const key='s'+sha256Hex(after.programme_run_id+'|'+started).slice(0,24);
+ return {event:'canonical_producer_streak_notice',v:TELEMETRY_SCHEMA_VERSION,eid:key+':'+kind,corr,epoch:afterEpoch,notice:kind,streakKey:key,streakStartedAt:started,threshold,recoveryAttempts:now,
+  class:klass(before.recovery_class),stoppedBy:before.owner_state==='stopped'?code(before.stopped_by):null};
 }
 
 // The facts of the claim of THIS execution. `pending` is the row the instance read before the claim; `claimed` the row the claim returned. A claim is FRESH (committed by this execution) only when the claimed row is

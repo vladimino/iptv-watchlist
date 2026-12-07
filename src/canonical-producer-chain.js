@@ -8,7 +8,7 @@ import {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery} from './canonical
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,
  CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,
- fenceStatements,recordLeaseRenewal,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,
+ fenceStatements,recordLeaseRenewal,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,
 } from './canonical-producer-fence.js';
 
 const {assertSql,FENCE}=fenced;
@@ -35,6 +35,22 @@ function baselineSql(ledger,programmeRunId,generation,mode){
  const key='epg:'+snapshotLabel(programmeRunId,generation);
  const pick=column=>'CASE WHEN input_generation=? THEN (SELECT '+column+' FROM canonical_producer_run WHERE run_key=?) ELSE NULL END';
  return {sql:'progress_generation=?,progress_pass='+pick('pass_no')+',progress_mark='+pick('n_applied+n_noop+n_kept')+',',params:[generation,generation,key,generation,key]};
+}
+// ADR 0238 3.3 (stage 3). Under a PROVEN new schema the streak moves in exactly one place, the epoch-creating UPDATE, decided on the OLD row and the run row of the OLD input generation inside the SAME statement:
+// credit (a streak reset) needs the baseline of the old generation, the same `pass_no` and U strictly above the mark (`creditOf`, the JS twin of this SQL). `restart` counts (+1 without credit, reset with it, the streak start set when the
+// value becomes 1 and cleared on reset); a handoff never adds one (it resets on credit and otherwise leaves the streak). The persisted retry floor `next_attempt_at` is consumed by every epoch-creating CAS. Old and invalid schemas add nothing.
+function accountingSql(ledger,programmeRunId,oldGeneration,at,{add}){
+ if(ledger!=='new')return {sql:'',params:[]};
+ const key='epg:'+snapshotLabel(programmeRunId,oldGeneration);
+ const credit='(progress_generation IS NOT NULL AND progress_generation=input_generation AND progress_pass IS NOT NULL AND progress_mark IS NOT NULL AND (SELECT pass_no FROM canonical_producer_run WHERE run_key=?)=progress_pass AND (SELECT n_applied+n_noop+n_kept FROM canonical_producer_run WHERE run_key=?)>progress_mark)';
+ const attempts=add?'recovery_attempts=CASE WHEN '+credit+' THEN 0 ELSE recovery_attempts+1 END,':'recovery_attempts=CASE WHEN '+credit+' THEN 0 ELSE recovery_attempts END,';
+ const streak=add?'streak_started_at=CASE WHEN '+credit+' THEN NULL WHEN recovery_attempts=0 THEN ? ELSE COALESCE(streak_started_at,?) END,':'streak_started_at=CASE WHEN '+credit+' THEN NULL ELSE streak_started_at END,';
+ return {sql:attempts+streak+'next_attempt_at=NULL,',params:add?[key,key,key,key,at,at]:[key,key,key,key]};
+}
+// One indexed read of the run row of the chain's CURRENT input generation (the due function's `run`): null when there is none. A read failure is thrown as `producer_run_unreadable`, never read as "no run".
+export async function readChainRun(env,chain){
+ try{return (await one(database(env),'SELECT pass_no,n_applied,n_noop,n_kept FROM canonical_producer_run WHERE run_key=?',['epg:'+snapshotLabel(chain.programme_run_id,Number(chain.input_generation))]))||null;}
+ catch(error){throw failed('producer_run_unreadable',error);}
 }
 const authorityPin=(p,g)=>[assertSql("EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=? AND generation=?)"),[p,g]];
 
@@ -128,14 +144,16 @@ export async function handoffChain(env,{fence:f,revision,at,nowMs}={}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const nextEpoch=f.epoch+1;
- if(nextEpoch>CHAIN_EPOCH_CAP)return {state:'stopped',code:'producer_chain_epoch_cap'};
+ // ADR 0238 decision 4: the epoch cap bounds the handoff only under an old or invalid schema; a proven new schema has none.
+ if(!epochAdmitted(f.ledger==='new'?'new':'old',nextEpoch))return {state:'stopped',code:'producer_chain_epoch_cap'};
  const nextId=producerInstanceId(f.programmeRunId,nextEpoch);
  const lease=iso((nowMs??Date.parse(at))+CHAIN_CLAIM_WINDOW_MS);
  const seed=baselineSql(f.ledger,f.programmeRunId,f.inputGeneration,'observe');
+ const acct=accountingSql(f.ledger,f.programmeRunId,f.inputGeneration,at,{add:false});
  try{
   await commit(env,gate,[fence(gate),...fenceStatements(f),
-   ["UPDATE canonical_producer_chain SET owner_epoch=?,owner_instance=?,owner_state='pending',claim_nonce=NULL,lease_expires_at=?,handoff_count=handoff_count+1,"+seed.sql+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND revision=?",
-    [nextEpoch,nextId,lease,...seed.params,at,f.programmeRunId,f.epoch,f.nonce,revision]],changesOne()]);
+   ["UPDATE canonical_producer_chain SET owner_epoch=?,owner_instance=?,owner_state='pending',claim_nonce=NULL,lease_expires_at=?,handoff_count=handoff_count+1,"+acct.sql+seed.sql+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND revision=?",
+    [nextEpoch,nextId,lease,...acct.params,...seed.params,at,f.programmeRunId,f.epoch,f.nonce,revision]],changesOne()]);
  }catch(error){
   const stored=await readChain(env,f.programmeRunId);
   if(stored&&stored.owner_epoch===nextEpoch&&stored.owner_instance===nextId&&(stored.owner_state==='pending'||stored.owner_state==='active'))return {state:'handed_off',chain:stored,epoch:nextEpoch,instanceId:nextId,uncertain:true};
@@ -144,25 +162,35 @@ export async function handoffChain(env,{fence:f,revision,at,nowMs}={}){
  return {state:'handed_off',chain:await readChain(env,f.programmeRunId),epoch:nextEpoch,instanceId:nextId};
 }
 
-async function restart(env,{programmeRunId,generation,revision,epoch,at,nowMs,fromStates,setSql,setParams,countField,ledger}){
+async function restart(env,{programmeRunId,generation,revision,epoch,at,nowMs,fromStates,setSql,setParams,countField,ledger,inputGeneration}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const nextEpoch=epoch+1;
- if(nextEpoch>CHAIN_EPOCH_CAP)return {state:'stopped',code:'producer_chain_epoch_cap'};
+ // ADR 0238 decision 4: the epoch cap is a terminal bound only under an old or invalid schema (today's rules); a PROVEN new schema counts nothing against the epoch.
+ if(!epochAdmitted(ledger==='new'?'new':'old',nextEpoch))return {state:'stopped',code:'producer_chain_epoch_cap'};
  const nextId=producerInstanceId(programmeRunId,nextEpoch);
  const lease=iso((nowMs??Date.parse(at))+CHAIN_CLAIM_WINDOW_MS);
  const states=fromStates.map(()=>'?').join(',');
  const seed=baselineSql(ledger,programmeRunId,generation,'observe');
+ const acct=accountingSql(ledger,programmeRunId,Number.isInteger(inputGeneration)?inputGeneration:generation,at,{add:true});
  await commit(env,gate,[fence(gate),authorityPin(programmeRunId,generation),
-  ['UPDATE canonical_producer_chain SET owner_epoch=?,owner_instance=?,owner_state=\'pending\',claim_nonce=NULL,input_generation=?,lease_expires_at=?,release_pin=CASE WHEN input_generation=? THEN release_pin ELSE NULL END,'+countField+'='+countField+'+1,'+setSql+seed.sql+'revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND revision=? AND owner_state IN ('+states+')',
-   [nextEpoch,nextId,generation,lease,generation,...setParams,...seed.params,at,programmeRunId,epoch,revision,...fromStates]],changesOne()]);
+  ['UPDATE canonical_producer_chain SET owner_epoch=?,owner_instance=?,owner_state=\'pending\',claim_nonce=NULL,input_generation=?,lease_expires_at=?,release_pin=CASE WHEN input_generation=? THEN release_pin ELSE NULL END,'+countField+'='+countField+'+1,'+setSql+acct.sql+seed.sql+'revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND revision=? AND owner_state IN ('+states+')',
+   [nextEpoch,nextId,generation,lease,generation,...setParams,...acct.params,...seed.params,at,programmeRunId,epoch,revision,...fromStates]],changesOne()]);
  return {state:'pending',chain:await readChain(env,programmeRunId),epoch:nextEpoch,instanceId:nextId};
 }
 
-export async function takeoverChain(env,{chain,generation,at,nowMs}={}){
- const expired=Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<(nowMs??Date.parse(at));
+export async function takeoverChain(env,{chain,generation,at,nowMs,run}={}){
+ const now=nowMs??Date.parse(at);
+ const expired=Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<now;
  if(!expired||(chain.owner_state!=='pending'&&chain.owner_state!=='active'))return {state:'live',chain};
- return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['pending','active'],setSql:'',setParams:[],countField:'takeover_count',ledger:ledgerStateOf(chain)});
+ const ledger=ledgerStateOf(chain);
+ // ADR 0238 decision 5 (stage 3, proven new schema): ONE due function (lease floor, ladder floor, retry floor) decides the takeover of an expired owner, for the hourly reconcile and the fast path alike. An unreadable fact is no decision.
+ if(ledger==='new'){
+  const due=producerDue(chain,run===undefined?await readChainRun(env,chain):run,now);
+  if(!due.known)return {state:'wait',chain,reason:due.reason,unknown:true};
+  if(!due.due)return {state:'wait',chain,notBefore:due.notBefore};
+ }
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['pending','active'],setSql:'',setParams:[],countField:'takeover_count',ledger,inputGeneration:Number(chain.input_generation)});
 }
 
 export async function rebaseChain(env,{fence:f,revision,generation,at}={}){
@@ -186,7 +214,7 @@ export async function rebaseChain(env,{fence:f,revision,generation,at}={}){
 
 export async function relaunchChain(env,{chain,generation,at,nowMs}={}){
  if(chain.owner_state!=='released')return {state:'skip',chain};
- return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['released'],setSql:'',setParams:[],countField:'relaunch_count',ledger:ledgerStateOf(chain)});
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['released'],setSql:'',setParams:[],countField:'relaunch_count',ledger:ledgerStateOf(chain),inputGeneration:Number(chain.input_generation)});
 }
 
 export async function reopenChain(env,{chain,generation,at,nowMs,quiet=false}={}){
@@ -196,20 +224,28 @@ export async function reopenChain(env,{chain,generation,at,nowMs,quiet=false}={}
  if(chain.recovery_class==='exhausted'||chain.recovery_class==='terminal'||chain.recovery_class==='fail_closed')return {state:'held',chain};
  if(progress&&chain.progress_relaunches>=CHAIN_PROGRESS_RELAUNCH_CAP)return {state:'held',chain};
  const extra=progress?'progress_relaunches=progress_relaunches+1,stopped_by=NULL,recovery_class=NULL,':'stopped_by=NULL,recovery_class=NULL,';
- return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:[chain.owner_state],setSql:extra,setParams:[],countField:'reopen_count',ledger:ledgerStateOf(chain)});
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:[chain.owner_state],setSql:extra,setParams:[],countField:'reopen_count',ledger:ledgerStateOf(chain),inputGeneration:Number(chain.input_generation)});
 }
 
-export async function recoverChain(env,{chain,generation,at,nowMs}={}){
+export async function recoverChain(env,{chain,generation,at,nowMs,run}={}){
  if(chain.owner_state!=='stopped')return {state:'skip',chain};
  const now=nowMs??Date.parse(at);
+ const ledger=ledgerStateOf(chain);
  if(chain.recovery_class==='authority'){
-  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'stopped_by=NULL,',setParams:[],countField:'reopen_count',ledger:ledgerStateOf(chain)});
+  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'stopped_by=NULL,',setParams:[],countField:'reopen_count',ledger,inputGeneration:Number(chain.input_generation)});
  }
  if(chain.recovery_class!=='transient'&&chain.recovery_class!=='receipt')return {state:'skip',chain};
+ if(ledger==='new'){
+  // ADR 0238 decisions 3.3, 5 and 8 (proven new schema): no terminal-by-count and no streak window for a transient or receipt stop. The due function admits it; `restart` accounts the streak in its own CAS (no unconditional `+1` here).
+  const due=producerDue(chain,run===undefined?await readChainRun(env,chain):run,now);
+  if(!due.known)return {state:'wait',chain,reason:due.reason,unknown:true};
+  if(!due.due)return {state:'wait',chain,notBefore:due.notBefore};
+  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'stopped_by=NULL,',setParams:[],countField:'reopen_count',ledger,inputGeneration:Number(chain.input_generation)});
+ }
  if(chain.recovery_attempts>=CHAIN_RECOVERY_ATTEMPT_CAP)return {state:'held',chain};
  if(chain.streak_started_at&&now-Date.parse(chain.streak_started_at)>=CHAIN_RECOVERY_WINDOW_MS)return {state:'held',chain};
  if(chain.next_attempt_at&&now<Date.parse(chain.next_attempt_at))return {state:'wait',chain};
- return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,',setParams:[],countField:'reopen_count',ledger:ledgerStateOf(chain)});
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,stopped_by=NULL,',setParams:[],countField:'reopen_count',ledger});
 }
 
 // AIR-698. A chain stopped `producer_identity_unresolved` (fail_closed) for the SAME published (P,g) may restart once the caller proved, with a fresh read-only sealed snapshot of exactly that
@@ -225,7 +261,7 @@ export async function recoverIdentityChain(env,{chain,generation,at,nowMs}={}){
  if(!proofGatedRecoverable(chain,generation))return {state:'held',chain};
  // Atomic dual write (decision 7): under the proven new schema ONE UPDATE advances `recovery_attempts` and `identity_restarts`; the schema trigger refuses a sixth restart or an old writer that omits the ledger.
  try{
-  return await restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:'recovery_attempts=recovery_attempts+1,'+(ledger==='new'?'identity_restarts=identity_restarts+1,':'')+'stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count',ledger});
+  return await restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:(ledger==='new'?'identity_restarts=identity_restarts+1,':'recovery_attempts=recovery_attempts+1,')+'stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count',ledger,inputGeneration:Number(chain.input_generation)});
  }catch(error){
   if(/producer_identity_ledger_refused/.test(String(error?.message||error)+String(error?.cause?.message||'')))return {state:'held',chain,code:'producer_identity_ledger_refused'};
   throw error;
@@ -303,7 +339,7 @@ export async function renewChainLease(env,{fence:f,at,nowMs}={}){
  return {state:'renewed'};
 }
 
-export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass,nowMs,caps=RECOVERY_CAPS}={}){
+export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass,nowMs,caps=RECOVERY_CAPS,retryAfterMs=null}={}){
  requireFence(f,['chain']);
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
@@ -315,10 +351,14 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
  const ledger=ledgerStateOf(stored);
  const identityRestarts=ledger==='new'&&stoppedBy===PROOF_GATED_CODE?stored.identity_restarts:null;
  const streak=stored?.streak_started_at||at;
- const next=klass==='transient'||klass==='receipt'?iso(now+recoveryBackoffMs(attempts)):null;
+ // ADR 0238 decision 5: under a proven new schema the persisted `next_attempt_at` is ONLY a genuine retry constraint (a typed error's `Retry-After`); a missing one is NULL, never zero and never invented, and the hour-scale
+ // ladder is retired. The next epoch-creating CAS consumes it. Old and invalid schemas keep today's hour-scale value.
+ const newSchema=ledger==='new';
+ const next=newSchema?(Number.isFinite(retryAfterMs)&&retryAfterMs>0&&(klass==='transient'||klass==='receipt')?iso(now+retryAfterMs):null)
+  :(klass==='transient'||klass==='receipt'?iso(now+recoveryBackoffMs(attempts)):null);
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),
-  ["UPDATE canonical_producer_chain SET owner_state='stopped',stopped_by=?,recovery_class=?,streak_started_at=COALESCE(streak_started_at,?),next_attempt_at=?,revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND input_generation=? AND revision=?",
-   [stoppedBy,klass,at,next,at,f.programmeRunId,f.epoch,f.nonce,f.inputGeneration,revision]],changesOne(),
+  ["UPDATE canonical_producer_chain SET owner_state='stopped',stopped_by=?,recovery_class=?,"+(newSchema?'':'streak_started_at=COALESCE(streak_started_at,?),')+"next_attempt_at=?,revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND input_generation=? AND revision=?",
+   [stoppedBy,klass,...(newSchema?[]:[at]),next,at,f.programmeRunId,f.epoch,f.nonce,f.inputGeneration,revision]],changesOne(),
   ...stoppedOutcomeStatements(f,at,stopRecovery({recoveryClass:klass,stoppedBy,attempts:stored?.recovery_attempts||0,streakStartedAt:stored?.streak_started_at||null,at,epoch:f.epoch,caps,ledger,identityRestarts}),typeof admittedPubMode==='function'?await admittedPubMode(env):null)]);
  return {state:'stopped',chain:await readChain(env,f.programmeRunId)};
 }

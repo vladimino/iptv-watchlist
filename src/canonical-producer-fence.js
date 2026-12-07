@@ -60,9 +60,10 @@ export function ledgerAllowsProofRestart(chain){
 }
 // The proof-gated open predicate for ONE schema state: `old` is today's text, `new` adds the veto, `invalid` is closed (no proof-gated restart is possible, so such a chain cannot write).
 export function proofGatedOpenSql(state){
- const base="owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"' AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP;
- if(state==='new')return "("+base+" AND identity_restarts<"+IDENTITY_RESTART_CAP+")";
- if(state==='old')return "("+base+")";
+ const stopped="owner_state='stopped' AND recovery_class='fail_closed' AND stopped_by='"+PROOF_GATED_CODE+"'";
+ // ADR 0238 decisions 4 and 7 (stage 3): under a PROVEN new schema the ledger is the ONLY bound of the proof-gated restart (neither the epoch cap nor the shared streak counter applies); `old` is today's text.
+ if(state==='new')return "("+stopped+" AND identity_restarts<"+IDENTITY_RESTART_CAP+")";
+ if(state==='old')return "("+stopped+" AND recovery_attempts<"+CHAIN_RECOVERY_ATTEMPT_CAP+" AND owner_epoch<"+CHAIN_EPOCH_CAP+")";
  return "(0)";
 }
 export const PROOF_GATED_OPEN_SQL=proofGatedOpenSql('old');
@@ -77,8 +78,9 @@ export async function readLedgerState(readRow){
 // `chain` is a stored row (snake_case); `generation` is the published input generation when the caller knows it (omit it only for the generation-independent open predicate).
 export function proofGatedRecoverable(chain,generation){
  if(chain?.owner_state!=='stopped'||chain.stopped_by!==PROOF_GATED_CODE||chain.recovery_class!=='fail_closed')return false;
- if(!(Number(chain.recovery_attempts)<CHAIN_RECOVERY_ATTEMPT_CAP)||!(Number(chain.owner_epoch)<CHAIN_EPOCH_CAP))return false;
  if(!ledgerAllowsProofRestart(chain))return false;
+ // Old schema only: today's shared attempt counter and epoch cap. The proven new schema reads the ledger alone (ledgerAllowsProofRestart above).
+ if(ledgerStateOf(chain)==='old'&&(!(Number(chain.recovery_attempts)<CHAIN_RECOVERY_ATTEMPT_CAP)||!(Number(chain.owner_epoch)<CHAIN_EPOCH_CAP)))return false;
  return generation===undefined||Number(chain.input_generation)===Number(generation);
 }
 export const CHAIN_SUBREQUEST_LIMIT=10000;
@@ -250,7 +252,7 @@ export function admitOperation({spentCalls,spentStatements,cost,reserve=CHAIN_EN
 }
 
 export function recoveryClassOf(code){
- const transient=new Set(['film_person_unavailable','producer_transport','producer_timeout','producer_storage','producer_marker_unreadable','producer_run_unreadable','producer_slice_commit_failed','producer_strike_commit_failed','producer_cas_lost','producer_work_replayed']);
+ const transient=new Set(['film_person_unavailable','producer_no_progress','producer_transport','producer_timeout','producer_storage','producer_marker_unreadable','producer_run_unreadable','producer_slice_commit_failed','producer_strike_commit_failed','producer_cas_lost','producer_work_replayed']);
  const authority=new Set(['film_person_held','film_person_not_open','film_person_not_projector','film_person_transition','film_person_baseline_not_verified','film_person_fence']);
  const terminal=new Set(['producer_store_missing','producer_source_generation_mismatch','canonical_producer_invalid','receipt_schema_missing','receipt_baseline_missing','receipt_baseline_exists','receipt_atomic_required','receipt_conflict','receipt_exists','receipt_readback_required','baseline_over_capacity','film_person_run_mismatch','producer_replan_unavailable']);
  if(code==='receipt_state_conflict')return 'receipt';
@@ -258,6 +260,85 @@ export function recoveryClassOf(code){
  if(authority.has(code))return 'authority';
  if(terminal.has(code))return 'terminal';
  return 'fail_closed';
+}
+
+// ---- ADR 0238 decisions 3.2, 4 and 5 (stage 3): pure rules, no I/O. They are evaluated on a chain row read at its `revision` and on one read of its current run, so the CAS that follows revalidates exactly what was decided.
+// The ladder: `delay(rung)` is 0 (next tick), 2, 4 and 8 minutes, then the 15-minute plateau. Initial parameters of the ADR, tuned from telemetry; there is NO terminal-by-count for transient or receipt stops.
+export const LADDER_STEP_MS=Object.freeze([0,2*60000,4*60000,8*60000]);
+export const LADDER_PLATEAU_MS=15*60000;
+export function ladderDelayMs(rung){
+ // `Number(null)` and `Number('')` are 0: an unknown rung is the conservative plateau, never "next tick".
+ const n=typeof rung==='number'?rung:typeof rung==='string'&&/^\d{1,9}$/.test(rung)?Number(rung):NaN;
+ if(!Number.isInteger(n)||n<0)return LADDER_PLATEAU_MS;
+ return n<LADDER_STEP_MS.length?LADDER_STEP_MS[n]:LADDER_PLATEAU_MS;
+}
+const timeOf=value=>{const ms=typeof value==='string'?Date.parse(value):NaN;return Number.isFinite(ms)?ms:null;};
+// A stored non-negative integer (a number or a digit string), else null: `Number(null)` and `Number('')` are 0 and must never turn an unreadable fact into a known zero.
+const whole=value=>{const n=typeof value==='number'?value:typeof value==='string'&&/^\d{1,9}$/.test(value)?Number(value):NaN;return Number.isInteger(n)&&n>=0?n:null;};
+// `run` is {pass_no, n_applied, n_noop, n_kept} of the chain's run row `epg:P:g`, or null/undefined when there is none. U = n_applied + n_noop + n_kept; n_failed, revision, renewals and receipts are never progress.
+export function usefulProgress(run){
+ if(!run||typeof run!=='object')return null;
+ const parts=[run.n_applied,run.n_noop,run.n_kept].map(whole);
+ return parts.every(n=>n!==null)?parts[0]+parts[1]+parts[2]:null;
+}
+// 3.2: CREDIT (a streak reset) needs ALL of: a proven new schema, a baseline of the SAME generation as the chain's input generation, the SAME `pass_no` as the run now, and U strictly above the mark. A NULL baseline, another
+// generation, another pass (a replan) or no run row is NO credit (and re-seeds). Unknown is never credit.
+export function creditOf(chain,run){
+ if(ledgerStateOf(chain)!=='new')return false;
+ const generation=whole(chain?.input_generation),baseline=whole(chain?.progress_generation),pass=whole(chain?.progress_pass),mark=whole(chain?.progress_mark);
+ if(generation===null||baseline===null||baseline!==generation||pass===null||mark===null)return false;
+ const u=usefulProgress(run),runPass=whole(run?.pass_no);
+ if(u===null||runPass===null||runPass!==pass)return false;
+ return u>mark;
+}
+// 5: `notBefore = max(leaseFloor, ladderFloor, retryFloor)`; the path acts iff `now >= notBefore`, with real execution time. `unknown` (an unreadable fact) is NO decision, never a due time.
+//  leaseFloor  `lease_expires_at + margin` for pending and active; none for stopped.
+//  ladderFloor `updated_at + delay(rung)`, rung 0 on credit, otherwise `recovery_attempts + 1`. Computed, not stored.
+//  retryFloor  `next_attempt_at`, the ONE durable not-before fact, only for a genuine retry constraint (a typed error's Retry-After); an old writer's hour-scale value is honoured once and cleared by the next epoch CAS.
+export function producerNotBefore(chain,run,{marginMs=CHAIN_BOUNDARY_MARGIN_MS}={}){
+ if(!chain||typeof chain!=='object')return {known:false,reason:'chain_unreadable'};
+ const state=chain.owner_state;
+ if(state!=='stopped'&&state!=='pending'&&state!=='active')return {known:false,reason:'state_not_gated'};
+ const floors={};
+ if(state!=='stopped'){
+  const lease=timeOf(chain.lease_expires_at);
+  if(lease===null)return {known:false,reason:'lease_unreadable'};
+  floors.lease=lease+marginMs;
+ }
+ const updated=timeOf(chain.updated_at);
+ if(updated===null)return {known:false,reason:'updated_unreadable'};
+ const attempts=whole(chain.recovery_attempts);
+ if(attempts===null)return {known:false,reason:'attempts_unreadable'};
+ const credit=creditOf(chain,run);
+ const rung=credit?0:attempts+1;
+ floors.ladder=updated+ladderDelayMs(rung);
+ if(chain.next_attempt_at!=null){
+  const retry=timeOf(chain.next_attempt_at);
+  if(retry===null)return {known:false,reason:'retry_unreadable'};
+  floors.retry=retry;
+ }
+ return {known:true,notBefore:Math.max(...Object.values(floors)),floors,rung,credit};
+}
+// The one due decision of the hourly reconcile and the fast path.
+export function producerDue(chain,run,nowMs,options){
+ const floor=producerNotBefore(chain,run,options);
+ if(!floor.known)return {known:false,due:false,reason:floor.reason};
+ return {known:true,due:Number.isFinite(nowMs)&&nowMs>=floor.notBefore,notBefore:floor.notBefore,rung:floor.rung,credit:floor.credit,floors:floor.floors};
+}
+// ADR 0238 3.4 (stage 3, proven new schema): a HANDOFF is admitted only inside the epoch's reference plan: no plan discontinuity (a replan inside the same generation) and consumption within that plan (the counters including n_failed grew, or the
+// instance itself acknowledged a receipt settlement). Without admission the instance stops: a discontinuity is always `producer_no_progress` (transient); otherwise `idleCode` (`producer_budget_infeasible` only when the budget provably cannot fit,
+// i.e. nothing ambiguous happened; an ambiguous operation (a lost reply, an unreadable readback) is `producer_no_progress` so a lost reply never produces a false "infeasible").
+export function handoffAdmission({discontinuity=false,consumed=0,receiptAcks=0,ambiguous=false,idleCode='producer_budget_infeasible'}={}){
+ if(discontinuity===true)return {admit:false,code:'producer_no_progress'};
+ if(Number(consumed)>0||Number(receiptAcks)>0)return {admit:true};
+ if(idleCode==='producer_budget_infeasible'&&ambiguous===true)return {admit:false,code:'producer_no_progress'};
+ return {admit:false,code:idleCode};
+}
+// Decision 4: the epoch cap is a terminal bound only under an OLD or INVALID schema (today's hourly rules: an invalid schema fails the PROOF-GATED restart and the fast path closed, ordinary hourly recovery stays as today). Under a PROVEN
+// new schema `owner_epoch` is a fencing identity and no recoverable path is bounded by it.
+export function epochAdmitted(ledger,nextEpoch){
+ if(!Number.isInteger(nextEpoch)||nextEpoch<1)return false;
+ return ledger==='new'?true:nextEpoch<=CHAIN_EPOCH_CAP;
 }
 
 export function recoveryBackoffMs(attempts){

@@ -82,9 +82,11 @@ No event is emitted for an attempt, a dormant or `not_owner` result, a held chai
 
 **Privacy.** Events carry no programme run id, Film, id list, SQL or payload. `corr` is `p<first 96 bits of SHA-256 of the run id>e<epoch>`: a pseudonymous join key, **not** anonymous (programme run ids are guessable, so a reader who can guess candidates can test them) and not a keyed MAC. `stoppedBy` is an allowlist (the classified run codes plus the chain stop codes), not a pattern; an unknown value is null. An epoch that is not a positive integer yields no event.
 
-### Stage 3 boundary
+### Stage 3: streak notices and the fast path (AIR-772)
 
-Streak **notices** (onset, recovery) and per-streak accounting are Stage 3 (ADR 0238 acceptance matrix). Stage 2 emits only raw observational facts: `streakOpenAtClaim`, `streakStartedAt` and a wide pseudonymous `streakKey` of (run, streak start). No event asserts an onset or a recovery, and no threshold or recoverability is invented. Delivery of any notice is not part of this slice.
+Notices derive from the chain state at a **confirmed durable epoch-creating transition** (the row read before and the row the CAS returned, exactly one revision apart), on a proven new schema only. `canonical_producer_streak_notice` is emitted **once** when a streak's `recovery_attempts` crosses the observability threshold (`STREAK_NOTICE_THRESHOLD`, 4; a parameter of the notice, not a gate) with `notice: degraded`, and **once** with `notice: recovered` when credit resets a streak that had reached it; both carry the same pseudonymous `streakKey` of (run, `streak_started_at`). A retry above the threshold emits nothing, and a reset of a streak below it emits nothing. Historical immutable outcome rows are unchanged, and the Monitor repair state no longer reports an epoch-based `exhausted` on a proven new schema (the epoch is a fencing identity there).
+
+Operating the fast path: it needs no operator action, writes nothing while idle, and is observable through the `canonical_producer_recovery_transition` events (`transition` `recover` or `takeover`, `notBefore`, `dueDelayMs`) and the notices above. A chain the fast path leaves alone (authority, fail-closed, identity-gated, not yet due, live owner) stays with the hourly reconcile and the owner-gated procedures of the other runbooks; **this change grants no production operation** (no manual run, flag, Task, reset, migration or backfill), and the ADR 0238 activation gate stays as recorded in AIR-772.
 
 ### Natural-event read plan (§2.6 lease measurement and decision 9)
 

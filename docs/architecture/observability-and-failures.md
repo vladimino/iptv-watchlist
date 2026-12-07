@@ -126,6 +126,20 @@ AIR-708 (ADR 0228 stage 0) keeps that read at three statements plus one conditio
 
 The Producer was invisible for a week because no monitor stream judged it: 113 of 113 Workflow instances `errored` with zero steps while the EPG stayed healthy. `canonical_producer` now sits beside the other streams in the same hourly `Monitor.run`. It reads at most four bounded D1 rows (published `P:g`, its chain by primary key, its run by indexed generation), treats only a change of the run's own counters or cursor as progress (never a publication, takeover, lease renewal or heartbeat), alerts after 2 hours without it and at once on a stop, and reports a deliberate delivery hold as `held_by_delivery`, never healthy. Details and the state table: [monitor reference](../reference/api/monitor.md#canonical-producer-stream) and [runbook](../runbooks/monitoring.md#canonical-producer-canonical_producer_-alerts-air-572-adr-0141).
 
+### Stage 3: streak notices (AIR-772)
+
+Notices derive from the chain state at a **confirmed durable epoch-creating transition** (the row read before and the row the CAS returned, exactly one revision apart), on a proven new schema only. `canonical_producer_streak_notice` is emitted **once** when a streak's `recovery_attempts` crosses the observability threshold (`STREAK_NOTICE_THRESHOLD`, 4; a parameter of the notice, not a gate) with `notice: degraded`, and **once** with `notice: recovered` when credit resets a streak that had reached it; both carry the same pseudonymous `streakKey` of (run, `streak_started_at`). A retry above the threshold emits nothing, and a reset of a streak below it emits nothing. Historical immutable outcome rows are unchanged, and the Monitor repair state no longer reports an epoch-based `exhausted` on a proven new schema (the epoch is a fencing identity there).
+
+```mermaid
+flowchart LR
+    cas["Epoch-creating CAS<br/>(restart, takeover, recover, handoff)"] --> pair{"Rows before and after<br/>one revision apart,<br/>new schema?"}
+    pair -->|"no"| none["no notice"]
+    pair -->|"yes"| cross{"recovery_attempts"}
+    cross -->|"crosses threshold 4 upward"| deg["one degraded notice<br/>keyed by streak"]
+    cross -->|"was at least 4, reset to 0 by credit"| okn["one recovered notice<br/>same streak key"]
+    cross -->|"otherwise"| none
+```
+
 ## Canonical Producer outcomes in the user Events Log (AIR-594)
 
 Beside the Monitor stream, the user-facing «События» journal carries one `canonical_producer` event per Producer outcome: a completed pass `P:g`, a recorded stop `(P, epoch)`, an in-flight pass superseded by a newer publication, or a held automatic retry ([ADR 0208](../adr/0208-producer-outcome-events-delivery-store.md), Accepted, option B). The outcome is a D1 row of `canonical_producer_outcome`, inserted last and asserted in the same batch as the transition, so a transition is never committed without its outcome. The hourly reconcile delivers pending rows create-only to the R2 journal after all its decisions; a refused put leaves the row pending and never blocks the Producer. When that outcome row's `pub_mode` is `2`, the same drain puts `events/pub/<id>.json` and commits the publication index ([ADR 0230](../adr/0230-events-publication-index-in-d1.md)); with the flag off and the column unset, the key stays `events/items/`. Rows are kept indefinitely. Until migration `0038` is applied (a separate owner GO) the schema probe proves the table absent and nothing is reported. See the [events reference](../reference/domain/events.md#canonical-producer-outcome-report-canonical_producer).

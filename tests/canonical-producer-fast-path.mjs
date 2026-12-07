@@ -1,0 +1,168 @@
+// ADR 0238 decisions 6 and 8 (AIR-772 stage 3): the fast Producer path on the existing two-minute tick. Eligibility rules 1-11 (pure table and the real path on a real schema), the idle tick
+// (statement ceiling 40, zero writes), recover/takeover through the existing CAS, ensure-successor with revalidation, old/invalid schema = noop, and the worker wiring on the existing cron.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Fence from '../src/canonical-producer-fence.js';
+import * as Chain from '../src/canonical-producer-chain.js';
+import {reconcileProducerRecovery,fastProducerRule,PRODUCER_FAST_TICK_MS} from '../src/canonical-producer-workflow.js';
+
+const AT='2026-12-06T10:00:00.000Z';
+const P='run-p',G=10;
+const iso=ms=>new Date(ms).toISOString();
+const quiet=async fn=>{const log=console.log;console.log=()=>{};try{return await fn();}finally{console.log=log;}};
+
+// ---- the pure rule table (ADR 0238 6.3) ----
+{
+ const base={owner_epoch:2,lease_expires_at:iso(Date.parse(AT)+300000),updated_at:AT};
+ const now=Date.parse(AT);
+ const rule=(row,at=now,notBefore=now-1)=>{const v=fastProducerRule(row,at,{notBefore});return v.rule+':'+v.action;};
+ assert.equal(rule(null),'1:noop');
+ for(const s of ['released','complete','superseded'])assert.equal(rule({...base,owner_state:s}),'1:noop',s);
+ for(const cls of ['fail_closed','terminal','exhausted','authority'])assert.equal(rule({...base,owner_state:'stopped',recovery_class:cls}),'2:noop','class '+cls);
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient',stopped_by:'producer_identity_unresolved'}),'2:noop','identity stop');
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient'}),'3:recover');
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'receipt'}),'3:recover');
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient'},now,now+1),'4:noop');
+ const expired={...base,lease_expires_at:iso(now-60000)};
+ assert.equal(rule({...expired,owner_state:'pending'}),'5:takeover');
+ assert.equal(rule({...expired,owner_state:'pending'},now,now+1),'6:noop');
+ assert.equal(rule({...base,owner_state:'pending',updated_at:iso(now-PRODUCER_FAST_TICK_MS)}),'7:ensure');
+ assert.equal(rule({...base,owner_state:'pending',updated_at:iso(now-PRODUCER_FAST_TICK_MS+1000)}),'8:noop');
+ assert.equal(rule({...expired,owner_state:'active'}),'9:takeover');
+ assert.equal(rule({...expired,owner_state:'active'},now,now+1),'10:noop');
+ assert.equal(rule({...base,owner_state:'active'}),'11:noop','a live owner is never taken over');
+ assert.equal(fastProducerRule({...expired,owner_state:'active'},now,{notBefore:null}).reason,'due_unknown','an unreadable due fact is no decision');
+}
+
+// ---- the real path ----
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-fast-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}});
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
+const LEDGER='0067_producer_progress_identity_ledger.sql';
+function template(label,files){const file=path.join(root,label+'.sqlite');sqlite(file,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));sqlite(file,OPEN);return file;}
+const NEW=template('new',names);
+const OLD=template('old',names.filter(name=>name<LEDGER));
+let copies=0;
+function world(base){
+ const file=path.join(root,'w-'+(copies++)+'.sqlite');fs.copyFileSync(base,file);
+ sqlite(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+P+"',generation="+G+" WHERE id=1");
+ return {file,env:{DB:d1Standin(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}}};
+}
+const created=[];
+const chainRow=file=>rows(file,"SELECT * FROM canonical_producer_chain WHERE programme_run_id='"+P+"'")[0];
+const at=(i=0)=>new Date(Date.parse(AT)+i*60000).toISOString();
+const NONCE='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+async function launchAndClaim(w){
+ const launched=await Chain.launchChain(w.env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+ const claimed=await Chain.claimChain(w.env,{programmeRunId:P,epoch:1,instanceId:launched.instanceId,nonce:NONCE,generation:G,revision:launched.chain.revision,at:AT,nowMs:Date.parse(AT),ledger:Fence.ledgerStateOf(launched.chain)});
+ assert.equal(claimed.state,'owned');
+ return claimed.chain;
+}
+const fenceOf=chain=>({kind:'chain',programmeRunId:P,epoch:chain.owner_epoch,nonce:chain.claim_nonce??NONCE,inputGeneration:Number(chain.input_generation),revision:chain.revision,ledger:Fence.ledgerStateOf(chain)});
+
+const fastEnv=(w,seen=[])=>({...w.env,DB:d1Standin(w.file,{onQuery:async t=>{seen.push(t);}})});
+const dumpChain=file=>JSON.stringify(rows(file,"SELECT * FROM canonical_producer_chain"));
+const tick=(i)=>Date.parse(AT)+i*60000;
+
+// idle: no chain, other generation, ledger old -> zero writes, statements under the ceiling
+{
+ const w=world(NEW);const seen=[];
+ const out=await quiet(()=>reconcileProducerRecovery(fastEnv(w,seen),{now:tick(5),hold:false}));
+ assert.deepEqual([out.ran,out.action,out.reason],[true,'noop','no_chain']);
+ assert.ok(seen.length<=40,'idle statements '+seen.length);
+ assert.ok(!seen.some(t=>/^\s*(INSERT|UPDATE|DELETE)/i.test(t)),'no write on an idle tick');
+ assert.equal((await reconcileProducerRecovery(w.env,{now:tick(5)})).reason,'no_chain','the production default (hold false) runs');
+ assert.equal((await reconcileProducerRecovery(w.env,{now:tick(5),hold:true})).reason,'held_by_delivery','an explicit hold performs no I/O');
+}
+{
+ // a live owner: noop with zero writes
+ const w=world(NEW);const claimed=await launchAndClaim(w);void claimed;
+ const before=dumpChain(w.file);const seen=[];
+ const out=await quiet(()=>reconcileProducerRecovery(fastEnv(w,seen),{now:tick(1),hold:false}));
+ assert.deepEqual([out.action,out.rule],['noop',11]);
+ assert.equal(dumpChain(w.file),before);
+ assert.ok(seen.length<=40);
+}
+{
+ // old schema: the fast path does nothing (the hourly reconcile keeps today's rules)
+ const w=world(OLD);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ const before=dumpChain(w.file);
+ const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(60),hold:false}));
+ assert.deepEqual([out.action,out.reason],['noop','ledger_not_new']);
+ assert.equal(dumpChain(w.file),before);
+}
+{
+ // recover: not before the ladder floor, then once at/after it; an authority class is never fast-retried
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ created.length=0;
+ const early=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)-1000,hold:false}));
+ assert.equal(early.action,'noop');assert.equal(created.length,0);
+ const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(3),hold:false}));
+ assert.deepEqual([out.action,out.result,out.epoch],['recover','pending',2],JSON.stringify(out));
+ assert.deepEqual(created,[Fence.producerInstanceId(P,2)]);
+ const again=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(3)+1,hold:false}));
+ assert.equal(again.action,'noop','the next tick sees a fresh pending successor (rule 8)');
+ assert.equal(created.length,1,'no duplicate create');
+}
+{
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_authority_changed',recoveryClass:'authority'});
+ const before=dumpChain(w.file);
+ const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(600),hold:false}));
+ assert.deepEqual([out.action,out.rule],['noop',2]);
+ assert.equal(dumpChain(w.file),before,'authority classes are never fast-retried');
+}
+{
+ // takeover of an expired active owner, due function respected; a pending successor older than one tick is ensured (rule 7) with a revalidated create
+ const w=world(NEW);await launchAndClaim(w);
+ const lease=Date.parse(chainRow(w.file).lease_expires_at);
+ created.length=0;
+ const live=await quiet(()=>reconcileProducerRecovery(w.env,{now:lease-1000,hold:false}));
+ assert.equal(live.rule,11);
+ const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:lease+Fence.CHAIN_BOUNDARY_MARGIN_MS+60000,hold:false}));
+ assert.deepEqual([out.action,out.result],['takeover','pending'],JSON.stringify(out));
+ assert.equal(created.length,1);
+ // the create was lost: the next tick (age >= one tick, lease not elapsed) ensures the same deterministic id
+ created.length=0;
+ const row=chainRow(w.file);
+ const later=Date.parse(row.updated_at)+PRODUCER_FAST_TICK_MS;
+ const ensure=await quiet(()=>reconcileProducerRecovery(w.env,{now:later,hold:false}));
+ assert.deepEqual([ensure.action,ensure.rule],['ensure',7],JSON.stringify(ensure));
+ assert.deepEqual(created,[row.owner_instance]);
+ // the chain moved while the create is pending: revalidation refuses
+ sqlite(w.file,"UPDATE canonical_producer_chain SET owner_state='active',claim_nonce='aaaaaaaa-bbbb',revision=revision+1");
+ created.length=0;
+ const claimedNow=await quiet(()=>reconcileProducerRecovery(w.env,{now:later+1,hold:false}));
+ assert.equal(claimedNow.action,'noop');assert.equal(created.length,0);
+}
+{
+ // the largest Producer action of the tick (takeover or recover: due read, CAS, create) and the combined firing: the Discovery path failing never reaches the Producer path and the other way round
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ const seen=[];
+ const out=await quiet(()=>reconcileProducerRecovery(fastEnv(w,seen),{now:tick(180),hold:false}));
+ assert.equal(out.result,'pending',JSON.stringify(out));
+ assert.ok(seen.length<=60,'the largest Producer action stays bounded: '+seen.length+' statements');
+ const boom=()=>{throw new Error('discovery path down');};
+ const ok=await quiet(async()=>{const w2=world(NEW);await launchAndClaim(w2);
+  const settled=await Promise.allSettled([Promise.resolve().then(boom).catch(()=>{}),Promise.resolve().then(()=>reconcileProducerRecovery(w2.env,{now:tick(1),hold:false})).catch(()=>{})]);
+  return settled;});
+ assert.deepEqual(ok.map(r=>r.status),['fulfilled','fulfilled'],'independent promises, each with its own catch');
+ console.log=console.log;
+}
+// wiring: the fast cron firing starts the Producer path as an independent promise with its own catch
+{
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ assert.match(worker,/reconcileDiscoveryRecovery\(env,\{now:at\}\)[\s\S]*?\.catch\(\(\)=>\{\}\)\);\n\/\/ AIR-772[^\n]*\nexecution\.waitUntil\(Promise\.resolve\(\)\.then\(\(\)=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow\.reconcileProducerRecovery==='function'\?CanonicalProducerWorkflow\.reconcileProducerRecovery\(env,\{now:Number\.isFinite\(at\)\?at:Date\.now\(\)\}\):undefined\)\.catch\(\(\)=>\{\}\)\);return;/,'Discovery path unchanged, Producer path an independent promise with its own catch');
+ assert.ok(!/cron[^\n]*reconcileProducerRecovery/i.test(fs.readFileSync('wrangler.jsonc','utf8')),'no new cron entry');
+}
+console.log('canonical-producer-fast-path: rules 1-11, idle zero-write under the statement ceiling, recover/takeover through the existing CAS, revalidated ensure-successor, old schema noop, independent promise on the existing tick');

@@ -219,8 +219,12 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   const [e]=events;
   assert.equal(e.event,'canonical_producer_recovery_transition');
   assert.deepEqual([e.transition,e.class,e.stoppedBy,e.onsetSource,e.onsetAt,e.ledger],['recover','transient','producer_timeout','stop',stopped.updated_at,label]);
-  assert.equal(e.notBefore,stopped.next_attempt_at);
-  assert.equal(e.dueDelayMs,tick-Date.parse(stopped.next_attempt_at));
+  // old: the stored gate; new (ADR 0238 decision 5): the due function's notBefore (the stored gate is NULL unless a genuine Retry-After)
+  const gate=label==='old'?stopped.next_attempt_at:e.notBefore;
+  if(label==='new')assert.equal(stopped.next_attempt_at,null,'no stored hour-scale gate under the new schema');
+  assert.ok(Number.isFinite(Date.parse(gate)),label+': a gate is reported');
+  assert.equal(e.notBefore,gate);
+  assert.equal(e.dueDelayMs,tick-Date.parse(gate));
   assert.equal(e.transitionAt,iso(tick));
   assert.equal(e.recoveryAttempts,1);
   assert.equal(label==='new'?e.identityRestarts:null,label==='new'?0:null,label+': the ledger count only under the proven new schema');
@@ -263,7 +267,8 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
   sqlite(w.file,"UPDATE canonical_producer_chain SET recovery_attempts="+Fence.CHAIN_RECOVERY_ATTEMPT_CAP+",revision=revision+1");
   const events=await capture(()=>reconcileProducerChain(w.env,{now:Date.parse(AT)+3*3600000,hold:false}));
-  assert.deepEqual(events,[],label+': a held chain emits no restart event');
+  if(label==='old')assert.deepEqual(events,[],label+': a held chain emits no restart event');
+  else assert.equal(events.length,1,label+': under the new schema the attempt count never holds a transient chain (ADR 0238 decision 5): '+JSON.stringify(events));
  }
  // a refused batch is not a confirmed transition: a stale read loses the revision CAS, nothing committed, nothing emitted
  {
@@ -306,7 +311,7 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   await capture(()=>reconcileProducerChain(env,{now:Date.parse(AT)+3*3600000,hold:false}));
   counts.push(seen.length);
  }
- assert.equal(counts[0],counts[1],'the telemetry adds no statement and the schema state adds none to the recovery tick');
+ assert.equal(counts[1],counts[0]+1,'the telemetry adds no statement; the new schema adds exactly the ONE addressed run read the due function needs (ADR 0238 decision 5)');
 }
 
 // ---- the REAL Workflow (real slices, hand-offs, replays) ---------------------------------------------------------------------------------

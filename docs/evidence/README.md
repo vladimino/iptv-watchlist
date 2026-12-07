@@ -403,5 +403,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | [AIR-726: dormant 0063 operator and offline proof (ADR 0244 node D2)](catalog-enrichment/air-726-receipt-measurement-operator-2026-12-06.md) | 6 Dec 2026, offline: pins re-verified, operator refusals and readback proven on the real chain; live preflight not performed, nothing applied |
 | AIR-772 stage 2 compatibility: offline proof of the probe-aware chain and migration 0067 | [orchestration/air-772-stage-2-ledger-offline-2026-12-06.md](orchestration/air-772-stage-2-ledger-offline-2026-12-06.md) |
 | AIR-772 stage 2 decision 9 telemetry: offline proof (no production measurement) | [orchestration/air-772-stage-2-telemetry-offline-2026-12-06.md](orchestration/air-772-stage-2-telemetry-offline-2026-12-06.md) |
+| AIR-772 stage 3 Producer fast recovery: offline proof (no production operation) | [orchestration/air-772-stage-3-recovery-offline-2026-12-07.md](orchestration/air-772-stage-3-recovery-offline-2026-12-07.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.

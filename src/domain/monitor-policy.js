@@ -425,7 +425,7 @@ export function canonicalProducerFacts({held = false, read = null, previous = nu
   const coverage = knownCount(read.liveCoverage);
   const repairRaw = read.repair && typeof read.repair === 'object' ? read.repair : null;
   // 64 is CHAIN_EPOCH_CAP in canonical-producer-fence.js. This module is scoped with no imports, so the number is repeated and the events test pins them together.
-  const repairDerived = repairRaw ? deriveRepairState({open: repairRaw.open, epoch: chain?.owner_epoch, oldestAt: repairRaw.oldest, lastSettleAt: repairRaw.settled, now, epochCap: 64}) : null;
+  const repairDerived = repairRaw ? deriveRepairState({open: repairRaw.open, epoch: chain?.owner_epoch, oldestAt: repairRaw.oldest, lastSettleAt: repairRaw.settled, now, epochCap: chain?.ledger_schema === 'new' ? null : 64}) : null;
   const phaseA = repairRaw ? knownCount(repairRaw.phaseA) : null;
   const openCount = repairRaw ? knownCount(repairRaw.open) : null;
   const repair = repairDerived ? {...repairDerived, phaseA, phaseB: phaseA === null || openCount === null ? null : Math.max(0, openCount - phaseA)} : {open: null, state: null, phaseA: null, phaseB: null};
