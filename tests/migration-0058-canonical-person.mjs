@@ -424,9 +424,10 @@ assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('do
 // membership writers (S2) stay out of it. What is checked is the IMPORT graph, not the words of a comment.
 const bundle=fs.readFileSync('build.mjs','utf8');
 const importsOf=name=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s+[^;]*?from\s+'(\.\/[^']+)'/gm)].map(match=>match[1].replace('./',''));
-const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-reader.js');
+const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-reader.js');
 assert.equal(bundle.includes('src/canonical-person-store.js'),false,'the store is not bundled into the Worker');
 assert.equal(bundle.includes('src/canonical-person-membership.js'),false,'the membership writers (AIR-753) are not bundled either');
+assert.equal(bundle.includes('canonical-person-owner-registration'),false,'the dormant owner-decision registration is not bundled either');
 assert.equal(bundle.includes('canonical-person-reader'),false,'the dormant reader is not bundled either');
 assert.equal(bundle.includes('src/canonical-person-key.js')&&bundle.includes('src/canonical-person-shadow.js'),true,'the leaf and the writer hook are bundled (AIR-755)');
 for(const name of workerModules)for(const target of importsOf(name)){
