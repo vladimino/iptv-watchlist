@@ -73,7 +73,7 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
  if(!hasWork)return record(outcome);
  const unitKey=`enrich:pn:${work.personId}:name:${work.source}`;
  const requestId=await causeDigest({unitKey,sourceVersion,refreshEpoch:work.refreshEpoch,planEpoch:work.planEpoch});
- const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,guards:{...guards,personRevision:person.revision},effect,outcomeStatement:Store.outcomeStatement({work,outcome,generation,leaseId,now})});
+ const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,at:now,source:work.source,guards:{...guards,personRevision:person.revision},effect,outcomeStatement:Store.outcomeStatement({work,outcome,generation,leaseId,now})});
  const status=checked(result);
  return {ran:true,outcome,recorded:status==='applied',status,...(status==='guarded_out'?{reason:'guarded_out'}:{})};
 }
@@ -102,7 +102,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const person=entry.person;
   const unitKey=`enrich:pn:${person.personId}:name:ai:${PROMPT_VERSION}`;
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:person.planEpoch,aiRevision:person.aiRevision,status:outcome.status,reason:outcome.reason});
-  const result=await deps.commit(env,{personId:person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:person.planEpoch,parentEpoch:person.parentEpoch,personRevision:person.revision,aiRevision:person.aiRevision},effect:null,
+  const result=await deps.commit(env,{personId:person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:person.planEpoch,parentEpoch:person.parentEpoch,personRevision:person.revision,aiRevision:person.aiRevision},effect:null,
    outcomeStatement:Store.aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision})});
   return {id:person.personId,outcome:outcome.reason,status:checked(result)};
  };
@@ -116,7 +116,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const outcome={status:'complete',reason:names.display?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION};
   const unitKey=`enrich:pn:${entry.person.personId}:name:ai:${PROMPT_VERSION}`;
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch,aiRevision:entry.person.aiRevision,status:'complete'});
-  const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
+  const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
    effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
    outcomeStatement:Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision})});
   results.push({id:accepted.id,status:checked(result)});
