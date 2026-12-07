@@ -51,6 +51,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd claim backfill: read-only preflight, L3 plan and readback (owner approval required, ADR 0184 Accepted)](letterboxd-claim-backfill.md)
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)
 - [Letterboxd reverse resolve-or-import: side-effect gate, stop and rollback (dormant; owner authorization required before any call)](letterboxd-reverse-resolve.md)
+- [Watchlist unified LID-first admission: source-specific cutover gate, old-writer fence and rollback (dormant; owner authorization required for this source)](watchlist-unified-admission.md)
 - [Letterboxd Sync: slots, observation, activation order and rollback (live since 22 and 23 November 2026; owner approval required for every production step)](letterboxd-sync.md)
 - [Letterboxd Sync activation runbook: holdpoints B to F, preflight, the activation deployment and rollback (performed on 22 and 23 November 2026; the record of the plan and its receipts, not a plan to repeat)](letterboxd-activation.md)
 - [Catalog Enrichment Producer: operations and their gates, preflight, reading the state, pause, owner retry and rollback (dormant until an owner activates it)](catalog-enrichment-producer.md)

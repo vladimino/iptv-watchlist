@@ -1430,6 +1430,9 @@ export const FILES={
  "film-admission-unified.mjs": {
   "suite": "core"
  },
+ "watchlist-admission-unified.mjs": {
+  "suite": "core"
+ },
  "film-availability.mjs": {
   "suite": "core"
  },
