@@ -297,7 +297,7 @@ nonFunctional('footer-memory-production-size',()=>{
 // 9,944 candidates) each read took one statement per observation for the shows (3,079 statements, 37-49 s of wall on the live page), and the page asked both routes
 // at once: two independent loads need 82 MB of old space on the fixtures against 58 MB one after the other, and the live isolate ran out of memory
 // (docs/evidence/owner-limbo-memory-air-528-2026-11-18.md). The shows are now read in chunks (117 statements) and the page serialises the two reads, so the isolate
-// never holds two loads for the page's sake. 66 MB leaves the sequential pair about 8 MB of room and fails the concurrent pair.
+// never holds two loads for the page's sake. 70 MB (66 MB until AIR-756 bundled the Person owner path, about 2-3 MB of extra baseline heap in the isolate; measured: main passes at 64, this tree needs 70) leaves the sequential pair room and still fails the concurrent pair (82 MB).
 nonFunctional('owner-limbo-memory-production-size',()=>{
  if(!nodeSqliteOrSkip('owner-limbo-memory-production-size'))return;
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
@@ -306,7 +306,7 @@ nonFunctional('owner-limbo-memory-production-size',()=>{
  const build=spawnSync(process.execPath,['--no-warnings',script,'--build','--fixtures',fixtures],{encoding:'utf8',maxBuffer:1<<24});
  assert.equal(build.status,0,build.stderr);
  const paths='/api/admin/limbo?limit=25&attention=now,/api/admin/identity-work?limit=25';
- const run=spawnSync(process.execPath,['--no-warnings','--max-semi-space-size=1','--max-old-space-size=66',script,'--fixtures',fixtures,'--paths',paths,'--sequential','--freeze'],{encoding:'utf8',maxBuffer:1<<24,timeout:240000});
+ const run=spawnSync(process.execPath,['--no-warnings','--max-semi-space-size=1','--max-old-space-size=70',script,'--fixtures',fixtures,'--paths',paths,'--sequential','--freeze'],{encoding:'utf8',maxBuffer:1<<24,timeout:240000});
  assert.equal(run.status,0,run.stderr);
  const result=JSON.parse(run.stdout.trim().split('\n').at(-1));
  assert.deepEqual(result.statuses,[200,200]);
