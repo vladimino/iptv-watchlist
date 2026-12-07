@@ -75,12 +75,12 @@ const provenanceOf = text => { if (text == null) return null; try { const value 
 async function nameFacts(db, person) {
   const [dimension, sources] = await Promise.all([
     many(db, "SELECT d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.provenance_json,d.updated_at AS observed_at FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id=? ORDER BY r.record_id", [person]),
-    many(db, 'SELECT s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source', [person]),
+    many(db, "SELECT s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') j WHERE j.value NOT IN (SELECT m.record_id FROM person_record m WHERE m.person_id=?)) THEN 1 ELSE 0 END AS scope_spans FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source", [person, person]),
   ]);
   const language = (row, provenance) => declaredLanguage({value: row.value, provenance});
   return [
     ...dimension.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: language(row, provenance), provenance, sourceVersion: null, observedAt: row.observed_at}; }),
-    ...sources.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: language(row, provenance), provenance, sourceVersion: row.source_version, observedAt: row.observed_at}; }),
+    ...sources.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: language(row, provenance), provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1}; }),
   ];
 }
 
