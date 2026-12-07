@@ -301,7 +301,6 @@ const code=expected=>error=>error.code===expected;
  assert.deepEqual(importers.filter(file=>!file.endsWith('localization-sources.js')&&!file.endsWith('canonical-read-model.js')&&!file.endsWith('canonical-producers.js')&&!file.endsWith('canonical-film-writers.js')&&!file.endsWith('canonical-metadata-sync-producer.js')&&!file.endsWith('film-dimension-parity.js')&&!file.endsWith('film-localization-projection.js')&&!file.endsWith('film-aggregate.js')&&!file.endsWith('canonical-person-reader.js')),[],'no Worker source file imports localization-sources');
  for(const file of ['scripts/build.mjs','scripts/build-worker.mjs','package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('localization-sources'),file+' does not bundle or name it');
  assert.ok(fs.readFileSync('migrations/README.md','utf8').includes(NEW),'migrations/README.md lists 0014');
- assert.ok(!/localization_source/.test(fs.readFileSync('src/canonical-repository.js','utf8')),'the projector path does not write the source tables');
 }
 
 console.log('localization-sources: migration 0014 refuses below v13 and creates two empty tables; owner > reviewed dictionary > automatic holds against late sources, clocks and inconsistent provenance; the writer refuses unless the marker is open, is fenced, revision-checked, replay-safe and monotonic; a merge adopts or drops sources without orphans; reads fail closed when held and need no R2; the module is inactive');

@@ -71,7 +71,7 @@ The GO is recorded **before the numbered `0068` merges** and names the reviewed 
 | --- | --- |
 | `0068` file SHA-256 / Git blob | `1c0a4254ebefa70221b5547e6d75f4192743684a8b2d4ec25c0a7491fedad80f` / `d71dc0af5f06945419a0b076027dd210993ac14d` |
 | `--manifest-sha256` (file pin and v67 reference) | `50c2ac146642c73fa41e614b630b379fce99c3577d47dfe07c955417b6f68813` |
-| `--operator-sha256` (operator file) | `f2fd01627db9045a258d419eb5869038c4ded1edf16adc36fd18bed7809a7df2` |
+| `--operator-sha256` (operator file) | `dda37a259ad31007eea59d30b2c048b748ed9ce251bdd6a48390040eadeea7ee` |
 | v67 reference file SHA-256 | `f8de5fcf7739492c041d9de58d0b6ec6345ad97a9509f6900df039bdd9b1e183` |
 
 Any later edit of the operator, the reference or the migration changes these values and needs a new review and a new GO. After the merge, `--status` is run again and its printed digests, `filesPinned` and bytes must equal the values above before the apply; a difference is a stop. The GO also names the `--quiet-until` instant and the owner's attestation behind it, which must cover the whole apply **and its readback** (the 60 s preflight, the batch and the readback), and the Worker version serving at the time. It states that no enable, fence, flag, Task or Access change is included; the operator makes no Task change. ENABLE and the S2 writer integration remain separate cards.

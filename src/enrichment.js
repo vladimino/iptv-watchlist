@@ -1050,7 +1050,7 @@ async function runnerProgress(env,run,queue,final=false){
 // error in every other state (`prediction_aux_closed` for `closed`, `prediction_aux_unavailable` for marker r2, a missing or invalid marker, schema or table errors, a binding error, a domain marker that is not d1).
 // The Events journal (`events/items/*`) and the deferred-start receipts stay R2 objects owned by their existing writers.
 const WRITER_OWNER=Symbol.for('iptv.prediction.writerOwner');
-// Worker modules never name the database binding; the auxiliary-state module owns it (tests/d1-backfill.mjs).
+// Worker modules never name the database binding; the auxiliary-state module owns it (tests/d1-adapter.mjs).
 const auxDb=env=>PredictionAux.databaseOf(env);
 // The fence class of an outbox write is explicit: the writer lease the caller holds (owner threaded from `predictionWriter`), else the target row's own state.
 const auxFence=env=>({writer:env?.[WRITER_OWNER]||null,fence:env?.[WRITER_OWNER]?'writer':'target'});

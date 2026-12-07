@@ -1,6 +1,6 @@
 // AIR-374 P2b: the fenced Person-state and localization-conflict writers (src/canonical-person-state.js), dormant. Fenced path refuses before `open`; request-id replay,
-// unknown outcome by readback, revision conflict, statement cap, fence loss; an owner or reviewed localization survives an automatic write and a refresh; the rows
-// equal the projector's (src/canonical-repository.js savePerson/saveFilm) on shared fixtures; identity, credits and other aliases are untouched; the module is
+// unknown outcome by readback, revision conflict, statement cap, fence loss; an owner or reviewed localization survives an automatic write and a refresh; the shared
+// fixtures pin the retired projector's outcomes directly (AIR-875: the projector repository is gone); identity, credits and other aliases are untouched; the module is
 // unimported and unbundled. sqlite3-CLI D1 stand-in only: no Worker, R2, D1 or Cloudflare access. CANON_PERSON_STATE_SOURCE points the file at a mutant
 // (tests/canonical-person-state-mutation.mjs).
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {createCanonicalRepository} from '../src/canonical-repository.js';
 import {mutateFilm,mutatePerson,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {planPersonState as planPersonCall,planLocalizationConflicts as planConflictCall,dispatch,readback,writerRoute,GAPS} from '../src/canonical-producers.js';
 
@@ -59,9 +58,6 @@ function seedPerson(file,stored,staleIdentity=false){
 }
 const dump=file=>JSON.stringify({dimension:rows(file,"SELECT dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at FROM person_dimension WHERE person_id='"+ID+"' ORDER BY dimension"),alias:rows(file,"SELECT kind,value,provenance_json FROM person_alias WHERE person_id='"+ID+"' ORDER BY kind,value"),conflict:rows(file,"SELECT * FROM localization_conflict ORDER BY id")});
 const revision=(file,kind,id)=>Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='"+kind+"' AND id='"+id+"'")??0);
-// The projector on its own database copy: the repository over the stand-in, writes applied one after another (no failure is injected here).
-const repoOf=file=>{const db=d1Standin(file);return createCanonicalRepository({get:(s,p=[])=>db.prepare(s).bind(...p).first(),all:async(s,p=[])=>(await db.prepare(s).bind(...p).all()).results,run:async(s,p=[])=>{await db.prepare(s).bind(...p).run();},transaction:fn=>fn()});};
-const projectorPerson=(localization,extra={})=>({id:ID,roleId:'director/1',contractVersion:1,externalIds:[],aliases:[],identity,localization,localizationConflicts:[],...extra});
 
 // 1. Pure rules, moved from the projector.
 if(on(1)){
@@ -124,29 +120,35 @@ if(on(2)){
  await assert.rejects(()=>recordPersonState(envOf(none),input),code('film_person_reference'),'the Person must exist');
 }
 
-// 3. Equivalence with the projector on shared fixtures: the same stored state and the same input give the same dimension, alias and conflict rows.
+// 3. The shared fixtures pin the contract rows: the same stored state and the same input give the dimension, alias and conflict rows the retired projector wrote.
 if(on(3)){
  const FIXTURES=[
-  ['fresh Person',null,loc()],
-  ['provisional replaced by provisional',loc({value:'Старое',provenance:{value:'Старое'}}),loc()],
-  ['reviewed dictionary kept against automatic',reviewed('Словарь','dictionary'),loc()],
-  ['owner kept against a dictionary review',reviewed('Владелец','owner'),reviewed('Словарь2','dictionary')],
-  ['owner replaced by an owner review',reviewed('Владелец','owner'),reviewed('Владелец2','owner')],
-  ['dictionary replaced by a dictionary review',reviewed('Словарь','dictionary'),reviewed('Словарь3','dictionary')],
-  ['reviewed review with no authority in its provenance (SQL guard keeps it)',reviewed('Словарь','dictionary'),loc({status:'reviewed',source:'other',sourceVersion:'dictionary',provenance:{value:'Иное'},value:'Иное'})],
-  ['same value as the reviewed one',reviewed('Словарь','dictionary'),loc({value:'Словарь',provenance:{value:'Словарь'}})],
-  ['a domain conflict carried by the input',loc({value:'Старое',provenance:{value:'Старое'}}),loc(),{localizationConflicts:[{value:'Чужое',source:'wikidata',provenance:{x:1},at:T2,reason:'untrusted_review'}]}],
-  ['owner kept and a domain conflict',reviewed('Владелец','owner'),loc(),{localizationConflicts:[{value:'Чужое',source:'tmdb',provenance:null,at:T2,reason:'untrusted_review'}]}],
+  ['fresh Person',null,loc(),null,{value:'Новое',status:'provisional',authority:null,conflicts:[],aliases:[]}],
+  ['provisional replaced by provisional',loc({value:'Старое',provenance:{value:'Старое'}}),loc(),null,{value:'Новое',status:'provisional',authority:null,conflicts:[],aliases:[]}],
+  ['reviewed dictionary kept against automatic',reviewed('Словарь','dictionary'),loc(),null,{value:'Словарь',status:'reviewed',authority:'dictionary',conflicts:[['reviewed_kept','Новое']],aliases:['Новое']}],
+  ['owner kept against a dictionary review',reviewed('Владелец','owner'),reviewed('Словарь2','dictionary'),null,{value:'Владелец',status:'reviewed',authority:'owner',conflicts:[['owner_kept','Словарь2']],aliases:['Словарь2']}],
+  ['owner replaced by an owner review',reviewed('Владелец','owner'),reviewed('Владелец2','owner'),null,{value:'Владелец2',status:'reviewed',authority:'owner',conflicts:[],aliases:[]}],
+  ['dictionary replaced by a dictionary review',reviewed('Словарь','dictionary'),reviewed('Словарь3','dictionary'),null,{value:'Словарь3',status:'reviewed',authority:'dictionary',conflicts:[],aliases:[]}],
+  ['reviewed review with no authority in its provenance (SQL guard keeps it)',reviewed('Словарь','dictionary'),loc({status:'reviewed',source:'other',sourceVersion:'dictionary',provenance:{value:'Иное'},value:'Иное'}),null,{value:'Словарь',status:'reviewed',authority:'dictionary',conflicts:[],aliases:[]}],
+  ['same value as the reviewed one',reviewed('Словарь','dictionary'),loc({value:'Словарь',provenance:{value:'Словарь'}}),null,{value:'Словарь',status:'reviewed',authority:'dictionary',conflicts:[],aliases:[]}],
+  ['a domain conflict carried by the input',loc({value:'Старое',provenance:{value:'Старое'}}),loc(),{localizationConflicts:[{value:'Чужое',source:'wikidata',provenance:{x:1},at:T2,reason:'untrusted_review'}]},{value:'Новое',status:'provisional',authority:null,conflicts:[['untrusted_review','Чужое']],aliases:[]}],
+  ['owner kept and a domain conflict',reviewed('Владелец','owner'),loc(),{localizationConflicts:[{value:'Чужое',source:'tmdb',provenance:null,at:T2,reason:'untrusted_review'}]},{value:'Владелец',status:'reviewed',authority:'owner',conflicts:[['owner_kept','Новое'],['untrusted_review','Чужое']],aliases:['Новое']}],
  ];
- for(const [name,stored,incoming,extra] of FIXTURES){
-  const a=database('r2'),b=database('open');
-  seedPerson(a,stored,name!=='fresh Person');seedPerson(b,stored,name!=='fresh Person');
-  const repo=repoOf(a),env=envOf(b);
+ const outcome=(file,expected,name)=>{
+  assert.deepEqual(rows(file,"SELECT status,authority,value FROM person_dimension WHERE person_id='"+ID+"' AND dimension='localization'"),[{status:expected.status,authority:expected.authority,value:expected.value}],name+': localization row');
+  assert.deepEqual(rows(file,"SELECT reason,value FROM localization_conflict ORDER BY reason,value").map(row=>[row.reason,row.value]),[...expected.conflicts].sort(),name+': conflicts');
+  assert.deepEqual(rows(file,"SELECT value FROM person_alias WHERE person_id='"+ID+"' ORDER BY value").map(row=>row.value),[...expected.aliases].sort(),name+': held aliases');
+ };
+ for(const [name,stored,incoming,extra,expected] of FIXTURES){
+  const b=database('open');
+  seedPerson(b,stored,name!=='fresh Person');
+  const env=envOf(b);
+  let afterFirst=null;
   for(const round of [1,2]){
-   await repo.savePerson({person:projectorPerson(incoming,extra)});
    const result=await recordPersonState(env,{id:ID,expectedRevision:revision(b,'person',ID),at:T2,requestId:'req-'+round,person:{identity,localization:incoming,localizationConflicts:extra?.localizationConflicts}});
-   assert.equal(dump(b),dump(a),name+' (round '+round+')');
-   if(round===2)assert.equal(result.already,true,name+': the refresh is a replay');
+   outcome(b,expected,name+' (round '+round+')');
+   if(round===1)afterFirst=dump(b);
+   if(round===2){assert.equal(result.already,true,name+': the refresh is a replay');assert.equal(dump(b),afterFirst,name+': a replay writes nothing');}
   }
  }
 }
@@ -246,17 +248,16 @@ if(on(5)){
  assert.equal(revision(dropped,'person',ID),1);
 }
 
-// 6. Localization conflicts outside a merge: recorded as the projector records them, a repeat is a no-op, nothing is cleared, Film and Person.
+// 6. Localization conflicts outside a merge: recorded as given, a repeat is a no-op, nothing is cleared, Film and Person.
 if(on(6)){
  const film={id:'film:tmdb:5',contractVersion:1,canonicalIdentity:null,originalTitle:'T',externalIds:[],aliases:[],identity:dim('identity'),metadata:dim('metadata'),fingerprint:dim('fingerprint'),prediction:dim('prediction'),localization:loc({updatedAt:T}),localizationConflicts:[{value:'Чужое',source:'tmdb',provenance:{a:1},at:T2,reason:'untrusted_review'},{value:null,source:null,provenance:null,at:T2,reason:'no_value'}]};
- const a=database('r2'),b=database('open');
- await repoOf(a).saveFilm({film,watchlist:null});
+ const b=database('open');
  const env=envOf(b);
  await mutateFilm(env,{id:film.id,expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'T'}});
  const done=await recordLocalizationConflicts(env,{kind:'film',id:film.id,expectedRevision:1,at:T2,requestId:'c1',conflicts:film.localizationConflicts});
  assert.deepEqual([done.already,done.written,done.revision],[false,2,2]);
- const conflictRows=file=>JSON.stringify(rows(file,"SELECT * FROM localization_conflict ORDER BY id"));
- assert.equal(conflictRows(b),conflictRows(a),'the Film conflict rows equal the projector\'s');
+ const conflictRows=file=>rows(file,"SELECT value,reason,source FROM localization_conflict ORDER BY reason,value");
+ assert.deepEqual(conflictRows(b),[{value:null,reason:'no_value',source:null},{value:'Чужое',reason:'untrusted_review',source:'tmdb'}],'the Film conflict rows are the recorded domain conflicts, nothing cleared');
  const batches=env.DB.calls.batches;
  const again=await recordLocalizationConflicts(env,{kind:'film',id:film.id,expectedRevision:2,at:T2,requestId:'c1',conflicts:film.localizationConflicts});
  assert.deepEqual([again.already,again.written,again.revision],[true,0,2]);
@@ -266,12 +267,11 @@ if(on(6)){
  assert.deepEqual([extra.written,extra.revision],[1,3]);
  assert.equal(one(b,"SELECT COUNT(*) FROM localization_conflict WHERE at='2030-01-01T00:00:00.000Z'"),0,'an existing conflict row is never rewritten');
  assert.equal(one(b,'SELECT COUNT(*) FROM localization_conflict'),3);
- // Person: the same rows as the projector's person write with the same domain conflicts.
- const pa=database('r2'),pb=database('open');seedPerson(pa);seedPerson(pb);
+ // Person: the same recorded domain conflict on the Person.
+ const pb=database('open');seedPerson(pb);
  const domain=[{value:'Чужое',source:'wikidata',provenance:{x:1},at:T2,reason:'untrusted_review'}];
- await repoOf(pa).savePerson({person:projectorPerson(loc(),{localizationConflicts:domain})});
  await recordLocalizationConflicts(envOf(pb),{kind:'person',id:ID,expectedRevision:0,at:T2,requestId:'p1',conflicts:domain});
- assert.equal(conflictRows(pb),conflictRows(pa));
+ assert.deepEqual(conflictRows(pb),[{value:'Чужое',reason:'untrusted_review',source:'wikidata'}],'the Person conflict row is the recorded domain conflict');
  // Refusals: a redirected or missing Film, a missing Person, a stale revision, an empty list. Nothing is written by a refusal.
  const guard=database('open');seedPerson(guard);
  sqlite(guard,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:a',1,'t'),('film:b',1,'t');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:a','film:b','t')");
@@ -290,7 +290,7 @@ if(on(6)){
  assert.equal(one(pb,'SELECT COUNT(*) FROM localization_conflict'),1,'nothing clears a conflict outside a merge');
 }
 
-// 7. Producer registration: the planners validate, dispatch is dormant before `open`, and the readiness gaps stay until the differential harness (P6).
+// 7. Producer registration: the planners validate, dispatch is dormant before `open`, and the readiness gaps are the former P6 gap names (coverage is the historical registry record since AIR-875).
 if(on(7)){
  assert.deepEqual(planPersonCall({id:'film:x',at:T,requestId:'r',person:{identity}}).skipped,[{reason:'invalid_input'}]);
  assert.deepEqual(planPersonCall({id:ID,at:T,requestId:'',person:{identity}}).skipped,[{reason:'invalid_input'}]);
@@ -309,7 +309,7 @@ if(on(7)){
  assert.equal(r.results[0].status,'applied');
  const verdict=await readback(envOf(open),{fn:'recordLocalizationConflicts',input:{kind:'person',id:ID,expectedRevision:0}});
  assert.deepEqual([verdict.outcome,verdict.revision],['settle_by_replay',1]);
- assert.ok(GAPS.includes('person_dimension rows and Person localization state')&&GAPS.includes('localization_conflict rows outside a merge'),'readiness gaps are removed only by the computed P6 harness');
+ assert.ok(GAPS.includes('person_dimension rows and Person localization state')&&GAPS.includes('localization_conflict rows outside a merge'),'the former readiness gaps are named here; handoffReadiness credits them only through the historical differential coverage registry');
 }
 
 // 8. Static: dormant and scoped. Imported only by the producer routing module, not bundled, no R2/network, writes only its own tables.
@@ -327,4 +327,4 @@ if(on(8)){
  assert.ok(!written.has('person')&&!written.has('person_external_id')&&!written.has('film_person_credit')&&!written.has('film'),'identity, external ids and credits are not written here');
 }
 
-console.log('canonical-person-state: the fenced Person-state and conflict writers refuse before open, equal the projector\'s rows on shared fixtures, never downgrade an owner or reviewed localization, replay by content, settle unknown outcomes by replay and readback, refuse a stale revision or fence and the statement cap, touch no identity, credit or other alias, and stay dormant');
+console.log('canonical-person-state: the fenced Person-state and conflict writers refuse before open, pin the retired projector\'s fixture outcomes, never downgrade an owner or reviewed localization, replay by content, settle unknown outcomes by replay and readback, refuse a stale revision or fence and the statement cap, touch no identity, credit or other alias, and stay dormant');

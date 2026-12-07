@@ -4,6 +4,8 @@
 //   writers module) does not carry. A difference that is in neither list fails the harness; a difference is never reported as parity.
 // - DIFFERENTIAL_COVERAGE: for each former producer GAP, the harness scenarios that compare it. The harness asserts that every scenario named here really ran and
 //   ended IDENTICAL or fully classified, and that every table it claims was compared, so this list cannot say more than the harness proved.
+//   Historical record (AIR-875): the differential harness and the legacy projector it compared against are retired; this registry is the record of the
+//   proof in docs/evidence/d1-migration/air-374-p6-differential-harness-offline-2026-11-11.md, not the result of a current run. Coverage verdicts are unchanged.
 // Owner decision of 13 Nov 2026 (AIR-374, Trello comment 6af6e6bb4d9194f1238e6f98): ACCEPT credits_not_pruned_by_the_planner, updated_at_is_write_time, held_localization_not_recorded,
 // noop_write_keeps_updated_at, canonical_identity_requires_trusted_tmdb and credit_ordinals_kept (and, in the Film writers list, blank_never_overwrites, reviewed_owner_rows_protected and
 // redirected_film_refused).

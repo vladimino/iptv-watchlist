@@ -22,7 +22,7 @@ assert.ok(/ACCEPTED/.test(fsText('src/canonical-differential-registry.js'))&&/RE
 
 // handoffReadiness derives its exception blockers from the same lists; evidence.exceptions lets this test reopen one without touching a registry. The state is the repository's own
 // modelled database (the real migration chain over the sqlite3 stand-in), not a fake.
-const {fresh,envOf}=await import('./canonical-differential-helper.mjs');
+const {fresh,envOf}=await import('./canonical-test-database.mjs');
 const blockersFor=async exceptions=>{
  const r=await handoffReadiness(envOf(fresh()),{now:'2026-11-13T10:00:00.000Z',evidence:{exceptions}});
  return r.blockers.filter(item=>String(item).startsWith('exception_not_accepted:')).sort();
