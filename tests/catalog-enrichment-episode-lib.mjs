@@ -9,5 +9,6 @@ export function withEpisode(file){
  if(result.status!==0)throw new Error(result.stderr||'staged episode schema failed');
  return file;
 }
-export const migratedEpisode=()=>withEpisode(migrated());
+// The staged episode file guards on a complete v67; the active chain also holds 0068 (AIR-862), so the base stops at 67 until the candidate is renumbered.
+export const migratedEpisode=()=>withEpisode(migrated(67));
 export const migratedEpisodeD1=()=>switchEventsToD1(migratedEpisode());
