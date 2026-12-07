@@ -256,8 +256,8 @@ if(on(6)){
  await mutateFilm(env,{id:film.id,expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'T'}});
  const done=await recordLocalizationConflicts(env,{kind:'film',id:film.id,expectedRevision:1,at:T2,requestId:'c1',conflicts:film.localizationConflicts});
  assert.deepEqual([done.already,done.written,done.revision],[false,2,2]);
- const conflictRows=file=>rows(file,"SELECT value,reason,source FROM localization_conflict ORDER BY reason,value");
- assert.deepEqual(conflictRows(b),[{value:null,reason:'no_value',source:null},{value:'Чужое',reason:'untrusted_review',source:'tmdb'}],'the Film conflict rows are the recorded domain conflicts, nothing cleared');
+ const conflictRows=file=>rows(file,"SELECT id,value,reason,source FROM localization_conflict ORDER BY reason,value");
+ assert.deepEqual(conflictRows(b),[{id:'film:film:tmdb:5:{"reason":"no_value","value":null,"source":null}',value:null,reason:'no_value',source:null},{id:'film:film:tmdb:5:{"reason":"untrusted_review","value":"Чужое","source":"tmdb"}',value:'Чужое',reason:'untrusted_review',source:'tmdb'}],'the Film conflict rows are the recorded domain conflicts with their content-derived ids, nothing cleared');
  const batches=env.DB.calls.batches;
  const again=await recordLocalizationConflicts(env,{kind:'film',id:film.id,expectedRevision:2,at:T2,requestId:'c1',conflicts:film.localizationConflicts});
  assert.deepEqual([again.already,again.written,again.revision],[true,0,2]);
@@ -271,7 +271,7 @@ if(on(6)){
  const pb=database('open');seedPerson(pb);
  const domain=[{value:'Чужое',source:'wikidata',provenance:{x:1},at:T2,reason:'untrusted_review'}];
  await recordLocalizationConflicts(envOf(pb),{kind:'person',id:ID,expectedRevision:0,at:T2,requestId:'p1',conflicts:domain});
- assert.deepEqual(conflictRows(pb),[{value:'Чужое',reason:'untrusted_review',source:'wikidata'}],'the Person conflict row is the recorded domain conflict');
+ assert.deepEqual(conflictRows(pb),[{id:'person:person:director/1:{"reason":"untrusted_review","value":"Чужое","source":"wikidata"}',value:'Чужое',reason:'untrusted_review',source:'wikidata'}],'the Person conflict row is the recorded domain conflict with its content-derived id');
  // Refusals: a redirected or missing Film, a missing Person, a stale revision, an empty list. Nothing is written by a refusal.
  const guard=database('open');seedPerson(guard);
  sqlite(guard,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:a',1,'t'),('film:b',1,'t');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:a','film:b','t')");
